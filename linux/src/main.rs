@@ -1,0 +1,16 @@
+mod app;
+mod clipboard;
+mod commands;
+mod config;
+mod launcher_engine;
+mod portal;
+mod source_watch;
+mod storage;
+mod sync;
+mod theme;
+mod ui;
+mod wayland_clipboard;
+
+fn main() -> gtk4::glib::ExitCode {
+    app::run_application()
+}

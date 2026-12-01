@@ -1,0 +1,1472 @@
+use crate::sync::crypto::{
+    AccountKeys, CryptoError, DeviceSigningKey, ID_SIZE, KEY_SIZE, authority_proof, dpop_proof,
+    normalize_server_address,
+};
+use crate::sync::models::{ChangePage, InboxPage, RecordIndexPage, RemoteRecord, ServerInfo};
+use crate::sync::secret_store::{self, SecretStoreError, StoredGrant};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use reqwest::{Client, Method, redirect::Policy};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+static FLIGHT_IDS: AtomicU64 = AtomicU64::new(1);
+
+const REQUEST_TIMEOUT_SECONDS: u64 = 45;
+const CONNECT_TIMEOUT_SECONDS: u64 = 10;
+const REFRESH_WINDOW_SECONDS: u64 = 30;
+const MAX_RETRY_AFTER_SECONDS: u64 = 60;
+const MAX_EXPIRES_IN_SECONDS: i64 = 86_400;
+const DEVICE_LABEL_MAX_BYTES: usize = 64;
+const FORM_CONTENT_TYPE: &str = "application/x-www-form-urlencoded";
+const AUTHORITY_GRANT: &str = "urn:yank:params:oauth:grant-type:authority";
+
+#[derive(Debug, Clone)]
+pub enum SyncApiError {
+    InvalidAddress(CryptoError),
+    Http(Arc<reqwest::Error>),
+    Status {
+        status: u16,
+        code: String,
+        conflict_record: Option<Box<RemoteRecord>>,
+        successor: Option<String>,
+    },
+    Decode(String),
+    OidcRequired,
+    AccountGone,
+    Accepted(Box<SyncApiError>),
+}
+
+impl SyncApiError {
+    pub fn is_record_write_refused(&self) -> bool {
+        match self {
+            Self::OidcRequired | Self::AccountGone => true,
+            Self::Accepted(err) => err.is_record_write_refused(),
+            Self::Status {
+                status: 400 | 401 | 403 | 404 | 409 | 410 | 412 | 413 | 423 | 429,
+                ..
+            } => true,
+            _ => false,
+        }
+    }
+
+    pub fn is_fatal_sync(&self) -> bool {
+        match self {
+            Self::Http(_) | Self::Decode(_) | Self::OidcRequired | Self::AccountGone => true,
+            Self::Accepted(err) => err.is_fatal_sync(),
+            Self::Status { status: 403, .. } => true,
+            Self::Status { status: 400, code, .. }
+                if code == "invalid_grant"
+                    || code == "invalid_dpop_proof"
+                    || code == "use_dpop_nonce" =>
+            {
+                true
+            }
+            Self::Status {
+                status: 401 | 410 | 423 | 429 | 500..=599,
+                ..
+            } => true,
+            _ => false,
+        }
+    }
+
+    pub fn stops_account(&self) -> bool {
+        match self {
+            Self::AccountGone => true,
+            Self::Accepted(err) => err.stops_account(),
+            Self::Status { status: 410, .. } => true,
+            _ => false,
+        }
+    }
+
+    pub fn refuses_new_account(&self) -> bool {
+        match self {
+            Self::Status { status: 403, .. } => true,
+            Self::Status { status: 400, code, .. } if code == "bad-request" => true,
+            Self::Accepted(err) => err.refuses_new_account(),
+            _ => false,
+        }
+    }
+
+    pub fn requires_separate_sign_in(&self) -> bool {
+        match self {
+            Self::OidcRequired => true,
+            Self::Accepted(err) => err.requires_separate_sign_in(),
+            _ => false,
+        }
+    }
+
+    pub fn is_account_gone(&self) -> bool {
+        match self {
+            Self::AccountGone => true,
+            Self::Accepted(err) => err.is_account_gone(),
+            _ => false,
+        }
+    }
+
+    pub fn moved_successor(&self) -> Option<String> {
+        match self {
+            Self::Status { status: 410, successor, .. } => {
+                successor.clone().filter(|next| !next.is_empty())
+            }
+            Self::Accepted(err) => err.moved_successor(),
+            _ => None,
+        }
+    }
+
+    pub fn is_invalid_grant(&self) -> bool {
+        match self {
+            Self::Status { status: 400, code, .. } if code == "invalid_grant" => true,
+            Self::Accepted(err) => err.is_invalid_grant(),
+            _ => false,
+        }
+    }
+}
+
+impl fmt::Display for SyncApiError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidAddress(err) => write!(f, "{err}"),
+            Self::Http(err) => write!(f, "network error: {}", err.as_ref()),
+            Self::Status {
+                status: 410,
+                successor: Some(next),
+                ..
+            } => write!(f, "account moved to {next} — pair this device again"),
+            Self::Status { status, code, .. } => write!(f, "server returned {status} ({code})"),
+            Self::Decode(msg) => write!(f, "invalid server response: {msg}"),
+            Self::OidcRequired => f.write_str("This server requires a separate sign-in."),
+            Self::AccountGone => f.write_str("This account is gone. Pair again to continue."),
+            Self::Accepted(err) => write!(f, "{err}"),
+        }
+    }
+}
+
+impl std::error::Error for SyncApiError {}
+
+impl From<reqwest::Error> for SyncApiError {
+    fn from(value: reqwest::Error) -> Self {
+        Self::Http(Arc::new(value))
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ErrorEnvelope {
+    #[serde(default)]
+    error: String,
+    #[serde(default)]
+    record: Option<RemoteRecord>,
+    #[serde(default)]
+    successor: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ChallengeBody {
+    #[serde(rename = "challengeId")]
+    challenge_id: String,
+    #[serde(rename = "serverKey")]
+    server_key: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct TokenBody {
+    access_token: String,
+    token_type: String,
+    expires_in: i64,
+    #[serde(default)]
+    refresh_token: Option<String>,
+    grant_id: String,
+}
+
+struct RawResponse {
+    status: u16,
+    body: Vec<u8>,
+    dpop_nonce: Option<String>,
+    retry_after: Option<String>,
+}
+
+struct PreparedGrant {
+    grant: Option<StoredGrant>,
+    generation: u64,
+}
+
+type SharedGrant = Arc<Result<StoredGrant, SyncApiError>>;
+
+struct AccountFlight {
+    id: u64,
+    tx: tokio::sync::watch::Sender<Option<SharedGrant>>,
+}
+
+enum FlightJoin {
+    Owner {
+        id: u64,
+        tx: tokio::sync::watch::Sender<Option<SharedGrant>>,
+        rx: tokio::sync::watch::Receiver<Option<SharedGrant>>,
+    },
+    Waiter(tokio::sync::watch::Receiver<Option<SharedGrant>>),
+}
+
+enum GrantWork {
+    Renew,
+    SignIn,
+}
+
+struct FinishFlight {
+    client: SyncClient,
+    account: String,
+    id: u64,
+}
+
+impl Drop for FinishFlight {
+    fn drop(&mut self) {
+        self.client.finish_flight(&self.account, self.id);
+    }
+}
+
+struct ClientState {
+    base_url: String,
+    http: Client,
+    nonce: Mutex<Option<String>>,
+    flights: Mutex<HashMap<String, AccountFlight>>,
+    device_key: Mutex<Option<DeviceSigningKey>>,
+    device_name: Mutex<Option<String>>,
+}
+
+impl fmt::Debug for ClientState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClientState")
+            .field("base_url", &self.base_url)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SyncClient {
+    state: Arc<ClientState>,
+}
+
+impl SyncClient {
+    pub fn new(server_address: &str) -> Result<Self, SyncApiError> {
+        let base_url =
+            normalize_server_address(server_address).map_err(SyncApiError::InvalidAddress)?;
+        let http = Client::builder()
+            .redirect(Policy::none())
+            .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECONDS))
+            .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECONDS))
+            .build()?;
+        Ok(Self {
+            state: Arc::new(ClientState {
+                base_url,
+                http,
+                nonce: Mutex::new(None),
+                flights: Mutex::new(HashMap::new()),
+                device_key: Mutex::new(None),
+                device_name: Mutex::new(None),
+            }),
+        })
+    }
+
+    pub fn base_url(&self) -> &str {
+        &self.state.base_url
+    }
+
+    pub fn remember_device_name(&self, name: &str) {
+        *self
+            .state
+            .device_name
+            .lock()
+            .unwrap_or_else(|err| err.into_inner()) = Some(name.to_string());
+    }
+
+    pub async fn revoke_own_grant(&self, account_id_hex: &str) {
+        let _ = tokio::time::timeout(
+            Duration::from_secs(5),
+            self.revoke_own_grant_once(account_id_hex),
+        )
+        .await;
+    }
+
+    async fn revoke_own_grant_once(&self, account_id_hex: &str) -> Result<(), SyncApiError> {
+        let Some(grant) = self.usable_grant(account_id_hex).await? else {
+            return Ok(());
+        };
+        let grant = if token_reusable(&grant, None, now_unix()) {
+            grant
+        } else {
+            match self
+                .refresh(
+                    account_id_hex,
+                    &grant,
+                    secret_store::grant_generation(),
+                )
+                .await
+            {
+                Ok(saved) => saved,
+                Err(_) => return Ok(()),
+            }
+        };
+        let path = format!("/v1/grants/{}", grant.grant_id);
+        let response = self
+            .send_with_token(
+                Method::DELETE,
+                &path,
+                None,
+                &grant.access_token,
+                Vec::new(),
+                None,
+            )
+            .await?;
+        let _ = response.status == 204 || response.status == 404;
+        Ok(())
+    }
+
+    pub async fn get_info(&self) -> Result<ServerInfo, SyncApiError> {
+        let raw = self
+            .execute(Method::GET, "/v1/info", None, Vec::new(), None)
+            .await?;
+        parse_json(&raw)
+    }
+
+    pub async fn create_account(
+        &self,
+        keys: &AccountKeys,
+        enrol_token: &str,
+    ) -> Result<(), SyncApiError> {
+        if !valid_enrol(enrol_token) {
+            return Err(SyncApiError::Decode("invalid enrolment token".to_string()));
+        }
+        let generation = secret_store::grant_generation();
+        let name = self.remembered_label()?;
+        let account = keys.account_header();
+        let authority = URL_SAFE_NO_PAD.encode(keys.authority_public_key());
+        let body = form_body(&[
+            ("account", account.as_str()),
+            ("authority_key", authority.as_str()),
+            ("name", name.as_str()),
+        ]);
+        let response = self
+            .nonce_exchange(Method::POST, "/v1/accounts", &body, Some(enrol_token))
+            .await?;
+        match response.status {
+            201 => self
+                .store_issued(&response.body, &account, &name, None, generation)
+                .await
+                .map(|_| ())
+                .map_err(|err| SyncApiError::Accepted(Box::new(err))),
+            200 => self
+                .shared_grant(keys, generation, GrantWork::SignIn, None)
+                .await
+                .map(|_| ())
+                .map_err(|err| SyncApiError::Accepted(Box::new(err))),
+            _ => Err(error_from_raw(&response)),
+        }
+    }
+
+    pub async fn sign_in(&self, keys: &AccountKeys) -> Result<(), SyncApiError> {
+        let generation = secret_store::grant_generation();
+        self.shared_grant(keys, generation, GrantWork::SignIn, None)
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn get_record(
+        &self,
+        keys: &AccountKeys,
+        collection: &str,
+        id_hex: &str,
+    ) -> Result<RemoteRecord, SyncApiError> {
+        let raw = self
+            .account_request(
+                Method::GET,
+                keys,
+                &format!("/v1/records/{collection}/{id_hex}"),
+                None,
+                Vec::new(),
+                None,
+            )
+            .await?;
+        parse_json(&raw)
+    }
+
+    pub async fn put_record(
+        &self,
+        keys: &AccountKeys,
+        collection: &str,
+        id_hex: &str,
+        write_salt: &[u8],
+        ciphertext: Vec<u8>,
+        based_on_position: Option<u64>,
+    ) -> Result<u64, SyncApiError> {
+        let mut headers = vec![
+            ("Yank-Salt", URL_SAFE_NO_PAD.encode(write_salt)),
+            ("Content-Type", "application/octet-stream".to_string()),
+        ];
+        match based_on_position {
+            Some(pos) => headers.push(("If-Match", format!("\"{pos}\""))),
+            None => headers.push(("If-None-Match", "*".to_string())),
+        }
+        let raw = self
+            .account_request(
+                Method::PUT,
+                keys,
+                &format!("/v1/records/{collection}/{id_hex}"),
+                None,
+                headers,
+                Some(ciphertext),
+            )
+            .await?;
+        #[derive(Deserialize)]
+        struct PutResp {
+            position: u64,
+        }
+        let parsed: PutResp = parse_json(&raw)?;
+        Ok(parsed.position)
+    }
+
+    pub async fn get_changes(
+        &self,
+        keys: &AccountKeys,
+        after: u64,
+        wait_seconds: u64,
+    ) -> Result<ChangePage, SyncApiError> {
+        let query = format!("after={after}&wait={wait_seconds}");
+        let raw = self
+            .account_request(
+                Method::GET,
+                keys,
+                "/v1/changes",
+                Some(&query),
+                Vec::new(),
+                None,
+            )
+            .await?;
+        parse_json(&raw)
+    }
+
+    pub async fn list_records(
+        &self,
+        keys: &AccountKeys,
+        after: Option<&str>,
+    ) -> Result<RecordIndexPage, SyncApiError> {
+        let query = match after {
+            Some(cursor) if !cursor.is_empty() => Some(format!("after={cursor}")),
+            _ => None,
+        };
+        let raw = self
+            .account_request(
+                Method::GET,
+                keys,
+                "/v1/records",
+                query.as_deref(),
+                Vec::new(),
+                None,
+            )
+            .await?;
+        parse_json(&raw)
+    }
+
+    pub async fn put_file(
+        &self,
+        keys: &AccountKeys,
+        file_id_hex: &str,
+        stored_bytes: Vec<u8>,
+    ) -> Result<(), SyncApiError> {
+        let raw = self
+            .account_request(
+                Method::PUT,
+                keys,
+                &format!("/v1/files/{file_id_hex}"),
+                None,
+                vec![("Content-Type", "application/octet-stream".to_string())],
+                Some(stored_bytes),
+            )
+            .await?;
+        ensure_success(&raw)
+    }
+
+    pub async fn get_file(
+        &self,
+        keys: &AccountKeys,
+        file_id_hex: &str,
+    ) -> Result<Vec<u8>, SyncApiError> {
+        let raw = self
+            .account_request(
+                Method::GET,
+                keys,
+                &format!("/v1/files/{file_id_hex}"),
+                None,
+                Vec::new(),
+                None,
+            )
+            .await?;
+        ensure_success(&raw)?;
+        Ok(raw.body)
+    }
+
+    pub async fn delete_file(
+        &self,
+        keys: &AccountKeys,
+        file_id_hex: &str,
+    ) -> Result<(), SyncApiError> {
+        let raw = self
+            .account_request(
+                Method::DELETE,
+                keys,
+                &format!("/v1/files/{file_id_hex}"),
+                None,
+                Vec::new(),
+                None,
+            )
+            .await?;
+        if raw.status == 404 {
+            return Ok(());
+        }
+        ensure_success(&raw)
+    }
+
+    pub async fn put_inbox_key(
+        &self,
+        keys: &AccountKeys,
+        record: &[u8],
+    ) -> Result<(), SyncApiError> {
+        let payload = serde_json::json!({ "record": URL_SAFE_NO_PAD.encode(record) });
+        let body = serde_json::to_vec(&payload)
+            .map_err(|err| SyncApiError::Decode(err.to_string()))?;
+        let raw = self
+            .account_request(
+                Method::PUT,
+                keys,
+                "/v1/inbox/key",
+                None,
+                vec![("Content-Type", "application/json".to_string())],
+                Some(body),
+            )
+            .await?;
+        ensure_success(&raw)
+    }
+
+    pub async fn list_inbox(
+        &self,
+        keys: &AccountKeys,
+        after: Option<&str>,
+    ) -> Result<InboxPage, SyncApiError> {
+        let query = match after {
+            Some(cursor) if !cursor.is_empty() => Some(format!("after={cursor}")),
+            _ => None,
+        };
+        let raw = self
+            .account_request(Method::GET, keys, "/v1/inbox", query.as_deref(), Vec::new(), None)
+            .await?;
+        parse_json(&raw)
+    }
+
+    pub async fn delete_inbox_item(
+        &self,
+        keys: &AccountKeys,
+        id_hex: &str,
+    ) -> Result<(), SyncApiError> {
+        let raw = self
+            .account_request(
+                Method::DELETE,
+                keys,
+                &format!("/v1/inbox/{id_hex}"),
+                None,
+                Vec::new(),
+                None,
+            )
+            .await?;
+        if raw.status == 404 {
+            return Ok(());
+        }
+        ensure_success(&raw)
+    }
+
+    pub async fn create_share(
+        &self,
+        keys: &AccountKeys,
+        id_hex: &str,
+        ciphertext: &[u8],
+        expires_at: i64,
+        one_view: bool,
+    ) -> Result<String, SyncApiError> {
+        let payload = serde_json::json!({
+            "id": id_hex,
+            "ciphertext": URL_SAFE_NO_PAD.encode(ciphertext),
+            "expiresAt": expires_at,
+            "oneView": one_view,
+        });
+        let body = serde_json::to_vec(&payload)
+            .map_err(|err| SyncApiError::Decode(err.to_string()))?;
+        let raw = self
+            .account_request(
+                Method::POST,
+                keys,
+                "/v1/shares",
+                None,
+                vec![("Content-Type", "application/json".to_string())],
+                Some(body),
+            )
+            .await?;
+        #[derive(Deserialize)]
+        struct Resp {
+            id: String,
+        }
+        let parsed: Resp = parse_json(&raw)?;
+        Ok(parsed.id)
+    }
+
+    pub async fn post_pairing_request(
+        &self,
+        pairing_id_hex: &str,
+        message: &[u8],
+    ) -> Result<(), SyncApiError> {
+        let payload = serde_json::json!({
+            "id": pairing_id_hex,
+            "message": URL_SAFE_NO_PAD.encode(message),
+        });
+        let body = serde_json::to_vec(&payload)
+            .map_err(|err| SyncApiError::Decode(err.to_string()))?;
+        let raw = self
+            .execute(
+                Method::POST,
+                "/v1/pairing/request",
+                None,
+                vec![("Content-Type", "application/json".to_string())],
+                Some(body),
+            )
+            .await?;
+        ensure_success(&raw)
+    }
+
+    pub async fn post_pairing_response(
+        &self,
+        pairing_id_hex: &str,
+        message: &[u8],
+    ) -> Result<(), SyncApiError> {
+        let payload = serde_json::json!({
+            "id": pairing_id_hex,
+            "message": URL_SAFE_NO_PAD.encode(message),
+        });
+        let body = serde_json::to_vec(&payload)
+            .map_err(|err| SyncApiError::Decode(err.to_string()))?;
+        let raw = self
+            .execute(
+                Method::POST,
+                "/v1/pairing/response",
+                None,
+                vec![("Content-Type", "application/json".to_string())],
+                Some(body),
+            )
+            .await?;
+        ensure_success(&raw)
+    }
+
+    pub async fn fetch_pairing_messages(
+        &self,
+        pairing_id_hex: &str,
+        kind: &str,
+    ) -> Result<Vec<String>, SyncApiError> {
+        let payload = serde_json::json!({
+            "id": pairing_id_hex,
+            "kind": kind,
+        });
+        let body = serde_json::to_vec(&payload)
+            .map_err(|err| SyncApiError::Decode(err.to_string()))?;
+        let raw = self
+            .execute(
+                Method::POST,
+                "/v1/pairing/fetch",
+                None,
+                vec![("Content-Type", "application/json".to_string())],
+                Some(body),
+            )
+            .await?;
+        #[derive(Deserialize)]
+        struct Resp {
+            messages: Vec<String>,
+        }
+        let parsed: Resp = parse_json(&raw)?;
+        Ok(parsed.messages)
+    }
+
+    async fn account_request(
+        &self,
+        method: Method,
+        keys: &AccountKeys,
+        path: &str,
+        query: Option<&str>,
+        headers: Vec<(&'static str, String)>,
+        body: Option<Vec<u8>>,
+    ) -> Result<RawResponse, SyncApiError> {
+        require_path(path)?;
+        let token = self.token_for(keys, None).await?;
+        let response = self
+            .send_with_token(method.clone(), path, query, &token, headers.clone(), body.clone())
+            .await?;
+        if response.status != 401 {
+            return Ok(response);
+        }
+        let err = error_from_raw(&response);
+        if matches!(err, SyncApiError::OidcRequired) || is_invalid_dpop(&err) {
+            return Err(err);
+        }
+        let next = self.token_for(keys, Some(token.as_str())).await?;
+        if next == token {
+            return Err(err);
+        }
+        self.send_with_token(method, path, query, &next, headers, body)
+            .await
+    }
+
+    async fn send_with_token(
+        &self,
+        method: Method,
+        path: &str,
+        query: Option<&str>,
+        token: &str,
+        mut headers: Vec<(&'static str, String)>,
+        body: Option<Vec<u8>>,
+    ) -> Result<RawResponse, SyncApiError> {
+        let proof = self.dpop(method.as_str(), path, Some(token), None).await?;
+        headers.push(("Authorization", format!("DPoP {token}")));
+        headers.push(("DPoP", proof));
+        self.execute(method, path, query, headers, body).await
+    }
+
+    async fn token_for(
+        &self,
+        keys: &AccountKeys,
+        rejected: Option<&str>,
+    ) -> Result<String, SyncApiError> {
+        if let Some(token) = self.reusable_token(keys, rejected).await? {
+            return Ok(token);
+        }
+        let generation = secret_store::grant_generation();
+        self.shared_grant(
+            keys,
+            generation,
+            GrantWork::Renew,
+            rejected.map(str::to_string),
+        )
+        .await
+        .map(|grant| grant.access_token)
+    }
+
+    async fn shared_grant(
+        &self,
+        keys: &AccountKeys,
+        generation: u64,
+        work: GrantWork,
+        rejected: Option<String>,
+    ) -> Result<StoredGrant, SyncApiError> {
+        let account = keys.account_header();
+        match self.join_account_flight(&account) {
+            FlightJoin::Waiter(rx) => await_shared_grant(rx).await,
+            FlightJoin::Owner { id, tx, rx } => {
+                let client = self.clone();
+                let keys = keys.clone();
+                let account_key = account.clone();
+                tokio::spawn(async move {
+                    let _finish = FinishFlight {
+                        client: client.clone(),
+                        account: account_key,
+                        id,
+                    };
+                    let outcome = client
+                        .run_grant_work(&keys, generation, work, rejected.as_deref())
+                        .await;
+                    let _ = tx.send_replace(Some(Arc::new(outcome)));
+                });
+                await_shared_grant(rx).await
+            }
+        }
+    }
+
+    async fn run_grant_work(
+        &self,
+        keys: &AccountKeys,
+        generation: u64,
+        work: GrantWork,
+        rejected: Option<&str>,
+    ) -> Result<StoredGrant, SyncApiError> {
+        match work {
+            GrantWork::Renew => self.run_renewal(keys, generation, rejected).await,
+            GrantWork::SignIn => {
+                let name = self.remembered_label()?;
+                self.sign_in_replacing(keys, &name, false, generation).await
+            }
+        }
+    }
+
+    async fn run_renewal(
+        &self,
+        keys: &AccountKeys,
+        generation: u64,
+        rejected: Option<&str>,
+    ) -> Result<StoredGrant, SyncApiError> {
+        if let Some(grant) = self.matching_grant(keys).await?
+            && token_reusable(&grant, rejected, now_unix())
+        {
+            return Ok(grant);
+        }
+        let prepared = self.prepare_grant(keys, generation).await?;
+        if let Some(grant) = &prepared.grant
+            && token_reusable(grant, rejected, now_unix())
+        {
+            return Ok(grant.clone());
+        }
+        self.renew_prepared(keys, prepared).await
+    }
+
+    fn join_account_flight(&self, account: &str) -> FlightJoin {
+        let mut guard = self
+            .state
+            .flights
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        if let Some(flight) = guard.get(account) {
+            return FlightJoin::Waiter(flight.tx.subscribe());
+        }
+        let (tx, rx) = tokio::sync::watch::channel(None);
+        let id = FLIGHT_IDS.fetch_add(1, Ordering::SeqCst);
+        guard.insert(
+            account.to_string(),
+            AccountFlight { id, tx: tx.clone() },
+        );
+        FlightJoin::Owner { id, tx, rx }
+    }
+
+    fn finish_flight(&self, account: &str, id: u64) {
+        let mut guard = self
+            .state
+            .flights
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        if guard.get(account).is_some_and(|flight| flight.id == id) {
+            guard.remove(account);
+        }
+    }
+
+    async fn reusable_token(
+        &self,
+        keys: &AccountKeys,
+        rejected: Option<&str>,
+    ) -> Result<Option<String>, SyncApiError> {
+        let Some(grant) = self.matching_grant(keys).await? else {
+            return Ok(None);
+        };
+        if token_reusable(&grant, rejected, now_unix()) {
+            Ok(Some(grant.access_token))
+        } else {
+            Ok(None)
+        }
+    }
+
+    async fn matching_grant(&self, keys: &AccountKeys) -> Result<Option<StoredGrant>, SyncApiError> {
+        self.usable_grant(&keys.account_header()).await
+    }
+
+    async fn usable_grant(&self, account_id_hex: &str) -> Result<Option<StoredGrant>, SyncApiError> {
+        let Some(grant) = secret_store::load_grant(account_id_hex)
+            .await
+            .map_err(store_err)?
+        else {
+            return Ok(None);
+        };
+        let thumb = self.thumbprint_hex().await?;
+        if grant_usable(&grant, account_id_hex, &self.state.base_url, &thumb) {
+            Ok(Some(grant))
+        } else {
+            Ok(None)
+        }
+    }
+
+    async fn prepare_grant(
+        &self,
+        keys: &AccountKeys,
+        generation_at_start: u64,
+    ) -> Result<PreparedGrant, SyncApiError> {
+        let account = keys.account_header();
+        let Some(grant) = secret_store::load_grant(&account).await.map_err(store_err)? else {
+            return Ok(PreparedGrant {
+                grant: None,
+                generation: generation_at_start,
+            });
+        };
+        let thumb = self.thumbprint_hex().await?;
+        if grant_usable(&grant, &account, &self.state.base_url, &thumb) {
+            return Ok(PreparedGrant {
+                grant: Some(grant),
+                generation: generation_at_start,
+            });
+        }
+        let generation = match secret_store::delete_grant_if_current(&account, generation_at_start)
+            .await
+        {
+            Ok(generation) => generation,
+            Err(SecretStoreError::Superseded) => {
+                return Err(SyncApiError::Decode("token renewal ended".to_string()));
+            }
+            Err(err) => return Err(store_err(err)),
+        };
+        Ok(PreparedGrant {
+            grant: None,
+            generation,
+        })
+    }
+
+    async fn renew_prepared(
+        &self,
+        keys: &AccountKeys,
+        prepared: PreparedGrant,
+    ) -> Result<StoredGrant, SyncApiError> {
+        if let Some(grant) = prepared.grant {
+            match self
+                .refresh(&keys.account_header(), &grant, prepared.generation)
+                .await
+            {
+                Ok(saved) => return Ok(saved),
+                Err(err) if is_moved(&err) => return Err(err),
+                Err(err) if err.is_invalid_grant() => {
+                    let generation = match secret_store::delete_grant_if_current(
+                        &keys.account_header(),
+                        prepared.generation,
+                    )
+                    .await
+                    {
+                        Ok(generation) => generation,
+                        Err(SecretStoreError::Superseded) => {
+                            return Err(SyncApiError::Decode("token renewal ended".to_string()));
+                        }
+                        Err(err) => return Err(store_err(err)),
+                    };
+                    let name = if grant.device_name.is_empty() {
+                        self.remembered_label()?
+                    } else {
+                        grant.device_name
+                    };
+                    return self
+                        .sign_in_replacing(keys, &name, true, generation)
+                        .await;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        let name = self.remembered_label()?;
+        self.sign_in_replacing(keys, &name, true, prepared.generation)
+            .await
+    }
+
+    async fn refresh(
+        &self,
+        account_id_hex: &str,
+        grant: &StoredGrant,
+        generation: u64,
+    ) -> Result<StoredGrant, SyncApiError> {
+        let body = form_body(&[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", grant.refresh_token.as_str()),
+        ]);
+        let response = self
+            .nonce_exchange(Method::POST, "/v1/oauth/token", &body, None)
+            .await?;
+        if response.status != 200 {
+            return Err(error_from_raw(&response));
+        }
+        self.store_issued(
+            &response.body,
+            account_id_hex,
+            &grant.device_name,
+            Some(grant.refresh_token.as_str()),
+            generation,
+        )
+        .await
+    }
+
+    async fn sign_in_replacing(
+        &self,
+        keys: &AccountKeys,
+        name: &str,
+        account_gone: bool,
+        generation: u64,
+    ) -> Result<StoredGrant, SyncApiError> {
+        let label = device_label(name);
+        match self.sign_in_once(keys, &label, generation).await {
+            Ok(grant) => Ok(grant),
+            Err(err) if !err.is_invalid_grant() => Err(err),
+            Err(_) => match self.sign_in_once(keys, &label, generation).await {
+                Ok(grant) => Ok(grant),
+                Err(err) if account_gone && err.is_invalid_grant() => Err(SyncApiError::AccountGone),
+                Err(err) => Err(err),
+            },
+        }
+    }
+
+    async fn sign_in_once(
+        &self,
+        keys: &AccountKeys,
+        name: &str,
+        generation: u64,
+    ) -> Result<StoredGrant, SyncApiError> {
+        let account = keys.account_header();
+        let challenge_body = form_body(&[("account", account.as_str())]);
+        let challenge = self
+            .nonce_exchange(Method::POST, "/v1/oauth/challenge", &challenge_body, None)
+            .await?;
+        if challenge.status != 200 {
+            return Err(error_from_raw(&challenge));
+        }
+        let parsed: ChallengeBody = serde_json::from_slice(&challenge.body)
+            .map_err(|_| SyncApiError::Decode("invalid challenge".to_string()))?;
+        let challenge_id: [u8; ID_SIZE] = decode_fixed(&parsed.challenge_id, ID_SIZE)
+            .ok_or_else(|| SyncApiError::Decode("invalid challenge".to_string()))?;
+        let server_key: [u8; KEY_SIZE] = decode_fixed(&parsed.server_key, KEY_SIZE)
+            .ok_or_else(|| SyncApiError::Decode("invalid challenge".to_string()))?;
+        let device = self.device_key().await?;
+        let jkt = device.thumbprint().map_err(crypto_err)?;
+        let proof = authority_proof(
+            &keys.authority_key,
+            &server_key,
+            &keys.account_id,
+            &challenge_id,
+            &jkt,
+            self.state.base_url.as_bytes(),
+        )
+        .map_err(crypto_err)?;
+        let proof_text = URL_SAFE_NO_PAD.encode(proof);
+        let token_body = form_body(&[
+            ("grant_type", AUTHORITY_GRANT),
+            ("challenge_id", parsed.challenge_id.as_str()),
+            ("proof", proof_text.as_str()),
+            ("name", name),
+            ("kind", "app"),
+        ]);
+        let token = self
+            .nonce_exchange(Method::POST, "/v1/oauth/token", &token_body, None)
+            .await?;
+        if token.status != 200 {
+            return Err(error_from_raw(&token));
+        }
+        self.store_issued(&token.body, &account, name, None, generation)
+            .await
+    }
+
+    async fn store_issued(
+        &self,
+        body: &[u8],
+        account_id_hex: &str,
+        name: &str,
+        existing_refresh: Option<&str>,
+        generation: u64,
+    ) -> Result<StoredGrant, SyncApiError> {
+        let parsed: TokenBody = serde_json::from_slice(body)
+            .map_err(|_| SyncApiError::Decode("invalid token response".to_string()))?;
+        if parsed.token_type != "DPoP" || !(1..=MAX_EXPIRES_IN_SECONDS).contains(&parsed.expires_in)
+        {
+            return Err(SyncApiError::Decode("invalid token response".to_string()));
+        }
+        if canonical_fixed(&parsed.access_token, KEY_SIZE).is_none()
+            || !is_lower_hex(&parsed.grant_id, ID_SIZE * 2)
+            || !is_lower_hex(account_id_hex, ID_SIZE * 2)
+        {
+            return Err(SyncApiError::Decode("invalid token response".to_string()));
+        }
+        let refresh = match parsed.refresh_token.as_deref().or(existing_refresh) {
+            Some(value) if canonical_fixed(value, KEY_SIZE).is_some() => value.to_string(),
+            _ => return Err(SyncApiError::Decode("invalid token response".to_string())),
+        };
+        let expires_at = now_unix().checked_add(parsed.expires_in as u64).ok_or_else(|| {
+            SyncApiError::Decode("invalid token response".to_string())
+        })?;
+        let grant = StoredGrant {
+            account_id_hex: account_id_hex.to_string(),
+            access_token: parsed.access_token,
+            expires_at,
+            refresh_token: refresh,
+            grant_id: parsed.grant_id,
+            device_name: device_label(name),
+            server_address: self.state.base_url.clone(),
+            key_thumbprint_hex: self.thumbprint_hex().await?,
+        };
+        secret_store::save_grant(&grant, generation)
+            .await
+            .map_err(store_err)?;
+        Ok(grant)
+    }
+
+    async fn nonce_exchange(
+        &self,
+        method: Method,
+        path: &str,
+        body: &str,
+        enrol: Option<&str>,
+    ) -> Result<RawResponse, SyncApiError> {
+        let first = self
+            .post_nonce_once(method.clone(), path, body, enrol)
+            .await?;
+        let first = if is_use_nonce(&first) {
+            self.post_nonce_once(method.clone(), path, body, enrol)
+                .await?
+        } else {
+            first
+        };
+        if first.status != 429 {
+            return Ok(first);
+        }
+        let Some(delay) = retry_after_delay(first.retry_after.as_deref()) else {
+            return Ok(first);
+        };
+        tokio::time::sleep(delay).await;
+        let second = self.post_nonce_once(method.clone(), path, body, enrol).await?;
+        if is_use_nonce(&second) {
+            return self.post_nonce_once(method, path, body, enrol).await;
+        }
+        Ok(second)
+    }
+
+    async fn post_nonce_once(
+        &self,
+        method: Method,
+        path: &str,
+        body: &str,
+        enrol: Option<&str>,
+    ) -> Result<RawResponse, SyncApiError> {
+        require_path(path)?;
+        let nonce = self.current_nonce();
+        let proof = self
+            .dpop(method.as_str(), path, None, nonce.as_deref())
+            .await?;
+        let mut headers = vec![
+            ("DPoP", proof),
+            ("Content-Type", FORM_CONTENT_TYPE.to_string()),
+        ];
+        if let Some(token) = enrol {
+            headers.push(("Yank-Enrol", token.to_string()));
+        }
+        let response = self
+            .execute(method, path, None, headers, Some(body.as_bytes().to_vec()))
+            .await?;
+        self.remember_nonce(response.dpop_nonce.as_deref());
+        Ok(response)
+    }
+
+    async fn dpop(
+        &self,
+        method: &str,
+        path: &str,
+        access_token: Option<&str>,
+        nonce: Option<&str>,
+    ) -> Result<String, SyncApiError> {
+        let key = self.device_key().await?;
+        let htu = format!("{}{path}", self.state.base_url);
+        dpop_proof(&key, method, &htu, now_unix(), access_token, nonce).map_err(crypto_err)
+    }
+
+    async fn device_key(&self) -> Result<DeviceSigningKey, SyncApiError> {
+        let cached = self
+            .state
+            .device_key
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone();
+        if let Some(key) = cached {
+            return Ok(key);
+        }
+        let key = secret_store::load_or_create_device_key(&self.state.base_url)
+            .await
+            .map_err(store_err)?;
+        *self
+            .state
+            .device_key
+            .lock()
+            .unwrap_or_else(|err| err.into_inner()) = Some(key.clone());
+        Ok(key)
+    }
+
+    async fn thumbprint_hex(&self) -> Result<String, SyncApiError> {
+        let key = self.device_key().await?;
+        Ok(hex::encode(key.thumbprint().map_err(crypto_err)?))
+    }
+
+    fn remembered_label(&self) -> Result<String, SyncApiError> {
+        let guard = self
+            .state
+            .device_name
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let Some(name) = guard.as_deref() else {
+            return Err(SyncApiError::Decode("device name was not set".to_string()));
+        };
+        Ok(device_label(name))
+    }
+
+    fn current_nonce(&self) -> Option<String> {
+        self.state
+            .nonce
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone()
+    }
+
+    fn remember_nonce(&self, header: Option<&str>) {
+        let Some(value) = header else {
+            return;
+        };
+        if canonical_fixed(value, KEY_SIZE).is_none() {
+            return;
+        }
+        *self
+            .state
+            .nonce
+            .lock()
+            .unwrap_or_else(|err| err.into_inner()) = Some(value.to_string());
+    }
+
+    async fn execute(
+        &self,
+        method: Method,
+        path: &str,
+        query: Option<&str>,
+        headers: Vec<(&'static str, String)>,
+        body: Option<Vec<u8>>,
+    ) -> Result<RawResponse, SyncApiError> {
+        let url = match query {
+            Some(value) if !value.is_empty() => format!("{}{path}?{value}", self.state.base_url),
+            _ => format!("{}{path}", self.state.base_url),
+        };
+        let mut request = self.state.http.request(method, url);
+        for (name, value) in headers {
+            request = request.header(name, value);
+        }
+        if let Some(bytes) = body {
+            request = request.body(bytes);
+        }
+        let response = request.send().await?;
+        let status = response.status().as_u16();
+        let dpop_nonce = header_text(&response, "dpop-nonce");
+        let retry_after = header_text(&response, "retry-after");
+        let body = response.bytes().await?.to_vec();
+        Ok(RawResponse {
+            status,
+            body,
+            dpop_nonce,
+            retry_after,
+        })
+    }
+}
+
+fn header_text(response: &reqwest::Response, name: &str) -> Option<String> {
+    response
+        .headers()
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string)
+}
+
+fn require_path(path: &str) -> Result<(), SyncApiError> {
+    if path.starts_with('/') && !path.contains('?') && !path.contains('#') {
+        Ok(())
+    } else {
+        Err(SyncApiError::Decode("invalid sync path".to_string()))
+    }
+}
+
+fn ensure_success(raw: &RawResponse) -> Result<(), SyncApiError> {
+    if (200..300).contains(&raw.status) {
+        Ok(())
+    } else {
+        Err(error_from_raw(raw))
+    }
+}
+
+fn parse_json<T: DeserializeOwned>(raw: &RawResponse) -> Result<T, SyncApiError> {
+    ensure_success(raw)?;
+    serde_json::from_slice(&raw.body).map_err(|err| SyncApiError::Decode(err.to_string()))
+}
+
+fn error_from_raw(raw: &RawResponse) -> SyncApiError {
+    let parsed = parsed_error(raw);
+    if raw.status == 401 && parsed.error == "oidc-required" {
+        return SyncApiError::OidcRequired;
+    }
+    SyncApiError::Status {
+        status: raw.status,
+        code: parsed.error,
+        conflict_record: parsed.record.map(Box::new),
+        successor: parsed.successor,
+    }
+}
+
+fn parsed_error(raw: &RawResponse) -> ErrorEnvelope {
+    let text = String::from_utf8_lossy(&raw.body);
+    let mut parsed = serde_json::from_str::<ErrorEnvelope>(&text).unwrap_or(ErrorEnvelope {
+        error: String::new(),
+        record: None,
+        successor: None,
+    });
+    if parsed.error.is_empty() {
+        parsed.error = "unknown".to_string();
+    }
+    parsed
+}
+
+fn is_use_nonce(raw: &RawResponse) -> bool {
+    raw.status == 400 && parsed_error(raw).error == "use_dpop_nonce"
+}
+
+fn is_invalid_dpop(err: &SyncApiError) -> bool {
+    matches!(err, SyncApiError::Status { status: 401, code, .. } if code == "invalid_dpop_proof")
+}
+
+fn is_moved(err: &SyncApiError) -> bool {
+    matches!(err, SyncApiError::Status { status: 410, .. })
+}
+
+async fn await_shared_grant(
+    mut rx: tokio::sync::watch::Receiver<Option<SharedGrant>>,
+) -> Result<StoredGrant, SyncApiError> {
+    loop {
+        if let Some(shared) = rx.borrow().clone() {
+            return match shared.as_ref() {
+                Ok(grant) => Ok(grant.clone()),
+                Err(err) => Err(err.clone()),
+            };
+        }
+        if rx.changed().await.is_err() {
+            return Err(SyncApiError::Decode("token renewal ended".to_string()));
+        }
+    }
+}
+
+fn token_reusable(grant: &StoredGrant, rejected: Option<&str>, now: u64) -> bool {
+    if rejected == Some(grant.access_token.as_str()) {
+        return false;
+    }
+    let fresh = grant.expires_at > now.saturating_add(REFRESH_WINDOW_SECONDS);
+    let replaced = rejected.is_some() && grant.expires_at > now;
+    fresh || replaced
+}
+
+fn grant_usable(grant: &StoredGrant, account: &str, server: &str, thumbprint_hex: &str) -> bool {
+    grant.account_id_hex == account
+        && is_lower_hex(&grant.account_id_hex, ID_SIZE * 2)
+        && is_lower_hex(&grant.grant_id, ID_SIZE * 2)
+        && canonical_fixed(&grant.access_token, KEY_SIZE).is_some()
+        && canonical_fixed(&grant.refresh_token, KEY_SIZE).is_some()
+        && valid_device_name(&grant.device_name)
+        && grant.server_address == server
+        && is_lower_hex(&grant.key_thumbprint_hex, KEY_SIZE * 2)
+        && grant.key_thumbprint_hex == thumbprint_hex
+}
+
+fn valid_enrol(token: &str) -> bool {
+    !token.is_empty() && token.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
+}
+
+fn valid_device_name(name: &str) -> bool {
+    (1..=DEVICE_LABEL_MAX_BYTES).contains(&name.len())
+        && name.chars().all(|ch| ch >= ' ' && ch != '\u{7f}')
+}
+
+fn device_label(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|ch| *ch >= ' ' && *ch != '\u{7f}')
+        .collect();
+    let cleaned = cleaned.trim();
+    if cleaned.is_empty() {
+        return "Linux".to_string();
+    }
+    if cleaned.len() <= DEVICE_LABEL_MAX_BYTES {
+        return cleaned.to_string();
+    }
+    let bytes = cleaned.as_bytes();
+    let mut end = DEVICE_LABEL_MAX_BYTES;
+    while end > 0 && (bytes[end] & 0xc0) == 0x80 {
+        end -= 1;
+    }
+    if end == 0 {
+        return "Linux".to_string();
+    }
+    match std::str::from_utf8(&bytes[..end]) {
+        Ok(text) if !text.is_empty() => text.to_string(),
+        _ => "Linux".to_string(),
+    }
+}
+
+fn canonical_fixed(text: &str, size: usize) -> Option<Vec<u8>> {
+    if size == 0
+        || text
+            .bytes()
+            .any(|byte| matches!(byte, b'+' | b'/' | b'=') || byte <= b' ' || byte > 0x7e)
+    {
+        return None;
+    }
+    let raw = URL_SAFE_NO_PAD.decode(text).ok()?;
+    if raw.len() != size || URL_SAFE_NO_PAD.encode(&raw) != text {
+        return None;
+    }
+    Some(raw)
+}
+
+fn decode_fixed<const N: usize>(text: &str, size: usize) -> Option<[u8; N]> {
+    let raw = canonical_fixed(text, size)?;
+    raw.try_into().ok()
+}
+
+fn is_lower_hex(text: &str, chars: usize) -> bool {
+    text.len() == chars && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn form_body(fields: &[(&str, &str)]) -> String {
+    let mut out = String::new();
+    for (index, (name, value)) in fields.iter().enumerate() {
+        if index > 0 {
+            out.push('&');
+        }
+        out.push_str(&form_escape(name));
+        out.push('=');
+        out.push_str(&form_escape(value));
+    }
+    out
+}
+
+fn form_escape(value: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(byte >> 4) as usize] as char);
+            out.push(HEX[(byte & 0x0f) as usize] as char);
+        }
+    }
+    out
+}
+
+fn retry_after_delay(header: Option<&str>) -> Option<Duration> {
+    let seconds: u64 = header?.trim().parse().ok()?;
+    Some(Duration::from_secs(seconds.min(MAX_RETRY_AFTER_SECONDS)))
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0)
+}
+
+fn store_err(err: SecretStoreError) -> SyncApiError {
+    SyncApiError::Decode(err.to_string())
+}
+
+fn crypto_err(err: CryptoError) -> SyncApiError {
+    SyncApiError::Decode(err.to_string())
+}
