@@ -337,7 +337,7 @@ public extension SyncServerClient {
             ))
         } catch .notFound {
             return nil
-        }
+        } catch { throw error }
     }
 
     func libraryHistory(_ account: AccountKeys, libraryID: Data) async throws(SyncHTTPError) -> [SyncLibraryHistoryEntry] {
@@ -500,7 +500,7 @@ public extension SyncAccountCoordinator {
                 registeredRecord = (try? InboxKeyRecord.parse(record))?.hasXWing == true ? record : nil
             } catch SyncAccountError.http(.inboxKeyDowngrade) {
                 registeredRecord = nil
-            }
+            } catch { throw error }
         } else {
             registeredRecord = nil
         }

@@ -185,7 +185,7 @@ actor SyncCredentialSession {
                 try await delete(account.accountID)
                 guard validDeviceName(grant.name) else { throw SyncHTTPError.invalidRequest }
                 return try await signInOrUnknown(account, name: grant.name, transport: transport)
-            }
+            } catch { throw error }
         }
         guard let name = rememberedName, validDeviceName(name) else { throw SyncHTTPError.invalidRequest }
         return try await signInOrUnknown(account, name: name, transport: transport)
@@ -195,8 +195,8 @@ actor SyncCredentialSession {
         do { return try await performSignIn(account, name: name, transport: transport) }
         catch SyncHTTPError.invalidGrant {
             do { return try await performSignIn(account, name: name, transport: transport) }
-            catch SyncHTTPError.invalidGrant { throw SyncHTTPError.accountUnknown }
-        }
+            catch SyncHTTPError.invalidGrant { throw SyncHTTPError.accountUnknown } catch { throw error }
+        } catch { throw error }
     }
 
     private func refresh(_ grant: SyncGrant, transport: any SyncHTTPTransport, timeout: TimeInterval = 60) async throws(SyncHTTPError) -> SyncGrant {

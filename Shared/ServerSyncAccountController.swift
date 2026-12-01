@@ -221,13 +221,13 @@ final class ServerSyncController {
                     try await startEngine(coordinator)
                 } catch SyncAccountError.enrollmentRequired {
                     break
-                }
+                } catch { throw error }
             case .joining:
                 do {
                     _ = try await coordinator.resumeJoin()
                 } catch SyncAccountError.pairingAbandoned {
                     actionError = "That pairing ended. Start again with a new code."
-                }
+                } catch { throw error }
                 try await refreshAccount(coordinator)
                 try await startEngine(coordinator)
             case .active:
@@ -816,7 +816,7 @@ extension ServerSyncController {
                     guard !Task.isCancelled else { return }
                     try await coordinator.cancelPairing()
                     progress = try await coordinator.startPairing(address: address, code: code, profile: profile)
-                }
+                } catch { throw error }
             } catch SyncAccountError.pairingAlreadyUsed {
                 guard !Task.isCancelled else { return }
                 let now = UInt64(Date().timeIntervalSince1970)
@@ -825,7 +825,7 @@ extension ServerSyncController {
                 self.pairingWithoutResponse = true
                 self.pairingConfirmation = .init(text: request.confirmation, expires: request.expires)
                 return
-            }
+            } catch { throw error }
             try await self.advanceIncomingPairing(progress, coordinator: coordinator)
             if self.pairingConfirmation != nil && !self.pairingWithoutResponse {
                 self.startPairingPoll(coordinator, incoming: true)

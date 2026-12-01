@@ -88,7 +88,8 @@ public final class ClipsAdapter: SyncCollectionAdapter {
         let previous = try canonicalLocal()
         let previousByID = byID(previous)
         let remote = try items.map { item throws(SyncError) in try resolve(item, local: previousByID) }
-        let excluded = try Set(previous.filter { item throws(SyncError) in try explicitlyKept(item) }.map(\.id))
+        var excluded = Set<ClipboardItem.ID>()
+        for item in previous where try explicitlyKept(item) { excluded.insert(item.id) }
         let eligible = remote.filter { !excluded.contains($0.item.id) }
         let proposed = reconcile(previous, with: eligible)
         let winners = byID(proposed)

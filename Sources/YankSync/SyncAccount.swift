@@ -288,7 +288,7 @@ public actor SyncAccountCoordinator {
         do {
             _ = try await access.client.changes(access.keys, after: 0, limit: 1)
             return true
-        } catch .unauthorized, .invalidGrant, .accountUnknown { return false }
+        } catch .unauthorized, .invalidGrant, .accountUnknown { return false } catch { throw error }
     }
 
     private func discardSetup(_ pending: SyncAccountJournal.Join) async throws {
@@ -482,7 +482,7 @@ public actor SyncAccountCoordinator {
         let record = try sync.inboxKeyRecord(access.keys)
         do {
             try await access.client.putInboxKey(access.keys, record: record)
-        } catch SyncHTTPError.inboxKeyDowngrade {}
+        } catch SyncHTTPError.inboxKeyDowngrade {} catch { throw error }
     }
 
     public func createShare(id: Data, ciphertext: Data, expiresAt: UInt64,

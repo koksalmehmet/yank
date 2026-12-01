@@ -42,7 +42,7 @@ extension SyncAccountCoordinator {
         catch SyncHTTPError.conflict(let current) {
             guard let current else { throw SyncHTTPError.invalidResponse }
             try openMarker(current, keys: access.keys, id: id)
-        }
+        } catch { throw error }
     }
 
     func completeJoin(markerAlreadyVerified: Bool = false) async throws(SyncAccountError) -> Data {
@@ -58,7 +58,7 @@ extension SyncAccountCoordinator {
                 }
                 incomingPairing = nil
                 throw SyncAccountError.pairingAbandoned
-            }
+            } catch { throw error }
             if await access.client.deviceName() == nil {
                 await access.client.rememberDeviceName(pending.profile.name)
             }

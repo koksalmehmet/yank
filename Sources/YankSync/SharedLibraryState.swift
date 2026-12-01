@@ -115,7 +115,7 @@ extension SyncAccountCoordinator {
             remote = try await performServerCall(access) { try await access.client.getRecord(access.keys, id) }
         } catch .http(.notFound) {
             return nil
-        }
+        } catch { throw error }
         do {
             let membership = try decodeLibraryRecord(remote.sealedRecord(), libraryID: libraryID, access: access)
             return (membership, remote.entry.position)
@@ -138,7 +138,7 @@ extension SyncAccountCoordinator {
                 }
             } catch .http(.conflict) {
                 throw .libraryConflict
-            }
+            } catch { throw error }
         }
         try saveLocalLibrary(next, libraryID: libraryID, access: access, rejoining: loaded.rejoining)
         return LoadedLibraryRecord(membership: next, synced: next, position: position)

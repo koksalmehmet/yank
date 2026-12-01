@@ -63,7 +63,7 @@ public extension SyncAccountCoordinator {
             }
         } catch .http(.conflict) {
             throw .libraryConflict
-        }
+        } catch { throw error }
         guard case .created(let invite) = outcome, invite.epoch == expectedEpoch,
               invite.r == record.r, let inviteID = Wire.readHexID(invite.id),
               invite.expiresAt > now, invite.expiresAt <= expiresAt,
@@ -116,7 +116,7 @@ public extension SyncAccountCoordinator {
         } catch .http(.notFound) {
             try await performServerCall(access) { try await registerInboxKey(access) }
             record = try await performServerCall(access) { try await access.client.getInboxKey(access.keys) }
-        }
+        } catch { throw error }
         let tag: Data
         do throws(SyncError) {
             let registered = try InboxKeyRecord.parse(record)

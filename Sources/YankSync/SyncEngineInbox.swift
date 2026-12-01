@@ -22,7 +22,7 @@ extension SyncEngine {
             let record = try sync.inboxKeyRecord(keys)
             do {
                 try await client.putInboxKey(keys, record: record)
-            } catch SyncHTTPError.inboxKeyDowngrade {}
+            } catch SyncHTTPError.inboxKeyDowngrade {} catch { throw error }
             inboxKeyRegistered = true
         } catch let error as SyncHTTPError {
             throw .http(error)

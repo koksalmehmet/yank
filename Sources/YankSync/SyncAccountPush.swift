@@ -118,7 +118,7 @@ extension SyncAccountCoordinator {
                     outcome = .sent
                 } catch SyncAccountError.http(let error) {
                     outcome = .failed(error)
-                }
+                } catch { throw error }
                 outcomes.append(.init(deviceID: device.id, outcome: outcome))
             }
             return outcomes

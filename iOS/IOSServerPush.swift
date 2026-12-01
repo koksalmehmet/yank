@@ -395,7 +395,7 @@ final class IOSServerPush {
                 try await publish(coordinator, own: latest, handle: nil, receivesClips: false)
                 registration = try await register(relay, accountID: accountID, token: tokenHex,
                                                   environment: environment, renewing: nil)
-            }
+            } catch { throw error }
             do {
                 try Task.checkCancellation()
                 try privateKeychain.store(registration, service: Self.registrationService, account: Self.registrationAccount)
