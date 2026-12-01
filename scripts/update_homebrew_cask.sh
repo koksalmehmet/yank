@@ -31,7 +31,7 @@ cask "yank" do
       verified: "github.com/koksalmehmet/yank/"
   name "Yank"
   desc "Fast, private clipboard manager with iCloud sync"
-  homepage "https://getyank.vercel.app/"
+  homepage "https://koksalmehmet.github.io/yank/"
 
   livecheck do
     url "https://github.com/koksalmehmet/yank"
