@@ -29,14 +29,17 @@ jobs:
       contents: read
     outputs:
       sha: ${{ steps.resolve.outputs.sha }}
+      branch: ${{ steps.resolve.outputs.branch }}
     steps:
-      - name: Require main for manual recovery and validate the tag format
+      - name: Require main or preview for manual recovery and validate the tag format
         run: |
-          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ "$GITHUB_REF" != "refs/heads/main" ]; then
-            echo "Release recovery is restricted to main." >&2
-            exit 1
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            case "$GITHUB_REF" in
+              refs/heads/main|refs/heads/preview) ;;
+              *) echo "Release recovery is restricted to main and preview." >&2; exit 1 ;;
+            esac
           fi
-          [[ "$RELEASE_TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+          [[ "$RELEASE_TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-preview\.[0-9]+)?$ ]] \
             || { echo "Invalid release tag: $RELEASE_TAG"; exit 1; }
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -45,18 +48,26 @@ jobs:
           persist-credentials: false
           ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
 
-      - name: Require a tag that is already part of main
+      - name: Require a tag that is already part of its release branch
         id: resolve
         run: |
+          # The tag's shape alone decides the channel: preview tags ship from preview, others from main.
+          case "$RELEASE_TAG" in
+            *-preview.*) SOURCE_BRANCH=preview ;;
+            *) SOURCE_BRANCH=main ;;
+          esac
           TAG_SHA="$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")" \
             || { echo "$RELEASE_TAG is not a tag."; exit 1; }
-          git merge-base --is-ancestor "$TAG_SHA" origin/main \
-            || { echo "Tag $RELEASE_TAG is not on main. Merge the release commit to main, then tag it."; exit 1; }
+          git merge-base --is-ancestor "$TAG_SHA" "origin/$SOURCE_BRANCH" \
+            || { echo "Tag $RELEASE_TAG is not on $SOURCE_BRANCH. Merge the release commit to $SOURCE_BRANCH, then tag it."; exit 1; }
           echo "sha=$TAG_SHA" >> "$GITHUB_OUTPUT"
+          echo "branch=$SOURCE_BRANCH" >> "$GITHUB_OUTPUT"
 
       - name: Check the tag matches MARKETING_VERSION
         run: |
+          # A preview tag carries the app version it previews: v1.6.0-preview.2 builds 1.6.0.
           VERSION="${RELEASE_TAG#v}"
+          VERSION="${VERSION%-preview.*}"
           grep -q "MARKETING_VERSION: \"${VERSION}\"" project.yml \
             || { echo "Tag ${RELEASE_TAG} does not match MARKETING_VERSION in project.yml"; exit 1; }
 
@@ -82,7 +93,7 @@ jobs:
 
       - name: Validate immutable release source
         run: |
-          [[ "$RELEASE_TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+          [[ "$RELEASE_TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-preview\.[0-9]+)?$ ]] \
             || { echo "Invalid release tag: $RELEASE_TAG"; exit 1; }
           TAG_SHA="$(git rev-list -n 1 "$RELEASE_TAG")"
           [ -n "$TAG_SHA" ] && [ "$TAG_SHA" = "$(git rev-parse HEAD)" ] \
@@ -93,17 +104,17 @@ jobs:
           VERIFIED_SHA: ${{ needs.verify-source.outputs.sha }}
         run: |
           [ -n "$VERIFIED_SHA" ] && [ "$VERIFIED_SHA" = "$(git rev-parse HEAD)" ] \
-            || { echo "Checkout does not match the commit verified on main for $RELEASE_TAG"; exit 1; }
+            || { echo "Checkout does not match the commit verified for $RELEASE_TAG"; exit 1; }
 
       - name: Load current release tooling for manual recovery
         if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          SOURCE_BRANCH: ${{ needs.verify-source.outputs.branch }}
         run: |
           # Record substituted tooling so readers can identify the inputs to a recovered release.
           RECOVERY_BLOB="$(
-            gh api "repos/$GITHUB_REPOSITORY/contents/scripts/build_dmg.sh?ref=$DEFAULT_BRANCH" \
+            gh api "repos/$GITHUB_REPOSITORY/contents/scripts/build_dmg.sh?ref=$SOURCE_BRANCH" \
               --jq .sha
           )"
           case "$RECOVERY_BLOB" in
@@ -119,7 +130,7 @@ jobs:
             echo "## Release tooling substitution"
             echo ""
             echo "- Tag under build: \`$RELEASE_TAG\`"
-            echo "- \`scripts/build_dmg.sh\` replaced from: \`$DEFAULT_BRANCH\`"
+            echo "- \`scripts/build_dmg.sh\` replaced from: \`$SOURCE_BRANCH\`"
             echo "- Substituted blob: \`$RECOVERY_BLOB\`"
             echo ""
             echo "This artifact was built with recovery tooling, not the tag's own script."
@@ -127,7 +138,9 @@ jobs:
 
       - name: Check the tag matches MARKETING_VERSION
         run: |
+          # A preview tag carries the app version it previews: v1.6.0-preview.2 builds 1.6.0.
           VERSION="${RELEASE_TAG#v}"
+          VERSION="${VERSION%-preview.*}"
           grep -q "MARKETING_VERSION: \"${VERSION}\"" project.yml \
             || { echo "Tag ${RELEASE_TAG} does not match MARKETING_VERSION in project.yml"; exit 1; }
           echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
@@ -210,8 +223,13 @@ jobs:
         run: |
           # OpenSSF Scorecard checks the published assets for the attestation bundle.
           cp "$PROVENANCE_BUNDLE" "build/dist/Yank-$VERSION.intoto.jsonl"
+          PREVIEW_ARGS=()
+          case "$RELEASE_TAG" in
+            *-preview.*) PREVIEW_ARGS=(--prerelease --latest=false) ;;
+          esac
           gh release create "$RELEASE_TAG" \
-            --title "Yank $VERSION" \
+            --title "Yank ${RELEASE_TAG#v}" \
+            "${PREVIEW_ARGS[@]}" \
             --notes-file "$RELEASE_NOTES_FILE" \
             "build/dist/Yank-$VERSION.intoto.jsonl" \
             build/dist/Yank.dmg \
@@ -219,7 +237,9 @@ jobs:
             "build/dist/Yank-$VERSION-universal.zip" \
             "build/dist/Yank-$VERSION-universal.zip.sha256"
 
+      # Previews are pre-releases: the stable feed and the Homebrew cask never point at them.
       - name: Open updater feed PR
+        if: ${{ !contains(env.RELEASE_TAG, '-preview.') }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -289,6 +309,7 @@ jobs:
             || echo "Auto-merge could not be enabled; merge $PR_URL manually."
 
       - name: Open Homebrew cask PR
+        if: ${{ !contains(env.RELEASE_TAG, '-preview.') }}
         env:
           GH_TOKEN: ${{ secrets.TAP_PUSH_TOKEN }}
         run: |
