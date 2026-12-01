@@ -329,7 +329,7 @@ struct YankSettingsView: View {
                 YankSettingsRow(.appLockTimeout) {
                     Picker(LauncherSetting.appLockTimeout.name, selection: Binding(
                         get: { settings.appLockTimeout },
-                        set: settings.setAppLockTimeout
+                        set: { settings.setAppLockTimeout($0) }
                     )) {
                         ForEach(AppLockTimeout.allCases) { choice in
                             Text(choice.label).tag(choice)
