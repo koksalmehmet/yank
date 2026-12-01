@@ -25,10 +25,10 @@ jobs:
     steps:
       - name: Require main
         run: |
-          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
-            echo "TestFlight promotion is restricted to main." >&2
-            exit 1
-          fi
+          case "$GITHUB_REF" in
+            refs/heads/main|refs/heads/preview) ;;
+            *) echo "TestFlight promotion is restricted to main and preview." >&2; exit 1 ;;
+          esac
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,7 +58,7 @@ jobs:
   promote:
     name: Sign and promote to TestFlight
     needs: verify
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/preview'
     runs-on: macos-26
     environment:
       name: testflight
@@ -84,10 +84,10 @@ jobs:
 
       - name: Re-check release source
         run: |
-          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
-            echo "TestFlight promotion is restricted to main." >&2
-            exit 1
-          fi
+          case "$GITHUB_REF" in
+            refs/heads/main|refs/heads/preview) ;;
+            *) echo "TestFlight promotion is restricted to main and preview." >&2; exit 1 ;;
+          esac
           if [ "$GITHUB_SHA" != "${{ github.sha }}" ]; then
             echo "Checked-out commit does not match the dispatched commit." >&2
             exit 1

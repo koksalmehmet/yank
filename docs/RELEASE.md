@@ -22,8 +22,23 @@ workflow stops at its first job and nothing is built. Approve exactly one run pe
 version. A run nobody approves expires after 30 days and leaves a tag with no release;
 see [Protect the release environment](#protect-the-release-environment) for what to do
 with it. To recover a failed run for an existing tag, use Actions → Release → Run
-workflow with the branch set to `main` and the tag name; a dispatch from any other
-branch is rejected.
+workflow with the branch set to `main` (or `preview` for a preview tag) and the tag name;
+a dispatch from any other branch is rejected.
+
+## Previews
+
+Preview versions are built from the protected `preview` branch, which merges into `main`
+when the version becomes stable. A preview tag names the version it previews and a
+number: `v1.6.0-preview.1`, `v1.6.0-preview.2`. `MARKETING_VERSION` stays `1.6.0`, because
+Apple accepts only three numbers there, and `CHANGELOG.md` needs a section named after
+the full tag, for example `## [1.6.0-preview.1] - 2026-12-02`.
+
+The release workflow decides the channel from the tag alone. A preview tag must be on
+`preview` and is published as a GitHub pre-release that is never marked latest, so the
+website's download link, the in-app updater and the Homebrew cask keep pointing at the
+last stable version; the updater feed and cask pull requests are skipped. Any other tag
+must be on `main`. TestFlight runs from either branch, and App Store Connect numbers the
+builds, so previews and stable builds never collide.
 
 ## CloudKit schema
 
@@ -103,8 +118,8 @@ The macOS archive and export both use the preinstalled Developer ID certificate 
 provisioning profile. Release CI must not create ephemeral Apple Development certificates;
 they are unnecessary for Developer ID distribution and can exhaust Apple's certificate quota.
 
-`ci.yml` runs `swift test` and unsigned macOS and iOS builds on pushes to `main`
-and pull requests targeting `main`.
+`ci.yml` runs `swift test` and unsigned macOS and iOS builds on pushes to `main` and
+`preview` and on pull requests targeting either.
 Before publishing a signed macOS artifact, verify its effective entitlements select CloudKit
 `Production` and APNs `production`; a signed Debug diagnostic build must select CloudKit
 `Development` and APNs `development`.
@@ -157,9 +172,10 @@ without reviewers if a workflow references it.
 
 1. Create the `release` environment (Settings → Environments). Add the owner as required
    reviewer and leave "Prevent self-review" off while the owner is the only maintainer.
-   Under deployment rules choose "Selected branches and tags" and add the branch `main`
-   and the tags `v[0-9]*` and `[0-9]*`. A tag run has `GITHUB_REF=refs/tags/...` and a
-   recovery dispatch has `refs/heads/main`, so both kinds are needed. If GitHub rejects a
+   Under deployment rules choose "Selected branches and tags" and add the branches `main`
+   and `preview` and the tags `v[0-9]*` and `[0-9]*`. A tag run has
+   `GITHUB_REF=refs/tags/...` and a recovery dispatch has `refs/heads/main` or
+   `refs/heads/preview`, so both kinds are needed. If GitHub rejects a
    tag pattern, widen to `v*` and `*`; the workflow's strict tag check still applies.
 2. Add the eight secrets from the table above to the `release` environment. Add
    `ASC_KEY_B64`, `ASC_KEY_ID` and `ASC_ISSUER_ID` to the `testflight` environment as well.
@@ -192,7 +208,7 @@ by hand.
 
 ## TestFlight promotion
 
-The `TestFlight` workflow is a manual, `main`-only release path. It reruns the
+The `TestFlight` workflow is a manual release path that runs only from `main` or `preview`. It reruns the
 package, generated-project, macOS, and iOS simulator gates before its protected
 job can read Apple credentials. It then selects the next build number from live
 App Store Connect data, archives the app and validates the exported IPA, then uploads
@@ -214,7 +230,7 @@ uploaded by that run to `TESTFLIGHT_EXTERNAL_GROUP_ID` and submits it to Beta Ap
 Review; the run fails if that review does not reach `WAITING_FOR_REVIEW`,
 `IN_REVIEW`, or `APPROVED`. The job summary records the verified group assignments and any review state.
 
-Configure a GitHub environment named `testflight`, restrict it to `main`, and
+Configure a GitHub environment named `testflight`, restrict it to `main` and `preview`, and
 add a required reviewer when the repository plan supports that protection.
 Store only the dedicated TestFlight key in this environment:
 
