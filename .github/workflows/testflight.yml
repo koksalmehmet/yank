@@ -104,8 +104,6 @@ jobs:
           case "$TESTFLIGHT_INTERNAL_GROUP_ID" in
             *[!A-Za-z0-9-]*|"") echo "TESTFLIGHT_INTERNAL_GROUP_ID is invalid." >&2; exit 1 ;;
           esac
-          # Only an external promotion needs the external group, so an internal-only
-          # dispatch must not fail on a repository that has never configured one.
           if [ "$PROMOTE_EXTERNAL" = "true" ]; then
             case "$TESTFLIGHT_EXTERNAL_GROUP_ID" in
               *[!A-Za-z0-9-]*|"") echo "TESTFLIGHT_EXTERNAL_GROUP_ID is invalid." >&2; exit 1 ;;
@@ -167,9 +165,7 @@ jobs:
           } >> "$GITHUB_ENV"
           echo "Selected Yank ${MARKETING_VERSION} (${BUILD_NUMBER})."
 
-      # Each runner starts with an empty keychain. Without a stored identity, automatic
-      # signing creates a new Apple Development certificate on every run, and the team
-      # soon reaches Apple's certificate limit.
+      # Reuse the development certificate to stay within Apple's certificate quota.
       - name: Import reusable development certificate
         env:
           IOS_DEVELOPMENT_CERTIFICATE_P12_B64: ${{ secrets.IOS_DEVELOPMENT_CERTIFICATE_P12_B64 }}
@@ -358,8 +354,6 @@ jobs:
 
       - name: Record non-secret promotion evidence
         run: |
-          # The summary is release evidence, so it must name the rungs this run
-          # actually climbed rather than a fixed promotion shape.
           {
             echo "## TestFlight promotion"
             echo ""

@@ -302,7 +302,6 @@ relationship_has_build_from_json() {
     jq -e --arg build "$build_id" 'any(.data[]; .id == $build)' "$json_file" >/dev/null
 }
 
-# Prints Apple's reasons for a failed request, one per line.
 api_errors_from_json() {
     jq -er '
         [.errors[]? | "\(.status // "unknown status") \(.code // "unknown code"): \(.detail // .title // "no detail")"]

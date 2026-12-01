@@ -13,21 +13,21 @@ body:
     attributes:
       label: Platform
       multiple: true
-      options: [Mac, iPhone, iPad]
+      options: [Mac, iPhone, iPad, Android, Windows, Linux, Web]
     validations:
       required: true
   - type: input
     id: versions
     attributes:
-      label: Yank and OS version
+      label: Yank and OS or browser version
       placeholder: Yank 1.2.0 on macOS 26.1
     validations:
       required: true
   - type: dropdown
     id: sync
     attributes:
-      label: iCloud sync
-      options: ["Off", "On, one device", "On, several devices"]
+      label: Sync
+      options: ["Off", "iCloud, one device", "iCloud, several devices", "Self-hosted server, one device", "Self-hosted server, several devices"]
     validations:
       required: true
   - type: textarea

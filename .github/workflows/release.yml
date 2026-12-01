@@ -1,9 +1,6 @@
 name: Release
 
-# Pushing a version tag builds, signs, and notarizes the DMG + updater ZIP,
-# publishes the GitHub release, opens an updater-feed PR for releases.json,
-# and bumps the Homebrew cask. Secrets required — see
-# docs/RELEASE.md.
+# See docs/RELEASE.md for signing requirements and recovery.
 
 on:
   workflow_dispatch:
@@ -24,7 +21,7 @@ env:
   RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
 
 jobs:
-  # Secret-free gate: fails a bad tag before the protected job asks a reviewer for approval.
+  # Verify the tag before requesting access to signing secrets.
   verify-source:
     name: Verify release source
     runs-on: macos-26
@@ -74,7 +71,6 @@ jobs:
       deployment: true
     permissions:
       contents: write
-      # Sign build provenance for the published downloads.
       id-token: write
       attestations: write
       pull-requests: write
@@ -105,9 +101,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          # This deliberately steps outside the immutable-tag guarantee above: recovery needs
-          # today's build script, not the tag's. Record exactly which blob was substituted so
-          # the resulting signed artifact's provenance stays auditable.
+          # Record substituted tooling so readers can identify the inputs to a recovered release.
           RECOVERY_BLOB="$(
             gh api "repos/$GITHUB_REPOSITORY/contents/scripts/build_dmg.sh?ref=$DEFAULT_BRANCH" \
               --jq .sha
@@ -214,8 +208,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PROVENANCE_BUNDLE: ${{ steps.attest.outputs.bundle-path }}
         run: |
-          # Ship the attestation bundle as a release asset so OpenSSF Scorecard
-          # (Signed-Releases) and users can find the provenance.
+          # OpenSSF Scorecard checks the published assets for the attestation bundle.
           cp "$PROVENANCE_BUNDLE" "build/dist/Yank-$VERSION.intoto.jsonl"
           gh release create "$RELEASE_TAG" \
             --title "Yank $VERSION" \

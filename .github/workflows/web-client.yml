@@ -1,0 +1,242 @@
+name: Web Client
+
+on:
+  push:
+    tags:
+      - "web-v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-client-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build static web client
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      sums_sha256: ${{ steps.package.outputs.sums_sha256 }}
+      archive_sha256: ${{ steps.package.outputs.archive_sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Validate release tag and source commit
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+          TAG_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$TAG_NAME" =~ ^web-v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9]+)?$ ]] \
+            || { echo "Invalid web client tag: $TAG_NAME" >&2; exit 1; }
+          DEFAULT_BRANCH="$(gh api "repos/${GITHUB_REPOSITORY}" --jq .default_branch)"
+          git fetch --no-tags origin "refs/heads/${DEFAULT_BRANCH}:refs/remotes/origin/${DEFAULT_BRANCH}"
+          git merge-base --is-ancestor "$TAG_SHA" "refs/remotes/origin/${DEFAULT_BRANCH}" \
+            || { echo "Tag ${TAG_NAME} (${TAG_SHA}) is not on ${DEFAULT_BRANCH}." >&2; exit 1; }
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies and build static client
+        working-directory: web
+        run: |
+          npm ci
+          npx ng build
+
+      - name: Package static output and compute digests
+        id: package
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          mkdir -p artifact-stage/release-assets artifact-stage/site
+          cp -R web/dist/browser/. artifact-stage/site/
+          cp artifact-stage/site/index.html artifact-stage/site/404.html
+          (
+            cd artifact-stage/site
+            LC_ALL=C find . -type f -print \
+              | sed 's|^\./||' \
+              | LC_ALL=C sort \
+              | xargs sha256sum
+          ) > artifact-stage/release-assets/SHA256SUMS
+          tar -czf "artifact-stage/release-assets/yank-${TAG_NAME}.tar.gz" \
+            -C artifact-stage/site .
+          SUMS_SHA="$(sha256sum artifact-stage/release-assets/SHA256SUMS | awk '{print $1}')"
+          ARCHIVE_SHA="$(sha256sum "artifact-stage/release-assets/yank-${TAG_NAME}.tar.gz" | awk '{print $1}')"
+          printf 'sums_sha256=%s\n' "$SUMS_SHA" >> "$GITHUB_OUTPUT"
+          printf 'archive_sha256=%s\n' "$ARCHIVE_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-client-build
+          path: artifact-stage
+          if-no-files-found: error
+
+  release:
+    name: Attest and publish GitHub release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download build artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web-client-build
+          path: build-artifact
+
+      - name: Verify build artifact digests
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+          EXPECTED_SUMS_SHA: ${{ needs.build.outputs.sums_sha256 }}
+          EXPECTED_ARCHIVE_SHA: ${{ needs.build.outputs.archive_sha256 }}
+        run: |
+          printf '%s  build-artifact/release-assets/SHA256SUMS\n' "$EXPECTED_SUMS_SHA" | sha256sum -c -
+          printf '%s  build-artifact/release-assets/yank-%s.tar.gz\n' "$EXPECTED_ARCHIVE_SHA" "$TAG_NAME" | sha256sum -c -
+          (
+            cd build-artifact/site
+            sha256sum -c ../release-assets/SHA256SUMS
+            ACTUAL_COUNT="$(find . -type f | wc -l | tr -d ' ')"
+            EXPECTED_COUNT="$(wc -l < ../release-assets/SHA256SUMS | tr -d ' ')"
+            [ "$ACTUAL_COUNT" = "$EXPECTED_COUNT" ] || { echo "Unexpected extra files in site artifact." >&2; exit 1; }
+          )
+          mkdir -p verify-tar
+          tar -xzf "build-artifact/release-assets/yank-${TAG_NAME}.tar.gz" -C verify-tar
+          (
+            cd verify-tar
+            sha256sum -c ../build-artifact/release-assets/SHA256SUMS
+            ACTUAL_COUNT="$(find . -type f | wc -l | tr -d ' ')"
+            EXPECTED_COUNT="$(wc -l < ../build-artifact/release-assets/SHA256SUMS | tr -d ' ')"
+            [ "$ACTUAL_COUNT" = "$EXPECTED_COUNT" ] || { echo "Unexpected extra files in release archive." >&2; exit 1; }
+          )
+
+      - name: Attest build provenance
+        id: attest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            build-artifact/release-assets/SHA256SUMS
+            build-artifact/release-assets/yank-${{ github.ref_name }}.tar.gz
+            build-artifact/site/index.html
+            build-artifact/site/*.js
+            build-artifact/site/*.css
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_name }}
+          PROVENANCE_BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          cp "$PROVENANCE_BUNDLE" "build-artifact/release-assets/yank-${TAG_NAME}.intoto.jsonl"
+          gh release create "$TAG_NAME" \
+            --title "Yank Web Client ${TAG_NAME#web-}" \
+            --notes "Standalone static web client build for ${TAG_NAME}. Verify files against \`SHA256SUMS\` and the build provenance attestation (pinned to this workflow and tag)." \
+            build-artifact/release-assets/SHA256SUMS \
+            "build-artifact/release-assets/yank-${TAG_NAME}.tar.gz" \
+            "build-artifact/release-assets/yank-${TAG_NAME}.intoto.jsonl"
+
+  deploy:
+    name: Deploy to dedicated GitHub Pages origin
+    needs: [build, release]
+    if: ${{ vars.WEB_CLIENT_ORIGIN != '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Download build artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web-client-build
+          path: build-artifact
+
+      - name: Verify build artifact digests
+        env:
+          EXPECTED_SUMS_SHA: ${{ needs.build.outputs.sums_sha256 }}
+        run: |
+          printf '%s  build-artifact/release-assets/SHA256SUMS\n' "$EXPECTED_SUMS_SHA" | sha256sum -c -
+          (
+            cd build-artifact/site
+            sha256sum -c ../release-assets/SHA256SUMS
+            ACTUAL_COUNT="$(find . -type f | wc -l | tr -d ' ')"
+            EXPECTED_COUNT="$(wc -l < ../release-assets/SHA256SUMS | tr -d ' ')"
+            [ "$ACTUAL_COUNT" = "$EXPECTED_COUNT" ] || { echo "Unexpected extra files in site artifact." >&2; exit 1; }
+          )
+
+      - name: Configure GitHub Pages
+        id: pages
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+
+      - name: Verify dedicated HTTPS custom origin and root path
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_ORIGIN: ${{ vars.WEB_CLIENT_ORIGIN }}
+          PAGES_ORIGIN: ${{ steps.pages.outputs.origin }}
+          PAGES_BASE_PATH: ${{ steps.pages.outputs.base_path }}
+        run: |
+          [[ "$EXPECTED_ORIGIN" =~ ^https://[A-Za-z0-9.-]+$ ]] \
+            || { echo "WEB_CLIENT_ORIGIN must be an https:// origin without path: $EXPECTED_ORIGIN" >&2; exit 1; }
+          EXPECTED_HOST="${EXPECTED_ORIGIN#https://}"
+          [[ "$EXPECTED_HOST" != *.github.io ]] \
+            || { echo "Refusing to deploy to shared github.io origin: $EXPECTED_HOST" >&2; exit 1; }
+          [ "$PAGES_ORIGIN" = "$EXPECTED_ORIGIN" ] \
+            || { echo "Pages origin (${PAGES_ORIGIN}) does not match WEB_CLIENT_ORIGIN (${EXPECTED_ORIGIN})." >&2; exit 1; }
+          [ -z "$PAGES_BASE_PATH" ] \
+            || { echo "Pages base_path must be empty (site root), got: ${PAGES_BASE_PATH}" >&2; exit 1; }
+          PAGES_JSON="$(gh api "repos/${GITHUB_REPOSITORY}/pages")"
+          ACTUAL_CNAME="$(printf '%s' "$PAGES_JSON" | jq -r '.cname // ""')"
+          HTTPS_ENFORCED="$(printf '%s' "$PAGES_JSON" | jq -r '.https_enforced // false')"
+          [ "$ACTUAL_CNAME" = "$EXPECTED_HOST" ] \
+            || { echo "Pages custom domain (${ACTUAL_CNAME}) does not match ${EXPECTED_HOST}." >&2; exit 1; }
+          [ "$HTTPS_ENFORCED" = "true" ] \
+            || { echo "Pages HTTPS enforcement must be enabled for ${EXPECTED_HOST}." >&2; exit 1; }
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: build-artifact/site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+      - name: Verify live origin, fallback, and HTTP security headers
+        env:
+          EXPECTED_ORIGIN: ${{ vars.WEB_CLIENT_ORIGIN }}
+          DEPLOYED_URL: ${{ steps.deployment.outputs.page_url }}
+        run: |
+          NORMALIZED_DEPLOYED="${DEPLOYED_URL%/}"
+          [ "$NORMALIZED_DEPLOYED" = "$EXPECTED_ORIGIN" ] \
+            || { echo "Deployed URL (${DEPLOYED_URL}) does not match ${EXPECTED_ORIGIN}." >&2; exit 1; }
+          check_url() {
+            local target="$1"
+            local headers_file="$2"
+            local body_file="$3"
+            curl -fsS --max-redirs 0 -D "$headers_file" "$target" -o "$body_file" || {
+              # Share fallback on GitHub Pages returns 404 with 404.html body.
+              curl -sS --max-redirs 0 -D "$headers_file" "$target" -o "$body_file"
+            }
+            grep -qiE '^content-security-policy:.*frame-ancestors[[:space:]]+'\''none'\''' "$headers_file" \
+              || { echo "Missing HTTP Content-Security-Policy frame-ancestors 'none' on ${target}" >&2; exit 1; }
+            grep -qiE '^x-content-type-options:[[:space:]]*nosniff' "$headers_file" \
+              || { echo "Missing HTTP X-Content-Type-Options: nosniff on ${target}" >&2; exit 1; }
+          }
+          check_url "${EXPECTED_ORIGIN}/" root.headers root.html
+          check_url "${EXPECTED_ORIGIN}/s/fallback-check" fallback.headers fallback.html
+          EXPECTED_INDEX_SHA="$(awk '$2 == "index.html" {print $1}' build-artifact/release-assets/SHA256SUMS)"
+          printf '%s  root.html\n' "$EXPECTED_INDEX_SHA" | sha256sum -c -
+          printf '%s  fallback.html\n' "$EXPECTED_INDEX_SHA" | sha256sum -c -
