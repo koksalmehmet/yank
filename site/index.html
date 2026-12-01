@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Yank — clipboard history for Mac and iPhone</title>
+<meta name="description" content="Yank keeps your clipboard history on your Mac, iPhone and iPad, searchable and private. Free and open source.">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+<link rel="icon" href="img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="./" aria-label="Yank home">
+    <svg width="22" height="22" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M14.75 7H16a2.75 2.75 0 0 1 2.75 2.75V16A2.75 2.75 0 0 1 16 18.75H9.75A2.75 2.75 0 0 1 7 16v-1.25" />
+      <rect x="1.25" y="1.25" width="12" height="12" rx="3" />
+      <path class="arrow" d="M10 10 4.75 4.75m0 0h4m-4 0v4" stroke-width="2" />
+    </svg>
+    <span class="wordmark">Yank<span class="dot">.</span></span>
+  </a>
+  <nav aria-label="Site">
+    <a href="https://github.com/koksalmehmet/yank">GitHub</a>
+  </nav>
+</header>
+
+<main>
+  <section class="hero">
+    <div class="stage" aria-hidden="true">
+      <div class="clips">
+        <div class="clip c1"><span class="kind">Text</span>Thanks for getting in touch</div>
+        <div class="clip c2"><span class="kind">Colour</span><span class="swatch"></span>#FBBF24</div>
+        <div class="clip c3"><span class="kind">Link</span>github.com/koksalmehmet/yank</div>
+        <div class="clip c4"><span class="kind">Code</span>git push origin main</div>
+      </div>
+      <picture>
+        <source srcset="img/icon-dark.svg" media="(prefers-color-scheme: dark)">
+        <img class="icon" src="img/icon-light.svg" width="168" height="168" alt="">
+      </picture>
+    </div>
+    <h1>Everything you copied, one keystroke away.</h1>
+    <p class="lede">Yank keeps your clipboard history on your Mac, iPhone and iPad, searchable and private. Free and open source.</p>
+    <div class="actions">
+      <a class="button primary" href="https://github.com/koksalmehmet/yank/releases/latest">Download for Mac</a>
+      <a class="button" href="https://apps.apple.com/app/id6791990020">iPhone and iPad</a>
+    </div>
+    <p class="install"><code>brew install --cask koksalmehmet/tap/yank</code></p>
+  </section>
+
+  <section class="features" aria-labelledby="h-features">
+    <h2 id="h-features" class="visually-hidden">What Yank does</h2>
+    <article class="tile">
+      <div class="art keys" aria-hidden="true"><kbd>⇧</kbd><kbd>⌘</kbd><kbd>V</kbd></div>
+      <h3>Clipboard history</h3>
+      <p>Text, links, rich text, images and screenshots, searchable on the device. Yank skips copies marked as secret and, on the Mac, known password managers.</p>
+    </article>
+    <article class="tile">
+      <div class="art expand" aria-hidden="true">
+        <span class="typed">;sig</span>
+        <span class="arrow-right">→</span>
+        <span class="result">Best regards,<br>Deniz</span>
+      </div>
+      <h3>Snippets and quicklinks <span class="tag">Preview</span></h3>
+      <p>Save text you type again and again, give it a keyword, and paste it anywhere. Quicklinks open a site or a search in one step.</p>
+    </article>
+    <article class="tile">
+      <div class="art bar" aria-hidden="true">
+        <span class="search">128 × 1.21 <span class="answer">= 154.88</span></span>
+        <span class="hint"><kbd>⌘</kbd><kbd>K</kbd></span>
+      </div>
+      <h3>Launcher <span class="tag">Preview</span></h3>
+      <p>Open apps and files, run commands, calculate and convert, all from one search bar on the Mac.</p>
+    </article>
+  </section>
+
+  <section class="split">
+    <div>
+      <h2>On iPhone and iPad too</h2>
+      <p>Copy on one device and find it on the other through iCloud. The Yank keyboard brings your clips into any app. Snippets, quicklinks and a pinned-clips widget come to iPhone in the preview.</p>
+    </div>
+    <div>
+      <h2>Your data stays yours</h2>
+      <p>Clips stay on your device. Sync is off until you turn it on: choose iCloud between your Apple devices, or run your own server <span class="tag">Preview</span>, which only ever receives content encrypted on your device.</p>
+      <p class="links"><a href="https://github.com/koksalmehmet/yank/blob/main/PRIVACY.md">Privacy policy</a> <a href="https://github.com/koksalmehmet/yank/blob/main/server/README.md">Run your own sync server</a></p>
+    </div>
+  </section>
+
+  <section class="platforms" aria-labelledby="h-platforms">
+    <h2 id="h-platforms">Where Yank runs</h2>
+    <table>
+      <tbody>
+        <tr><th scope="row">Mac</th><td>macOS 14 or later, Apple silicon and Intel</td><td><a href="https://github.com/koksalmehmet/yank/releases/latest">Download</a></td></tr>
+        <tr><th scope="row">iPhone and iPad</th><td>iOS 17 or later</td><td><a href="https://apps.apple.com/app/id6791990020">Get it</a></td></tr>
+        <tr><th scope="row">Web, Android, Windows, Linux</th><td>Preview</td><td><a href="https://github.com/koksalmehmet/yank">Source</a></td></tr>
+      </tbody>
+    </table>
+    <p class="note">The preview is not available for download yet. Its source code is on GitHub.</p>
+  </section>
+</main>
+
+<footer class="bottom">
+  <a href="https://github.com/koksalmehmet/yank/blob/main/PRIVACY.md">Privacy</a>
+  <a href="https://github.com/koksalmehmet/yank/blob/main/SECURITY.md">Security</a>
+  <a href="https://github.com/koksalmehmet/yank/blob/main/SUPPORT.md">Support</a>
+  <a href="https://github.com/koksalmehmet/yank/blob/main/LICENSE">MIT License</a>
+</footer>
+</body>
+</html>
