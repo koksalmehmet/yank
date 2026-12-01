@@ -21,7 +21,8 @@ Releases up to and including 1.5.0 were published under the MIT License and rema
 available under it. Code that originates from Buffer remains copyright its authors and
 available under the MIT License, whose copyright and permission notice is reproduced in
 full at the end of this file as that license requires. Changes made after release 1.5.0
-are licensed under AGPL-3.0-only.
+are licensed under AGPL-3.0-only. Source files that still contain code from Buffer name
+its authors in their SPDX headers and carry the licence expression AGPL-3.0-only AND MIT.
 Portions of this software remain copyright their respective authors as recorded in
 the project's Git history.
 
