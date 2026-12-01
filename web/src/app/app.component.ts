@@ -1,0 +1,58 @@
+import { Component, ViewEncapsulation, effect, inject, untracked } from '@angular/core';
+import { Router, RouterOutlet } from '@angular/router';
+import { AuthService } from './services/auth.service';
+import { ClipStoreService } from './services/clip-store.service';
+import { LibraryStoreService } from './services/library-store.service';
+
+function isEmbeddedInFrame(): boolean {
+  try {
+    return window.top !== window.self;
+  } catch {
+    return true;
+  }
+}
+
+@Component({
+  selector: 'yank-root',
+  standalone: true,
+  imports: [RouterOutlet],
+  encapsulation: ViewEncapsulation.None,
+  template: `
+    @if (embeddedInFrame) {
+      <div class="auth-shell">
+        <main class="auth-panel" aria-label="Open in a browser tab">
+          <h1 class="trust-heading">Open Yank in its own browser tab</h1>
+          <p class="helper-text">Yank does not run inside an embedded frame.</p>
+        </main>
+      </div>
+    } @else {
+      <router-outlet />
+    }
+  `,
+})
+export class AppComponent {
+  private readonly auth = inject(AuthService);
+  private readonly clips = inject(ClipStoreService);
+  private readonly libraries = inject(LibraryStoreService);
+  private readonly router = inject(Router);
+  private wasSignedIn = false;
+
+  readonly embeddedInFrame = isEmbeddedInFrame();
+
+  constructor() {
+    effect(() => {
+      const signedIn = this.auth.isSignedIn();
+      if (this.wasSignedIn && !signedIn) {
+        untracked(() => {
+          this.clips.stopSync();
+          this.libraries.clear();
+          const url = this.router.url;
+          if (!url.startsWith('/signin') && !url.startsWith('/s')) {
+            void this.router.navigateByUrl('/signin');
+          }
+        });
+      }
+      this.wasSignedIn = signedIn;
+    });
+  }
+}

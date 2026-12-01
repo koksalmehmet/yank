@@ -1,0 +1,16 @@
+**
+!go.mod
+!go.sum
+!cmd/
+!cmd/yank-sync/
+!cmd/yank-sync/*.go
+!cmd/yank-relay/
+!cmd/yank-relay/*.go
+!cmd/yank-send/
+!cmd/yank-send/*.go
+!internal/
+!internal/syncserver/
+!internal/syncserver/*.go
+!internal/relay/
+!internal/relay/*.go
+**/*_test.go
