@@ -275,7 +275,8 @@ public actor SyncAccountCoordinator {
         do {
             try await access.client.createAccount(access.keys, name: pending.profile.name, enrollment: .token(enrollmentToken))
         }
-        catch let error where !mayExist && [.badRequest, .forbidden, .invalidRequest].contains(error) {
+        catch {
+            guard !mayExist, [.badRequest, .forbidden, .invalidRequest].contains(error) else { throw error }
             try save { $0.setupCreationMayHaveRun = false }
             try await discardSetup(pending)
             throw error
