@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 use crate::sync::crypto::{ID_SIZE, random_bytes};
 use serde::{Deserialize, Serialize};
 use std::fs;

@@ -40,7 +40,7 @@ targets:
         LSUIElement: true
         NSAppleEventsUsageDescription: Yank uses Automation to list and run your shortcuts, list and switch browser tabs, empty the Trash, restart, shut down, or log out.
         NSCalendarsFullAccessUsageDescription: Yank shows your upcoming meetings when you ask for them.
-        NSHumanReadableCopyright: Copyright © 2026. All rights reserved.
+        NSHumanReadableCopyright: Copyright © 2026 koksalmehmet. Licensed under AGPL-3.0.
         NSPrincipalClass: NSApplication
         NSRemindersFullAccessUsageDescription: Yank adds the reminders you type.
         NSScreenCaptureUsageDescription: Yank uses Screen Recording to recognize text in a screen area you select and to capture a window you choose for Ask About the Screen. When Hide Secrets is off and you use a remote AI provider, that window image is sent to your configured provider.

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 use crate::app::AppContext;
 use crate::portal::PortalShortcutsStatus;
 use crate::ui::{animated_tick_widget, app_icon_widget, key_cap_group, wordmark_widget};

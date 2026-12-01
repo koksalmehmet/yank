@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { Injectable, computed, signal } from '@angular/core';
 
 const SERVER_ORIGIN_STORAGE_KEY = 'yank.syncServerOrigin';

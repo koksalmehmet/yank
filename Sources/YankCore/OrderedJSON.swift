@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 enum OrderedJSON {
     static func pretty(_ text: String, requiringObject: Bool = false) -> String? {
         var formatter = Formatter(input: Array(text.utf8))

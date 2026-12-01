@@ -8,6 +8,10 @@ and passes that section to `gh release create --notes-file`.
 
 ## [Unreleased]
 
+### Licence
+
+- Yank is now licensed under the GNU Affero General Public License, version 3 (AGPL-3.0-only). Releases up to 1.5.0 remain available under the MIT License. The Yank name and logo are covered by a separate trademark policy.
+
 ### Mac setup and settings
 
 - Set up the Yank and Clipboard keys in one window. Settings, sync pairing and updates open in the same window.

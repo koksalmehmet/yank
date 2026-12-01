@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 namespace Yank.Core;
 
 public sealed record EmojiEntry(string Glyph, string Name);

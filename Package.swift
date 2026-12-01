@@ -1,4 +1,7 @@
 // swift-tools-version:6.0
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import PackageDescription
 
 // Keep package targets under Sources so llbuild does not scan unrelated files and symlinks.

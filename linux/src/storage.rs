@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 use crate::config::{ensure_private_dir, set_private_file_permissions};
 use crate::sync::crypto::{FileDescriptor, ID_SIZE, random_bytes};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};

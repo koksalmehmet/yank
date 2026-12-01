@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Foundation
 
 /// A semantic feedback moment in Yank — *what happened*, not *how it feels*. Call sites speak in

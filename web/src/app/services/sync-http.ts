@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { RemoteRecord } from '../models/sync.models';
 
 function isRecord(value: unknown): value is Record<string, unknown> {

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { base64UrlDecode, base64UrlEncode, randomBytes, toBuffer, utf8Decode, utf8Encode } from '../crypto/bytes';
 import { sha256 } from '../crypto/primitives';
