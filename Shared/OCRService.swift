@@ -4,15 +4,12 @@ import os
 
 private let ocrLog = Logger(subsystem: "com.thepatientzero.yank", category: "ocr")
 
-/// On-device text recognition (Apple Vision), shared by macOS and iOS. Works on a
-/// `CGImage` — Sendable, so callers convert their platform image on their own actor
-/// and only the bitmap crosses into the recognition task.
+/// Convert platform images on their owning actor so only the Sendable CGImage crosses into recognition.
 final class OCRService: Sendable {
     static let shared = OCRService()
 
     private init() {}
 
-    /// Recognise text in a `CGImage`. Returns the joined lines, or nil if none found.
     func recognizeText(from cgImage: CGImage) async -> String? {
         await Task.detached(priority: .userInitiated) {
             await withCheckedContinuation { continuation in

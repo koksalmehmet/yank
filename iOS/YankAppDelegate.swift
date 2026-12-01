@@ -1,8 +1,7 @@
 import UIKit
+import UserNotifications
 
-/// Owns the finite UIKit execution window used to finish an iOS history checkpoint when
-/// the scene leaves the active state. The injected begin/end closures keep the lifecycle
-/// rules deterministic in tests while the app delegate supplies the real UIKit boundary.
+/// Holds a UIKit background task open while the app checkpoints history after leaving the foreground.
 @MainActor
 final class IOSHistoryBackgroundFlushCoordinator {
     static let taskName = "Yank history flush"
@@ -21,9 +20,7 @@ final class IOSHistoryBackgroundFlushCoordinator {
 
     private var operation: Operation?
 
-    /// Starts one owned flush. Repeated inactive/background callbacks coalesce into the
-    /// current operation; after it finishes, a later active → inactive transition may start
-    /// a fresh checkpoint.
+    /// Coalesce overlapping lifecycle callbacks into a single checkpoint.
     @discardableResult
     func flushWhenLeavingActive(
         beginBackgroundTask: BeginBackgroundTask,
@@ -42,8 +39,7 @@ final class IOSHistoryBackgroundFlushCoordinator {
         }
         operation.endBackgroundTask = endBackgroundTask
 
-        // Be balanced even if an injected/system boundary expires synchronously while
-        // `beginBackgroundTask` is returning.
+        // Balance the background task even if its expiration callback runs before registration returns.
         guard !operation.expired else {
             finish(operation.id)
             return false
@@ -53,7 +49,7 @@ final class IOSHistoryBackgroundFlushCoordinator {
             do {
                 try await flush()
             } catch is CancellationError {
-                // Expiration owns cancellation and has already closed the UIKit task.
+                // Expiration cancels the flush and has already ended the background task.
             } catch {
                 onFailure(error)
             }
@@ -84,15 +80,22 @@ final class IOSHistoryBackgroundFlushCoordinator {
 /// CloudKit silent pushes into the sync engine. Push delivery also needs the Push Notifications
 /// capability on the provisioning profile; without it the app still pulls on launch/foreground/local changes.
 @MainActor
-final class YankAppDelegate: NSObject, UIApplicationDelegate {
+final class YankAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     private static let cloudContainerID = "iCloud.com.thepatientzero.yank"
+    private static let serverWakeDeadline: Duration = .seconds(20)
+    private static var usesFixture: Bool {
+        #if DEBUG
+        if IOSLibraryFixture.current != nil { return true }
+        #endif
+        return DebugSyncSettings.usesFixture
+    }
     private let syncEnabledProvider: @MainActor () -> Bool
     private let historyFlushCoordinator = IOSHistoryBackgroundFlushCoordinator()
     private let privacyCover = IOSPrivacyCover()
-    /// Wired at launch from the app runtime, which needs no window, so a launch straight into a
-    /// background fetch can sync. Tests inject their own.
+    /// The runtime supplies this handler even when iOS launches the app for a push without opening a window.
     var remoteChangeHandler: (() async -> IOSSyncRunOutcome)?
     private var pendingRemoteChange: PendingRemoteChange?
+    private var isHandlingServerWake = false
 
     private struct PendingRemoteChange {
         let id: UUID
@@ -114,7 +117,9 @@ final class YankAppDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        guard !Self.usesFixture else { return true }
         privacyCover.startObserving()
+        UNUserNotificationCenter.current().delegate = self
         remoteChangeHandler = IOSAppRuntime.shared.remoteChangeHandler
         if syncEnabledProvider()
             && CloudContainerProvisioning.isProvisioned(for: Self.cloudContainerID) {
@@ -128,6 +133,15 @@ final class YankAppDelegate: NSObject, UIApplicationDelegate {
         didReceiveRemoteNotification userInfo: [AnyHashable: Any],
         fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
     ) {
+        guard !Self.usesFixture else {
+            completionHandler(.noData)
+            return
+        }
+        if !syncEnabledProvider(), let aps = userInfo["aps"] as? [String: Int],
+           aps == ["content-available": 1], userInfo[PushKeychain.payloadKey] == nil, userInfo["ck"] == nil {
+            handleServerWake(completionHandler)
+            return
+        }
         cancelPendingRemoteChange()
         guard syncEnabledProvider() else {
             completionHandler(.noData)
@@ -167,11 +181,59 @@ final class YankAppDelegate: NSObject, UIApplicationDelegate {
         )
     }
 
+    private func handleServerWake(_ completion: @escaping (UIBackgroundFetchResult) -> Void) {
+        guard pendingRemoteChange == nil, !isHandlingServerWake else { completion(.noData); return }
+        isHandlingServerWake = true
+        Task { @MainActor [weak self] in
+            let outcome = await withTaskGroup(of: IOSSyncRunOutcome.self) { group in
+                group.addTask { await IOSAppRuntime.shared.handleServerWake() }
+                group.addTask {
+                    do { try await Task.sleep(for: Self.serverWakeDeadline) }
+                    catch { return .noData }
+                    return .failed
+                }
+                let outcome = await group.next() ?? .failed
+                group.cancelAll()
+                await group.waitForAll()
+                return outcome
+            }
+            self?.isHandlingServerWake = false
+            completion(outcome.backgroundFetchResult)
+        }
+    }
+
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        guard !Self.usesFixture else { return }
+        IOSAppRuntime.shared.push.receivedDeviceToken(deviceToken)
+    }
+
     func application(
         _ application: UIApplication,
         didFailToRegisterForRemoteNotificationsWithError error: any Error
     ) {
         clipStoreLog.error("Could not register for remote notifications: \(error.localizedDescription, privacy: .public)")
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        guard await !Self.usesFixture, response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+              let id = response.notification.request.content.userInfo[PushKeychain.openKey] as? String else { return }
+        await IOSAppRuntime.shared.openSentClip(id)
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                            willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        let content = notification.request.content
+        let isFallbackBody = content.body == PushKeychain.fallback
+        guard content.userInfo[PushKeychain.openKey] != nil || isFallbackBody else { return [] }
+        return await MainActor.run {
+            guard !Self.usesFixture else { return [] }
+            let runtime = IOSAppRuntime.shared
+            guard runtime.settings.syncRoute == .yourServer, runtime.push.receivesClips else { return [] }
+            if (IOSAppLock.shared.isEnabled || IOSAppLock.shared.isLocked), !isFallbackBody {
+                return []
+            }
+            return [.banner, .list]
+        }
     }
 
     func disableRemoteChanges() {
@@ -218,8 +280,8 @@ final class YankAppDelegate: NSObject, UIApplicationDelegate {
     }
 
     private static func syncEnabledFromDefaults() -> Bool {
-        guard let defaults = AppGroupContext.live()?.defaults else { return false }
-        return defaults.object(forKey: SettingsKeys.syncEnabled) as? Bool ?? SettingsDefaults.syncEnabled
+        guard !usesFixture, let defaults = AppGroupContext.live()?.defaults else { return false }
+        return IOSSettings.storedSyncRoute(in: defaults) == .icloud
     }
 }
 

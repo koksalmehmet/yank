@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import Testing
 @testable import Yank
 
@@ -23,20 +24,25 @@ struct MenuBarIconStyleTests {
         #expect(image.accessibilityDescription == "Yank")
     }
 
-    @Test func plainIconWithAMarkKeepsTheMarkColor() {
+    @Test func attentionKeepsThePlainGlyphAsASystemTemplate() {
         let synced = HubController.glyph(for: state(.plain, syncProblem: true))
-        let paused = HubController.glyph(for: state(.plain, paused: true))
         let update = HubController.glyph(for: state(.plain, updateText: "Update available"))
 
-        #expect(!synced.isTemplate)
-        #expect(!paused.isTemplate)
-        #expect(!update.isTemplate)
+        #expect(synced.isTemplate)
+        #expect(update.isTemplate)
         #expect(synced.accessibilityDescription == "Yank, sync problem")
     }
 
-    @Test func colorIconIsNeverATemplate() {
+    @Test func pausedIconUsesTheOutlineTemplateInBothStyles() {
+        for style in MenuBarIconStyle.allCases {
+            let image = HubController.glyph(for: state(style, paused: true))
+            #expect(image.isTemplate)
+            #expect(image.accessibilityDescription == "Yank, capture paused")
+        }
+    }
+
+    @Test func readyColorIconIsNotATemplate() {
         #expect(!HubController.glyph(for: state(.color)).isTemplate)
-        #expect(!HubController.glyph(for: state(.color, paused: true)).isTemplate)
     }
 
     @Test func bothStylesDrawAVisibleIcon() throws {
@@ -64,5 +70,32 @@ struct MenuBarIconStyleTests {
         syncProblem: Bool = false
     ) -> HubController.IconState {
         HubController.IconState(style: style, paused: paused, updateText: updateText, syncProblem: syncProblem)
+    }
+}
+
+@Suite("Yank Brand")
+@MainActor
+struct YankBrandTests {
+    @Test("Brand glyph preserves its amber color")
+    func brandGlyphPreservesAmberColor() throws {
+        let renderer = ImageRenderer(content: YankBrandGlyph(size: 18))
+        renderer.scale = 3
+
+        let image = try #require(renderer.nsImage)
+        let data = try #require(image.tiffRepresentation)
+        let bitmap = try #require(NSBitmapImageRep(data: data))
+
+        let containsAmberPixel = (0..<bitmap.pixelsHigh).contains { y in
+            (0..<bitmap.pixelsWide).contains { x in
+                guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
+                return color.alphaComponent > 0.5
+                    && color.redComponent > 0.8
+                    && color.greenComponent > 0.45
+                    && color.greenComponent < 0.9
+                    && color.blueComponent < 0.35
+            }
+        }
+
+        #expect(containsAmberPixel)
     }
 }

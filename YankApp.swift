@@ -1,16 +1,15 @@
-import SwiftUI
+import AppKit
 
 @main
-struct YankApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
-
-    var body: some Scene {
-        Settings {
-            SettingsView(
-                store: appDelegate.clipboardStore,
-                axPermission: appDelegate.axPermission,
-                appStatus: appDelegate.appStatus
-            )
+enum YankApp {
+    @MainActor
+    static func main() {
+        if CommandLine.arguments.contains(YankToolJavaScript.workerArgument) {
+            YankToolJavaScript.runWorkerMain()
         }
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        withExtendedLifetime(delegate) { app.run() }
     }
 }

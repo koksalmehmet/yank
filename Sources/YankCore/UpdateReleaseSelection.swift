@@ -1,7 +1,7 @@
 import Foundation
 
 /// A GitHub release as Yank's updater consumes it — decoded straight from the releases
-/// API instead of spelunking an untyped `[[String: Any]]`.
+/// API instead of reading an untyped `[[String: Any]]`.
 struct UpdateRelease: Decodable, Equatable {
     let tagName: String
     let prerelease: Bool

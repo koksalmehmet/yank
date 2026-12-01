@@ -1,3 +1,4 @@
+#if canImport(Darwin)
 import Foundation
 
 enum HistorySnapshotTransactionPhase: Sendable {
@@ -23,9 +24,9 @@ enum HistorySnapshotTransactionError: LocalizedError {
     }
 }
 
-/// Write-ahead checkpoint for the two legacy canonical files. Additive and temporary: older
-/// Yank versions still read `history.json`/`tombstones.json` directly, while a newer loader can
-/// finish an interrupted replacement of that pair before decoding either file.
+/// Write-ahead checkpoint for the two legacy canonical files. Older Yank versions still read
+/// `history.json` and `tombstones.json` directly, and a loader finishes an interrupted
+/// replacement of that pair before decoding either file.
 enum HistorySnapshotTransaction {
     private struct Envelope: Codable {
         let version: Int
@@ -284,3 +285,4 @@ enum HistorySnapshotTransaction {
         ]).contains(rawValue)
     }
 }
+#endif

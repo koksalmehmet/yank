@@ -177,7 +177,7 @@ extension CloudKitSyncService {
 
     /// A conflict means someone wrote the record while the sweep held it, and the sweep's token
     /// may already have passed that write. Each such record is read again by name and converted, up
-    /// to the attempt limit; after that it no longer blocks completion.
+    /// to the attempt limit; after that it does not block completion.
     private func retryUnresolvedReadableCopies(
         _ unresolved: inout Set<String>,
         generation: UInt64

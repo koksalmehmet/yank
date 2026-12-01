@@ -4,11 +4,11 @@ import Foundation
 /// stores. A capture refreshes the newest history item with the same `TextCaptureIdentity`,
 /// otherwise it is inserted. Items waiting out their undo window are excluded from matching so
 /// a fresh copy never collapses into a clip that is about to be deleted.
-enum DuplicateCaptureDecision: Equatable, Sendable {
+public enum DuplicateCaptureDecision: Equatable, Sendable {
     case insert
     case refresh(existingID: UUID)
 
-    static func decide(
+    public static func decide(
         for candidate: ClipboardItem,
         in history: [ClipboardItem],
         excluding excludedIDs: Set<UUID> = []

@@ -4,7 +4,6 @@ import ImageIO
 import Observation
 import UniformTypeIdentifiers
 
-/// Monitors the system clipboard for changes and captures new content
 @MainActor
 @Observable
 final class ClipboardWatcher {
@@ -12,14 +11,17 @@ final class ClipboardWatcher {
 
     private let store: ClipboardStore
 
-    /// Capture-relevant settings, injected rather than read from `SettingsManager.shared` so
-    /// capture is testable in isolation; the composition root re-assigns this on change.
-    var captureSettings: CaptureSettings
+    var captureSettings: CaptureSettings {
+        didSet {
+            if captureSettings.excludedBundleIDs != oldValue.excludedBundleIDs { eligibleText = nil }
+        }
+    }
 
     private var timer: Timer?
     private var wantsWatching = false
     private var lastChangeCount: Int = 0
-    @ObservationIgnored private let captureQueue = SerialCaptureQueue<PreparedClipboardCapture>()
+    private var eligibleText: (generation: Int, text: String)?
+    @ObservationIgnored private let captureQueue = SerialCaptureQueue<PreparedClipboardChange>()
     private var changeSuppression = PasteboardChangeSuppression()
 
     /// Apps that were in front since the previous poll. The excluded-app check reads this window
@@ -34,7 +36,6 @@ final class ClipboardWatcher {
     /// Plain text is dropped only inside a short window, so deliberate repeat copies still count.
     private var repeatGuard = ClipboardRepeatGuard()
 
-    /// Reports eligible text occurrences before durable-history deduplication.
     var onEligibleTextCopy: ((Int, String, Date) -> Void)?
 
     private(set) var ignoreNextChange = false
@@ -43,13 +44,16 @@ final class ClipboardWatcher {
     private static let sequencePollInterval: TimeInterval = 0.1
     private var sequenceCollectionActive = false
 
-    // Size thresholds for text handling
     nonisolated static let maxImageInputBytes = 32 * 1024 * 1024
     nonisolated static let maxRasterPixels: Int64 = 40_000_000
 
-    /// Injectable for tests only; production always watches the general pasteboard.
     private let pasteboardName: NSPasteboard.Name
     private var pasteboard: NSPasteboard { NSPasteboard(name: pasteboardName) }
+
+    var currentEligibleText: String? {
+        guard !isPaused, let eligibleText, eligibleText.generation == pasteboard.changeCount else { return nil }
+        return eligibleText.text
+    }
 
     init(
         store: ClipboardStore,
@@ -91,8 +95,7 @@ final class ClipboardWatcher {
         recentFrontmostBundleIDs.insert(bundleID)
     }
 
-    /// Restarts the window from the app in front now. Called when watching starts or resumes,
-    /// because the activation observer keeps running while stopped or paused.
+    /// Reset the activation window when watching starts or resumes because the observer also runs while paused.
     private func resetFrontmostWindow() {
         lastActivatedBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         recentFrontmostBundleIDs = lastActivatedBundleID.map { [$0] } ?? []
@@ -121,7 +124,7 @@ final class ClipboardWatcher {
                 self?.checkClipboard()
             }
         }
-        // Coalesce wakeups with other timers to save power; 0.1s slack is imperceptible here.
+        // Timer tolerance lets the system coalesce wakeups.
         timer.tolerance = pollInterval / 5
         self.timer = timer
         RunLoop.main.add(timer, forMode: .common)
@@ -129,8 +132,10 @@ final class ClipboardWatcher {
 
     func stopWatching() {
         wantsWatching = false
+        eligibleText = nil
         invalidateTimer()
         captureQueue.cancelAll()
+        store.cancelClipSourceLookups()
     }
 
     private func invalidateTimer() {
@@ -140,8 +145,10 @@ final class ClipboardWatcher {
 
     func pause() {
         isPaused = true
+        eligibleText = nil
         invalidateTimer()
         captureQueue.cancelAll()
+        store.cancelClipSourceLookups()
     }
 
     func resume() {
@@ -167,7 +174,7 @@ final class ClipboardWatcher {
         ignoreNextChange.toggle()
     }
 
-    /// Test hook: awaits the capture pipeline draining so assertions see the applied history.
+    /// Waits for queued captures to finish updating the history.
     func waitForCaptureQueueIdle() async {
         await captureQueue.waitUntilIdle()
     }
@@ -184,12 +191,12 @@ final class ClipboardWatcher {
 
         guard currentChangeCount != lastChangeCount else { return }
         lastChangeCount = currentChangeCount
+        eligibleText = nil
 
         // App-owned writes tag the exact generation they create, so suppression can't swallow a
         // newer user copy the watcher missed polling for.
         if changeSuppression.shouldSuppress(currentChangeCount) { return }
 
-        // The explicit user-facing "ignore next copy" action remains a one-change arm.
         if ignoreNextChange {
             ignoreNextChange = false
             return
@@ -201,7 +208,6 @@ final class ClipboardWatcher {
         // AppKit exposes no authenticated pasteboard writer; the observed app is a best-effort
         // display/privacy hint, not a trusted source identity.
 
-        // Privacy guard: never record concealed/secret copies or excluded apps.
         let settings = captureSettings
         let policy = CapturePolicy(excludedBundleIDs: settings.excludedBundleIDs)
         var candidateBundleIDs = windowBundleIDs
@@ -213,6 +219,11 @@ final class ClipboardWatcher {
             return
         }
 
+        // A foreground switch between polls makes the document attribution ambiguous.
+        let sourcePID = candidateBundleIDs.count == 1 && observedBundleID != nil
+            ? frontmostApp?.processIdentifier : nil
+        let codeSourceBundleID = sourcePID == nil ? nil : observedBundleID
+        let sourceRequest = self.pasteboardName == .general ? store.makeClipSourceRequest(pid: sourcePID) : nil
         let pasteboardName = self.pasteboardName.rawValue
         let observedAt = Date()
         captureQueue.enqueue(
@@ -221,13 +232,22 @@ final class ClipboardWatcher {
                       let snapshot = PasteboardPayloadMaterializer.materialize(
                           pasteboardName: pasteboardName,
                           expectedGeneration: currentChangeCount,
-                          excludedSourceBundleIDs: settings.excludedBundleIDs
+                          excludedSourceBundleIDs: settings.excludedBundleIDs,
+                          keepConcealed: settings.privateClipLifetime != nil
                       ),
                       !Task.isCancelled else {
                     return nil
                 }
-                return Self.prepareCapture(
+                let expiration = settings.privateClipLifetime.flatMap { lifetime -> ClipExpiration? in
+                    if !snapshot.isConcealed {
+                        guard case let .text(text, _) = snapshot.payload,
+                              ContentClassifier.isOneTimeCode(text, sourceBundleID: codeSourceBundleID) else { return nil }
+                    }
+                    return ClipExpiration(beginsAt: observedAt, lifetime: lifetime)
+                }
+                let capture = Self.prepareCapture(
                     snapshot,
+                    isExpiring: expiration != nil,
                     context: ClipboardCaptureContext(
                         sourceApp: observedAppName,
                         observedBundleID: observedBundleID,
@@ -235,10 +255,22 @@ final class ClipboardWatcher {
                         settings: settings
                     )
                 )
+                return PreparedClipboardChange(
+                    capture: capture,
+                    expiration: expiration,
+                    receipt: PasteboardWriteReceipt(pasteboardName: pasteboardName, generation: currentChangeCount),
+                    expiringPayload: expiration == nil ? nil : snapshot.payload
+                )
             },
-            apply: { [weak self] capture in
+            apply: { [weak self] change in
                 guard let self else { return }
-                await self.apply(capture)
+                if change.expiration == nil,
+                   case .text(_, let text, _, _, _, let generation, _) = change.capture,
+                   !isPaused, captureSettings.excludedBundleIDs == settings.excludedBundleIDs,
+                   generation == pasteboard.changeCount {
+                    eligibleText = (generation, text)
+                }
+                await self.apply(change, sourceRequest: sourceRequest)
             }
         )
     }
@@ -247,6 +279,7 @@ final class ClipboardWatcher {
 private extension ClipboardWatcher {
     private nonisolated static func prepareCapture(
         _ snapshot: PasteboardPayloadSnapshot,
+        isExpiring: Bool,
         context: ClipboardCaptureContext
     ) -> PreparedClipboardCapture {
         switch snapshot.payload {
@@ -258,6 +291,7 @@ private extension ClipboardWatcher {
                 text,
                 snapshotGeneration: snapshot.generation,
                 richArchive: archive,
+                isExpiring: isExpiring,
                 context: context
             )
 
@@ -322,9 +356,10 @@ private extension ClipboardWatcher {
         _ text: String,
         snapshotGeneration: Int,
         richArchive: PasteboardArchive?,
+        isExpiring: Bool,
         context: ClipboardCaptureContext
     ) -> PreparedClipboardCapture {
-        guard CapturePolicy.meetsMinimumLength(
+        guard isExpiring || CapturePolicy.meetsMinimumLength(
             text,
             minLength: context.settings.minCaptureLength
         ) else {
@@ -364,12 +399,17 @@ private extension ClipboardWatcher {
         )
     }
 
-    private func apply(_ capture: PreparedClipboardCapture) async {
+    private func apply(_ change: PreparedClipboardChange, sourceRequest: ClipSourceRequest?) async {
         guard !Task.isCancelled else { return }
+        if let expiration = change.expiration, let payload = change.expiringPayload {
+            guard captureSettings.privateClipLifetime != nil else { return }
+            applyExpiring(change.capture, expiration: expiration, receipt: change.receipt, payload: payload)
+            return
+        }
 
         let resetRevision = store.captureResetRevision
 
-        switch capture {
+        switch change.capture {
         case .fileText(let summary, let fingerprint, let sourceApp, let observedAt):
             guard !isRepeat(
                 fingerprint,
@@ -380,7 +420,8 @@ private extension ClipboardWatcher {
             ) else { return }
             let saved = store.add(
                 ClipboardItem.text(summary, sourceApp: sourceApp),
-                observedAt: observedAt
+                observedAt: observedAt,
+                sourceRequest: sourceRequest
             )
             recordApplied(
                 saved,
@@ -413,7 +454,8 @@ private extension ClipboardWatcher {
                 plan,
                 richArchive: archive,
                 sourceApp: sourceApp,
-                observedAt: observedAt
+                observedAt: observedAt,
+                sourceRequest: sourceRequest
             )
             recordApplied(
                 saved,
@@ -437,7 +479,8 @@ private extension ClipboardWatcher {
                 item,
                 primaryBlob: .image(pngData),
                 richArchive: archive,
-                observedAt: observedAt
+                observedAt: observedAt,
+                sourceRequest: sourceRequest
             )
             recordApplied(
                 saved,
@@ -450,6 +493,32 @@ private extension ClipboardWatcher {
         case .unsupported:
             break
         }
+    }
+
+    private func applyExpiring(
+        _ capture: PreparedClipboardCapture, expiration: ClipExpiration, receipt: PasteboardWriteReceipt,
+        payload: PasteboardPayload
+    ) {
+        let item: ClipboardItem
+        let image: Data?
+        let archive: PasteboardArchive?
+        switch capture {
+        case let .fileText(text, _, app, _):
+            item = .text(text, sourceApp: app)
+            image = nil
+            archive = nil
+        case let .text(_, text, _, rich, app, _, _):
+            item = .text(text, sourceApp: app)
+            image = nil
+            archive = rich
+        case let .image(data, _, rich, app, _):
+            item = ClipboardItem(type: .image, sourceApp: app)
+            image = data
+            archive = rich
+        case .unsupported:
+            return
+        }
+        store.addExpiring(item, expiration: expiration, receipt: receipt, image: image, archive: archive, payload: payload)
     }
 
     private func isRepeat(
@@ -489,7 +558,8 @@ private extension ClipboardWatcher {
         _ plan: TextCapturePlan,
         richArchive: PasteboardArchive?,
         sourceApp: String?,
-        observedAt: Date
+        observedAt: Date,
+        sourceRequest: ClipSourceRequest?
     ) async -> Bool {
         let isRich = richArchive != nil
         switch plan.storage {
@@ -500,7 +570,8 @@ private extension ClipboardWatcher {
                 item,
                 primaryBlob: nil,
                 richArchive: richArchive,
-                observedAt: observedAt
+                observedAt: observedAt,
+                sourceRequest: sourceRequest
             )
         case .fileBacked(let preview, let fullText, let originalSizeBytes, let searchIndex):
             var item = ClipboardItem(
@@ -515,7 +586,8 @@ private extension ClipboardWatcher {
                 item,
                 primaryBlob: .text(fullText),
                 richArchive: richArchive,
-                observedAt: observedAt
+                observedAt: observedAt,
+                sourceRequest: sourceRequest
             )
         case .truncated(let preview, let originalSizeBytes):
             var item = ClipboardItem.truncatedText(
@@ -528,7 +600,8 @@ private extension ClipboardWatcher {
                 item,
                 primaryBlob: nil,
                 richArchive: richArchive,
-                observedAt: observedAt
+                observedAt: observedAt,
+                sourceRequest: sourceRequest
             )
         }
     }

@@ -1,3 +1,4 @@
+#if canImport(UniformTypeIdentifiers)
 import Foundation
 import UniformTypeIdentifiers
 
@@ -75,3 +76,4 @@ struct PasteboardAcknowledgementStore {
         defaults.set(try JSONEncoder().encode(record), forKey: PasteboardAcknowledgement.defaultsKey)
     }
 }
+#endif

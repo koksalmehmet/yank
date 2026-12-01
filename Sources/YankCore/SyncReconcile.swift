@@ -88,6 +88,17 @@ enum SyncReconcile {
     }
 }
 
+#if os(Windows)
+public extension ClipboardRetention {
+    static func reconciledHistory(_ canonical: [ClipboardItem], limit: Int, retentionMinutes: Int,
+                                  now: Date = .now) -> (items: [ClipboardItem], tombstones: [ClipboardItem]) {
+        let result = SyncReconcile.apply(canonical: canonical, replacing: [], historyLimit: limit,
+                                         retentionMinutes: retentionMinutes, now: now)
+        return (result.visibleItems, SyncReconcile.tombstoneItems(result.tombstones))
+    }
+}
+#endif
+
 /// JSON codec for the on-disk tombstone log (`[UUID: Date]` ⇄ `[String: Date]`),
 /// shared by both stores' persistence so the format never drifts.
 enum TombstoneCodec {

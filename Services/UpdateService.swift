@@ -9,7 +9,7 @@ final class UpdateService {
     private nonisolated static let stagedUpdateKey = "yankStagedUpdate"
     private nonisolated static let justUpdatedKey = "yankJustUpdated"
     private nonisolated static let updateTagKey = "yankUpdateTag"
-    private nonisolated static let highestInstalledKey = "yankHighestInstalledVersion"
+    nonisolated static let highestInstalledKey = "yankHighestInstalledVersion"
     private nonisolated static let updateAvailableKey = "yankUpdateAvailable"
     private nonisolated static let lastCheckThrottle: TimeInterval = 86400
     private nonisolated static let periodicCheckInterval: Duration = .seconds(86400)
@@ -42,6 +42,35 @@ final class UpdateService {
         updateState.menuPresentation
     }
 
+    var settingsReleaseNotes: (text: String?, url: URL?) {
+        let notes: String?
+        let address: String?
+        let version: String
+        switch updateState {
+        case .available, .downloading:
+            notes = availableCandidate?.releaseNotes
+            address = availableCandidate?.releaseURL
+            version = availableCandidate?.version ?? ""
+        case let .staged(staged):
+            notes = staged.releaseNotes
+            address = staged.releaseURL
+            version = staged.version
+        case let .installed(installed, _, body, url):
+            notes = body
+            address = url
+            version = installed
+        default:
+            return (nil, nil)
+        }
+        let url = UpdateSecurityPolicy.trustedReleasePageURL(from: address)
+        let text = notes.flatMap { body in
+            body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? nil
+                : UpdateReleaseNotesFormatter.menuDetail(from: body, releaseURL: url?.absoluteString, version: version)
+        }
+        return (text, url)
+    }
+
     private struct UpdateCandidate: Sendable {
         let version: String
         let tag: String
@@ -61,8 +90,7 @@ final class UpdateService {
         checkForUpdates(silent: true)
     }
 
-    /// Re-checks silently once a day while Yank keeps running. A check only starts from a state
-    /// with no update message pending, so a Retry, "What's new" or in-progress message is never wiped.
+    /// Periodic checks preserve pending update messages.
     func startPeriodicChecks() {
         periodicCheckTask?.cancel()
         periodicCheckTask = Task { @MainActor [weak self] in
@@ -179,9 +207,7 @@ final class UpdateService {
         ))
     }
 
-    /// The highest version ever run on this machine — a monotonic floor that stops a tampered
-    /// release manifest from re-offering a signed-but-older build the user already moved past.
-    /// Bumped to the running version on every read, so it's a no-op floor in the normal case.
+    /// The highest version run on this Mac is a floor against a tampered feed offering a signed downgrade.
     private func updatedInstallFloor(current: String) -> String {
         let stored = UserDefaults.standard.string(forKey: Self.highestInstalledKey) ?? current
         let floor = UpdateVersion.isNewer(current, than: stored) ? current : stored
@@ -279,7 +305,6 @@ final class UpdateService {
         Log.update.info("Update download cancelled by user.")
     }
 
-    /// A cancelled download leaves the update available, so Install is offered again.
     private func returnToAvailableAfterCancel() {
         if let candidate = retryCandidate {
             availableCandidate = candidate
@@ -495,8 +520,6 @@ final class UpdateService {
 
     private func stagedUpdateIsUsable(_ staged: StagedUpdate) -> Bool {
         let current = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0"
-        // Pure applicability (newer + correct target bundle) is decided in YankCore; only the
-        // on-disk existence of the staged payload stays here as an I/O check.
         return UpdateVersion.stagedUpdateApplies(
             stagedVersion: staged.version,
             currentVersion: current,

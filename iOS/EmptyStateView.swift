@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct EmptyStateView<Content: View>: View {
-    var glyphOpacity: Double = 0.5
+    var glyphOpacity: Double = 0.6
     var animatesIn: Bool = true
     @ViewBuilder var content: () -> Content
 
@@ -9,23 +9,12 @@ struct EmptyStateView<Content: View>: View {
     @State private var appeared = false
 
     var body: some View {
-        GeometryReader { proxy in
-            ScrollView {
-                VStack(spacing: Space.lg) {
-                    YankBrandGlyph(size: IOSMetric.emptyIconSize)
-                        .opacity(glyphOpacity)
-                    content()
-                }
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity)
-                .frame(minHeight: proxy.size.height, alignment: .center)
-                .padding(.horizontal, Space.xxxl)
-                .padding(.top, Space.xxl)
-                .padding(.bottom, ControlTarget.touch * 2)
-            }
+        VStack(spacing: Space.md) {
+            content()
         }
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, Space.xxxl)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.yankSurface)
         .opacity(appeared ? 1 : (animatesIn ? 0 : 1))
         .scaleEffect(appeared ? 1 : (animatesIn && !reduceMotion ? MotionScale.summon : 1))
         .onAppear {

@@ -26,9 +26,28 @@
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Yank uses Automation to list and run your shortcuts, list and switch browser tabs, empty the Trash, restart, shut down, or log out.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Yank shows your upcoming meetings when you ask for them.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © 2026. All rights reserved.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>Yank adds the reminders you type.</string>
+	<key>NSScreenCaptureUsageDescription</key>
+	<string>Yank uses Screen Recording to recognize text in a screen area you select and to capture a window you choose for Ask About the Screen. When Hide Secrets is off and you use a remote AI provider, that window image is sent to your configured provider.</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.thepatientzero.yank</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>yank</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

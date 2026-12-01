@@ -1,10 +1,14 @@
-import CryptoKit
 import Foundation
+#if canImport(CryptoKit)
+import CryptoKit
+#elseif os(Windows)
+import YankSync
+#endif
 
 /// Ephemeral fingerprint for consecutive-capture suppression. It is intentionally
 /// full-content rather than prefix-based so large clips that share a header cannot
 /// collapse into one history entry.
-struct ClipboardContentFingerprint: Equatable, Sendable {
+public struct ClipboardContentFingerprint: Equatable, Sendable {
     enum Kind: Equatable, Sendable {
         case fileList
         case image
@@ -15,6 +19,13 @@ struct ClipboardContentFingerprint: Equatable, Sendable {
     let byteCount: Int
     private let sha256: [UInt8]
 
+    #if os(Windows)
+    public static func text(_ text: String) throws -> ClipboardContentFingerprint {
+        let data = Data(text.utf8)
+        let digest = try WindowsHash.digest(data, using: .sha256)
+        return ClipboardContentFingerprint(kind: .text, byteCount: data.count, sha256: Array(digest))
+    }
+    #else
     static func text(_ text: String) -> ClipboardContentFingerprint {
         bytes(Data(text.utf8), kind: .text)
     }
@@ -34,6 +45,7 @@ struct ClipboardContentFingerprint: Equatable, Sendable {
             sha256: Array(SHA256.hash(data: data))
         )
     }
+    #endif
 }
 
 /// Decides whether a pasteboard capture is a re-assert of the last one the watcher applied.
@@ -44,7 +56,8 @@ struct ClipboardContentFingerprint: Equatable, Sendable {
 /// events. Kinds that durable deduplication cannot collapse (rich, image, file list, file-backed
 /// or truncated text) keep suppressing any consecutive repeat. A change of the store's reset
 /// revision (delete, clear history, unsaved capture) always clears the suppression.
-struct ClipboardRepeatGuard: Sendable {
+public struct ClipboardRepeatGuard: Sendable {
+    public init() {}
     /// The watcher polls every 0.5 s, so a re-assert lands within a few polls of the app's own
     /// write, while a person copying the same text twice takes longer than this.
     static let reassertSuppressionWindow: TimeInterval = 3
@@ -58,7 +71,7 @@ struct ClipboardRepeatGuard: Sendable {
 
     private var lastApplied: Applied?
 
-    func isRepeat(
+    public func isRepeat(
         _ fingerprint: ClipboardContentFingerprint,
         sourceApp: String?,
         observedAt: Date,
@@ -78,7 +91,7 @@ struct ClipboardRepeatGuard: Sendable {
 
     /// Call only after the capture was saved. `resetRevision` is the store's value from before
     /// the save started, so a delete that lands during the save still clears the suppression.
-    mutating func recordApplied(
+    public mutating func recordApplied(
         _ fingerprint: ClipboardContentFingerprint,
         sourceApp: String?,
         observedAt: Date,

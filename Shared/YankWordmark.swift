@@ -6,15 +6,34 @@ struct YankWordmark: View {
     #else
     var size: CGFloat = TypeScale.display
     #endif
+    var dotColor: Color? = nil
+    var pulseTrigger: Int = 0
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var dotScale: CGFloat = 1
 
     var body: some View {
         HStack(spacing: 0) {
             Text("Yank").foregroundStyle(.primary)
-            Text(".").foregroundStyle(.tint)
+            Text(".")
+                .foregroundStyle(dotColor.map(AnyShapeStyle.init) ?? AnyShapeStyle(.tint))
+                .scaleEffect(dotScale)
         }
         .font(.system(size: size, weight: .semibold, design: .serif))
         .accessibilityElement()
         .accessibilityLabel("Yank")
+        .onChange(of: pulseTrigger) { _, _ in
+            guard !reduceMotion else { return }
+            withAnimation(.spring(response: 0.16, dampingFraction: 0.55)) {
+                dotScale = 1.32
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(160))
+                withAnimation(.spring(response: 0.18, dampingFraction: 0.72)) {
+                    dotScale = 1
+                }
+            }
+        }
     }
 }
 
@@ -28,25 +47,5 @@ struct YankBrandGlyph: View {
             .scaledToFit()
             .frame(width: size, height: size)
             .accessibilityHidden(true)
-    }
-}
-
-struct YankBrandMark: View {
-    var size: CGFloat
-
-    var body: some View {
-        RoundedRectangle(cornerRadius: Radius.md)
-            .fill(Color.yankSurface)
-            .overlay(
-                RoundedRectangle(cornerRadius: Radius.md)
-                    .strokeBorder(Color.yankHairline, lineWidth: Hairline.width)
-            )
-            .overlay {
-                YankBrandGlyph(size: size * 0.56)
-            }
-            .frame(width: size, height: size)
-            .shadow(color: .black.opacity(0.06), radius: 5, y: 1)
-            .accessibilityElement()
-            .accessibilityLabel("Yank logo")
     }
 }

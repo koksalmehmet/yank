@@ -27,6 +27,7 @@ struct AppGroupContext {
     var tombstonesURL: URL { container.url.appendingPathComponent("tombstones.json") }
     var blobsURL: URL { container.url.appendingPathComponent("blobs", isDirectory: true) }
     var keyboardProjectionURL: URL { container.keyboardProjectionURL }
+    var pinnedWidgetProjectionURL: URL { container.pinnedWidgetProjectionURL }
     var shareInbox: ShareCaptureInbox { container.shareInbox }
 
     func existingPasteboardOriginMarker(

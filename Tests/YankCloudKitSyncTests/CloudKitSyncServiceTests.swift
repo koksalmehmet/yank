@@ -2372,9 +2372,8 @@ struct CloudKitSyncServiceTests {
         #expect(try pullQuarantine(defaults: defaults, containerID: containerID).isEmpty)
     }
 
-    /// The upgrade path for finding 4: a build that cannot read the record ignores it and lets
-    /// the token advance past it, and the build that *can* read it still adopts it — because
-    /// bring-up fetches the record by ID rather than relying on the change feed.
+    /// A build that cannot read the record ignores it and lets the token advance past it; a later
+    /// build that can read it still adopts it because bring-up fetches the record by ID.
     @Test func anUnreadableSettingsRecordIsAdoptedByALaterBuildAfterTheTokenMovedOn() async throws {
         let defaults = isolatedDefaults()
         let containerID = "test.\(UUID().uuidString)"
@@ -2468,7 +2467,7 @@ struct CloudKitSyncServiceTests {
 
     // MARK: - Synced settings: publish
 
-    /// Finding 6: publishing costs one read and one write. No guaranteed conflict dance.
+    /// Publishing costs one read and one write without a conflict retry.
     @Test func publishingAChosenLimitTakesOneFetchAndOneSave() async throws {
         let settingsStore = FakeSyncedSettingsStore(historyLimit: .deep, updatedAt: 500)
         let database = FakeCloudKitDatabase()
@@ -2526,7 +2525,7 @@ struct CloudKitSyncServiceTests {
         #expect(database.settingsRecord == nil)
     }
 
-    /// Finding 5: losing the race is a resolution, not a failure — the newer value simply wins.
+    /// Losing a concurrent write race resolves to the newer value rather than failing sync.
     @Test func aConcurrentChangeMidSaveConvergesWithoutFailingSync() async throws {
         let settingsStore = FakeSyncedSettingsStore(historyLimit: .unlimited, updatedAt: 300)
         let database = FakeCloudKitDatabase()
@@ -2572,7 +2571,7 @@ struct CloudKitSyncServiceTests {
         #expect(database.conditionalSaves.count == 2)
     }
 
-    /// Finding 3: the two halves of a push are independent.
+    /// Settings publish independently of clip batch saves.
     @Test func settingsStillPublishWhenTheClipPushFails() async throws {
         let settingsStore = FakeSyncedSettingsStore(historyLimit: .deep, updatedAt: 500)
         let database = FakeCloudKitDatabase()
@@ -2595,8 +2594,6 @@ struct CloudKitSyncServiceTests {
         #expect(database.conditionalSaves.count == 1)
         #expect(remoteLimit(of: database.settingsRecord) == 500)
     }
-
-    // MARK: - Helpers
 
     // MARK: - Receipt seeding after pull
 

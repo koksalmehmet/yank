@@ -57,7 +57,7 @@ struct ChunkedTextPaging: Equatable, Sendable {
 
     /// Takes the result of a read. A page for another clip is ignored and leaves this clip's state
     /// alone (the new clip's `begin` already reset the loading flag). For the current clip the
-    /// loading flag always clears; a page that no longer starts where the text ends, or a failed
+    /// loading flag always clears; a page that does not start where the loaded text ends, or a failed
     /// read (`nil`), adds nothing. The first page replaces, so two overlapping loads of the same
     /// clip cannot double it.
     mutating func apply(_ page: TextChunkPage?, for itemID: UUID, at byteOffset: Int) {

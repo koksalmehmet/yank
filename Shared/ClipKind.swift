@@ -1,7 +1,5 @@
 import SwiftUI
 
-/// What a clip is, inferred from its content — drives the glyph, label, and preview
-/// across every view mode. Content-sniffing itself lives in `ContentClassifier` (YankCore).
 enum ClipKind: Equatable {
     case color(Color, raw: String)
     case link(URL)
@@ -11,7 +9,6 @@ enum ClipKind: Equatable {
     case phone(String)
     case note
 
-    /// SF Symbol shown when there is no richer preview (i.e. not a swatch/thumbnail).
     var glyph: String {
         switch self {
         case .color:  return "paintpalette"
@@ -24,7 +21,6 @@ enum ClipKind: Equatable {
         }
     }
 
-    /// Short, lowercase type label ("link", "swatch", "code"…).
     var label: String {
         switch self {
         case .color:  return "swatch"
@@ -37,44 +33,18 @@ enum ClipKind: Equatable {
         }
     }
 
-    /// Whether this clip is source code — drives monospaced rendering.
     var isCode: Bool {
         if case .code = self { return true }
         return false
     }
 
-    /// Whether this clip is a single link — drives URL middle-truncation.
     var isLink: Bool {
         if case .link = self { return true }
         return false
     }
 
-    /// The secondary line under a list row: the kind's salient string (URL, email, phone) when
-    /// it has one, otherwise `sourceApp`. Shared by both platforms' row views so the rule can't drift.
-    func secondaryDetail(sourceApp: String?) -> String? {
-        switch self {
-        case let .link(url):  return url.absoluteString
-        case let .email(e):   return e
-        case let .phone(p):   return p
-        default:              return sourceApp
-        }
-    }
-}
-
-extension ClipboardItem {
-    /// Inferred kind of this clip, memoised in `ClipPresentationCache` since it's read often per render.
-    var kind: ClipKind { ClipPresentationCache.presentation(for: self).kind }
-
-    /// A single-line excerpt for the list and tile views — memoised alongside `kind`.
-    var excerpt: String { ClipPresentationCache.presentation(for: self).excerpt }
-
-    /// Max characters shown in a collapsed list/tile excerpt before eliding.
-    private static let excerptLimit = 160
-
-    /// Content-sniffing behind `kind`, delegated to `ContentClassifier`.
-    func computeKind() -> ClipKind {
-        if type == .image { return .image }
-        let raw = (textContent ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    static func classify(text: String) -> ClipKind {
+        let raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else { return .note }
 
         if let (rgba, original) = ContentClassifier.cssColor(raw) {
@@ -88,8 +58,30 @@ extension ClipboardItem {
         return .note
     }
 
-    /// The whitespace-collapsed, elided excerpt behind `excerpt`. Splitting on
-    /// whitespace runs (and rejoining) collapses + trims without compiling a regex.
+    func secondaryDetail(sourceApp: String?) -> String? {
+        switch self {
+        case let .link(url):  return url.absoluteString
+        case let .email(e):   return e
+        case let .phone(p):   return p
+        default:              return sourceApp
+        }
+    }
+}
+
+extension ClipboardItem {
+    /// Memoise the inferred kind because views read it several times per render.
+    var kind: ClipKind { ClipPresentationCache.presentation(for: self).kind }
+
+    var excerpt: String { ClipPresentationCache.presentation(for: self).excerpt }
+
+    private static let excerptLimit = 160
+
+    func computeKind() -> ClipKind {
+        if type == .image { return .image }
+        return .classify(text: textContent ?? "")
+    }
+
+    /// Splitting on whitespace both trims the excerpt and collapses runs of whitespace.
     func computeExcerpt() -> String {
         let text = textContent ?? previewText
         let collapsed = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")

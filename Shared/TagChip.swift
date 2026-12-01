@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// A tag pill: colour dot for identity, `.primary` text so legibility never depends
-/// on tag hue. Optionally tappable (filter) or removable (clear the filter).
+/// The colour dot identifies the tag while primary text keeps it legible.
 struct TagChip: View {
     private enum Metrics {
         static let fillOpacity = 0.14
@@ -15,8 +14,7 @@ struct TagChip: View {
 
     private var hue: Color { TagChip.color(for: label) }
 
-    /// iOS uses Dynamic-Type `.caption2` so tags scale with system text size;
-    /// macOS uses a fixed micro size for the compact menu-bar surface.
+    /// Use Dynamic Type on iOS so tag text scales with the user's preferred size.
     private var chipFont: Font {
         #if os(iOS)
         .yank(.caption2)

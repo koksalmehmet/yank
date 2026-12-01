@@ -255,7 +255,7 @@ struct PublicRepositoryTests {
         #expect(script.contains(#""${EXPORT_AUTH_ARGS[@]}""#))
     }
 
-    @Test("manual macOS release recovery preserves the immutable tag")
+    @Test("Manual macOS release recovery preserves the immutable tag")
     func manualMacOSReleaseRecoveryPreservesImmutableTag() throws {
         let workflow = try String(
             contentsOf: repositoryRoot.appendingPathComponent(".github/workflows/release.yml"),

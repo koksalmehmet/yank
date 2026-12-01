@@ -32,8 +32,7 @@ import Testing
         #expect(change == .confirm(.essential))
     }
 
-    /// The case iOS used to get wrong in the other direction and macOS still warned about: a
-    /// smaller number that deletes nothing should not raise a destructive prompt.
+    /// A smaller limit that deletes nothing applies without raising a destructive prompt.
     @Test func reducingWithRoomToSpareAppliesWithoutAsking() {
         let change = HistoryLimitChange.requested(
             .essential,

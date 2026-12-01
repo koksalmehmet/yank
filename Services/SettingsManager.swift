@@ -1,54 +1,7 @@
+import AppKit
 import Foundation
 import ServiceManagement
 import Observation
-
-// Shared setting model types keep macOS and iOS preference values aligned.
-
-enum HistoryWindowPlacement: String, CaseIterable, Hashable, Identifiable, Sendable {
-    case menuBarIcon
-    case lastPosition
-    case center
-    case topRight
-
-    var id: String { rawValue }
-}
-
-enum HistoryWindowPlacementDefaults {
-    static func initialPlacement(storedRawValue: String?) -> HistoryWindowPlacement {
-        guard let storedRawValue,
-              let placement = HistoryWindowPlacement(rawValue: storedRawValue) else {
-            return .menuBarIcon
-        }
-        return placement
-    }
-}
-
-enum QuickPickerPlacement: String, CaseIterable, Hashable, Identifiable, Sendable {
-    case focusedInput
-    case menuBarIcon
-    case lastPosition
-    case center
-    case topRight
-
-    var id: String { rawValue }
-}
-
-enum QuickPickerPlacementDefaults {
-    static func initialPlacement(storedRawValue: String?) -> QuickPickerPlacement {
-        guard let storedRawValue,
-              let placement = QuickPickerPlacement(rawValue: storedRawValue) else {
-            return .focusedInput
-        }
-        return placement
-    }
-}
-
-enum ShortcutOpenTarget: String, CaseIterable, Hashable, Identifiable, Sendable {
-    case quickPicker
-    case fullHistory
-
-    var id: String { rawValue }
-}
 
 /// How the menu bar icon is drawn. Local to this Mac and never synced.
 enum MenuBarIconStyle: String, CaseIterable, Hashable, Identifiable, Sendable {
@@ -65,28 +18,31 @@ enum MenuBarIconStyle: String, CaseIterable, Hashable, Identifiable, Sendable {
     }
 }
 
-enum ShortcutOpenTargetDefaults {
-    static func initialTarget(storedRawValue: String?) -> ShortcutOpenTarget {
-        guard let storedRawValue,
-              let target = ShortcutOpenTarget(rawValue: storedRawValue) else {
-            return .quickPicker
-        }
-        return target
-    }
-}
-
-/// Manages user preferences for Yank
 @MainActor
 @Observable
 final class SettingsManager {
     static let shared = SettingsManager()
     
     private let defaults = UserDefaults.standard
+    let launcherAI = LauncherAISettings()
+    enum SetupKind { case fresh, updating }
+
+    private(set) var pendingYankSetup: SetupKind?
+    private static let completedSetupKey = "yankWindowSetupVersion"
+    private static let setupSchema = "2"
+    private static let migratedSettingsKey = "yankWindowSettingsMigrated"
+    private static let welcomeSeenKey = "yankWelcomeSeen"
     
-    // macOS-only keys. The cross-platform keys (themeID / clipViewMode / clipDensity /
-    // historyLimit / retentionMinutes) live in the shared `SettingsKeys`.
     private let hotkeyModifiersKey = "hotkeyModifiers"
     private let hotkeyKeyCodeKey = "hotkeyKeyCode"
+    private let launcherShortcutKey = "launcherShortcut"
+    static let toolDidChange = Notification.Name("yankToolDidChange")
+
+    private let toolsEnabledKey = "toolsEnabled"
+    private static let pendingFirstRunKey = "yankWindowFirstRunPending"
+    private static let legacyFirstRunKey = "homeFirstRunPending"
+    private let launcherIntegrationsKey = "launcherIntegrations"
+    private let caretLauncherEnabledKey = "caretLauncherEnabled"
     private let excludedBundleIDsKey = "excludedBundleIDs"
     private let minCaptureLengthKey = "minCaptureLength"
     private let showMenuBarIconKey = "showMenuBarIcon"
@@ -94,20 +50,65 @@ final class SettingsManager {
     private let capturePausedKey = "capturePaused"
     private let keepHistoryWindowOpenKey = "keepHistoryWindowOpen"
     private let aiTaggingEnabledKey = "aiTaggingEnabled"
-    private let historyWindowPlacementKey = "historyWindowPlacement"
-    private let quickPickerPlacementKey = "quickPickerPlacement"
-    private let historyWindowPlacementNoticeDismissedKey = "historyWindowPlacementNoticeDismissed"
-    private let quickPickerPlacementNoticeDismissedKey = "quickPickerPlacementNoticeDismissed"
-    private let shortcutOpenTargetKey = "shortcutOpenTarget"
+    private let rememberClipSourcesKey = "rememberClipSources"
+    private let askYourHistoryKey = "askYourHistory"
+    private let rememberWorkedOnTextKey = "rememberWorkedOnText"
     private let clickToPasteInQuickViewsKey = "clickToPasteInQuickViews"
     private let cleanPasteModeKey = "cleanPasteMode"
     private let cleanPasteAppsKey = "cleanPasteApps"
+    private let smartPasteKey = "smartPaste"
+    private let forgetPrivateClipsKey = "forgetPrivateClips"
+    private let privateClipLifetimeKey = "privateClipLifetime"
     private let hapticFeedbackKey = "hapticFeedback"
     private let soundEffectsKey = "soundEffects"
     private let soundEffectChoiceKey = "soundEffectChoice"
+    private let mcpServerEnabledKey = "mcpServerEnabled"
+
+    var appLockEnabled: Bool = SettingsDefaults.appLockEnabled
+    var appLockTimeout: AppLockTimeout = SettingsDefaults.appLockTimeout
 
     var hotkeyModifiers: HotkeyModifiers
     var hotkeyKeyCode: UInt16
+    private(set) var launcherShortcut: ShortcutCandidate?
+    private(set) var caretLauncherEnabled = false
+    private(set) var mcpServerEnabled = false
+    private(set) var launcherAppSortOrder = SettingsDefaults.launcherAppSortOrder
+    private static let translationLanguageKey = "launcherTranslationLanguage"
+    private(set) var translationLanguage: String? = UserDefaults.standard.string(forKey: translationLanguageKey)
+    private static let learningLanguagesKey = "launcherLearningLanguages"
+    private(set) var learningLanguages: Set<String> = Set(UserDefaults.standard.stringArray(forKey: learningLanguagesKey) ?? [])
+
+    func setTranslationLanguage(_ identifier: String?) {
+        translationLanguage = identifier
+        defaults.set(identifier, forKey: Self.translationLanguageKey)
+    }
+
+    func setLearningLanguages(_ identifiers: Set<String>) {
+        learningLanguages = identifiers
+        defaults.set(identifiers.sorted(), forKey: Self.learningLanguagesKey)
+    }
+
+    func toggleLearningLanguage(_ identifier: String) {
+        var updated = learningLanguages
+        if updated.contains(identifier) {
+            updated.remove(identifier)
+        } else {
+            updated.insert(identifier)
+        }
+        setLearningLanguages(updated)
+    }
+
+    func isLearningLanguage(_ target: Locale.Language) -> Bool {
+        guard let code = target.languageCode?.identifier.lowercased() else { return false }
+        if code == "nl" { return true }
+        return learningLanguages.contains {
+            Locale.Language(identifier: $0).languageCode?.identifier.lowercased() == code
+        }
+    }
+
+    var clipboardShortcut: ShortcutCandidate {
+        ShortcutCandidate(keyCode: hotkeyKeyCode, modifiers: hotkeyModifiers)
+    }
 
     var launchAtLogin: Bool = false
 
@@ -122,82 +123,67 @@ final class SettingsManager {
     var historyLimitUpdatedAt: Date { syncedHistoryLimit.updatedAt }
     var syncedSettings: SyncedSettings { syncedHistoryLimit.current }
 
-    /// Apps whose copies are never captured. Bundle identifiers.
     var excludedBundleIDs: Set<String> = []
 
-    /// Copies whose trimmed length is below this are never captured (0 = off).
+    /// Zero disables the minimum capture length.
     var minCaptureLength: Int = 0
 
     /// Auto-delete window in minutes (0 = keep forever). Synced: expiry mints tombstones that
     /// propagate, so the window must be one account-wide choice.
     var retentionMinutes: Int { syncedHistoryLimit.current.retentionMinutes ?? SettingsDefaults.retentionMinutes }
 
-    /// Whether the menu-bar icon is shown (the global hotkey works regardless).
+    /// Hiding the menu bar icon leaves the global hotkey active.
     var showMenuBarIcon: Bool = true
 
-    /// Whether the menu bar icon is drawn in colour or in the menu bar's text colour.
     var menuBarIconStyle: MenuBarIconStyle = .color
 
-    /// Whether the user paused clipboard capture. Saved so a pause survives a relaunch; local to
-    /// this Mac and never synced. `ClipboardWatcher.isPaused` is the effect of this choice.
-    var capturePaused: Bool = false
+    /// The capture pause is device-local and survives relaunch.
+    private(set) var capturePaused: Bool = false
 
-    /// Whether outside clicks leave the history window visible.
     var keepHistoryWindowOpen: Bool = false
 
-    /// On-device AI tag suggestions for new text clips. Off by default — opt-in.
     var aiTaggingEnabled: Bool = false
-
-    /// Where the history window and the quick picker open.
-    var historyWindowPlacement: HistoryWindowPlacement = .menuBarIcon
-    var quickPickerPlacement: QuickPickerPlacement = .focusedInput
-    /// Set once the user has answered the "Last position" note under the matching placement control.
-    var historyWindowPlacementNoticeDismissed: Bool = false
-    var quickPickerPlacementNoticeDismissed: Bool = false
-    var shortcutOpenTarget: ShortcutOpenTarget = .quickPicker
 
     var clickToPasteInQuickViews: Bool = true
 
     var cleanPasteMode: CleanPasteMode = .off
     var cleanPasteApps: Set<String> = []
+    var smartPaste = true
+    var forgetPrivateClips = false
+    var privateClipLifetime: ClipLifetime = .oneMinute
 
     var cleanPastePolicy: CleanPastePolicy {
         CleanPastePolicy(mode: cleanPasteMode, apps: cleanPasteApps)
     }
 
-    /// Trackpad haptic feedback on key actions (copy, paste, pin, delete). On by default — it is
-    /// subtle, private, and the signature premium touch; a no-op on Macs without a Force Touch
-    /// trackpad.
+    /// Haptics do nothing on Macs without a Force Touch trackpad.
     var hapticFeedbackEnabled: Bool = true
 
-    /// Subtle sound cues on copy and paste. Off by default — audible feedback is public and
-    /// polarizing, so it stays opt-in.
     var soundEffectsEnabled: Bool = false
     var soundEffectChoice: SoundEffectChoice = .defaultChoice
 
     /// Whether captured clips are pushed into system-wide Core Spotlight. Off by default —
     /// clipboard history can hold secrets, so system-wide indexing is opt-in.
     var spotlightIndexingEnabled: Bool = false
-    var syncEnabled: Bool = SettingsDefaults.syncEnabled
+    private(set) var rememberClipSources = true
+    private(set) var askYourHistory = true
+    private(set) var rememberWorkedOnText = true
+    private(set) var syncRoute: SyncRoute = .off
+    var syncEnabled: Bool { syncRoute == .icloud }
 
-    /// Accent theme id (see `AppTheme`).
     var themeID: String = SettingsDefaults.themeID
 
-    /// How the clip stream is laid out.
-    var viewMode: ClipViewMode = SettingsDefaults.viewMode
+    private var toolsEnabled: [String: Bool] = [:]
+    private var launcherIntegrations: [String: Bool] = [:]
 
-    /// How much breathing room each clip gets.
-    var density: ClipDensity = SettingsDefaults.density
 
-    /// Snapshot of just the settings the capture path needs. Injected into `ClipboardStore` /
-    /// `ClipboardWatcher` at construction and re-pushed on relevant changes, so capture logic
-    /// depends on an injected value, not this singleton.
     var captureSettings: CaptureSettings {
         CaptureSettings(
             historyLimit: historyLimit.rawValue,
             retentionMinutes: retentionMinutes,
             minCaptureLength: minCaptureLength,
-            excludedBundleIDs: excludedBundleIDs
+            excludedBundleIDs: excludedBundleIDs,
+            privateClipLifetime: forgetPrivateClips ? privateClipLifetime : nil
         )
     }
 
@@ -219,8 +205,17 @@ final class SettingsManager {
             self.hotkeyModifiers = defaultMods
         }
         
-        let savedKeyCode = defaults.integer(forKey: hotkeyKeyCodeKey)
-        self.hotkeyKeyCode = savedKeyCode > 0 ? UInt16(savedKeyCode) : defaultKeyCode
+        let savedKeyCode = defaults.object(forKey: hotkeyKeyCodeKey) as? Int
+        self.hotkeyKeyCode = savedKeyCode.flatMap(UInt16.init(exactly:)) ?? defaultKeyCode
+        if let savedLauncher = defaults.dictionary(forKey: launcherShortcutKey),
+           let storedCode = savedLauncher["keyCode"] as? Int, let keyCode = UInt16(exactly: storedCode),
+           let modifiers = savedLauncher["modifiers"] as? [String], !modifiers.isEmpty {
+            self.launcherShortcut = ShortcutCandidate(keyCode: keyCode, modifiers: HotkeyModifiers(from: modifiers))
+        }
+        self.caretLauncherEnabled = defaults.bool(forKey: caretLauncherEnabledKey)
+        self.mcpServerEnabled = defaults.bool(forKey: mcpServerEnabledKey)
+        self.launcherAppSortOrder = defaults.string(forKey: SettingsKeys.launcherAppSortOrder)
+            .flatMap(LauncherAppSortOrder.init(rawValue:)) ?? SettingsDefaults.launcherAppSortOrder
 
         self.launchAtLogin = SMAppService.mainApp.status == .enabled
         
@@ -232,7 +227,11 @@ final class SettingsManager {
                 ?? .distantPast
         )
 
-        if defaults.object(forKey: excludedBundleIDsKey) == nil {
+        let hasCaptureDefaults = defaults.object(forKey: excludedBundleIDsKey) != nil
+        let hasPriorInstall = hasCaptureDefaults || savedKeyCode != nil || launcherShortcut != nil
+        pendingYankSetup = Self.setupKind(in: defaults, hasPriorInstall: hasPriorInstall)
+        if pendingYankSetup == .fresh { defaults.set(true, forKey: Self.pendingFirstRunKey) }
+        if !hasCaptureDefaults {
             self.excludedBundleIDs = Set(suggestedExclusions.map(\.bundleID))
             defaults.set(Array(excludedBundleIDs).sorted(), forKey: excludedBundleIDsKey)
         } else {
@@ -246,31 +245,36 @@ final class SettingsManager {
         self.capturePaused = defaults.bool(forKey: capturePausedKey)
         self.keepHistoryWindowOpen = defaults.object(forKey: keepHistoryWindowOpenKey) as? Bool ?? false
         self.aiTaggingEnabled = defaults.bool(forKey: aiTaggingEnabledKey)
-        self.historyWindowPlacement = HistoryWindowPlacementDefaults.initialPlacement(
-            storedRawValue: defaults.string(forKey: historyWindowPlacementKey)
-        )
-        self.quickPickerPlacement = QuickPickerPlacementDefaults.initialPlacement(
-            storedRawValue: defaults.string(forKey: quickPickerPlacementKey)
-        )
-        self.historyWindowPlacementNoticeDismissed = defaults.bool(forKey: historyWindowPlacementNoticeDismissedKey)
-        self.quickPickerPlacementNoticeDismissed = defaults.bool(forKey: quickPickerPlacementNoticeDismissedKey)
-        self.shortcutOpenTarget = ShortcutOpenTargetDefaults.initialTarget(
-            storedRawValue: defaults.string(forKey: shortcutOpenTargetKey)
-        )
         self.clickToPasteInQuickViews =
             defaults.object(forKey: clickToPasteInQuickViewsKey) as? Bool ?? true
         self.cleanPasteMode = CleanPasteMode(rawValue: defaults.string(forKey: cleanPasteModeKey) ?? "") ?? .off
         self.cleanPasteApps = Set(defaults.stringArray(forKey: cleanPasteAppsKey) ?? [])
+        self.smartPaste = defaults.object(forKey: smartPasteKey) as? Bool ?? true
+        self.forgetPrivateClips = defaults.bool(forKey: forgetPrivateClipsKey)
+        self.privateClipLifetime = ClipLifetime(rawValue: defaults.integer(forKey: privateClipLifetimeKey)) ?? .oneMinute
         self.hapticFeedbackEnabled = defaults.object(forKey: hapticFeedbackKey) as? Bool ?? true
         self.soundEffectsEnabled = defaults.object(forKey: soundEffectsKey) as? Bool ?? false
         self.soundEffectChoice =
             SoundEffectChoice(rawValue: defaults.string(forKey: soundEffectChoiceKey) ?? "")
             ?? .defaultChoice
         self.spotlightIndexingEnabled = defaults.bool(forKey: SettingsKeys.spotlightIndexing)
-        self.syncEnabled = defaults.object(forKey: SettingsKeys.syncEnabled) as? Bool ?? SettingsDefaults.syncEnabled
+        self.rememberClipSources = defaults.object(forKey: rememberClipSourcesKey) as? Bool ?? true
+        self.askYourHistory = defaults.object(forKey: askYourHistoryKey) as? Bool ?? true
+        self.rememberWorkedOnText = defaults.object(forKey: rememberWorkedOnTextKey) as? Bool ?? true
+        self.syncRoute = SyncRoute(
+            stored: defaults.string(forKey: SettingsKeys.syncRoute),
+            legacyICloudEnabled: defaults.object(forKey: SettingsKeys.syncEnabled) as? Bool ?? SettingsDefaults.syncEnabled
+        )
         self.themeID = defaults.string(forKey: SettingsKeys.themeID) ?? SettingsDefaults.themeID
-        self.viewMode = ClipViewMode(rawValue: defaults.string(forKey: SettingsKeys.viewMode) ?? "") ?? SettingsDefaults.viewMode
-        self.density = ClipDensity(rawValue: defaults.string(forKey: SettingsKeys.density) ?? "") ?? SettingsDefaults.density
+        self.appLockEnabled = defaults.bool(forKey: SettingsKeys.appLockEnabled)
+        if self.appLockEnabled && self.spotlightIndexingEnabled {
+            self.spotlightIndexingEnabled = false
+            defaults.set(false, forKey: SettingsKeys.spotlightIndexing)
+        }
+        let storedLockTimeout = defaults.object(forKey: SettingsKeys.appLockTimeoutSeconds) as? Int
+        self.appLockTimeout = AppLockTimeout(storedSeconds: storedLockTimeout)
+        self.launcherIntegrations = defaults.dictionary(forKey: launcherIntegrationsKey) as? [String: Bool] ?? [:]
+        self.toolsEnabled = defaults.dictionary(forKey: toolsEnabledKey) as? [String: Bool] ?? [:]
     }
 
     func save() {
@@ -286,29 +290,53 @@ final class SettingsManager {
         defaults.set(capturePaused, forKey: capturePausedKey)
         defaults.set(keepHistoryWindowOpen, forKey: keepHistoryWindowOpenKey)
         defaults.set(aiTaggingEnabled, forKey: aiTaggingEnabledKey)
-        defaults.set(historyWindowPlacement.rawValue, forKey: historyWindowPlacementKey)
-        defaults.set(quickPickerPlacement.rawValue, forKey: quickPickerPlacementKey)
-        defaults.set(historyWindowPlacementNoticeDismissed, forKey: historyWindowPlacementNoticeDismissedKey)
-        defaults.set(quickPickerPlacementNoticeDismissed, forKey: quickPickerPlacementNoticeDismissedKey)
-        defaults.set(shortcutOpenTarget.rawValue, forKey: shortcutOpenTargetKey)
         defaults.set(clickToPasteInQuickViews, forKey: clickToPasteInQuickViewsKey)
         defaults.set(cleanPasteMode.rawValue, forKey: cleanPasteModeKey)
         defaults.set(cleanPasteApps.sorted(), forKey: cleanPasteAppsKey)
+        defaults.set(smartPaste, forKey: smartPasteKey)
+        defaults.set(forgetPrivateClips, forKey: forgetPrivateClipsKey)
+        defaults.set(privateClipLifetime.rawValue, forKey: privateClipLifetimeKey)
         defaults.set(hapticFeedbackEnabled, forKey: hapticFeedbackKey)
         defaults.set(soundEffectsEnabled, forKey: soundEffectsKey)
         defaults.set(soundEffectChoice.rawValue, forKey: soundEffectChoiceKey)
         defaults.set(spotlightIndexingEnabled, forKey: SettingsKeys.spotlightIndexing)
+        defaults.set(askYourHistory, forKey: askYourHistoryKey)
+        defaults.set(rememberWorkedOnText, forKey: rememberWorkedOnTextKey)
+        defaults.set(syncRoute.rawValue, forKey: SettingsKeys.syncRoute)
         defaults.set(syncEnabled, forKey: SettingsKeys.syncEnabled)
         defaults.set(themeID, forKey: SettingsKeys.themeID)
-        defaults.set(viewMode.rawValue, forKey: SettingsKeys.viewMode)
-        defaults.set(density.rawValue, forKey: SettingsKeys.density)
+        defaults.set(appLockEnabled, forKey: SettingsKeys.appLockEnabled)
+        defaults.set(appLockTimeout.rawValue, forKey: SettingsKeys.appLockTimeoutSeconds)
         // Posting on every save is fine: the store's `captureSettings` setter no-ops
         // when the capture-relevant fields are unchanged.
         NotificationCenter.default.post(name: .yankCaptureSettingsChanged, object: nil)
     }
 
-    // Each setter pairs its write with the exact notification its call site posts, so the two
-    // can't drift apart.
+
+    var launcherDarkAppearance: Bool {
+        (NSApp.appearance ?? NSApp.effectiveAppearance).bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+    }
+
+    var launcherAppearanceOverride: Bool? { defaults.object(forKey: "launcherDarkAppearance") as? Bool }
+
+    func applyLauncherAppearance() {
+        guard let dark = launcherAppearanceOverride else { return }
+        NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+    }
+
+    func setLauncherDarkAppearance(_ dark: Bool) {
+        defaults.set(dark, forKey: "launcherDarkAppearance")
+        applyLauncherAppearance()
+    }
+
+    func restoreLauncherAppearance(_ dark: Bool?, appearance: NSAppearance?) {
+        if let dark {
+            defaults.set(dark, forKey: "launcherDarkAppearance")
+        } else {
+            defaults.removeObject(forKey: "launcherDarkAppearance")
+        }
+        NSApp.appearance = appearance
+    }
 
     func setShowMenuBarIcon(_ value: Bool) {
         showMenuBarIcon = value
@@ -323,14 +351,39 @@ final class SettingsManager {
     }
 
     func setCapturePaused(_ value: Bool) {
+        guard value != capturePaused else { return }
         capturePaused = value
         save()
+        NotificationCenter.default.post(name: Self.toolDidChange, object: YankTool.ID.clipboard)
     }
 
     func setSpotlightIndexingEnabled(_ value: Bool) {
+        if value && appLockEnabled {
+            spotlightIndexingEnabled = false
+            save()
+            NotificationCenter.default.post(name: .yankSpotlightIndexingChanged, object: nil)
+            return
+        }
         spotlightIndexingEnabled = value
         save()
         NotificationCenter.default.post(name: .yankSpotlightIndexingChanged, object: nil)
+    }
+
+    func setAskYourHistory(_ value: Bool) {
+        askYourHistory = value
+        save()
+        NotificationCenter.default.post(name: .yankHistoryMemoryChanged, object: nil)
+    }
+
+    func setRememberWorkedOnText(_ value: Bool) {
+        rememberWorkedOnText = value
+        save()
+        NotificationCenter.default.post(name: .yankHistoryMemoryChanged, object: nil)
+    }
+
+    func setRememberClipSources(_ value: Bool) {
+        rememberClipSources = value
+        defaults.set(value, forKey: rememberClipSourcesKey)
     }
 
     func setAITaggingEnabled(_ value: Bool) {
@@ -339,14 +392,31 @@ final class SettingsManager {
         NotificationCenter.default.post(name: .yankAITaggingChanged, object: nil)
     }
 
-    /// A user-driven history-limit change. Announced so the sync service reconciles it.
+    func setAppLockEnabled(_ value: Bool) {
+        appLockEnabled = value
+        let clearedSpotlight = value && spotlightIndexingEnabled
+        if clearedSpotlight {
+            spotlightIndexingEnabled = false
+        }
+        save()
+        AppLockController.shared.applySettings(enabled: value, timeout: appLockTimeout)
+        if clearedSpotlight {
+            NotificationCenter.default.post(name: .yankSpotlightIndexingChanged, object: nil)
+        }
+    }
+
+    func setAppLockTimeout(_ value: AppLockTimeout) {
+        appLockTimeout = value
+        save()
+        AppLockController.shared.applySettings(enabled: appLockEnabled, timeout: value)
+    }
+
     func setHistoryLimit(_ value: HistoryLimit) {
         guard syncedHistoryLimit.choose(value) else { return }
         save()
         NotificationCenter.default.post(name: .yankSyncedSettingsChanged, object: nil)
     }
 
-    /// A user-driven retention change, announced like the history limit.
     func setRetentionMinutes(_ value: Int) {
         guard syncedHistoryLimit.chooseRetentionMinutes(value) else { return }
         save()
@@ -362,27 +432,130 @@ final class SettingsManager {
     }
 
     func setSyncEnabled(_ value: Bool) {
-        syncEnabled = value
-        save()
+        guard syncRoute != .yourServer else { return }
+        setSyncRoute(value ? .icloud : .off)
         NotificationCenter.default.post(name: .yankSyncPreferenceChanged, object: nil)
+    }
+
+    func setSyncRoute(_ route: SyncRoute) {
+        syncRoute = route
+        save()
     }
 
     func setThemeID(_ value: String) {
         themeID = value
         save()
-        NotificationCenter.default.post(name: .yankThemeChanged, object: nil)
     }
 
-    func setViewMode(_ value: ClipViewMode) {
-        viewMode = value
-        save()
-        NotificationCenter.default.post(name: .yankAppearanceChanged, object: nil)
+
+
+    func isToolEnabled(_ id: YankTool.ID) -> Bool {
+        guard id.isAvailable else { return false }
+        let tool = YankTool.tool(id)
+        switch tool.storage {
+        case .capturePause: return !capturePaused
+        case .launcherIntegrations: return launcherIntegrations[id.rawValue] ?? tool.defaultEnabled
+        case .tools: return toolsEnabled[id.rawValue] ?? tool.defaultEnabled
+        }
     }
 
-    func setDensity(_ value: ClipDensity) {
-        density = value
+    func setToolEnabled(_ id: YankTool.ID, enabled: Bool) {
+        guard id.isAvailable, enabled != isToolEnabled(id) else { return }
+        switch YankTool.tool(id).storage {
+        case .capturePause:
+            setCapturePaused(!enabled)
+            return
+        case .launcherIntegrations:
+            launcherIntegrations[id.rawValue] = enabled
+            defaults.set(launcherIntegrations, forKey: launcherIntegrationsKey)
+        case .tools:
+            toolsEnabled[id.rawValue] = enabled
+            defaults.set(toolsEnabled, forKey: toolsEnabledKey)
+        }
+        NotificationCenter.default.post(name: Self.toolDidChange, object: id)
+    }
+
+    func isLauncherIntegrationEnabled(_ integration: LauncherIntegration) -> Bool {
+        isToolEnabled(integration.toolID)
+    }
+
+    static func setupKind(in defaults: UserDefaults, hasPriorInstall: Bool) -> SetupKind? {
+        if let completed = defaults.string(forKey: completedSetupKey) {
+            return completed == setupSchema ? nil : .updating
+        }
+        if defaults.bool(forKey: pendingFirstRunKey) { return .fresh }
+        let hasLegacyInstall = defaults.bool(forKey: welcomeSeenKey) || defaults.bool(forKey: legacyFirstRunKey)
+            || defaults.string(forKey: UpdateService.highestInstalledKey) != nil
+        return hasPriorInstall || hasLegacyInstall ? .updating : .fresh
+    }
+
+    static func saveSetupCompletion(in defaults: UserDefaults) {
+        defaults.set(true, forKey: migratedSettingsKey)
+        defaults.set(setupSchema, forKey: completedSetupKey)
+        defaults.set(true, forKey: welcomeSeenKey)
+        defaults.removeObject(forKey: pendingFirstRunKey)
+        defaults.removeObject(forKey: legacyFirstRunKey)
+    }
+
+    static func migrateLegacyRetention(_ history: inout SyncedHistoryLimit, in defaults: UserDefaults) {
+        guard defaults.object(forKey: SettingsKeys.legacyRetentionDays) != nil else { return }
+        guard let legacy = SettingsDefaults.legacyRetentionMinutes(in: defaults) else {
+            Log.app.warning("Could not migrate the old clipboard retention window.")
+            return
+        }
+        let current = history.current.retentionMinutes ?? legacy
+        let longer = current == 0 || legacy == 0 ? 0 : max(current, legacy)
+        history.chooseRetentionMinutes(longer, at: history.updatedAt)
+        defaults.set(longer, forKey: SettingsKeys.retentionMinutes)
+        defaults.removeObject(forKey: SettingsKeys.legacyRetentionDays)
+    }
+
+    func prepareYankWindowUpgrade() {
+        guard pendingYankSetup == .updating, !defaults.bool(forKey: Self.migratedSettingsKey) else { return }
+        Self.migrateLegacyRetention(&syncedHistoryLimit, in: defaults)
+        restoreLauncherAppearance(nil, appearance: nil)
+        if launchAtLogin { toggleLaunchAtLogin(false) }
+        showMenuBarIcon = true
+        menuBarIconStyle = .color
+        capturePaused = false
+        keepHistoryWindowOpen = false
+        aiTaggingEnabled = false
+        rememberClipSources = true
+        defaults.set(rememberClipSources, forKey: rememberClipSourcesKey)
+        rememberWorkedOnText = true
+        defaults.set(rememberWorkedOnText, forKey: rememberWorkedOnTextKey)
+        clickToPasteInQuickViews = true
+        cleanPasteMode = .off
+        cleanPasteApps = []
+        minCaptureLength = 0
+        hapticFeedbackEnabled = true
+        soundEffectsEnabled = false
+        soundEffectChoice = .defaultChoice
+        spotlightIndexingEnabled = false
+        caretLauncherEnabled = false
+        defaults.set(caretLauncherEnabled, forKey: caretLauncherEnabledKey)
+        mcpServerEnabled = false
+        defaults.set(mcpServerEnabled, forKey: mcpServerEnabledKey)
+        themeID = SettingsDefaults.themeID
+        launcherAI.provider = .off
+        launcherAI.hideSecrets = true
+        toolsEnabled = [:]
+        defaults.set(toolsEnabled, forKey: toolsEnabledKey)
+        launcherIntegrations = [:]
+        defaults.set(launcherIntegrations, forKey: launcherIntegrationsKey)
         save()
-        NotificationCenter.default.post(name: .yankAppearanceChanged, object: nil)
+        defaults.set(true, forKey: Self.migratedSettingsKey)
+    }
+
+    func finishYankSetup(launcher: ShortcutCandidate, clipboard: ShortcutCandidate) {
+        launcherShortcut = launcher
+        writeLauncherShortcut(launcher)
+        hotkeyKeyCode = clipboard.keyCode
+        hotkeyModifiers = clipboard.modifiers
+        save()
+        Self.saveSetupCompletion(in: defaults)
+        pendingYankSetup = nil
+        setToolEnabled(.launcher, enabled: true)
     }
 
     func setHotkey(keyCode: UInt16, modifiers: HotkeyModifiers) {
@@ -390,6 +563,23 @@ final class SettingsManager {
         hotkeyModifiers = modifiers
         save()
         NotificationCenter.default.post(name: .yankHotkeyChanged, object: nil)
+    }
+
+    func setLauncherShortcut(_ shortcut: ShortcutCandidate?) {
+        launcherShortcut = shortcut
+        writeLauncherShortcut(shortcut)
+        NotificationCenter.default.post(name: .yankLauncherHotkeyChanged, object: nil)
+    }
+
+    private func writeLauncherShortcut(_ shortcut: ShortcutCandidate?) {
+        if let shortcut {
+            defaults.set(
+                ["keyCode": Int(shortcut.keyCode), "modifiers": shortcut.modifiers.toArray()],
+                forKey: launcherShortcutKey
+            )
+        } else {
+            defaults.removeObject(forKey: launcherShortcutKey)
+        }
     }
 
     func setExclusion(bundleID: String, enabled: Bool) {
@@ -401,7 +591,27 @@ final class SettingsManager {
         }
         save()
     }
+
+    func setLauncherAppSortOrder(_ order: LauncherAppSortOrder) {
+        launcherAppSortOrder = order
+        defaults.set(order.rawValue, forKey: SettingsKeys.launcherAppSortOrder)
+    }
+
+    func setCaretLauncherEnabled(_ enabled: Bool) {
+        guard enabled != caretLauncherEnabled else { return }
+        caretLauncherEnabled = enabled
+        defaults.set(enabled, forKey: caretLauncherEnabledKey)
+        NotificationCenter.default.post(name: CaretLauncherWatcher.preferenceChanged, object: self)
+    }
+
+    func setMCPServerEnabled(_ enabled: Bool) {
+        guard enabled != mcpServerEnabled else { return }
+        mcpServerEnabled = enabled
+        defaults.set(enabled, forKey: mcpServerEnabledKey)
+        NotificationCenter.default.post(name: .yankMCPServerPreferenceChanged, object: self)
+    }
     
+    @discardableResult
     func toggleLaunchAtLogin(_ enabled: Bool) -> String? {
         do {
             if enabled {
@@ -421,7 +631,6 @@ final class SettingsManager {
     }
 }
 
-/// A password-manager (or similar) app suggested for the capture-exclusion list.
 struct AppExclusionSuggestion: Identifiable {
     let bundleID: String
     let name: String
@@ -438,7 +647,6 @@ let suggestedExclusions: [AppExclusionSuggestion] = [
     AppExclusionSuggestion(bundleID: "org.keepassxc.keepassxc", name: "KeePassXC")
 ]
 
-/// Represents hotkey modifier keys
 struct HotkeyModifiers: Equatable {
     var shift: Bool
     var command: Bool
@@ -478,7 +686,6 @@ struct HotkeyModifiers: Equatable {
     }
 }
 
-/// Map key codes to display names
 let keyCodeNames: [UInt16: String] = [
     0: "A", 1: "S", 2: "D", 3: "F", 4: "H", 5: "G", 6: "Z", 7: "X",
     8: "C", 9: "V", 10: "§", 11: "B", 12: "Q", 13: "W", 14: "E", 15: "R",

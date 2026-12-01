@@ -3,28 +3,13 @@ import Testing
 
 @Suite struct HistoryDismissalPolicyTests {
     @Test func outsideClickDismissesByDefault() {
-        let policy = HistoryDismissalPolicy(
-            keepsHistoryWindowOpen: false,
-            settingsScreenIsActive: false
-        )
+        let policy = HistoryDismissalPolicy(keepsHistoryWindowOpen: false)
 
         #expect(policy.shouldDismissOnOutsideClick)
     }
 
     @Test func keepOpenPreferenceSuppressesOutsideClickDismissal() {
-        let policy = HistoryDismissalPolicy(
-            keepsHistoryWindowOpen: true,
-            settingsScreenIsActive: false
-        )
-
-        #expect(!policy.shouldDismissOnOutsideClick)
-    }
-
-    @Test func settingsScreenSuppressesOutsideClickDismissal() {
-        let policy = HistoryDismissalPolicy(
-            keepsHistoryWindowOpen: false,
-            settingsScreenIsActive: true
-        )
+        let policy = HistoryDismissalPolicy(keepsHistoryWindowOpen: true)
 
         #expect(!policy.shouldDismissOnOutsideClick)
     }

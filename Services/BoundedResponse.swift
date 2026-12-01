@@ -1,14 +1,9 @@
 import Foundation
 
-/// Reads a response body under an explicit ceiling: streams and stops at `maximumBytes` so a
-/// lied `Content-Length` can't bypass it (`URLSession.data` buffers unbounded). `load` keeps
-/// small metadata bodies in memory; `download` streams the app payload to a temporary file.
+/// Enforce the byte limit while streaming because Content-Length can be missing or wrong.
 enum BoundedResponse {
-    /// Chunk the byte stream rather than appending one byte at a time: `AsyncBytes` yields
-    /// individual bytes, and a per-byte `Data.append` over a multi-kilobyte body is needlessly
-    /// slow for no added safety.
+    /// Buffer chunks to avoid a Data append for every byte yielded by AsyncBytes.
     private static let chunkSize = 16 * 1_024
-    /// Owner read and write only, for the downloaded archive.
     private static let privateFileMode = 0o600
 
     static func load(
@@ -19,7 +14,6 @@ enum BoundedResponse {
     ) async throws -> (Data, URLResponse) {
         let (stream, response) = try await session.bytes(for: request)
 
-        // An honest oversized body is rejected before a single byte is buffered.
         if response.expectedContentLength > Int64(maximumBytes) {
             throw UpdateError.responseTooLarge(what: what, limitBytes: maximumBytes)
         }
@@ -47,10 +41,7 @@ enum BoundedResponse {
         return (data, response)
     }
 
-    /// Streams a response body to a new private temporary file under an explicit ceiling and
-    /// returns that file's URL. `validateResponse` runs as soon as the headers arrive, before any
-    /// data is written. The file is deleted on every failure and cancellation, so a caller only
-    /// owns a file when this returns normally.
+    /// Validate the headers before writing. Delete the partial file on failure or cancellation.
     static func download(
         _ request: URLRequest,
         what: String,
@@ -61,7 +52,6 @@ enum BoundedResponse {
         let (stream, response) = try await session.bytes(for: request)
         try validateResponse(response)
 
-        // An honest oversized body is rejected before a file is created.
         if response.expectedContentLength > Int64(maximumBytes) {
             throw UpdateError.responseTooLarge(what: what, limitBytes: maximumBytes)
         }

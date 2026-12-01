@@ -1,6 +1,6 @@
 import AppKit
+import SwiftUI
 
-/// A status card panel that never takes keyboard focus from the user's app.
 private final class PassiveYankPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
@@ -38,13 +38,12 @@ struct YankPanelCardConfiguration {
 
 @MainActor
 enum YankPanelFactory {
-    /// A status card that never becomes key, floats over full-screen apps and sits at the bottom
-    /// centre of the screen holding `anchorApp`'s frontmost window (else the main screen).
+    /// Make status cards visible over full-screen apps without taking focus.
     static func makePanel(
         size: NSSize,
         title: String = "Yank",
         anchorApp: NSRunningApplication?
-    ) -> (panel: NSPanel, content: NSVisualEffectView) {
+    ) -> (panel: NSPanel, content: NSView) {
         let panel = PassiveYankPanel(
             contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -64,16 +63,16 @@ enum YankPanelFactory {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
         panel.setFrameOrigin(passiveOrigin(for: size, anchorApp: anchorApp))
 
-        let content = NSVisualEffectView(frame: NSRect(origin: .zero, size: size))
-        content.blendingMode = .behindWindow
-        content.material = panelMaterial
-        content.state = .active
-        content.wantsLayer = true
-        content.layer?.cornerRadius = YankPanelTokens.cornerRadius
-        content.layer?.borderWidth = panelBorderWidth
-        content.layer?.borderColor = YankPanelTokens.panelStroke.cgColor
-        content.layer?.backgroundColor = panelSurfaceColor.cgColor
-        content.layer?.masksToBounds = true
+        panel.animationBehavior = .none
+
+        let content = NSView(frame: NSRect(origin: .zero, size: size))
+        let background = NSHostingView(rootView:
+            Color.clear.modifier(YankPanelMaterial(radius: YankPanelTokens.cornerRadius, material: .popover))
+        )
+        background.frame = content.bounds
+        background.autoresizingMask = [.width, .height]
+        background.setAccessibilityHidden(true)
+        content.addSubview(background)
         content.setAccessibilityElement(true)
         content.setAccessibilityRole(.group)
         content.setAccessibilityLabel(title)
@@ -81,11 +80,6 @@ enum YankPanelFactory {
         return (panel, content)
     }
 
-    static func show(_ panel: NSPanel) {
-        panel.orderFrontRegardless()
-    }
-
-    /// Distance between a passive card and the bottom edge of the visible screen area.
     private static let passiveBottomInset: CGFloat = 48
 
     private static func passiveOrigin(for size: NSSize, anchorApp: NSRunningApplication?) -> NSPoint {
@@ -96,7 +90,6 @@ enum YankPanelFactory {
         )
     }
 
-    /// The screen showing the app's frontmost on-screen window, else the main screen.
     private static func screen(holding app: NSRunningApplication?) -> NSScreen? {
         if let app,
            let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
@@ -114,31 +107,6 @@ enum YankPanelFactory {
             }
         }
         return NSScreen.main ?? NSScreen.screens.first
-    }
-
-    static func fadeIn(_ window: NSWindow) {
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
-            window.alphaValue = 1
-            return
-        }
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = YankPanelTokens.fadeInDuration
-            window.animator().alphaValue = 1
-        }
-    }
-
-    static func fadeOut(_ window: NSWindow, completion: @escaping @MainActor () -> Void) {
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
-            window.alphaValue = 0
-            completion()
-            return
-        }
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = YankPanelTokens.fadeOutDuration
-            window.animator().alphaValue = 0
-        } completionHandler: {
-            Task { @MainActor in completion() }
-        }
     }
 
     static func populateCard(content: NSView, configuration: YankPanelCardConfiguration) {
@@ -225,21 +193,6 @@ enum YankPanelFactory {
         return button
     }
 
-    private static var panelMaterial: NSVisualEffectView.Material {
-        NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency ? .windowBackground : .popover
-    }
-
-    private static var panelSurfaceColor: NSColor {
-        let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
-        let highContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
-        let alpha: CGFloat = reduced ? 1 : (highContrast ? 0.95 : 0.82)
-        return NSColor.yankDynamic(light: YankInk.raised.light, dark: YankInk.raised.dark).withAlphaComponent(alpha)
-    }
-
-    private static var panelBorderWidth: CGFloat {
-        NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast ? 1 : Hairline.width
-    }
-
     private static func alignedRow(containing view: NSView, alignment: YankPanelRowAlignment) -> NSView {
         let row = NSView()
         row.translatesAutoresizingMaskIntoConstraints = false
@@ -264,10 +217,9 @@ enum YankPanelFactory {
         symbolName: String,
         accentColor: NSColor
     ) -> NSView {
-        let badge = NSView()
-        badge.wantsLayer = true
-        badge.layer?.cornerRadius = Radius.lg
-        badge.layer?.backgroundColor = YankPanelTokens.badgeFill.cgColor
+        let badge = NSHostingView(rootView:
+            RoundedRectangle(cornerRadius: Radius.lg).fill(Color(nsColor: YankPanelTokens.badgeFill))
+        )
         badge.translatesAutoresizingMaskIntoConstraints = false
 
         let iconView = NSImageView()
@@ -289,10 +241,9 @@ enum YankPanelFactory {
     }
 
     private static func makeDetailWell(_ text: String) -> NSView {
-        let well = NSView()
-        well.wantsLayer = true
-        well.layer?.cornerRadius = Radius.md
-        well.layer?.backgroundColor = YankPanelTokens.detailFill.cgColor
+        let well = NSHostingView(rootView:
+            RoundedRectangle(cornerRadius: Radius.md).fill(Color(nsColor: YankPanelTokens.detailFill))
+        )
         well.translatesAutoresizingMaskIntoConstraints = false
 
         let label = makeLabel(

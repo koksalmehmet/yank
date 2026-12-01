@@ -1,7 +1,7 @@
 import Foundation
 
-/// One on-device enrichment pass over a clip's text. New enrichment produces topic tags only;
-/// `title` remains for source compatibility with the original 1.0 API and is ignored by Yank.
+/// One on-device enrichment pass over a clip's text. Enrichment produces topic tags only.
+/// `title` is kept for source compatibility with the 1.0 API. Yank ignores it.
 public struct ClipEnrichment: Sendable, Equatable {
     /// Suggested topic tags.
     public var tags: [String]
@@ -28,7 +28,7 @@ public protocol ClipEnricher: Sendable {
 public enum ClipEnrichmentPolicy {
     /// Shortest text worth tagging at all.
     public static let minTextLength = 6
-    /// Legacy 1.0 title threshold retained for source compatibility. Yank no longer calls it.
+    /// Legacy 1.0 title threshold kept for source compatibility. Yank does not call it.
     public static let titleMinLength = 200
 
     /// Whether a freshly captured clip should be enriched now.
@@ -40,7 +40,7 @@ public enum ClipEnrichmentPolicy {
             && (item.textContent?.count ?? 0) >= minTextLength
     }
 
-    /// Legacy 1.0 title policy retained for source compatibility. Yank no longer calls it.
+    /// Legacy 1.0 title policy kept for source compatibility. Yank does not call it.
     public static func shouldGenerateTitle(textCount: Int) -> Bool {
         textCount >= titleMinLength
     }
@@ -49,7 +49,7 @@ public enum ClipEnrichmentPolicy {
 /// Pure cleanup for raw tag output: normalise to the tag idiom, drop noise and anything the
 /// user already tagged, dedupe, and cap. Shared by the enricher and tested headlessly.
 public enum AITagCleaner {
-    /// Normalizes `raw` into tags, skipping those under two characters, already in `existing` or repeated, and returns at most `limit`.
+    /// Normalises `raw` into tags, skipping those under two characters, already in `existing` or repeated, and returns at most `limit`.
     public static func clean(_ raw: [String], existing: [String] = [], limit: Int = 3) -> [String] {
         let taken = Set(existing.map { $0.lowercased() })
         var seen = Set<String>()
@@ -64,7 +64,7 @@ public enum AITagCleaner {
     }
 }
 
-/// Legacy 1.0 title cleanup retained for source compatibility. Yank no longer calls it.
+/// Legacy 1.0 title cleanup kept for source compatibility. Yank does not call it.
 public enum AITitleCleaner {
     /// Legacy title cleanup: collapses `raw` to one line capped at `limit` characters, or returns nil when it is missing or under four characters.
     public static func clean(_ raw: String?, limit: Int = 80) -> String? {

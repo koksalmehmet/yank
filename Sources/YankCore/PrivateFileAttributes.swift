@@ -1,3 +1,4 @@
+#if canImport(Darwin)
 import Foundation
 
 enum PrivateFileAttributes {
@@ -31,3 +32,4 @@ enum PrivateFileAttributes {
         error.domain == NSPOSIXErrorDomain && (error.code == EINVAL || error.code == ENOTSUP)
     }
 }
+#endif

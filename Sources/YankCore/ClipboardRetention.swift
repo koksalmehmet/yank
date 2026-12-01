@@ -2,7 +2,7 @@ import Foundation
 
 /// Pure age-based retention (time-window cap). Protected items
 /// (pinned / bookmarked / tagged) are always kept. No I/O — fully testable.
-enum ClipboardRetention {
+public enum ClipboardRetention {
     struct CapResult: Equatable, Sendable {
         var items: [ClipboardItem]
         var removedItems: [ClipboardItem]
@@ -44,7 +44,7 @@ enum ClipboardRetention {
     /// Trim to the newest `limit` clips, always keeping protected (pinned / bookmarked
     /// / tagged) ones — even if that pushes the result past `limit`. `limit <= 0`
     /// disables the cap. Result is sorted newest-first. Shared by both stores.
-    static func capped(_ items: [ClipboardItem], limit: Int) -> [ClipboardItem] {
+    public static func capped(_ items: [ClipboardItem], limit: Int) -> [ClipboardItem] {
         cap(items, limit: limit).items
     }
 

@@ -85,8 +85,7 @@ import Testing
         #expect(!UpdateVersion.shouldOfferUpdate(candidate: "1.2.0", current: "1.1.0", highestInstalled: "1.4.0"))
         // A genuine upgrade past the floor is still offered.
         #expect(UpdateVersion.shouldOfferUpdate(candidate: "1.5.0", current: "1.1.0", highestInstalled: "1.4.0"))
-        // Re-installing exactly the floor is not offered (not strictly newer than current is fine,
-        // but equal-to-floor with current below floor is allowed only when strictly newer than current).
+        // Matching the floor is offered when the running version is older than the floor.
         #expect(UpdateVersion.shouldOfferUpdate(candidate: "1.4.0", current: "1.1.0", highestInstalled: "1.4.0"))
     }
 }

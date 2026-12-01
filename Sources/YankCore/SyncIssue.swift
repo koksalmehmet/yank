@@ -49,15 +49,15 @@ public struct SyncFailure: Equatable, Sendable {
     public var message: String {
         switch kind {
         case .offline:
-            "Can't reach iCloud. Check your connection, then try again."
+            "Can’t reach iCloud. Check your connection, then try again."
         case .signedOut:
             "Sign in to iCloud to sync your clips across devices."
         case .accountRestricted:
-            "iCloud is restricted on this device, so Yank can't sync. Check Screen Time or ask whoever manages this account."
+            "iCloud is restricted on this device, so Yank can’t sync. Check Screen Time or ask whoever manages this account."
         case .accountUnavailable:
-            "iCloud isn't available right now. Try again in a moment."
+            "iCloud isn’t available right now. Try again in a moment."
         case .storageFull:
-            "Your iCloud storage is full, so new clips can't upload. Free up space or add storage in your Apple ID's iCloud settings, then try again."
+            "Your iCloud storage is full, so new clips can’t upload. Free up space or add storage in your Apple ID’s iCloud settings, then try again."
         case .busy:
             "iCloud is busy. Yank will try again shortly."
         default:
@@ -82,6 +82,9 @@ public struct SyncWaitingReason: RawRepresentable, Hashable, Sendable {
     public static let contentFileMissing = SyncWaitingReason(rawValue: "contentFileMissing")
     /// The clip's saved data is damaged and cannot be represented in iCloud.
     public static let contentInvalid = SyncWaitingReason(rawValue: "contentInvalid")
+
+    public static let serverLimit = SyncWaitingReason(rawValue: "serverLimit")
+    public static let serverFileUnavailable = SyncWaitingReason(rawValue: "serverFileUnavailable")
 }
 
 /// A clip this device skipped because it cannot prepare it for upload. It keeps no push receipt,

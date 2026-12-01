@@ -1,10 +1,6 @@
 import Foundation
 
-/// Adapts `SettingsManager` to the sync transport's `SyncedSettingsStore` port so CloudKit reads
-/// and writes the history limit without knowing the settings type. Adoption flows through
-/// `adoptHistoryLimit` → `save()`, whose notification re-trims history only after a main-queue
-/// hop; the store is therefore updated here as well, so a pull that adopts a limit and then
-/// applies clips in the same stretch caps them under the adopted limit.
+/// Apply an adopted limit to the store immediately so later clips in the same pull use it.
 @MainActor
 final class SettingsSyncBridge: SyncedSettingsStore {
     private let settings: SettingsManager

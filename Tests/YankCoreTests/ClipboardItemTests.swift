@@ -181,9 +181,7 @@ import Testing
         #expect(at(-5).dayGroupLabel(asOf: now, calendar: cal) != "Today")
         #expect(at(-5).dayGroupLabel(asOf: now, calendar: cal) != "Yesterday")
 
-        // Older dates use `Date.FormatStyle` (.abbreviated), matching the production path and
-        // avoiding per-call `DateFormatter` allocation. Locale-independent: both sides resolve
-        // against the same current locale.
+        // Compare against FormatStyle so both sides resolve against the current locale.
         let older = cal.date(byAdding: .day, value: -5, to: now)!
         #expect(at(-5).dayGroupLabel(asOf: now, calendar: cal) ==
                        older.formatted(date: .abbreviated, time: .omitted))

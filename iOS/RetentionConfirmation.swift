@@ -1,8 +1,6 @@
 import Foundation
 
-/// Holds the auto-delete window awaiting confirmation while the dialog is up. Parallel to
-/// `HistoryLimitConfirmation`: nothing is written until `confirm()` returns the value, so a
-/// cancelled shortening can't move the window, its stamp, or sync it.
+/// Write and sync a shorter auto-delete window only after confirmation.
 @MainActor
 @Observable
 final class RetentionConfirmation {
@@ -10,8 +8,7 @@ final class RetentionConfirmation {
 
     var isConfirming: Bool { pending != nil }
 
-    /// Returns the window to apply immediately, or `nil` when the choice is either a no-op or now
-    /// waiting on confirmation.
+    /// Returns a window only when the change can be applied immediately.
     func select(
         _ minutes: Int,
         current: Int,
@@ -31,7 +28,6 @@ final class RetentionConfirmation {
         }
     }
 
-    /// Returns the window the user agreed to, clearing the pending state.
     func confirm() -> Int? {
         defer { pending = nil }
         return pending?.minutes

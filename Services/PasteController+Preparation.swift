@@ -44,9 +44,7 @@ extension PasteController {
         }
     }
 
-    /// Expiry is a 24-hour policy, so one sweep per launch is enough. Doing it on every
-    /// temp-directory creation re-enumerated the whole system temp directory — unbounded in
-    /// the number of unrelated entries — once per image copy or paste.
+    /// Sweep once per launch to avoid scanning unrelated temporary files on every copy or paste.
     private nonisolated static let staleTempSweep: Void = cleanupStaleTempDirectories()
 
     nonisolated static func sweepStaleTempDirectoriesOncePerLaunch() {
@@ -100,16 +98,31 @@ extension PasteController {
     nonisolated static func scheduleCleanup(_ plan: PasteTemporaryFileCleanup.Plan) {
         // Keep file URLs alive long enough for pasteboard consumers to read them before cleanup.
         Task.detached(priority: .utility) {
-            try? await Task.sleep(for: .seconds(plan.delay))
-            for directory in plan.directories {
-                try? FileManager.default.removeItem(at: directory)
+            do {
+                try await Task.sleep(for: .seconds(plan.delay))
+            } catch is CancellationError {
+                return
+            } catch {
+                Log.paste.error("Temporary paste file cleanup was interrupted: \(error.localizedDescription)")
+                return
             }
+            removeTempDirectories(plan.directories)
         }
     }
 
     nonisolated static func removeTempFiles(for urls: [URL]) {
-        for directory in PasteTemporaryFileCleanup.directories(containing: urls) {
-            try? FileManager.default.removeItem(at: directory)
+        removeTempDirectories(PasteTemporaryFileCleanup.directories(containing: urls))
+    }
+
+    private nonisolated static func removeTempDirectories(_ directories: Set<URL>) {
+        for directory in directories {
+            do {
+                try FileManager.default.removeItem(at: directory)
+            } catch let error as CocoaError where error.code == .fileNoSuchFile {
+                continue
+            } catch {
+                Log.paste.error("Could not remove temporary paste files: \(error.localizedDescription, privacy: .private)")
+            }
         }
     }
 
@@ -181,9 +194,14 @@ extension PasteController {
     @discardableResult
     static func performPasteboardWrite(
         to pasteboard: NSPasteboard,
+        options: NSPasteboard.ContentsOptions = [],
         _ write: () -> Bool
     ) -> PasteboardWriteReceipt? {
-        pasteboard.clearContents()
+        if options.isEmpty {
+            pasteboard.clearContents()
+        } else {
+            pasteboard.prepareForNewContents(with: options)
+        }
         guard write() else { return nil }
         let receipt = PasteboardWriteReceipt(
             pasteboardName: pasteboard.name.rawValue,
@@ -266,50 +284,68 @@ extension PasteController {
     static func copyToClipboard(
         _ item: ClipboardItem,
         store: ClipboardStore,
+        authorization: AppLockController.PasteAuthorization? = nil,
         completion: (@MainActor (Bool) -> Void)? = nil
     ) {
+        let isAuthorized: @MainActor () -> Bool = { AppLockController.shared.isPasteAuthorized(authorization) }
+        guard isAuthorized() else {
+            completion?(false)
+            return
+        }
         let pasteboard = NSPasteboard.general
         let intent = deferredWriteCoordinator.begin(for: pasteboard)
         Task { @MainActor in
             let prepared = await prepareContents(of: item, store: store)
-            guard deferredWriteCoordinator.claim(intent, for: pasteboard) else {
+            guard isAuthorized(), store.canPaste(item), deferredWriteCoordinator.claim(intent, for: pasteboard) else {
                 discardTempFiles(in: prepared.fallback)
                 completion?(false)
                 return
             }
-            guard writePreparedContents(prepared, to: pasteboard) != nil else {
+            guard let receipt = writePreparedContents(prepared, to: pasteboard) else {
                 Log.paste.error(
                     "Copy produced no pasteboard content for clip \(item.id, privacy: .public)"
                 )
                 completion?(false)
                 return
             }
+            store.trackPasteboardWrite(for: item, receipt: receipt)
             store.moveToTop(item)
             completion?(true)
         }
     }
 
-    static func copyMultipleToClipboard(_ items: [ClipboardItem], store: ClipboardStore) {
+    static func copyMultipleToClipboard(_ items: [ClipboardItem], store: ClipboardStore,
+                                        authorization: AppLockController.PasteAuthorization? = nil,
+                                        completion: (@MainActor (Bool) -> Void)? = nil) {
+        let isAuthorized: @MainActor () -> Bool = { AppLockController.shared.isPasteAuthorized(authorization) }
+        guard isAuthorized() else {
+            completion?(false)
+            return
+        }
         let pasteboard = NSPasteboard.general
         let intent = deferredWriteCoordinator.begin(for: pasteboard)
         Task { @MainActor in
+            var copied = false
+            defer { completion?(copied) }
             if items.count == 1, let item = items.first {
                 let prepared = await prepareContents(of: item, store: store)
-                guard deferredWriteCoordinator.claim(intent, for: pasteboard) else {
+                guard isAuthorized(), store.canPaste(item), deferredWriteCoordinator.claim(intent, for: pasteboard) else {
                     discardTempFiles(in: prepared.fallback)
                     return
                 }
-                guard writePreparedContents(prepared, to: pasteboard) != nil else {
+                guard let receipt = writePreparedContents(prepared, to: pasteboard) else {
                     Log.paste.error(
                         "Copy produced no pasteboard content for clip \(item.id, privacy: .public)"
                     )
                     return
                 }
+                store.trackPasteboardWrite(for: item, receipt: receipt)
+                copied = true
                 store.moveToTop(items)
                 return
             }
             let prepared = await prepareMultipleContents(of: items, store: store)
-            guard deferredWriteCoordinator.claim(intent, for: pasteboard) else {
+            guard isAuthorized(), items.allSatisfy({ store.canPaste($0) }), deferredWriteCoordinator.claim(intent, for: pasteboard) else {
                 removeTempFiles(for: prepared.imageURLs)
                 return
             }
@@ -319,6 +355,7 @@ extension PasteController {
                 )
                 return
             }
+            copied = true
             store.moveToTop(items)
         }
     }

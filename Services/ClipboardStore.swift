@@ -2,10 +2,11 @@ import Foundation
 import AppKit
 import Observation
 
-/// Manages persistent storage of clipboard history
 @MainActor
 @Observable
 final class ClipboardStore {
+    weak var pasteSequenceCoordinator: PasteSequenceCoordinator?
+
     enum PersistenceError: LocalizedError {
         case writesDisabled
 
@@ -21,27 +22,29 @@ final class ClipboardStore {
             changeToken &+= 1
         }
     }
+    private(set) var lastInsertedClipID: UUID?
+    var expiringClips: [ExpiringClipboardClip] = []
+    @ObservationIgnored var expiringClipSweep: Task<Void, Never>?
+    private(set) var expiringClipRevision = 0
 
-    /// Injected capture-relevant settings — replaces reading `SettingsManager.shared` on the
-    /// capture critical path so the store is testable in isolation. The composition root
-    /// re-assigns this when the user changes the history limit or retention window.
+    func expiringClipsDidChange(inserted: UUID? = nil) {
+        if let inserted { lastInsertedClipID = inserted }
+        else { expiringClipRevision &+= 1 }
+        changeToken &+= 1
+    }
+
+    /// The composition root supplies a snapshot of the current capture settings.
     var captureSettings: CaptureSettings {
         didSet {
             guard captureSettings != oldValue else { return }
-            // A tighter limit / shorter window may now evict items; re-apply on change so
-            // the live history honours the new bounds without waiting for the next capture.
+            // Apply retention changes immediately so they take effect even if nothing else is copied.
             pruneExpired()
         }
     }
 
-    /// False until the first on-disk load completes, so the history window can tell a
-    /// genuinely empty clipboard apart from one that simply hasn't hydrated yet — and
-    /// never flash a false "clear" empty state over a populated history on cold open.
+    /// Do not present an empty history until the on-disk load completes.
     private(set) var hasLoaded = false
 
-    /// True when the on-disk storage directory could not be created (sandbox / odd-volume
-    /// edge), so history cannot be persisted this session and any captures will be lost on
-    /// quit. Surfaced for the UI to warn the user; never silently swallowed.
     private(set) var storageUnavailable = false
 
     var syncStatus: SyncStatus = .localOnly(reason: .notProvisioned) {
@@ -52,24 +55,18 @@ final class ClipboardStore {
     /// so a launch with sync on never ages out a delete that has not been pushed yet.
     @ObservationIgnored private(set) var isSyncOff = false
 
-    /// Why sync is in its failed state, when the sync service could tell; nil for any other state.
     var syncFailureKind: SyncFailureKind?
 
     /// Clip records iCloud has delivered so far in a pull that spans several pages; nil otherwise.
     var syncClipsReceived: Int?
 
-    /// Clips the last push could not prepare for upload. Read through `visibleWaitingClips`.
     var waitingClips: [SyncWaitingClip] = []
 
-    /// How far the move to end-to-end encrypted clip content has come; nil until sync reports it.
     var encryptionStatus: SyncEncryptionStatus?
 
     @ObservationIgnored var tombstones: [UUID: Date] = [:]
     @ObservationIgnored var historyWritesDisabled = false
-    /// Blobs that no clip references any more, kept until the snapshot that stopped referencing
-    /// them is durable (a sync reconcile, a delete, a clear, retention or the history cap). A
-    /// failed write leaves them here for the next successful save, so the last durable snapshot
-    /// never points at deleted content.
+    /// Keep unreferenced blobs until a durable snapshot omits them. Failed writes leave them queued.
     @ObservationIgnored var blobDeletionsAwaitingSnapshot: Set<ClipboardBlobReference> = []
 
     /// The newest scheduled snapshot write. A sync pull that changed nothing still waits for it,
@@ -85,20 +82,15 @@ final class ClipboardStore {
         didSet { filterCache.invalidate() }
     }
 
-    /// Bumped on every `items` mutation so views can observe "something changed" with an
-    /// O(1) integer compare instead of diffing the whole array each time.
     private(set) var changeToken = 0
 
-    /// Memoised filtered/sorted view of `items`; invalidated whenever `items` changes
-    /// (see `filteredItems`). Keeps the window's per-render recomputation O(1) on a hit.
+    /// Cache the filtered history because views read it on every render.
     @ObservationIgnored var filterCache = ClipFilterCache()
 
     /// Per-id memo of file sizes. Clipboard blobs are immutable for a stable item id.
     @ObservationIgnored var sizeCache: [UUID: Int] = [:]
 
-    /// Memoised `allTags`, recomputed in `items.didSet` rather than on every read. Views
-    /// (the tag chip bar / filter menu) read `allTags` several times per render and
-    /// keystroke, and the source list does not change between renders.
+    /// Cache the tag list because views read it several times per render.
     @ObservationIgnored var cachedTags: [String] = []
 
     var maxItems: Int { captureSettings.historyLimit }
@@ -112,12 +104,20 @@ final class ClipboardStore {
 
     var heldClipCount: Int { heldElements.count }
 
-    /// All on-disk blob storage is delegated here — see `ClipBlobStore`.
     @ObservationIgnored let blobStore: ClipBlobStore
 
-    /// When capture-path age retention last ran. Age-based expiry is coarse and time-driven, so
-    /// running it every capture is wasted work — gated to at most once per `expirySweepInterval`.
-    /// Explicit triggers (settings change, retention notification, launch) bypass the gate.
+    private(set) var rememberClipSources: Bool
+    private(set) var includesHistoryInBackups: Bool
+    @ObservationIgnored private let backupDefaults: UserDefaults?
+    private var clipSources = ClipSourceStore()
+    @ObservationIgnored private var clipSourceRevision = 0
+    @ObservationIgnored private var clipSourceLookups: [UUID: Task<Void, Never>] = [:]
+
+    private var clipSourceFile: ClipSourceFile {
+        ClipSourceFile(directory: blobStore.storageDirectory.appendingPathComponent("ClipSources", isDirectory: true))
+    }
+
+    /// Throttle capture-triggered expiry passes. Explicit retention requests bypass the time gate.
     @ObservationIgnored private var lastExpirySweep: Date = .distantPast
 
     /// Wakes the store when the oldest unprotected clip passes the window, so a clip expires on
@@ -128,18 +128,23 @@ final class ClipboardStore {
     /// process. This device's own retention window can be stale: a clip expired under it is
     /// deleted on every device, including clips the user chose to keep from another device.
     /// Set before the history loads; clearing it runs the pass that was held back.
-    @ObservationIgnored var isRetentionHeldForSettings = false {
-        didSet {
-            if oldValue, !isRetentionHeldForSettings { pruneExpired() }
+    @ObservationIgnored private var retentionHeldForSettings = false
+    var isRetentionHeldForSettings: Bool {
+        get { retentionHeldForSettings }
+        set {
+            let wasHeld = retentionHeldForSettings
+            retentionHeldForSettings = newValue
+            if wasHeld, !newValue { pruneExpired() }
         }
     }
 
-    /// Minimum spacing between expiry sweeps. The shortest window is an hour, so a one-minute
-    /// floor is imperceptible while collapsing a burst of captures from N linear passes down to one.
+    func resumeRetentionAfterLeavingServer() {
+        retentionHeldForSettings = false
+        scheduleExpirySweep(at: nextExpiry())
+    }
+
     private static let expirySweepInterval: TimeInterval = 60
 
-    /// Coalesces a burst of mutations (auto-capture, pin/tag) into a single trailing write
-    /// instead of re-encoding the whole history per change. Shared with the iOS store.
     @ObservationIgnored lazy var historyWriter = HistorySnapshotWriter(
         historyURL: historyFileURL,
         tombstonesURL: tombstonesFileURL,
@@ -159,20 +164,25 @@ final class ClipboardStore {
         blobStore.storageDirectory.appendingPathComponent("tombstones.json")
     }
 
-    /// True from `init(deferHistoryLoad: true)` until `hydrate()` has applied the saved history.
-    /// While it is set nothing may write the history file or apply synced state: an empty
-    /// in-memory list must never replace the unloaded file.
+    /// Disable history writes until hydration so an empty in-memory list cannot replace the saved file.
     @ObservationIgnored private(set) var isHistoryLoadPending = false
 
     @ObservationIgnored private var hydrateTask: Task<Void, Never>?
 
-    /// With `deferHistoryLoad` the saved history is not read here: call `hydrate()` and wait for
-    /// it before anything captures, syncs or shows the history. The app does this so the load
-    /// does not block launch; the default keeps the synchronous load for every other caller.
-    init(settings: CaptureSettings, storageDirectory: URL? = nil, deferHistoryLoad: Bool = false) {
+    /// Call and await `hydrate()` before using a store opened with deferred loading.
+    init(
+        settings: CaptureSettings,
+        storageDirectory: URL? = nil,
+        deferHistoryLoad: Bool = false,
+        rememberClipSources: Bool = true
+    ) {
         self.captureSettings = settings
         self.blobStore = ClipBlobStore(storageDirectoryOverride: storageDirectory)
-        if !blobStore.ensureDirectoriesExist() {
+        self.rememberClipSources = rememberClipSources
+        let backupDefaults: UserDefaults? = storageDirectory == nil ? .standard : nil
+        self.backupDefaults = backupDefaults
+        self.includesHistoryInBackups = backupDefaults?.bool(forKey: SettingsKeys.includeHistoryInBackups) ?? false
+        if !blobStore.ensureDirectoriesExist(includesHistoryInBackups: includesHistoryInBackups) {
             storageUnavailable = true
         }
         if deferHistoryLoad {
@@ -180,11 +190,17 @@ final class ClipboardStore {
             return
         }
         applyLoadResult(HistorySnapshotLoader.load(historyURL: historyFileURL, tombstonesURL: tombstonesFileURL))
+        if rememberClipSources { clipSources = clipSourceFile.load() }
         finishLaunchLoad()
     }
 
-    /// Reads the saved history off the main thread, then applies it and does the launch work
-    /// that follows a load. Concurrent and repeated callers share one load.
+    func setIncludesHistoryInBackups(_ included: Bool) throws {
+        try blobStore.setIncludesHistoryInBackups(included)
+        backupDefaults?.set(included, forKey: SettingsKeys.includeHistoryInBackups)
+        includesHistoryInBackups = included
+    }
+
+    /// Concurrent and repeated callers share one load.
     func hydrate() async {
         if let hydrateTask {
             await hydrateTask.value
@@ -193,10 +209,15 @@ final class ClipboardStore {
         guard isHistoryLoadPending else { return }
         let historyURL = historyFileURL
         let tombstonesURL = tombstonesFileURL
+        let sourceFile = clipSourceFile
+        let shouldLoadSources = rememberClipSources
+        let sourceRevision = clipSourceRevision
         let task = Task { @MainActor in
-            let result = await Task.detached(priority: .userInitiated) {
-                HistorySnapshotLoader.load(historyURL: historyURL, tombstonesURL: tombstonesURL)
+            let (result, sources) = await Task.detached(priority: .userInitiated) {
+                let history = HistorySnapshotLoader.load(historyURL: historyURL, tombstonesURL: tombstonesURL)
+                return (history, shouldLoadSources ? sourceFile.load() : ClipSourceStore())
             }.value
+            if self.clipSourceRevision == sourceRevision { self.clipSources = sources }
             // Cleared first, so everything below that persists is not swallowed by the guard.
             self.isHistoryLoadPending = false
             self.applyLoadResult(result)
@@ -206,9 +227,13 @@ final class ClipboardStore {
         await task.value
     }
 
-    /// Apply age retention and the cap, sweep orphaned blobs, and mark the history ready.
     private func finishLaunchLoad() {
         pruneExpired()
+        if !rememberClipSources {
+            clipSourceFile.save(clipSources)
+        } else if !historyWritesDisabled {
+            pruneClipSources()
+        }
         sweepOrphanedBlobsAtLaunch()
         hasLoaded = true
     }
@@ -219,10 +244,7 @@ final class ClipboardStore {
         if applyRetentionAndLimit(now: Date()) { persist() }
     }
 
-    /// One-shot sweep for blob files a reconcile's deferred delete missed — a crash between the
-    /// durable flush and the file delete leaves them behind for good. Runs once the history has
-    /// loaded, before the watcher or sync can write a blob, so an in-flight capture can never look
-    /// orphaned. Skipped when the load failed: every blob would look orphaned.
+    /// Sweep only after a successful history load and before capture or sync can create blobs.
     private func sweepOrphanedBlobsAtLaunch() {
         guard !historyWritesDisabled else { return }
         guard let present = blobStore.allBlobReferences() else { return }
@@ -238,31 +260,31 @@ final class ClipboardStore {
     /// Returns whether the capture was saved (or merged into an existing clip). `false` means
     /// nothing durable changed, so the caller must not treat the content as applied.
     @discardableResult
-    func add(_ item: ClipboardItem, observedAt: Date? = nil) -> Bool {
+    func add(
+        _ item: ClipboardItem, observedAt: Date? = nil, sourceRequest: ClipSourceRequest? = nil
+    ) -> Bool {
         guard !isHistoryLoadPending else { return reportCaptureResult(saved: false) }
         let stamped = stampOrigin(on: item)
-        guard !refreshDuplicateIfPresent(stamped, observedAt: observedAt) else {
+        guard !refreshDuplicateIfPresent(stamped, sourceRequest: sourceRequest) else {
             return reportCaptureResult(saved: !historyWritesDisabled)
         }
 
-        insert(stamped, observedAt: observedAt)
+        insert(stamped, observedAt: observedAt, sourceRequest: sourceRequest)
         return reportCaptureResult(saved: !historyWritesDisabled)
     }
 
-    /// Capture-specific insertion boundary. Duplicate resolution runs on the main actor before any
-    /// filesystem work; encoding/writes then run on a utility executor and cancellation removes
-    /// every newly written file. The caller's serial capture queue keeps final mutations FIFO.
-    /// Returns whether the capture was saved (or merged into an existing clip).
+    /// Resolve duplicates before writing blobs. Cancellation removes written files, and the serial capture queue preserves insertion order.
     @discardableResult
     func addCaptured(
         _ item: ClipboardItem,
         primaryBlob: ClipboardCapturePrimaryBlob?,
         richArchive: PasteboardArchive?,
-        observedAt: Date? = nil
+        observedAt: Date? = nil,
+        sourceRequest: ClipSourceRequest? = nil
     ) async -> Bool {
         await hydrate()
         var stamped = stampOrigin(on: item)
-        if primaryBlob == nil, refreshDuplicateIfPresent(stamped, observedAt: observedAt) {
+        if primaryBlob == nil, refreshDuplicateIfPresent(stamped, sourceRequest: sourceRequest) {
             return reportCaptureResult(saved: !historyWritesDisabled)
         }
 
@@ -280,8 +302,36 @@ final class ClipboardStore {
             stamped = applying(persisted, to: stamped)
         }
 
-        insert(stamped, observedAt: observedAt)
+        insert(stamped, observedAt: observedAt, sourceRequest: sourceRequest)
         return reportCaptureResult(saved: !historyWritesDisabled)
+    }
+
+    func keepExpiring(_ item: ClipboardItem, pinned: Bool = false) async -> Bool {
+        await hydrate()
+        guard !Task.isCancelled, !historyWritesDisabled, !storageUnavailable,
+              let entry = expiringClip(for: item) else { return false }
+
+        var kept = stampOrigin(on: entry.item)
+        kept.expiration = nil
+        kept.isPinned = pinned
+        let primaryBlob = entry.image.map(ClipboardCapturePrimaryBlob.image)
+        if primaryBlob != nil || entry.archive != nil {
+            guard let persisted = await blobStore.persistCaptureBlobs(primary: primaryBlob, richArchive: entry.archive)
+            else { return false }
+            guard !Task.isCancelled, !historyWritesDisabled, !storageUnavailable, expiringClip(for: item) != nil else {
+                await blobStore.discardCaptureBlobs(persisted)
+                return false
+            }
+            kept = applying(persisted, to: kept)
+        }
+
+        let now = Date.now
+        kept.timestamp = now
+        kept.modifiedAt = now
+        kept.annotationClocks = .init(allAt: now)
+        removeExpiringClips(among: [item.id], keeping: true)
+        insert(kept, observedAt: now, sourceRequest: nil)
+        return true
     }
 
     private func reportCaptureResult(saved: Bool) -> Bool {
@@ -289,9 +339,82 @@ final class ClipboardStore {
         return saved
     }
 
-    /// Restarts the watcher's consecutive-repeat suppression (delete enqueued, history cleared).
     func resetCaptureSuppression() {
         captureResetRevision += 1
+    }
+
+    var sourcesForSync: ClipSourceStore? {
+        rememberClipSources && !isHistoryLoadPending ? clipSources : nil
+    }
+
+    func replaceSourcesForSync(_ sources: ClipSourceStore) throws {
+        guard sourcesForSync != nil, !historyWritesDisabled else { throw PersistenceError.writesDisabled }
+        try clipSourceFile.saveDurably(sources)
+        clipSources = sources
+    }
+
+    func clipSource(for id: UUID) -> ClipSource? {
+        guard rememberClipSources,
+              pendingDeletion?.items.contains(where: { $0.id == id }) != true else { return nil }
+        return clipSources.source(for: id)
+    }
+
+    func setRememberClipSources(_ enabled: Bool) {
+        guard rememberClipSources != enabled else { return }
+        rememberClipSources = enabled
+        if !enabled {
+            cancelClipSourceLookups()
+            clipSources = ClipSourceStore()
+            clipSourceFile.save(clipSources)
+        }
+        NotificationCenter.default.post(name: .yankClipSourcesChanged, object: self)
+    }
+
+    func makeClipSourceRequest(pid: pid_t?) -> ClipSourceRequest? {
+        guard rememberClipSources else { return nil }
+        return ClipSourceRequest(
+            pid: pid, deadline: ContinuousClock.now + ClipSourceReader.timeLimit, revision: clipSourceRevision
+        )
+    }
+
+    func cancelClipSourceLookups() {
+        clipSourceRevision &+= 1
+        for lookup in clipSourceLookups.values { lookup.cancel() }
+        clipSourceLookups.removeAll()
+    }
+
+    private func refreshClipSource(for id: UUID, request: ClipSourceRequest?) {
+        guard let request, rememberClipSources, request.revision == clipSourceRevision,
+              !historyWritesDisabled, items.contains(where: { $0.id == id }) else { return }
+        clipSourceLookups.removeValue(forKey: id)?.cancel()
+        if clipSources.remove(id) {
+            clipSourceFile.save(clipSources)
+            NotificationCenter.default.post(name: .yankClipSourcesChanged, object: self)
+        }
+        guard let pid = request.pid, ContinuousClock.now < request.deadline else { return }
+
+        clipSourceLookups[id] = Task.detached(priority: .utility) { [weak self] in
+            let source = ClipSourceReader.read(pid: pid, deadline: request.deadline)
+            await self?.finishClipSourceLookup(source, for: id)
+        }
+    }
+
+    private func finishClipSourceLookup(_ source: ClipSource?, for id: UUID) {
+        // A cancelled lookup may finish after a refresh already registered its replacement.
+        guard !Task.isCancelled else { return }
+        clipSourceLookups[id] = nil
+        guard let source, clipSources.set(source, for: id) else { return }
+        clipSourceFile.save(clipSources)
+        NotificationCenter.default.post(name: .yankClipSourcesChanged, object: self)
+    }
+
+    private func pruneClipSources() {
+        guard !clipSources.isEmpty || !clipSourceLookups.isEmpty else { return }
+        let retainedIDs = Set(items.map(\.id)).union(heldElements.map(\.id))
+        for id in clipSourceLookups.keys where !retainedIDs.contains(id) {
+            clipSourceLookups.removeValue(forKey: id)?.cancel()
+        }
+        if clipSources.keepOnly(retainedIDs) { clipSourceFile.save(clipSources) }
     }
 
     private func stampOrigin(on item: ClipboardItem) -> ClipboardItem {
@@ -300,7 +423,9 @@ final class ClipboardStore {
         return stamped
     }
 
-    private func refreshDuplicateIfPresent(_ item: ClipboardItem, observedAt: Date?) -> Bool {
+    private func refreshDuplicateIfPresent(
+        _ item: ClipboardItem, sourceRequest: ClipSourceRequest?
+    ) -> Bool {
         // Collapse only complete, plain, byte-identical inline text. Refresh the newest
         // matching capture while retaining its stable identity and annotations; older
         // pre-existing duplicates remain untouched for forward-compatible history handling.
@@ -318,7 +443,8 @@ final class ClipboardStore {
             in: &items
         )
         persist()
-        signalCapture(observedAt: observedAt)   // a re-copy still confirms — the user pressed ⌘C
+        refreshClipSource(for: existingID, request: sourceRequest)
+        signalCapture()
         return true
     }
 
@@ -357,25 +483,21 @@ final class ClipboardStore {
         )
     }
 
-    private func insert(_ item: ClipboardItem, observedAt: Date?) {
+    private func insert(_ item: ClipboardItem, observedAt: Date?, sourceRequest: ClipSourceRequest?) {
         tombstones.removeValue(forKey: item.id)
+        lastInsertedClipID = observedAt == nil ? nil : item.id
         items.insert(item, at: 0)
 
         _ = applyHistoryLimit()
 
         _ = sweepExpiredOnCapture(now: Date())
         persist()
-        signalCapture(observedAt: observedAt)
+        refreshClipSource(for: item.id, request: sourceRequest)
+        signalCapture()
     }
 
-    /// Fan a capture out to every confirmation channel: the non-visual `Feedback` cue (haptic +
-    /// sound) and the view-layer pulse signal the menu-bar glyph observes. The single capture
-    /// acknowledgement point — both `add` exit paths route through it.
-    private func signalCapture(observedAt: Date?) {
-        Feedback.emit(
-            .capture,
-            allowsSound: CaptureFeedbackPolicy.allowsSound(observedAt: observedAt)
-        )
+    private func signalCapture() {
+        Feedback.emit(.capture)
         NotificationCenter.default.post(name: .yankDidCapture, object: nil)
     }
 
@@ -384,7 +506,7 @@ final class ClipboardStore {
     private func applyLoadResult(_ result: Result<HistorySnapshotLoader.Snapshot, HistorySnapshotLoader.LoadError>) {
         switch result {
         case .success(let snapshot):
-            // Nothing may change the history before it is loaded, so this replaces an empty state.
+            // Hydration replaces an empty state because changes are blocked until the saved history loads.
             assert(items.isEmpty && tombstones.isEmpty, "History changed before it finished loading.")
             items = snapshot.items
             tombstones = snapshot.tombstones
@@ -418,7 +540,7 @@ final class ClipboardStore {
             historyLimit: maxItems,
             retentionMinutes: isRetentionHeldForSettings ? 0 : captureSettings.retentionMinutes,
             now: now,
-            agesOutUnpushedTombstones: isSyncOff
+            agesOutUnpushedTombstones: isSyncOff && !isRetentionHeldForSettings
         )
         defer { scheduleExpirySweep(at: nextExpiry()) }
         guard result.didChange else { return false }
@@ -458,8 +580,6 @@ final class ClipboardStore {
         return applyRetentionAndLimit(now: now)
     }
 
-    /// Merge freshly-minted tombstones into the live map. Centralised so every removal
-    /// path records them identically.
     func recordTombstones(_ newTombstones: [UUID: Date]) {
         for (id, date) in newTombstones {
             tombstones[id] = date
@@ -477,7 +597,6 @@ final class ClipboardStore {
         if kept != heldElements { heldElements = kept }
     }
 
-    /// Returns the receipt of the scheduled write, or nil when writes are disabled.
     @discardableResult
     func persist(notify: Bool = true) -> HistorySnapshotWriteReceipt? {
         guard !historyWritesDisabled, !isHistoryLoadPending else {
@@ -485,6 +604,7 @@ final class ClipboardStore {
             return nil
         }
         releaseHeldElements()
+        pruneClipSources()
         scheduleExpirySweep(at: nextExpiry())
         let receipt = historyWriter.scheduleSave(
             items: items,
@@ -499,10 +619,7 @@ final class ClipboardStore {
         return receipt
     }
 
-    /// Deletes the blobs waiting on a snapshot once this write is on disk. The batch is the set
-    /// as it is now, released only on this write's own receipt, so an earlier write finishing can
-    /// never delete files that a later, not yet durable snapshot still lists. A failed write
-    /// leaves the batch in the set for the next successful save.
+    /// A write may release only the blobs in its own deletion batch after it reaches disk. Failed batches stay queued.
     private func releaseBlobsOnceDurable(after receipt: HistorySnapshotWriteReceipt) {
         let batch = blobDeletionsAwaitingSnapshot
         guard !batch.isEmpty else { return }
@@ -513,8 +630,7 @@ final class ClipboardStore {
         }
     }
 
-    /// Flush any pending debounced write synchronously. Called on app termination so the
-    /// most recent history is durable before the process exits.
+    /// Flush before the process exits so a debounced write can finish.
     func flushPendingWrites() {
         guard !historyWritesDisabled else { return }
         historyWriter.flush()
@@ -525,3 +641,5 @@ extension ClipboardStore: SyncableStore {}
 extension ClipboardStore: SyncEncryptionStatusReporting {}
 extension ClipboardStore: SyncIssueReporting {}
 extension ClipboardStore: PendingDeletionReporting {}
+
+extension ClipboardStore: ClipSourceSyncStore {}

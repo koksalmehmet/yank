@@ -3,10 +3,9 @@ import Foundation
 import Testing
 @testable import Yank
 
-/// Regression coverage for consecutive-duplicate suppression (removed in 1.0.4, restored).
 /// Some apps re-assert pasteboard ownership with byte-identical content on activation or
-/// lazy-promise re-declares; those bumps must not create duplicate history rows — including
-/// rich captures, which durable-history dedup (`TextCaptureIdentity`) never collapses.
+/// lazy-promise re-declares; those bumps must not create duplicate history rows, including
+/// rich captures that `TextCaptureIdentity` keeps separate.
 @Suite("Clipboard Watcher Consecutive Duplicate Suppression")
 @MainActor
 struct ClipboardWatcherFingerprintTests {
@@ -41,18 +40,18 @@ struct ClipboardWatcherFingerprintTests {
             pasteboardName: pasteboard.name
         )
 
-        await capture("5R8WAVC936", watcher: watcher, pasteboard: pasteboard)
+        await capture("repeated sample", watcher: watcher, pasteboard: pasteboard)
         #expect(store.items.count == 1)
 
         // Same content, new pasteboard generation — the phantom-copy shape.
-        await capture("5R8WAVC936", watcher: watcher, pasteboard: pasteboard)
+        await capture("repeated sample", watcher: watcher, pasteboard: pasteboard)
         #expect(store.items.count == 1)
 
         await capture("something else", watcher: watcher, pasteboard: pasteboard)
         #expect(store.items.count == 2)
 
         // Re-copying earlier content after an intervening copy is a genuine user action.
-        await capture("5R8WAVC936", watcher: watcher, pasteboard: pasteboard)
+        await capture("repeated sample", watcher: watcher, pasteboard: pasteboard)
         #expect(store.items.count == 3)
     }
 }

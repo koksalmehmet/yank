@@ -27,9 +27,7 @@ struct FoundationModelQueryParser: QueryParser {
         return SmartQuery(keywords: phrase)
     }
 
-    /// Maps the model's free-text `kind` onto the domain type. Internal rather than private
-    /// because it is the one part of this parser that is our decision, not the model's, and
-    /// an unrecognised kind must fall back to "no type filter" rather than guessing.
+    /// Treat an unrecognised model-generated kind as no type filter.
     static func type(from kind: String) -> ClipboardItemType? {
         switch kind.lowercased() {
         case "image", "images", "picture", "screenshot": return .image

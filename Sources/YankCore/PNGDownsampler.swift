@@ -1,3 +1,4 @@
+#if canImport(ImageIO) && canImport(UniformTypeIdentifiers)
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -44,3 +45,4 @@ enum PNGDownsampler {
         return data as Data
     }
 }
+#endif

@@ -32,6 +32,23 @@ public struct PasteboardArchive: Codable, Equatable, Sendable {
     /// The combined size in bytes of all representations' data.
     public var totalBytes: Int { representations.reduce(0) { $0 + $1.data.count } }
 
+    var capturedLinkTitle: String? {
+        if let name = representations.first(where: { $0.uti == "public.url-name" }),
+           let title = String(data: name.data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !title.isEmpty {
+            return title
+        }
+        let scanLimit = 64 * 1024
+        guard let html = representations.first(where: { $0.uti == "public.html" }),
+              let head = String(data: html.data.prefix(scanLimit), encoding: .utf8),
+              let open = head.range(of: "<title>", options: [.caseInsensitive]),
+              let close = head.range(of: "</title>", options: [.caseInsensitive], range: open.upperBound..<head.endIndex) else {
+            return nil
+        }
+        let title = head[open.upperBound..<close.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+        return title.isEmpty ? nil : title
+    }
+
     /// UTIs that carry fidelity a plain-text / raster fallback would lose. The presence
     /// of any of these is what makes a copy worth archiving in full.
     public static let richUTIs: Set<String> = [

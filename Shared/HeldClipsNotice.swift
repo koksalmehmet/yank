@@ -1,18 +1,14 @@
 import SwiftUI
 
-/// Calm, informational line shown while history elements this version cannot read are being kept
-/// on disk. Deliberately neutral: nothing is wrong, nothing is lost.
 struct HeldClipsNotice: View {
     let count: Int
 
-    /// Hand-written singular and plural; the app has no string catalogs.
     static func message(count: Int) -> String {
         count == 1
             ? "1 clip is kept but can't be shown by this version of Yank."
             : "\(count) clips are kept but can't be shown by this version of Yank."
     }
 
-    /// Extra sentence for the Clear History confirmations, or `nil` when nothing is kept.
     static func clearWarning(count: Int) -> String? {
         guard count > 0 else { return nil }
         return count == 1

@@ -1,14 +1,12 @@
 import SwiftUI
 
-/// The colour Yank wears. Stored by `id` in settings; applied as `.tint(_:)` at the
-/// window roots, to the "Yank." dot, and to every selection / focus / active state.
+/// Theme identifiers are persisted in settings.
 enum AppTheme: String, CaseIterable, Identifiable {
     case amber, terracotta, rose, plum, indigo, teal, forest, graphite
 
     var id: String { rawValue }
     var label: String { rawValue.capitalized }
 
-    /// Saturated accent (the fill / swatch). Amber matches the app icon.
     var color: Color {
         switch self {
         case .amber:      return Color(red: 0.984, green: 0.749, blue: 0.141) // #FBBF24
@@ -26,11 +24,13 @@ enum AppTheme: String, CaseIterable, Identifiable {
         AppTheme(rawValue: id ?? "") ?? .amber
     }
 
-    /// A glyph/label colour with enough contrast to sit *directly on the saturated `color`
-    /// swatch* — e.g. the selected-accent checkmark. White only clears AA on the two darkest
-    /// accents (indigo/graphite); every other swatch is light enough that white falls below
-    /// AA (amber is 1.67:1), so they take a warm near-black instead. Verified ≥4.4:1 on every
-    /// swatch — the swatch fill is the same in both appearances, so this needn't adapt.
+    /// Ink for a glyph or label on the saturated `color` swatch, such as the selected checkmark.
+    /// Each swatch uses whichever of white and the warm near-black contrasts more. White meets
+    /// 4.5:1 (normal text) only on graphite (4.76:1). On indigo it is 4.47:1, which meets 3:1
+    /// (large text and graphics) and misses 4.5:1. White is under 3:1 on amber (1.67:1) and
+    /// teal (2.49:1), and between 3:1 and 4.5:1 on terracotta, rose, plum, and forest. The chosen
+    /// ink meets 4.5:1 except plum’s near-black (4.44:1) and indigo’s white (4.47:1), which meet
+    /// 3:1. The fill is the same in both appearances.
     var onAccent: Color {
         switch self {
         case .indigo, .graphite: return .white

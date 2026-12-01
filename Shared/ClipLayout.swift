@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// Clip-stream layout mode, persisted across launches — every mode renders the
-/// same cards, only the arrangement differs.
+/// Layout modes are persisted across launches.
 enum ClipViewMode: String, CaseIterable, Identifiable {
     case list, grid, masonry, gallery, split
 
@@ -17,7 +16,6 @@ enum ClipViewMode: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Toolbar/segment glyph.
     var symbol: String {
         switch self {
         case .list:    return "list.bullet"
@@ -28,7 +26,6 @@ enum ClipViewMode: String, CaseIterable, Identifiable {
         }
     }
 
-    /// One-line, plain-English description (self-explaining UI).
     var blurb: String {
         switch self {
         case .list:    return "Dense rows — fastest to scan text."
@@ -39,7 +36,6 @@ enum ClipViewMode: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Modes that arrange clips as tiles (vs. full-width rows).
     var isTiled: Bool {
         switch self {
         case .grid, .masonry, .gallery: return true
@@ -56,7 +52,6 @@ enum ClipViewMode: String, CaseIterable, Identifiable {
     }
 }
 
-/// How much breathing room each clip gets. Orthogonal to the view mode.
 enum ClipDensity: String, CaseIterable, Identifiable {
     case snug, cozy, airy
 
@@ -78,7 +73,6 @@ enum ClipDensity: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Vertical padding inside a list/split row.
     var rowVerticalPadding: CGFloat {
         switch self {
         case .snug: return 4
@@ -87,7 +81,6 @@ enum ClipDensity: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Gap between stacked rows/tiles.
     var spacing: CGFloat {
         switch self {
         case .snug: return 2
@@ -96,8 +89,6 @@ enum ClipDensity: String, CaseIterable, Identifiable {
         }
     }
 
-    /// macOS-only fixed scale from `TypeScale`, kept in sync with the shared type system.
-    /// iOS uses `IOSType.readingBody` instead (see `ClipRowView`) so text scales with Dynamic Type.
     var bodyFont: CGFloat {
         switch self {
         case .snug: return TypeScale.control
@@ -106,7 +97,6 @@ enum ClipDensity: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Lines of excerpt shown before truncating.
     var excerptLines: Int {
         switch self {
         case .snug: return 1
@@ -115,7 +105,6 @@ enum ClipDensity: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Minimum tile width for the grid/masonry layouts.
     var tileMinWidth: CGFloat {
         switch self {
         case .snug: return 116
@@ -127,8 +116,6 @@ enum ClipDensity: String, CaseIterable, Identifiable {
 
 let clipRowCornerRadius: CGFloat = Radius.md
 
-/// Shared size decisions for content-aware clip tiles. The platform views still own
-/// fonts, colours, and image wrappers; these metrics keep their tile geometry aligned.
 struct ClipTileMetrics: Equatable {
     let fixedHeight: CGFloat?
     let previewLines: Int
@@ -166,8 +153,6 @@ extension ClipViewMode {
     }
 }
 
-/// Semantic emphasis applied to a tile. Platforms choose the colour source, while this
-/// role owns the shared opacity/line/shadow weights so focus and selection don't drift.
 enum ClipTileEmphasisRole: Equatable {
     case none
     case focused
@@ -202,8 +187,7 @@ struct ClipTileEmphasisMetrics: Equatable {
     let shadowOpacity: Double
 }
 
-/// Lift is the transient presentation layer: pointer hover on macOS, open-item highlight
-/// on iPad. It can combine with an emphasis role without changing layout.
+/// Lift combines with an emphasis role without changing layout.
 enum ClipTileLiftRole: Equatable {
     case none
     case raised
@@ -225,8 +209,6 @@ struct ClipTileLiftMetrics: Equatable {
     let shadowYOffset: CGFloat
 }
 
-/// Compact preview-card sizing used by the iOS context-menu peek. Kept beside tile
-/// metrics because it previews the same semantic clip content at a larger scale.
 struct ClipPeekMetrics: Equatable {
     static let contextMenu = ClipPeekMetrics(
         width: 320,

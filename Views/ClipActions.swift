@@ -1,100 +1,62 @@
-import SwiftUI
+import AppKit
+import UniformTypeIdentifiers
 
-/// The per-clip commands the right-click menu and the hover strip share, so the two entry
-/// points can never drift apart. Each closure already knows which clip(s) it acts on.
-struct ClipActions {
-    let paste: () -> Void
-    let pasteAlternate: () -> Void
-    let cleansByDefault: Bool
-    let copy: () -> Void
-    let togglePin: () -> Void
-    let toggleBookmark: () -> Void
-    let addTag: () -> Void
-    let delete: () -> Void
-}
+@MainActor
+enum ClipSourceAction {
+    static let title = "Show Source"
+    static let symbol = "arrow.up.right.square"
 
-/// Right-click (and Control-click) menu for a clip in every history layout.
-struct ClipContextMenu: View {
-    let item: ClipboardItem
-    let actions: ClipActions
-
-    var body: some View {
-        Button("Paste", action: actions.paste)
-        if item.type == .text {
-            Button(actions.cleansByDefault ? "Paste Original" : "Paste Cleaned", action: actions.pasteAlternate)
+    static func action(
+        for item: ClipboardItem, store: ClipboardStore, onNotice: @escaping (String) -> Void
+    ) -> (@MainActor () -> Void)? {
+        let id = item.id
+        guard store.clipSource(for: id) != nil else { return nil }
+        return {
+            guard let source = store.clipSource(for: id) else { return }
+            if let failure = open(source) { onNotice(failure) }
         }
-        Button("Copy", action: actions.copy)
-        Divider()
-        Button(ClipActionCopy.pin(isPinned: item.isPinned), action: actions.togglePin)
-        Button(ClipActionCopy.bookmark(isBookmarked: item.isBookmarked), action: actions.toggleBookmark)
-        Button("Add Tag…", action: actions.addTag)
-        Divider()
-        Button("Delete", role: .destructive, action: actions.delete)
     }
-}
 
-/// Pin, Bookmark and Add Tag buttons shown over a hovered clip. Delete is deliberately absent:
-/// a delete slides the next clip under the same pointer position, so a double-click could
-/// delete two clips while only the last one stays undoable.
-struct ClipHoverActions: View {
-    let item: ClipboardItem
-    let actions: ClipActions
-
-    private static let buttonGap = Space.xxs
-
-    var body: some View {
-        HStack(spacing: Self.buttonGap) {
-            IconButton(systemName: item.isPinned ? "pin.fill" : "pin",
-                       label: ClipActionCopy.pin(isPinned: item.isPinned),
-                       help: "\(ClipActionCopy.pin(isPinned: item.isPinned)) (⌘P)",
-                       tint: item.isPinned ? AppTheme.active.foreground : .secondary,
-                       size: TypeScale.control,
-                       action: actions.togglePin)
-            IconButton(systemName: item.isBookmarked ? "bookmark.fill" : "bookmark",
-                       label: ClipActionCopy.bookmark(isBookmarked: item.isBookmarked),
-                       help: "\(ClipActionCopy.bookmarkHelp(isBookmarked: item.isBookmarked)) (⌘B)",
-                       tint: item.isBookmarked ? Color.yankBookmark : .secondary,
-                       size: TypeScale.control,
-                       action: actions.toggleBookmark)
-            IconButton(systemName: "tag",
-                       label: "Add Tag",
-                       help: "Add Tag (⌘T)",
-                       size: TypeScale.control,
-                       action: actions.addTag)
-        }
-        .padding(.horizontal, Self.buttonGap)
-        // Opaque so it fully covers the shortcut badge, age and sync text beneath it.
-        .background(Color.yankRaised, in: RoundedRectangle(cornerRadius: Radius.sm))
-        .overlay(RoundedRectangle(cornerRadius: Radius.sm).strokeBorder(Color.yankHairline, lineWidth: Hairline.width))
-        // The same actions are VoiceOver actions on the clip itself.
-        .accessibilityHidden(true)
-    }
-}
-
-private struct ClipHoverActionsModifier: ViewModifier {
-    let item: ClipboardItem
-    let actions: ClipActions
-    let alignment: Alignment
-    let isEnabled: Bool
-
-    @State private var isHovered = false
-
-    func body(content: Content) -> some View {
-        content
-            .onHover { isHovered = $0 }
-            .overlay(alignment: alignment) {
-                if isEnabled && isHovered {
-                    ClipHoverActions(item: item, actions: actions)
-                        .padding(Space.xs)
+    static func open(_ source: ClipSource) -> String? {
+        let metadata: ClipSourceOpening.FileMetadata?
+        if source.url.isFileURL {
+            let url = source.url.resolvingSymlinksInPath()
+            do {
+                let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+                let values: URLResourceValues
+                do {
+                    values = try url.resourceValues(forKeys: [.contentTypeKey, .isApplicationKey, .isAliasFileKey])
+                } catch {
+                    guard FileManager.default.fileExists(atPath: url.path) else { throw error }
+                    Log.app.warning("Could not identify the clip source’s file type.")
+                    values = URLResourceValues()
                 }
+                let contentType = values.contentType.flatMap { $0.isDynamic ? nil : $0 }
+                metadata = .init(
+                    url: url, contentType: contentType?.identifier,
+                    contentTypeSupertypes: Set(contentType?.supertypes.map(\.identifier) ?? []),
+                    permissions: attributes[.posixPermissions] as? Int,
+                    isRegularFile: attributes[.type] as? FileAttributeType == .typeRegular,
+                    isApplication: values.isApplication == true,
+                    isAlias: values.isAliasFile == true
+                )
+            } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+                metadata = nil
+            } catch {
+                return "Could not open the source"
             }
-    }
-}
+        } else {
+            metadata = nil
+        }
 
-extension View {
-    /// Overlays the hover-only action strip at `alignment` while the pointer is over the view.
-    func clipHoverActions(for item: ClipboardItem, actions: ClipActions,
-                          alignment: Alignment, isEnabled: Bool) -> some View {
-        modifier(ClipHoverActionsModifier(item: item, actions: actions, alignment: alignment, isEnabled: isEnabled))
+        switch ClipSourceOpening.decide(for: source, file: metadata) {
+        case let .open(url):
+            return NSWorkspace.shared.open(url) ? nil : "Could not open the source"
+        case let .reveal(url):
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+            return nil
+        case .missingFile:
+            return "The source file is no longer there"
+        }
     }
 }

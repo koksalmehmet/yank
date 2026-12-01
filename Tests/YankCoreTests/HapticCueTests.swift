@@ -8,11 +8,13 @@ import Testing
         #expect(HapticCue.capture.pattern == .generic)
         #expect(HapticCue.paste.pattern == .generic)
         #expect(HapticCue.delete.pattern == .generic)
+        #expect(HapticCue.launcherConfirm.pattern == .generic)
     }
 
     @Test("snap-into-place actions use the alignment pattern")
     func snapsAreAlignment() {
         #expect(HapticCue.pin.pattern == .alignment)
+        #expect(HapticCue.settingsToggle.pattern == .alignment)
     }
 
     @Test("every cue resolves to a pattern (no unmapped case)")
@@ -22,6 +24,6 @@ import Testing
             // asserts the set is non-empty and each call is total at runtime too.
             _ = cue.pattern
         }
-        #expect(HapticCue.allCases.count == 4)
+        #expect(HapticCue.allCases.count == 6)
     }
 }

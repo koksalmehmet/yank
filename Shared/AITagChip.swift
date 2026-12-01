@@ -1,11 +1,9 @@
 import SwiftUI
 
-/// A suggested (on-device AI) tag, visually subordinate to `TagChip` so it reads as a
-/// suggestion rather than a user tag. Tapping promotes it to a real tag.
 struct AITagChip: View {
     let label: String
     var onPromote: (() -> Void)? = nil
-    /// True when the chip sits on a selection fill, where the selected tertiary ink keeps it AA-legible.
+    /// Use selection-aware text contrast when the chip is drawn on a selection fill.
     var onSelection: Bool = false
 
     private var inkColor: Color { onSelection ? .yankTextTertiarySelected : .yankTextTertiary }

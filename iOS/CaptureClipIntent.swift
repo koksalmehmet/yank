@@ -19,8 +19,6 @@ struct CaptureClipIntent: AppIntent {
     @Parameter(title: "Text")
     var text: String?
 
-    /// An image to save instead of reading the clipboard, for example from Get Clipboard or a
-    /// photo. Used when no text is passed.
     @Parameter(title: "Image", supportedTypeIdentifiers: ["public.image"])
     var image: IntentFile?
 
@@ -56,7 +54,6 @@ struct CaptureClipIntent: AppIntent {
         }
     }
 
-    /// What `perform()` can truthfully report once the clip is queued.
     enum CaptureResult: Equatable {
         case saved
         case savedSyncPending
@@ -77,7 +74,6 @@ struct CaptureClipIntent: AppIntent {
     struct QueuedCapture: Sendable {
         let entry: ShareCaptureInbox.Entry
         let inbox: ShareCaptureInbox
-        /// The clipboard generation the clip was read from, when it came from the clipboard.
         var clipboardChangeCount: Int?
     }
 
@@ -118,7 +114,6 @@ struct CaptureClipIntent: AppIntent {
                 )
             } catch CaptureError.noTextReceived
                 where readsClipboard && PasteboardAcknowledgement.declaresImage(in: pasteboard.types) {
-                // Empty text beside an image: save the image, as automatic capture does.
                 queued = try await Self.captureImage(
                     resolveAppGroup: { AppGroupContainer.live() },
                     readImage: { await PasteboardImageReader.read(from: pasteboard, types: pasteboard.types) }
@@ -211,8 +206,7 @@ struct CaptureClipIntent: AppIntent {
 
     // MARK: - After queuing
 
-    /// How far the post-queue work got, shared between the work and the timeout so whichever
-    /// finishes first answers once.
+    /// Only the first completion of the import or timeout may deliver the result.
     @MainActor
     private final class PostQueueRun {
         enum Stage { case queued, imported, pushFailed, pushed }
@@ -236,9 +230,7 @@ struct CaptureClipIntent: AppIntent {
         }
     }
 
-    /// Imports the queued clip into history the way the app does when it opens, then pushes it to
-    /// iCloud. The clip is already safe in the queue, so every failure here only changes what the
-    /// answer says. A pending clip is imported (and pushed) by the app's next foreground refresh.
+    /// The inbox already holds the clip, so a failed import or push can retry when Yank opens.
     @MainActor
     private static func importAndSync(_ queued: QueuedCapture) async -> CaptureResult {
         let run = PostQueueRun()
@@ -263,14 +255,13 @@ struct CaptureClipIntent: AppIntent {
         let runtime = IOSAppRuntime.shared
         let store = runtime.store
         await runtime.hydrate()
-        // The same duties the foreground refresh does before it drains.
         store.enforceRetentionAndLimit()
         store.reconcileBackupExclusionInBackground()
         let sources = await store.drainShareInbox()
-        // Otherwise the Shortcut method is never confirmed: the app's later drain finds nothing.
+        // Mark the Shortcut method here because the foreground drain cannot see the entry.
         runtime.settings.recordSuccessfulCaptureMethods(from: sources)
 
-        // The drain's return value cannot tell imported from skipped; the processed record can.
+        // The processed entry distinguishes an import from a skip.
         let entryID = queued.entry.id
         let inbox = queued.inbox
         let isImported: Bool

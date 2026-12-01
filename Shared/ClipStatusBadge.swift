@@ -1,8 +1,6 @@
 import SwiftUI
 
-/// Pin / bookmark status glyph for a clip. Pin takes precedence over bookmark; nothing
-/// renders when neither applies. Pin uses the environment `.tint` (each app's AA-safe
-/// foreground); bookmark uses the tuned `yankBookmark` gold; `font` matches the caller's ramp.
+/// Pin takes precedence when a clip has both markers.
 struct ClipStatusBadge: View {
     let item: ClipboardItem
     var font: Font = ClipStatusBadge.platformFont
@@ -30,7 +28,6 @@ struct ClipStatusBadge: View {
     }
 }
 
-/// Rich-content availability glyph for a clip; renders nothing for `.none`.
 struct RichContentBadge: View {
     let state: ClipboardItem.RichContentState
     var font: Font = ClipStatusBadge.platformFont

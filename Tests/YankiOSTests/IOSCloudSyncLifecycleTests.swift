@@ -851,8 +851,7 @@ struct IOSCloudSyncLifecycleTests {
     @Test("A first-run account identity is stored without resetting anything")
     func firstRunAccountIdentityIsStoredWithoutReset() async throws {
         let fixture = try makeAccountIdentityFixture()
-        // No prior identity marker — simulates the first launch after this feature shipped,
-        // with checkpoints a pre-existing install already carried.
+        // No prior identity marker, with existing checkpoints already on disk.
         fixture.syncDefaults.set(Data([1]), forKey: fixture.receiptsKey)
         let controller = fixture.makeController(resolvedIdentity: { CKRecord.ID(recordName: "account-C") })
 

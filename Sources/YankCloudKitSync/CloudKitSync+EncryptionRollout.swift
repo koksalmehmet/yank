@@ -232,7 +232,7 @@ extension CloudKitSyncService {
     }
 
     /// Asks iCloud for the file names of the given clips, a batch at a time, and returns the
-    /// ones whose stored file is the file the clip names. A failed probe only means the file is
+    /// ones whose stored file is the file the clip names. A failed lookup only means the file is
     /// attached again.
     private func blobsHeldByServer(
         among candidates: [ClipboardItem],

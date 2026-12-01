@@ -40,7 +40,10 @@ private final class AppKitPasteboardPayloadReader: PasteboardPayloadReading {
     }
 
     var typeIdentifiers: [String] {
-        (item?.types ?? pasteboard.types ?? []).map(\.rawValue)
+        var identifiers = (item?.types ?? pasteboard.types ?? []).map(\.rawValue)
+        let markers = (pasteboard.types ?? []).map(\.rawValue).filter(ConcealedPasteboardType.all.contains)
+        identifiers.append(contentsOf: markers.filter { !identifiers.contains($0) })
+        return identifiers
     }
 
     func filePaths() -> [String]? {
@@ -78,6 +81,7 @@ enum PasteboardPayload: Equatable, Sendable {
 struct PasteboardPayloadSnapshot: Equatable, Sendable {
     let generation: Int
     let payload: PasteboardPayload
+    var isConcealed = false
 }
 
 enum PasteboardPayloadMaterializer {
@@ -112,6 +116,7 @@ enum PasteboardPayloadMaterializer {
         pasteboardName: String,
         expectedGeneration: Int,
         excludedSourceBundleIDs: Set<String> = [],
+        keepConcealed: Bool = false,
         limits: Limits = .capture
     ) -> PasteboardPayloadSnapshot? {
         let reader = AppKitPasteboardPayloadReader(
@@ -121,6 +126,7 @@ enum PasteboardPayloadMaterializer {
             reader: reader,
             expectedGeneration: expectedGeneration,
             excludedSourceBundleIDs: excludedSourceBundleIDs,
+            keepConcealed: keepConcealed,
             limits: limits
         )
     }
@@ -129,16 +135,19 @@ enum PasteboardPayloadMaterializer {
         reader: PasteboardPayloadReading,
         expectedGeneration: Int,
         excludedSourceBundleIDs: Set<String> = [],
+        keepConcealed: Bool = false,
         limits: Limits
     ) -> PasteboardPayloadSnapshot? {
         guard reader.changeCount == expectedGeneration else { return nil }
 
         let typeIdentifiers = reader.typeIdentifiers
+        let isConcealed = typeIdentifiers.contains(where: ConcealedPasteboardType.privateTypes.contains)
         guard typeIdentifiers.count <= limits.maxTypeCount,
               typeIdentifiers.allSatisfy({
                   $0.utf8.count <= limits.maxTypeIdentifierBytes
               }),
-              !typeIdentifiers.contains(where: ConcealedPasteboardType.all.contains) else {
+              !typeIdentifiers.contains(where: ConcealedPasteboardType.ignoredTypes.contains),
+              keepConcealed || !isConcealed else {
             return nil
         }
 
@@ -163,6 +172,7 @@ enum PasteboardPayloadMaterializer {
         return stableSnapshot(
             generation: expectedGeneration,
             payload: payload,
+            isConcealed: isConcealed,
             reader: reader,
             limits: limits
         )
@@ -289,6 +299,7 @@ enum PasteboardPayloadMaterializer {
     private nonisolated static func stableSnapshot(
         generation: Int,
         payload: PasteboardPayload,
+        isConcealed: Bool,
         reader: PasteboardPayloadReading,
         limits: Limits
     ) -> PasteboardPayloadSnapshot? {
@@ -296,7 +307,7 @@ enum PasteboardPayloadMaterializer {
               payload.retainedByteCount <= limits.maxPayloadBytes else {
             return nil
         }
-        return PasteboardPayloadSnapshot(generation: generation, payload: payload)
+        return PasteboardPayloadSnapshot(generation: generation, payload: payload, isConcealed: isConcealed)
     }
 }
 
@@ -389,4 +400,11 @@ struct ClipboardCaptureContext: Sendable {
     let observedBundleID: String?
     let observedAt: Date
     let settings: CaptureSettings
+}
+
+struct PreparedClipboardChange: Sendable {
+    let capture: PreparedClipboardCapture
+    let expiration: ClipExpiration?
+    let receipt: PasteboardWriteReceipt
+    let expiringPayload: PasteboardPayload?
 }

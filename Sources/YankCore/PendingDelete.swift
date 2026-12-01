@@ -1,7 +1,13 @@
 import Foundation
 
 struct PendingDeletion: Equatable, Sendable {
+    let id: UUID
     let items: [ClipboardItem]
+
+    init(id: UUID = UUID(), items: [ClipboardItem]) {
+        self.id = id
+        self.items = items
+    }
 }
 
 enum PendingDeletePolicy {

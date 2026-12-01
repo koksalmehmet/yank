@@ -48,7 +48,7 @@ enum CloudKitSyncFailureClassifier {
         return failures.first
     }
 
-    private static func partialErrors(of error: any Error) -> [any Error] {
+    static func partialErrors(of error: any Error) -> [any Error] {
         let itemErrors: [AnyHashable: any Error]?
         if let cloudKitError = error as? CKError {
             itemErrors = cloudKitError.partialErrorsByItemID

@@ -1,14 +1,16 @@
-# Yank For iOS
+# Yank for iOS
 
 The iOS app is built on shared `YankCore` logic for the clipboard model, retention policy, capture
 rules, and CloudKit mapping. The Mac captures continuously. On iOS, the user chooses automatic
 foreground capture or explicit-only capture. Automatic mode checks the latest eligible clipboard
-generation (plain text, or an image when there is no plain text) when the app launches or returns to the foreground, subject to the system's
-Paste from Other Apps permission; undecided and explicit-only modes do not inspect the pasteboard.
+generation (plain text, or an image when there is no plain text) when the app launches or returns
+to the foreground, subject to the system's Paste from Other Apps permission. Undecided and
+explicit-only modes do not inspect the pasteboard.
 The Share extension and Save Clipboard App Intent capture only content the user explicitly sends.
 The keyboard is read-only: it inserts a bounded projection of clips already saved by the host app
-and never captures the current clipboard. Concealed and transient generations are not captured.
-When a scene resigns active the app draws a plain cover window above everything else, so the
+and pending Share previews of short shared text, and never captures the current clipboard.
+Concealed and transient generations are not captured.
+When a scene becomes inactive, the app draws a plain cover window above everything else so the
 app-switcher snapshot holds no clip content.
 
 ## Build
@@ -41,7 +43,6 @@ Before a public iOS build or release candidate, run the physical-device matrix i
 | `iOS/IOSAppRuntime.swift` | Creates the store, settings and sync controller once per process, so a background push can sync without a window |
 | `iOS/HistoryView.swift` | Browse/search synced clips, tap to open details, batch actions |
 | `iOS/ClipStore.swift` | iOS store backed by App Group JSON, conforms to `SyncableStore` |
-| `iOS/WaitingClipsView.swift` | Lists clips that cannot upload yet, with keep-on-this-iPhone and delete |
 | `iOS/KeyboardViewController.swift` | Keyboard extension for inserting recent clips |
 | `iOS/ShareViewController.swift` | Share extension for capturing shared text, URLs, and images |
 | `iOS/CaptureClipIntent.swift` | App Intent for Shortcuts, Action Button, and Back Tap flows |
@@ -56,10 +57,12 @@ The iOS targets are declared in `project.yml`; `Yank.xcodeproj` is generated and
 | `YankiOS` | Application | `com.thepatientzero.yank` | Full core, including CloudKit sync | iOS app UI, App Intent, Spotlight | `iOS/Yank-iOS.entitlements` |
 | `YankKeyboard` | App extension | `com.thepatientzero.yank.keyboard` | Lean core, no CloudKit | Keyboard controller | `iOS/Yank-iOS-Extension.entitlements` |
 | `YankShare` | App extension | `com.thepatientzero.yank.share` | Lean core, no CloudKit | Share controller | `iOS/Yank-iOS-Extension.entitlements` |
+| `YankNotificationService` | App extension | `com.thepatientzero.yank.notification-service` | Push payload primitives, no CloudKit | Notification service | `iOS/YankNotificationService.entitlements` |
+| `YankWidgets` | App extension | `com.thepatientzero.yank.widgets` | Lean core, no CloudKit | Pinned clips widget and controls | `iOS/Widgets/YankWidgets.entitlements` |
 
 The keyboard reads a bounded App Group projection, the share extension writes bounded handoff
-entries and a bounded keyboard preview of short shared text, and the container app alone owns canonical history, foreground clipboard authorization,
-and CloudKit sync.
+entries and a bounded keyboard preview of short shared text, and the container app alone owns
+canonical history, foreground clipboard authorisation, and CloudKit sync.
 
 ## External Gates
 

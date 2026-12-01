@@ -53,6 +53,39 @@ enum ClipSectioning {
         if !bucket.isEmpty { result.append(ClipSection(label: label, items: bucket)) }
         return result
     }
+
+    private enum SummaryBucket: String, CaseIterable {
+        case pinned = "Pinned"
+        case today = "Today"
+        case yesterday = "Yesterday"
+        case earlier = "Earlier"
+    }
+
+    static func summarySections(_ items: [ClipboardItem],
+                                asOf now: Date = Date(), calendar: Calendar = .current) -> [ClipSection] {
+        let startOfToday = calendar.startOfDay(for: now)
+        let startOfYesterday = calendar.date(byAdding: .day, value: -1, to: startOfToday)
+        var buckets: [SummaryBucket: [ClipboardItem]] = [:]
+
+        for item in items {
+            let bucket: SummaryBucket
+            if item.isPinned {
+                bucket = .pinned
+            } else if item.timestamp >= startOfToday {
+                bucket = .today
+            } else if let startOfYesterday, item.timestamp >= startOfYesterday {
+                bucket = .yesterday
+            } else {
+                bucket = .earlier
+            }
+            buckets[bucket, default: []].append(item)
+        }
+
+        return SummaryBucket.allCases.compactMap { bucket in
+            guard let group = buckets[bucket], !group.isEmpty else { return nil }
+            return ClipSection(label: bucket.rawValue, items: group)
+        }
+    }
 }
 
 /// One titled run of clips (e.g. "Pinned", "Today"). Labels are unique within a list

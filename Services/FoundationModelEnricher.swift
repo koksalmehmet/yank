@@ -7,8 +7,7 @@ import FoundationModels
 /// an empty `ClipEnrichment` whenever the model can't run (older OS, Apple Intelligence off,
 /// model not ready), so callers degrade silently — never an error path.
 struct FoundationModelEnricher: ClipEnricher {
-    /// Whether on-device suggestions can run right now. Drives hiding the opt-in toggle so
-    /// the UI never offers a control that would do nothing.
+    /// Hide the opt-in toggle when the on-device model is unavailable.
     static var isAvailable: Bool {
         #if canImport(FoundationModels)
         if #available(macOS 26.0, *), case .available = SystemLanguageModel.default.availability {

@@ -103,6 +103,32 @@ struct ClipboardWatcherSequenceTests {
         #expect(snapshot == nil)
     }
 
+    @Test(arguments: [ConcealedPasteboardType.concealed, ConcealedPasteboardType.onePassword])
+    func materializesMarkedCopiesOnlyWhenAllowed(_ marker: String) throws {
+        let stringType = NSPasteboard.PasteboardType.string.rawValue
+        let reader = StubPasteboardPayloadReader(generations: [7], typeIdentifiers: [stringType, marker],
+                                                representations: [stringType: Data("private text".utf8)])
+        #expect(PasteboardPayloadMaterializer.materialize(reader: reader, expectedGeneration: 7, limits: .capture) == nil)
+        let snapshot = try #require(PasteboardPayloadMaterializer.materialize(
+            reader: reader, expectedGeneration: 7, keepConcealed: true, limits: .capture
+        ))
+        #expect(snapshot.isConcealed)
+        #expect(snapshot.payload == .text("private text", richArchive: nil))
+    }
+
+    @Test(arguments: ConcealedPasteboardType.ignoredTypes.sorted())
+    func ignoresTransientAndGeneratedCopiesEvenWithExpiryEnabled(_ marker: String) {
+        let stringType = NSPasteboard.PasteboardType.string.rawValue
+        let reader = StubPasteboardPayloadReader(
+            generations: [7],
+            typeIdentifiers: [stringType, ConcealedPasteboardType.concealed, marker],
+            representations: [stringType: Data("123456".utf8)]
+        )
+        #expect(PasteboardPayloadMaterializer.materialize(
+            reader: reader, expectedGeneration: 7, keepConcealed: true, limits: .capture
+        ) == nil)
+    }
+
     @Test("Materialization enforces representation and aggregate byte budgets")
     func enforcesPayloadByteBudgets() throws {
         let stringType = NSPasteboard.PasteboardType.string.rawValue

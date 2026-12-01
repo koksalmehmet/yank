@@ -1,6 +1,5 @@
 import Foundation
 
-/// A waiting clip paired with the history item it stands for.
 struct WaitingClipEntry: Identifiable {
     let clip: SyncWaitingClip
     let item: ClipboardItem
@@ -18,7 +17,6 @@ extension ClipboardStore {
         setSyncState(.healthy(lastSynced: date), failureKind: nil)
     }
 
-    /// A failure without a known cause: the generic "Try again" action applies.
     func markSyncFailed(_ message: String) {
         setSyncState(.failed(message: message), failureKind: nil)
     }
@@ -45,7 +43,6 @@ extension ClipboardStore {
         NotificationCenter.default.post(name: .yankSyncStatusChanged, object: nil)
     }
 
-    /// Drops a count left behind by a sync service that stopped without reporting anything.
     func clearSyncProgress() {
         guard syncClipsReceived != nil else { return }
         syncClipsReceived = nil
@@ -54,6 +51,11 @@ extension ClipboardStore {
 
     func markSyncedSettingsRead() {
         isRetentionHeldForSettings = false
+    }
+
+    func prepareForServerSync() {
+        isRetentionHeldForSettings = true
+        setLocalSyncState(reason: .disabled)
     }
 
     func discardAgedTombstones(among acknowledged: Set<UUID>) {
@@ -67,14 +69,21 @@ extension ClipboardStore {
     func markSyncUnavailable(reason: SyncStatus.Reason) {
         // No sync is running, so no synced setting is coming to wait for.
         isRetentionHeldForSettings = false
-        encryptionStatus = nil
-        waitingClips = []
-        setSyncState(.localOnly(reason: reason), failureKind: nil)
-        // Nothing will push the deletes now, so the ones past the horizon can go.
+        setLocalSyncState(reason: reason)
         pruneExpired()
     }
 
-    /// Puts back a state captured before a manual sync that ended without reporting anything.
+    func markServerSyncOff() {
+        resumeRetentionAfterLeavingServer()
+        setLocalSyncState(reason: .disabled)
+    }
+
+    private func setLocalSyncState(reason: SyncStatus.Reason) {
+        encryptionStatus = nil
+        waitingClips = []
+        setSyncState(.localOnly(reason: reason), failureKind: nil)
+    }
+
     func restoreSyncState(_ status: SyncStatus, failureKind: SyncFailureKind?) {
         setSyncState(status, failureKind: failureKind)
     }
@@ -105,7 +114,6 @@ extension ClipboardStore {
         Set(pendingDeletion?.items.map(\.id) ?? [])
     }
 
-    /// Canonical set for the sync transport: live items plus materialised tombstones.
     func itemsForSync() -> [ClipboardItem] {
         items + SyncReconcile.tombstoneItems(tombstones)
     }
@@ -115,15 +123,13 @@ extension ClipboardStore {
         let expiredVisibleCount: Int
     }
 
-    /// Applies the canonical state in memory and reports whether anything a snapshot stores
-    /// changed. Nothing is assigned when nothing changed, so an echo of this device's own pushes
-    /// neither redraws the history nor writes the disk.
+    /// Skip unchanged assignments so echoes of local pushes do not redraw the history or write to disk.
     private func applyReconciledInMemory(_ canonical: [ClipboardItem]) -> ReconcileOutcome {
         let result = SyncReconcile.apply(
             canonical: canonical,
             replacing: items,
             historyLimit: maxItems,
-            retentionMinutes: captureSettings.retentionMinutes,
+            retentionMinutes: isRetentionHeldForSettings ? 0 : captureSettings.retentionMinutes,
             now: Date()
         )
         let changed = SyncReconcile.changesPersistedState(result, items: items, tombstones: tombstones)
@@ -142,16 +148,22 @@ extension ClipboardStore {
         return ReconcileOutcome(changed: true, expiredVisibleCount: result.expiredVisibleCount)
     }
 
+    private func postReconciledChange() {
+        NotificationCenter.default.post(name: .yankReconciledStoreDidChange, object: self)
+    }
+
     func applyReconciled(_ canonical: [ClipboardItem]) {
         guard !isHistoryLoadPending else { return }
         let outcome = applyReconciledInMemory(canonical)
         if outcome.changed { persist(notify: outcome.expiredVisibleCount > 0) }
+        if outcome.changed, outcome.expiredVisibleCount == 0 { postReconciledChange() }
     }
 
     func applyReconciledDurably(_ canonical: [ClipboardItem]) throws {
         guard !historyWritesDisabled, !isHistoryLoadPending else { throw PersistenceError.writesDisabled }
         let outcome = applyReconciledInMemory(canonical)
         persist(notify: outcome.expiredVisibleCount > 0)
+        if outcome.changed, outcome.expiredVisibleCount == 0 { postReconciledChange() }
         try historyWriter.flush().get()
         releaseDeferredBlobDeletions(blobDeletionsAwaitingSnapshot)
     }
@@ -160,6 +172,7 @@ extension ClipboardStore {
         guard !historyWritesDisabled, !isHistoryLoadPending else { throw PersistenceError.writesDisabled }
         let outcome = applyReconciledInMemory(canonical)
         let batch = blobDeletionsAwaitingSnapshot
+        if outcome.changed, outcome.expiredVisibleCount == 0 { postReconciledChange() }
         try await historyWriter.awaitDurableSnapshot(
             stateChanged: outcome.changed,
             latestReceipt: latestHistoryWriteReceipt,

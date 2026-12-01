@@ -10,7 +10,7 @@ struct SequentialPasteSession: Equatable, Sendable {
 
     struct Occurrence: Identifiable, Equatable, Sendable {
         let id: UUID
-        let pasteboardGeneration: Int
+        let pasteboardGeneration: Int?
         let text: String
         let capturedAt: Date
     }
@@ -23,6 +23,7 @@ struct SequentialPasteSession: Equatable, Sendable {
 
     enum Phase: Equatable, Sendable {
         case idle
+        case staged
         case collecting
         case pasting
         case blocked(Failure)
@@ -90,18 +91,20 @@ struct SequentialPasteSession: Equatable, Sendable {
         switch phase {
         case .collecting, .pasting, .blocked:
             true
-        case .idle, .completed, .expired, .cancelled:
+        case .idle, .staged, .completed, .expired, .cancelled:
             false
         }
     }
 
     var isRequestInFlight: Bool { inFlightRequest != nil }
     var pastedCount: Int { nextIndex }
+    var remainingCount: Int { occurrences.count - nextIndex }
 
     @discardableResult
     mutating func start(at now: Date) -> Bool {
         guard !isActive else { return false }
-        clearQueue()
+        expireIfNeeded(at: now)
+        if phase != .staged { clearQueue() }
         phase = .collecting
         lastActivityAt = now
         return true
@@ -121,10 +124,29 @@ struct SequentialPasteSession: Equatable, Sendable {
         case .pasting, .blocked:
             lastActivityAt = capturedAt
             return .frozen
-        case .idle, .completed, .expired, .cancelled:
+        case .idle, .staged, .completed, .expired, .cancelled:
             return .inactive
         }
 
+        return enqueue(text, pasteboardGeneration: pasteboardGeneration, at: capturedAt)
+    }
+
+    @discardableResult
+    mutating func addToStack(_ text: String, at now: Date) -> AppendResult {
+        guard !text.isEmpty else { return .inactive }
+        expireIfNeeded(at: now)
+        if !isActive, phase != .staged {
+            guard text.utf8.count <= Self.maximumUTF8Bytes else { return .byteLimitReached }
+            clearQueue()
+            phase = .staged
+        }
+        guard phase == .staged || phase == .collecting else { return .frozen }
+        return enqueue(text, pasteboardGeneration: nil, at: now)
+    }
+
+    private mutating func enqueue(
+        _ text: String, pasteboardGeneration: Int?, at capturedAt: Date
+    ) -> AppendResult {
         lastActivityAt = capturedAt
         guard occurrences.count < Self.maximumItemCount else { return .itemLimitReached }
         let byteCount = text.utf8.count
@@ -221,7 +243,7 @@ struct SequentialPasteSession: Equatable, Sendable {
 
     @discardableResult
     mutating func expireIfNeeded(at now: Date) -> Bool {
-        guard isActive, let lastActivityAt,
+        guard isActive || phase == .staged, let lastActivityAt,
               now.timeIntervalSince(lastActivityAt) >= Self.inactivityTimeout else {
             return false
         }

@@ -2,52 +2,60 @@ import Cocoa
 
 @MainActor
 extension PasteController {
-    /// Pastes a clip using the cleaning policy, optionally reversing its default for text clips.
-    static func paste(_ item: ClipboardItem, store: ClipboardStore,
-                      policy: CleanPastePolicy, flipDefault: Bool = false,
-                      axPermission: AccessibilityPermission? = nil,
-                      previousApp: NSRunningApplication? = nil) {
-        guard item.type == .text, policy.cleansByDefault(item) != flipDefault else {
-            paste(item, store: store, axPermission: axPermission, previousApp: previousApp)
+    static func dispatchCleanedPaste(
+        _ text: String, item: ClipboardItem, store: ClipboardStore, pasteboard: NSPasteboard,
+        intent: DeferredPasteboardWriteCoordinator.Intent, axPermission: AccessibilityPermission?,
+        target: NSRunningApplication?, aroundDispatch: DispatchGuard?,
+        authorization: AppLockController.PasteAuthorization? = nil,
+        onCopied: (@MainActor () -> Void)?
+    ) async {
+        let canDispatch: @MainActor () -> Bool = {
+            AppLockController.shared.isPasteAuthorized(authorization) && store.canPaste(item)
+        }
+        guard canDispatch() else { return }
+        axPermission?.refresh()
+        if let axPermission, !axPermission.isTrusted {
+            guard canDispatch(), deferredWriteCoordinator.claim(intent, for: pasteboard) else { return }
+            guard let receipt = copyTextToClipboard(text, pasteboard: pasteboard) else {
+                Log.paste.error("Failed to write cleaned text to the pasteboard")
+                return
+            }
+            store.trackPasteboardWrite(for: item, receipt: receipt)
+            store.moveToTop(item)
+            onCopied?()
+            showAccessibilityHUD(axPermission, previousApp: target)
             return
         }
-        let pasteboard = NSPasteboard.general
-        let intent = deferredWriteCoordinator.begin(for: pasteboard)
-        Task { @MainActor in
-            guard let original = await store.fullTextAsync(for: item) else { return }
-            let cleaned = await Task.detached(priority: .userInitiated) {
-                TerminalTextCleaner.clean(original)
-            }.value
-            guard cleaned != original else {
-                guard deferredWriteCoordinator.claim(intent, for: pasteboard) else { return }
-                paste(item, store: store, axPermission: axPermission, previousApp: previousApp)
-                return
+        let result = await pasteTextResult(
+            text,
+            pasteboard: pasteboard,
+            isAccessibilityTrusted: true,
+            previousApp: target,
+            deferredWriteIntent: intent,
+            requiresFrontmostTarget: target != nil,
+            validateTarget: canDispatch,
+            onWrite: { store.trackPasteboardWrite(for: item, receipt: $0) },
+            eventDispatcher: {
+                guard canDispatch() else { return false }
+                return dispatchPaste(to: target, around: aroundDispatch)
             }
-            axPermission?.refresh()
-            if let axPermission, !axPermission.isTrusted {
-                guard deferredWriteCoordinator.claim(intent, for: pasteboard),
-                      copyTextToClipboard(cleaned, pasteboard: pasteboard) != nil else { return }
-                store.moveToTop(item)
-                showAccessibilityHUD(axPermission, previousApp: previousApp)
-                return
-            }
-            let result = await pasteTextResult(
-                cleaned,
-                pasteboard: pasteboard,
-                isAccessibilityTrusted: true,
-                previousApp: previousApp,
-                deferredWriteIntent: intent
-            )
-            switch result {
-            case .dispatched:
-                store.moveToTop(item)
-            case .pasteboardWriteFailed:
-                Log.paste.error("Failed to write cleaned text to the pasteboard")
-            case .syntheticEventFailed:
-                Log.paste.error("Failed to create cleaned-text paste events")
-            case .cancelled, .missingPayload, .accessibilityUnavailable:
-                break
-            }
+        )
+        switch result {
+        case .dispatched:
+            store.moveToTop(item)
+            onCopied?()
+        case .pasteboardWriteFailed:
+            Log.paste.error("Failed to write cleaned text to the pasteboard")
+        case .syntheticEventFailed:
+            Log.paste.error("Failed to create cleaned-text paste events")
+        case .cancelled, .missingPayload, .accessibilityUnavailable:
+            break
         }
+    }
+
+    static func cleanText(_ text: String) async -> String {
+        await Task.detached(priority: .userInitiated) {
+            TerminalTextCleaner.clean(text)
+        }.value
     }
 }

@@ -5,7 +5,7 @@ import Foundation
 /// of the history's text (the store already holds it once).
 enum KeyboardClipSearch {
     /// Live text clips, order preserved, including preview-only ones (listed but not insertable).
-    /// Used to decide whether the keyboard has anything to show and to build its filtered lists.
+    /// Decides whether the keyboard has anything to show, and builds its filtered lists.
     static func listableItems(from items: [ClipboardItem]) -> [ClipboardItem] {
         items.filter { !$0.isDeleted && $0.textContent != nil }
     }

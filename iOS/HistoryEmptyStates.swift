@@ -6,8 +6,6 @@ enum CaptureSetupCopy {
     }
 }
 
-/// Which parts of the first-run screen are shown. The set is fixed when the screen opens, so a
-/// part never disappears because state moved underneath it (a clip arriving, a method confirmed).
 struct FirstRunSections: OptionSet, Equatable, Identifiable {
     let rawValue: Int
     var id: Int { rawValue }
@@ -17,225 +15,267 @@ struct FirstRunSections: OptionSet, Equatable, Identifiable {
     static let sync = FirstRunSections(rawValue: 1 << 2)
 }
 
-/// The one first-run screen: clipboard access, the ways to save and paste, and the sync choice.
-/// Every part saves its choice at once; only the finish button or a swipe closes the screen.
 struct FirstRunSetupView: View {
     let sections: FirstRunSections
-    var settings: IOSSettings
-    /// Closes the screen. The flag says whether the user finished the capture-method part.
+    @Bindable var settings: IOSSettings
     let onFinish: (_ finishedSetup: Bool) -> Void
 
-    @Environment(\.openURL) private var openURL
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var keyboardAdded = false
+    @State private var openedKeyboardSettings = false
 
-    /// Clips saved from Share or Shortcuts are written by the extensions; they upload on the next open.
-    static let extensionSyncNote = "Clips saved from Share or Shortcuts reach iCloud the next time you open Yank."
-    private static let notNowTitle = "Not Now"
-    private static let shortcutsURL = "shortcuts://"
-    private static let contentMaxWidth: CGFloat = 560
-    private static let choiceIconWidth: CGFloat = 32
+    private static let appIconSize: CGFloat = 68
+    private static let appIconRadius: CGFloat = 16
+    private static let wordmarkSize: CGFloat = 32
+    private static let rowIconWidth: CGFloat = 28
 
-    private var showsMethods: Bool { sections.contains(.methods) }
-    private var hasSeveralParts: Bool { sections.rawValue.nonzeroBitCount > 1 }
+    private var syncAvailable: Bool {
+        CloudContainerProvisioning.isProvisioned(for: IOSCloudSyncController.containerID)
+    }
+
+    private var pasteEnabledBinding: Binding<Bool> {
+        Binding(
+            get: { settings.foregroundCaptureMode == .automatic },
+            set: { enabled in
+                IOSMotion.lightImpact(enabled: settings.hapticsEnabled)
+                settings.setForegroundCaptureMode(enabled ? .automatic : .explicitOnly)
+            }
+        )
+    }
+
+    private var syncEnabledBinding: Binding<Bool> {
+        Binding(
+            get: { settings.syncEnabled },
+            set: { enabled in
+                IOSMotion.lightImpact(enabled: settings.hapticsEnabled)
+                settings.syncEnabled = enabled
+            }
+        )
+    }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Space.xl) {
-                YankWordmark()
-                    .accessibilityHidden(true)
-
-                if hasSeveralParts {
-                    Text("Set Up Yank")
-                        .font(.yank(.largeTitle, weight: .bold))
-                        .accessibilityAddTraits(.isHeader)
+        NavigationStack {
+            List {
+                Section {
+                    header
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: Space.lg, leading: 0, bottom: Space.sm, trailing: 0))
                 }
 
-                if sections.contains(.clipboard) { clipboardPart }
-                if sections.contains(.methods) { methodsPart }
-                if sections.contains(.sync) { syncPart }
-
-                Button(action: finish) {
-                    Text(finishTitle)
-                        .frame(maxWidth: .infinity, minHeight: ControlTarget.touch)
+                Section {
+                    if sections.contains(.methods) {
+                        keyboardRow
+                    }
+                    if sections.contains(.clipboard) {
+                        pasteRow
+                    }
+                    if sections.contains(.sync) {
+                        syncRow
+                    }
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-
-                Text("You can change all of this later in Settings.")
-                    .font(.yank(.footnote))
-                    .foregroundStyle(Color.yankTextTertiary)
-                    .fixedSize(horizontal: false, vertical: true)
             }
-            .frame(maxWidth: Self.contentMaxWidth, alignment: .leading)
-            .padding(.horizontal, Space.xl)
-            .padding(.vertical, Space.xxl)
-            .frame(maxWidth: .infinity, alignment: .center)
+            .listStyle(.insetGrouped)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                continueBar
+            }
+            .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                keyboardAdded = settings.confirmedCaptureMethods.contains(.keyboard)
+            }
         }
-        .background(Color.yankSurface)
         .presentationDragIndicator(.visible)
     }
 
-    private var finishTitle: String {
-        showsMethods
-            ? CaptureSetupCopy.completionActionTitle(confirmedMethodCount: settings.confirmedCaptureMethods.count)
-            : Self.notNowTitle
+    private var header: some View {
+        VStack(spacing: Space.md) {
+            AppIconMark(size: Self.appIconSize, cornerRadius: Self.appIconRadius)
+            YankWordmark(size: Self.wordmarkSize, dotColor: settings.theme.color)
+        }
+        .frame(maxWidth: .infinity)
     }
 
-    private func finish() {
-        onFinish(showsMethods)
-    }
-
-    private func heading(_ title: String, detail: String? = nil) -> some View {
+    private var keyboardRow: some View {
         VStack(alignment: .leading, spacing: Space.sm) {
-            Text(title)
-                .font(.yank(.title2, weight: .bold))
-                .accessibilityAddTraits(.isHeader)
-            if let detail {
-                Text(detail)
-                    .font(.yank(.body))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-
-    // MARK: - Part 1: clipboard access
-
-    private var clipboardPart: some View {
-        VStack(alignment: .leading, spacing: Space.md) {
-            heading(
-                "Clipboard access",
-                detail: "Yank can check for new content when you open or return to the app. "
-                    + "It never monitors the clipboard in the background."
-            )
-            VStack(spacing: 0) {
-                ForEach(Array(IOSForegroundCaptureMode.decisionChoices.enumerated()), id: \.element) { index, mode in
-                    clipboardChoice(mode)
-                    if index < IOSForegroundCaptureMode.decisionChoices.count - 1 {
-                        Divider().padding(.leading, Self.choiceIconWidth + Space.lg)
-                    }
-                }
-            }
-            if settings.storageUnavailable {
-                Label(
-                    "Clipboard choices are unavailable while shared storage is unavailable.",
-                    systemImage: "exclamationmark.triangle"
-                )
-                .font(.yank(.footnote))
-                .foregroundStyle(Color.yankDanger)
-                .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-
-    private func clipboardChoice(_ mode: IOSForegroundCaptureMode) -> some View {
-        let isSelected = settings.foregroundCaptureMode == mode
-        return Button {
-            settings.setForegroundCaptureMode(mode)
-            if sections == .clipboard, settings.foregroundCaptureMode != .undecided {
-                onFinish(false)
-            }
-        } label: {
-            HStack(alignment: .top, spacing: Space.lg) {
-                Image(systemName: mode.systemImage)
-                    .font(.yank(.title2, weight: .medium))
-                    .foregroundStyle(.tint)
-                    .frame(width: Self.choiceIconWidth)
-                    .accessibilityHidden(true)
-
-                VStack(alignment: .leading, spacing: Space.xs) {
-                    Text(mode.choiceTitle)
-                        .font(.yank(.headline))
-                        .foregroundStyle(.primary)
-                    Text(mode.choiceDescription)
-                        .font(.yank(.subheadline))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                Spacer(minLength: Space.sm)
-
-                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+            HStack(spacing: Space.md) {
+                Image(systemName: "keyboard")
                     .font(.yank(.title3))
-                    .foregroundStyle(isSelected ? AnyShapeStyle(.tint) : AnyShapeStyle(Color.yankTextTertiary))
+                    .foregroundStyle(.tint)
+                    .frame(width: Self.rowIconWidth)
                     .accessibilityHidden(true)
-            }
-            .padding(.vertical, Space.lg)
-            .frame(minHeight: ControlTarget.touch)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(settings.storageUnavailable)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(mode.choiceTitle)
-        .accessibilityValue(mode.choiceDescription)
-        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
-    }
 
-    // MARK: - Part 2: save and paste
-
-    private var methodsPart: some View {
-        VStack(alignment: .leading, spacing: Space.md) {
-            heading(
-                "Save and paste",
-                detail: "Each method is independent. Confirm the ones you set up; you only need one to use Yank."
-            )
-            VStack(alignment: .leading, spacing: Space.lg) {
-                ForEach(IOSCaptureMethod.allCases) { method in
-                    CaptureSetupRow(
-                        systemImage: method.systemImage,
-                        title: method.title,
-                        description: method.description,
-                        isConfirmed: settings.confirmedCaptureMethods.contains(method),
-                        action: action(for: method)
-                    ) {
-                        settings.setCaptureMethod(
-                            method,
-                            confirmed: !settings.confirmedCaptureMethods.contains(method)
-                        )
-                    }
-                }
-            }
-            Text("iOS does not report these system choices to Yank, so confirm a method after you configure it.")
-                .font(.yank(.caption))
-                .foregroundStyle(Color.yankTextTertiary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private func action(for method: IOSCaptureMethod) -> CaptureSetupAction? {
-        switch method {
-        case .keyboard:
-            CaptureSetupAction(title: "Open Keyboard Settings", perform: AppSettingsLink.open)
-        case .shortcut:
-            CaptureSetupAction(title: "Open Shortcuts") {
-                if let url = URL(string: Self.shortcutsURL) { openURL(url) }
-            }
-        case .shareSheet:
-            nil
-        }
-    }
-
-    // MARK: - Part 3: iCloud Sync
-
-    private var syncPart: some View {
-        VStack(alignment: .leading, spacing: Space.md) {
-            heading("iCloud Sync")
-            Toggle(isOn: Binding(
-                get: { settings.syncEnabled },
-                set: { settings.syncEnabled = $0 }
-            )) {
-                VStack(alignment: .leading, spacing: Space.xs) {
-                    Text("Turn on iCloud Sync")
-                        .font(.yank(.headline))
-                    Text("\(SyncCopy.welcomeSyncDescription) \(Self.extensionSyncNote)")
+                VStack(alignment: .leading, spacing: Space.xxs) {
+                    Text("Add the keyboard")
+                        .font(.yank(.body))
+                    Text(openedKeyboardSettings && !keyboardAdded ? "Settings → Keyboards → Yank" : "Paste saved clips in any app")
                         .font(.yank(.footnote))
                         .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                if keyboardAdded {
+                    Menu {
+                        Button("Open Settings") {
+                            AppSettingsLink.open()
+                        }
+                        Button("Mark as Not Added", role: .destructive) {
+                            IOSMotion.lightImpact(enabled: settings.hapticsEnabled)
+                            settings.setCaptureMethod(.keyboard, confirmed: false)
+                            withAnimation(IOSMotion.snappy(reduceMotion)) {
+                                keyboardAdded = false
+                                openedKeyboardSettings = false
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.yank(.title3))
+                            .foregroundStyle(Color.yankSuccess)
+                            .frame(minWidth: ControlTarget.touch, minHeight: ControlTarget.touch)
+                    }
+                    .transition(reduceMotion ? .opacity : .scale(scale: 0.7).combined(with: .opacity))
+                    .accessibilityLabel("Added")
+                    .accessibilityHint("Open Settings or change keyboard status")
+                } else if !openedKeyboardSettings {
+                    Button("Add") {
+                        IOSMotion.lightImpact(enabled: settings.hapticsEnabled)
+                        withAnimation(IOSMotion.snappy(reduceMotion)) {
+                            openedKeyboardSettings = true
+                        }
+                        AppSettingsLink.open()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                 }
             }
-            .frame(minHeight: ControlTarget.touch)
+
+            if openedKeyboardSettings && !keyboardAdded {
+                HStack(spacing: Space.sm) {
+                    Button("Open Settings") {
+                        AppSettingsLink.open()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .lineLimit(1)
+
+                    Button("I Added It") {
+                        IOSMotion.lightImpact(enabled: settings.hapticsEnabled)
+                        settings.setCaptureMethod(.keyboard, confirmed: true)
+                        withAnimation(IOSMotion.snappy(reduceMotion)) {
+                            keyboardAdded = true
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .lineLimit(1)
+                }
+                .padding(.leading, Self.rowIconWidth + Space.md)
+            }
+        }
+        .padding(.vertical, Space.xs)
+        .animation(IOSMotion.snappy(reduceMotion), value: keyboardAdded)
+        .animation(IOSMotion.snappy(reduceMotion), value: openedKeyboardSettings)
+    }
+
+    private var pasteRow: some View {
+        HStack(spacing: Space.md) {
+            Image(systemName: "doc.on.clipboard")
+                .font(.yank(.title3))
+                .foregroundStyle(.tint)
+                .frame(width: Self.rowIconWidth)
+                .accessibilityHidden(true)
+
+            Toggle(isOn: pasteEnabledBinding) {
+                VStack(alignment: .leading, spacing: Space.xxs) {
+                    Text("Check clipboard on open")
+                        .font(.yank(.body))
+                    Text("iOS asks for paste permission")
+                        .font(.yank(.footnote))
+                        .foregroundStyle(.secondary)
+                }
+            }
             .disabled(settings.storageUnavailable)
         }
+        .padding(.vertical, Space.xs)
+    }
+
+    private var syncRow: some View {
+        HStack(spacing: Space.md) {
+            Image(systemName: "icloud")
+                .font(.yank(.title3))
+                .foregroundStyle(.tint)
+                .frame(width: Self.rowIconWidth)
+                .accessibilityHidden(true)
+
+            Toggle(isOn: syncEnabledBinding) {
+                VStack(alignment: .leading, spacing: Space.xxs) {
+                    Text("iCloud Sync")
+                        .font(.yank(.body))
+                    Text(syncAvailable ? "Keep clips across your devices" : "Available on signed-in devices")
+                        .font(.yank(.footnote))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .disabled(settings.storageUnavailable || !syncAvailable || settings.syncRoute == .yourServer)
+        }
+        .padding(.vertical, Space.xs)
+    }
+
+    private var continueBar: some View {
+        Button {
+            IOSMotion.lightImpact(enabled: settings.hapticsEnabled)
+            if sections.contains(.clipboard) && settings.foregroundCaptureMode == .undecided && !settings.storageUnavailable {
+                settings.setForegroundCaptureMode(.explicitOnly)
+            }
+            onFinish(sections.contains(.methods))
+        } label: {
+            Text("Continue")
+                .font(.yank(.headline))
+                .foregroundStyle(settings.theme.onAccent)
+                .frame(maxWidth: .infinity, minHeight: ControlTarget.touch)
+                .background(settings.theme.color, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, Space.xl)
+        .padding(.top, Space.md)
+        .padding(.bottom, Space.xl)
+    }
+}
+
+struct AppIconMark: View {
+    let size: CGFloat
+    var cornerRadius: CGFloat = 14
+
+    var body: some View {
+        if let icon = Self.appIconImage {
+            Image(uiImage: icon)
+                .resizable()
+                .scaledToFit()
+                .frame(width: size, height: size)
+                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(Color.yankSubtleBorder, lineWidth: Hairline.width)
+                )
+                .accessibilityHidden(true)
+        } else {
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(AppTheme.amber.color.gradient)
+                .frame(width: size, height: size)
+                .overlay {
+                    YankBrandGlyph(size: size * 0.56)
+                }
+                .accessibilityHidden(true)
+        }
+    }
+
+    private static var appIconImage: UIImage? {
+        if let icons = Bundle.main.infoDictionary?["CFBundleIcons"] as? [String: Any],
+           let primary = icons["CFBundlePrimaryIcon"] as? [String: Any],
+           let files = primary["CFBundleIconFiles"] as? [String],
+           let last = files.last,
+           let image = UIImage(named: last) {
+            return image
+        }
+        return UIImage(named: "AppIcon60x60") ?? UIImage(named: "AppIcon")
     }
 }
 
@@ -248,38 +288,26 @@ extension HistoryView {
 
     var syncingState: some View {
         EmptyStateView(glyphOpacity: 0.85) {
-            YankWordmark(size: wordmarkSize)
-            HStack(spacing: Space.md) {
-                ProgressView()
-                Text("Syncing your clips…")
-                    .font(.yank(.subheadline))
-                    .foregroundStyle(.secondary)
-            }
-            Text(store.syncClipsReceived.map(SyncCopy.receivedSoFar) ?? "Pulling your history from iCloud.")
-                .font(.yank(.footnote))
-                .foregroundStyle(Color.yankTextTertiary)
-                .multilineTextAlignment(.center)
+            ProgressView()
+            Text(store.syncClipsReceived.map(SyncCopy.receivedSoFar) ?? "Syncing your clips…")
+                .font(.yank(.subheadline))
+                .foregroundStyle(.secondary)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Syncing your clips from iCloud")
+        .accessibilityLabel("Syncing your clips…")
         .accessibilityValue(store.syncClipsReceived.map(SyncCopy.receivedCount) ?? "")
     }
 
     func syncFailedState(message: String) -> some View {
         EmptyStateView(glyphOpacity: 0.85) {
-            YankWordmark(size: wordmarkSize)
-            Text("Sync could not start")
-                .font(.yank(.subheadline, weight: .semibold))
-                .foregroundStyle(.secondary)
+            Text("Sync paused")
+                .font(.yank(.headline))
             Text(message)
                 .font(.yank(.footnote))
-                .foregroundStyle(Color.yankTextTertiary)
-                .multilineTextAlignment(.center)
+                .foregroundStyle(.secondary)
             if let onRetrySync {
-                Button {
+                Button("Try Again") {
                     Task { await onRetrySync() }
-                } label: {
-                    Label("Retry Sync", systemImage: "arrow.clockwise")
                 }
                 .buttonStyle(.borderedProminent)
                 .padding(.top, Space.xs)
@@ -290,15 +318,13 @@ extension HistoryView {
 
     var readyEmptyState: some View {
         EmptyStateView(glyphOpacity: 0.85) {
-            YankWordmark(size: wordmarkSize)
-            Text("Ready for your first clip")
-                .font(.yank(.title3, weight: .semibold))
-            Text("Share something to Yank or run Save Clipboard. The keyboard makes saved clips available in any app.")
+            Text("No clips yet")
+                .font(.yank(.headline))
+            Text("Copy something or share to Yank.")
                 .font(.yank(.subheadline))
                 .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
             if let onReviewCaptureMethods {
-                Button("Review Capture Methods", action: onReviewCaptureMethods)
+                Button("Set Up", action: onReviewCaptureMethods)
                     .buttonStyle(.bordered)
                     .padding(.top, Space.xs)
             }
@@ -306,59 +332,13 @@ extension HistoryView {
     }
 
     var noMatchesState: some View {
-        EmptyStateView {
-            Text("No matches").font(.yank(.title3, weight: .semibold))
-            Text("Try a different search, or clear the filter.")
-                .font(.yank(.subheadline))
-                .foregroundStyle(.secondary)
-        }
+        ContentUnavailableView.search(text: query)
     }
 
     var pendingDeleteState: some View {
         EmptyStateView {
-            Text("Clips deleted").font(.yank(.title3, weight: .semibold))
-            Text("Undo is available for a moment.")
-                .font(.yank(.subheadline))
-                .foregroundStyle(.secondary)
-        }
-    }
-}
-
-private extension IOSForegroundCaptureMode {
-    var systemImage: String {
-        switch self {
-        case .undecided: "questionmark.circle"
-        case .automatic: "arrow.trianglehead.2.clockwise.rotate.90"
-        case .explicitOnly: "hand.tap"
-        }
-    }
-}
-
-private extension IOSCaptureMethod {
-    var systemImage: String {
-        switch self {
-        case .keyboard: "keyboard"
-        case .shareSheet: "square.and.arrow.up"
-        case .shortcut: "bolt.circle"
-        }
-    }
-
-    var title: String {
-        switch self {
-        case .keyboard: "Keyboard Extension"
-        case .shareSheet: "Share Sheet"
-        case .shortcut: "Save Clipboard Shortcut"
-        }
-    }
-
-    var description: String {
-        switch self {
-        case .keyboard:
-            "Pastes clips you already saved, in any app. It never saves new clips. Tap Keyboards, then turn on Yank."
-        case .shareSheet:
-            "Saves text, links, or images from another app. In any app, tap Share, scroll to More, then turn on Yank."
-        case .shortcut:
-            "Find Save Clipboard under Yank. To run it from Back Tap or the Action Button, set that up in iOS Settings under Accessibility, Touch, Back Tap, or Action Button."
+            Text("Clip deleted")
+                .font(.yank(.headline))
         }
     }
 }

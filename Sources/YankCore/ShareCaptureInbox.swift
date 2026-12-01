@@ -1,3 +1,4 @@
+#if canImport(Darwin)
 import Foundation
 
 /// Atomic, file-per-capture handoff from the share extension to the host app. The extension
@@ -446,3 +447,4 @@ private extension JSONDecoder {
         return decoder
     }
 }
+#endif

@@ -161,6 +161,32 @@ struct PasteControllerTests {
         #expect(events == ["activate", "settle", "write", "event"])
     }
 
+    @Test func rejectedTargetSkipsPasteboardWriteAndEventDispatch() async {
+        let pasteboard = makePasteboard()
+        pasteboard.setString("existing", forType: .string)
+        var events: [String] = []
+
+        let result = await PasteController.pasteTextResult(
+            "replacement",
+            pasteboard: pasteboard,
+            isAccessibilityTrusted: true,
+            validateTarget: {
+                events.append("validate")
+                return false
+            },
+            targetActivator: { _ in events.append("activate") },
+            focusSettler: { _ in events.append("settle") },
+            eventDispatcher: {
+                events.append("dispatch")
+                return true
+            }
+        )
+
+        #expect(result == .cancelled)
+        #expect(pasteboard.string(forType: .string) == "existing")
+        #expect(events == ["activate", "settle", "validate"])
+    }
+
     @Test("Cancellation during focus settle leaves the pasteboard and target untouched")
     func cancellationDuringFocusSettleHasNoSideEffects() async {
         let pasteboard = makePasteboard()

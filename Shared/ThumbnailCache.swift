@@ -2,20 +2,16 @@ import Foundation
 import CoreGraphics
 import ImageIO
 
-/// Shared cache of downsampled thumbnails decoded via ImageIO, keyed by blob id + pixel
-/// size (a clip's image never changes for a given id, so entries never go stale). Backed
-/// by `NSCache`, which is thread-safe — the basis for `@unchecked Sendable` below.
+/// A clip's blob ID is immutable, and NSCache provides thread safety.
 final class ThumbnailCache: @unchecked Sendable {
     static let shared = ThumbnailCache()
 
     private let cache = NSCache<NSString, CGImage>()
 
-    /// Secondary bound; the byte limit below is the one that keeps memory in check, because
-    /// entries range from 240 px tiles to 1,600 px previews.
+    /// Use a byte budget as the primary bound because thumbnails vary in size.
     private static let entryCountLimit = 200
 
-    /// Decoded-bitmap budget. NSCache treats it as a hint, which is enough here. Smaller on iOS,
-    /// where the app is terminated for memory use.
+    /// NSCache treats the decoded-bitmap budget as a hint.
     #if os(macOS)
     private static let totalCostLimitBytes = 64 * 1024 * 1024
     #else
@@ -27,18 +23,25 @@ final class ThumbnailCache: @unchecked Sendable {
         cache.totalCostLimit = Self.totalCostLimitBytes
     }
 
-    /// Returns the cached thumbnail on a hit; otherwise decodes a downsampled copy
-    /// (callers already hop to a background task) and stores it. `maxPixel` is the
-    /// longest edge in pixels.
+    /// `maxPixel` is the maximum length of either edge.
     func thumbnail(for id: UUID, at url: URL, maxPixel: Int) -> CGImage? {
-        let key = "\(id.uuidString)#\(maxPixel)" as NSString
+        let key = Self.key(for: id, maxPixel: maxPixel)
         if let hit = cache.object(forKey: key) { return hit }
         guard let image = Self.downsample(url: url, maxPixel: maxPixel) else { return nil }
         cache.setObject(image, forKey: key, cost: image.bytesPerRow * image.height)
         return image
     }
 
-    /// Awaitable wrapper around `thumbnail(for:at:maxPixel:)` that decodes off the caller's actor.
+    #if os(macOS)
+    func cachedThumbnail(for id: UUID, maxPixel: Int) -> CGImage? {
+        cache.object(forKey: Self.key(for: id, maxPixel: maxPixel))
+    }
+    #endif
+
+    private static func key(for id: UUID, maxPixel: Int) -> NSString {
+        "\(id.uuidString)#\(maxPixel)" as NSString
+    }
+
     func loadThumbnail(for id: UUID, at url: URL, maxPixel: Int) async -> CGImage? {
         await Task.detached(priority: .userInitiated) {
             ThumbnailCache.shared.thumbnail(for: id, at: url, maxPixel: maxPixel)
@@ -47,8 +50,7 @@ final class ThumbnailCache: @unchecked Sendable {
 
     func clear() { cache.removeAllObjects() }
 
-    /// Decode a thumbnail directly at the target size — ImageIO never materialises the
-    /// full-resolution bitmap, so a 12-MP photo costs ~the thumbnail, not ~48 MB.
+    /// Decode at the target size to avoid allocating a full-resolution bitmap.
     private static func downsample(url: URL, maxPixel: Int) -> CGImage? {
         guard let source = CGImageSourceCreateWithURL(
             url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary)

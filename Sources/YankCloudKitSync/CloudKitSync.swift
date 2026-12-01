@@ -91,15 +91,24 @@ enum CloudKitRemoteChangeOutcome: Equatable, Sendable {
 @MainActor
 public final class CloudKitSyncService {
     let database: any CloudKitDatabase
-    let zoneID = CKRecordZone.ID(zoneName: "YankZone", ownerName: CKCurrentUserDefaultName)
+    static let zoneName = "YankZone"
+    let zoneID = CKRecordZone.ID(zoneName: CloudKitSyncService.zoneName, ownerName: CKCurrentUserDefaultName)
     let devicesZoneID = CKRecordZone.ID(
         zoneName: CloudKitDeviceRegistry.zoneName,
         ownerName: CKCurrentUserDefaultName
     )
     private let subscriptionID = "yank-changes"
     let defaults: UserDefaults
+    weak var launcherStore: (any LauncherLibrarySyncStore)?
+    weak var memoryStore: (any HistoryMemorySyncStore)?
+    private var librarySync: CloudKitLibrarySync?
+    private var memorySync: CloudKitMemorySync?
+    private var sourceSync: CloudKitSourceSync?
+    public var librarySyncStatus: SyncStatus? { librarySync?.status }
+    public var memorySyncStatus: SyncStatus? { memorySync?.status }
     let rolloutState: EncryptionRolloutState
     private let tokenKey: String
+    private let sourceErasureKey: String
     private let pushWatermarkKey: String
     private let pushReceiptsKey: String
     private let pullQuarantineKey: String
@@ -173,6 +182,8 @@ public final class CloudKitSyncService {
         containerIdentifier: String,
         store: SyncableStore,
         settingsStore: (any SyncedSettingsStore)? = nil,
+        launcherStore: (any LauncherLibrarySyncStore)? = nil,
+        memoryStore: (any HistoryMemorySyncStore)? = nil,
         defaults: UserDefaults = .standard
     ) {
         self.init(
@@ -182,6 +193,8 @@ public final class CloudKitSyncService {
             settingsStore: settingsStore,
             defaults: defaults
         )
+        self.launcherStore = launcherStore
+        self.memoryStore = memoryStore
     }
 
     private static func liveDatabase(for containerIdentifier: String) -> any CloudKitDatabase {
@@ -208,13 +221,14 @@ public final class CloudKitSyncService {
         defaults: UserDefaults = .standard
     ) {
         defaults.removeObject(forKey: "cloudkit.changeToken.\(containerIdentifier)")
+        defaults.removeObject(forKey: "cloudkit.sourceErasures.\(containerIdentifier)")
         defaults.removeObject(forKey: "cloudkit.lastPushedModifiedAt.\(containerIdentifier)")
         defaults.removeObject(forKey: "cloudkit.pushReceipts.\(containerIdentifier)")
         defaults.removeObject(forKey: "cloudkit.pullQuarantine.\(containerIdentifier)")
         defaults.removeObject(forKey: "cloudkit.pullQuarantine.epoch.\(containerIdentifier)")
         defaults.removeObject(forKey: "cloudkit.encryptedCopyBackfill.\(containerIdentifier)")
         defaults.removeObject(forKey: "cloudkit.historyCoverage.\(containerIdentifier)")
-        defaults.removeObject(forKey: "cloudkit.localOnlyClips.\(containerIdentifier)")
+        defaults.removeObject(forKey: Self.localOnlyClipsKey(for: containerIdentifier))
         defaults.removeObject(forKey: "cloudkit.historyClear.\(containerIdentifier)")
         defaults.removeObject(forKey: "cloudkit.historyClearToken.\(containerIdentifier)")
         EncryptionRolloutState.reset(containerIdentifier: containerIdentifier, defaults: defaults)
@@ -261,12 +275,13 @@ public final class CloudKitSyncService {
         self.defaults = defaults
         self.rolloutState = EncryptionRolloutState(defaults: defaults, containerIdentifier: containerIdentifier)
         self.tokenKey = "cloudkit.changeToken.\(containerIdentifier)"
+        self.sourceErasureKey = "cloudkit.sourceErasures.\(containerIdentifier)"
         self.pushWatermarkKey = "cloudkit.lastPushedModifiedAt.\(containerIdentifier)"
         self.pushReceiptsKey = "cloudkit.pushReceipts.\(containerIdentifier)"
         self.pullQuarantineKey = "cloudkit.pullQuarantine.\(containerIdentifier)"
         self.encryptedCopyBackfillKey = "cloudkit.encryptedCopyBackfill.\(containerIdentifier)"
         self.historyCoverageKey = "cloudkit.historyCoverage.\(containerIdentifier)"
-        self.localOnlyClipsKey = "cloudkit.localOnlyClips.\(containerIdentifier)"
+        self.localOnlyClipsKey = Self.localOnlyClipsKey(for: containerIdentifier)
         self.historyClearKey = "cloudkit.historyClear.\(containerIdentifier)"
         self.historyClearTokenKey = "cloudkit.historyClearToken.\(containerIdentifier)"
         self.pushDebounceNanoseconds = pushDebounceNanoseconds
@@ -299,6 +314,12 @@ public final class CloudKitSyncService {
         lifecycleGeneration &+= 1
         scheduledPush?.cancel()
         scheduledPush = nil
+        librarySync?.stop()
+        memorySync?.stop()
+        sourceSync?.stop()
+        librarySync = nil
+        memorySync = nil
+        sourceSync = nil
         cancelPushRetry()
         pushRetryAttempt = 0
         activePush?.task.cancel()
@@ -317,6 +338,43 @@ public final class CloudKitSyncService {
             NotificationCenter.default.removeObserver(settingsChangeObserver)
             self.settingsChangeObserver = nil
         }
+    }
+
+    private func scheduleLibrarySync(force: Bool = false) {
+        guard !isStopped, !Task.isCancelled, let launcherStore else { return }
+        if librarySync == nil {
+            librarySync = CloudKitLibrarySync(
+                database: database, launcher: launcherStore,
+                work: CloudKitSyncWork(debounce: pushDebounceNanoseconds, retries: pushRetryDelaysNanoseconds)
+            )
+        }
+        librarySync?.schedule(force: force)
+    }
+
+    private func scheduleMemorySync(force: Bool = false) {
+        guard !isStopped, !Task.isCancelled, let memoryStore else { return }
+        if memorySync == nil {
+            memorySync = CloudKitMemorySync(
+                database: database, memory: memoryStore,
+                work: CloudKitSyncWork(debounce: pushDebounceNanoseconds, retries: pushRetryDelaysNanoseconds)
+            )
+        }
+        memorySync?.schedule(force: force)
+    }
+
+    private func prepareSourceSync() {
+        guard sourceSync == nil, let store, let sources = store as? any ClipSourceSyncStore else { return }
+        sourceSync = CloudKitSourceSync(
+            database: database, zoneID: zoneID, store: store, sources: sources, service: self,
+            work: CloudKitSyncWork(debounce: pushDebounceNanoseconds, retries: pushRetryDelaysNanoseconds),
+            erasureKey: sourceErasureKey, defaults: defaults
+        )
+    }
+
+    func sourceEligibleClipIDs() -> Set<UUID> {
+        guard let store else { return [] }
+        let kept = CloudKitLocalOnlyClips.load(from: defaults, key: localOnlyClipsKey)
+        return Set(store.itemsForSync().lazy.filter { !$0.isDeleted && !kept.isKept($0) }.map(\.id))
     }
 
     /// Mark sync as unavailable on the store (e.g. no iCloud account, container not provisioned),
@@ -344,6 +402,19 @@ public final class CloudKitSyncService {
     private func reportWaitingClips(_ clips: [SyncWaitingClip]) {
         waitingClips = clips
         (store as? any SyncIssueReporting)?.markClipsWaiting(clips)
+    }
+
+    private static func localOnlyClipsKey(for containerIdentifier: String) -> String {
+        "cloudkit.localOnlyClips.\(containerIdentifier)"
+    }
+
+    static func isKeptLocalOnly(_ clip: ClipboardItem, containerIdentifier: String) -> Bool {
+        CloudKitLocalOnlyClips.load(from: .standard, key: localOnlyClipsKey(for: containerIdentifier)).isKept(clip)
+    }
+
+    static func localOnlyChecker(containerIdentifier: String) -> @Sendable (ClipboardItem) -> Bool {
+        let kept = CloudKitLocalOnlyClips.load(from: .standard, key: localOnlyClipsKey(for: containerIdentifier))
+        return { clip in kept.isKept(clip) }
     }
 
     /// Stops waiting for these clips: they stay on this device and are not uploaded unless they
@@ -383,6 +454,7 @@ public final class CloudKitSyncService {
             try requireActive(generation)
             try await ensureSubscription()
             try requireActive(generation)
+            prepareSourceSync()
             // Bring-up always reconciles the settings record, which is what recovers a record
             // an earlier build could not read and one this device never managed to publish.
             settingsReconciliationPending = true
@@ -402,6 +474,8 @@ public final class CloudKitSyncService {
             // The push may have adopted a newer settings record the pull did not carry.
             try await coalescedPull(generation: generation, fetchesChanges: false)
             store?.markSyncSucceeded(at: Date())
+            scheduleLibrarySync(force: true)
+            scheduleMemorySync(force: true)
             return .started
         } catch {
             guard shouldReport(error, generation: generation) else {
@@ -530,6 +604,8 @@ public final class CloudKitSyncService {
     /// iOS wants to hear after a background push.
     func handleRemoteChangeOutcome() async -> CloudKitRemoteChangeOutcome {
         guard let generation = activeGeneration else { return .failed }
+        scheduleLibrarySync()
+        scheduleMemorySync()
         do {
             try requireActive(generation)
             let fetched = try await coalescedPull(generation: generation)
@@ -591,7 +667,7 @@ public final class CloudKitSyncService {
             do {
                 try await Task.sleep(nanoseconds: delayNanoseconds)
                 guard let self else { return }
-                // This attempt is no longer pending, so a failure can arm the next one.
+                // Clear the pending attempt before the push, so a failure can arm the next one.
                 self.pushRetry = nil
                 try self.requireActive(generation)
                 syncLog.info("retrying local push (attempt \(attempt, privacy: .public))")
@@ -1038,6 +1114,7 @@ public final class CloudKitSyncService {
                 lowerHistoryCoverage(to: appliedLimit)
             }
         }
+        sourceSync?.enqueue(accumulation.remote)
         try persistToken(token, generation: generation)
         changeToken = token
         return changedHistory
@@ -1148,7 +1225,7 @@ public final class CloudKitSyncService {
 
     /// Fetches the named records with their files, a batch at a time, and folds each batch into
     /// the page before the next is fetched, so only one batch of downloaded files exists at once.
-    /// Returns how many of them arrived with a file. A record CloudKit no longer has is skipped.
+    /// Returns how many of them arrived with a file. A record CloudKit reports as missing is skipped.
     /// A record it neither returned nor reported gone failed transiently, which holds the page.
     private func accumulateFullRecords(
         named recordNames: [String],
@@ -1293,8 +1370,8 @@ public final class CloudKitSyncService {
                     "settings record \(recordName, privacy: .public) is not readable by this build; leaving it to the next reconcile"
                 )
             }
-            // A 1.0.5 client quarantined this record as an unmappable clip. Now that the type is
-            // understood, drop that entry instead of leaving it to burn recovery attempts.
+            // A 1.0.5 client quarantined this settings record as an unmappable clip. The type is
+            // known, so drop that entry instead of leaving it to burn recovery attempts.
             quarantine.clear(recordName)
             return
         }
@@ -1383,7 +1460,7 @@ public final class CloudKitSyncService {
         }
     }
 
-    /// Per-record server failures split by kind: a record CloudKit permanently no longer has is
+    /// Per-record server failures split by kind: a record CloudKit reports as permanently missing is
     /// quarantined and skipped, anything retryable still aborts the pull so the change token is not
     /// advanced past data the server merely failed to hand over this time.
     private func quarantinePermanentServerFailures(
@@ -1542,6 +1619,8 @@ public final class CloudKitSyncService {
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             try self.requireActive(generation)
+            self.prepareSourceSync()
+            defer { self.sourceSync?.schedule() }
             try await self.performPushLocal(generation: generation)
         }
         try requireActive(generation)
@@ -1686,6 +1765,7 @@ public final class CloudKitSyncService {
                     throw CloudKitSyncError.partialRecordFailures(retryable.count)
                 }
                 var records: [CKRecord] = []
+                var sourceErasures: [UUID] = []
                 for record in changes.changedRecords where record.recordType == ClipboardCloudMapping.recordType {
                     guard let id = UUID(uuidString: record.recordID.recordName) else { continue }
                     let existingDelete = record[ClipboardCloudMapping.Key.deletedAt] as? Date
@@ -1702,6 +1782,7 @@ public final class CloudKitSyncService {
                         id: id, type: .text, timestamp: deletedAt,
                         modifiedAt: deletedAt, deletedAt: deletedAt
                     )
+                    if sourceSync != nil { sourceErasures.append(id) }
                     if Self.serverTombstoneStanding(against: tombstone, serverRecord: record) == .settled {
                         continue
                     }
@@ -1722,6 +1803,7 @@ public final class CloudKitSyncService {
                         throw CloudKitSyncError.partialRecordSaves(unconfirmed, result.failure)
                     }
                 }
+                sourceSync?.enqueueTombstones(sourceErasures)
                 try persistHistoryClearPosition(changes.changeToken, requestedAt: requestedAt, generation: generation)
                 token = changes.changeToken
                 moreComing = changes.moreComing
@@ -1803,6 +1885,8 @@ public final class CloudKitSyncService {
             try await pushLocalClips(store: store, generation: generation, replanAfterKeyReset: false)
             return
         }
+        sourceSync?.enqueueTombstones(tombstoneRecords.settled.keys)
+        let deletedIDs = sourceSync == nil ? [] : Set(tombstoneRecords.records.map(\.itemID))
         let recordsToSave = prepared.records + tombstoneRecords.records
         guard !recordsToSave.isEmpty else {
             let settledReceipts = garbageCollectedReceipts.merging(tombstoneRecords.settled) { _, settled in settled }
@@ -1829,6 +1913,7 @@ public final class CloudKitSyncService {
                 for pushed in batch where canonicalItemIDs.contains(pushed.itemID) {
                     committedReceipts[pushed.itemID] = pushed.modifiedAt
                 }
+                sourceSync?.enqueueTombstones(batch.lazy.map(\.itemID).filter { deletedIDs.contains($0) })
                 try persistPushReceipts(committedReceipts, generation: generation)
             }
         } catch CloudKitSyncError.encryptedDataKeyReset where replanAfterKeyReset {
@@ -1842,7 +1927,7 @@ public final class CloudKitSyncService {
         try throwIfUnconfirmed(prepared)
     }
 
-    /// Lets the store age out the deletes past the tombstone horizon that iCloud now holds. A delete
+    /// Lets the store age out the deletes past the tombstone horizon that iCloud holds. A delete
     /// counts as held when its receipt carries its own date; one left unsent never does.
     private func discardAgedAcknowledgedTombstones(from store: SyncableStore, generation: UInt64) {
         guard canMutate(generation), let receipts = pushReceipts else { return }
@@ -2147,6 +2232,7 @@ public final class CloudKitSyncService {
     func noteEncryptedDataKeyReset(during phase: String) {
         syncLog.error("iCloud reported a reset encrypted-data key during \(phase, privacy: .public)")
         encryptedDataKeyResetPending = true
+        sourceSync?.replay()
     }
 
     /// The reset removed the zone on the server. Re-create it and forget every acknowledgement and
@@ -2363,8 +2449,8 @@ public final class CloudKitSyncService {
         try requireActive(generation)
         defaults.set(data, forKey: pushReceiptsKey)
         pushReceipts = receipts
-        // Receipt state is authoritative in this build. Removing the legacy checkpoint only after
-        // the replacement is durable makes every migration failure retryable by a full replay.
+        // Receipt state is authoritative. The legacy checkpoint is removed only after the
+        // replacement is durable, so a failed migration retries as a full replay.
         defaults.removeObject(forKey: pushWatermarkKey)
     }
 

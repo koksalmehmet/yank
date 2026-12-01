@@ -30,7 +30,7 @@ public enum CloudContainerProvisioning {
         // `CKContainer(identifier:)` traps before the app can show its local-only UI.
         return false
         #else
-        // Physical iOS installs are signed/provisioned by the owner team. iOS does not expose
+        // A physical iOS install is signed and provisioned. iOS does not expose
         // the same public SecTask entitlement inspection API available to the macOS target.
         return true
         #endif

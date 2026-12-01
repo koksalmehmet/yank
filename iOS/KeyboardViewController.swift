@@ -2,279 +2,545 @@ import SwiftUI
 import UIKit
 import os
 
-private enum KeyboardMotion {
-    static let pressDuration: TimeInterval = 0.14
-}
-
-/// A clip kind that gets its own filter chip.
-private enum KindFilter: CaseIterable {
-    case link, code, email, phone, swatch, note
-
-    init?(_ kind: ClipKind) {
-        switch kind {
-        case .link:   self = .link
-        case .code:   self = .code
-        case .email:  self = .email
-        case .phone:  self = .phone
-        case .color:  self = .swatch
-        case .note:   self = .note
-        case .image:  return nil
-        }
-    }
-
-    var title: String {
-        switch self {
-        case .link:   return "Links"
-        case .code:   return "Code"
-        case .email:  return "Email"
-        case .phone:  return "Phone"
-        case .swatch: return "Swatches"
-        case .note:   return "Notes"
-        }
-    }
-}
-
-/// What the chip row can narrow the list to. Identity is the case, never the chip title.
-private enum KeyboardFilter: Hashable {
+private enum KeyboardFilter: CaseIterable {
     case all
     case pinned
     case bookmarked
-    case kind(KindFilter)
+    case links
+    case snippets
 
     var title: String {
         switch self {
-        case .all:               return "All"
-        case .pinned:            return "Pinned"
-        case .bookmarked:        return "Bookmarked"
-        case let .kind(filter):  return filter.title
+        case .all:        "All"
+        case .pinned:     "Pinned"
+        case .bookmarked: "Bookmarked"
+        case .links:      "Links"
+        case .snippets:   "Snippets"
         }
     }
 }
 
-/// A clip the keyboard can list, with its kind worked out once per render.
-private struct ListedClip {
-    let item: ClipboardItem
-    let kindFilter: KindFilter?
+private enum KeyboardMetrics {
+    static let baseHeight: CGFloat = 282
+    static let maxHeightScale: CGFloat = 1.35
+    static let outerHorizontalInset: CGFloat = 10
+    static let outerTopInset: CGFloat = 12
+    static let outerBottomInset: CGFloat = 6
+    static let chipSpacing: CGFloat = 6
+    static let chipHeight: CGFloat = 28
+    static let gridSpacing: CGFloat = 6
+    static let tileMinHeight: CGFloat = 48
+    static let tileCornerRadius: CGFloat = 9
+    static let keyHeight: CGFloat = 42
+    static let keyCornerRadius: CGFloat = 6
+    static let keyMinWidth: CGFloat = 44
+    static let returnKeyMinWidth: CGFloat = 66
+    static let keySpacing: CGFloat = 8
+    static let pressDuration: TimeInterval = 0.10
+    static let maxVisibleAll = 24
+    static let maxVisibleSnippets = 24
+    static let deleteRepeatDelay: TimeInterval = 0.36
+    static let deleteRepeatInterval: TimeInterval = 0.09
+}
 
-    func matches(_ filter: KeyboardFilter) -> Bool {
-        switch filter {
-        case .all:               return true
-        case .pinned:            return item.isPinned
-        case .bookmarked:        return item.isBookmarked
-        case let .kind(filter):  return kindFilter == filter
-        }
+private enum KeyboardPalette {
+    static let backdrop = UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.17, green: 0.17, blue: 0.18, alpha: 1)
+            : UIColor(red: 0.820, green: 0.827, blue: 0.851, alpha: 1)
     }
+
+    static let chipBackground = UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor.white.withAlphaComponent(0.14)
+            : UIColor.white.withAlphaComponent(0.68)
+    }
+
+    static let chipSelectedBackground = UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.984, green: 0.749, blue: 0.141, alpha: 0.24)
+            : UIColor(red: 1.0, green: 0.949, blue: 0.812, alpha: 1)
+    }
+
+    static let chipSelectedInk = UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.984, green: 0.749, blue: 0.141, alpha: 1)
+            : UIColor(red: 0.510, green: 0.388, blue: 0.071, alpha: 1)
+    }
+
+    static let tileBackground = UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.28, green: 0.28, blue: 0.29, alpha: 1)
+            : .white
+    }
+
+    static let tileFlash = UIColor(red: 0.984, green: 0.749, blue: 0.141, alpha: 0.28)
+
+    static let keyBackground = UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.35, green: 0.35, blue: 0.36, alpha: 1)
+            : UIColor(red: 0.953, green: 0.953, blue: 0.961, alpha: 1)
+    }
+
+    static let keyShadow = UIColor.black.withAlphaComponent(0.18)
 }
 
 final class KeyboardViewController: UIInputViewController {
     private static let log = Logger(subsystem: "com.thepatientzero.yank", category: "keyboard")
     private let appGroup = AppGroupContainer.live()
     private var items: [ClipboardItem] = []
-    private var listedClips: [ListedClip] = []
-    /// Kept in memory only: it survives a switch to another keyboard while the process lives.
+    private var listableItems: [ClipboardItem] = []
+    private var snippets: [LauncherSnippet] = []
+    private var clipsReadable = false
+    private var snippetsReadable = false
+    private var snippetsLoaded = false
+    private var isAppLocked = false
     private var selectedFilter: KeyboardFilter = .all
-    private var chipButtons: [(filter: KeyboardFilter, button: FilterChipButton)] = []
+    private var chipButtons: [(filter: KeyboardFilter, button: KeyboardChipButton)] = []
 
-    private let maxVisibleClips = 10
-
-    private static let baseKeyboardHeight: CGFloat = 180
-    /// Largest factor the keyboard height may grow to at large text sizes, so it never outgrows
-    /// an iPhone held in landscape.
-    private static let maxKeyboardHeightScale: CGFloat = 1.5
-    /// Room the switch-keyboard footer takes while it shows: one touch target plus its padding.
-    private static let switchKeyFooterHeight = ControlTarget.touch + 2 * Space.sm
-
-    private let scrollView = UIScrollView()
-    private let stack = UIStackView()
-    private let footerStack = UIStackView()
-    private let switchKeyContainer = UIView()
+    private let rootStack = UIStackView()
+    private let chipScrollView = UIScrollView()
+    private let chipStack = UIStackView()
+    private let gridScrollView = UIScrollView()
+    private let gridStack = UIStackView()
+    private let bottomBar = UIStackView()
     private var heightConstraint: NSLayoutConstraint?
     private var statusHost: UIHostingController<KeyboardStatusView>?
-    private let resultsStack = UIStackView()
-    private lazy var switchButton: SwitchKeyButton = makeSwitchButton()
+    private var deleteRepeatTimer: Timer?
+    private var deleteDelayWorkItem: DispatchWorkItem?
+    private var lockExpiryTimer: Timer?
+    private var lockObservers: [NSObjectProtocol] = []
+    private var isObservingDarwinLock = false
+    private var renderedColumnCount = 2
 
-    private enum Metrics {
-        static let rowCornerRadius = Radius.md
+    private lazy var globeButton: KeyboardKeyButton = makeGlobeButton()
+    private lazy var deleteButton: KeyboardKeyButton = makeDeleteButton()
+    private lazy var returnButton: KeyboardKeyButton = makeReturnButton()
+
+    isolated deinit {
+        stopDeleteRepeat()
+        stopLockMonitoring()
     }
-
-    private var rowBackground: UIColor { UIColor(Color.yankRaised) }
-    private var rowBorder: UIColor { UIColor(Color.yankHairline) }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = UIColor(Color.yankSurface)
+        if #available(iOS 26.0, *) {
+            view.backgroundColor = .clear
+        } else {
+            view.backgroundColor = KeyboardPalette.backdrop
+        }
         configureLayout()
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (controller: KeyboardViewController, _) in
-            controller.updateKeyboardHeight()
+            controller.handleContentSizeChange()
         }
         render()
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        scrollView.flashScrollIndicators()
+        updateInputModeSwitchVisibility()
+        startLockMonitoring()
         render()
     }
 
-    override func viewWillLayoutSubviews() {
-        super.viewWillLayoutSubviews()
-        // The system can change its answer when the keyboard is docked, undocked or resized.
-        syncSwitchKey()
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let desiredColumns = preferredColumnCount()
+        if desiredColumns != renderedColumnCount, statusHost == nil {
+            showSelectedGrid()
+        }
     }
 
-    // MARK: - Layout scaffold
+    override func textDidChange(_ textInput: (any UITextInput)?) {
+        super.textDidChange(textInput)
+        updateInputModeSwitchVisibility()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        stopDeleteRepeat()
+        stopLockMonitoring()
+        clearSensitiveContentForLock()
+    }
+
+    // MARK: - Layout
 
     private func configureLayout() {
-        let heightConstraint = view.heightAnchor.constraint(greaterThanOrEqualToConstant: Self.baseKeyboardHeight)
-        heightConstraint.priority = .defaultHigh
-        heightConstraint.isActive = true
-        self.heightConstraint = heightConstraint
+        let constraint = view.heightAnchor.constraint(equalToConstant: KeyboardMetrics.baseHeight)
+        constraint.priority = .defaultHigh
+        constraint.isActive = true
+        heightConstraint = constraint
         updateKeyboardHeight()
 
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
-        scrollView.alwaysBounceVertical = false
-        scrollView.keyboardDismissMode = .none
-        scrollView.showsVerticalScrollIndicator = true
-        view.addSubview(scrollView)
+        rootStack.axis = .vertical
+        rootStack.alignment = .fill
+        rootStack.spacing = 8
+        rootStack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(rootStack)
 
-        stack.axis = .vertical
-        stack.alignment = .fill
-        stack.spacing = Space.sm
-        stack.isLayoutMarginsRelativeArrangement = true
-        stack.directionalLayoutMargins = NSDirectionalEdgeInsets(
-            top: Space.sm,
-            leading: Space.md,
-            bottom: Space.sm,
-            trailing: Space.md
-        )
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        scrollView.addSubview(stack)
+        chipScrollView.showsHorizontalScrollIndicator = false
+        chipScrollView.alwaysBounceHorizontal = false
+        chipScrollView.translatesAutoresizingMaskIntoConstraints = false
+        if #available(iOS 26.0, *) {
+            chipScrollView.topEdgeEffect.isHidden = true
+            chipScrollView.bottomEdgeEffect.isHidden = true
+            chipScrollView.leftEdgeEffect.isHidden = true
+            chipScrollView.rightEdgeEffect.isHidden = true
+        }
 
-        resultsStack.axis = .vertical
-        resultsStack.alignment = .fill
-        resultsStack.spacing = Space.sm
-        resultsStack.translatesAutoresizingMaskIntoConstraints = false
+        chipStack.axis = .horizontal
+        chipStack.alignment = .center
+        chipStack.spacing = KeyboardMetrics.chipSpacing
+        chipStack.translatesAutoresizingMaskIntoConstraints = false
+        chipScrollView.addSubview(chipStack)
 
-        // The footer is always in the hierarchy; hiding its only child collapses it to no height.
-        footerStack.axis = .vertical
-        footerStack.translatesAutoresizingMaskIntoConstraints = false
-        switchKeyContainer.translatesAutoresizingMaskIntoConstraints = false
-        switchKeyContainer.isHidden = true
-        switchButton.translatesAutoresizingMaskIntoConstraints = false
-        switchKeyContainer.addSubview(switchButton)
-        footerStack.addArrangedSubview(switchKeyContainer)
-        view.addSubview(footerStack)
+        for filter in KeyboardFilter.allCases {
+            let chip = KeyboardChipButton(title: filter.title)
+            chip.isSelected = filter == selectedFilter
+            chip.addAction(UIAction { [weak self] _ in self?.select(filter) }, for: .touchUpInside)
+            chipStack.addArrangedSubview(chip)
+            chipButtons.append((filter, chip))
+        }
+
+        gridScrollView.showsVerticalScrollIndicator = true
+        gridScrollView.alwaysBounceVertical = false
+        gridScrollView.keyboardDismissMode = .none
+        gridScrollView.translatesAutoresizingMaskIntoConstraints = false
+        if #available(iOS 26.0, *) {
+            gridScrollView.topEdgeEffect.isHidden = true
+            gridScrollView.bottomEdgeEffect.isHidden = true
+        }
+
+        gridStack.axis = .vertical
+        gridStack.alignment = .fill
+        gridStack.spacing = KeyboardMetrics.gridSpacing
+        gridStack.translatesAutoresizingMaskIntoConstraints = false
+        gridScrollView.addSubview(gridStack)
+
+        bottomBar.axis = .horizontal
+        bottomBar.alignment = .center
+        bottomBar.spacing = KeyboardMetrics.keySpacing
+        bottomBar.translatesAutoresizingMaskIntoConstraints = false
+
+        let spacer = UIView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        spacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        bottomBar.addArrangedSubview(globeButton)
+        bottomBar.addArrangedSubview(spacer)
+        bottomBar.addArrangedSubview(deleteButton)
+        bottomBar.addArrangedSubview(returnButton)
+        updateInputModeSwitchVisibility()
+
+        rootStack.addArrangedSubview(chipScrollView)
+        rootStack.addArrangedSubview(gridScrollView)
+        rootStack.addArrangedSubview(bottomBar)
 
         NSLayoutConstraint.activate([
-            scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            scrollView.topAnchor.constraint(equalTo: view.topAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: footerStack.topAnchor),
-            footerStack.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            footerStack.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            footerStack.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            switchButton.leadingAnchor.constraint(equalTo: switchKeyContainer.leadingAnchor, constant: Space.md),
-            switchButton.trailingAnchor.constraint(equalTo: switchKeyContainer.trailingAnchor, constant: -Space.md),
-            switchButton.topAnchor.constraint(equalTo: switchKeyContainer.topAnchor, constant: Space.sm),
-            switchButton.bottomAnchor.constraint(equalTo: switchKeyContainer.bottomAnchor, constant: -Space.sm),
-            stack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
-            stack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor)
+            rootStack.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: KeyboardMetrics.outerHorizontalInset),
+            rootStack.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -KeyboardMetrics.outerHorizontalInset),
+            rootStack.topAnchor.constraint(equalTo: view.topAnchor, constant: KeyboardMetrics.outerTopInset),
+            rootStack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -KeyboardMetrics.outerBottomInset),
+
+            chipStack.leadingAnchor.constraint(equalTo: chipScrollView.contentLayoutGuide.leadingAnchor),
+            chipStack.trailingAnchor.constraint(equalTo: chipScrollView.contentLayoutGuide.trailingAnchor),
+            chipStack.topAnchor.constraint(equalTo: chipScrollView.contentLayoutGuide.topAnchor),
+            chipStack.bottomAnchor.constraint(equalTo: chipScrollView.contentLayoutGuide.bottomAnchor),
+            chipScrollView.frameLayoutGuide.heightAnchor.constraint(equalTo: chipScrollView.contentLayoutGuide.heightAnchor),
+
+            gridStack.leadingAnchor.constraint(equalTo: gridScrollView.contentLayoutGuide.leadingAnchor),
+            gridStack.trailingAnchor.constraint(equalTo: gridScrollView.contentLayoutGuide.trailingAnchor),
+            gridStack.topAnchor.constraint(equalTo: gridScrollView.contentLayoutGuide.topAnchor),
+            gridStack.bottomAnchor.constraint(equalTo: gridScrollView.contentLayoutGuide.bottomAnchor),
+            gridStack.widthAnchor.constraint(equalTo: gridScrollView.frameLayoutGuide.widthAnchor)
         ])
     }
 
-    /// Scales the minimum height with the text size, up to a cap, and makes room for the footer
-    /// while the switch-keyboard button shows.
     private func updateKeyboardHeight() {
-        let base = Self.baseKeyboardHeight
         let scaled = min(
-            UIFontMetrics.default.scaledValue(for: base, compatibleWith: traitCollection),
-            base * Self.maxKeyboardHeightScale
+            UIFontMetrics.default.scaledValue(for: KeyboardMetrics.baseHeight, compatibleWith: traitCollection),
+            KeyboardMetrics.baseHeight * KeyboardMetrics.maxHeightScale
         )
-        let footer = switchKeyContainer.isHidden ? 0 : Self.switchKeyFooterHeight
-        heightConstraint?.constant = scaled + footer
+        heightConstraint?.constant = scaled
     }
 
-    /// Shows the switch-keyboard button exactly when the system asks the keyboard to draw one.
-    private func syncSwitchKey() {
-        let needed = needsInputModeSwitchKey
-        guard switchKeyContainer.isHidden == needed else { return }
-        switchKeyContainer.isHidden = !needed
+    private func handleContentSizeChange() {
         updateKeyboardHeight()
+        for entry in chipButtons {
+            entry.button.setNeedsUpdateConfiguration()
+        }
+        globeButton.setNeedsUpdateConfiguration()
+        deleteButton.setNeedsUpdateConfiguration()
+        returnButton.setNeedsUpdateConfiguration()
+        showSelectedGrid()
     }
 
-    // MARK: - State machine
+    private func updateInputModeSwitchVisibility() {
+        globeButton.isHidden = !needsInputModeSwitchKey
+    }
+
+    private func preferredColumnCount() -> Int {
+        if traitCollection.preferredContentSizeCategory.isAccessibilityCategory {
+            return 1
+        }
+        if traitCollection.preferredContentSizeCategory >= .extraExtraLarge,
+           view.bounds.width > 0, view.bounds.width < 360 {
+            return 1
+        }
+        return 2
+    }
+
+    // MARK: - Data & Render
 
     private func render() {
-        defer { syncSwitchKey() }
-        teardownStatusCard()
-        stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        resultsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        chipButtons = []
-        listedClips = []
-
-        guard reloadHistory() else {
-            presentStatusCard(.storageError)
-            return
+        let lockState = loadLockState()
+        isAppLocked = lockState.isLocked(at: Date())
+        if isAppLocked {
+            cancelLockExpiryTimer()
+            items = []
+            listableItems = []
+            snippets = []
+            clipsReadable = false
+            snippetsReadable = false
+            snippetsLoaded = false
+        } else {
+            scheduleLockExpiryTimer(for: lockState)
+            clipsReadable = reloadHistory()
+            snippets = []
+            snippetsReadable = false
+            snippetsLoaded = false
+            if selectedFilter == .snippets {
+                snippetsReadable = reloadSnippets()
+                snippetsLoaded = true
+            }
+            listableItems = KeyboardClipSearch.listableItems(from: items)
         }
-
-        listedClips = KeyboardClipSearch.listableItems(from: items).map {
-            ListedClip(item: $0, kindFilter: KindFilter($0.kind))
-        }
-        if listedClips.isEmpty {
-            presentStatusCard(.empty)
-            return
-        }
-
-        let filters = availableFilters()
-        if !filters.contains(selectedFilter) { selectedFilter = .all }
-        stack.addArrangedSubview(buildChipRow(filters))
-        stack.addArrangedSubview(resultsStack)
-        showSelectedList()
+        chipScrollView.isHidden = isAppLocked
+        updateChipSelection()
+        showSelectedGrid()
     }
 
-    /// All, then Pinned and Bookmarked, then one chip per kind present. A chip with no clips is left out.
-    private func availableFilters() -> [KeyboardFilter] {
-        var filters: [KeyboardFilter] = [.all]
-        if listedClips.contains(where: { $0.item.isPinned }) { filters.append(.pinned) }
-        if listedClips.contains(where: { $0.item.isBookmarked }) { filters.append(.bookmarked) }
-        let presentKinds = Set(listedClips.compactMap(\.kindFilter))
-        filters += KindFilter.allCases.filter(presentKinds.contains).map(KeyboardFilter.kind)
-        return filters
+    private func loadLockState() -> AppLockSharedState {
+        guard let appGroup else { return .failClosedLocked }
+        let defaults = UserDefaults(suiteName: AppGroupContainer.identifier)
+        let fallbackEnabled = defaults?.bool(forKey: AppLockSharedState.enabledDefaultsKey) ?? true
+        return AppLockSharedState.load(from: appGroup.appLockStateURL, fallbackEnabled: fallbackEnabled)
     }
 
-    /// All keeps the newest few clips; any other chip lists every matching clip that was loaded.
-    private func clipsForSelectedFilter() -> [ClipboardItem] {
-        let matching = listedClips.lazy.filter { $0.matches(self.selectedFilter) }.map(\.item)
-        return selectedFilter == .all ? Array(matching.prefix(maxVisibleClips)) : Array(matching)
+    private func checkAppLocked() -> Bool {
+        loadLockState().isLocked(at: Date())
     }
 
-    @discardableResult
-    private func showSelectedList() -> Int {
-        resultsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        let clips = clipsForSelectedFilter()
-        for item in clips {
-            resultsStack.addArrangedSubview(clipRow(for: item))
+    private func startLockMonitoring() {
+        if !isObservingDarwinLock {
+            let center = CFNotificationCenterGetDarwinNotifyCenter()
+            let observer = Unmanaged.passUnretained(self).toOpaque()
+            CFNotificationCenterAddObserver(
+                center,
+                observer,
+                { _, observer, _, _, _ in
+                    guard let observer else { return }
+                    let controller = Unmanaged<KeyboardViewController>.fromOpaque(observer).takeUnretainedValue()
+                    DispatchQueue.main.async {
+                        MainActor.assumeIsolated { controller.render() }
+                    }
+                },
+                AppLockSharedState.didChangeDarwinNotification as CFString,
+                nil,
+                .deliverImmediately
+            )
+            isObservingDarwinLock = true
         }
-        return clips.count
+        guard lockObservers.isEmpty else { return }
+        let center = NotificationCenter.default
+        let names: [Notification.Name] = [
+            UIApplication.protectedDataWillBecomeUnavailableNotification,
+            .NSExtensionHostWillResignActive,
+            .NSExtensionHostDidEnterBackground,
+            .NSExtensionHostDidBecomeActive
+        ]
+        lockObservers = names.map { name in
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self else { return }
+                    if name == .NSExtensionHostDidBecomeActive {
+                        self.render()
+                    } else if self.checkAppLocked() {
+                        self.clearSensitiveContentForLock()
+                    }
+                }
+            }
+        }
+    }
+
+    private func stopLockMonitoring() {
+        cancelLockExpiryTimer()
+        if isObservingDarwinLock {
+            let center = CFNotificationCenterGetDarwinNotifyCenter()
+            CFNotificationCenterRemoveEveryObserver(center, Unmanaged.passUnretained(self).toOpaque())
+            isObservingDarwinLock = false
+        }
+        for token in lockObservers {
+            NotificationCenter.default.removeObserver(token)
+        }
+        lockObservers.removeAll()
+    }
+
+    private func scheduleLockExpiryTimer(for state: AppLockSharedState) {
+        cancelLockExpiryTimer()
+        guard state.enabled, let expiresAt = state.unlockExpiresAt else { return }
+        let interval = max(0, expiresAt.timeIntervalSinceNow)
+        lockExpiryTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.clearSensitiveContentForLock()
+            }
+        }
+    }
+
+    private func cancelLockExpiryTimer() {
+        lockExpiryTimer?.invalidate()
+        lockExpiryTimer = nil
+    }
+
+    private func clearSensitiveContentForLock() {
+        items = []
+        listableItems = []
+        snippets = []
+        clipsReadable = false
+        snippetsReadable = false
+        if checkAppLocked() {
+            isAppLocked = true
+            chipScrollView.isHidden = true
+            showSelectedGrid()
+        } else {
+            gridStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        }
+    }
+
+    private func openYankToUnlock() {
+        guard let url = URL(string: "yank://unlock") else { return }
+        var responder: UIResponder? = self
+        while let current = responder {
+            if let application = current as? UIApplication {
+                application.open(url, options: [:], completionHandler: nil)
+                return
+            }
+            responder = current.next
+        }
+        extensionContext?.open(url)
+    }
+
+    private func updateChipSelection() {
+        for entry in chipButtons {
+            entry.button.isSelected = entry.filter == selectedFilter
+        }
     }
 
     private func select(_ filter: KeyboardFilter) {
         guard filter != selectedFilter else { return }
         selectedFilter = filter
-        for chip in chipButtons {
-            chip.button.isSelected = chip.filter == filter
+        if filter == .snippets, !isAppLocked, !snippetsLoaded {
+            snippetsReadable = reloadSnippets()
+            snippetsLoaded = true
         }
-        let count = showSelectedList()
-        // Chips give visual and spoken feedback only: haptics do not fire without Full Access.
-        UIAccessibility.post(notification: .announcement, argument: count == 1 ? "1 clip" : "\(count) clips")
+        updateChipSelection()
+        let count = showSelectedGrid()
+        let noun = filter == .snippets ? "snippet" : "clip"
+        UIAccessibility.post(notification: .announcement, argument: "\(count) \(count == 1 ? noun : noun + "s")")
     }
 
-    /// The keyboard is intentionally a read-only App Group consumer. It reads the host's bounded
-    /// projection and the small previews of queued short texts, without creating directories and
-    /// without decoding the pending queue or its payloads.
+    @discardableResult
+    private func showSelectedGrid() -> Int {
+        teardownStatusCard()
+        gridStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        gridScrollView.setContentOffset(.zero, animated: false)
+
+        guard appGroup != nil else {
+            presentStatusCard(.storageError)
+            return 0
+        }
+
+        if isAppLocked {
+            presentStatusCard(.locked)
+            return 0
+        }
+
+        if selectedFilter == .snippets {
+            guard !snippets.isEmpty else {
+                presentStatusCard(snippetsReadable ? .noSnippets : .storageError)
+                return 0
+            }
+            let tiles = snippets.prefix(KeyboardMetrics.maxVisibleSnippets).map { snippetTile(for: $0) }
+            addGrid(tiles)
+            return tiles.count
+        }
+
+        let clips = filteredClips()
+        guard !clips.isEmpty else {
+            let mode: KeyboardStatusView.Mode = if !clipsReadable {
+                .storageError
+            } else {
+                switch selectedFilter {
+                case .all: .empty
+                case .pinned: .noPinned
+                case .bookmarked: .noBookmarked
+                case .links: .noLinks
+                case .snippets: .noSnippets
+                }
+            }
+            presentStatusCard(mode)
+            return 0
+        }
+
+        let tiles = clips.map { clipTile(for: $0) }
+        addGrid(tiles)
+        return tiles.count
+    }
+
+    private func filteredClips() -> [ClipboardItem] {
+        switch selectedFilter {
+        case .all:
+            Array(listableItems.prefix(KeyboardMetrics.maxVisibleAll))
+        case .pinned:
+            listableItems.filter(\.isPinned)
+        case .bookmarked:
+            listableItems.filter(\.isBookmarked)
+        case .links:
+            listableItems.filter { $0.kind.isLink }
+        case .snippets:
+            []
+        }
+    }
+
+    private func addGrid(_ tiles: [UIView]) {
+        let columns = preferredColumnCount()
+        renderedColumnCount = columns
+        if columns == 1 {
+            for tile in tiles {
+                gridStack.addArrangedSubview(tile)
+            }
+            return
+        }
+        var index = 0
+        while index < tiles.count {
+            let row = UIStackView()
+            row.axis = .horizontal
+            row.alignment = .fill
+            row.distribution = .fillEqually
+            row.spacing = KeyboardMetrics.gridSpacing
+            row.addArrangedSubview(tiles[index])
+            if index + 1 < tiles.count {
+                row.addArrangedSubview(tiles[index + 1])
+            } else {
+                let placeholder = UIView()
+                placeholder.isUserInteractionEnabled = false
+                row.addArrangedSubview(placeholder)
+            }
+            gridStack.addArrangedSubview(row)
+            index += 2
+        }
+    }
+
     private func reloadHistory() -> Bool {
         guard let appGroup else {
             items = []
@@ -300,11 +566,27 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
+    private func reloadSnippets() -> Bool {
+        guard let appGroup else { return false }
+        do {
+            snippets = try IOSLauncherLibraryReader.load(
+                from: appGroup.launcherLibraryDirectory,
+                maxBytes: IOSLauncherLibraryReader.keyboardMaxBytes
+            )?.snippets ?? []
+            return true
+        } catch {
+            snippets = []
+            Self.log.error("Could not read keyboard snippets: \(error.localizedDescription, privacy: .public)")
+            return false
+        }
+    }
+
     private func presentStatusCard(_ mode: KeyboardStatusView.Mode) {
-        let host = UIHostingController(rootView: KeyboardStatusView(mode: mode))
+        let onOpen: (() -> Void)? = mode == .locked ? { [weak self] in self?.openYankToUnlock() } : nil
+        let host = UIHostingController(rootView: KeyboardStatusView(mode: mode, onOpenYank: onOpen))
         host.view.backgroundColor = .clear
         addChild(host)
-        stack.addArrangedSubview(host.view)
+        gridStack.addArrangedSubview(host.view)
         host.didMove(toParent: self)
         statusHost = host
     }
@@ -317,162 +599,159 @@ final class KeyboardViewController: UIInputViewController {
         statusHost = nil
     }
 
-    // MARK: - Filter chips
+    // MARK: - Tiles
 
-    private func buildChipRow(_ filters: [KeyboardFilter]) -> UIView {
-        let chips = UIStackView()
-        chips.axis = .horizontal
-        chips.alignment = .fill
-        chips.spacing = Space.sm
-        chips.translatesAutoresizingMaskIntoConstraints = false
-
-        for filter in filters {
-            let chip = FilterChipButton(title: filter.title)
-            chip.isSelected = filter == selectedFilter
-            chip.addAction(UIAction { [weak self] _ in self?.select(filter) }, for: .touchUpInside)
-            installPressFeedback(on: chip)
-            chips.addArrangedSubview(chip)
-            chipButtons.append((filter, chip))
-        }
-
-        let row = UIScrollView()
-        row.translatesAutoresizingMaskIntoConstraints = false
-        row.showsHorizontalScrollIndicator = false
-        row.alwaysBounceHorizontal = false
-        row.addSubview(chips)
-        NSLayoutConstraint.activate([
-            chips.leadingAnchor.constraint(equalTo: row.contentLayoutGuide.leadingAnchor),
-            chips.trailingAnchor.constraint(equalTo: row.contentLayoutGuide.trailingAnchor),
-            chips.topAnchor.constraint(equalTo: row.contentLayoutGuide.topAnchor),
-            chips.bottomAnchor.constraint(equalTo: row.contentLayoutGuide.bottomAnchor),
-            row.frameLayoutGuide.heightAnchor.constraint(equalTo: row.contentLayoutGuide.heightAnchor)
-        ])
-        return row
-    }
-
-    // MARK: - Clip row
-
-    private func clipRow(for item: ClipboardItem) -> UIControl {
-        let row = ClipRowControl(item: item, background: rowBackground, border: rowBorder)
-        row.heightAnchor.constraint(greaterThanOrEqualToConstant: ControlTarget.touch).isActive = true
-        row.addAction(UIAction { [weak self, weak row] _ in
+    private func clipTile(for item: ClipboardItem) -> KeyboardClipTile {
+        let tile = KeyboardClipTile(item: item)
+        tile.addAction(UIAction { [weak self, weak tile] _ in
             guard let self else { return }
-            if item.holdsOnlyPreview {
-                // Haptics do not fire without Full Access, so the response is visual and spoken.
-                row?.flashPreviewOnlyHint(accent: self.view.tintColor)
-                UIAccessibility.post(notification: .announcement, argument: ClipRowControl.previewOnlyAnnouncement)
+            if self.checkAppLocked() {
+                self.render()
                 return
             }
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            row?.flashInserted(accent: self.view.tintColor)
+            if item.holdsOnlyPreview {
+                tile?.flashInserted()
+                UIAccessibility.post(notification: .announcement, argument: KeyboardClipTile.previewOnlyAnnouncement)
+                return
+            }
+            tile?.flashInserted()
             self.textDocumentProxy.insertText(item.textContent ?? "")
         }, for: .touchUpInside)
-        return row
+        return tile
     }
 
-    // MARK: - Switch keyboard
+    private func snippetTile(for snippet: LauncherSnippet) -> KeyboardClipTile {
+        let tile = KeyboardClipTile(snippet: snippet)
+        tile.addAction(UIAction { [weak self, weak tile] _ in
+            guard let self else { return }
+            if self.checkAppLocked() {
+                self.render()
+                return
+            }
+            let template = LauncherSnippetTemplate(snippet.text)
+            let clipboard = template.usesClipboard ? self.latestInsertableText : ""
+            let result = template.expand(clipboard: clipboard, now: .now, locale: .current, timeZone: .current)
+            guard !result.text.isEmpty else { return }
+            let document = self.textDocumentProxy
+            document.insertText(result.text)
+            if result.caretOffset > 0 {
+                document.adjustTextPosition(byCharacterOffset: -result.caretOffset)
+            }
+            tile?.flashInserted()
+        }, for: .touchUpInside)
+        return tile
+    }
 
-    private func makeSwitchButton() -> SwitchKeyButton {
-        let button = SwitchKeyButton(type: .system)
-        var configuration = UIButton.Configuration.plain()
-        configuration.title = "Switch Keyboard"
-        configuration.image = UIImage(systemName: "globe")
-        configuration.imagePadding = Space.sm
-        configuration.baseForegroundColor = .secondaryLabel
-        configuration.contentInsets = NSDirectionalEdgeInsets(
-            top: Space.sm,
-            leading: Space.lg,
-            bottom: Space.sm,
-            trailing: Space.lg
+    private var latestInsertableText: String {
+        items.lazy.filter { $0.type == .text && !$0.holdsOnlyPreview && $0.textContent != nil }
+            .max { $0.timestamp < $1.timestamp }?.textContent ?? ""
+    }
+
+    // MARK: - Bottom keys
+
+    private func makeGlobeButton() -> KeyboardKeyButton {
+        let button = KeyboardKeyButton(
+            title: nil,
+            symbol: "globe",
+            minWidth: KeyboardMetrics.keyMinWidth
         )
-        configuration.background.backgroundColor = UIColor(Color.yankRaised).withAlphaComponent(0.6)
-        configuration.background.cornerRadius = Metrics.rowCornerRadius
-        configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-            var outgoing = incoming
-            outgoing.font = .preferredFont(forTextStyle: .footnote)
-            return outgoing
-        }
-        button.configuration = configuration
-        button.heightAnchor.constraint(greaterThanOrEqualToConstant: ControlTarget.touch).isActive = true
-        button.accessibilityLabel = "Switch keyboard"
-        // The system selector switches on a tap and shows the keyboard list on a long press.
+        button.accessibilityLabel = "Next keyboard"
         button.addTarget(self, action: #selector(handleInputModeList(from:with:)), for: .allTouchEvents)
-        // VoiceOver activates without a touch event, which the system selector cannot act on.
         button.onAccessibilityActivate = { [weak self] in self?.advanceToNextInputMode() }
-        installPressFeedback(on: button)
         return button
     }
 
-    private func installPressFeedback(on button: UIButton) {
-        button.addAction(UIAction { [weak button] _ in
-            guard let button else { return }
-            if UIAccessibility.isReduceMotionEnabled {
-                button.alpha = 0.85
-                return
-            }
-            UIView.animate(withDuration: KeyboardMotion.pressDuration, delay: 0,
-                           options: [.allowUserInteraction, .beginFromCurrentState]) {
-                button.transform = CGAffineTransform(scaleX: 0.985, y: 0.985)
-                button.alpha = 0.85
-            }
+    private func makeDeleteButton() -> KeyboardKeyButton {
+        let button = KeyboardKeyButton(
+            title: nil,
+            symbol: "delete.left",
+            minWidth: KeyboardMetrics.keyMinWidth
+        )
+        button.accessibilityLabel = "Delete"
+        button.onAccessibilityActivate = { [weak self] in
+            self?.textDocumentProxy.deleteBackward()
+        }
+        button.addAction(UIAction { [weak self] _ in
+            self?.textDocumentProxy.deleteBackward()
+            self?.scheduleDeleteRepeat()
         }, for: .touchDown)
-
-        button.addAction(UIAction { [weak button] _ in
-            guard let button else { return }
-            if UIAccessibility.isReduceMotionEnabled {
-                button.transform = .identity
-                button.alpha = 1
-                return
-            }
-            UIView.animate(withDuration: KeyboardMotion.pressDuration, delay: 0,
-                           options: [.allowUserInteraction, .beginFromCurrentState]) {
-                button.transform = .identity
-                button.alpha = 1
-            }
+        button.addAction(UIAction { [weak self] _ in
+            self?.stopDeleteRepeat()
         }, for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit])
+        return button
+    }
+
+    private func makeReturnButton() -> KeyboardKeyButton {
+        let button = KeyboardKeyButton(
+            title: "return",
+            symbol: nil,
+            minWidth: KeyboardMetrics.returnKeyMinWidth
+        )
+        button.accessibilityLabel = "Return"
+        button.addAction(UIAction { [weak self] _ in
+            self?.textDocumentProxy.insertText("\n")
+        }, for: .touchUpInside)
+        return button
+    }
+
+    private func scheduleDeleteRepeat() {
+        stopDeleteRepeat()
+        let delayItem = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.deleteRepeatTimer = Timer.scheduledTimer(
+                withTimeInterval: KeyboardMetrics.deleteRepeatInterval,
+                repeats: true
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.textDocumentProxy.deleteBackward()
+                }
+            }
+        }
+        deleteDelayWorkItem = delayItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + KeyboardMetrics.deleteRepeatDelay, execute: delayItem)
+    }
+
+    private func stopDeleteRepeat() {
+        deleteDelayWorkItem?.cancel()
+        deleteDelayWorkItem = nil
+        deleteRepeatTimer?.invalidate()
+        deleteRepeatTimer = nil
     }
 }
 
-/// The switch-keyboard button. Touches go to the system's input-mode-list handler; VoiceOver
-/// activation, which carries no touch event, advances to the next keyboard directly.
-private final class SwitchKeyButton: UIButton {
-    var onAccessibilityActivate: (() -> Void)?
+// MARK: - Filter chip
 
-    override func accessibilityActivate() -> Bool {
-        guard let onAccessibilityActivate else { return super.accessibilityActivate() }
-        onAccessibilityActivate()
-        return true
-    }
-}
+private final class KeyboardChipButton: UIButton {
+    private static let baseFontSize: CGFloat = 13
 
-/// One filter chip. Its selected state is drawn and spoken ("selected").
-private final class FilterChipButton: UIButton {
     init(title: String) {
         super.init(frame: .zero)
         var configuration = UIButton.Configuration.plain()
         configuration.title = title
-        configuration.contentInsets = NSDirectionalEdgeInsets(
-            top: Space.sm,
-            leading: Space.lg,
-            bottom: Space.sm,
-            trailing: Space.lg
-        )
-        configuration.background.cornerRadius = Radius.md
-        configuration.background.strokeWidth = Hairline.width
-        configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-            var outgoing = incoming
-            outgoing.font = .preferredFont(forTextStyle: .footnote)
-            return outgoing
-        }
+        configuration.cornerStyle = .capsule
+        configuration.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 12, bottom: 5, trailing: 12)
         self.configuration = configuration
         configurationUpdateHandler = { button in
             var updated = button.configuration
-            updated?.baseForegroundColor = button.isSelected ? .label : .secondaryLabel
-            updated?.background.backgroundColor = UIColor(button.isSelected ? Color.yankMultiSelect : Color.yankRaised)
-            updated?.background.strokeColor = UIColor(button.isSelected ? Color.yankMultiSelectBorder : Color.yankHairline)
+            let selected = button.isSelected
+            updated?.baseForegroundColor = selected ? KeyboardPalette.chipSelectedInk : .label
+            updated?.background.backgroundColor = selected
+                ? KeyboardPalette.chipSelectedBackground
+                : KeyboardPalette.chipBackground
+            updated?.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+                var outgoing = incoming
+                let base = UIFont.systemFont(
+                    ofSize: Self.baseFontSize,
+                    weight: selected ? .semibold : .regular
+                )
+                outgoing.font = UIFontMetrics(forTextStyle: .footnote)
+                    .scaledFont(for: base, compatibleWith: button.traitCollection)
+                return outgoing
+            }
             button.configuration = updated
         }
-        heightAnchor.constraint(greaterThanOrEqualToConstant: ControlTarget.touch).isActive = true
+        titleLabel?.adjustsFontForContentSizeCategory = true
+        heightAnchor.constraint(greaterThanOrEqualToConstant: KeyboardMetrics.chipHeight).isActive = true
         setContentHuggingPriority(.required, for: .horizontal)
         setContentCompressionResistancePriority(.required, for: .horizontal)
     }
@@ -490,153 +769,106 @@ private final class FilterChipButton: UIButton {
     }
 }
 
-private final class ClipRowControl: UIControl {
-    private let restingColor: UIColor
-    private let glyphView = UIImageView()
-    private let excerptLabel = UILabel()
-    private let ageLabel = UILabel()
-    /// Second line on preview-only rows; created only for them to keep normal rows light.
-    private var previewOnlyHintLabel: UILabel?
-    /// Holds the excerpt, the preview-only hint when there is one, and the age at accessibility sizes.
-    private let textColumn = UIStackView()
-    private let content = UIStackView()
-    /// Whether the age sits under the excerpt (accessibility text sizes) instead of beside it.
-    private var isAgeStacked: Bool?
+// MARK: - Clip tile
 
+private final class KeyboardClipTile: UIControl {
     static let previewOnlyAnnouncement = "Too large to insert. Open Yank to copy it."
 
-    init(item: ClipboardItem, background: UIColor, border: UIColor) {
-        self.restingColor = background
+    private let titleLabel = UILabel()
+    private let stack = UIStackView()
+
+    convenience init(item: ClipboardItem) {
+        let kind = item.kind
+        let text: String
+        if case let .link(url) = kind {
+            text = url.absoluteString
+        } else {
+            text = item.excerpt
+        }
+        self.init(
+            text: text,
+            isCode: kind.isCode,
+            previewView: Self.makePreview(kind: kind, sourceApp: item.sourceApp),
+            isPreviewOnly: item.holdsOnlyPreview
+        )
+        accessibilityLabel = item.accessibilityDescription(kindLabel: kind.label, excerpt: item.excerpt)
+        accessibilityHint = item.holdsOnlyPreview ? Self.previewOnlyAnnouncement : "Inserts this clip"
+        if item.holdsOnlyPreview {
+            titleLabel.textColor = .secondaryLabel
+            accessibilityTraits = [.button, .notEnabled]
+        }
+    }
+
+    convenience init(snippet: LauncherSnippet) {
+        let kind = ClipKind.classify(text: snippet.text)
+        self.init(
+            text: snippet.name,
+            isCode: kind.isCode,
+            previewView: Self.makeSymbolPreview(symbol: "text.quote"),
+            isPreviewOnly: false
+        )
+        accessibilityLabel = [snippet.name, snippet.keyword].compactMap { $0 }.joined(separator: ", ")
+        accessibilityHint = "Inserts this snippet"
+    }
+
+    private init(text: String, isCode: Bool, previewView: UIView, isPreviewOnly: Bool) {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
+        backgroundColor = KeyboardPalette.tileBackground
+        layer.cornerRadius = KeyboardMetrics.tileCornerRadius
+        layer.shadowColor = KeyboardPalette.keyShadow.cgColor
+        layer.shadowOpacity = 1
+        layer.shadowRadius = 0.5
+        layer.shadowOffset = CGSize(width: 0, height: 1)
 
-        backgroundColor = background
-        layer.cornerRadius = Radius.md
-        layer.borderColor = border.cgColor
-        layer.borderWidth = Hairline.width
+        titleLabel.text = isPreviewOnly ? "\(text) (Open Yank)" : text
+        titleLabel.numberOfLines = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 3 : 2
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.textColor = .label
+        titleLabel.adjustsFontForContentSizeCategory = true
+        let baseFont: UIFont = isCode
+            ? .monospacedSystemFont(ofSize: 13, weight: .regular)
+            : .systemFont(ofSize: 13, weight: .regular)
+        titleLabel.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: baseFont)
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let kind = item.kind
-        glyphView.image = UIImage(systemName: kind.glyph)
-        glyphView.tintColor = .secondaryLabel
-        glyphView.contentMode = .scaleAspectFit
-        glyphView.setContentHuggingPriority(.required, for: .horizontal)
-        glyphView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .subheadline)
+        stack.axis = .horizontal
+        stack.alignment = .center
+        stack.spacing = 6
+        stack.isUserInteractionEnabled = false
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.addArrangedSubview(previewView)
+        stack.addArrangedSubview(titleLabel)
+        addSubview(stack)
 
-        excerptLabel.text = rowTitle(for: item, kind: kind)
-        excerptLabel.font = .preferredFont(forTextStyle: .callout)
-        excerptLabel.adjustsFontForContentSizeCategory = true
-        excerptLabel.textColor = .label
-        excerptLabel.numberOfLines = 1
-        excerptLabel.lineBreakMode = .byTruncatingTail
-        excerptLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        ageLabel.text = item.relativeAge
-        ageLabel.font = .preferredFont(forTextStyle: .caption2)
-        ageLabel.adjustsFontForContentSizeCategory = true
-        ageLabel.textColor = UIColor(Color.yankTextTertiary)
-        ageLabel.setContentHuggingPriority(.required, for: .horizontal)
-        ageLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-        textColumn.axis = .vertical
-        textColumn.alignment = .fill
-        textColumn.spacing = Space.xs
-        textColumn.addArrangedSubview(excerptLabel)
-        if item.holdsOnlyPreview {
-            excerptLabel.textColor = .secondaryLabel
-            let hint = UILabel()
-            hint.text = "Open Yank to paste"
-            hint.font = .preferredFont(forTextStyle: .caption2)
-            hint.adjustsFontForContentSizeCategory = true
-            hint.textColor = UIColor(Color.yankTextTertiary)
-            hint.numberOfLines = 1
-            hint.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            previewOnlyHintLabel = hint
-            textColumn.addArrangedSubview(hint)
-        }
-
-        content.addArrangedSubview(glyphView)
-        content.addArrangedSubview(textColumn)
-        content.axis = .horizontal
-        content.alignment = .center
-        content.spacing = Space.md
-        content.isUserInteractionEnabled = false
-        content.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(content)
         NSLayoutConstraint.activate([
-            content.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Space.lg),
-            content.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Space.lg),
-            content.topAnchor.constraint(equalTo: topAnchor, constant: Space.sm),
-            content.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -Space.sm)
+            heightAnchor.constraint(greaterThanOrEqualToConstant: KeyboardMetrics.tileMinHeight),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6)
         ])
 
         isAccessibilityElement = true
-        accessibilityLabel = item.accessibilityDescription(kindLabel: kind.label, excerpt: item.excerpt)
-        if item.holdsOnlyPreview {
-            // The control stays enabled so a tap reaches the handler, which explains why nothing
-            // was inserted; VoiceOver reads the row as dimmed.
-            accessibilityTraits = [.button, .notEnabled]
-            accessibilityHint = "Too large to insert. Open Yank to copy it."
-        } else {
-            accessibilityTraits = .button
-            accessibilityHint = "Inserts this clip"
-        }
-
-        applyAgePlacement()
-        registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self]) {
-            (control: ClipRowControl, _) in
-            control.layer.borderColor = UIColor(Color.yankHairline).cgColor
-            control.applyAgePlacement()
-        }
+        accessibilityTraits = .button
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    /// A trait handler runs only on a later change, so the first placement happens in `init` with the
-    /// default size and again here once the row knows its real text size.
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        if window != nil { applyAgePlacement() }
-    }
-
-    /// Puts the age beside the excerpt, or under it at accessibility text sizes where the two
-    /// would squeeze each other.
-    private func applyAgePlacement() {
-        let stacked = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
-        guard stacked != isAgeStacked else { return }
-        isAgeStacked = stacked
-        if stacked {
-            textColumn.insertArrangedSubview(ageLabel, at: 1)
-            ageLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        } else {
-            content.addArrangedSubview(ageLabel)
-            ageLabel.setContentHuggingPriority(.required, for: .horizontal)
+    func flashInserted() {
+        if UIAccessibility.isReduceMotionEnabled {
+            backgroundColor = KeyboardPalette.tileFlash
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
+                self?.backgroundColor = KeyboardPalette.tileBackground
+            }
+            return
         }
-    }
-
-    private func rowTitle(for item: ClipboardItem, kind: ClipKind) -> String {
-        if case let .link(url) = kind { return url.host ?? url.absoluteString }
-        return item.excerpt
-    }
-
-    /// Briefly tints the hint line; an instant colour change, so Reduce Motion needs no special case.
-    func flashPreviewOnlyHint(accent: UIColor) {
-        guard let hint = previewOnlyHintLabel else { return }
-        let restingColor = UIColor(Color.yankTextTertiary)
-        hint.textColor = accent
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.previewOnlyFlashDuration) { [weak hint] in
-            hint?.textColor = restingColor
-        }
-    }
-
-    private static let previewOnlyFlashDuration: TimeInterval = 0.6
-
-    func flashInserted(accent: UIColor) {
-        UIView.animate(withDuration: 0.10, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
-            self.backgroundColor = accent.withAlphaComponent(0.22)
+        UIView.animate(withDuration: 0.08, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
+            self.backgroundColor = KeyboardPalette.tileFlash
         } completion: { _ in
-            UIView.animate(withDuration: 0.22, delay: 0.02, options: [.allowUserInteraction, .beginFromCurrentState]) {
-                self.backgroundColor = self.restingColor
+            UIView.animate(withDuration: 0.20, delay: 0.02, options: [.allowUserInteraction, .beginFromCurrentState]) {
+                self.backgroundColor = KeyboardPalette.tileBackground
             }
         }
     }
@@ -645,15 +877,158 @@ private final class ClipRowControl: UIControl {
         didSet {
             guard isHighlighted != oldValue else { return }
             if UIAccessibility.isReduceMotionEnabled {
-                transform = .identity
-                alpha = isHighlighted ? 0.9 : 1
+                alpha = isHighlighted ? 0.85 : 1
                 return
             }
-            UIView.animate(withDuration: KeyboardMotion.pressDuration, delay: 0,
+            UIView.animate(withDuration: KeyboardMetrics.pressDuration, delay: 0,
                            options: [.allowUserInteraction, .beginFromCurrentState]) {
-                self.transform = self.isHighlighted ? CGAffineTransform(scaleX: 0.99, y: 0.99) : .identity
-                self.alpha = self.isHighlighted ? 0.9 : 1
+                self.transform = self.isHighlighted ? CGAffineTransform(scaleX: 0.97, y: 0.97) : .identity
+                self.alpha = self.isHighlighted ? 0.90 : 1
             }
         }
+    }
+
+    private static func makePreview(kind: ClipKind, sourceApp: String?) -> UIView {
+        switch kind {
+        case let .color(color, _):
+            let swatch = UIView()
+            swatch.backgroundColor = UIColor(color)
+            swatch.layer.cornerRadius = 4
+            swatch.layer.borderWidth = 0.5
+            swatch.layer.borderColor = UIColor.label.withAlphaComponent(0.15).cgColor
+            swatch.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                swatch.widthAnchor.constraint(equalToConstant: 16),
+                swatch.heightAnchor.constraint(equalToConstant: 16)
+            ])
+            return swatch
+        case .link:
+            return makeSymbolPreview(symbol: "globe")
+        case .code:
+            let label = UILabel()
+            label.text = "$_"
+            label.font = UIFontMetrics(forTextStyle: .caption1)
+                .scaledFont(for: .monospacedSystemFont(ofSize: 12, weight: .regular))
+            label.adjustsFontForContentSizeCategory = true
+            label.textColor = .secondaryLabel
+            label.textAlignment = .center
+            label.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                label.widthAnchor.constraint(greaterThanOrEqualToConstant: 18)
+            ])
+            return label
+        default:
+            if let style = ClipSourceStyle.resolve(sourceApp: sourceApp) {
+                return makeSourceBadge(style)
+            }
+            return makeSymbolPreview(symbol: kind.glyph)
+        }
+    }
+
+    private static func makeSourceBadge(_ style: ClipSourceStyle) -> UIView {
+        let container = UIView()
+        container.backgroundColor = UIColor(style.background)
+        container.layer.cornerRadius = 4.5
+        container.translatesAutoresizingMaskIntoConstraints = false
+
+        let icon = UIImageView(image: UIImage(systemName: style.symbol))
+        icon.tintColor = UIColor(style.foreground)
+        icon.contentMode = .scaleAspectFit
+        icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(icon)
+
+        NSLayoutConstraint.activate([
+            container.widthAnchor.constraint(equalToConstant: 18),
+            container.heightAnchor.constraint(equalToConstant: 18),
+            icon.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+            icon.centerYAnchor.constraint(equalTo: container.centerYAnchor)
+        ])
+        return container
+    }
+
+    private static func makeSymbolPreview(symbol: String) -> UIView {
+        let imageView = UIImageView(image: UIImage(systemName: symbol))
+        imageView.tintColor = .secondaryLabel
+        imageView.contentMode = .scaleAspectFit
+        imageView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 14, weight: .regular)
+        imageView.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            imageView.widthAnchor.constraint(equalToConstant: 18),
+            imageView.heightAnchor.constraint(equalToConstant: 18)
+        ])
+        return imageView
+    }
+}
+
+// MARK: - Bottom key cap
+
+private final class KeyboardKeyButton: UIButton {
+    private static let baseFontSize: CGFloat = 15
+
+    var onAccessibilityActivate: (() -> Void)?
+
+    init(title: String?, symbol: String?, minWidth: CGFloat) {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        var configuration = UIButton.Configuration.plain()
+        configuration.title = title
+        configuration.image = symbol.flatMap { UIImage(systemName: $0) }
+        configuration.baseForegroundColor = .label
+        configuration.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 10)
+        configuration.background.backgroundColor = KeyboardPalette.keyBackground
+        configuration.background.cornerRadius = KeyboardMetrics.keyCornerRadius
+        configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(textStyle: .body)
+        self.configuration = configuration
+        configurationUpdateHandler = { button in
+            var updated = button.configuration
+            updated?.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+                var outgoing = incoming
+                outgoing.font = UIFontMetrics(forTextStyle: .subheadline)
+                    .scaledFont(
+                        for: .systemFont(ofSize: Self.baseFontSize, weight: .regular),
+                        compatibleWith: button.traitCollection
+                    )
+                return outgoing
+            }
+            button.configuration = updated
+        }
+        titleLabel?.adjustsFontForContentSizeCategory = true
+
+        layer.shadowColor = KeyboardPalette.keyShadow.cgColor
+        layer.shadowOpacity = 1
+        layer.shadowRadius = 0.5
+        layer.shadowOffset = CGSize(width: 0, height: 1)
+
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(greaterThanOrEqualToConstant: minWidth),
+            heightAnchor.constraint(greaterThanOrEqualToConstant: KeyboardMetrics.keyHeight)
+        ])
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(.required, for: .horizontal)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var isHighlighted: Bool {
+        didSet {
+            guard isHighlighted != oldValue else { return }
+            if UIAccessibility.isReduceMotionEnabled {
+                alpha = isHighlighted ? 0.78 : 1
+                return
+            }
+            UIView.animate(withDuration: KeyboardMetrics.pressDuration, delay: 0,
+                           options: [.allowUserInteraction, .beginFromCurrentState]) {
+                self.transform = self.isHighlighted ? CGAffineTransform(scaleX: 0.94, y: 0.94) : .identity
+                self.alpha = self.isHighlighted ? 0.85 : 1
+            }
+        }
+    }
+
+    override func accessibilityActivate() -> Bool {
+        guard let onAccessibilityActivate else { return super.accessibilityActivate() }
+        onAccessibilityActivate()
+        return true
     }
 }

@@ -116,9 +116,7 @@ extension ClipboardWatcher {
         return .image(pngData, richArchive: richArchive)
     }
 
-    /// True when the first image in `source` is within the pixel budget. Lenient (returns
-    /// true) when dimensions can't be read, deferring the reject to the decode step so odd
-    /// encodings fail open rather than being rejected here.
+    /// Defer rejection to decoding if ImageIO does not report dimensions.
     private nonisolated static func pixelCountIsWithinBudget(
         _ source: CGImageSource,
         maxRasterPixels: Int64

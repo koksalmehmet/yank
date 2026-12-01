@@ -1,3 +1,4 @@
+#if canImport(Darwin)
 import Foundation
 
 extension ClipboardItem {
@@ -250,3 +251,4 @@ struct KeyboardHistoryProjection: Codable, Sendable {
         )
     }
 }
+#endif

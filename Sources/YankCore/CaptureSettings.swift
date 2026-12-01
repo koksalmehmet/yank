@@ -15,17 +15,20 @@ struct CaptureSettings: Equatable, Sendable {
 
     /// Bundle identifiers whose copies are never captured.
     var excludedBundleIDs: Set<String>
+    var privateClipLifetime: ClipLifetime?
 
     init(
         historyLimit: Int,
         retentionMinutes: Int,
         minCaptureLength: Int,
-        excludedBundleIDs: Set<String>
+        excludedBundleIDs: Set<String>,
+        privateClipLifetime: ClipLifetime? = nil
     ) {
         self.historyLimit = historyLimit
         self.retentionMinutes = retentionMinutes
         self.minCaptureLength = minCaptureLength
         self.excludedBundleIDs = excludedBundleIDs
+        self.privateClipLifetime = privateClipLifetime
     }
 
     /// A no-capture-rules baseline: unbounded history, no expiry, no min length, no

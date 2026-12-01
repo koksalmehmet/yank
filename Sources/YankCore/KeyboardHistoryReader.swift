@@ -1,3 +1,4 @@
+#if canImport(Darwin)
 import Foundation
 
 /// Read-only keyboard view assembled from the host's bounded projection plus the small previews
@@ -91,3 +92,4 @@ struct KeyboardHistoryReader: Sendable {
         return merged
     }
 }
+#endif
