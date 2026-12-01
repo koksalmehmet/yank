@@ -422,7 +422,7 @@ public actor SyncEngine {
                 try await retryPendingInboxDeletions()
             } catch .http(.frozen) {
                 result.frozen = true
-            }
+            } catch { throw error }
         }
         var unavailable: Set<SyncRecordID> = []
         try await pullSettingsBeforeClips(info: info)
@@ -443,7 +443,7 @@ public actor SyncEngine {
                 try await importWaitingInbox(info: info, arrivals: &inboxArrivals, result: &result)
             } catch .http(.frozen) {
                 result.frozen = true
-            }
+            } catch { throw error }
             if inboxArrivals > beforePostPull {
                 try await pull(info: info, firstPage: nil, unavailable: &unavailable, result: &result,
                                freeze: freeze, singlePage: false)
@@ -465,7 +465,7 @@ public actor SyncEngine {
                 try await deleteRemovedFiles()
             } catch .http(.frozen) {
                 result.frozen = true
-            }
+            } catch { throw error }
         }
         result.inboxArrivals = inboxArrivals
     }

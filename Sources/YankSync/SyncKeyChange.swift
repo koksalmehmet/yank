@@ -336,7 +336,7 @@ extension SyncAccountCoordinator {
                         return finished
                     }
                     return try await dropRotation(pending, old: old, retirement: .unknown)
-                }
+                } catch { throw error }
                 if pending.stage == .successorCreated || pending.stage == .snapshotUploaded {
                     do { _ = try await successor.client.changes(successor.keys, after: 0, limit: 1) }
                     catch SyncHTTPError.accountUnknown {
@@ -346,7 +346,7 @@ extension SyncAccountCoordinator {
                         }
                         try await checkpoint(old, pending, at: .snapshotSaved)
                         return .pending(.snapshotSaved)
-                    }
+                    } catch { throw error }
                 }
                 if lapsedFreeze, pending.stage == .snapshotUploaded {
                     if keyChangeLapseRetried { throw error }
@@ -379,7 +379,7 @@ extension SyncAccountCoordinator {
                 try await checkpoint(old, pending, at: .frozen)
                 try await old.client.freeze(old.keys, successor: pending.successorID)
                 return .frozen
-            }
+            } catch { throw error }
         }
         try await checkpoint(old, pending, at: .moved)
         return .moved
@@ -397,7 +397,7 @@ extension SyncAccountCoordinator {
         }
         // A 410 naming this successor confirms the move. A later marker failure must not drop the seed.
         do { try await checkMarker(successor.keys, client: successor.client) }
-        catch SyncAccountError.noAccountForRecoveryKey {}
+        catch SyncAccountError.noAccountForRecoveryKey {} catch { throw error }
         try await checkpoint(old, pending, at: .moved)
         return .pending(.moved)
     }
@@ -461,7 +461,7 @@ extension SyncAccountCoordinator {
                 let copied = Set(response)
                 transferred.formUnion(copied)
                 try await successor.state.update { $0.rotationFiles = ($0.rotationFiles ?? []).union(copied) }
-            } catch SyncHTTPError.notFound {}
+            } catch SyncHTTPError.notFound {} catch { throw error }
         }
         for id in snapshot.fileIDs.subtracting(transferred).sorted(by: { $0.lexicographicallyPrecedes($1) }) {
             try await freeze.renewIfDue()
@@ -483,7 +483,7 @@ extension SyncAccountCoordinator {
         for id in obsolete.sorted(by: { $0.lexicographicallyPrecedes($1) }) {
             try await freeze.renewIfDue()
             do { try await successor.client.deleteFile(successor.keys, id: id) }
-            catch SyncHTTPError.notFound {}
+            catch SyncHTTPError.notFound {} catch { throw error }
             try await successor.state.update { $0.rotationFiles?.remove(id) }
         }
         try await freeze.renewIfDue()
@@ -509,7 +509,7 @@ extension SyncAccountCoordinator {
                     return current.entry.position
                 }
                 position = current.entry.position
-            }
+            } catch { throw error }
         }
         throw SyncEngineError.conflictsExhausted
     }

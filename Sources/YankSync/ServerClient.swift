@@ -444,7 +444,7 @@ public struct SyncServerClient: Sendable {
     public func deleteInboxItem(_ account: AccountKeys, id: String) async throws(SyncHTTPError) {
         guard Wire.readHexID(id) != nil else { throw .invalidRequest }
         do { _ = try await send("DELETE", "/v1/inbox/" + id, account: account, expecting: [204]) }
-        catch .notFound {}
+        catch .notFound {} catch { throw error }
     }
 
     public func listInboxTokens(_ account: AccountKeys) async throws(SyncHTTPError) -> [SyncInboxToken] {
@@ -461,7 +461,7 @@ public struct SyncServerClient: Sendable {
     public func deleteInboxToken(_ account: AccountKeys, id: String) async throws(SyncHTTPError) {
         guard Wire.readHexID(id) != nil else { throw .invalidRequest }
         do { _ = try await send("DELETE", "/v1/inbox/tokens/" + id, account: account, expecting: [204]) }
-        catch .notFound {}
+        catch .notFound {} catch { throw error }
     }
 
     public func createShare(_ account: AccountKeys, id: Data, ciphertext: Data, expiresAt: UInt64,
@@ -478,7 +478,7 @@ public struct SyncServerClient: Sendable {
     public func deleteShare(_ account: AccountKeys, id: Data) async throws(SyncHTTPError) {
         guard id.count == Wire.idSize else { throw .invalidRequest }
         do { _ = try await send("DELETE", "/v1/shares/" + Wire.hex(id), account: account, expecting: [204]) }
-        catch .notFound {}
+        catch .notFound {} catch { throw error }
     }
 }
 

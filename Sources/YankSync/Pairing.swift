@@ -77,7 +77,7 @@ public extension YankSync {
                 continue
             } catch SyncError.invalidLength, SyncError.invalidFraming, SyncError.invalidPayload {
                 continue
-            }
+            } catch { throw error }
             sawAuthenticatedRequest = true
             let hash = try confirmationBits(pairingID: offer.pairingID, address: offer.address,
                                             publicKey: opened.publicKey, mlkemPublicKey: opened.mlkem)
@@ -110,7 +110,7 @@ public extension YankSync {
             payload = try openPairingEnvelope(message, key: request.keys.response, aad: aad)
         } catch SyncError.authenticationFailed {
             throw .responseMismatch
-        }
+        } catch { throw error }
         if request.mlkemPublicKey.isEmpty {
             return try openClassicalPairingSeed(payload, request: request, now: now)
         }
@@ -327,7 +327,7 @@ extension YankSync {
             throw .senderKeyMismatch
         } catch SyncError.invalidPublicKey {
             throw .senderKeyMismatch
-        }
+        } catch { throw error }
         return try seedFromPlaintext(plaintext, now: now)
     }
 

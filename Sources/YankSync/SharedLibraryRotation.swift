@@ -394,7 +394,7 @@ extension SyncAccountCoordinator {
             }
         } catch .http(.notFound) {
             throw .libraryUnverified
-        }
+        } catch { throw error }
     }
 
     private func libraryRecipients(members: [String: SyncLibraryMember], pins: [String: String],
