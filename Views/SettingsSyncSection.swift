@@ -1,5 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Samir Patil and the Buffer contributors
 // SPDX-FileCopyrightText: 2026 koksalmehmet
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only AND MIT
 
 import AppKit
 import SwiftUI
