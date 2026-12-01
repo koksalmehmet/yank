@@ -992,6 +992,11 @@ struct YankApp: App {
     @UIApplicationDelegateAdaptor(YankAppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
 
+    init() {
+        let settings = IOSAppRuntime.shared.settings
+        IOSAppLock.shared.configure(enabled: settings.appLockEnabled, timeout: settings.appLockTimeout)
+    }
+
     var body: some Scene {
         WindowGroup {
             #if DEBUG
@@ -1034,7 +1039,6 @@ private struct YankMainView: View {
         _store = State(initialValue: runtime.store)
         _settings = State(initialValue: runtime.settings)
         _syncController = State(initialValue: runtime.syncController)
-        IOSAppLock.shared.configure(enabled: runtime.settings.appLockEnabled, timeout: runtime.settings.appLockTimeout)
     }
 
     private var spotlightEnabled: Bool {
