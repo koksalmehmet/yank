@@ -167,7 +167,7 @@ struct IOSSyncSettingsPage: View {
 
     private var routeSection: some View {
         Section {
-            Picker("Sync", selection: Binding(get: { route }, set: selectRoute)) {
+            Picker("Sync", selection: Binding(get: { route }, set: { selectRoute($0) })) {
                 ForEach(SyncRoute.allCases, id: \.self) { option in
                     Text(option.label).tag(option)
                 }
@@ -245,7 +245,7 @@ struct IOSSyncSettingsPage: View {
 
     @ViewBuilder private var setupSections: some View {
         Section("Account") {
-            Picker("Account", selection: Binding(get: { way }, set: selectWay)) {
+            Picker("Account", selection: Binding(get: { way }, set: { selectWay($0) })) {
                 ForEach(SyncWay.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
             .pickerStyle(.segmented)

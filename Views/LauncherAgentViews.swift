@@ -121,7 +121,7 @@ struct LauncherContextPackCard: View {
 
             LauncherRule()
             HStack(spacing: Space.md) {
-                Toggle("Hide secrets", isOn: Binding(get: { document.hideSecrets }, set: onHideSecrets))
+                Toggle("Hide secrets", isOn: Binding(get: { document.hideSecrets }, set: { onHideSecrets($0) }))
                     .toggleStyle(.switch)
                     .controlSize(.mini)
                 Menu("Add clip") {
@@ -217,7 +217,7 @@ struct LauncherScreenAskCard: View {
                             .font(.system(size: TypeScale.body))
                             .foregroundStyle(Color.yankDanger)
                     }
-                    TextField("Question", text: Binding(get: { session.question }, set: onQuestion), axis: .vertical)
+                    TextField("Question", text: Binding(get: { session.question }, set: { onQuestion($0) }), axis: .vertical)
                         .textFieldStyle(.plain)
                         .font(.system(size: TypeScale.body))
                         .focused($questionFocused)
@@ -291,9 +291,9 @@ struct LauncherPromptCard: View {
             LauncherRule()
             VStack(alignment: .leading, spacing: Space.md) {
                 if composer.purpose == .create {
-                    TextField("Title", text: Binding(get: { composer.title }, set: onTitle))
+                    TextField("Title", text: Binding(get: { composer.title }, set: { onTitle($0) }))
                         .textFieldStyle(.roundedBorder)
-                    TextField("Prompt", text: Binding(get: { composer.body }, set: onBody), axis: .vertical)
+                    TextField("Prompt", text: Binding(get: { composer.body }, set: { onBody($0) }), axis: .vertical)
                         .textFieldStyle(.roundedBorder)
                         .lineLimit(3...6)
                 }

@@ -241,7 +241,7 @@ struct YankSettingsView: View {
                 loginError = settings.toggleLaunchAtLogin($0)
             }))
             YankSettingsToggle(.icon, title: "Show in menu bar",
-                               isOn: Binding(get: { settings.showMenuBarIcon }, set: settings.setShowMenuBarIcon))
+                               isOn: Binding(get: { settings.showMenuBarIcon }, set: { settings.setShowMenuBarIcon($0) }))
             menuBarStyle
             if let loginError {
                 Text(loginError)
@@ -345,7 +345,7 @@ struct YankSettingsView: View {
     private var menuBarStyle: some View {
         YankSettingsRow(.menuBarStyle) {
             Picker("Menu bar icon style", selection: Binding(get: { settings.menuBarIconStyle },
-                                                            set: settings.setMenuBarIconStyle)) {
+                                                            set: { settings.setMenuBarIconStyle($0) })) {
                 Text("Colour").tag(MenuBarIconStyle.color)
                 Text("Plain").tag(MenuBarIconStyle.plain)
             }

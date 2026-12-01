@@ -29,7 +29,7 @@ extension YankSyncSettings {
     var syncSection: some View {
         Section {
             syncRow(.route) {
-                Picker("Sync", selection: Binding(get: { syncRoute }, set: chooseSyncRoute)) {
+                Picker("Sync", selection: Binding(get: { syncRoute }, set: { chooseSyncRoute($0) })) {
                     ForEach(SyncRoute.allCases, id: \.self) { Text($0.label).tag($0) }
                 }
                 .pickerStyle(.segmented)
@@ -201,7 +201,7 @@ extension YankSyncSettings {
     private var setupServerForm: some View {
         Section {
             syncRow(.account) {
-                Picker("Account", selection: Binding(get: { state.syncForm.way }, set: changeSyncWay)) {
+                Picker("Account", selection: Binding(get: { state.syncForm.way }, set: { changeSyncWay($0) })) {
                     ForEach(SyncWay.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
                 .pickerStyle(.menu)

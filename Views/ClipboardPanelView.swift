@@ -142,7 +142,7 @@ struct ClipboardPanelView: View {
         HStack(spacing: Space.md) {
             YankBrandGlyph(size: ClipboardPanelLayout.fieldGlyph)
                 .accessibilityHidden(true)
-            TextField("Filter", text: Binding(get: { model.query }, set: model.search))
+            TextField("Filter", text: Binding(get: { model.query }, set: { model.search($0) }))
                 .textFieldStyle(.plain)
                 .font(.system(size: TypeScale.body))
                 .focused($focus, equals: .filter)
