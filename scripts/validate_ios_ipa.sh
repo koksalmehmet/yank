@@ -4,8 +4,11 @@ set -euo pipefail
 readonly HOST_BUNDLE_ID="com.thepatientzero.yank"
 readonly KEYBOARD_BUNDLE_ID="com.thepatientzero.yank.keyboard"
 readonly SHARE_BUNDLE_ID="com.thepatientzero.yank.share"
+readonly NOTIFICATION_SERVICE_BUNDLE_ID="com.thepatientzero.yank.notification-service"
+readonly WIDGETS_BUNDLE_ID="com.thepatientzero.yank.widgets"
 readonly APP_GROUP_ID="group.com.thepatientzero.yank"
 readonly ICLOUD_CONTAINER_ID="iCloud.com.thepatientzero.yank"
+readonly PUSH_KEYCHAIN_GROUP_SUFFIX="com.thepatientzero.yank.push"
 
 if [[ "$#" -ne 4 ]]; then
     echo "usage: $0 <package.ipa> <marketing-version> <build-number> <team-id>" >&2
@@ -49,7 +52,7 @@ PLUGINS_PATH="$HOST_APP/PlugIns"
 shopt -s nullglob
 EXTENSIONS=("$PLUGINS_PATH"/*.appex)
 shopt -u nullglob
-[[ "${#EXTENSIONS[@]}" -eq 2 ]] || fail "expected exactly two embedded extensions"
+[[ "${#EXTENSIONS[@]}" -eq 4 ]] || fail "expected exactly four embedded extensions"
 
 plist_value() {
     /usr/libexec/PlistBuddy -c "Print :$2" "$1" 2>/dev/null
@@ -78,10 +81,10 @@ bundle_identifier() {
     plist_value "$1/Info.plist" CFBundleIdentifier
 }
 
-bundle_for_identifier() {
+extension_for_identifier() {
     local expected="$1"
     local bundle
-    for bundle in "$HOST_APP" "${EXTENSIONS[@]}"; do
+    for bundle in "${EXTENSIONS[@]}"; do
         if [[ "$(bundle_identifier "$bundle")" == "$expected" ]]; then
             echo "$bundle"
             return
@@ -90,9 +93,10 @@ bundle_for_identifier() {
     fail "missing bundle ${expected}"
 }
 
-HOST_BUNDLE="$(bundle_for_identifier "$HOST_BUNDLE_ID")"
-KEYBOARD_BUNDLE="$(bundle_for_identifier "$KEYBOARD_BUNDLE_ID")"
-SHARE_BUNDLE="$(bundle_for_identifier "$SHARE_BUNDLE_ID")"
+KEYBOARD_BUNDLE="$(extension_for_identifier "$KEYBOARD_BUNDLE_ID")"
+SHARE_BUNDLE="$(extension_for_identifier "$SHARE_BUNDLE_ID")"
+NOTIFICATION_SERVICE_BUNDLE="$(extension_for_identifier "$NOTIFICATION_SERVICE_BUNDLE_ID")"
+WIDGETS_BUNDLE="$(extension_for_identifier "$WIDGETS_BUNDLE_ID")"
 
 validate_profile() {
     local bundle="$1"
@@ -161,50 +165,51 @@ validate_bundle() {
     validate_profile "$bundle" "$bundle_id" "$label"
 }
 
-validate_bundle "$HOST_BUNDLE" "$HOST_BUNDLE_ID" host
+validate_bundle "$HOST_APP" "$HOST_BUNDLE_ID" host
 validate_bundle "$KEYBOARD_BUNDLE" "$KEYBOARD_BUNDLE_ID" keyboard
 validate_bundle "$SHARE_BUNDLE" "$SHARE_BUNDLE_ID" share
-codesign --verify --deep --strict --verbose=2 "$HOST_BUNDLE" \
+validate_bundle "$NOTIFICATION_SERVICE_BUNDLE" "$NOTIFICATION_SERVICE_BUNDLE_ID" notification-service
+validate_bundle "$WIDGETS_BUNDLE" "$WIDGETS_BUNDLE_ID" widgets
+codesign --verify --deep --strict --verbose=2 "$HOST_APP" \
     || fail "deep host signature verification failed"
 
 HOST_ENTITLEMENTS="$TEMP_DIRECTORY/host-entitlements.plist"
 KEYBOARD_ENTITLEMENTS="$TEMP_DIRECTORY/keyboard-entitlements.plist"
 SHARE_ENTITLEMENTS="$TEMP_DIRECTORY/share-entitlements.plist"
-extract_entitlements "$HOST_BUNDLE" "$HOST_ENTITLEMENTS"
+NOTIFICATION_SERVICE_ENTITLEMENTS="$TEMP_DIRECTORY/notification-service-entitlements.plist"
+WIDGETS_ENTITLEMENTS="$TEMP_DIRECTORY/widgets-entitlements.plist"
+extract_entitlements "$HOST_APP" "$HOST_ENTITLEMENTS"
 extract_entitlements "$KEYBOARD_BUNDLE" "$KEYBOARD_ENTITLEMENTS"
 extract_entitlements "$SHARE_BUNDLE" "$SHARE_ENTITLEMENTS"
+extract_entitlements "$NOTIFICATION_SERVICE_BUNDLE" "$NOTIFICATION_SERVICE_ENTITLEMENTS"
+extract_entitlements "$WIDGETS_BUNDLE" "$WIDGETS_ENTITLEMENTS"
 
 assert_plist_value "$HOST_ENTITLEMENTS" aps-environment production
 assert_plist_value \
     "$HOST_ENTITLEMENTS" \
     com.apple.developer.icloud-container-environment \
     Production
-assert_plist_array_contains \
-    "$HOST_ENTITLEMENTS" \
-    com.apple.security.application-groups \
-    "$APP_GROUP_ID"
+assert_plist_array_contains "$HOST_ENTITLEMENTS" com.apple.developer.icloud-services CloudKit
 assert_plist_array_contains \
     "$HOST_ENTITLEMENTS" \
     com.apple.developer.icloud-container-identifiers \
     "$ICLOUD_CONTAINER_ID"
-assert_plist_array_contains \
-    "$KEYBOARD_ENTITLEMENTS" \
-    com.apple.security.application-groups \
-    "$APP_GROUP_ID"
-assert_plist_array_contains \
-    "$SHARE_ENTITLEMENTS" \
-    com.apple.security.application-groups \
-    "$APP_GROUP_ID"
+for entitlements in "$HOST_ENTITLEMENTS" "$KEYBOARD_ENTITLEMENTS" "$SHARE_ENTITLEMENTS" "$WIDGETS_ENTITLEMENTS"; do
+    assert_plist_array_contains "$entitlements" com.apple.security.application-groups "$APP_GROUP_ID"
+done
+for entitlements in "$HOST_ENTITLEMENTS" "$NOTIFICATION_SERVICE_ENTITLEMENTS"; do
+    assert_plist_array_contains \
+        "$entitlements" keychain-access-groups "${EXPECTED_TEAM_ID}.${PUSH_KEYCHAIN_GROUP_SUFFIX}"
+done
+assert_plist_value "$WIDGETS_ENTITLEMENTS" com.apple.developer.default-data-protection NSFileProtectionComplete
 
-for extension_entitlements in "$KEYBOARD_ENTITLEMENTS" "$SHARE_ENTITLEMENTS"; do
-    if /usr/libexec/PlistBuddy -c "Print :aps-environment" "$extension_entitlements" >/dev/null 2>&1; then
-        fail "extension unexpectedly has APNs entitlement"
-    fi
-    if /usr/libexec/PlistBuddy \
-        -c "Print :com.apple.developer.icloud-container-identifiers" \
-        "$extension_entitlements" >/dev/null 2>&1; then
-        fail "extension unexpectedly has CloudKit entitlement"
-    fi
+for entitlements in "$KEYBOARD_ENTITLEMENTS" "$SHARE_ENTITLEMENTS" "$NOTIFICATION_SERVICE_ENTITLEMENTS" "$WIDGETS_ENTITLEMENTS"; do
+    for key in aps-environment com.apple.developer.icloud-container-identifiers \
+        com.apple.developer.icloud-container-environment com.apple.developer.icloud-services; do
+        if plist_value "$entitlements" "$key" >/dev/null; then
+            fail "${entitlements##*/} unexpectedly has ${key}"
+        fi
+    done
 done
 
 if grep -R -I -q "YOUR_TEAM_ID" "$HOST_APP"; then

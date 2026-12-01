@@ -14,11 +14,21 @@ Include:
 
 - whether you are using macOS, iPhone, or iPad;
 - the Yank version and operating-system version;
+- which sync route you use, if the problem is about sync;
 - what you expected to happen and what happened instead; and
 - concise steps that reproduce the problem.
 
 Do not include clipboard contents, screenshots containing private information, account
-details, or other sensitive data in a public issue or discussion.
+details, pairing codes, recovery keys, enrolment tokens, or other sensitive data in a public issue or discussion.
+
+## Mac help
+
+- **Open settings:** Choose **Settings** in the Yank menu bar menu, use the gear in
+  Clipboard History, or reopen Yank from Finder when the menu bar icon is hidden.
+- **Find a setting:** Press **⌘F** in the Yank home. **Tools** includes shortcuts and
+  capture settings. **Assistant** holds the AI provider and **Access** shows permissions.
+- **Manage sync:** Open **Devices** to choose a route, add a device, or see clips waiting to sync.
+- **Find the version or check for updates:** Open **Yank** in the home.
 
 ## iPhone and iPad help
 
@@ -32,11 +42,13 @@ details, or other sensitive data in a public issue or discussion.
   item into history.
 - **Use iCloud sync:** Enable iCloud Sync in Yank on devices signed in to the same Apple
   Account. Sync is optional and off by default.
+- **Use your own server:** Choose **Your server** in Sync settings. See the
+  [server guide](server/README.md) for setup and pairing.
 
 ## Privacy and security
 
-Read the [Privacy Policy](PRIVACY.md) for information about local storage, optional iCloud
-sync, extensions, on-device intelligence, permissions, and deletion controls.
+Read the [Privacy Policy](PRIVACY.md) for information about local storage, both sync routes,
+extensions, AI, permissions, and deletion controls.
 
 Security vulnerabilities must not be posted in a public issue. Follow the private reporting
 instructions in the [Security Policy](SECURITY.md) instead.

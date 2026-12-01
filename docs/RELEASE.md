@@ -1,6 +1,6 @@
-# Yank - Release Overview
+# Releasing Yank
 
-Releases are cut by pushing a version tag; GitHub Actions does the rest. Prefer
+A version tag starts the GitHub Actions release workflow. Prefer
 `v<version>` tags for public releases. The workflow also accepts bare semver tags
 (`1.2.3`) and strips the optional `v` before comparing against `MARKETING_VERSION`.
 
@@ -71,11 +71,25 @@ The device record is a separate step, because it is a new record type rather tha
 of the encrypted `encContent` field. The zone `YankDevicesZone` is created by the app and needs
 no deployment.
 
+Before releasing iCloud library and clip-source sync, use a Debug build in Development
+to save a snippet, a quicklink, and a clip with a recorded source. Confirm the following
+record types and encrypted bytes fields in CloudKit Console, then deploy the schema to
+Production and verify each field is present before tagging the release.
+
+| Private zone | Record type | Encrypted bytes field |
+| --- | --- | --- |
+| `YankLibraryZone` | `LauncherSnippet` | `encEntry` |
+| `YankLibraryZone` | `LauncherQuicklink` | `encEntry` |
+| `YankZone` | `ClipboardItem` | `encSource` |
+
+Yank creates `YankLibraryZone` in each user's private database. The schema deployment
+makes its record types and fields available in Production.
+
 The `Release` workflow (`.github/workflows/release.yml`) then:
 
 0. Checks, without any secret, that the tag is well formed, that its commit is already
    part of `main`, that it matches `MARKETING_VERSION` and that `CHANGELOG.md` has its
-   section. A failure here costs no approval.
+   section. This job runs before the environment approval.
 1. After a reviewer approves the run in the `release` environment, builds, signs, and notarizes the universal DMG via `scripts/build_dmg.sh`, plus the
    stapled-app ZIP + `.sha256` sidecars the in-app updater consumes.
 2. Signs build provenance for the DMG and ZIP, then publishes the GitHub release with all four
@@ -89,7 +103,8 @@ The macOS archive and export both use the preinstalled Developer ID certificate 
 provisioning profile. Release CI must not create ephemeral Apple Development certificates;
 they are unnecessary for Developer ID distribution and can exhaust Apple's certificate quota.
 
-`ci.yml` runs `swift test` and unsigned macOS/iOS builds on every push and PR.
+`ci.yml` runs `swift test` and unsigned macOS and iOS builds on pushes to `main`
+and pull requests targeting `main`.
 Before publishing a signed macOS artifact, verify its effective entitlements select CloudKit
 `Production` and APNs `production`; a signed Debug diagnostic build must select CloudKit
 `Development` and APNs `development`.
@@ -137,32 +152,25 @@ While one person is the only maintainer, the approval is a deliberate confirmati
 a ref restriction, not two-person control. It does not defend against a compromised owner
 account. A second reviewer is the upgrade path.
 
-One-time repository settings, in this order (each step keeps the previous setup working
-until the last one):
+Configure the repository before running the workflow. GitHub creates a missing environment
+without reviewers if a workflow references it.
 
-1. Merge the workflow change. This alone is not protective: if the `release` environment
-   does not exist yet, GitHub creates it without reviewers on the first run.
-2. Create the `release` environment (Settings → Environments). Add the owner as required
+1. Create the `release` environment (Settings → Environments). Add the owner as required
    reviewer and leave "Prevent self-review" off while the owner is the only maintainer.
    Under deployment rules choose "Selected branches and tags" and add the branch `main`
    and the tags `v[0-9]*` and `[0-9]*`. A tag run has `GITHUB_REF=refs/tags/...` and a
    recovery dispatch has `refs/heads/main`, so both kinds are needed. If GitHub rejects a
    tag pattern, widen to `v*` and `*`; the workflow's strict tag check still applies.
-3. Copy the eight secrets from the table above into the `release` environment, and copy
-   `ASC_KEY_B64`, `ASC_KEY_ID` and `ASC_ISSUER_ID` into the `testflight` environment.
-4. Verify: `gh api repos/koksalmehmet/yank/environments/release` shows the reviewer,
+2. Add the eight secrets from the table above to the `release` environment. Add
+   `ASC_KEY_B64`, `ASC_KEY_ID` and `ASC_ISSUER_ID` to the `testflight` environment as well.
+3. Verify that `gh api repos/koksalmehmet/yank/environments/release` shows the reviewer,
    `gh api repos/koksalmehmet/yank/environments/release/deployment-branch-policies`
    lists exactly the three rules, `gh secret list --env release` and
    `gh secret list --env testflight` show the names above, and one approval-gated run
    (or a TestFlight dispatch for the `testflight` copies) succeeds.
-5. Only then delete the repository-level copies of `BUILD_CERTIFICATE_BASE64`,
+4. After verification, delete any repository-level copies of `BUILD_CERTIFICATE_BASE64`,
    `P12_PASSWORD`, `APPLE_SIGN_IDENTITY`, `MAC_PROVISIONING_PROFILE_B64`, `TAP_PUSH_TOKEN`,
-   `ASC_KEY_B64`, `ASC_KEY_ID` and `ASC_ISSUER_ID`. Keep `APPLE_TEAM_ID`. Until step 5 the
-   old copies remain as a rollback.
-
-Doing step 3 or step 5 before step 1 breaks the next tag, because the previous job had no
-environment. Deleting the `ASC_*` repository secrets before they exist in `testflight`
-fails the next TestFlight dispatch at its cloud-signing step.
+   `ASC_KEY_B64`, `ASC_KEY_ID` and `ASC_ISSUER_ID`. Keep `APPLE_TEAM_ID`.
 
 Tag ruleset (Settings → Rules → Rulesets): target tags matching `v*` and `[0-9]*`, restrict
 creation to the owner and block updates, so a tag cannot be moved. Block deletion with the
@@ -187,23 +195,24 @@ by hand.
 The `TestFlight` workflow is a manual, `main`-only release path. It reruns the
 package, generated-project, macOS, and iOS simulator gates before its protected
 job can read Apple credentials. It then selects the next build number from live
-App Store Connect data, archives and validates all three iOS bundles, uploads the
-build, waits for Apple processing, assigns the exact build to the configured
-internal group, and verifies that relationship.
+App Store Connect data, archives the app and validates the exported IPA, then uploads
+the build, waits for Apple processing, assigns the exact build to the configured
+internal group, and verifies that relationship. The validator checks the host app
+and its four extensions (keyboard, share, notification service and widgets), including
+the Keychain group shared by the host and notification service.
 
-Promotion is a three-rung ladder, and each rung is a deliberate act:
+Choose the destination when dispatching the workflow.
 
-| Rung | How it runs |
+| Destination | How it runs |
 |---|---|
 | Internal testers | Every dispatch. No input needed. |
 | External testers + Beta App Review | Only when the dispatch sets `promote_external`. |
 | App Store release | Never from this workflow. Separate, manual. |
 
-A default dispatch stops at internal. `promote_external` additionally assigns the
-same processed build to `TESTFLIGHT_EXTERNAL_GROUP_ID` and submits it to Beta App
+A default dispatch stops at internal. `promote_external` also assigns the build
+uploaded by that run to `TESTFLIGHT_EXTERNAL_GROUP_ID` and submits it to Beta App
 Review; the run fails if that review does not reach `WAITING_FOR_REVIEW`,
-`IN_REVIEW`, or `APPROVED`. The job summary states which rungs the run climbed —
-read it rather than assuming a fixed promotion shape.
+`IN_REVIEW`, or `APPROVED`. The job summary records the verified group assignments and any review state.
 
 Configure a GitHub environment named `testflight`, restrict it to `main`, and
 add a required reviewer when the repository plan supports that protection.
@@ -257,9 +266,9 @@ To promote:
 4. Run the physical-device smoke matrix from `docs/iOS_DEVICE_QA.md` against
    that exact TestFlight version/build and record it with
    `docs/IOS_RELEASE_EVIDENCE_TEMPLATE.md`.
-5. Only after that device evidence passes, dispatch again with
-   `promote_external` checked if the build should reach external testers. Beta
-   App Review is Apple's gate and can reject; it is not a formality.
+5. After that device evidence passes, dispatch again with `promote_external` checked
+   if you want to reach external testers. The new run picks a fresh build number,
+   archives and uploads a new build, and submits that build to Apple’s Beta App Review.
 
 An Xcode upload receipt is not processing proof, and processing is not internal
 distribution proof. Internal assignment is likewise not external distribution

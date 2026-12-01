@@ -2,10 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-		<!-- Developer ID export template for notarized DMG distribution (outside the Mac App Store). -->
-		<!-- Xcode resolves and embeds a Developer ID provisioning profile carrying the iCloud -->
-		<!-- capability required so CloudKit's restricted entitlement is authorized -->
-		<!-- at runtime. scripts/build_dmg.sh copies this file, fills teamID from .env, then exports. -->
+	<!-- The embedded Developer ID provisioning profile authorizes CloudKit at runtime. -->
 	<key>method</key>
 	<string>developer-id</string>
 	<key>teamID</key>
