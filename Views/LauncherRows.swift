@@ -373,7 +373,7 @@ struct LauncherActionsPopover: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            TextField("Search actions", text: Binding(get: { model.actionQuery }, set: model.searchActions))
+            TextField("Search actions", text: Binding(get: { model.actionQuery }, set: { model.searchActions($0) }))
                 .textFieldStyle(.plain)
                 .font(.system(size: TypeScale.body))
                 .focused($searchFocused)

@@ -91,7 +91,7 @@ struct YankSettingsClipboard: View {
     private var history: some View {
         YankSettingsGroup("History") {
             YankSettingsRow(.keep) {
-                Picker(LauncherSetting.keep.name, selection: Binding(get: { settings.historyLimit }, set: selectLimit)) {
+                Picker(LauncherSetting.keep.name, selection: Binding(get: { settings.historyLimit }, set: { selectLimit($0) })) {
                     ForEach(HistoryLimit.allCases, id: \.self) { value in
                         Text(value.rawValue.formatted()).tag(value)
                     }
@@ -102,7 +102,7 @@ struct YankSettingsClipboard: View {
             }
             YankSettingsRow(.expire) {
                 Picker(LauncherSetting.expire.name, selection: Binding(get: { settings.retentionMinutes },
-                                                                       set: selectRetention)) {
+                                                                       set: { selectRetention($0) })) {
                     ForEach(SettingsDefaults.retentionChoices, id: \.self) { minutes in
                         Text(SyncCopy.retentionLabel(minutes: minutes)).tag(minutes)
                     }
