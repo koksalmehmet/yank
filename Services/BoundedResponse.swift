@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Foundation
 
 /// Enforce the byte limit while streaming because Content-Length can be missing or wrong.

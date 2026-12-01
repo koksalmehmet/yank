@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Foundation
 
 /// Pure keyboard-extension list helper. The extension renders only text clips and works from the

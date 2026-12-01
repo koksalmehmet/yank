@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import AppKit
 import Observation
 // `kAXTrustedCheckOptionPrompt` is a C global the compiler rejects from this @MainActor

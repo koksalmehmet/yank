@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 pub mod clipboard_window;
 pub mod first_run;
 pub mod launcher;

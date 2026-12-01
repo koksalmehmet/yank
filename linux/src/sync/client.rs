@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 use crate::sync::crypto::{
     AccountKeys, CryptoError, DeviceSigningKey, ID_SIZE, KEY_SIZE, authority_proof, dpop_proof,
     normalize_server_address,

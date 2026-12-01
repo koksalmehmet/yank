@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 use crate::config::{data_dir, ensure_private_dir, set_private_file_permissions};
 use std::fs;
 use std::io::Read;

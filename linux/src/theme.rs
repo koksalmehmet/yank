@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 use crate::config::{AccentChoice, AppearanceMode, Settings};
 use gtk4::gdk;
 use libadwaita as adw;

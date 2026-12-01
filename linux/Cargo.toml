@@ -3,7 +3,7 @@ name = "yank"
 version = "0.1.0"
 edition = "2024"
 description = "Yank launcher and clipboard manager for Linux"
-license = "MIT"
+license = "AGPL-3.0-only"
 
 [[bin]]
 name = "yank"

@@ -85,3 +85,17 @@ ordering or crash-safety constraint, a platform or API quirk, or a deliberate tr
 
 Security reports should follow [`SECURITY.md`](SECURITY.md). General support belongs in
 [`SUPPORT.md`](SUPPORT.md).
+
+## Licensing of contributions
+
+Yank is licensed under AGPL-3.0-only. By opening a pull request, you agree that:
+
+- your contribution is your own work, or you have the right to submit it;
+- it is licensed under AGPL-3.0-only, like the rest of the project; and
+- you also grant the project maintainer (koksalmehmet) a perpetual, worldwide, non-exclusive,
+  royalty-free licence to distribute your contribution as part of Yank under other terms where a
+  distribution channel requires it, such as the Apple App Store. The project itself stays under
+  AGPL-3.0-only.
+
+New source files start with the licence identifier used by the surrounding files, for example
+`// SPDX-License-Identifier: AGPL-3.0-only`.

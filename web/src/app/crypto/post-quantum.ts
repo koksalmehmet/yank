@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { concatBytes, equalBytes, u16be, utf8Encode } from './bytes';
 import { aesGcmOpen, aesGcmSeal, hkdfExpand, hkdfExtract } from './primitives';
 

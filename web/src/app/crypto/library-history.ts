@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { base64UrlDecode, base64UrlEncode, concatBytes, frame, u64be, utf8Decode, utf8Encode } from './bytes';
 import { sha256, unpadJson, x25519ImportPrivateKey, x25519PublicFromPrivate } from './primitives';
 import { hpkeAuthOpen, LIBRARY_FORMAT } from './protocol';

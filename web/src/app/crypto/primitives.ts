@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { asUint8Array, base64UrlDecode, concatBytes, isAllZero, readU32be, toBuffer, u32be } from './bytes';
 
 const PKCS8_X25519_PREFIX = new Uint8Array([

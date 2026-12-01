@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { asUint8Array, frame, utf8Encode } from './bytes';
 import { sha256 } from './primitives';
 

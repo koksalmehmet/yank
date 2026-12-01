@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import AppKit
 
 /// Opens System Settings at the Apple ID pane, where the iCloud account and its storage live.

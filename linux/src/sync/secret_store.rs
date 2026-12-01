@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 use crate::sync::crypto::{DeviceSigningKey, SEED_SIZE};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};

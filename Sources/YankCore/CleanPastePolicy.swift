@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 /// Chooses when text clips are cleaned on paste.
 enum CleanPasteMode: String, CaseIterable, Sendable {
     case off, chosenApps, always

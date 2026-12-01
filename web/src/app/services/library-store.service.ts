@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import { Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
 import { base64UrlDecode, base64UrlEncode, hexDecode, normalizeServerAddress, utf8Decode, utf8Encode } from '../crypto/bytes';
 import { loadLibraryCheckpoint, saveLibraryCheckpoint, StoredLibraryCheckpoint } from '../crypto/device-store';

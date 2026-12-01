@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import AppKit
 // The Accessibility C types are not annotated Sendable; the compiler does not currently require this.
 @preconcurrency import ApplicationServices

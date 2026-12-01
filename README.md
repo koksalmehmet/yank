@@ -9,7 +9,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/macOS-14.0+-black?style=for-the-badge&logo=apple" alt="macOS 14+">
   <img src="https://img.shields.io/badge/Swift-6-orange?style=for-the-badge&logo=swift" alt="Swift 6">
-  <img src="https://img.shields.io/badge/License-MIT-blue?style=for-the-badge" alt="MIT">
+  <img src="https://img.shields.io/badge/License-AGPL--3.0-blue?style=for-the-badge" alt="AGPL-3.0">
   <a href="https://scorecard.dev/viewer/?uri=github.com/koksalmehmet/yank"><img src="https://img.shields.io/ossf-scorecard/github.com/koksalmehmet/yank?style=for-the-badge&label=OpenSSF%20Scorecard" alt="OpenSSF Scorecard"></a>
 </p>
 
@@ -232,6 +232,9 @@ contributors whose work this builds on. See [`NOTICE`](NOTICE) for full attribut
 
 ## License
 
-Released under the **MIT License** — see [`LICENSE`](LICENSE). This is a derivative work: the
-original copyright notice is retained alongside the current maintainer's, as required by the MIT
-License. See [`NOTICE`](NOTICE) for the complete attribution and credits.
+Yank is licensed under the **GNU Affero General Public License, version 3** (AGPL-3.0-only); see
+[`LICENSE`](LICENSE). You may use, study, change and share it. If you distribute a changed version,
+or let people use a changed version over a network, you must publish its full source code under
+the same licence. Releases up to 1.5.0 were published under the MIT License and remain available
+under it, as does the code that comes from Buffer. See [`NOTICE`](NOTICE) for attribution and
+[`TRADEMARK.md`](TRADEMARK.md) for the name and logo.
