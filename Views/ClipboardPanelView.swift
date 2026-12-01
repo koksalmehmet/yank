@@ -48,6 +48,16 @@ struct ClipboardPanelView: View {
     private var appLock: AppLockController { AppLockController.shared }
 
     var body: some View {
+        observingChanges(
+            panel
+                .frame(width: ClipboardPanelLayout.width, height: model.paneHeight)
+                .coordinateSpace(name: ClipboardPanelLayout.coordinateSpace)
+                .modifier(YankPanelMaterial(radius: Radius.lg, material: .popover))
+                .tint(AppTheme.active.foreground)
+        )
+    }
+
+    private var panel: some View {
         Group {
             if appLock.isLocked {
                 VStack(spacing: 0) {
@@ -85,10 +95,10 @@ struct ClipboardPanelView: View {
                 .appLockReveal(sequence: appLock.unlockSequence)
             }
         }
-        .frame(width: ClipboardPanelLayout.width, height: model.paneHeight)
-        .coordinateSpace(name: ClipboardPanelLayout.coordinateSpace)
-        .modifier(YankPanelMaterial(radius: Radius.lg, material: .popover))
-        .tint(AppTheme.active.foreground)
+    }
+
+    private func observingChanges(_ content: some View) -> some View {
+        content
         .onChange(of: appLock.isLocked) { _, locked in
             controller?.handleAppLockChanged(locked: locked)
             if !locked {

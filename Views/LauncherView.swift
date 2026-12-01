@@ -36,76 +36,38 @@ struct LauncherView: View {
     @State private var typedRequest: Int?
 
     var body: some View {
+        observingRefreshes(observingSelection(observingFocus(
+            content
+                .fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: onResize)
+                .coordinateSpace(name: LauncherLayout.coordinateSpace)
+                .background {
+                    if #available(macOS 15.0, *), let request = model.translationRequest {
+                        LauncherTranslationTask(model: model, request: request, onTranslated: onTranslated).id(request.id)
+                    }
+                }
+                .modifier(YankPanelMaterial(radius: Radius.window))
+                .frame(maxHeight: .infinity, alignment: .top)
+                .tint(AppTheme.active.foreground)
+                .defaultFocus($focusedSearchRequest, model.isOpen ? model.openRequest : nil)
+                .animation(foldAnimation, value: model.foldState.isUnfolded)
+        )))
+    }
+
+    private var content: some View {
         VStack(spacing: 0) {
             if let plan = model.doPlan {
-                LauncherPlanCard(plan: plan, maxHeight: model.maxContentHeight,
-                                 canUndo: model.canUndoFailedDoPlan, undoing: model.doPlanUndoing,
-                                 tokenMeter: model.planMeter, hiddenCount: model.planHiddenCount,
-                                 onRun: onRunDoPlan,
-                                 onBack: {
-                                     if plan.isAgentApproval {
-                                         onCloseDoPlan()
-                                     } else {
-                                         _ = model.dismissDoPlan()
-                                     }
-                                 },
-                                 onUndo: { await model.undoFailedDoPlan() }, onClose: onCloseDoPlan,
-                                 onMakeTool: onMakeTool,
-                                 onResume: onResumeDoPlan, onSkip: onSkipDoPlan,
-                                 onApplyEdits: { model.applyFailedStepEdits($0) })
-                    .onGeometryChange(for: CGRect.self, of: {
-                        $0.frame(in: .named(LauncherLayout.coordinateSpace))
-                    }, action: onDoPlanFrame)
+                planCard(plan)
             } else if let tone = model.toneCard {
-                LauncherToneCardView(
-                    state: tone, maxHeight: model.maxContentHeight
-                ) { selected in
-                    model.selectTone(selected)
-                }
+                toneCard(tone)
             } else if let pack = model.contextPack {
-                LauncherContextPackCard(
-                    document: pack, clips: model.contextClipChoices(), maxHeight: model.maxContentHeight,
-                    modelName: model.tokenModelName,
-                    onHideSecrets: { model.setContextHideSecrets($0) },
-                    onRemove: { model.removeContextPart($0) },
-                    onAddClip: { model.addContextClip($0) },
-                    onAddFiles: { model.addContextFiles() },
-                    onCopy: onCopyContext, onPaste: onPasteContext
-                )
+                contextPackCard(pack)
             } else if let screen = model.screenAsk {
-                LauncherScreenAskCard(
-                    session: screen, maxHeight: model.maxContentHeight, modelName: model.tokenModelName,
-                    onSelectWindow: { model.selectScreenWindow($0) },
-                    onQuestion: { model.setScreenQuestion($0) }, onAsk: onAskScreen
-                )
+                screenAskCard(screen)
             } else if let composer = model.promptComposer {
-                LauncherPromptCard(
-                    composer: composer, modelName: model.tokenModelName,
-                    onTitle: { model.setPromptTitle($0) }, onBody: { model.setPromptBody($0) },
-                    onField: { model.setPromptField($0, value: $1) },
-                    onSave: { model.saveNewPrompt() }, onSend: onSendPrompt
-                )
+                promptCard(composer)
             } else if let open = model.draft {
-                if open.kind == .snippet, AppLockController.shared.isLocked {
-                    AppLockPromptView(
-                        title: "Unlock to edit snippet",
-                        isAuthenticating: AppLockController.shared.isAuthenticating,
-                        errorMessage: AppLockController.shared.errorMessage
-                    ) {
-                        Task { await AppLockController.shared.unlock(reason: "unlock your snippets") }
-                    }
-                    .frame(height: min(model.maxContentHeight, LauncherLayout.editorHeight))
-                } else {
-                    let draft = Binding(
-                        get: { model.draft ?? open },
-                        set: { if model.draft != nil { model.draft = $0 } }
-                    )
-                    LauncherEditor(draft: draft, validationError: model.editorError, aliasError: model.aliasError,
-                                   canWrite: model.canWriteDraft, saveFailed: model.draftSaveFailed,
-                                   availableLibraries: model.availableSharedLibraries)
-                        .frame(height: min(model.maxContentHeight, LauncherLayout.editorHeight))
-                        .appLockReveal(sequence: AppLockController.shared.unlockSequence)
-                }
+                draftEditor(open)
             } else if let item = model.recordingKeyFor {
                 keyRecorder(for: item)
             } else {
@@ -136,19 +98,97 @@ struct LauncherView: View {
                 .transition(.opacity)
             }
         }
-        .fixedSize(horizontal: false, vertical: true)
-        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: onResize)
-        .coordinateSpace(name: LauncherLayout.coordinateSpace)
-        .background {
-            if #available(macOS 15.0, *), let request = model.translationRequest {
-                LauncherTranslationTask(model: model, request: request, onTranslated: onTranslated).id(request.id)
-            }
+    }
+
+    @ViewBuilder
+    private func planCard(_ plan: YankPlanPresentation) -> some View {
+        LauncherPlanCard(plan: plan, maxHeight: model.maxContentHeight,
+                         canUndo: model.canUndoFailedDoPlan, undoing: model.doPlanUndoing,
+                         tokenMeter: model.planMeter, hiddenCount: model.planHiddenCount,
+                         onRun: onRunDoPlan,
+                         onBack: {
+                             if plan.isAgentApproval {
+                                 onCloseDoPlan()
+                             } else {
+                                 _ = model.dismissDoPlan()
+                             }
+                         },
+                         onUndo: { await model.undoFailedDoPlan() }, onClose: onCloseDoPlan,
+                         onMakeTool: onMakeTool,
+                         onResume: onResumeDoPlan, onSkip: onSkipDoPlan,
+                         onApplyEdits: { model.applyFailedStepEdits($0) })
+            .onGeometryChange(for: CGRect.self, of: {
+                $0.frame(in: .named(LauncherLayout.coordinateSpace))
+            }, action: onDoPlanFrame)
+    }
+
+    @ViewBuilder
+    private func toneCard(_ tone: ToneCardState) -> some View {
+        LauncherToneCardView(
+            state: tone, maxHeight: model.maxContentHeight
+        ) { selected in
+            model.selectTone(selected)
         }
-        .modifier(YankPanelMaterial(radius: Radius.window))
-        .frame(maxHeight: .infinity, alignment: .top)
-        .tint(AppTheme.active.foreground)
-        .defaultFocus($focusedSearchRequest, model.isOpen ? model.openRequest : nil)
-        .animation(foldAnimation, value: model.foldState.isUnfolded)
+    }
+
+    @ViewBuilder
+    private func contextPackCard(_ pack: ContextPackDocument) -> some View {
+        LauncherContextPackCard(
+            document: pack, clips: model.contextClipChoices(), maxHeight: model.maxContentHeight,
+            modelName: model.tokenModelName,
+            onHideSecrets: { model.setContextHideSecrets($0) },
+            onRemove: { model.removeContextPart($0) },
+            onAddClip: { model.addContextClip($0) },
+            onAddFiles: { model.addContextFiles() },
+            onCopy: onCopyContext, onPaste: onPasteContext
+        )
+    }
+
+    @ViewBuilder
+    private func screenAskCard(_ screen: ScreenAskSession) -> some View {
+        LauncherScreenAskCard(
+            session: screen, maxHeight: model.maxContentHeight, modelName: model.tokenModelName,
+            onSelectWindow: { model.selectScreenWindow($0) },
+            onQuestion: { model.setScreenQuestion($0) }, onAsk: onAskScreen
+        )
+    }
+
+    @ViewBuilder
+    private func promptCard(_ composer: PromptComposer) -> some View {
+        LauncherPromptCard(
+            composer: composer, modelName: model.tokenModelName,
+            onTitle: { model.setPromptTitle($0) }, onBody: { model.setPromptBody($0) },
+            onField: { model.setPromptField($0, value: $1) },
+            onSave: { model.saveNewPrompt() }, onSend: onSendPrompt
+        )
+    }
+
+    @ViewBuilder
+    private func draftEditor(_ open: LauncherLibraryDraft) -> some View {
+        if open.kind == .snippet, AppLockController.shared.isLocked {
+            AppLockPromptView(
+                title: "Unlock to edit snippet",
+                isAuthenticating: AppLockController.shared.isAuthenticating,
+                errorMessage: AppLockController.shared.errorMessage
+            ) {
+                Task { await AppLockController.shared.unlock(reason: "unlock your snippets") }
+            }
+            .frame(height: min(model.maxContentHeight, LauncherLayout.editorHeight))
+        } else {
+            let draft = Binding(
+                get: { model.draft ?? open },
+                set: { if model.draft != nil { model.draft = $0 } }
+            )
+            LauncherEditor(draft: draft, validationError: model.editorError, aliasError: model.aliasError,
+                           canWrite: model.canWriteDraft, saveFailed: model.draftSaveFailed,
+                           availableLibraries: model.availableSharedLibraries)
+                .frame(height: min(model.maxContentHeight, LauncherLayout.editorHeight))
+                .appLockReveal(sequence: AppLockController.shared.unlockSequence)
+        }
+    }
+
+    private func observingFocus(_ view: some View) -> some View {
+        view
         .onChange(of: model.foldState.isUnfolded) { _, unfolded in
             if !unfolded { revealedRequest = nil }
         }
@@ -181,10 +221,18 @@ struct LauncherView: View {
             onActionsChange()
             if !actionsOpen { focusSearch() }
         }
+    }
+
+    private func observingSelection(_ view: some View) -> some View {
+        view
         .onChange(of: model.selectedItem?.id) { _, _ in
             onSelectionChange()
             onActionsChange()
         }
+    }
+
+    private func observingRefreshes(_ view: some View) -> some View {
+        view
         .onChange(of: model.scope) { focusSearch() }
         .onChange(of: model.queryLink?.id) { focusSearch() }
         .onChange(of: model.pasteStackCount) { model.refreshPasteStack() }
