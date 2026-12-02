@@ -996,6 +996,7 @@ struct YankApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        guard !YankAppDelegate.usesFixture else { return }
         let settings = IOSAppRuntime.shared.settings
         IOSAppLock.shared.configure(enabled: settings.appLockEnabled, timeout: settings.appLockTimeout)
     }
@@ -1129,7 +1130,10 @@ private struct YankMainView: View {
             }
             .onChange(of: scenePhase, initial: true) { oldPhase, newPhase in
                 runtime.setForeground(newPhase == .active)
-                guard oldPhase != newPhase else { return }
+                guard oldPhase != newPhase else {
+                    appLock.handleScenePhase(newPhase)
+                    return
+                }
                 if oldPhase == .active && newPhase != .active {
                     appDelegate.flushHistoryWhenLeavingActive {
                         try await store.flushPendingWritesBeforeSuspension()
