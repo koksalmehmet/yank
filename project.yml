@@ -17,6 +17,7 @@ settings:
     CODE_SIGN_STYLE: Automatic
     MARKETING_VERSION: "2.0.0"
     CURRENT_PROJECT_VERSION: "1"
+    YANK_PREVIEW_BUILD: "NO"
     ICLOUD_CONTAINER_ENVIRONMENT: Development
   configs:
     Release:
@@ -38,6 +39,7 @@ targets:
         LSApplicationCategoryType: public.app-category.productivity
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
         LSUIElement: true
+        YankPreviewBuild: $(YANK_PREVIEW_BUILD)
         NSAppleEventsUsageDescription: Yank uses Automation to list and run your shortcuts, list and switch browser tabs, empty the Trash, restart, shut down, or log out.
         NSCalendarsFullAccessUsageDescription: Yank shows your upcoming meetings when you ask for them.
         NSHumanReadableCopyright: Copyright © 2026 koksalmehmet. Licensed under AGPL-3.0.
