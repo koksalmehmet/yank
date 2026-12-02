@@ -17,8 +17,9 @@ git push origin v1.2.3
 #    "release" job waits for review: check the tag, the commit and the version, then approve it.
 ```
 
-The release commit must already be on `main` before you tag it. If it is not, the
-workflow stops at its first job and nothing is built. Approve exactly one run per
+The release commit must already be on `main` before you tag it (on `preview` for a
+[preview tag](#previews)). If it is not, the workflow stops at its first job and nothing
+is built. Approve exactly one run per
 version. A run nobody approves expires after 30 days and leaves a tag with no release;
 see [Protect the release environment](#protect-the-release-environment) for what to do
 with it. To recover a failed run for an existing tag, use Actions → Release → Run
@@ -39,6 +40,9 @@ website's download link, the in-app updater and the Homebrew cask keep pointing 
 last stable version; the updater feed and cask pull requests are skipped. Any other tag
 must be on `main`. TestFlight runs from either branch, and App Store Connect numbers the
 builds, so previews and stable builds never collide.
+
+A preview Mac build carries `YankPreviewBuild = YES` in its `Info.plist`, so its updater
+offers the stable release of the same version: a Mac on `1.6.0-preview.2` moves to `1.6.0`.
 
 ## CloudKit schema
 
@@ -103,7 +107,7 @@ makes its record types and fields available in Production.
 The `Release` workflow (`.github/workflows/release.yml`) then:
 
 0. Checks, without any secret, that the tag is well formed, that its commit is already
-   part of `main`, that it matches `MARKETING_VERSION` and that `CHANGELOG.md` has its
+   part of `main` (or `preview` for a preview tag), that it matches `MARKETING_VERSION` and that `CHANGELOG.md` has its
    section. This job runs before the environment approval.
 1. After a reviewer approves the run in the `release` environment, builds, signs, and notarizes the universal DMG via `scripts/build_dmg.sh`, plus the
    stapled-app ZIP + `.sha256` sidecars the in-app updater consumes.
@@ -272,10 +276,10 @@ boundary. Never reuse the Developer ID certificate for this workflow.
 
 To promote:
 
-1. Confirm `main` contains the intended release-candidate commit and that
-   `MARKETING_VERSION` in `project.yml` is correct.
-2. In GitHub, open Actions → TestFlight → Run workflow, keep the branch set to
-   `main`, leave `promote_external` unchecked, and approve the protected
+1. Confirm `main` (or `preview` for a preview) contains the intended release-candidate
+   commit and that `MARKETING_VERSION` in `project.yml` is correct.
+2. In GitHub, open Actions → TestFlight → Run workflow, set the branch to `main`
+   (or `preview`), leave `promote_external` unchecked, and approve the protected
    environment job when prompted.
 3. Treat the workflow as successful only when its summary reports archive
    validation, Apple processing, and internal-group assignment as verified.
