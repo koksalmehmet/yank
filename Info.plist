@@ -49,5 +49,7 @@
 			</array>
 		</dict>
 	</array>
+	<key>YankPreviewBuild</key>
+	<string>$(YANK_PREVIEW_BUILD)</string>
 </dict>
 </plist>

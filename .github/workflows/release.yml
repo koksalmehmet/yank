@@ -205,6 +205,7 @@ jobs:
           NOTARY_PROFILE: yank-ci-notary
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          YANK_PREVIEW_BUILD: ${{ contains(env.RELEASE_TAG, '-preview.') && 'YES' || 'NO' }}
         run: |
           ./scripts/build_dmg.sh
 

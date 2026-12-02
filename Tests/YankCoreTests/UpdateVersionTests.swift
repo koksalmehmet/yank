@@ -37,6 +37,17 @@ import Testing
         #expect(!UpdateVersion.isNewer("1.2.0+build42", than: "1.2.0"))
         // Numeric leading segments still order even when a suffix is present.
         #expect(UpdateVersion.isNewer("1.3.0-beta", than: "1.2.0"))
+        #expect(!UpdateVersion.isNewer("2.0.0-preview.1", than: "2.0.0"))
+        #expect(!UpdateVersion.isNewer("2.0.0-preview.1", than: "2.0.0-preview.2"))
+    }
+
+    @Test func releaseOfTheSameVersionReplacesAPreviewBuild() {
+        #expect(UpdateVersion.isNewer("2.0.0", than: "2.0.0", currentIsPreview: true))
+        #expect(!UpdateVersion.isNewer("1.5.0", than: "2.0.0", currentIsPreview: true))
+        #expect(UpdateVersion.shouldOfferUpdate(
+            candidate: "2.0.0", current: "2.0.0", highestInstalled: "2.0.0", currentIsPreview: true))
+        #expect(UpdateVersion.stagedUpdateApplies(
+            stagedVersion: "2.0.0", currentVersion: "2.0.0", currentIsPreview: true, targetAppName: "Yank.app"))
     }
 
     @Test func malformedInputCollapsesToAllZero() {

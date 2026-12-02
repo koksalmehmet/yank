@@ -100,6 +100,7 @@ xcodebuild archive \
     -destination "generic/platform=macOS" \
     "${ARCHIVE_SIGNING_ARGS[@]}" \
     DEVELOPMENT_TEAM="${TEAM_ID}" \
+    YANK_PREVIEW_BUILD="${YANK_PREVIEW_BUILD:-NO}" \
     ONLY_ACTIVE_ARCH=NO
 
 echo "Exporting Developer ID app (embeds the provisioning profile that authorizes CloudKit)..."

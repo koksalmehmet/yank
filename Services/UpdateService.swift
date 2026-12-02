@@ -13,6 +13,7 @@ final class UpdateService {
     private nonisolated static let justUpdatedKey = "yankJustUpdated"
     private nonisolated static let updateTagKey = "yankUpdateTag"
     nonisolated static let highestInstalledKey = "yankHighestInstalledVersion"
+    private static let isPreviewBuild = Bundle.main.object(forInfoDictionaryKey: "YankPreviewBuild") as? String == "YES"
     private nonisolated static let updateAvailableKey = "yankUpdateAvailable"
     private nonisolated static let lastCheckThrottle: TimeInterval = 86400
     private nonisolated static let periodicCheckInterval: Duration = .seconds(86400)
@@ -183,7 +184,10 @@ final class UpdateService {
         let current = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0"
 
         if UpdateVersion.shouldOfferUpdate(
-            candidate: candidate.version, current: current, highestInstalled: updatedInstallFloor(current: current)
+            candidate: candidate.version,
+            current: current,
+            highestInstalled: updatedInstallFloor(current: current),
+            currentIsPreview: Self.isPreviewBuild
         ) {
             availableCandidate = candidate
             setUpdateAvailableFlag(true)
@@ -526,6 +530,7 @@ final class UpdateService {
         return UpdateVersion.stagedUpdateApplies(
             stagedVersion: staged.version,
             currentVersion: current,
+            currentIsPreview: Self.isPreviewBuild,
             targetAppName: URL(fileURLWithPath: staged.targetAppPath).lastPathComponent
         ) && FileManager.default.fileExists(atPath: staged.stagedAppPath)
     }
