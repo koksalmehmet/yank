@@ -363,6 +363,7 @@ final class IOSAppRuntime {
         guard !didSettleSettings else { return }
         didSettleSettings = true
         settings.reloadAfterDefaultsReadable()
+        applyReloadedAppLockSettings()
         reconcilePushRegistration()
         if !store.items.isEmpty {
             settings.completeCaptureSetup()
@@ -375,11 +376,18 @@ final class IOSAppRuntime {
         guard store.retryStorageIfUnreadable() else { return }
         didSettleSettings = true
         settings.reloadAfterDefaultsReadable()
+        applyReloadedAppLockSettings()
         reconcilePushRegistration()
         if !store.items.isEmpty {
             settings.completeCaptureSetup()
         }
         startServerSync()
+    }
+
+    private func applyReloadedAppLockSettings() {
+        let appLock = IOSAppLock.shared
+        guard appLock.isEnabled != settings.appLockEnabled || appLock.timeout != settings.appLockTimeout else { return }
+        appLock.configure(enabled: settings.appLockEnabled, timeout: settings.appLockTimeout)
     }
 
     private func loadLibrary() {
