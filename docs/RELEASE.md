@@ -30,9 +30,9 @@ a dispatch from any other branch is rejected.
 
 Preview versions are built from the protected `preview` branch, which merges into `main`
 when the version becomes stable. A preview tag names the version it previews and a
-number: `v1.6.0-preview.1`, `v1.6.0-preview.2`. `MARKETING_VERSION` stays `1.6.0`, because
+number: `v2.0.0-preview.1`, `v2.0.0-preview.2`. `MARKETING_VERSION` stays `2.0.0`, because
 Apple accepts only three numbers there, and `CHANGELOG.md` needs a section named after
-the full tag, for example `## [1.6.0-preview.1] - 2026-12-02`.
+the full tag, for example `## [2.0.0-preview.1] - 2026-12-03`.
 
 The release workflow decides the channel from the tag alone. A preview tag must be on
 `preview` and is published as a GitHub pre-release that is never marked latest, so the
@@ -42,7 +42,7 @@ must be on `main`. TestFlight runs from either branch, and App Store Connect num
 builds, so previews and stable builds never collide.
 
 A preview Mac build carries `YankPreviewBuild = YES` in its `Info.plist`, so its updater
-offers the stable release of the same version: a Mac on `1.6.0-preview.2` moves to `1.6.0`.
+offers the stable release of the same version: a Mac on `2.0.0-preview.2` moves to `2.0.0`.
 
 ## CloudKit schema
 

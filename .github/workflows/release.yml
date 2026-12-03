@@ -65,7 +65,7 @@ jobs:
 
       - name: Check the tag matches MARKETING_VERSION
         run: |
-          # A preview tag carries the app version it previews: v1.6.0-preview.2 builds 1.6.0.
+          # A preview tag carries the app version it previews: v2.0.0-preview.2 builds 2.0.0.
           VERSION="${RELEASE_TAG#v}"
           VERSION="${VERSION%-preview.*}"
           grep -q "MARKETING_VERSION: \"${VERSION}\"" project.yml \
@@ -138,7 +138,7 @@ jobs:
 
       - name: Check the tag matches MARKETING_VERSION
         run: |
-          # A preview tag carries the app version it previews: v1.6.0-preview.2 builds 1.6.0.
+          # A preview tag carries the app version it previews: v2.0.0-preview.2 builds 2.0.0.
           VERSION="${RELEASE_TAG#v}"
           VERSION="${VERSION%-preview.*}"
           grep -q "MARKETING_VERSION: \"${VERSION}\"" project.yml \

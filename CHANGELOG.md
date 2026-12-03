@@ -8,6 +8,8 @@ and passes that section to `gh release create --notes-file`.
 
 ## [Unreleased]
 
+## [2.0.0-preview.1] - 2026-12-03
+
 ### Licence
 
 - Yank is now licensed under the GNU Affero General Public License, version 3 (AGPL-3.0-only). Releases up to 1.5.0 remain available under the MIT License. The Yank name and logo are covered by a separate trademark policy.
@@ -76,6 +78,7 @@ and passes that section to `gh release create --notes-file`.
 - Self-hosters can place an optional OpenID Connect provider (such as Pocket ID) in front of web API access using a cross-origin public-client PKCE flow. The web client posts the ID token once to `/v1/web/oidc/exchange` and then sends the opaque grant in `Yank-OIDC`. The server checks that grant by hash, expiry, origin and scope. Signature, audience and the allow-list are checked at exchange, on a single claim kind (`sub:` or verified `email:`). Native apps, inbox posts, email intake and public share-link API calls stay outside that gate.
 - Forward email to your server's inbox. Each email arrives on your Mac as a clip with its attachments.
 - Share a snippet library with other people on the same server through a one-time invite link. Removing a member changes the library's key.
+- Add up to eight custom headers for your server, such as a Cloudflare Access service token, on every app and in `yank-send`. Headers are saved per server and sent only to that address. A gateway's login page or redirect shows as "Can't reach the server".
 
 ### iPhone
 
