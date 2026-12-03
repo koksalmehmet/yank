@@ -8,6 +8,7 @@ use crate::sync::crypto::{
 use crate::sync::models::{ChangePage, InboxPage, RecordIndexPage, RemoteRecord, ServerInfo};
 use crate::sync::secret_store::{self, SecretStoreError, StoredGrant};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Client, Method, redirect::Policy};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -39,6 +40,8 @@ pub enum SyncApiError {
         successor: Option<String>,
     },
     Decode(String),
+    Unreachable,
+    HeadersUnavailable(String),
     OidcRequired,
     AccountGone,
     Accepted(Box<SyncApiError>),
@@ -59,7 +62,12 @@ impl SyncApiError {
 
     pub fn is_fatal_sync(&self) -> bool {
         match self {
-            Self::Http(_) | Self::Decode(_) | Self::OidcRequired | Self::AccountGone => true,
+            Self::Http(_)
+            | Self::Decode(_)
+            | Self::Unreachable
+            | Self::HeadersUnavailable(_)
+            | Self::OidcRequired
+            | Self::AccountGone => true,
             Self::Accepted(err) => err.is_fatal_sync(),
             Self::Status { status: 403, .. } => true,
             Self::Status { status: 400, code, .. }
@@ -142,6 +150,8 @@ impl fmt::Display for SyncApiError {
             } => write!(f, "account moved to {next} — pair this device again"),
             Self::Status { status, code, .. } => write!(f, "server returned {status} ({code})"),
             Self::Decode(msg) => write!(f, "invalid server response: {msg}"),
+            Self::Unreachable => f.write_str("could not reach server"),
+            Self::HeadersUnavailable(msg) => write!(f, "{msg}"),
             Self::OidcRequired => f.write_str("This server requires a separate sign-in."),
             Self::AccountGone => f.write_str("This account is gone. Pair again to continue."),
             Self::Accepted(err) => write!(f, "{err}"),
@@ -188,6 +198,7 @@ struct TokenBody {
 struct RawResponse {
     status: u16,
     body: Vec<u8>,
+    content_type: Option<String>,
     dpop_nonce: Option<String>,
     retry_after: Option<String>,
 }
@@ -354,6 +365,9 @@ impl SyncClient {
         let response = self
             .nonce_exchange(Method::POST, "/v1/accounts", &body, Some(enrol_token))
             .await?;
+        if is_html_response(&response) {
+            return Err(SyncApiError::Unreachable);
+        }
         match response.status {
             201 => self
                 .store_issued(&response.body, &account, &name, None, generation)
@@ -525,7 +539,7 @@ impl SyncClient {
                 None,
             )
             .await?;
-        if raw.status == 404 {
+        if raw.status == 404 && !is_html_response(&raw) {
             return Ok(());
         }
         ensure_success(&raw)
@@ -582,7 +596,7 @@ impl SyncClient {
                 None,
             )
             .await?;
-        if raw.status == 404 {
+        if raw.status == 404 && !is_html_response(&raw) {
             return Ok(());
         }
         ensure_success(&raw)
@@ -714,7 +728,9 @@ impl SyncClient {
             return Ok(response);
         }
         let err = error_from_raw(&response);
-        if matches!(err, SyncApiError::OidcRequired) || is_invalid_dpop(&err) {
+        if matches!(err, SyncApiError::OidcRequired | SyncApiError::Unreachable)
+            || is_invalid_dpop(&err)
+        {
             return Err(err);
         }
         let next = self.token_for(keys, Some(token.as_str())).await?;
@@ -980,6 +996,9 @@ impl SyncClient {
         if response.status != 200 {
             return Err(error_from_raw(&response));
         }
+        if is_html_response(&response) {
+            return Err(SyncApiError::Unreachable);
+        }
         self.store_issued(
             &response.body,
             account_id_hex,
@@ -1023,6 +1042,9 @@ impl SyncClient {
         if challenge.status != 200 {
             return Err(error_from_raw(&challenge));
         }
+        if is_html_response(&challenge) {
+            return Err(SyncApiError::Unreachable);
+        }
         let parsed: ChallengeBody = serde_json::from_slice(&challenge.body)
             .map_err(|_| SyncApiError::Decode("invalid challenge".to_string()))?;
         let challenge_id: [u8; ID_SIZE] = decode_fixed(&parsed.challenge_id, ID_SIZE)
@@ -1053,6 +1075,9 @@ impl SyncClient {
             .await?;
         if token.status != 200 {
             return Err(error_from_raw(&token));
+        }
+        if is_html_response(&token) {
+            return Err(SyncApiError::Unreachable);
         }
         self.store_issued(&token.body, &account, name, None, generation)
             .await
@@ -1237,28 +1262,101 @@ impl SyncClient {
         headers: Vec<(&'static str, String)>,
         body: Option<Vec<u8>>,
     ) -> Result<RawResponse, SyncApiError> {
+        require_path(path)?;
         let url = match query {
             Some(value) if !value.is_empty() => format!("{}{path}?{value}", self.state.base_url),
             _ => format!("{}{path}", self.state.base_url),
         };
-        let mut request = self.state.http.request(method, url);
-        for (name, value) in headers {
-            request = request.header(name, value);
+        let mut header_map = HeaderMap::new();
+        let custom_headers = secret_store::load_custom_headers_for(&self.state.base_url)
+            .await
+            .map_err(|err| SyncApiError::HeadersUnavailable(err.to_string()))?;
+        for custom in custom_headers {
+            if let (Ok(name), Ok(value)) = (
+                HeaderName::from_bytes(custom.name.as_bytes()),
+                HeaderValue::from_str(&custom.value),
+            ) {
+                header_map.append(name, value);
+            }
         }
+        for (name, value) in headers {
+            let header_name = HeaderName::from_bytes(name.as_bytes())
+                .map_err(|_| SyncApiError::Decode("invalid request header".to_string()))?;
+            let header_value = HeaderValue::from_str(&value)
+                .map_err(|_| SyncApiError::Decode("invalid request header".to_string()))?;
+            header_map.insert(header_name, header_value);
+        }
+        let mut request = self.state.http.request(method, url).headers(header_map);
         if let Some(bytes) = body {
             request = request.body(bytes);
         }
         let response = request.send().await?;
         let status = response.status().as_u16();
+        let content_type = header_text(&response, "content-type");
         let dpop_nonce = header_text(&response, "dpop-nonce");
         let retry_after = header_text(&response, "retry-after");
         let body = response.bytes().await?.to_vec();
         Ok(RawResponse {
             status,
             body,
+            content_type,
             dpop_nonce,
             retry_after,
         })
+    }
+}
+
+fn media_type(content_type: Option<&str>) -> Option<&str> {
+    content_type
+        .and_then(|value| value.split(';').next())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+fn is_json_content_type(content_type: Option<&str>) -> bool {
+    media_type(content_type).is_some_and(|media| media.eq_ignore_ascii_case("application/json"))
+}
+
+fn is_html_content_type(content_type: Option<&str>) -> bool {
+    media_type(content_type).is_some_and(|media| {
+        media.eq_ignore_ascii_case("text/html")
+            || media.eq_ignore_ascii_case("application/xhtml+xml")
+    })
+}
+
+fn body_looks_like_html(body: &[u8]) -> bool {
+    let body = body.strip_prefix(UTF8_BOM).unwrap_or(body);
+    let trimmed = body
+        .iter()
+        .position(|byte| !byte.is_ascii_whitespace())
+        .map(|start| &body[start..])
+        .unwrap_or(&[]);
+    if trimmed.is_empty() {
+        return false;
+    }
+    let prefix = &trimmed[..trimmed.len().min(16)];
+    let lower: Vec<u8> = prefix.iter().map(u8::to_ascii_lowercase).collect();
+    lower.starts_with(b"<!doctype html")
+        || lower.starts_with(b"<html")
+        || lower.starts_with(b"<head")
+        || lower.starts_with(b"<body")
+        || lower.starts_with(b"<title")
+}
+
+const UTF8_BOM: &[u8] = &[0xef, 0xbb, 0xbf];
+
+fn is_html_response(raw: &RawResponse) -> bool {
+    is_html_content_type(raw.content_type.as_deref()) || body_looks_like_html(&raw.body)
+}
+
+fn is_yank_auth_error(raw: &RawResponse, code: &str) -> bool {
+    if !is_json_content_type(raw.content_type.as_deref()) {
+        return false;
+    }
+    match raw.status {
+        401 => matches!(code, "unauthorized" | "invalid_dpop_proof" | "oidc-required"),
+        403 => code == "forbidden",
+        _ => false,
     }
 }
 
@@ -1280,6 +1378,9 @@ fn require_path(path: &str) -> Result<(), SyncApiError> {
 
 fn ensure_success(raw: &RawResponse) -> Result<(), SyncApiError> {
     if (200..300).contains(&raw.status) {
+        if is_html_response(raw) {
+            return Err(SyncApiError::Unreachable);
+        }
         Ok(())
     } else {
         Err(error_from_raw(raw))
@@ -1288,11 +1389,20 @@ fn ensure_success(raw: &RawResponse) -> Result<(), SyncApiError> {
 
 fn parse_json<T: DeserializeOwned>(raw: &RawResponse) -> Result<T, SyncApiError> {
     ensure_success(raw)?;
+    if is_html_response(raw) {
+        return Err(SyncApiError::Unreachable);
+    }
     serde_json::from_slice(&raw.body).map_err(|err| SyncApiError::Decode(err.to_string()))
 }
 
 fn error_from_raw(raw: &RawResponse) -> SyncApiError {
+    if is_html_response(raw) || (300..400).contains(&raw.status) {
+        return SyncApiError::Unreachable;
+    }
     let parsed = parsed_error(raw);
+    if (raw.status == 401 || raw.status == 403) && !is_yank_auth_error(raw, &parsed.error) {
+        return SyncApiError::Unreachable;
+    }
     if raw.status == 401 && parsed.error == "oidc-required" {
         return SyncApiError::OidcRequired;
     }

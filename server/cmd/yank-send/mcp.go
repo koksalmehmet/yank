@@ -27,8 +27,13 @@ func runMCP(args []string) error {
 	fs := flag.NewFlagSet("yank-send mcp", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	keyFile := fs.String("key-file", "", "file containing the send key")
+	headerFile := fs.String("header-file", "", "file containing custom request headers, one Name: value per line")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
-		return errors.New("usage: yank-send mcp [--key-file path]")
+		return errors.New("usage: yank-send mcp [--key-file path] [--header-file path]")
+	}
+	headers, err := loadCustomHeaders(*headerFile)
+	if err != nil {
+		return err
 	}
 	key, err := loadKey(*keyFile, true)
 	if err != nil {
@@ -47,7 +52,7 @@ func runMCP(args []string) error {
 		if len(bytes.TrimSpace(line)) == 0 {
 			continue
 		}
-		if err := handleMCPLine(key, line); err != nil {
+		if err := handleMCPLine(key, headers, line); err != nil {
 			fmt.Fprintf(os.Stderr, "yank-send: %s\n", err.Error())
 		}
 	}
@@ -79,7 +84,7 @@ type rpcErrorBody struct {
 	Message string `json:"message"`
 }
 
-func handleMCPLine(key parsedKey, line []byte) error {
+func handleMCPLine(key parsedKey, headers []customHeader, line []byte) error {
 	trimmed := bytes.TrimSpace(line)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		if len(trimmed) > 0 && trimmed[0] == '[' {
@@ -122,10 +127,10 @@ func handleMCPLine(key parsedKey, line []byte) error {
 	if !validRPCID(fields["id"]) {
 		return writeRPC(nil, nil, &rpcErrorBody{-32600, "invalid request"})
 	}
-	return mcpRequest(key, fields["id"], method, fields["params"])
+	return mcpRequest(key, headers, fields["id"], method, fields["params"])
 }
 
-func mcpRequest(key parsedKey, id json.RawMessage, method string, params json.RawMessage) error {
+func mcpRequest(key parsedKey, headers []customHeader, id json.RawMessage, method string, params json.RawMessage) error {
 	switch method {
 	case "initialize":
 		if !paramsObjectOrEmpty(params) {
@@ -144,7 +149,7 @@ func mcpRequest(key parsedKey, id json.RawMessage, method string, params json.Ra
 	case "tools/list":
 		return mcpToolsList(id, params)
 	case "tools/call":
-		return mcpToolsCall(key, id, params)
+		return mcpToolsCall(key, headers, id, params)
 	default:
 		return writeRPC(id, nil, &rpcErrorBody{-32601, "method not found"})
 	}
@@ -173,7 +178,7 @@ func mcpToolsList(id, params json.RawMessage) error {
 	return writeRPC(id, map[string]any{"tools": tools}, nil)
 }
 
-func mcpToolsCall(key parsedKey, id, params json.RawMessage) error {
+func mcpToolsCall(key parsedKey, headers []customHeader, id, params json.RawMessage) error {
 	var call struct {
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
@@ -199,7 +204,7 @@ func mcpToolsCall(key parsedKey, id, params json.RawMessage) error {
 		len(args.Title) > syncserver.InboxTitleMax || !utf8.ValidString(args.Title) {
 		return writeRPC(id, nil, &rpcErrorBody{-32602, "invalid params"})
 	}
-	if err := postItem(key, args.Text, args.Title); err != nil {
+	if err := postItem(key, headers, args.Text, args.Title); err != nil {
 		return writeRPC(id, toolResult(publicToolError(err), true), nil)
 	}
 	return writeRPC(id, toolResult("accepted", false), nil)

@@ -67,7 +67,9 @@ is used with the email endpoint.
 
 `yank-send` reads the key from `YANK_SEND_KEY` or from `--key-file`. Do not put the key on the
 command line. Text comes from the argument or from standard input, and `--title` is optional.
-A webhook or agent key may post. Success prints `accepted`.
+Custom headers for the sync server, such as a gateway's access token, come from `YANK_SEND_HEADERS`
+or from `--header-file`, one `Name: value` per line; `yank-send mcp` reads them the same way. Do not
+put them on the command line either. A webhook or agent key may post. Success prints `accepted`.
 
 ```sh
 export YANK_SEND_KEY='yank-send-key-1:...'

@@ -415,6 +415,7 @@ impl AppContext {
         *self.sync_status.borrow_mut() = "Off".to_string();
         let removed_account = old_account.clone().unwrap_or_default();
         let epoch = secret_store::begin_account_removal(&removed_account);
+        let headers_epoch = secret_store::begin_headers_removal();
         self.update_settings(|s| {
             s.sync_mode = SyncMode::Off;
             s.sync_account_id_hex.clear();
@@ -426,6 +427,99 @@ impl AppContext {
         self.runtime.spawn(async move {
             let _ = secret_store::delete_seed(old_server.as_deref(), old_account.as_deref(), epoch)
                 .await;
+            let _ = secret_store::delete_custom_headers(headers_epoch).await;
+        });
+    }
+
+    pub fn discard_custom_headers<F: FnOnce(Result<(), String>) + 'static>(&self, on_done: F) {
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        self.runtime.spawn(async move {
+            let outcome = secret_store::discard_custom_headers()
+                .await
+                .map_err(|err| err.to_string());
+            let _ = tx.send(outcome);
+        });
+        let mut cb_opt = Some(on_done);
+        glib::timeout_add_local(Duration::from_millis(50), move || match rx.try_recv() {
+            Ok(outcome) => {
+                if let Some(cb) = cb_opt.take() {
+                    cb(outcome);
+                }
+                glib::ControlFlow::Break
+            }
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => glib::ControlFlow::Continue,
+            Err(_) => glib::ControlFlow::Break,
+        });
+    }
+
+    pub fn load_custom_headers<
+        F: FnOnce(Result<secret_store::StoredHeaders, String>) + 'static,
+    >(
+        &self,
+        on_loaded: F,
+    ) {
+        if let Some(cached) = secret_store::cached_custom_headers() {
+            on_loaded(Ok(cached));
+            return;
+        }
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        self.runtime.spawn(async move {
+            let headers = secret_store::load_custom_headers()
+                .await
+                .map_err(|err| err.to_string());
+            let _ = tx.send(headers);
+        });
+        let mut cb_opt = Some(on_loaded);
+        glib::timeout_add_local(Duration::from_millis(50), move || match rx.try_recv() {
+            Ok(headers) => {
+                if let Some(cb) = cb_opt.take() {
+                    cb(headers);
+                }
+                glib::ControlFlow::Break
+            }
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => glib::ControlFlow::Continue,
+            Err(_) => glib::ControlFlow::Break,
+        });
+    }
+
+    pub fn save_custom_headers<F: FnOnce(Result<Option<SyncPersistence>, String>) + 'static>(
+        &self,
+        server_address: String,
+        headers: Vec<secret_store::CustomHeader>,
+        on_done: F,
+    ) {
+        let epoch = match secret_store::set_session_headers(&server_address, &headers) {
+            Ok(epoch) => epoch,
+            Err(err) => {
+                on_done(Err(err.to_string()));
+                return;
+            }
+        };
+        self.wake_sync();
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        self.runtime.spawn(async move {
+            let stored = secret_store::StoredHeaders {
+                server: server_address,
+                headers,
+            };
+            let outcome = match secret_store::persist_custom_headers(stored, epoch).await {
+                Ok(()) => Ok(Some(SyncPersistence::Durable)),
+                Err(secret_store::SecretStoreError::Superseded) => Ok(None),
+                Err(secret_store::SecretStoreError::InvalidHeader(msg)) => Err(msg.to_string()),
+                Err(err) => Ok(Some(SyncPersistence::SessionOnly(err.to_string()))),
+            };
+            let _ = tx.send(outcome);
+        });
+        let mut cb_opt = Some(on_done);
+        glib::timeout_add_local(Duration::from_millis(50), move || match rx.try_recv() {
+            Ok(outcome) => {
+                if let Some(cb) = cb_opt.take() {
+                    cb(outcome);
+                }
+                glib::ControlFlow::Break
+            }
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => glib::ControlFlow::Continue,
+            Err(_) => glib::ControlFlow::Break,
         });
     }
 
@@ -722,7 +816,10 @@ impl AppContext {
                     }
                     Ok(None) => {}
                     Err(SyncError::Api(api)) if !api.is_fatal_sync() => {}
-                    Err(SyncError::Api(crate::sync::client::SyncApiError::Http(_))) => {}
+                    Err(SyncError::Api(
+                        crate::sync::client::SyncApiError::Http(_)
+                        | crate::sync::client::SyncApiError::Unreachable,
+                    )) => {}
                     Err(err) => {
                         let _ = done_tx.send(Err(err.to_string()));
                         return;
@@ -823,7 +920,10 @@ impl AppContext {
                         return;
                     }
                     Ok(None) => {}
-                    Err(SyncError::Api(crate::sync::client::SyncApiError::Http(_))) => {}
+                    Err(SyncError::Api(
+                        crate::sync::client::SyncApiError::Http(_)
+                        | crate::sync::client::SyncApiError::Unreachable,
+                    )) => {}
                     Err(err) => {
                         let _ = tx.send(AddDeviceProgress::Failed(err.to_string()));
                         return;

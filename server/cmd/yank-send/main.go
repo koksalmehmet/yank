@@ -13,6 +13,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -24,13 +25,20 @@ import (
 )
 
 const (
-	sendKeyPrefixV1 = "yank-send-key-1:"
-	sendKeyPrefixV2 = "yank-send-key-2:"
-	sendTimeout     = 30 * time.Second
-	userAgent       = "yank-send"
-	maxErrorBody    = 4096
-	tokenSize       = 32
+	sendKeyPrefixV1     = "yank-send-key-1:"
+	sendKeyPrefixV2     = "yank-send-key-2:"
+	sendTimeout         = 30 * time.Second
+	userAgent           = "yank-send"
+	maxErrorBody        = 4096
+	tokenSize           = 32
+	maxCustomHeaders    = 8
+	maxHeaderValueBytes = 4096
 )
+
+type customHeader struct {
+	name  string
+	value string
+}
 
 var errRedirect = errors.New("redirect")
 
@@ -84,11 +92,16 @@ func run(args []string) error {
 	fs.SetOutput(io.Discard)
 	keyFile := fs.String("key-file", "", "file containing the send key")
 	title := fs.String("title", "", "optional title")
+	headerFile := fs.String("header-file", "", "file containing custom request headers, one Name: value per line")
 	if err := fs.Parse(args); err != nil {
-		return errors.New("usage: yank-send [--key-file path] [--title title] [text]")
+		return errors.New("usage: yank-send [--key-file path] [--header-file path] [--title title] [text]")
 	}
 	if fs.NArg() > 1 {
-		return errors.New("usage: yank-send [--key-file path] [--title title] [text]")
+		return errors.New("usage: yank-send [--key-file path] [--header-file path] [--title title] [text]")
+	}
+	headers, err := loadCustomHeaders(*headerFile)
+	if err != nil {
+		return err
 	}
 	key, err := loadKey(*keyFile, false)
 	if err != nil {
@@ -103,7 +116,7 @@ func run(args []string) error {
 	if err := validateText(text, *title); err != nil {
 		return err
 	}
-	if err := postItem(key, string(text), *title); err != nil {
+	if err := postItem(key, headers, string(text), *title); err != nil {
 		return err
 	}
 	fmt.Fprintln(os.Stdout, "accepted")
@@ -300,7 +313,7 @@ func validateText(text []byte, title string) error {
 	return nil
 }
 
-func postItem(key parsedKey, text, title string) error {
+func postItem(key parsedKey, headers []customHeader, text, title string) error {
 	id, err := newItemID()
 	if err != nil {
 		return err
@@ -343,6 +356,11 @@ func postItem(key parsedKey, text, title string) error {
 	if err != nil {
 		return errors.New("the send key server address is not valid")
 	}
+	if sameOrigin(key.server, req.URL) {
+		for _, h := range headers {
+			req.Header.Add(h.name, h.value)
+		}
+	}
 	req.Header.Set("Authorization", "Bearer "+key.token)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", userAgent)
@@ -354,9 +372,6 @@ func postItem(key parsedKey, text, title string) error {
 	}
 	res, err := client.Do(req)
 	if err != nil {
-		if errors.Is(err, errRedirect) {
-			return errors.New("the server redirected the request")
-		}
 		return errors.New("could not reach the sync server")
 	}
 	defer res.Body.Close()
@@ -365,10 +380,170 @@ func postItem(key parsedKey, text, title string) error {
 		return errors.New("could not read the server response")
 	}
 	defer clear(payload)
+	contentType := res.Header.Get("Content-Type")
+	if isHTMLResponse(contentType, payload) || (res.StatusCode >= 300 && res.StatusCode < 400) {
+		return errors.New("could not reach the sync server")
+	}
 	if res.StatusCode == http.StatusCreated {
 		return nil
 	}
-	return errors.New(statusMessage(res.StatusCode, errorCode(payload)))
+	code, yankAuth := yankAuthErrorCode(res.StatusCode, contentType, payload)
+	if (res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden) && !yankAuth {
+		return errors.New("could not reach the sync server")
+	}
+	return errors.New(statusMessage(res.StatusCode, code))
+}
+
+func loadCustomHeaders(path string) ([]customHeader, error) {
+	var raw string
+	if path != "" {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, errors.New("cannot read the header file")
+		}
+		raw = string(data)
+	} else {
+		raw = os.Getenv("YANK_SEND_HEADERS")
+	}
+	return parseCustomHeaders(raw)
+}
+
+func parseCustomHeaders(raw string) ([]customHeader, error) {
+	var headers []customHeader
+	seen := make(map[string]bool)
+	for line := range strings.Lines(raw) {
+		entry := strings.TrimRight(line, "\r\n")
+		if strings.TrimSpace(entry) == "" {
+			continue
+		}
+		name, rawValue, ok := strings.Cut(entry, ":")
+		if !ok {
+			return nil, errors.New("each header line must be in Name: value format")
+		}
+		value := strings.Trim(rawValue, " ")
+		if err := validateCustomHeader(name, value); err != nil {
+			return nil, err
+		}
+		if seen[strings.ToLower(name)] {
+			return nil, errors.New("each header name can be used only once")
+		}
+		seen[strings.ToLower(name)] = true
+		headers = append(headers, customHeader{name: name, value: value})
+		if len(headers) > maxCustomHeaders {
+			return nil, errors.New("at most 8 custom headers are allowed")
+		}
+	}
+	return headers, nil
+}
+
+func validateCustomHeader(name, value string) error {
+	if !isHTTPToken(name) {
+		return errors.New("invalid header name")
+	}
+	if isReservedHeaderName(name) {
+		return errors.New("header name is not allowed")
+	}
+	if len(value) == 0 {
+		return errors.New("header value cannot be empty")
+	}
+	if len(value) > maxHeaderValueBytes {
+		return errors.New("header value must be at most 4096 bytes")
+	}
+	for i := 0; i < len(value); i++ {
+		if value[i] < 0x20 || value[i] > 0x7e {
+			return errors.New("header value must contain only visible ASCII characters and spaces")
+		}
+	}
+	return nil
+}
+
+func isHTTPToken(name string) bool {
+	if len(name) == 0 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		b := name[i]
+		isAlphaNum := (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+		if !isAlphaNum && strings.IndexByte("!#$%&'*+-.^_`|~", b) < 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func isReservedHeaderName(name string) bool {
+	lower := strings.ToLower(name)
+	switch lower {
+	case "authorization", "dpop", "host", "content-type", "content-length", "content-encoding",
+		"transfer-encoding", "connection", "cookie", "keep-alive", "te", "trailer", "upgrade", "expect",
+		"origin", "if-match", "if-none-match", "if-modified-since", "if-unmodified-since", "if-range",
+		"range", "yank-enrol", "yank-oidc", "yank-salt", "yank-epoch":
+		return true
+	}
+	return strings.HasPrefix(lower, "sec-") || strings.HasPrefix(lower, "proxy-")
+}
+
+func sameOrigin(server string, target *url.URL) bool {
+	if target == nil {
+		return false
+	}
+	base, err := url.Parse(server)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(base.Scheme, target.Scheme) &&
+		strings.EqualFold(base.Hostname(), target.Hostname()) &&
+		effectivePort(base) == effectivePort(target)
+}
+
+func effectivePort(u *url.URL) string {
+	if port := u.Port(); port != "" {
+		return port
+	}
+	if strings.EqualFold(u.Scheme, "https") {
+		return "443"
+	}
+	if strings.EqualFold(u.Scheme, "http") {
+		return "80"
+	}
+	return ""
+}
+
+func isJSONContentType(contentType string) bool {
+	media, _, err := mime.ParseMediaType(contentType)
+	return err == nil && strings.EqualFold(media, "application/json")
+}
+
+func isHTMLResponse(contentType string, payload []byte) bool {
+	media, _, err := mime.ParseMediaType(contentType)
+	if err == nil && (strings.EqualFold(media, "text/html") || strings.EqualFold(media, "application/xhtml+xml")) {
+		return true
+	}
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(payload, []byte{0xef, 0xbb, 0xbf}))
+	if len(trimmed) == 0 {
+		return false
+	}
+	prefix := bytes.ToLower(trimmed[:min(len(trimmed), 16)])
+	return bytes.HasPrefix(prefix, []byte("<!doctype html")) ||
+		bytes.HasPrefix(prefix, []byte("<html")) ||
+		bytes.HasPrefix(prefix, []byte("<head")) ||
+		bytes.HasPrefix(prefix, []byte("<body")) ||
+		bytes.HasPrefix(prefix, []byte("<title"))
+}
+
+func yankAuthErrorCode(status int, contentType string, payload []byte) (string, bool) {
+	code := errorCode(payload)
+	if !isJSONContentType(contentType) {
+		return code, false
+	}
+	switch status {
+	case http.StatusUnauthorized:
+		return code, code == "unauthorized" || code == "invalid_dpop_proof" || code == "oidc-required"
+	case http.StatusForbidden:
+		return code, code == "forbidden"
+	default:
+		return code, code != ""
+	}
 }
 
 func statusMessage(status int, code string) string {

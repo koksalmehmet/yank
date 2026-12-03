@@ -12,9 +12,117 @@ const SECRET_APP_ATTR: &str = "app.yank.Yank";
 const SECRET_KIND_SEED: &str = "sync-seed";
 const SECRET_KIND_DEVICE_KEY: &str = "sync-device-key";
 const SECRET_KIND_GRANT: &str = "sync-grant";
+const SECRET_KIND_HEADERS: &str = "sync-headers";
 const SECRET_LABEL: &str = "Yank Sync Account Seed";
 const DEVICE_KEY_LABEL: &str = "Yank Sync Device Key";
 const GRANT_LABEL: &str = "Yank Sync Grant";
+const HEADERS_LABEL: &str = "Yank Sync Headers";
+
+pub const MAX_CUSTOM_HEADERS: usize = 8;
+pub const MAX_HEADER_VALUE_BYTES: usize = 4096;
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomHeader {
+    pub name: String,
+    pub value: String,
+}
+
+impl fmt::Debug for CustomHeader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CustomHeader")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
+pub fn validate_custom_header(name: &str, value: &str) -> Result<(), &'static str> {
+    if name.is_empty() || !name.bytes().all(is_http_tchar) {
+        return Err("Invalid header name.");
+    }
+    if is_reserved_header_name(name) {
+        return Err("That header name is not allowed.");
+    }
+    if value.is_empty() || value.trim_matches(' ').is_empty() {
+        return Err("Header value cannot be empty.");
+    }
+    if value.len() > MAX_HEADER_VALUE_BYTES {
+        return Err("Header value must be at most 4096 bytes.");
+    }
+    if !value.bytes().all(|byte| (0x20..=0x7e).contains(&byte)) {
+        return Err("Header value must contain only visible ASCII characters and spaces.");
+    }
+    Ok(())
+}
+
+pub fn validate_custom_headers(headers: &[CustomHeader]) -> Result<(), &'static str> {
+    if headers.len() > MAX_CUSTOM_HEADERS {
+        return Err("At most 8 headers are allowed.");
+    }
+    for (index, header) in headers.iter().enumerate() {
+        validate_custom_header(&header.name, &header.value)?;
+        if headers[..index]
+            .iter()
+            .any(|earlier| earlier.name.eq_ignore_ascii_case(&header.name))
+        {
+            return Err("Each header name can be used only once.");
+        }
+    }
+    Ok(())
+}
+
+fn is_http_tchar(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric()
+        || matches!(
+            byte,
+            b'!' | b'#'
+                | b'$'
+                | b'%'
+                | b'&'
+                | b'\''
+                | b'*'
+                | b'+'
+                | b'-'
+                | b'.'
+                | b'^'
+                | b'_'
+                | b'`'
+                | b'|'
+                | b'~'
+        )
+}
+
+fn is_reserved_header_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "authorization"
+            | "dpop"
+            | "host"
+            | "content-type"
+            | "content-length"
+            | "content-encoding"
+            | "transfer-encoding"
+            | "connection"
+            | "cookie"
+            | "keep-alive"
+            | "te"
+            | "trailer"
+            | "upgrade"
+            | "expect"
+            | "origin"
+            | "if-match"
+            | "if-none-match"
+            | "if-modified-since"
+            | "if-unmodified-since"
+            | "if-range"
+            | "range"
+            | "yank-enrol"
+            | "yank-oidc"
+            | "yank-salt"
+            | "yank-epoch"
+    ) || lower.starts_with("sec-")
+        || lower.starts_with("proxy-")
+}
 
 static GRANT_GENERATION: AtomicU64 = AtomicU64::new(0);
 
@@ -37,12 +145,16 @@ struct SessionSecrets {
     session_only_servers: HashSet<String>,
     session_seeds: HashMap<String, [u8; SEED_SIZE]>,
     seed_epoch: u64,
+    headers: Option<StoredHeaders>,
+    headers_epoch: u64,
 }
 
 #[derive(Debug)]
 pub enum SecretStoreError {
     Backend(String),
     InvalidSeedLength,
+    InvalidHeader(&'static str),
+    UnreadableHeaders,
     Superseded,
 }
 
@@ -51,6 +163,8 @@ impl fmt::Display for SecretStoreError {
         match self {
             Self::Backend(msg) => write!(f, "Secret Service unavailable: {msg}"),
             Self::InvalidSeedLength => f.write_str("stored sync seed has an invalid length"),
+            Self::InvalidHeader(msg) => f.write_str(msg),
+            Self::UnreadableHeaders => f.write_str("saved sync headers could not be read"),
             Self::Superseded => f.write_str("sync account was removed before the seed was stored"),
         }
     }
@@ -322,6 +436,157 @@ pub async fn delete_seed(
     delete_unscoped_seeds(&keyring).await
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredHeaders {
+    pub server: String,
+    pub headers: Vec<CustomHeader>,
+}
+
+impl StoredHeaders {
+    pub fn for_server(&self, server_address: &str) -> Vec<CustomHeader> {
+        if self.server == server_address {
+            self.headers.clone()
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+pub fn cached_custom_headers() -> Option<StoredHeaders> {
+    session_lock().headers.clone()
+}
+
+pub fn set_session_headers(
+    server_address: &str,
+    headers: &[CustomHeader],
+) -> Result<u64, SecretStoreError> {
+    validate_custom_headers(headers).map_err(SecretStoreError::InvalidHeader)?;
+    let mut guard = session_lock();
+    guard.headers_epoch = guard.headers_epoch.wrapping_add(1);
+    guard.headers = Some(StoredHeaders {
+        server: server_address.to_string(),
+        headers: headers.to_vec(),
+    });
+    Ok(guard.headers_epoch)
+}
+
+pub fn begin_headers_removal() -> u64 {
+    let mut guard = session_lock();
+    guard.headers_epoch = guard.headers_epoch.wrapping_add(1);
+    guard.headers = Some(StoredHeaders::default());
+    guard.headers_epoch
+}
+
+pub async fn load_custom_headers_for(
+    server_address: &str,
+) -> Result<Vec<CustomHeader>, SecretStoreError> {
+    Ok(load_custom_headers().await?.for_server(server_address))
+}
+
+pub async fn load_custom_headers() -> Result<StoredHeaders, SecretStoreError> {
+    if let Some(cached) = cached_custom_headers() {
+        return Ok(cached);
+    }
+    let _gate = headers_gate().lock().await;
+    if let Some(cached) = cached_custom_headers() {
+        return Ok(cached);
+    }
+    let epoch = headers_epoch_now();
+    let keyring = oo7::Keyring::new()
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))?;
+    let items = keyring
+        .search_items(&headers_attributes())
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))?;
+    let loaded = if let Some(item) = items.into_iter().next() {
+        let secret = item
+            .secret()
+            .await
+            .map_err(|err| SecretStoreError::Backend(err.to_string()))?;
+        match serde_json::from_slice::<StoredHeaders>(secret.as_bytes()) {
+            Ok(stored) if validate_custom_headers(&stored.headers).is_ok() => stored,
+            _ => return Err(SecretStoreError::UnreadableHeaders),
+        }
+    } else {
+        StoredHeaders::default()
+    };
+    let mut guard = session_lock();
+    if guard.headers_epoch == epoch {
+        guard.headers = Some(loaded.clone());
+        Ok(loaded)
+    } else {
+        Ok(guard.headers.clone().unwrap_or_default())
+    }
+}
+
+pub async fn persist_custom_headers(
+    stored: StoredHeaders,
+    epoch: u64,
+) -> Result<(), SecretStoreError> {
+    validate_custom_headers(&stored.headers).map_err(SecretStoreError::InvalidHeader)?;
+    let _gate = headers_gate().lock().await;
+    if headers_epoch_now() != epoch {
+        return Err(SecretStoreError::Superseded);
+    }
+    let keyring = oo7::Keyring::new()
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))?;
+    if headers_epoch_now() != epoch {
+        return Err(SecretStoreError::Superseded);
+    }
+    let attrs = headers_attributes();
+    if stored.headers.is_empty() {
+        return keyring
+            .delete(&attrs)
+            .await
+            .map_err(|err| SecretStoreError::Backend(err.to_string()));
+    }
+    let bytes =
+        serde_json::to_vec(&stored).map_err(|err| SecretStoreError::Backend(err.to_string()))?;
+    let written = keyring
+        .create_item(HEADERS_LABEL, &attrs, bytes.as_slice(), true)
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()));
+    if headers_epoch_now() != epoch {
+        let _ = keyring.delete(&attrs).await;
+        return Err(SecretStoreError::Superseded);
+    }
+    written
+}
+
+pub async fn discard_custom_headers() -> Result<(), SecretStoreError> {
+    let _gate = headers_gate().lock().await;
+    let keyring = oo7::Keyring::new()
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))?;
+    keyring
+        .delete(&headers_attributes())
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))?;
+    let mut guard = session_lock();
+    guard.headers_epoch = guard.headers_epoch.wrapping_add(1);
+    guard.headers = Some(StoredHeaders::default());
+    Ok(())
+}
+
+pub async fn delete_custom_headers(epoch: u64) -> Result<(), SecretStoreError> {
+    let _gate = headers_gate().lock().await;
+    if headers_epoch_now() != epoch {
+        return Ok(());
+    }
+    let keyring = oo7::Keyring::new()
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))?;
+    if headers_epoch_now() != epoch {
+        return Ok(());
+    }
+    keyring
+        .delete(&headers_attributes())
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))
+}
+
 fn forget_grant_in_memory(account_id_hex: &str) -> (u64, bool) {
     let generation = GRANT_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     let mut guard = session_lock();
@@ -347,6 +612,8 @@ fn session() -> &'static Mutex<SessionSecrets> {
             session_only_servers: HashSet::new(),
             session_seeds: HashMap::new(),
             seed_epoch: 0,
+            headers: None,
+            headers_epoch: 0,
         })
     })
 }
@@ -368,6 +635,22 @@ fn grant_gate() -> &'static tokio::sync::Mutex<()> {
 fn seed_gate() -> &'static tokio::sync::Mutex<()> {
     static GATE: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
     GATE.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+fn headers_gate() -> &'static tokio::sync::Mutex<()> {
+    static GATE: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    GATE.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+fn headers_epoch_now() -> u64 {
+    session_lock().headers_epoch
+}
+
+fn headers_attributes() -> HashMap<&'static str, &'static str> {
+    HashMap::from([
+        ("application", SECRET_APP_ATTR),
+        ("kind", SECRET_KIND_HEADERS),
+    ])
 }
 
 fn seed_key(server_address: &str, account_id_hex: &str) -> String {

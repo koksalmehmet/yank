@@ -6,12 +6,17 @@ use crate::commands::{CommandId, PreferencesPageId};
 use crate::config::{
     APP_VERSION, AccentChoice, AppSortOrder, AppearanceMode, RetentionDays, SyncMode, data_dir,
 };
+use crate::sync::crypto::normalize_server_address;
+use crate::sync::secret_store::{
+    CustomHeader, MAX_CUSTOM_HEADERS, StoredHeaders, validate_custom_header,
+    validate_custom_headers,
+};
 use crate::ui::{app_icon_widget, key_cap_group, qr_code_widget, wordmark_widget};
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -472,6 +477,9 @@ fn build_sync_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::Pr
     server_group.add(&status_row);
     page.add(&server_group);
 
+    let headers_section = HeadersSection::new(ctx, dialog, &addr_row);
+    page.add(&headers_section.group);
+
     let connect_group = adw::PreferencesGroup::builder().title("Connect").build();
 
     let enrol_row = adw::EntryRow::builder().title("Enrol token").build();
@@ -684,29 +692,378 @@ fn build_sync_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::Pr
     let is_self_hosted = matches!(ctx.settings.borrow().sync_mode, SyncMode::SelfHosted);
     addr_row.set_visible(is_self_hosted);
     status_row.set_visible(is_self_hosted);
+    headers_section.group.set_visible(is_self_hosted);
     connect_group.set_visible(is_self_hosted);
     devices_group.set_visible(is_self_hosted);
+    if is_self_hosted {
+        headers_section.load();
+    }
 
     {
         let ctx_m = ctx.clone();
         let addr_r = addr_row;
         let status_r = status_row;
+        let headers_s = headers_section;
         let conn_g = connect_group;
         let dev_g = devices_group;
         mode_row.connect_selected_notify(move |r| {
             let show = r.selected() == 1;
             addr_r.set_visible(show);
             status_r.set_visible(show);
+            headers_s.group.set_visible(show);
             conn_g.set_visible(show);
             dev_g.set_visible(show);
-            if !show {
+            if show {
+                headers_s.load();
+            } else {
                 ctx_m.disconnect_sync();
+                headers_s.clear();
                 status_r.set_subtitle("Off");
             }
         });
     }
 
     page
+}
+
+#[derive(Clone)]
+struct HeadersSection {
+    group: adw::PreferencesGroup,
+    add_row: adw::ButtonRow,
+    error_row: adw::ActionRow,
+    rows: Rc<RefCell<Vec<adw::ActionRow>>>,
+    stored: Rc<RefCell<StoredHeaders>>,
+    loaded: Rc<Cell<bool>>,
+    load_generation: Rc<Cell<u64>>,
+    addr_row: adw::EntryRow,
+    ctx: AppContext,
+    dialog: adw::PreferencesDialog,
+}
+
+impl HeadersSection {
+    fn new(ctx: &AppContext, dialog: &adw::PreferencesDialog, addr_row: &adw::EntryRow) -> Self {
+        let group = adw::PreferencesGroup::builder().title("Headers").build();
+        let add_row = adw::ButtonRow::builder().title("Add header…").build();
+        let error_row = adw::ActionRow::builder()
+            .title("Saved headers could not be read")
+            .use_markup(false)
+            .visible(false)
+            .build();
+        let retry_btn = gtk4::Button::with_label("Retry");
+        retry_btn.add_css_class("flat");
+        retry_btn.set_valign(gtk4::Align::Center);
+        error_row.add_suffix(&retry_btn);
+        let discard_btn = gtk4::Button::with_label("Remove saved headers");
+        discard_btn.add_css_class("flat");
+        discard_btn.add_css_class("destructive-action");
+        discard_btn.set_valign(gtk4::Align::Center);
+        error_row.add_suffix(&discard_btn);
+        group.add(&error_row);
+        group.add(&add_row);
+        let section = Self {
+            group,
+            add_row: add_row.clone(),
+            error_row,
+            rows: Rc::new(RefCell::new(Vec::new())),
+            stored: Rc::new(RefCell::new(StoredHeaders::default())),
+            loaded: Rc::new(Cell::new(false)),
+            load_generation: Rc::new(Cell::new(0)),
+            addr_row: addr_row.clone(),
+            ctx: ctx.clone(),
+            dialog: dialog.clone(),
+        };
+        {
+            let sec = section.clone();
+            add_row.connect_activated(move |_| {
+                sec.open_editor(None);
+            });
+        }
+        {
+            let sec = section.clone();
+            retry_btn.connect_clicked(move |_| {
+                sec.load();
+            });
+        }
+        {
+            let sec = section.clone();
+            discard_btn.connect_clicked(move |_| {
+                sec.discard_unreadable();
+            });
+        }
+        {
+            let sec = section.clone();
+            addr_row.connect_changed(move |_| {
+                sec.rebuild_rows();
+            });
+        }
+        section
+    }
+
+    fn current_server(&self) -> Option<String> {
+        normalize_server_address(self.addr_row.text().as_str()).ok()
+    }
+
+    fn current_headers(&self) -> Vec<CustomHeader> {
+        match self.current_server() {
+            Some(server) => self.stored.borrow().for_server(&server),
+            None => Vec::new(),
+        }
+    }
+
+    fn load(&self) {
+        self.loaded.set(false);
+        self.error_row.set_visible(false);
+        self.rebuild_rows();
+        let generation = self.load_generation.get().wrapping_add(1);
+        self.load_generation.set(generation);
+        let sec = self.clone();
+        self.ctx.load_custom_headers(move |result| match result {
+            _ if sec.load_generation.get() != generation => {}
+            Ok(stored) => {
+                *sec.stored.borrow_mut() = stored;
+                sec.loaded.set(true);
+                sec.rebuild_rows();
+            }
+            Err(err) => {
+                sec.error_row.set_subtitle(&err);
+                sec.error_row.set_visible(true);
+                sec.rebuild_rows();
+            }
+        });
+    }
+
+    fn discard_unreadable(&self) {
+        let sec = self.clone();
+        self.ctx.discard_custom_headers(move |res| match res {
+            Ok(()) => sec.load(),
+            Err(reason) => sec.error_row.set_subtitle(&reason),
+        });
+    }
+
+    fn clear(&self) {
+        *self.stored.borrow_mut() = StoredHeaders::default();
+        self.rebuild_rows();
+    }
+
+    fn rebuild_rows(&self) {
+        let mut existing = self.rows.borrow_mut();
+        for row in existing.drain(..) {
+            self.group.remove(&row);
+        }
+        self.group.remove(&self.add_row);
+
+        let server = self.current_server();
+        let snapshot = self.current_headers();
+        let other_server = {
+            let stored = self.stored.borrow();
+            (!stored.headers.is_empty() && Some(&stored.server) != server.as_ref())
+                .then(|| stored.server.clone())
+        };
+        let description = match (&server, other_server) {
+            (None, _) => "Enter the server address first.".to_string(),
+            (Some(_), Some(other)) => format!(
+                "Sent with every request to this server. Adding a header replaces the headers saved for {other}."
+            ),
+            (Some(_), None) => "Sent with every request to this server.".to_string(),
+        };
+        self.group.set_description(Some(&description));
+
+        let editable = self.loaded.get() && server.is_some();
+        for (index, header) in snapshot.iter().enumerate() {
+            let row = adw::ActionRow::builder()
+                .title(&header.name)
+                .use_markup(false)
+                .build();
+
+            let edit_btn = gtk4::Button::from_icon_name("document-edit-symbolic");
+            edit_btn.add_css_class("flat");
+            edit_btn.set_valign(gtk4::Align::Center);
+            edit_btn.set_tooltip_text(Some("Edit header"));
+            edit_btn.set_sensitive(editable);
+            {
+                let sec = self.clone();
+                edit_btn.connect_clicked(move |_| {
+                    sec.open_editor(Some(index));
+                });
+            }
+            row.add_suffix(&edit_btn);
+
+            let remove_btn = gtk4::Button::from_icon_name("user-trash-symbolic");
+            remove_btn.add_css_class("flat");
+            remove_btn.set_valign(gtk4::Align::Center);
+            remove_btn.set_tooltip_text(Some("Remove header"));
+            remove_btn.set_sensitive(editable);
+            {
+                let sec = self.clone();
+                remove_btn.connect_clicked(move |_| {
+                    sec.remove_at(index);
+                });
+            }
+            row.add_suffix(&remove_btn);
+
+            self.group.add(&row);
+            existing.push(row);
+        }
+
+        self.add_row
+            .set_sensitive(editable && snapshot.len() < MAX_CUSTOM_HEADERS);
+        self.group.add(&self.add_row);
+    }
+
+    fn remove_at(&self, index: usize) {
+        let mut list = self.current_headers();
+        if index >= list.len() {
+            return;
+        }
+        list.remove(index);
+        self.persist(list);
+    }
+
+    fn persist(&self, headers: Vec<CustomHeader>) {
+        let Some(server) = self.current_server() else {
+            return;
+        };
+        *self.stored.borrow_mut() = StoredHeaders {
+            server: server.clone(),
+            headers: headers.clone(),
+        };
+        self.rebuild_rows();
+        let dlg = self.dialog.clone();
+        self.ctx
+            .save_custom_headers(server, headers, move |res| match res {
+                Ok(Some(SyncPersistence::Durable)) | Ok(None) => {}
+                Ok(Some(SyncPersistence::SessionOnly(reason))) => {
+                    dlg.add_toast(adw::Toast::new(&format!(
+                        "Headers saved for this session only — keyring unavailable ({reason})"
+                    )));
+                }
+                Err(err) => {
+                    dlg.add_toast(adw::Toast::new(&err));
+                }
+            });
+    }
+
+    fn open_editor(&self, edit_index: Option<usize>) {
+        if !self.loaded.get() || self.current_server().is_none() {
+            return;
+        }
+        let existing = edit_index.and_then(|idx| self.current_headers().get(idx).cloned());
+        if edit_index.is_some() && existing.is_none() {
+            return;
+        }
+        if edit_index.is_none() && self.current_headers().len() >= MAX_CUSTOM_HEADERS {
+            self.dialog
+                .add_toast(adw::Toast::new("At most 8 headers are allowed."));
+            return;
+        }
+
+        let sheet = adw::Dialog::builder()
+            .title(if existing.is_some() {
+                "Edit header"
+            } else {
+                "Add header"
+            })
+            .content_width(420)
+            .build();
+
+        let wrapper = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        wrapper.append(&adw::HeaderBar::new());
+
+        let bx = gtk4::Box::new(gtk4::Orientation::Vertical, 14);
+        bx.set_margin_top(16);
+        bx.set_margin_bottom(20);
+        bx.set_margin_start(24);
+        bx.set_margin_end(24);
+
+        let fields_group = adw::PreferencesGroup::new();
+        let name_row = adw::EntryRow::builder()
+            .title("Name")
+            .text(existing.as_ref().map(|h| h.name.as_str()).unwrap_or(""))
+            .build();
+        let value_row = adw::PasswordEntryRow::new();
+        value_row.set_title(if existing.is_some() {
+            "Value (leave blank to keep)"
+        } else {
+            "Value"
+        });
+        fields_group.add(&name_row);
+        fields_group.add(&value_row);
+        bx.append(&fields_group);
+
+        let err_lbl = gtk4::Label::new(None);
+        err_lbl.add_css_class("error");
+        err_lbl.set_wrap(true);
+        err_lbl.set_halign(gtk4::Align::Start);
+        err_lbl.set_visible(false);
+        bx.append(&err_lbl);
+
+        let actions = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        let spacer = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        spacer.set_hexpand(true);
+        actions.append(&spacer);
+
+        let cancel_btn = gtk4::Button::with_label("Cancel");
+        {
+            let sheet_c = sheet.clone();
+            cancel_btn.connect_clicked(move |_| {
+                sheet_c.close();
+            });
+        }
+        actions.append(&cancel_btn);
+
+        let save_btn = gtk4::Button::with_label("Save");
+        save_btn.add_css_class("suggested-action");
+        save_btn.add_css_class("yank-primary-btn");
+        {
+            let sec = self.clone();
+            let name_r = name_row.clone();
+            let val_r = value_row.clone();
+            let err_l = err_lbl.clone();
+            let sheet_s = sheet.clone();
+            let prev_value = existing.map(|h| h.value);
+            save_btn.connect_clicked(move |_| {
+                let name = name_r.text().to_string();
+                let typed_value = val_r.text().to_string();
+                let value = if typed_value.is_empty() {
+                    prev_value.clone().unwrap_or_default()
+                } else {
+                    typed_value
+                };
+                if let Err(msg) = validate_custom_header(&name, &value) {
+                    err_l.set_text(msg);
+                    err_l.set_visible(true);
+                    return;
+                }
+                let mut next = sec.current_headers();
+                match edit_index {
+                    Some(idx) if idx < next.len() => {
+                        next[idx] = CustomHeader { name, value };
+                    }
+                    None if next.len() < MAX_CUSTOM_HEADERS => {
+                        next.push(CustomHeader { name, value });
+                    }
+                    _ => {
+                        err_l.set_text("At most 8 headers are allowed.");
+                        err_l.set_visible(true);
+                        return;
+                    }
+                }
+                if let Err(msg) = validate_custom_headers(&next) {
+                    err_l.set_text(msg);
+                    err_l.set_visible(true);
+                    return;
+                }
+                sec.persist(next);
+                sheet_s.close();
+            });
+        }
+        actions.append(&save_btn);
+        bx.append(&actions);
+
+        wrapper.append(&bx);
+        sheet.set_child(Some(&wrapper));
+        sheet.present(Some(&self.dialog));
+    }
 }
 
 fn platform_label(raw: &str) -> &str {
