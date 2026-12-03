@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import SwiftUI
 import AppKit
 
@@ -15,8 +18,7 @@ struct ClickDetector: NSViewRepresentable {
             mouseDownPoint = convert(event.locationInWindow, from: nil)
             mouseDownModifiers = event.modifierFlags
             mouseDownClickCount = event.clickCount
-            // Continue through the responder chain (don't swallow it here) so the cell's
-            // SwiftUI drag-out still sees the full press-and-drag sequence.
+            // Let the cell receive the full press-and-drag sequence through the responder chain.
             super.mouseDown(with: event)
         }
 

@@ -1,19 +1,17 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Foundation
 
 extension Notification.Name {
     static let yankIgnoreNextChange = Notification.Name("yankIgnoreNextChange")
     static let yankHotkeyChanged = Notification.Name("yankHotkeyChanged")
-    static let yankWindowDidOpen = Notification.Name("yankWindowDidOpen")
-    /// Posted when the history window is summoned, not when it merely regains key status.
-    static let yankHistoryWindowDidShow = Notification.Name("yankHistoryWindowDidShow")
-    /// Posted when the history window is asked to show a clip while it is already open and key.
-    static let yankHistoryFocusRequested = Notification.Name("yankHistoryFocusRequested")
+    static let yankLauncherHotkeyChanged = Notification.Name("yankLauncherHotkeyChanged")
     static let yankMenuBarVisibilityChanged = Notification.Name("yankMenuBarVisibilityChanged")
     static let yankMenuBarIconStyleChanged = Notification.Name("yankMenuBarIconStyleChanged")
-    static let yankThemeChanged = Notification.Name("yankThemeChanged")
-    static let yankAppearanceChanged = Notification.Name("yankAppearanceChanged")
-    static let yankOpenSettings = Notification.Name("yankOpenSettings")
     static let yankSpotlightIndexingChanged = Notification.Name("yankSpotlightIndexingChanged")
+    static let yankHistoryMemoryChanged = Notification.Name("yankHistoryMemoryChanged")
+    static let yankReconciledStoreDidChange = Notification.Name("yankReconciledStoreDidChange")
     static let yankAITaggingChanged = Notification.Name("yankAITaggingChanged")
     static let yankCaptureSettingsChanged = Notification.Name("yankCaptureSettingsChanged")
     static let yankSyncPreferenceChanged = Notification.Name("yankSyncPreferenceChanged")
@@ -21,10 +19,13 @@ extension Notification.Name {
     static let yankUpdateStateChanged = Notification.Name("yankUpdateStateChanged")
     /// Posted whenever the sync status, its failure cause or the waiting-clip list changes.
     static let yankSyncStatusChanged = Notification.Name("yankSyncStatusChanged")
-    /// Posted by Settings and the menu-bar menu to ask for a sync right now.
+    /// Posted by Settings and the menu bar to request an immediate sync.
     static let yankSyncNowRequested = Notification.Name("yankSyncNowRequested")
     /// Posted by Settings to stop waiting for clips that cannot upload; carries `SyncNotificationKey.clipIDs`.
     static let yankKeepClipsLocalRequested = Notification.Name("yankKeepClipsLocalRequested")
+    static let yankMCPServerPreferenceChanged = Notification.Name("yankMCPServerPreferenceChanged")
+    static let yankShelfDidChange = Notification.Name("yankShelfDidChange")
+    static let yankAppLockDidLock = Notification.Name("yankAppLockDidLock")
 }
 
 enum SyncNotificationKey {

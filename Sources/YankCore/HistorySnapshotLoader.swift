@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
+#if canImport(Darwin)
 import Foundation
 
 /// Strict loader for the on-disk history snapshot. A missing file means "no local history yet";
@@ -168,14 +172,14 @@ struct HeldHistoryElement: Equatable, Sendable {
     /// Returns `nil` when `data` is not a JSON object with a valid clip `id`; such an element is
     /// not a clip and is dropped.
     init?(data: Data) {
-        guard let probe = try? JSONDecoder().decode(Probe.self, from: data),
+        guard let header = try? JSONDecoder().decode(ClipHeader.self, from: data),
               let object = try? JSONSerialization.jsonObject(with: data) else {
             return nil
         }
         self.data = data
-        self.id = probe.id
-        self.timestamp = probe.timestamp
-        self.modifiedAt = probe.modifiedAt
+        self.id = header.id
+        self.timestamp = header.timestamp
+        self.modifiedAt = header.modifiedAt
         self.filenames = Self.bareFilenames(in: object)
     }
 
@@ -196,7 +200,7 @@ struct HeldHistoryElement: Equatable, Sendable {
         }
     }
 
-    private struct Probe: Decodable {
+    private struct ClipHeader: Decodable {
         enum CodingKeys: String, CodingKey { case id, timestamp, modifiedAt }
 
         let id: UUID
@@ -318,3 +322,4 @@ enum HistoryElementScanner {
         byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D
     }
 }
+#endif

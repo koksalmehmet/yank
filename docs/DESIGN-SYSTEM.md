@@ -1,19 +1,16 @@
 # Yank — Design System
 
-A reference for Yank's visual language: colour, type, spacing, motion, materials, and the
-reusable SwiftUI components built on them. Every value here is extracted from the source
-and cited to its file, so this document stays verifiable rather than aspirational.
+Yank's shared colour, type, spacing, motion, materials and SwiftUI components.
 
-> **Source of truth is the code, not this file.** The numeric scales live in
+> The numeric scales live in
 > [`Shared/DesignScale.swift`](../Shared/DesignScale.swift) (compiled into both the macOS and
 > iOS targets); the ink table in [`Shared/YankInk.swift`](../Shared/YankInk.swift); the theme
 > accents in [`Shared/Theme.swift`](../Shared/Theme.swift); and the macOS colour bridges,
 > motion, materials, and styles in [`Views/DesignSystem.swift`](../Views/DesignSystem.swift).
-> When a value here disagrees with those files, the files win — update this doc.
 
 ## Principles
 
-- **Warm paper, not system grey.** Neutrals are a warm off-white/charcoal "paper" palette, replacing hard system dividers and backgrounds.
+- **Warm paper, not system grey.** Use the warm off-white and charcoal palette for surfaces and separators.
 - **Native metrics.** The type scale is aligned to native macOS control metrics; the system font (San Francisco) is used throughout. macOS uses a fixed scale; iOS scales the same roles with Dynamic Type.
 - **One 2pt grid, one radius scale, one motion language.** Shared numeric scales mean a tweak lands in both platforms at once and can't drift apart.
 - **AA-verified, in the source.** Foreground inks carry their measured contrast ratios as comments; colour never carries meaning alone (e.g. tag pills use `.primary` text, hue is identity only).
@@ -64,7 +61,7 @@ Source: [`Shared/YankInk.swift`](../Shared/YankInk.swift), packed `0xRRGGBB` `(l
 |---|---|---|---|
 | `surface` | `#F6F2EC` | `#1A1916` | Window / list background |
 | `raised` | `#FCF9F4` | `#232220` | Bars, inputs, cards — barely lifted |
-| `hairline` | `#E7E0D5` | `#33302B` | Warm separator (replaces system dividers) |
+| `hairline` | `#E7E0D5` | `#33302B` | Warm separator |
 
 ### Semantic inks
 
@@ -90,15 +87,10 @@ Appearance-agnostic fills/borders derived from `.primary`/`.secondary`. Source:
 
 | Token | Value | Use |
 |---|---|---|
-| `yankQuietFill` | `.primary` @ 0.04 | Code wells, inline key badges (lowest emphasis) |
-| `yankHover` | `.primary` @ 0.05 | Pointer-hover fill |
 | `yankSubtleFill` | `.primary` @ 0.06 | Secondary controls, empty-state marks |
 | `yankPlaceholderFill` | `.secondary` @ 0.12 | Unloaded-media wash |
-| `yankMultiSelect` | `.primary` @ 0.12 | Multi-item selection fill (never the accent hue) |
 | `yankSubtleBorder` | `.primary` @ 0.15 | Hairline over media/swatch content |
-| `yankMultiSelectSoftBorder` | `.primary` @ 0.18 | Softer multi-select border (compact rows) |
-| `yankMultiSelectBorder` | `.primary` @ 0.28 | Neutral selected-state border |
-| `yankStrongSwatchBorder` | `.primary` @ 0.85 | Selected swatch ring over arbitrary accent fills |
+| `yankMultiSelect` | `.primary` @ 0.12 | Neutral multi-item selection fill and colour swatch outline |
 
 ### Tag palette
 
@@ -164,6 +156,7 @@ Source: [`Shared/DesignScale.swift`](../Shared/DesignScale.swift) (`Space`).
 | `md` | 9 | Controls — tiles, chips, buttons, clip rows |
 | `lg` | 13 | Cards / panels |
 | `window` | 18 | The window itself |
+| `launcherWindow` | 24 | Launcher window |
 
 Pills use a `Capsule`, not a radius.
 
@@ -174,6 +167,8 @@ Pills use a `Capsule`, not a radius.
 | `Hairline.width` | 0.5 | The one separator / border width (crisp on Retina) |
 | `Stroke.focusRing` | 1.5 | Focus ring (also the menu-bar menu's keyboard-focus ring) |
 | `IconSize.clipRow` / `emptyState` | 30 | Kind icon in a list row / empty state |
+| `IconSize.launcherRow` | 24 | App or file icon in a launcher row |
+| `IconSize.launcherGlyph` | 20 | Kind glyph in a launcher row |
 | `ControlTarget.compact` | 24 | macOS pointer target (WCAG 2.5.8 compact min) |
 | `ControlTarget.touch` | 44 | iOS touch target (Apple HIG) |
 
@@ -183,8 +178,7 @@ Pills use a `Capsule`, not a radius.
 
 ## Motion
 
-Intentionally short timings: Yank is a power-user tool, so motion adds tactility without
-slowing keyboard workflows. Every helper returns `nil` under Reduce Motion. Source:
+Keep animations short for keyboard navigation. Reduce Motion disables these helpers. Source:
 [`Views/DesignSystem.swift`](../Views/DesignSystem.swift) (`YankMotion`) and
 [`Shared/DesignScale.swift`](../Shared/DesignScale.swift) (`MotionDuration`, `MotionCurve`, `MotionScale`).
 The duration tokens are defined once in `MotionDuration`; macOS `YankMotion` and iOS `IOSMotion`
@@ -221,16 +215,13 @@ both read them, so a transition takes the same time on both platforms.
 Source: [`Views/DesignSystem.swift`](../Views/DesignSystem.swift).
 
 - **`YankWindowBackground`** — the content canvas: translucent warm vibrancy (`.popover` material) with a `surface @ 0.6` tint on top. Collapses to a solid `yankSurface` under **Reduce Transparency**.
-- **Liquid Glass** (`glassControl`, `glassSurface`) — real `glassEffect` on **macOS 26+**, falling back to `.ultraThinMaterial` + a `yankHairline` hairline below 26. Per Apple HIG: glass lives on the floating control layer, never on scrollable content, and never glass-on-glass.
+- **Liquid Glass** (`glassSurface`) — real `glassEffect` on **macOS 26+**, falling back to `.ultraThinMaterial` + a `yankHairline` hairline below 26. Per Apple HIG: glass lives on the floating control layer, never on scrollable content, and never glass-on-glass.
 
 ---
 
 ## Components
 
 Reusable SwiftUI primitives, shared across macOS and iOS unless noted.
-
-### `IconButton` — [`Views/DesignSystem.swift`](../Views/DesignSystem.swift)
-Compact icon-only button with two guarantees the loose `Button { Image }` pattern kept missing: a **required `label`** (never ships without a VoiceOver name) and a **≥24×24pt hit target** (WCAG 2.5.8) regardless of glyph size. `help` defaults to the label, so every button gets a tooltip. Hover → `yankHover` fill + scale `1.04` (`quick` motion), `Radius.sm` corners.
 
 ### `TagChip` — [`Shared/TagChip.swift`](../Shared/TagChip.swift)
 A tag pill: a 6×6 hue dot for identity, a same-hue wash (fill `0.14`, border `0.28`), and `.primary` text so legibility never depends on the (light) tag colour. Padding `sm`×`xxs`, `Capsule` shape. Optionally tappable (filter) or removable (`xmark`). Hue = `YankInk.tagPalette[YankInk.tagPaletteIndex(for: tag)]`.
@@ -303,4 +294,4 @@ Essential `100` · Deep `500` · Unlimited `1,000`. Protected clips (pinned / bo
 - Colour never carries meaning alone (tag pills label in `.primary`; status uses glyph + label).
 - Hit targets meet WCAG 2.5.8 (24pt) on macOS and Apple's 44pt on iOS.
 - Reduce Motion disables animation; Reduce Transparency collapses vibrancy to a solid surface.
-- Interactive glyphs carry VoiceOver labels and tooltips by construction (`IconButton`).
+- Give icon-only controls a VoiceOver label and a tooltip.

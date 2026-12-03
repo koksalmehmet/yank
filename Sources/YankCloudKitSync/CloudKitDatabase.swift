@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Foundation
 import CloudKit
 import os
@@ -35,10 +38,11 @@ struct CloudKitRecordFailure {
     let error: any Error
 }
 
-/// Result of re-fetching specific records by ID. Records CloudKit no longer has are reported
-/// separately from transient failures, which are simply absent and retried by a later pull.
+/// Result of re-fetching specific records by ID. Records CloudKit reports as missing are listed
+/// apart from transient failures, which are absent from the result and retried by a later pull.
 struct CloudKitFetchedRecords {
     var records: [CKRecord] = []
+    var itemErrors: [any Error] = []
     var permanentlyMissingRecordNames: Set<String> = []
     /// At least one record failed because the user reset their encrypted-data key.
     var encryptedDataKeyWasReset = false
@@ -53,6 +57,7 @@ struct CloudKitRecordSaveResult {
     var encryptedDataKeyWasReset = false
     /// The most actionable cause among the failed records, when CloudKit reported one.
     var failure: SyncFailure?
+    var itemErrors: [any Error] = []
 }
 
 /// CloudKit reports a reset of the user's encrypted-data key as a `zoneNotFound` error whose
@@ -89,6 +94,7 @@ enum CloudKitSavePolicy: Equatable {
     case changedKeys
     /// A record whose server copy changed since it was fetched is rejected and reported.
     case ifServerRecordUnchanged
+    case independentlyIfServerRecordUnchanged
 }
 
 struct CloudKitRecordPresence {
@@ -96,13 +102,14 @@ struct CloudKitRecordPresence {
     var missingRecordNames: Set<String> = []
 }
 
-/// The CloudKit operations `CloudKitSyncService` depends on, abstracted as a seam (DIP) so the
+/// The CloudKit operations `CloudKitSyncService` depends on, abstracted as a seam so the
 /// full pull → `ClipboardMerge` → apply → push pipeline is unit-tested against an in-memory
 /// fake. `@MainActor` keeps `CKRecord` on the service's actor, avoiding `Sendable` laundering.
 @MainActor
 protocol CloudKitDatabase {
     func ensureZone(_ zoneID: CKRecordZone.ID) async throws
     func ensureSubscription(id subscriptionID: String) async throws
+    func fetchDatabaseChanges(since token: CKServerChangeToken?) async throws -> CloudKitDatabaseChanges?
     /// `desiredKeys` limits the downloaded fields (nil downloads all, assets included);
     /// `resultsLimit` caps the records in one page.
     func fetchZoneChanges(
@@ -131,6 +138,10 @@ protocol CloudKitDatabase {
 }
 
 extension CloudKitDatabase {
+    func fetchDatabaseChanges(since token: CKServerChangeToken?) async throws -> CloudKitDatabaseChanges? {
+        nil
+    }
+
     func fetchZoneChanges(
         _ zoneID: CKRecordZone.ID,
         since token: CKServerChangeToken?
@@ -155,6 +166,15 @@ extension CloudKitDatabase {
 /// `CloudKitSyncService` stays transport-agnostic and testable.
 @MainActor
 extension CKDatabase: CloudKitDatabase {
+    func fetchDatabaseChanges(since token: CKServerChangeToken?) async throws -> CloudKitDatabaseChanges? {
+        let changes = try await databaseChanges(since: token)
+        return CloudKitDatabaseChanges(
+            zones: Set(changes.modifications.map(\.zoneID) + changes.deletions.map(\.zoneID)),
+            token: changes.changeToken,
+            moreComing: changes.moreComing
+        )
+    }
+
     func ensureZone(_ zoneID: CKRecordZone.ID) async throws {
         _ = try await save(CKRecordZone(zoneID: zoneID))
     }
@@ -187,7 +207,7 @@ extension CKDatabase: CloudKitDatabase {
         let changes = try await recordZoneChanges(
             inZoneWith: zoneID,
             since: token,
-            desiredKeys: desiredKeys,
+            desiredKeys: desiredKeys ?? fullClipKeys(in: zoneID),
             resultsLimit: resultsLimit
         )
         var changedRecords: [CKRecord] = []
@@ -220,7 +240,7 @@ extension CKDatabase: CloudKitDatabase {
         desiredKeys: [CKRecord.FieldKey]?
     ) async throws -> CloudKitFetchedRecords {
         let recordIDs = recordNames.map { CKRecord.ID(recordName: $0, zoneID: zoneID) }
-        let results = try await records(for: recordIDs, desiredKeys: desiredKeys)
+        let results = try await records(for: recordIDs, desiredKeys: desiredKeys ?? fullClipKeys(in: zoneID))
         var fetched = CloudKitFetchedRecords()
         fetched.records.reserveCapacity(results.count)
         for (recordID, result) in results {
@@ -229,14 +249,17 @@ extension CKDatabase: CloudKitDatabase {
                 fetched.records.append(record)
             case .failure(let error) where Self.isUnknownItemError(error):
                 fetched.permanentlyMissingRecordNames.insert(recordID.recordName)
-            case .failure(let error) where CloudKitEncryptedDataKeyReset.isReset(error):
-                fetched.encryptedDataKeyWasReset = true
-            case .failure:
-                // Transient: the record stays quarantined and a later pull re-attempts it.
-                continue
+            case .failure(let error):
+                fetched.itemErrors.append(error)
+                fetched.encryptedDataKeyWasReset = fetched.encryptedDataKeyWasReset
+                    || CloudKitEncryptedDataKeyReset.isReset(error)
             }
         }
         return fetched
+    }
+
+    private func fullClipKeys(in zoneID: CKRecordZone.ID) -> [CKRecord.FieldKey]? {
+        zoneID.zoneName == CloudKitSyncService.zoneName ? ClipboardCloudMapping.fullPullFieldKeys : nil
     }
 
     func fetchRecordPresence(
@@ -274,14 +297,15 @@ extension CKDatabase: CloudKitDatabase {
         let results = try await modifyRecords(
             saving: records,
             deleting: [],
-            savePolicy: savePolicy == .changedKeys ? .changedKeys : .ifServerRecordUnchanged
+            savePolicy: savePolicy == .changedKeys ? .changedKeys : .ifServerRecordUnchanged,
+            atomically: savePolicy != .independentlyIfServerRecordUnchanged
         )
         var failedRecordNames = Set<String>()
         var conflictedRecordNames = Set<String>()
         var failureErrors: [any Error] = []
         for (recordID, result) in results.saveResults {
             guard case .failure(let error) = result else { continue }
-            if savePolicy == .ifServerRecordUnchanged, Self.isServerRecordChangedError(error) {
+            if savePolicy != .changedKeys, Self.isServerRecordChangedError(error) {
                 conflictedRecordNames.insert(recordID.recordName)
             } else {
                 failedRecordNames.insert(recordID.recordName)
@@ -299,7 +323,8 @@ extension CKDatabase: CloudKitDatabase {
             failedRecordNames: failedRecordNames.sorted(),
             conflictedRecordNames: conflictedRecordNames.sorted(),
             encryptedDataKeyWasReset: encryptedDataKeyWasReset,
-            failure: CloudKitSyncFailureClassifier.classify(itemErrors: failureErrors)
+            failure: CloudKitSyncFailureClassifier.classify(itemErrors: failureErrors),
+            itemErrors: failureErrors
         )
     }
 

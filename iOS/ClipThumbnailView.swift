@@ -1,8 +1,12 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import SwiftUI
 
 /// Renders an image clip's thumbnail — downsampled straight off disk and cached, off
 /// the main thread (see `ThumbnailCache`), the iOS counterpart to the macOS
-/// `ClipThumbnail`. The blob syncs down from the Mac into the App Group.
+/// `ClipThumbnail`. The blob is that image file in the App Group, whether this device
+/// captured it or it arrived through sync.
 struct ClipThumbnailView: View {
     let item: ClipboardItem
     let store: ClipStore

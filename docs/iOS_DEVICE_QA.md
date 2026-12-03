@@ -10,7 +10,7 @@ Record results in a copy of [`IOS_RELEASE_EVIDENCE_TEMPLATE.md`](IOS_RELEASE_EVI
 
 - [ ] Marketing version and build number match the archive selected for submission.
 - [ ] Commit SHA and archive creation date are recorded.
-- [ ] App, keyboard, and share extension bundle identifiers match the distribution profile.
+- [ ] Bundle identifiers for the host app and all four extensions match their distribution profiles.
 - [ ] The tested build was installed from the release archive or TestFlight.
 
 ## Device coverage
@@ -135,7 +135,7 @@ On the lowest-memory test devices, repeat launch, search, scroll, extension open
 histories of approximately 100, 500, and 1,000 clips, including protected clips beyond the
 normal cap.
 
-- [ ] Record cold-launch duration and peak memory for the app and both extensions.
+- [ ] Record cold-launch duration and peak memory for the app, keyboard and share extension.
 - [ ] No `EXC_RESOURCE`, watchdog termination, or visible multi-second input stall occurs.
 - [ ] Backgrounding, memory pressure, and termination do not lose acknowledged changes.
 - [ ] Protected clips beyond the normal history cap remain present while keyboard projection and previews stay bounded.
@@ -152,13 +152,14 @@ Record the macOS version, target app, and target field used for each result.
 ## Distribution checks
 
 - [ ] A signed physical Debug build used for CloudKit diagnosis has host entitlements `com.apple.developer.icloud-container-environment=Development` and `aps-environment=development`.
-- [ ] The signed Release archive has host entitlements `com.apple.developer.icloud-container-environment=Production`, `aps-environment=production`, CloudKit service and container `iCloud.com.thepatientzero.yank`, and App Group `group.com.thepatientzero.yank`.
-- [ ] The signed archive contains both embedded extensions; each extension retains the App Group entitlement without host-only CloudKit or push entitlements.
-- [ ] The signed archive packages `PrivacyInfo.xcprivacy` in the host app, keyboard extension, and share extension bundles.
+- [ ] The signed release IPA contains the host app and four extensions (keyboard, share, notification service and widgets).
+- [ ] The host has CloudKit `Production` for container `iCloud.com.thepatientzero.yank` and APNs `production`. All extensions omit CloudKit and APNs entitlements.
+- [ ] The host, keyboard, share and widgets bundles retain App Group `group.com.thepatientzero.yank`. The host and notification service share Keychain group `<team-id>.com.thepatientzero.yank.push`. Widgets retain `NSFileProtectionComplete`.
+- [ ] The signed release IPA packages `PrivacyInfo.xcprivacy` in the host app and all four extension bundles.
 - [ ] The archive privacy report matches actual required-reason API use.
 - [ ] App Store Connect contains the same reachable Privacy Policy URL as the app.
 - [ ] App privacy answers match local storage, optional private CloudKit sync, and extension behavior.
 - [ ] App Review notes explain the keyboard's read-only App Group boundary and no-network behavior.
-- [ ] A TestFlight install discovers both extensions and passes the critical host/extension flows.
+- [ ] A TestFlight install passes the critical host, keyboard and share extension flows.
 
 Any unchecked release requirement must have a written owner decision in the evidence record.

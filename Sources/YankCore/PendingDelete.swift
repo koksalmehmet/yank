@@ -1,7 +1,16 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Foundation
 
 struct PendingDeletion: Equatable, Sendable {
+    let id: UUID
     let items: [ClipboardItem]
+
+    init(id: UUID = UUID(), items: [ClipboardItem]) {
+        self.id = id
+        self.items = items
+    }
 }
 
 enum PendingDeletePolicy {

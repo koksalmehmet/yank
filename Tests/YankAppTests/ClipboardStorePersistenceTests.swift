@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
+import AppKit
 import Foundation
 import Testing
 @testable import Yank
@@ -5,6 +9,47 @@ import Testing
 @Suite("Clipboard Store Persistence")
 @MainActor
 struct ClipboardStorePersistenceTests {
+    @Test(arguments: [false, true])
+    func keepingPrivateClipMovesItToHistoryAndLeavesClipboardAlone(_ pinned: Bool) async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("YankKeepClipTests-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            do {
+                try FileManager.default.removeItem(at: directory)
+            } catch {
+                Issue.record(error)
+            }
+        }
+        let store = ClipboardStore(settings: .unbounded, storageDirectory: directory)
+        let pasteboard = NSPasteboard(name: .init("YankKeepClipTests-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        let text = "012345"
+        let receipt = try #require(PasteController.copyTextToClipboard(text, pasteboard: pasteboard))
+        let clip = ClipboardItem.text(text, sourceApp: "Messages")
+        store.addExpiring(clip, expiration: .init(beginsAt: .now, lifetime: .thirtySeconds),
+                          receipt: receipt, image: nil, archive: nil)
+        let expiring = try #require(store.expiringClips.first?.item)
+
+        let kept = await store.keepExpiring(expiring, pinned: pinned)
+        #expect(kept)
+        #expect(store.expiringClips.isEmpty)
+        #expect(store.expiringClipSweep == nil)
+        store.discardExpiringClips(among: [clip.id])
+        #expect(pasteboard.string(forType: .string) == text)
+        #expect(receipt.isCurrent(on: pasteboard))
+        let keptAgain = await store.keepExpiring(expiring, pinned: pinned)
+        #expect(!keptAgain)
+
+        store.flushPendingWrites()
+        let reloaded = ClipboardStore(settings: .unbounded, storageDirectory: directory)
+        let record = try #require(reloaded.items.first)
+        #expect(reloaded.items.count == 1)
+        #expect(record.id == clip.id)
+        #expect(record.expiration == nil)
+        #expect(record.isPinned == pinned)
+        #expect(record.textContent == text)
+    }
+
     @Test("Exact text refreshes the newest match without merging older duplicates")
     func exactTextRefreshesNewestExistingMatchOnly() {
         let directory = FileManager.default.temporaryDirectory
@@ -245,34 +290,5 @@ struct ClipboardStorePersistenceTests {
         try store.applyReconciledDurably([item])
 
         #expect(fileManager.fileExists(atPath: blobURL.path))
-    }
-}
-
-@Suite("Capture Feedback Policy")
-struct CaptureFeedbackPolicyTests {
-    @Test("Fresh captures remain eligible for audible confirmation")
-    func freshCaptureAllowsSound() {
-        let observedAt = Date(timeIntervalSinceReferenceDate: 100)
-        let now = observedAt.addingTimeInterval(CaptureFeedbackPolicy.maximumAudibleLatency)
-
-        #expect(CaptureFeedbackPolicy.allowsSound(observedAt: observedAt, now: now))
-    }
-
-    @Test("Stale captures suppress audible confirmation")
-    func staleCaptureSuppressesSound() {
-        let observedAt = Date(timeIntervalSinceReferenceDate: 100)
-        let now = observedAt.addingTimeInterval(
-            CaptureFeedbackPolicy.maximumAudibleLatency + 0.001
-        )
-
-        #expect(!CaptureFeedbackPolicy.allowsSound(observedAt: observedAt, now: now))
-    }
-
-    @Test("Clock correction does not make a fresh capture silent")
-    func futureObservationAllowsSound() {
-        let now = Date(timeIntervalSinceReferenceDate: 100)
-        let observedAt = now.addingTimeInterval(1)
-
-        #expect(CaptureFeedbackPolicy.allowsSound(observedAt: observedAt, now: now))
     }
 }

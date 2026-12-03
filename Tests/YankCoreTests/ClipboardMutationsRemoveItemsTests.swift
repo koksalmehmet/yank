@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Foundation
 import Testing
 @testable import YankCore
@@ -39,7 +42,6 @@ import Testing
     }
 
     @Test func keepsBlobsStillReferencedByLiveItems() {
-        // Two clips share a blob filename; deleting one must not orphan the shared blob.
         let shared = blobName(10, extension: "png")
         let items = [image(1, filename: shared), image(2, filename: shared)]
         let result = ClipboardMutations.removeItems(ids: [clipID(1)], from: items, now: now)

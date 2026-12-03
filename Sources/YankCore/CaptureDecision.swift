@@ -1,14 +1,17 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Foundation
 
 /// The one answer to "is this capture new?" for durable history, shared by the macOS and iOS
 /// stores. A capture refreshes the newest history item with the same `TextCaptureIdentity`,
 /// otherwise it is inserted. Items waiting out their undo window are excluded from matching so
 /// a fresh copy never collapses into a clip that is about to be deleted.
-enum DuplicateCaptureDecision: Equatable, Sendable {
+public enum DuplicateCaptureDecision: Equatable, Sendable {
     case insert
     case refresh(existingID: UUID)
 
-    static func decide(
+    public static func decide(
         for candidate: ClipboardItem,
         in history: [ClipboardItem],
         excluding excludedIDs: Set<UUID> = []

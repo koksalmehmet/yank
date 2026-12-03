@@ -1,0 +1,457 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 2,
+    "identityHash": "f5bf7f2a7fa290d1dcf2d794630472df",
+    "entities": [
+      {
+        "tableName": "clips",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `type` TEXT NOT NULL, `textContent` TEXT, `textFilename` TEXT, `imageFilename` TEXT, `imageSha256` TEXT, `sourceApp` TEXT, `sourcePackage` TEXT, `timestampMs` INTEGER NOT NULL, `modifiedAtMs` INTEGER NOT NULL, `pinnedAtMs` INTEGER NOT NULL, `bookmarkedAtMs` INTEGER NOT NULL, `tagsAtMs` INTEGER NOT NULL, `isPinned` INTEGER NOT NULL, `isBookmarked` INTEGER NOT NULL, `deletedAtMs` INTEGER, `pendingDeleteAtMs` INTEGER, `deviceOrigin` TEXT NOT NULL, `syncAccountId` TEXT, `syncPosition` INTEGER NOT NULL, `dirty` INTEGER NOT NULL, `localRevision` INTEGER NOT NULL, `rejectedRevision` INTEGER, `rejectedMaxRecordBytes` INTEGER NOT NULL, `rejectedMaxFileBytes` INTEGER NOT NULL, `fileDescriptorJson` TEXT, `remoteClipJson` TEXT, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "type",
+            "columnName": "type",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "textContent",
+            "columnName": "textContent",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "textFilename",
+            "columnName": "textFilename",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "imageFilename",
+            "columnName": "imageFilename",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "imageSha256",
+            "columnName": "imageSha256",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "sourceApp",
+            "columnName": "sourceApp",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "sourcePackage",
+            "columnName": "sourcePackage",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "timestampMs",
+            "columnName": "timestampMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "modifiedAtMs",
+            "columnName": "modifiedAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "pinnedAtMs",
+            "columnName": "pinnedAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "bookmarkedAtMs",
+            "columnName": "bookmarkedAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "tagsAtMs",
+            "columnName": "tagsAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isPinned",
+            "columnName": "isPinned",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isBookmarked",
+            "columnName": "isBookmarked",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "deletedAtMs",
+            "columnName": "deletedAtMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "pendingDeleteAtMs",
+            "columnName": "pendingDeleteAtMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "deviceOrigin",
+            "columnName": "deviceOrigin",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "syncAccountId",
+            "columnName": "syncAccountId",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "syncPosition",
+            "columnName": "syncPosition",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "dirty",
+            "columnName": "dirty",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "localRevision",
+            "columnName": "localRevision",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "rejectedRevision",
+            "columnName": "rejectedRevision",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "rejectedMaxRecordBytes",
+            "columnName": "rejectedMaxRecordBytes",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "rejectedMaxFileBytes",
+            "columnName": "rejectedMaxFileBytes",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "fileDescriptorJson",
+            "columnName": "fileDescriptorJson",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "remoteClipJson",
+            "columnName": "remoteClipJson",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_clips_deletedAtMs_pendingDeleteAtMs_isPinned_timestampMs",
+            "unique": false,
+            "columnNames": [
+              "deletedAtMs",
+              "pendingDeleteAtMs",
+              "isPinned",
+              "timestampMs"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_clips_deletedAtMs_pendingDeleteAtMs_isPinned_timestampMs` ON `${TABLE_NAME}` (`deletedAtMs`, `pendingDeleteAtMs`, `isPinned`, `timestampMs`)"
+          },
+          {
+            "name": "index_clips_dirty",
+            "unique": false,
+            "columnNames": [
+              "dirty"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_clips_dirty` ON `${TABLE_NAME}` (`dirty`)"
+          },
+          {
+            "name": "index_clips_syncAccountId_dirty",
+            "unique": false,
+            "columnNames": [
+              "syncAccountId",
+              "dirty"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_clips_syncAccountId_dirty` ON `${TABLE_NAME}` (`syncAccountId`, `dirty`)"
+          }
+        ]
+      },
+      {
+        "tableName": "snippets",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `syncAccountId` TEXT NOT NULL, `name` TEXT NOT NULL, `nameChangedAtMs` INTEGER NOT NULL, `keyword` TEXT, `keywordChangedAtMs` INTEGER NOT NULL, `text` TEXT NOT NULL, `textChangedAtMs` INTEGER NOT NULL, `createdAtMs` INTEGER NOT NULL, `deleted` INTEGER NOT NULL, `deletedChangedAtMs` INTEGER NOT NULL, `syncPosition` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "syncAccountId",
+            "columnName": "syncAccountId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "nameChangedAtMs",
+            "columnName": "nameChangedAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "keyword",
+            "columnName": "keyword",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "keywordChangedAtMs",
+            "columnName": "keywordChangedAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "text",
+            "columnName": "text",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "textChangedAtMs",
+            "columnName": "textChangedAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "createdAtMs",
+            "columnName": "createdAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "deleted",
+            "columnName": "deleted",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "deletedChangedAtMs",
+            "columnName": "deletedChangedAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "syncPosition",
+            "columnName": "syncPosition",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_snippets_syncAccountId_deleted_name",
+            "unique": false,
+            "columnNames": [
+              "syncAccountId",
+              "deleted",
+              "name"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_snippets_syncAccountId_deleted_name` ON `${TABLE_NAME}` (`syncAccountId`, `deleted`, `name`)"
+          }
+        ]
+      },
+      {
+        "tableName": "sync_devices",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`accountId` TEXT NOT NULL, `idHex` TEXT NOT NULL, `name` TEXT NOT NULL, `nameChangedAt` INTEGER NOT NULL, `platform` TEXT NOT NULL, `platformChangedAt` INTEGER NOT NULL, `requestHashBase64` TEXT, `requestHashChangedAt` INTEGER NOT NULL, `syncPosition` INTEGER NOT NULL, PRIMARY KEY(`accountId`, `idHex`))",
+        "fields": [
+          {
+            "fieldPath": "accountId",
+            "columnName": "accountId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "idHex",
+            "columnName": "idHex",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "nameChangedAt",
+            "columnName": "nameChangedAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "platform",
+            "columnName": "platform",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "platformChangedAt",
+            "columnName": "platformChangedAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "requestHashBase64",
+            "columnName": "requestHashBase64",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "requestHashChangedAt",
+            "columnName": "requestHashChangedAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "syncPosition",
+            "columnName": "syncPosition",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "accountId",
+            "idHex"
+          ]
+        }
+      },
+      {
+        "tableName": "staged_uploads",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`accountId` TEXT NOT NULL, `clipId` TEXT NOT NULL, `fieldName` TEXT NOT NULL, `contentSha256Hex` TEXT NOT NULL, `contentLength` INTEGER NOT NULL, `fileIdHex` TEXT NOT NULL, `descriptorJson` TEXT NOT NULL, `uploaded` INTEGER NOT NULL, PRIMARY KEY(`accountId`, `clipId`, `fieldName`))",
+        "fields": [
+          {
+            "fieldPath": "accountId",
+            "columnName": "accountId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "clipId",
+            "columnName": "clipId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "fieldName",
+            "columnName": "fieldName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "contentSha256Hex",
+            "columnName": "contentSha256Hex",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "contentLength",
+            "columnName": "contentLength",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "fileIdHex",
+            "columnName": "fileIdHex",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "descriptorJson",
+            "columnName": "descriptorJson",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "uploaded",
+            "columnName": "uploaded",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "accountId",
+            "clipId",
+            "fieldName"
+          ]
+        }
+      },
+      {
+        "tableName": "pending_file_removals",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`accountId` TEXT NOT NULL, `fileIdHex` TEXT NOT NULL, PRIMARY KEY(`accountId`, `fileIdHex`))",
+        "fields": [
+          {
+            "fieldPath": "accountId",
+            "columnName": "accountId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "fileIdHex",
+            "columnName": "fileIdHex",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "accountId",
+            "fileIdHex"
+          ]
+        }
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'f5bf7f2a7fa290d1dcf2d794630472df')"
+    ]
+  }
+}

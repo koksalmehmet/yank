@@ -1,8 +1,10 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 
-/// Manages the list of apps whose copies Yank never records.
 struct CaptureExclusionSection: View {
     var settings: SettingsManager = .shared
 
@@ -20,11 +22,6 @@ struct CaptureExclusionSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.md) {
-            Text("Add any app whose copies you never want Yank to record. Password managers installed on this Mac are suggested below.")
-                .font(.system(size: TypeScale.micro))
-                .foregroundColor(.yankTextTertiary)
-                .fixedSize(horizontal: false, vertical: true)
-
             if excluded.isEmpty {
                 HStack(spacing: Space.sm) {
                     Image(systemName: "hand.raised").foregroundColor(.yankTextTertiary)
@@ -34,8 +31,10 @@ struct CaptureExclusionSection: View {
                 .font(.system(size: TypeScale.caption))
                 .padding(.vertical, Space.xs)
             } else {
-                VStack(spacing: Space.xs) {
-                    ForEach(excluded, id: \.self) { bundleID in excludedRow(bundleID) }
+                VStack(spacing: 0) {
+                    ForEach(excluded, id: \.self) { bundleID in
+                        excludedRow(bundleID)
+                    }
                 }
             }
 
@@ -45,19 +44,20 @@ struct CaptureExclusionSection: View {
 
     private func excludedRow(_ bundleID: String) -> some View {
         HStack(spacing: Space.md) {
-            appIcon(for: bundleID).frame(width: 20, height: 20)
-                .accessibilityHidden(true)
             Text(appName(for: bundleID)).font(.system(size: TypeScale.body)).lineLimit(1)
             Spacer(minLength: Space.sm)
-            IconButton(systemName: "xmark.circle.fill",
-                       label: "Stop excluding \(appName(for: bundleID))") {
+            Button {
                 settings.setExclusion(bundleID: bundleID, enabled: false)
+            } label: {
+                Image(systemName: "xmark.circle.fill")
             }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Stop excluding \(appName(for: bundleID))")
         }
-        .padding(.horizontal, Space.md)
-        .padding(.vertical, Space.sm)
-        .background(Color.yankSurface, in: RoundedRectangle(cornerRadius: Radius.md))
-        .overlay(RoundedRectangle(cornerRadius: Radius.md).strokeBorder(Color.yankHairline, lineWidth: 0.5))
+        .padding(.vertical, Space.xs)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Color.yankHairline).frame(height: Hairline.width)
+        }
         .help(bundleID)
     }
 
@@ -71,25 +71,13 @@ struct CaptureExclusionSection: View {
             if !addableSuggestions.isEmpty { Divider() }
             Button("Browse…", action: addApp)
         } label: {
-            Label("Add app…", systemImage: "plus")
+            Label("Add App…", systemImage: "plus")
                 .font(.system(size: TypeScale.control, weight: .medium))
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
+        .controlSize(.large)
         .fixedSize()
-    }
-
-    @ViewBuilder
-    private func appIcon(for bundleID: String) -> some View {
-        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
-            Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
-                .resizable()
-                .interpolation(.high)
-        } else {
-            Image(systemName: "app.dashed")
-                .font(.system(size: TypeScale.body))
-                .foregroundColor(.yankTextTertiary)
-        }
     }
 
     private func isInstalled(_ bundleID: String) -> Bool {

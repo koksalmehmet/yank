@@ -1,12 +1,4 @@
-# XcodeGen spec — the source of truth for Yank.xcodeproj.
-# Regenerate after editing:  xcodegen generate
-#
-# Four targets share the platform-agnostic core in place (no module import, the
-# same no-duplication pattern the project has always used):
-#   Yank          macOS menu-bar app  (full core + Views + AppKit services)
-#   YankiOS       iOS app             (full core + iOS UI + CloudKit sync)
-#   YankKeyboard  iOS keyboard ext    (LEAN core — no CloudKit)
-#   YankShare     iOS share ext       (LEAN core — no CloudKit)
+# Regenerate Yank.xcodeproj with xcodegen generate after editing this file.
 
 name: Yank
 
@@ -23,37 +15,61 @@ settings:
     SWIFT_VERSION: "6.0"
     SWIFT_STRICT_CONCURRENCY: complete
     CODE_SIGN_STYLE: Automatic
-    MARKETING_VERSION: "1.5.0"
+    MARKETING_VERSION: "2.0.0"
     CURRENT_PROJECT_VERSION: "1"
-    APS_ENVIRONMENT: development
+    YANK_PREVIEW_BUILD: "NO"
     ICLOUD_CONTAINER_ENVIRONMENT: Development
   configs:
     Release:
-      APS_ENVIRONMENT: production
       ICLOUD_CONTAINER_ENVIRONMENT: Production
 
 targets:
 
-  # ---- macOS menu-bar app ---------------------------------------------------
   Yank:
     type: application
     platform: macOS
     deploymentTarget: "14.0"
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDevelopmentRegion: en
+        CFBundleIconFile: AppIcon
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSApplicationCategoryType: public.app-category.productivity
+        LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
+        LSUIElement: true
+        YankPreviewBuild: $(YANK_PREVIEW_BUILD)
+        NSAppleEventsUsageDescription: Yank uses Automation to list and run your shortcuts, list and switch browser tabs, empty the Trash, restart, shut down, or log out.
+        NSCalendarsFullAccessUsageDescription: Yank shows your upcoming meetings when you ask for them.
+        NSHumanReadableCopyright: Copyright © 2026 koksalmehmet. Licensed under AGPL-3.0.
+        NSPrincipalClass: NSApplication
+        NSRemindersFullAccessUsageDescription: Yank adds the reminders you type.
+        NSScreenCaptureUsageDescription: Yank uses Screen Recording to recognize text in a screen area you select and to capture a window you choose for Ask About the Screen. When Hide Secrets is off and you use a remote AI provider, that window image is sent to your configured provider.
+        CFBundleURLTypes:
+          - CFBundleURLName: com.thepatientzero.yank
+            CFBundleURLSchemes:
+              - yank
     sources:
       - AppDelegate.swift
       - YankApp.swift
-      - Shared
+      - path: Shared
+        excludes:
+          - UndoDeleteBanner.swift
       - Sources/YankCore
       - Sources/YankCloudKitSync
+      - Sources/YankSync
+      - Sources/YankServerSync
       - Services
       - Views
       - path: Privacy/Yank/PrivacyInfo.xcprivacy
       - path: Assets.xcassets
-    # Xcode 17 runs App Intents metadata extraction on application targets even
-    # when they do not declare shortcuts. An explicit system-framework link keeps
-    # that processor warning-free; only the iOS app currently defines an intent.
+    # App Intents metadata extraction expects an explicit framework link even without shortcuts.
     dependencies:
       - sdk: AppIntents.framework
+      - sdk: JavaScriptCore.framework
+      - sdk: Translation.framework
+        weak: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.thepatientzero.yank
@@ -61,26 +77,30 @@ targets:
         INFOPLIST_FILE: Info.plist
         GENERATE_INFOPLIST_FILE: NO
         CODE_SIGN_ENTITLEMENTS: Yank.entitlements
+        APS_ENVIRONMENT: development
         "CODE_SIGN_IDENTITY[sdk=macosx*]": Apple Development
         ENABLE_HARDENED_RUNTIME: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ARCHS: [arm64, x86_64]
         ONLY_ACTIVE_ARCH: NO
         COMBINE_HIDPI_IMAGES: YES
-        AUTOMATION_APPLE_EVENTS: NO
+        AUTOMATION_APPLE_EVENTS: YES
         ENABLE_RESOURCE_ACCESS_AUDIO_INPUT: NO
-        ENABLE_RESOURCE_ACCESS_CALENDARS: NO
+        ENABLE_RESOURCE_ACCESS_CALENDARS: YES
         ENABLE_RESOURCE_ACCESS_CAMERA: NO
         ENABLE_RESOURCE_ACCESS_CONTACTS: NO
         ENABLE_RESOURCE_ACCESS_LOCATION: NO
         ENABLE_RESOURCE_ACCESS_PHOTO_LIBRARY: NO
+      configs:
+        Release:
+          APS_ENVIRONMENT: production
 
-  # ---- iOS app: full core + CloudKit sync + Spotlight + App Intent ----------
   YankiOS:
     type: application
     platform: iOS
     deploymentTarget: "17.0"
     sources:
+      - Services/Log.swift
       - Shared/DesignScale.swift
       - Shared/ClipKind.swift
       - Shared/OCRService.swift
@@ -93,6 +113,11 @@ targets:
       - Shared/ThumbnailCache.swift
       - Shared/ClipPresentationCache.swift
       - Shared/SyncCopy.swift
+      - Shared/SyncDebugFixtures.swift
+      - Shared/ServerSyncAccountController.swift
+      - Shared/SyncCodeViews.swift
+      - Shared/SyncHeadersEditor.swift
+      - Shared/SyncSettingsChoices.swift
       - Shared/ClipActionCopy.swift
       - Shared/YankWordmark.swift
       - Shared/ClipSwatchPreview.swift
@@ -101,8 +126,15 @@ targets:
       - Shared/StorageUnavailableBanner.swift
       - Shared/HeldClipsNotice.swift
       - Shared/AppNotifications.swift
+      - Shared/ClipShareCore.swift
       - Sources/YankCore
       - Sources/YankCloudKitSync
+      - Sources/YankSync
+      - Sources/YankServerSync
+      - Services/LauncherLibraryDraft.swift
+      - Services/ClipSourceFile.swift
+      - Services/Log.swift
+      - Services/DebugSyncSettings.swift
       - iOS/AppGroupContainer.swift
       - iOS/AppGroupContext.swift
       - iOS/BackupExclusion.swift
@@ -121,26 +153,46 @@ targets:
       - iOS/HistoryEmptyStates.swift
       - iOS/HistorySupportViews.swift
       - iOS/SettingsView.swift
-      - iOS/WaitingClipsView.swift
+      - iOS/IOSSyncSettingsPage.swift
+      - iOS/IOSSyncFlows.swift
+      - iOS/IOSSyncControls.swift
+      - iOS/IOSPairingScanner.swift
+      - iOS/IOSDebugSyncActions.swift
+      - iOS/IOSSyncFixtures.swift
+      - iOS/IOSClipShareAction.swift
+      - iOS/ClipSourceIconView.swift
       - iOS/ClipRowView.swift
-      - iOS/ClipTileView.swift
       - iOS/ClipThumbnailView.swift
       - iOS/ClipDetailView.swift
       - iOS/ClipPeekView.swift
       - iOS/EmptyStateView.swift
       - iOS/IOSPrivacyCover.swift
+      - iOS/IOSAppLock.swift
       - iOS/ShareSheet.swift
       - iOS/CaptureClipIntent.swift
+      - iOS/Widgets/YankControlIntents.swift
       - Shared/SpotlightIndexer.swift
       - iOS/YankAppDelegate.swift
       - iOS/IOSAppRuntime.swift
+      - iOS/IOSLauncherLibraryStore.swift
+      - iOS/IOSLauncherLibraryReader.swift
+      - iOS/IOSLauncherLibraryView.swift
+      - iOS/IOSLauncherLibraryEditor.swift
+      - iOS/IOSLibraryFixture.swift
+      - iOS/IOSServerPush.swift
+      - iOS/PushKeychain.swift
       - path: Privacy/YankiOS/PrivacyInfo.xcprivacy
       - path: iOS/Assets.xcassets
     dependencies:
       - sdk: AppIntents.framework
+      - sdk: WidgetKit.framework
       - target: YankKeyboard
         embed: true
       - target: YankShare
+        embed: true
+      - target: YankNotificationService
+        embed: true
+      - target: YankWidgets
         embed: true
     settings:
       base:
@@ -151,22 +203,54 @@ targets:
         CODE_SIGN_ENTITLEMENTS: iOS/Yank-iOS.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "1,2"
+        APS_ENVIRONMENT: development
+        YANK_PUSH_RELAY_URL: ""
+      configs:
+        Release:
+          APS_ENVIRONMENT: production
 
-  # ---- iOS keyboard extension (lean core, no CloudKit) ----------------------
-  # The design tokens, ClipKind, and the iOS brand bridges are pulled in (in place,
-  # no module import — the project's no-duplication pattern) so the keyboard's rows
-  # and empty hint render in real Yank brand instead of system chrome.
+  YankNotificationService:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - iOS/NotificationService.swift
+      - iOS/PushKeychain.swift
+      - Sources/YankSync/AppleSyncPrimitives.swift
+      - Sources/YankSync/SyncPrimitives.swift
+      - Sources/YankSync/PushPayload.swift
+      - path: Privacy/Extensions/PrivacyInfo.xcprivacy
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.thepatientzero.yank.notification-service
+        PRODUCT_NAME: YankNotificationService
+        INFOPLIST_FILE: iOS/NotificationService-Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_ENTITLEMENTS: iOS/YankNotificationService.entitlements
+        TARGETED_DEVICE_FAMILY: "1,2"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+
+  # The keyboard reads the App Group projection without CloudKit access.
   YankKeyboard:
     type: app-extension
     platform: iOS
     deploymentTarget: "17.0"
     sources:
       - Sources/YankCore/ClipboardItem.swift
+      - Sources/YankCore/AppLockPolicy.swift
       - Sources/YankCore/ClipboardSearchIndex.swift
       - Sources/YankCore/ContentClassifier.swift
       - Sources/YankCore/KeyboardClipSearch.swift
       - Sources/YankCore/KeyboardHistoryProjection.swift
       - Sources/YankCore/KeyboardHistoryReader.swift
+      - Sources/YankCore/PinnedWidgetProjection.swift
+      - Sources/YankCore/LauncherCommand.swift
+      - Sources/YankCore/LauncherLibrary.swift
+      - Sources/YankCore/LauncherQuicklink.swift
+      - Sources/YankCore/LauncherSearchText.swift
+      - Sources/YankCore/LauncherSnippet.swift
+      - Sources/YankCore/LauncherSnippetTemplate.swift
       - Sources/YankCore/ShareCaptureInbox.swift
       - Sources/YankCore/SyncBlobPolicy.swift
       - Shared/DesignScale.swift
@@ -174,10 +258,13 @@ targets:
       - Shared/ClipKind.swift
       - Shared/ClipPresentationCache.swift
       - Shared/YankWordmark.swift
+      - Shared/Theme.swift
       - iOS/YankIOSDesignSystem.swift
+      - iOS/ClipSourceIconView.swift
       - iOS/AppGroupContainer.swift
       - iOS/KeyboardStatusView.swift
       - iOS/KeyboardViewController.swift
+      - iOS/IOSLauncherLibraryReader.swift
       - path: Privacy/Extensions/PrivacyInfo.xcprivacy
     dependencies:
       - sdk: AppIntents.framework
@@ -190,18 +277,17 @@ targets:
         CODE_SIGN_ENTITLEMENTS: iOS/Yank-iOS-Extension.entitlements
         TARGETED_DEVICE_FAMILY: "1,2"
 
-  # ---- iOS share extension (lean core, no CloudKit) -------------------------
-  # Same shared-token pull-in as the keyboard, so the post-save confirmation card
-  # reads as Yank (brand checkmark + wordmark + kind-aware excerpt).
   YankShare:
     type: app-extension
     platform: iOS
     deploymentTarget: "17.0"
     sources:
       - Sources/YankCore/ClipboardItem.swift
+      - Sources/YankCore/AppLockPolicy.swift
       - Sources/YankCore/ClipboardSearchIndex.swift
       - Sources/YankCore/ContentClassifier.swift
       - Sources/YankCore/KeyboardHistoryProjection.swift
+      - Sources/YankCore/PinnedWidgetProjection.swift
       - Sources/YankCore/PNGDownsampler.swift
       - Sources/YankCore/ShareCaptureInbox.swift
       - Sources/YankCore/ShareImageImportPolicy.swift
@@ -211,6 +297,7 @@ targets:
       - Shared/ClipKind.swift
       - Shared/ClipPresentationCache.swift
       - Shared/YankWordmark.swift
+      - Shared/Theme.swift
       - iOS/YankIOSDesignSystem.swift
       - iOS/AppGroupContainer.swift
       - iOS/ShareConfirmationView.swift
@@ -226,6 +313,49 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         CODE_SIGN_ENTITLEMENTS: iOS/Yank-iOS-Extension.entitlements
         TARGETED_DEVICE_FAMILY: "1,2"
+
+  # Widgets and controls read the App Group projection.
+  YankWidgets:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - Sources/YankCore/ClipboardItem.swift
+      - Sources/YankCore/AppLockPolicy.swift
+      - Sources/YankCore/ClipboardSearchIndex.swift
+      - Sources/YankCore/ContentClassifier.swift
+      - Sources/YankCore/KeyboardHistoryProjection.swift
+      - Sources/YankCore/KeyboardHistoryReader.swift
+      - Sources/YankCore/PinnedWidgetProjection.swift
+      - Sources/YankCore/ShareCaptureInbox.swift
+      - Sources/YankCore/SyncBlobPolicy.swift
+      - Shared/DesignScale.swift
+      - Shared/YankInk.swift
+      - Shared/ClipKind.swift
+      - Shared/ClipPresentationCache.swift
+      - Shared/YankWordmark.swift
+      - Shared/Theme.swift
+      - iOS/YankIOSDesignSystem.swift
+      - iOS/ClipSourceIconView.swift
+      - iOS/AppGroupContainer.swift
+      - iOS/Widgets/YankControlIntents.swift
+      - iOS/Widgets/PinnedClipsWidget.swift
+      - iOS/Widgets/YankControls.swift
+      - iOS/Widgets/YankWidgetBundle.swift
+      - path: Privacy/Extensions/PrivacyInfo.xcprivacy
+    dependencies:
+      - sdk: WidgetKit.framework
+      - sdk: AppIntents.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.thepatientzero.yank.widgets
+        PRODUCT_NAME: YankWidgets
+        INFOPLIST_FILE: iOS/Widgets/Widgets-Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_ENTITLEMENTS: iOS/Widgets/YankWidgets.entitlements
+        TARGETED_DEVICE_FAMILY: "1,2"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
 
   YankAppTests:
     type: bundle.unit-test

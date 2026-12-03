@@ -1,8 +1,10 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Foundation
 
 extension PasteboardAcknowledgementStore {
-    /// The store backed by the App Group defaults and the device boot time, or `nil` when the
-    /// App Group is unavailable (the acknowledgement then lives in memory only).
+    /// Without shared defaults, the pasteboard acknowledgement lives in memory only.
     static func live() -> PasteboardAcknowledgementStore? {
         guard let defaults = AppGroupContext.live()?.defaults else { return nil }
         return PasteboardAcknowledgementStore(defaults: defaults, readBootTime: SystemBootTime.read)

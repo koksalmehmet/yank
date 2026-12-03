@@ -1,6 +1,8 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Foundation
 
-/// Shared-container paths usable by extensions without touching UserDefaults.
 struct AppGroupContainer: Sendable {
     static let identifier = "group.com.thepatientzero.yank"
 
@@ -15,6 +17,18 @@ struct AppGroupContainer: Sendable {
 
     var keyboardProjectionURL: URL {
         url.appendingPathComponent(KeyboardHistoryProjection.filename)
+    }
+
+    var pinnedWidgetProjectionURL: URL {
+        url.appendingPathComponent(PinnedWidgetProjection.filename)
+    }
+
+    var appLockStateURL: URL {
+        url.appendingPathComponent(AppLockSharedState.filename)
+    }
+
+    var launcherLibraryDirectory: URL {
+        url.appendingPathComponent("LauncherLibrary", isDirectory: true)
     }
 
     var shareInbox: ShareCaptureInbox { ShareCaptureInbox(rootURL: url) }

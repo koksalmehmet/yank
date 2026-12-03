@@ -1,19 +1,16 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import AppKit
 import SwiftUI
 
-/// Owns the focused clip's preview / OCR / tag-input state and the async loading
-/// that backs it. Keeping it here lets `ClipDetailView` stay a pure renderer while
-/// the coordinator drives detail actions (add tag, save image, OCR) from its key monitor.
 @MainActor
 @Observable
 final class ClipDetailModel {
     var previewImage: NSImage?
     var chunkedText = ChunkedTextPaging()
     var isExtractingText = false
-    /// The clip whose last extraction found no usable text; cleared when focus moves or a new run starts.
     private(set) var noTextFoundItemID: UUID?
-    var itemSize: Int?
-    var showTagInput = false
     var tagInputText = ""
 
     private let store: ClipboardStore
@@ -21,7 +18,6 @@ final class ClipDetailModel {
     /// Identifies the extraction run whose result may still update the UI; `reset()` invalidates it.
     private var activeExtractionRun: UUID?
 
-    /// Shown (and announced) when text recognition returns nothing, including when it failed.
     static let noTextFoundMessage = "Couldn't read any text from this image."
 
     init(store: ClipboardStore) { self.store = store }
@@ -32,24 +28,16 @@ final class ClipDetailModel {
         isExtractingText = false
         noTextFoundItemID = nil
         activeExtractionRun = nil
-        itemSize = nil
-        showTagInput = false
-        tagInputText = ""
     }
 
-    /// Load the preview for the newly focused item (resets transient state first).
-    /// `beginTagInput` opens the tag field in the same step as the reset, before any await, so
-    /// the field exists on the first frame and a slow load can never open it for another clip.
-    func load(_ item: ClipboardItem?, beginTagInput: Bool = false) async {
+    func load(_ item: ClipboardItem?) async {
         reset()
-        showTagInput = beginTagInput
         guard let item = item else { return }
         chunkedText.begin(itemID: item.id)
-        itemSize = store.itemSize(for: item)
         switch item.type {
         case .image:
             let image = await loadImage(item)
-            // A late preview must not replace the newly focused clip's.
+            // Discard previews that return after focus changes.
             guard !Task.isCancelled, chunkedText.itemID == item.id else { return }
             previewImage = image
         case .text:
@@ -79,8 +67,6 @@ final class ClipDetailModel {
         await read(request, of: item)
     }
 
-    /// Reads one page off the main thread and hands it back; the paging state drops a page that
-    /// arrives after focus moved to another clip.
     private func read(_ request: ChunkedTextPaging.Request, of item: ClipboardItem) async {
         let textURL = store.blobURL(for: item)
         let page = await Task.detached(priority: .userInitiated) {
@@ -94,17 +80,20 @@ final class ClipDetailModel {
         chunkedText.apply(page, for: request.itemID, at: request.byteOffset)
     }
 
-    func extractText(from item: ClipboardItem) async {
-        // Convert on the main actor so only the Sendable CGImage crosses to the OCR task.
-        guard let cgImage = previewImage?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+    func extractTextFromClip(_ item: ClipboardItem) async {
+        guard let image = await loadImage(item), !Task.isCancelled,
+              let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+        await extractText(from: item, image: cgImage)
+    }
+
+    private func extractText(from item: ClipboardItem, image: CGImage) async {
         let run = UUID()
         activeExtractionRun = run
         isExtractingText = true
         noTextFoundItemID = nil
-        let text = await OCRService.shared.recognizeText(from: cgImage)
-        // Usable text is stored for the clip it was read from even if focus has moved on.
+        let text = await OCRService.shared.recognizeText(from: image)
+        // Store the text even if focus moved on; only the UI state below is skipped for a stale run.
         store.setOCRText(text, for: item)
-        // Focus moving to another clip reset this state already; a late result must not restore it.
         guard activeExtractionRun == run else { return }
         activeExtractionRun = nil
         isExtractingText = false
@@ -119,31 +108,23 @@ final class ClipDetailModel {
     }
 
     func saveImageToDisk(_ item: ClipboardItem) {
-        if let img = store.image(for: item) ?? previewImage { PasteController.saveImageToDisk(img) }
+        if let img = store.image(for: item) { PasteController.saveImageToDisk(img) }
+        else { Log.app.error("Could not load the clip image for export.") }
     }
 
-    func copyExtractedText(_ text: String) {
-        PasteController.copyTextToClipboard(text)
+    func copyExtractedText(_ text: String) -> Bool {
+        PasteController.copyTextToClipboard(text) != nil
     }
 
     // MARK: - Tag input
 
-    func beginAddTag() { showTagInput = true }
-
     func cancelTagInput() {
-        showTagInput = false
         tagInputText = ""
     }
 
     func commitTag(to item: ClipboardItem) {
         let normalized = TagNormalization.normalize(tagInputText)
         if !normalized.isEmpty { store.addTag(normalized, to: item) }
-        cancelTagInput()
-    }
-
-    func completeTag(for item: ClipboardItem) {
-        guard !tagInputText.isEmpty, let first = suggestions(for: item).first else { return }
-        store.addTag(first, to: item)
         cancelTagInput()
     }
 

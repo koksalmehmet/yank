@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Foundation
 
 /// When pin, bookmark and tags were each last changed by the user. Sync decides these three
@@ -38,6 +41,9 @@ public struct ClipboardItem: Identifiable, Codable, Hashable, Sendable {
 
     /// Stable item identity, shared across sync replicas.
     public let id: UUID
+    #if os(macOS)
+    var expiration: ClipExpiration?
+    #endif
     /// Primary content kind used for display, storage, and sync blob routing.
     public let type: ClipboardItemType
     /// Time the clip was last copied or reused, used for chronological ordering, sectioning and retention.
@@ -78,10 +84,8 @@ public struct ClipboardItem: Identifiable, Codable, Hashable, Sendable {
     /// protect from retention and stay in their own field so they never pollute the user's
     /// namespace. `aiEnrichedAt` records when enrichment ran and guards re-running.
     public var aiTags: [String] = []
-    /// Legacy on-device title retained only to decode and sync records from older releases.
-    /// Yank no longer generates, displays, or searches this metadata.
-    // TODO(v2): Remove aiTitle, the legacy title enrichment APIs, CloudKit mapping, and
-    // compatibility tests together in the next breaking history/sync migration.
+    /// Legacy on-device title kept only to decode and sync records from older releases.
+    /// Yank does not generate, display, or search this metadata.
     public var aiTitle: String?
     /// When on-device enrichment last ran; nil if it never has.
     public var aiEnrichedAt: Date?
@@ -96,8 +100,8 @@ public struct ClipboardItem: Identifiable, Codable, Hashable, Sendable {
     /// multi-MB blobs on every keystroke.
     public let searchIndex: String?
 
-    /// Per-field change times for pin, bookmark and tags. Nil means never recorded (every clip
-    /// before this existed); readers then treat each time as `modifiedAt`.
+    /// Per-field change times for pin, bookmark and tags. Nil means the record never stored them;
+    /// readers then treat each time as `modifiedAt`.
     public var annotationClocks: AnnotationClocks?
 
     /// Last-writer-wins sync clock.
@@ -143,7 +147,7 @@ public struct ClipboardItem: Identifiable, Codable, Hashable, Sendable {
         case annotationClocks
     }
 
-    /// Decodes a clip, giving every field a record from an older version lacks its default.
+    /// Decodes a clip, using the default for every field an older record omits.
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.id = try container.decode(UUID.self, forKey: .id)

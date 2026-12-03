@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
+#if canImport(Darwin)
 import Foundation
 
 /// Read-only keyboard view assembled from the host's bounded projection plus the small previews
@@ -91,3 +95,4 @@ struct KeyboardHistoryReader: Sendable {
         return merged
     }
 }
+#endif

@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
+#if canImport(Darwin)
 import Foundation
 
 /// Atomic, file-per-capture handoff from the share extension to the host app. The extension
@@ -446,3 +450,4 @@ private extension JSONDecoder {
         return decoder
     }
 }
+#endif

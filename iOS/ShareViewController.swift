@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import OSLog
 import SwiftUI
 import UIKit
@@ -8,7 +11,6 @@ final class ShareViewController: UIViewController {
     private let appGroup = AppGroupContainer.live()
 
     private static let confirmationDuration: Duration = .milliseconds(800)
-    /// Clips saved from one share. The rest are named on the card so they can be shared again.
     nonisolated static let maxClipsPerShare = 10
     private nonisolated static let log = Logger(subsystem: "com.thepatientzero.yank", category: "share")
 
@@ -43,9 +45,7 @@ final class ShareViewController: UIViewController {
         }
     }
 
-    /// One thing to save, numbered in the order shared. Text is read up front because it is small
-    /// and duplicates must be dropped before the limit applies; an image is read only when its turn
-    /// comes, one at a time, to stay inside the extension's memory limit.
+    /// Read text first to deduplicate before applying the limit. Decode images one at a time to bound memory.
     private enum ShareSlot {
         case text(String)
         case image(NSItemProvider)
@@ -66,7 +66,6 @@ final class ShareViewController: UIViewController {
         Task { await run() }
     }
 
-    /// The host closes the extension (for example a swipe down on the sheet) without the Done button.
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         finishDismissal()
@@ -130,7 +129,6 @@ final class ShareViewController: UIViewController {
         }
     }
 
-    /// Saves one slot and returns the short text the success card shows for it.
     private func save(_ slot: ShareSlot, in inbox: ShareCaptureInbox) async throws -> String {
         switch slot {
         case let .text(text):
@@ -164,7 +162,6 @@ final class ShareViewController: UIViewController {
         extensionContext?.completeRequest(returningItems: nil)
     }
 
-    /// Returns when the user taps Done or the host dismisses the extension, whichever comes first.
     private func waitForDismissal() async {
         guard !didDismiss else { return }
         await withCheckedContinuation { dismissalContinuation = $0 }
@@ -219,7 +216,6 @@ final class ShareViewController: UIViewController {
     private func chooseSlots(for item: NSExtensionItem) async -> [ShareSlot] {
         let providers = item.attachments ?? []
         let urlProviders = providers.filter(Self.isWebURL)
-        // A provider that offers a web URL is a URL, even if it also offers a text form of it.
         let textProviders = providers.filter { !Self.isWebURL($0) && Self.textCarrier(of: $0) != nil }
         let imageProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.image.identifier) }
 
@@ -269,7 +265,6 @@ final class ShareViewController: UIViewController {
         case richText(identifier: String)
     }
 
-    /// The most readable form a provider offers: plain text, then RTF. HTML is not parsed.
     private static func textCarrier(of provider: NSItemProvider) -> TextCarrier? {
         let types = provider.registeredTypeIdentifiers.compactMap { identifier in
             UTType(identifier).map { (identifier, $0) }
@@ -415,8 +410,7 @@ private extension ShareViewController {
         do {
             _ = try await Task.detached(priority: .userInitiated) {
                 let entry = try inbox.enqueue(text: text, sourceApp: "Share")
-                // The clip is already queued; a preview that cannot be written only means the
-                // keyboard shows it after the app imports it.
+                // A failed keyboard preview does not invalidate the queued clip.
                 do {
                     try inbox.publishKeyboardPreview(for: entry)
                 } catch {
@@ -491,7 +485,6 @@ private extension NSItemProvider {
         }
     }
 
-    /// Reads RTF bytes and returns their readable text. The bytes are never treated as UTF-8.
     @MainActor func loadRichTextString(forTypeIdentifier identifier: String) async throws -> String {
         try await withCheckedThrowingContinuation { continuation in
             _ = loadDataRepresentation(forTypeIdentifier: identifier) { data, error in

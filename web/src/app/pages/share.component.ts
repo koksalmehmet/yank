@@ -1,0 +1,384 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
+import { Component, OnDestroy, OnInit, ViewEncapsulation, inject, signal } from '@angular/core';
+import { ActivatedRoute } from '@angular/router';
+import { base64UrlDecode, base64UrlEncode, hexDecode, utf8Encode } from '../crypto/bytes';
+import { ShareKind, SharePayload, openShare } from '../crypto/protocol';
+import { formatByteSize } from '../models/sync.models';
+import { ServerConfigService, parseServerOrigin } from '../services/server-config.service';
+import { SyncApiService } from '../services/sync-api.service';
+
+type ShareViewState = 'loading' | 'gate' | 'content' | 'expired';
+
+interface ParsedShareTarget {
+  readonly serverOrigin: string;
+  readonly idHex: string;
+  readonly keyFragment: string;
+}
+
+function parseShareFragment(rawHash: string, fallbackServerOrigin: string | null): ParsedShareTarget | null {
+  const hash = rawHash.startsWith('#') ? rawHash.slice(1) : rawHash;
+  if (!hash) {
+    return null;
+  }
+  let body = hash;
+  if (body.startsWith('/s/')) {
+    body = body.slice('/s/'.length);
+  } else if (body.startsWith('s/')) {
+    body = body.slice('s/'.length);
+  } else if (body.startsWith('/s-legacy/')) {
+    const rest = body.slice('/s-legacy/'.length).split('/');
+    if (rest.length === 2 && fallbackServerOrigin) {
+      const idHex = rest[0].toLowerCase();
+      const keyFragment = rest[1];
+      if (/^[0-9a-f]{32}$/.test(idHex) && keyFragment) {
+        return { serverOrigin: fallbackServerOrigin, idHex, keyFragment };
+      }
+    }
+    return null;
+  }
+
+  const lastSlash = body.lastIndexOf('/');
+  if (lastSlash <= 0) {
+    return null;
+  }
+  const keyFragment = body.slice(lastSlash + 1);
+  const beforeKey = body.slice(0, lastSlash);
+  const secondLastSlash = beforeKey.lastIndexOf('/');
+  if (secondLastSlash <= 0) {
+    return null;
+  }
+  const idHex = beforeKey.slice(secondLastSlash + 1).toLowerCase();
+  const rawServer = beforeKey.slice(0, secondLastSlash);
+  if (!/^[0-9a-f]{32}$/.test(idHex) || !keyFragment || !rawServer) {
+    return null;
+  }
+  let decodedServer: string;
+  try {
+    decodedServer = decodeURIComponent(rawServer);
+  } catch {
+    return null;
+  }
+  const parsedServer = parseServerOrigin(decodedServer);
+  if (!parsedServer.ok) {
+    return null;
+  }
+  return { serverOrigin: parsedServer.origin, idHex, keyFragment };
+}
+
+@Component({
+  selector: 'yank-share',
+  standalone: true,
+  encapsulation: ViewEncapsulation.None,
+  template: `
+    <div class="share-page">
+      @if (state() === 'loading') {
+        <main class="share-main centered" aria-label="Loading share">
+          <p class="expired-note">Loading…</p>
+        </main>
+      } @else if (state() === 'gate') {
+        <main class="share-main centered" aria-label="One-time share">
+          <span class="expired-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M1.8 8s2.3-4.2 6.2-4.2S14.2 8 14.2 8s-2.3 4.2-6.2 4.2S1.8 8 1.8 8Z" />
+              <circle cx="8" cy="8" r="1.8" />
+            </svg>
+          </span>
+          <h1 class="expired-title">This link works once.</h1>
+          <div class="gate-action">
+            <button type="button" class="btn primary" [disabled]="opening()" (click)="openOneTime()">
+              {{ opening() ? 'Opening…' : 'Open' }}
+            </button>
+          </div>
+        </main>
+      } @else if (state() === 'content' && payload(); as item) {
+        <main class="share-main" [attr.aria-label]="shareLabel(item.kind)">
+          <div class="share-bar">
+            <span class="share-status">
+              @if (oneView()) {
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M1.8 8s2.3-4.2 6.2-4.2S14.2 8 14.2 8s-2.3 4.2-6.2 4.2S1.8 8 1.8 8Z" />
+                  <circle cx="8" cy="8" r="1.8" />
+                </svg>
+                <span>One-time view · Link used</span>
+              } @else {
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="8" cy="8" r="5.5" />
+                  <path d="M8 5v3.2l2 1.3" />
+                </svg>
+                <span>{{ expiryText() }}</span>
+              }
+            </span>
+            @if (item.kind === 'image') {
+              <button type="button" class="btn primary" (click)="downloadImage()">Download</button>
+            } @else if (item.kind === 'tool') {
+              <button type="button" class="btn primary" (click)="openInYank()">Open in Yank</button>
+            } @else {
+              <button type="button" class="btn primary" (click)="copyText()">
+                {{ copied() ? 'Copied' : 'Copy' }}
+              </button>
+            }
+          </div>
+
+          @if (item.kind === 'image' && imageUrl()) {
+            <div class="share-image-card">
+              <img [src]="imageUrl()!" [alt]="item.name ?? 'Shared image'" (load)="onImageLoad($event)" />
+              <div class="image-caption">
+                <strong>{{ item.name ?? 'image.png' }}</strong>
+                <span>{{ imageCaptionMeta() }}</span>
+              </div>
+            </div>
+          } @else if (item.kind === 'tool') {
+            <h1 class="share-tool-title">{{ item.name }}</h1>
+            <p class="share-tool-meta">Touches · {{ touchText(item.touches) }}</p>
+            <pre class="share-tool-code">{{ item.entry }}</pre>
+          } @else {
+            <div class="share-card">
+              <p class="share-text">{{ item.text ?? '' }}</p>
+            </div>
+          }
+        </main>
+      } @else {
+        <main class="share-main centered" aria-label="Share unavailable">
+          <span class="expired-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="8" cy="8" r="5.5" />
+              <path d="M8 5v3.2l2 1.3" />
+            </svg>
+          </span>
+          <h1 class="expired-title">Link no longer available</h1>
+          <p class="expired-note">This share expired or was already opened.</p>
+        </main>
+      }
+
+      <footer class="share-footer">
+        <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="var(--secondary)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M14.75 7H16a2.75 2.75 0 0 1 2.75 2.75V16A2.75 2.75 0 0 1 16 18.75H9.75A2.75 2.75 0 0 1 7 16v-1.25" />
+          <rect x="1.25" y="1.25" width="12" height="12" rx="3" />
+          <path d="M10 10 4.75 4.75m0 0h4m-4 0v4" stroke="var(--brand-arrow)" stroke-width="2" />
+        </svg>
+        <span>Shared with <span class="wordmark-inline">Yank<span class="dot">.</span></span></span>
+      </footer>
+    </div>
+  `,
+})
+export class ShareComponent implements OnInit, OnDestroy {
+  private readonly route = inject(ActivatedRoute);
+  private readonly api = inject(SyncApiService);
+  private readonly serverConfig = inject(ServerConfigService);
+
+  readonly state = signal<ShareViewState>('loading');
+  readonly oneView = signal(false);
+  readonly expiresAt = signal(0);
+  readonly opening = signal(false);
+  readonly payload = signal<SharePayload | null>(null);
+  readonly imageUrl = signal<string | null>(null);
+  readonly imageDimensions = signal<{ readonly width: number; readonly height: number } | null>(null);
+  readonly imageSizeBytes = signal(0);
+  readonly copied = signal(false);
+
+  private shareServerOrigin = '';
+  private shareIdHex = '';
+  private shareIdBytes: Uint8Array<ArrayBuffer> | null = null;
+  private shareKeyBytes: Uint8Array<ArrayBuffer> | null = null;
+
+  ngOnInit(): void {
+    void this.loadShare();
+  }
+
+  ngOnDestroy(): void {
+    const url = this.imageUrl();
+    if (url) {
+      URL.revokeObjectURL(url);
+    }
+    this.shareKeyBytes?.fill(0);
+  }
+
+  expiryText(): string {
+    const remainingSec = Math.max(0, this.expiresAt() - Math.floor(Date.now() / 1000));
+    if (remainingSec < 3600) {
+      const mins = Math.max(1, Math.ceil(remainingSec / 60));
+      return mins === 1 ? 'Expires in 1 minute' : `Expires in ${mins} minutes`;
+    }
+    if (remainingSec < 48 * 3600) {
+      const hours = Math.max(1, Math.round(remainingSec / 3600));
+      return hours === 1 ? 'Expires in 1 hour' : `Expires in ${hours} hours`;
+    }
+    const days = Math.max(1, Math.round(remainingSec / 86400));
+    return days === 1 ? 'Expires in 1 day' : `Expires in ${days} days`;
+  }
+
+  shareLabel(kind: ShareKind): string {
+    if (kind === 'image') {
+      return 'Shared image';
+    }
+    return kind === 'tool' ? 'Shared tool' : 'Shared clip';
+  }
+
+  touchText(touches: readonly string[] | undefined): string {
+    return touches && touches.length > 0 ? touches.join(', ') : 'None';
+  }
+
+  openInYank(): void {
+    const item = this.payload();
+    if (!item || item.kind !== 'tool') {
+      return;
+    }
+    const href = this.oneView()
+      ? `yank://import?payload=${base64UrlEncode(utf8Encode(this.toolPayload(item)))}`
+      : `yank://import?link=${encodeURIComponent(window.location.href)}`;
+    window.location.assign(href);
+  }
+
+  imageCaptionMeta(): string {
+    const dims = this.imageDimensions();
+    const size = formatByteSize(this.imageSizeBytes());
+    return dims ? `${dims.width} × ${dims.height} · ${size}` : size;
+  }
+
+  onImageLoad(event: Event): void {
+    const img = event.target as HTMLImageElement;
+    if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+      this.imageDimensions.set({ width: img.naturalWidth, height: img.naturalHeight });
+    }
+  }
+
+  async openOneTime(): Promise<void> {
+    if (this.opening() || !this.shareServerOrigin || !this.shareIdBytes || !this.shareKeyBytes) {
+      return;
+    }
+    this.opening.set(true);
+    try {
+      const ciphertextB64 = await this.api.openPublicShare(this.shareServerOrigin, this.shareIdHex);
+      await this.revealCiphertext(ciphertextB64);
+    } catch {
+      this.state.set('expired');
+    } finally {
+      this.opening.set(false);
+    }
+  }
+
+  async copyText(): Promise<void> {
+    const text = this.payload()?.text;
+    if (text === undefined) {
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      this.copied.set(true);
+      setTimeout(() => this.copied.set(false), 1500);
+    } catch (err) {
+      console.warn('Could not copy the shared text.', err);
+    }
+  }
+
+  downloadImage(): void {
+    const url = this.imageUrl();
+    const item = this.payload();
+    if (!url || !item) {
+      return;
+    }
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = item.name ?? 'shared-image.png';
+    anchor.click();
+  }
+
+  private toolPayload(item: SharePayload): string {
+    const body: {
+      v: 1;
+      kind: 'tool';
+      name?: string;
+      touches?: readonly string[];
+      manifest?: string;
+      entry?: string;
+    } = {
+      v: 1,
+      kind: 'tool',
+      name: item.name,
+      manifest: item.manifest,
+      entry: item.entry,
+    };
+    if (item.touches && item.touches.length > 0) {
+      body.touches = item.touches;
+    }
+    return JSON.stringify(body);
+  }
+
+  private async loadShare(): Promise<void> {
+    const target = this.resolveTarget();
+    if (!target) {
+      this.state.set('expired');
+      return;
+    }
+    try {
+      this.shareServerOrigin = target.serverOrigin;
+      this.shareIdHex = target.idHex;
+      this.shareIdBytes = hexDecode(target.idHex);
+      const key = base64UrlDecode(target.keyFragment);
+      if (key.byteLength !== 32) {
+        this.state.set('expired');
+        return;
+      }
+      this.shareKeyBytes = key;
+    } catch {
+      this.state.set('expired');
+      return;
+    }
+
+    try {
+      const info = await this.api.getPublicShare(this.shareServerOrigin, this.shareIdHex);
+      this.oneView.set(info.oneView);
+      this.expiresAt.set(info.expiresAt);
+      if (info.oneView) {
+        this.state.set('gate');
+        return;
+      }
+      if (!info.ciphertext) {
+        this.state.set('expired');
+        return;
+      }
+      await this.revealCiphertext(info.ciphertext);
+    } catch {
+      this.state.set('expired');
+    }
+  }
+
+  private resolveTarget(): ParsedShareTarget | null {
+    const fromHash = parseShareFragment(window.location.hash, this.serverConfig.origin());
+    if (fromHash) {
+      return fromHash;
+    }
+    const rawId = (this.route.snapshot.paramMap.get('id') ?? '').toLowerCase();
+    const fragment = window.location.hash.startsWith('#') ? window.location.hash.slice(1) : '';
+    const fallbackServer = this.serverConfig.origin();
+    if (/^[0-9a-f]{32}$/.test(rawId) && fragment && !fragment.includes('/') && fallbackServer) {
+      return { serverOrigin: fallbackServer, idHex: rawId, keyFragment: fragment };
+    }
+    return null;
+  }
+
+  private async revealCiphertext(ciphertextB64: string): Promise<void> {
+    if (!this.shareIdBytes || !this.shareKeyBytes) {
+      this.state.set('expired');
+      return;
+    }
+    const ct = base64UrlDecode(ciphertextB64);
+    const opened = await openShare(ct, this.shareIdBytes, this.shareKeyBytes);
+    if (opened.kind === 'image') {
+      if (!opened.data) {
+        this.state.set('expired');
+        return;
+      }
+      const bytes = base64UrlDecode(opened.data);
+      const mime = opened.mime && opened.mime.startsWith('image/') && !opened.mime.includes('svg') ? opened.mime : 'image/png';
+      const blob = new Blob([bytes], { type: mime });
+      const blobUrl = URL.createObjectURL(blob);
+      this.imageSizeBytes.set(bytes.byteLength);
+      this.imageUrl.set(blobUrl);
+    }
+    this.payload.set(opened);
+    this.state.set('content');
+  }
+}

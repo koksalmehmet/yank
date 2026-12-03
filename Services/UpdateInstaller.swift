@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import CryptoKit
 import Foundation
 
@@ -10,9 +13,7 @@ enum ShellQuoting {
     }
 }
 
-/// Runs an untyped-throwing system call and folds any failure into `UpdateError`: an error
-/// that is already an `UpdateError` is rethrown unchanged, anything else is wrapped in
-/// `.underlying` with the operation label so the install path can stay fully typed-throws.
+/// Preserve typed update errors and attach the operation label to other failures.
 @discardableResult
 private func mapUpdateError<T>(
     operation: String,
@@ -27,9 +28,7 @@ private func mapUpdateError<T>(
     }
 }
 
-/// The external commands the installer shells out to (extraction, codesign verification,
-/// Gatekeeper, chmod). Injected so each install gate can be tested without a signed archive or
-/// the machine's real Gatekeeper state; production always uses `.system`.
+/// The installer runs extraction, signature verification, Gatekeeper and chmod as external commands.
 struct UpdateProcessRunner: Sendable {
     private let execute: @Sendable (String, String, [String]) throws -> Void
 
@@ -37,7 +36,6 @@ struct UpdateProcessRunner: Sendable {
         self.execute = execute
     }
 
-    /// Launches the process, folding failures into `UpdateError` (see `mapUpdateError`).
     func run(_ name: String, _ executable: String, _ arguments: [String]) throws(UpdateError) {
         try mapUpdateError(operation: "Launching \(name)") {
             try execute(name, executable, arguments)
@@ -97,8 +95,7 @@ enum UpdateInstaller {
         stagingRootOverride: URL? = nil
     ) throws(UpdateError) -> StagedUpdate {
         let fileManager = FileManager.default
-        // Staging clears the whole root, so tests must be able to point it away from the
-        // real Application Support tree rather than deleting a user's pending update.
+        // Staging replaces the entire staging directory and requires a dedicated root.
         let updatesRoot = stagingRootOverride ?? stagingRootDirectory(fileManager: fileManager)
         try? fileManager.removeItem(at: updatesRoot)
 

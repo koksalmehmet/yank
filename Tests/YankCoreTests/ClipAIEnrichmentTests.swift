@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Testing
 import Foundation
 @testable import YankCore
@@ -42,7 +45,7 @@ import Foundation
         var item = ClipboardItem.text("nothing relevant here")
         item.aiTags = ["invoice"]
         item.aiTitle = "Quarterly budget summary"
-        #expect(item.matches("invoice"))   // tag found in free-text search
+        #expect(item.matches("invoice"))
         #expect(!item.matches("budget"))    // legacy titles are inactive metadata
         #expect(!item.isProtected)          // advisory — never blocks retention
     }
@@ -56,7 +59,7 @@ import Foundation
     }
 
     @Test func policySkipsShortTruncatedEnrichedAndNonText() {
-        let short = ClipboardItem.text("hi")   // below minTextLength
+        let short = ClipboardItem.text("hi")
         #expect(ClipEnrichmentPolicy.shouldEnrich(short, enabled: true) == false)
 
         let truncated = ClipboardItem.truncatedText(

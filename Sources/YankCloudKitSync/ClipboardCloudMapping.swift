@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Foundation
 import CloudKit
 import os
@@ -34,6 +37,7 @@ enum ClipboardCloudMapping {
         static let aiEnrichedAt = "aiEnrichedAt"
         /// End-to-end encrypted copy of the clip content, set through `encryptedValues`.
         static let encContent = "encContent"
+        static let encSource = "encSource"
     }
 
     /// Largest non-asset record size this build writes. CloudKit caps a record near 1 MB, and the
@@ -79,6 +83,8 @@ enum ClipboardCloudMapping {
         SyncedSettingsCloudMapping.Key.updatedAt
     ]
 
+    static let fullPullFieldKeys = pullFieldKeys + [Key.blob]
+
     /// CloudKit does not keep sub-millisecond `Date` precision, and rounding may differ by one
     /// millisecond between writer and reader.
     private static let contentStampToleranceMilliseconds: Int64 = 1
@@ -87,7 +93,7 @@ enum ClipboardCloudMapping {
     /// copy belongs to: a device that edits only the plain fields leaves it behind, which tells
     /// readers the plain fields are newer. `plainFields` lists content fields left out of the
     /// payload because the record would not fit, which readers take from the plain keys.
-    /// `plainRemoved` says the record no longer carries plain content, so a blank plain field is
+    /// `plainRemoved` says plain content is intentionally absent, so a blank plain field is
     /// not a removal. `omittedFields` lists derived fields left out of the payload because the
     /// record would not fit; they exist nowhere in the record. `annotationClocks` says when pin,
     /// bookmark and tags were each last changed, at full date precision; it is read only from a

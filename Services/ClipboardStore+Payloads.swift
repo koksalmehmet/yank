@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Foundation
 import AppKit
 import Observation
@@ -6,6 +9,7 @@ import Observation
 extension ClipboardStore {
     func image(for item: ClipboardItem) -> NSImage? {
         guard item.type == .image else { return nil }
+        if item.expiration != nil { return expiringClip(for: item)?.image.flatMap(NSImage.init(data:)) }
         return Self.image(at: blobURL(for: item))
     }
 
@@ -36,6 +40,7 @@ extension ClipboardStore {
     }
 
     func richArchiveAsync(for item: ClipboardItem) async -> PasteboardArchive? {
+        if item.expiration != nil { return expiringClip(for: item)?.archive }
         guard let url = blobStore.richArchiveURL(for: item) else { return nil }
         do {
             return try await ClipboardPayloadLoader.richArchive(for: item, blobURL: url)
@@ -45,8 +50,8 @@ extension ClipboardStore {
         }
     }
 
-    /// Load full text content from file (lazy loading for large text)
     func fullText(for item: ClipboardItem) -> String? {
+        guard canPaste(item) else { return nil }
         guard let filename = item.textFilename else { return item.textContent }
         guard let url = blobStore.textURL(filename: filename) else {
             return item.textContent
@@ -61,6 +66,7 @@ extension ClipboardStore {
     }
 
     func fullTextAsync(for item: ClipboardItem) async -> String? {
+        guard canPaste(item) else { return nil }
         let url = blobURL(for: item)
         do {
             return try await ClipboardPayloadLoader.fullText(for: item, blobURL: url)
@@ -74,6 +80,7 @@ extension ClipboardStore {
     /// Returns nil when there is nothing to paste, including when a file-backed clip's blob cannot
     /// be loaded; the stored preview is never used as a stand-in for the full text.
     func pasteAsTextContent(for item: ClipboardItem) async -> String? {
+        guard canPaste(item) else { return nil }
         switch item.type {
         case .image:
             return item.recognizedText
@@ -89,6 +96,7 @@ extension ClipboardStore {
     }
 
     func imagePNGDataAsync(for item: ClipboardItem) async -> Data? {
+        if item.expiration != nil { return expiringClip(for: item)?.image }
         do {
             return try await ClipboardPayloadLoader.imagePNGData(for: item, blobURL: blobURL(for: item))
         } catch {
@@ -97,7 +105,6 @@ extension ClipboardStore {
         }
     }
 
-    /// Load a chunk of text content, reading only what's necessary
     nonisolated static func textChunk(
         for item: ClipboardItem,
         textURL: URL?,
@@ -111,8 +118,8 @@ extension ClipboardStore {
         }
     }
 
-    /// Total size of an item, in bytes.
     func itemSize(for item: ClipboardItem) -> Int? {
+        if item.expiration != nil, item.type == .image { return expiringClip(for: item)?.image?.count }
         if let inline = item.inlineSizeBytes { return inline }
 
         switch item.type {
@@ -139,7 +146,6 @@ extension ClipboardStore {
     }
 }
 
-/// Failure modes for `ClipboardStore.exportImages(_:to:)`.
 enum ImageExportError: Error, LocalizedError {
     case missingBlob(itemID: UUID)
     case copyFailed(itemID: UUID, underlying: Error)

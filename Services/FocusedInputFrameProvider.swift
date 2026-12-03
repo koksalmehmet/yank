@@ -1,54 +1,52 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import AppKit
 // The Accessibility C types are not annotated Sendable; the compiler does not currently require this.
 @preconcurrency import ApplicationServices
 
-#if DEBUG
-enum DebugQuickPickerSimulation {
-    static let mouseAnchorArgument = "-YankDebugQuickPickerMouseAnchor"
-    static let pointerSettleDelay: TimeInterval = 0.8
-
-    static var mouseAnchorEnabled: Bool {
-        mouseAnchorEnabled(arguments: ProcessInfo.processInfo.arguments)
-    }
-
-    static func mouseAnchorEnabled(arguments: [String]) -> Bool {
-        arguments.contains(mouseAnchorArgument)
-    }
-}
-#endif
-
 @MainActor
 enum FocusedInputFrameProvider {
-    static func frame(preferredApp: NSRunningApplication?) -> NSRect? {
-        if let frame = accessibilityFrame(preferredApp: preferredApp) {
-            return frame
-        }
-        return pointerFrame(
-            at: NSEvent.mouseLocation,
-            screenFrames: NSScreen.screens.map(\.frame)
-        )
-    }
-
-    private static func accessibilityFrame(preferredApp: NSRunningApplication?) -> NSRect? {
+    static func caretFrame(preferredApp: NSRunningApplication?) -> NSRect? {
         guard AXIsProcessTrusted(),
               let app = usableApp(preferredApp ?? NSWorkspace.shared.frontmostApplication) else {
             return nil
         }
 
-        let appElement = AXUIElementCreateApplication(app.processIdentifier)
-        guard let focusedElement = elementAttribute(appElement, kAXFocusedUIElementAttribute as CFString) else {
+        guard let appElement = CaretLauncherTarget.application(pid: app.processIdentifier),
+              let focusedElement = elementAttribute(appElement, kAXFocusedUIElementAttribute as CFString),
+              CaretLauncherTarget.setMessagingTimeout(for: focusedElement) else {
             return nil
         }
 
-        if let caretFrame = selectedTextBounds(in: focusedElement) {
+        if let caretFrame = selectedTextBounds(in: focusedElement) ?? textElementFrame(focusedElement) {
             return appKitRect(fromTopLeftScreenRect: caretFrame)
         }
 
-        guard isTextEntryElement(focusedElement),
-              let frame = elementFrame(focusedElement) else {
+        return nil
+    }
+
+    private static let textRoles: Set<String> = [
+        kAXTextFieldRole as String, kAXTextAreaRole as String, kAXComboBoxRole as String, "AXSearchField"
+    ]
+    private static let singleLineHeight: CGFloat = 60
+    private static let lineHeight: CGFloat = 20
+
+    private static func textElementFrame(_ element: AXUIElement) -> NSRect? {
+        guard let role = stringAttribute(element, kAXRoleAttribute as CFString), textRoles.contains(role),
+              let positionValue = axValueAttribute(element, kAXPositionAttribute as CFString, type: .cgPoint),
+              let sizeValue = axValueAttribute(element, kAXSizeAttribute as CFString, type: .cgSize) else {
             return nil
         }
-        return appKitRect(fromTopLeftScreenRect: frame)
+        var position = CGPoint.zero
+        var size = CGSize.zero
+        guard AXValueGetValue(positionValue, .cgPoint, &position),
+              AXValueGetValue(sizeValue, .cgSize, &size),
+              size.width > 0, size.height > 0 else { return nil }
+        let frame = CGRect(origin: position, size: size)
+        guard isUsable(frame) else { return nil }
+        if size.height <= singleLineHeight { return frame }
+        return CGRect(x: position.x, y: position.y, width: size.width, height: lineHeight)
     }
 
     nonisolated static func pointerFrame(at location: NSPoint, screenFrames: [NSRect]) -> NSRect? {
@@ -74,6 +72,25 @@ enum FocusedInputFrameProvider {
             return nil
         }
 
+        var range = CFRange()
+        guard AXValueGetValue(rangeValue, .cfRange, &range) else { return nil }
+        if let bounds = textBounds(rangeValue, in: element), !isCollapsedAtOrigin(bounds) {
+            return bounds
+        }
+        guard range.length == 0, range.location > 0 else { return nil }
+        var previous = CFRange(location: range.location - 1, length: 1)
+        guard let previousValue = AXValueCreate(.cfRange, &previous),
+              let character = textBounds(previousValue, in: element), !isCollapsedAtOrigin(character) else {
+            return nil
+        }
+        return CGRect(x: character.maxX, y: character.minY, width: 0, height: character.height)
+    }
+
+    private static func isCollapsedAtOrigin(_ rect: CGRect) -> Bool {
+        rect.origin == .zero || (rect.width == 0 && rect.height == 0)
+    }
+
+    static func textBounds(_ rangeValue: AXValue, in element: AXUIElement) -> NSRect? {
         var boundsValue: CFTypeRef?
         let result = AXUIElementCopyParameterizedAttributeValue(
             element,
@@ -94,35 +111,7 @@ enum FocusedInputFrameProvider {
         return rect
     }
 
-    private static func elementFrame(_ element: AXUIElement) -> NSRect? {
-        guard let positionValue = axValueAttribute(element, kAXPositionAttribute as CFString, type: .cgPoint),
-              let sizeValue = axValueAttribute(element, kAXSizeAttribute as CFString, type: .cgSize) else {
-            return nil
-        }
-
-        var position = CGPoint.zero
-        var size = CGSize.zero
-        guard AXValueGetValue(positionValue, .cgPoint, &position),
-              AXValueGetValue(sizeValue, .cgSize, &size) else {
-            return nil
-        }
-
-        let rect = CGRect(origin: position, size: size)
-        guard isUsable(rect), rect.width > 0, rect.height > 0 else { return nil }
-        return rect
-    }
-
-    private static func isTextEntryElement(_ element: AXUIElement) -> Bool {
-        let role = stringAttribute(element, kAXRoleAttribute as CFString)
-        let subrole = stringAttribute(element, kAXSubroleAttribute as CFString)
-        return role == (kAXTextFieldRole as String)
-            || role == (kAXTextAreaRole as String)
-            || role == (kAXComboBoxRole as String)
-            || subrole == (kAXSearchFieldSubrole as String)
-            || subrole == (kAXSecureTextFieldSubrole as String)
-    }
-
-    private static func elementAttribute(_ element: AXUIElement, _ name: CFString) -> AXUIElement? {
+    static func elementAttribute(_ element: AXUIElement, _ name: CFString) -> AXUIElement? {
         guard let value = attribute(element, name),
               CFGetTypeID(value) == AXUIElementGetTypeID() else {
             return nil
@@ -130,7 +119,7 @@ enum FocusedInputFrameProvider {
         return (value as! AXUIElement)
     }
 
-    private static func axValueAttribute(
+    static func axValueAttribute(
         _ element: AXUIElement,
         _ name: CFString,
         type: AXValueType
@@ -144,8 +133,12 @@ enum FocusedInputFrameProvider {
         return axValue
     }
 
-    private static func stringAttribute(_ element: AXUIElement, _ name: CFString) -> String? {
+    static func stringAttribute(_ element: AXUIElement, _ name: CFString) -> String? {
         attribute(element, name) as? String
+    }
+
+    static func domClasses(of element: AXUIElement) -> [String] {
+        attribute(element, "AXDOMClassList" as CFString) as? [String] ?? []
     }
 
     private static func attribute(_ element: AXUIElement, _ name: CFString) -> CFTypeRef? {
@@ -156,7 +149,7 @@ enum FocusedInputFrameProvider {
     }
 
     private static func appKitRect(fromTopLeftScreenRect rect: NSRect) -> NSRect {
-        appKitRect(fromTopLeftScreenRect: rect, mainScreenFrame: NSScreen.main?.frame)
+        appKitRect(fromTopLeftScreenRect: rect, mainScreenFrame: NSScreen.screens.first?.frame)
     }
 
     nonisolated static func appKitRect(fromTopLeftScreenRect rect: NSRect, mainScreenFrame: NSRect?) -> NSRect {

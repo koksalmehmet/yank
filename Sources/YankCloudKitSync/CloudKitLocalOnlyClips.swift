@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Foundation
 #if SWIFT_PACKAGE
 import YankCore
@@ -7,7 +10,7 @@ import YankCore
 /// Device-local sync state, stored next to the other `cloudkit.*` keys; older builds ignore it,
 /// and a downgrade simply tries the clips again. An entry applies only to the exact version of
 /// the clip that was kept: any edit changes `modifiedAt` and puts the clip back in the queue.
-struct CloudKitLocalOnlyClips: Equatable {
+struct CloudKitLocalOnlyClips: Equatable, Sendable {
     static let currentVersion = 1
 
     private struct Entry: Codable, Equatable {

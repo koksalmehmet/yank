@@ -1,10 +1,15 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Cocoa
+import Observation
 
 @MainActor
 protocol PasteSequenceRuntime: AnyObject {
     var isCapturePaused: Bool { get }
     var isHotkeyAvailable: Bool { get }
     var isAccessibilityTrusted: Bool { get }
+    var isAppLocked: Bool { get }
     var shortcutLabel: String { get }
 
     func refreshAccessibilityPermission()
@@ -14,6 +19,10 @@ protocol PasteSequenceRuntime: AnyObject {
         _ text: String,
         previousApp: NSRunningApplication?
     ) async -> PasteDispatchResult
+}
+
+extension PasteSequenceRuntime {
+    var isAppLocked: Bool { false }
 }
 
 @MainActor
@@ -51,6 +60,11 @@ private final class LivePasteSequenceRuntime: PasteSequenceRuntime {
 
     var isAccessibilityTrusted: Bool { dependencies.axPermission.isTrusted }
 
+    var isAppLocked: Bool {
+        AppLockController.shared.checkIdleExpiry()
+        return AppLockController.shared.isLocked
+    }
+
     var shortcutLabel: String {
         let settings = dependencies.settings
         return "\(settings.hotkeyModifiers.displayString)\(keyCodeNames[settings.hotkeyKeyCode] ?? "?")"
@@ -72,11 +86,16 @@ private final class LivePasteSequenceRuntime: PasteSequenceRuntime {
         _ text: String,
         previousApp: NSRunningApplication?
     ) async -> PasteDispatchResult {
+        guard !isAppLocked else { return .cancelled }
         dependencies.axPermission.refresh()
         return await PasteController.pasteTextResult(
             text,
             isAccessibilityTrusted: dependencies.axPermission.isTrusted,
             previousApp: previousApp,
+            validateTarget: {
+                AppLockController.shared.checkIdleExpiry()
+                return !AppLockController.shared.isLocked
+            },
             focusSettleDelay: .milliseconds(50)
         )
     }
@@ -91,12 +110,13 @@ private final class LivePasteSequenceHUDFactory: PasteSequenceHUDFactory {
 
 /// Owns the process-local Paste Sequence lifecycle and its non-activating HUD.
 @MainActor
+@Observable
 final class PasteSequenceCoordinator {
     private struct OwnedDispatch {
         let id: UUID
         let lifecycleGeneration: UInt64
         let requestID: UUID
-        let task: Task<Void, Never>
+        let task: Task<Bool, Never>
     }
 
     private let runtime: any PasteSequenceRuntime
@@ -117,10 +137,12 @@ final class PasteSequenceCoordinator {
 
     var isActive: Bool { session.isActive }
     var itemCount: Int { session.occurrences.count }
+    var stackCount: Int { session.remainingCount }
     var pastedCount: Int { session.pastedCount }
     var hasOwnedDispatch: Bool { ownedDispatch != nil }
     var canRepeatPrevious: Bool {
-        session.isActive
+        !runtime.isAppLocked
+            && session.isActive
             && !session.isRequestInFlight
             && session.previousSuccessfulOccurrence != nil
     }
@@ -135,6 +157,7 @@ final class PasteSequenceCoordinator {
             hudFactory: LivePasteSequenceHUDFactory(),
             onActivityChanged: onActivityChanged
         )
+        dependencies.store.pasteSequenceCoordinator = self
     }
 
     init(
@@ -153,14 +176,21 @@ final class PasteSequenceCoordinator {
         self.onActivityChanged = onActivityChanged
     }
 
-    /// Returns true when the sequence consumed the global shortcut.
     func handleShortcut() -> Bool {
+        guard !runtime.isAppLocked else {
+            if session.isActive || stackCount > 0 { discard() }
+            return false
+        }
         guard session.isActive else { return false }
         pasteNext()
         return true
     }
 
     func toggle() {
+        guard !runtime.isAppLocked else {
+            if session.isActive || stackCount > 0 { discard() }
+            return
+        }
         if session.isActive {
             cancel()
         } else {
@@ -169,24 +199,36 @@ final class PasteSequenceCoordinator {
     }
 
     func start() {
+        guard !runtime.isAppLocked else {
+            if session.isActive || stackCount > 0 { discard() }
+            return
+        }
+        guard !session.isActive, checkPrerequisites() else { return }
+        beginCollection()
+    }
+
+    private func checkPrerequisites() -> Bool {
         guard !runtime.isCapturePaused else {
             showPrerequisite(.capturePaused)
-            return
+            return false
         }
         guard runtime.isHotkeyAvailable else {
             showPrerequisite(.hotkeyUnavailable)
-            return
+            return false
         }
         runtime.refreshAccessibilityPermission()
         guard runtime.isAccessibilityTrusted else {
             runtime.requestAccessibilityPermission()
             showPrerequisite(.accessibilityUnavailable)
-            return
+            return false
         }
 
+        return true
+    }
+
+    private func beginCollection() {
         graceTask?.cancel()
         graceTask = nil
-        guard !session.isActive else { return }
         invalidateOwnedDispatch()
         guard session.start(at: now()) else { return }
         runtime.setSequenceCollectionActive(true)
@@ -194,6 +236,58 @@ final class PasteSequenceCoordinator {
         hud?.announce("Paste sequence started. Copy text to add items.")
         resetTimeout()
         onActivityChanged()
+    }
+
+    func addToStack(_ text: String) -> Bool {
+        guard !runtime.isAppLocked else {
+            if session.isActive || stackCount > 0 { discard() }
+            return false
+        }
+        let currentDate = now()
+        _ = expireIfNeeded(at: currentDate)
+        let result = session.addToStack(text, at: currentDate)
+        guard case .accepted = result else {
+            if result == .itemLimitReached || result == .byteLimitReached { resetTimeout() }
+            return false
+        }
+        if session.isActive {
+            announceAddedItem()
+        } else {
+            invalidateOwnedDispatch()
+            graceTask?.cancel()
+            graceTask = nil
+            hud?.close()
+        }
+        resetTimeout()
+        return true
+    }
+
+    func pasteStack(previousApp: NSRunningApplication?) async -> Bool {
+        guard !runtime.isAppLocked else {
+            if session.isActive || stackCount > 0 { discard() }
+            return false
+        }
+        let currentDate = now()
+        guard !Task.isCancelled, !expireIfNeeded(at: currentDate),
+              stackCount > 0, !session.isRequestInFlight else { return false }
+        if session.phase == .staged {
+            guard checkPrerequisites() else { return false }
+            invalidateOwnedDispatch()
+            guard session.start(at: currentDate) else { return false }
+            onActivityChanged()
+        }
+        guard let task = pasteNext(previousApp: previousApp) else { return false }
+        return await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    func clearStack() -> Bool {
+        guard stackCount > 0 else { return false }
+        discard()
+        return true
     }
 
     func record(pasteboardGeneration: Int, text: String, capturedAt: Date) {
@@ -204,11 +298,7 @@ final class PasteSequenceCoordinator {
             capturedAt: capturedAt
         ) {
         case .accepted:
-            presentHUD()
-            let count = session.occurrences.count
-            hud?.announce(count == 1
-                ? "Added to paste sequence. One item."
-                : "Added to paste sequence. \(count) items.")
+            announceAddedItem()
             resetTimeout()
         case .itemLimitReached, .byteLimitReached:
             presentHUD(phase: .blocked(.capacityReached))
@@ -219,6 +309,12 @@ final class PasteSequenceCoordinator {
         case .inactive:
             break
         }
+    }
+
+    private func announceAddedItem() {
+        presentHUD()
+        let count = session.occurrences.count
+        hud?.announce(count == 1 ? "Added to paste sequence. One item." : "Added to paste sequence. \(count) items.")
     }
 
     func hotkeyRegistrationDidFail() {
@@ -241,8 +337,6 @@ final class PasteSequenceCoordinator {
         onActivityChanged()
     }
 
-    /// The HUD's Cancel button. A press that arrives after the sequence has ended, or a second
-    /// press, finds no active session and does nothing.
     private func cancelFromHUD() {
         guard session.isActive else { return }
         cancel()
@@ -269,24 +363,34 @@ final class PasteSequenceCoordinator {
         hud?.close()
     }
 
-    private func pasteNext() {
+    @discardableResult
+    private func pasteNext(previousApp: NSRunningApplication? = nil) -> Task<Bool, Never>? {
+        guard !runtime.isAppLocked else {
+            if session.isActive || stackCount > 0 { discard() }
+            return nil
+        }
         let currentDate = now()
-        guard !expireIfNeeded(at: currentDate) else { return }
+        guard !expireIfNeeded(at: currentDate) else { return nil }
         switch session.requestNext(at: currentDate) {
         case .ready(let request):
             runtime.setSequenceCollectionActive(false)
             presentHUD()
             resetTimeout()
-            dispatch(request, previousApp: nil)
+            return dispatch(request, previousApp: previousApp)
         case .empty:
             presentHUD()
             hud?.announce("Paste sequence is empty. Copy text to add an item.")
         case .busy, .unavailable:
             break
         }
+        return nil
     }
 
     func repeatPrevious(previousApp: NSRunningApplication? = nil) {
+        guard !runtime.isAppLocked else {
+            if session.isActive || stackCount > 0 { discard() }
+            return
+        }
         let currentDate = now()
         guard !expireIfNeeded(at: currentDate) else { return }
         switch session.requestRepeatPrevious(at: currentDate) {
@@ -299,29 +403,30 @@ final class PasteSequenceCoordinator {
         }
     }
 
+    @discardableResult
     private func dispatch(
         _ request: SequentialPasteSession.Request,
         previousApp: NSRunningApplication?
-    ) {
-        guard ownedDispatch == nil else { return }
+    ) -> Task<Bool, Never>? {
+        guard ownedDispatch == nil else { return nil }
         let dispatchID = UUID()
         let generation = lifecycleGeneration
         let runtime = runtime
         let task = Task { @MainActor [weak self, runtime] in
-            let result = await runtime.dispatchPaste(
-                request.occurrence.text,
-                previousApp: previousApp
-            )
+            let result: PasteDispatchResult = if Task.isCancelled {
+                .cancelled
+            } else {
+                await runtime.dispatchPaste(request.occurrence.text, previousApp: previousApp)
+            }
             guard let self,
-                  !Task.isCancelled,
                   self.lifecycleGeneration == generation,
                   self.ownedDispatch?.id == dispatchID,
                   self.ownedDispatch?.lifecycleGeneration == generation,
                   self.ownedDispatch?.requestID == request.id else {
-                return
+                return false
             }
             self.ownedDispatch = nil
-            self.resolve(request, result: result)
+            return self.resolve(request, result: result)
         }
         ownedDispatch = OwnedDispatch(
             id: dispatchID,
@@ -329,18 +434,23 @@ final class PasteSequenceCoordinator {
             requestID: request.id,
             task: task
         )
+        return task
     }
 
     private func resolve(
         _ request: SequentialPasteSession.Request,
         result: PasteDispatchResult
-    ) {
+    ) -> Bool {
         let resolution = session.resolve(
             requestID: request.id,
             outcome: requestOutcome(for: result),
             at: now()
         )
         handle(resolution)
+        switch resolution {
+        case .advanced, .completed, .repeated: return true
+        case .failed, .stale: return false
+        }
     }
 
     private func handle(_ resolution: SequentialPasteSession.ResolutionResult) {
@@ -392,7 +502,7 @@ final class PasteSequenceCoordinator {
 
     private func resetTimeout() {
         timeoutTask?.cancel()
-        guard session.isActive else { return }
+        guard session.isActive || session.phase == .staged else { return }
         let generation = lifecycleGeneration
         let sleep = sleep
         timeoutTask = Task { @MainActor [weak self, sleep] in
@@ -403,11 +513,8 @@ final class PasteSequenceCoordinator {
             }
             guard let self,
                   !Task.isCancelled,
-                  self.lifecycleGeneration == generation,
-                  self.session.expireIfNeeded(at: self.now()) else {
-                return
-            }
-            self.showExpired()
+                  self.lifecycleGeneration == generation else { return }
+            self.expireIfNeeded(at: self.now())
         }
     }
 
@@ -424,8 +531,14 @@ final class PasteSequenceCoordinator {
 
     @discardableResult
     private func expireIfNeeded(at date: Date) -> Bool {
+        let wasStaged = session.phase == .staged
         guard session.expireIfNeeded(at: date) else { return false }
-        showExpired()
+        if wasStaged {
+            timeoutTask?.cancel()
+            timeoutTask = nil
+        } else {
+            showExpired()
+        }
         return true
     }
 
@@ -454,7 +567,7 @@ private extension PasteSequenceCoordinator {
         let hud = ensureHUD()
         hud.state.phase = phase ?? hudPhase(for: session.phase)
         hud.state.canCancel = session.isActive
-        hud.state.itemCount = session.occurrences.count
+        hud.state.itemCount = itemCount
         hud.state.nextIndex = session.nextIndex
         hud.state.shortcut = shortcutLabel
         hud.show()
@@ -532,7 +645,7 @@ private extension PasteSequenceCoordinator {
 
     func hudPhase(for phase: SequentialPasteSession.Phase) -> PasteSequenceHUDPhase {
         switch phase {
-        case .idle, .collecting: return .collecting
+        case .idle, .staged, .collecting: return .collecting
         case .pasting: return .pasting
         case .blocked(let failure): return .blocked(hudProblem(for: failure))
         case .completed: return .completed

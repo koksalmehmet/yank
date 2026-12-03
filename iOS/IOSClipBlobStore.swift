@@ -1,14 +1,14 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Foundation
 
-/// Owns the iOS blob layout inside the App Group container (filename validation, containment,
-/// read/write/delete) — mirrors the macOS split with `ClipBlobStore`. A nil directory means the
-/// App Group is unresolved; every operation then fails closed instead of writing process-local.
+/// Fail closed when the App Group directory cannot be resolved.
 @MainActor
 struct IOSClipBlobStore {
     private let directory: URL?
 
-    /// Filenames named by history elements this build cannot read. No deletion path or sweep
-    /// removes them, even when a readable clip shares the same file.
+    /// Never delete a blob referenced by an unreadable history entry, even if a readable clip also references it.
     var protectedFilenames: Set<String> = []
 
     init(directory: URL?) {
@@ -37,8 +37,6 @@ struct IOSClipBlobStore {
 
     // MARK: - Writes
 
-    /// Returns the stored filename, or nil when the container is missing, the name would
-    /// escape the blobs directory, or the write failed.
     func saveText(_ text: String, filename: String? = nil) async -> String? {
         await save(
             Data(text.utf8),
@@ -82,8 +80,7 @@ struct IOSClipBlobStore {
         }
     }
 
-    /// Sync's blob write. Throws rather than returning nil: a failed synced blob must hold the
-    /// remote checkpoint back, not be silently skipped.
+    /// A failed synced blob write must hold back the remote checkpoint.
     func write(_ data: Data, reference: SyncBlobReference) async throws {
         guard let directory, let url = reference.containedURL(in: directory) else {
             throw SyncBlobStorage.Error.unsafeFilename
@@ -102,12 +99,11 @@ struct IOSClipBlobStore {
     func delete(_ references: [ClipboardBlobReference]) {
         guard let directory else { return }
         for reference in references where !protectedFilenames.contains(reference.filename) {
-            // Rich archives are macOS-only; iOS never writes one, so there is nothing to remove.
             let kind: SyncBlobKind
             switch reference.kind {
             case .image: kind = .image
             case .text: kind = .text
-            case .rich: continue
+            case .rich: kind = .rich
             }
             guard let url = SyncBlobPolicy.containedURL(
                 directory: directory,
@@ -120,9 +116,7 @@ struct IOSClipBlobStore {
 
     // MARK: - Launch sweep
 
-    /// Deletes every regular file in the blobs directory whose name isn't in `referenced` — a
-    /// crash between a durable write and its deferred blob deletion (or a staged pull write and
-    /// its rename) otherwise leaks the file forever. Returns the removed count; an unreadable listing no-ops.
+    /// Sweep unreferenced blobs left by interrupted saves or deletions.
     @discardableResult
     func sweepOrphans(referenced: Set<String>) -> Int {
         guard let directory,

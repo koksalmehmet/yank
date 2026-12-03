@@ -1,0 +1,696 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
+import { Injectable, inject } from '@angular/core';
+import { base64UrlEncode, toBuffer } from '../crypto/bytes';
+import {
+  ChangePage,
+  ClientGrant,
+  CreatedInboxToken,
+  GrantKind,
+  GrantScope,
+  InboxListItem,
+  InboxPage,
+  InboxToken,
+  InboxTokenKind,
+  LibraryChangesPage,
+  LibrarySummary,
+  PasskeyBeginResponse,
+  PasskeyListResponse,
+  PasskeyLoginFinishResponse,
+  PasskeySummary,
+  PublicShareInfo,
+  RecordListPage,
+  RemoteRecord,
+  ServerInfo,
+} from '../models/sync.models';
+import { GrantService, readTokenFields, type GrantUse } from './grant.service';
+import { OidcService } from './oidc.service';
+import { ServerConfigService } from './server-config.service';
+import { ApiError, readApiError, syncFetch } from './sync-http';
+
+export { ApiError } from './sync-http';
+
+export interface AccountAuth {
+  readonly serverOrigin: string;
+  readonly accountId: string;
+}
+
+@Injectable({ providedIn: 'root' })
+export class SyncApiService {
+  private readonly serverConfig = inject(ServerConfigService);
+  private readonly oidc = inject(OidcService);
+  private readonly grants = inject(GrantService);
+
+  private movedHandler: ((serverOrigin: string, accountId: string) => void) | null = null;
+  private oidcRequiredHandler: (() => void) | null = null;
+
+  setMovedHandler(handler: (serverOrigin: string, accountId: string) => void): void {
+    this.movedHandler = handler;
+  }
+
+  setOidcRequiredHandler(handler: () => void): void {
+    this.oidcRequiredHandler = handler;
+  }
+
+  async getInfo(): Promise<ServerInfo> {
+    return this.getInfoForServer(this.serverConfig.requireOrigin());
+  }
+
+  async getInfoForServer(serverOrigin: string): Promise<ServerInfo> {
+    return this.publicJson<ServerInfo>('GET', `${serverOrigin}/v1/info`, serverOrigin);
+  }
+
+  async listRecords(auth: AccountAuth, after?: string): Promise<RecordListPage> {
+    const params = new URLSearchParams();
+    if (after) {
+      params.set('after', after);
+    }
+    const query = params.toString();
+    return this.accountJson<RecordListPage>(auth, 'GET', query ? `/v1/records?${query}` : '/v1/records');
+  }
+
+  async getRecord(auth: AccountAuth, collection: string, id: string): Promise<RemoteRecord> {
+    return this.accountJson<RemoteRecord>(auth, 'GET', `/v1/records/${collection}/${id}`);
+  }
+
+  async putRecord(
+    auth: AccountAuth,
+    collection: string,
+    id: string,
+    writeSalt: Uint8Array,
+    ciphertext: Uint8Array,
+    basedOnPosition: number | null
+  ): Promise<number> {
+    const headers: Record<string, string> = {
+      'Yank-Salt': base64UrlEncode(writeSalt),
+      'Content-Type': 'application/octet-stream',
+    };
+    if (basedOnPosition === null) {
+      headers['If-None-Match'] = '*';
+    } else {
+      headers['If-Match'] = `"${basedOnPosition}"`;
+    }
+    const res = await this.accountJson<{ readonly position: number }>(auth, 'PUT', `/v1/records/${collection}/${id}`, {
+      headers,
+      body: toBuffer(ciphertext),
+    });
+    return res.position;
+  }
+
+  async getChanges(auth: AccountAuth, after: number, waitSeconds: number, signal?: AbortSignal): Promise<ChangePage> {
+    const params = new URLSearchParams({
+      after: String(after),
+      wait: String(waitSeconds),
+    });
+    return this.accountJson<ChangePage>(auth, 'GET', `/v1/changes?${params.toString()}`, { signal });
+  }
+
+  async getFile(auth: AccountAuth, fileIdHex: string): Promise<Uint8Array<ArrayBuffer>> {
+    const response = await this.accountFetch(auth, 'GET', `/v1/files/${fileIdHex}`, {}, 'use');
+    if (!response.ok) {
+      await this.fail(response, auth);
+    }
+    return new Uint8Array(await response.arrayBuffer());
+  }
+
+  async putFile(auth: AccountAuth, fileIdHex: string, storedBytes: Uint8Array): Promise<void> {
+    const response = await this.accountFetch(auth, 'PUT', `/v1/files/${fileIdHex}`, {
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: toBuffer(storedBytes),
+    }, 'use');
+    if (!response.ok) {
+      await this.fail(response, auth);
+    }
+  }
+
+  async deleteFile(auth: AccountAuth, fileIdHex: string): Promise<void> {
+    const response = await this.accountFetch(auth, 'DELETE', `/v1/files/${fileIdHex}`, {}, 'use');
+    if (!response.ok && response.status !== 404) {
+      await this.fail(response, auth);
+    }
+  }
+
+  async postPairingRequest(serverOrigin: string, pairingIdHex: string, message: Uint8Array): Promise<void> {
+    const origin = this.assertBoundOrigin(serverOrigin);
+    const response = await syncFetch(`${origin}/v1/pairing/request`, origin, {
+      method: 'POST',
+      headers: this.withOidcHeader({ 'Content-Type': 'application/json' }, origin),
+      body: JSON.stringify({ id: pairingIdHex, message: base64UrlEncode(message) }),
+    });
+    if (!response.ok) {
+      await this.fail(response, null);
+    }
+  }
+
+  async fetchPairingResponses(
+    serverOrigin: string,
+    pairingIdHex: string,
+    signal?: AbortSignal
+  ): Promise<readonly string[]> {
+    const origin = this.assertBoundOrigin(serverOrigin);
+    const res = await this.publicJson<{ readonly messages: readonly string[] }>(
+      'POST',
+      `${origin}/v1/pairing/fetch`,
+      origin,
+      {
+        headers: this.withOidcHeader({ 'Content-Type': 'application/json' }, origin),
+        body: JSON.stringify({ id: pairingIdHex, kind: 'response' }),
+        signal,
+      }
+    );
+    return res.messages;
+  }
+
+  async listGrants(auth: AccountAuth): Promise<readonly ClientGrant[]> {
+    const page = await this.accountJson<unknown>(auth, 'GET', '/v1/grants');
+    return parseGrantList(page);
+  }
+
+  async deleteGrant(auth: AccountAuth, grantId: string, mode: GrantUse = 'use'): Promise<void> {
+    if (!isHexId(grantId)) {
+      throw new Error('Invalid grant id');
+    }
+    const response = await this.accountFetch(auth, 'DELETE', `/v1/grants/${grantId}`, {}, mode);
+    if (!response.ok && response.status !== 404) {
+      await this.fail(response, auth);
+    }
+  }
+
+  async revokePresented(serverOrigin: string, grantId: string, accessToken: string): Promise<void> {
+    if (!isHexId(grantId)) {
+      throw new Error('Invalid grant id');
+    }
+    const response = await this.sendAccount(serverOrigin, 'DELETE', `/v1/grants/${grantId}`, '', {}, accessToken);
+    if (!response.ok && response.status !== 404) {
+      await this.fail(response, null);
+    }
+  }
+
+  async listPasskeys(auth: AccountAuth): Promise<PasskeyListResponse> {
+    return this.accountJson<PasskeyListResponse>(auth, 'GET', '/v1/web/passkeys');
+  }
+
+  async beginPasskeyRegister(auth: AccountAuth): Promise<PasskeyBeginResponse> {
+    return this.accountJson<PasskeyBeginResponse>(auth, 'POST', '/v1/web/passkeys/register/begin');
+  }
+
+  async finishPasskeyRegister(
+    auth: AccountAuth,
+    payload: {
+      readonly challengeId: string;
+      readonly name: string;
+      readonly hasPrf: boolean;
+      readonly prfSalt?: string;
+      readonly wrappedSeed?: string;
+      readonly credential: Record<string, unknown>;
+    }
+  ): Promise<PasskeySummary> {
+    return this.accountJson<PasskeySummary>(auth, 'POST', '/v1/web/passkeys/register/finish', {
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async updatePasskeySeed(auth: AccountAuth, passkeyId: string, prfSalt: string, wrappedSeed: string): Promise<void> {
+    const response = await this.accountFetch(auth, 'PUT', `/v1/web/passkeys/${passkeyId}/seed`, {
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prfSalt, wrappedSeed }),
+    }, 'use');
+    if (!response.ok) {
+      await this.fail(response, auth);
+    }
+  }
+
+  async deletePasskey(auth: AccountAuth, passkeyId: string): Promise<void> {
+    const response = await this.accountFetch(auth, 'DELETE', `/v1/web/passkeys/${passkeyId}`, {}, 'use');
+    if (!response.ok && response.status !== 404) {
+      await this.fail(response, auth);
+    }
+  }
+
+  async beginPasskeyLogin(serverOrigin: string): Promise<PasskeyBeginResponse> {
+    const origin = this.assertBoundOrigin(serverOrigin);
+    const response = await this.grants.exchange({
+      origin,
+      method: 'POST',
+      path: '/v1/web/passkeys/login/begin',
+      token: null,
+      nonceRoute: true,
+      sendOidc: true,
+    });
+    if (!response.ok) {
+      await this.fail(response, null);
+    }
+    let parsed: unknown;
+    try {
+      parsed = await response.json();
+    } catch {
+      throw new ApiError(response.status, 'bad-response');
+    }
+    if (!isRecord(parsed)) {
+      throw new ApiError(response.status, 'bad-response');
+    }
+    const challengeId = parsed['challengeId'];
+    const publicKey = parsed['publicKey'];
+    if (typeof challengeId !== 'string' || challengeId.length === 0 || !isRecord(publicKey)) {
+      throw new ApiError(response.status, 'bad-response');
+    }
+    return { challengeId, publicKey };
+  }
+
+  async finishPasskeyLogin(
+    serverOrigin: string,
+    payload: {
+      readonly challengeId: string;
+      readonly name: string;
+      readonly credential: Record<string, unknown>;
+    }
+  ): Promise<PasskeyLoginFinishResponse> {
+    const origin = this.assertBoundOrigin(serverOrigin);
+    const response = await this.grants.exchange({
+      origin,
+      method: 'POST',
+      path: '/v1/web/passkeys/login/finish',
+      body: JSON.stringify(payload),
+      contentType: 'application/json',
+      token: null,
+      nonceRoute: false,
+      sendOidc: true,
+      deadlineMs: 15_000,
+    });
+    if (!response.ok) {
+      await this.fail(response, null);
+    }
+    let parsed: unknown;
+    try {
+      parsed = await response.json();
+    } catch {
+      throw new ApiError(response.status, 'bad-response');
+    }
+    return parsePasskeyFinish(parsed);
+  }
+
+  async listInboxTokens(auth: AccountAuth): Promise<readonly InboxToken[]> {
+    const res = await this.accountJson<{ readonly tokens: readonly InboxToken[] }>(auth, 'GET', '/v1/inbox/tokens');
+    return res.tokens;
+  }
+
+  async createInboxToken(auth: AccountAuth, name: string, kind: InboxTokenKind): Promise<CreatedInboxToken> {
+    return this.accountJson<CreatedInboxToken>(auth, 'POST', '/v1/inbox/tokens', {
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, kind }),
+    });
+  }
+
+  async listInbox(auth: AccountAuth, after?: string): Promise<InboxPage> {
+    const params = new URLSearchParams();
+    if (after) {
+      params.set('after', after);
+    }
+    const query = params.toString();
+    const page = await this.accountJson<unknown>(auth, 'GET', query ? `/v1/inbox?${query}` : '/v1/inbox');
+    return parseInboxPage(page);
+  }
+
+  async deleteInboxItem(auth: AccountAuth, id: string): Promise<void> {
+    const response = await this.accountFetch(auth, 'DELETE', `/v1/inbox/${id}`, {}, 'use');
+    if (!response.ok && response.status !== 404) {
+      await this.fail(response, auth);
+    }
+  }
+
+  async deleteInboxToken(auth: AccountAuth, tokenId: string): Promise<void> {
+    const response = await this.accountFetch(auth, 'DELETE', `/v1/inbox/tokens/${tokenId}`, {}, 'use');
+    if (!response.ok && response.status !== 404) {
+      await this.fail(response, auth);
+    }
+  }
+
+  async createShare(
+    auth: AccountAuth,
+    idHex: string,
+    ciphertext: Uint8Array,
+    expiresAtSeconds: number,
+    oneView: boolean
+  ): Promise<string> {
+    const res = await this.accountJson<{ readonly id: string }>(auth, 'POST', '/v1/shares', {
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: idHex,
+        ciphertext: base64UrlEncode(ciphertext),
+        expiresAt: expiresAtSeconds,
+        oneView,
+      }),
+    });
+    return res.id;
+  }
+
+  async getPublicShare(serverOrigin: string, idHex: string): Promise<PublicShareInfo> {
+    return this.publicJson<PublicShareInfo>('GET', `${serverOrigin}/v1/shares/${idHex}`, serverOrigin);
+  }
+
+  async openPublicShare(serverOrigin: string, idHex: string): Promise<string> {
+    const res = await this.publicJson<{ readonly ciphertext: string }>(
+      'POST',
+      `${serverOrigin}/v1/shares/${idHex}/open`,
+      serverOrigin
+    );
+    return res.ciphertext;
+  }
+
+  async listLibraries(auth: AccountAuth): Promise<readonly LibrarySummary[]> {
+    const res = await this.accountJson<{ readonly libraries: readonly LibrarySummary[] }>(auth, 'GET', '/v1/libraries');
+    return res.libraries;
+  }
+
+  async getLibraryHistory(auth: AccountAuth, libraryId: string): Promise<unknown> {
+    return this.accountJson<unknown>(auth, 'GET', `/v1/libraries/${libraryId}/history`);
+  }
+
+  async getLibraryChanges(auth: AccountAuth, libraryId: string, after: number): Promise<LibraryChangesPage> {
+    const params = new URLSearchParams({ after: String(after) });
+    return this.accountJson<LibraryChangesPage>(auth, 'GET', `/v1/libraries/${libraryId}/changes?${params.toString()}`);
+  }
+
+  private assertBoundOrigin(expectedOrigin: string): string {
+    const current = this.serverConfig.requireOrigin();
+    if (current !== expectedOrigin) {
+      throw new Error('Sync server changed. Sign in again.');
+    }
+    return current;
+  }
+
+  private withOidcHeader(headers: Record<string, string>, targetOrigin: string): Record<string, string> {
+    const token = this.oidc.currentToken(targetOrigin);
+    if (!token) {
+      return headers;
+    }
+    return { ...headers, 'Yank-OIDC': token };
+  }
+
+  private async accountJson<T>(auth: AccountAuth, method: string, path: string, init?: RequestInit): Promise<T> {
+    const response = await this.accountFetch(auth, method, path, init ?? {}, 'use');
+    if (!response.ok) {
+      await this.fail(response, auth);
+    }
+    return (await response.json()) as T;
+  }
+
+  private async accountFetch(
+    auth: AccountAuth,
+    method: string,
+    pathAndQuery: string,
+    init: RequestInit,
+    mode: GrantUse
+  ): Promise<Response> {
+    const origin = this.assertBoundOrigin(auth.serverOrigin);
+    const { path, query } = splitQuery(pathAndQuery);
+    const token = await this.tokenOrMoved(origin, auth.accountId, null, mode);
+    const first = await this.sendAccount(origin, method, path, query, init, token);
+    if (first.status !== 401) {
+      return first;
+    }
+    const failure = await readApiError(first);
+    if (failure.code === 'oidc-required' || failure.code === 'invalid_dpop_proof') {
+      if (failure.code === 'oidc-required') {
+        this.oidcRequiredHandler?.();
+      }
+      throw failure;
+    }
+    const next = await this.tokenOrMoved(origin, auth.accountId, token, mode);
+    if (next === token) {
+      throw failure;
+    }
+    return this.sendAccount(origin, method, path, query, init, next);
+  }
+
+  private async tokenOrMoved(
+    origin: string,
+    accountId: string,
+    rejected: string | null,
+    mode: GrantUse
+  ): Promise<string> {
+    try {
+      return await this.grants.accessToken(origin, accountId, rejected, mode);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 410) {
+        this.movedHandler?.(origin, accountId);
+      }
+      if (err instanceof ApiError && err.status === 401 && err.code === 'oidc-required') {
+        this.oidcRequiredHandler?.();
+      }
+      throw err;
+    }
+  }
+
+  private async sendAccount(
+    origin: string,
+    method: string,
+    path: string,
+    query: string,
+    init: RequestInit,
+    token: string
+  ): Promise<Response> {
+    const proof = await this.grants.proofFor(origin, method, path, token);
+    const headers = headersFrom(init.headers);
+    headers['Authorization'] = `DPoP ${token}`;
+    headers['DPoP'] = proof;
+    const oidcToken = this.oidc.currentToken(origin);
+    if (oidcToken) {
+      headers['Yank-OIDC'] = oidcToken;
+    }
+    const suffix = query ? `?${query}` : '';
+    return syncFetch(`${origin}${path}${suffix}`, origin, {
+      ...init,
+      method,
+      headers,
+    });
+  }
+
+  private async publicJson<T>(method: string, url: string, expectedOrigin: string, init?: RequestInit): Promise<T> {
+    const response = await syncFetch(url, expectedOrigin, { ...init, method });
+    if (!response.ok) {
+      await this.fail(response, null);
+    }
+    return (await response.json()) as T;
+  }
+
+  private async fail(response: Response, account: AccountAuth | null): Promise<never> {
+    const error = await readApiError(response);
+    if (error.status === 401 && error.code === 'oidc-required') {
+      this.oidcRequiredHandler?.();
+    } else if (account && error.status === 410) {
+      this.movedHandler?.(account.serverOrigin, account.accountId);
+    }
+    throw error;
+  }
+}
+
+function splitQuery(pathAndQuery: string): { readonly path: string; readonly query: string } {
+  const mark = pathAndQuery.indexOf('?');
+  if (mark < 0) {
+    return { path: pathAndQuery, query: '' };
+  }
+  return { path: pathAndQuery.slice(0, mark), query: pathAndQuery.slice(mark + 1) };
+}
+
+function headersFrom(init: HeadersInit | undefined): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (!init) {
+    return headers;
+  }
+  if (init instanceof Headers) {
+    init.forEach((value, key) => {
+      headers[key] = value;
+    });
+    return headers;
+  }
+  if (Array.isArray(init)) {
+    for (const pair of init) {
+      headers[pair[0]] = pair[1];
+    }
+    return headers;
+  }
+  for (const key of Object.keys(init)) {
+    const value = init[key];
+    if (value !== undefined) {
+      headers[key] = value;
+    }
+  }
+  return headers;
+}
+
+function parseGrantList(value: unknown): ClientGrant[] {
+  if (!isRecord(value) || !Array.isArray(value['grants'])) {
+    throw new Error('Invalid grant list');
+  }
+  const grants: ClientGrant[] = [];
+  for (const entry of value['grants']) {
+    const grant = parseClientGrant(entry);
+    if (grant) {
+      grants.push(grant);
+    }
+  }
+  return grants;
+}
+
+function parseClientGrant(value: unknown): ClientGrant | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const id = value['id'];
+  const name = value['name'];
+  const kind = value['kind'];
+  const scope = value['scope'];
+  const createdAt = value['createdAt'];
+  const lastUsedAt = value['lastUsedAt'];
+  if (!isHexId(id) || typeof name !== 'string' || name.length === 0) {
+    return null;
+  }
+  if (kind !== 'app' && kind !== 'browser') {
+    return null;
+  }
+  if (scope !== 'account' && scope !== 'session') {
+    return null;
+  }
+  if (!isUnixTime(createdAt) || !isUnixTime(lastUsedAt)) {
+    return null;
+  }
+  const parsedKind: GrantKind = kind;
+  const parsedScope: GrantScope = scope;
+  return { id, name, kind: parsedKind, scope: parsedScope, createdAt, lastUsedAt };
+}
+
+function parsePasskeyFinish(value: unknown): PasskeyLoginFinishResponse {
+  if (!isRecord(value)) {
+    throw new ApiError(200, 'bad-response');
+  }
+  const status = value['status'];
+  if (status === 'pairing-required') {
+    const reason = value['reason'];
+    const accountId = value['accountId'];
+    const passkeyId = value['passkeyId'];
+    const credentialId = value['credentialId'];
+    const hasPrf = value['hasPrf'];
+    if (
+      (reason !== 'no-prf' && reason !== 'rotated' && reason !== 'unwrapped') ||
+      !isHexId(accountId) ||
+      !isHexId(passkeyId) ||
+      typeof credentialId !== 'string' ||
+      credentialId.length === 0 ||
+      typeof hasPrf !== 'boolean'
+    ) {
+      throw new ApiError(200, 'bad-response');
+    }
+    return { status, reason, accountId, passkeyId, credentialId, hasPrf };
+  }
+  if (status !== 'ok') {
+    throw new ApiError(200, 'bad-response');
+  }
+  const accountId = value['accountId'];
+  const passkeyId = value['passkeyId'];
+  const credentialId = value['credentialId'];
+  const prfSalt = value['prfSalt'];
+  const wrappedSeed = value['wrappedSeed'];
+  if (
+    !isHexId(accountId) ||
+    !isHexId(passkeyId) ||
+    typeof credentialId !== 'string' ||
+    credentialId.length === 0 ||
+    typeof prfSalt !== 'string' ||
+    prfSalt.length === 0 ||
+    typeof wrappedSeed !== 'string' ||
+    wrappedSeed.length === 0
+  ) {
+    throw new ApiError(200, 'bad-response');
+  }
+  const issued = readTokenFields(value, true);
+  if (!issued.refreshToken) {
+    throw new ApiError(200, 'bad-response');
+  }
+  return {
+    status,
+    accountId,
+    passkeyId,
+    credentialId,
+    prfSalt,
+    wrappedSeed,
+    accessToken: issued.accessToken,
+    refreshToken: issued.refreshToken,
+    expiresIn: issued.expiresIn,
+    grantId: issued.grantId,
+  };
+}
+
+function isHexId(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9a-f]{32}$/.test(value);
+}
+
+function isUnixTime(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function parseInboxPage(value: unknown): InboxPage {
+  if (!isRecord(value)) {
+    throw new Error('Invalid inbox page');
+  }
+  const itemsRaw = value['items'];
+  const next = value['next'];
+  const more = value['more'];
+  if (!Array.isArray(itemsRaw) || typeof next !== 'string' || typeof more !== 'boolean') {
+    throw new Error('Invalid inbox page');
+  }
+  const items: InboxListItem[] = [];
+  for (const entry of itemsRaw) {
+    const item = parseInboxListItem(entry);
+    if (!item) {
+      console.warn('Skipping an inbox listing entry that has no id.');
+      continue;
+    }
+    items.push(item);
+  }
+  return { items, next, more };
+}
+
+function parseInboxListItem(value: unknown): InboxListItem | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const id = value['id'];
+  const enc = value['enc'];
+  const ciphertext = value['ciphertext'];
+  const receivedAt = value['receivedAt'];
+  if (typeof id !== 'string' || id.length === 0 || typeof enc !== 'string' || typeof ciphertext !== 'string') {
+    return null;
+  }
+  if (typeof receivedAt !== 'number' || !Number.isFinite(receivedAt)) {
+    return null;
+  }
+  const item: InboxListItem = { id, enc, ciphertext, receivedAt };
+  const source = listedInboxField(value, 'source');
+  const kind = listedInboxField(value, 'kind');
+  if (source === undefined && kind === undefined) {
+    return item;
+  }
+  return {
+    ...item,
+    ...(source !== undefined ? { source } : {}),
+    ...(kind !== undefined ? { kind } : {}),
+  };
+}
+
+function listedInboxField(record: Record<string, unknown>, key: 'source' | 'kind'): string | undefined {
+  if (!Object.prototype.hasOwnProperty.call(record, key)) {
+    return undefined;
+  }
+  const value = record[key];
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  return typeof value === 'string' ? value : '';
+}

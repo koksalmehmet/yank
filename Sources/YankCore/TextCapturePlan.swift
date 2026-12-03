@@ -1,10 +1,13 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Foundation
 
 /// Pure capture decision for plain text clips: the AppKit watcher owns pasteboard access,
 /// this policy owns the CPU-heavy derived work (byte counting, previews, truncation, search
 /// index). Foundation-only, so it's testable in `YankCore` and reusable by future capture surfaces.
-struct TextCapturePlan: Equatable, Sendable {
-    enum Storage: Equatable, Sendable {
+public struct TextCapturePlan: Equatable, Sendable {
+    public enum Storage: Equatable, Sendable {
         case inline(String)
         case fileBacked(preview: String, fullText: String, originalSizeBytes: Int, searchIndex: String?)
         case truncated(preview: String, originalSizeBytes: Int)
@@ -20,11 +23,11 @@ struct TextCapturePlan: Equatable, Sendable {
     static let previewLength = 500
 
     let byteCount: Int
-    let storage: Storage
+    public let storage: Storage
 
     /// The capture policy both platforms use: the shared inline limit and preview length, and the
     /// blob ceiling above which text is truncated.
-    static func make(for text: String) -> TextCapturePlan {
+    public static func make(for text: String) -> TextCapturePlan {
         make(
             for: text,
             inlineLimit: inlineLimit,

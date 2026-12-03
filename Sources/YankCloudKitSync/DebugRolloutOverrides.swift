@@ -1,9 +1,12 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 #if DEBUG
 import Foundation
 import CloudKit
 import os
 
-/// Debug-only launch arguments that let the encryption rollout be proven without waiting days.
+/// Debug-only launch arguments that shorten the encryption rollout instead of waiting days.
 /// Each is read by presence, so a value of `0` counts as set. Compiled out of Release builds.
 enum DebugRolloutOverrides {
     private static func integer(_ name: String) -> Int? {
@@ -31,8 +34,8 @@ enum DebugRolloutOverrides {
     }
 }
 
-/// Makes every request against the devices zone fail, so the proof can show that a broken device
-/// registry never breaks clip sync. Requests for other zones pass through unchanged.
+/// Makes every request against the devices zone fail. Clip sync keeps running.
+/// Requests for other zones pass through unchanged.
 @MainActor
 final class DeviceZoneFailureInjectingDatabase: CloudKitDatabase {
     struct InjectedFailure: LocalizedError {
@@ -56,6 +59,10 @@ final class DeviceZoneFailureInjectingDatabase: CloudKitDatabase {
 
     func ensureSubscription(id subscriptionID: String) async throws {
         try await base.ensureSubscription(id: subscriptionID)
+    }
+
+    func fetchDatabaseChanges(since token: CKServerChangeToken?) async throws -> CloudKitDatabaseChanges? {
+        try await base.fetchDatabaseChanges(since: token)
     }
 
     func fetchZoneChanges(

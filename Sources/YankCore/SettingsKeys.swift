@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Foundation
 
 /// `UserDefaults` keys shared cross-process: macOS, iOS, and the iOS extensions (reading
@@ -16,10 +19,16 @@ enum SettingsKeys {
     /// carry an existing choice forward.
     static let legacyRetentionDays = "retentionDays"
     static let syncEnabled = "syncEnabled"
+    static let syncRoute = "syncRoute"
+    static let launcherAppSortOrder = "launcherAppSortOrder"
     /// Whether captured clips are pushed into system-wide Core Spotlight. Off by default:
     /// clipboard history can contain secrets, so system-wide indexing is opt-in.
     static let spotlightIndexing = "spotlightIndexing"
     /// iOS only, device-local (never synced): whether history storage is left in iPhone and iPad
     /// device backups. An absent key reads as off, so history is excluded unless the user opts in.
     static let includeHistoryInBackups = "includeHistoryInBackups"
+    static let hapticsEnabled = "hapticFeedbackEnabled"
+    /// Device-local (never synced): optional biometric/passcode lock for clip content. Off by default.
+    static let appLockEnabled = "appLockEnabled"
+    static let appLockTimeoutSeconds = "appLockTimeoutSeconds"
 }

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Foundation
 import Testing
 @testable import YankCore
@@ -34,6 +37,17 @@ import Testing
         #expect(!UpdateVersion.isNewer("1.2.0+build42", than: "1.2.0"))
         // Numeric leading segments still order even when a suffix is present.
         #expect(UpdateVersion.isNewer("1.3.0-beta", than: "1.2.0"))
+        #expect(!UpdateVersion.isNewer("2.0.0-preview.1", than: "2.0.0"))
+        #expect(!UpdateVersion.isNewer("2.0.0-preview.1", than: "2.0.0-preview.2"))
+    }
+
+    @Test func releaseOfTheSameVersionReplacesAPreviewBuild() {
+        #expect(UpdateVersion.isNewer("2.0.0", than: "2.0.0", currentIsPreview: true))
+        #expect(!UpdateVersion.isNewer("1.5.0", than: "2.0.0", currentIsPreview: true))
+        #expect(UpdateVersion.shouldOfferUpdate(
+            candidate: "2.0.0", current: "2.0.0", highestInstalled: "2.0.0", currentIsPreview: true))
+        #expect(UpdateVersion.stagedUpdateApplies(
+            stagedVersion: "2.0.0", currentVersion: "2.0.0", currentIsPreview: true, targetAppName: "Yank.app"))
     }
 
     @Test func malformedInputCollapsesToAllZero() {
@@ -85,8 +99,7 @@ import Testing
         #expect(!UpdateVersion.shouldOfferUpdate(candidate: "1.2.0", current: "1.1.0", highestInstalled: "1.4.0"))
         // A genuine upgrade past the floor is still offered.
         #expect(UpdateVersion.shouldOfferUpdate(candidate: "1.5.0", current: "1.1.0", highestInstalled: "1.4.0"))
-        // Re-installing exactly the floor is not offered (not strictly newer than current is fine,
-        // but equal-to-floor with current below floor is allowed only when strictly newer than current).
+        // Matching the floor is offered when the running version is older than the floor.
         #expect(UpdateVersion.shouldOfferUpdate(candidate: "1.4.0", current: "1.1.0", highestInstalled: "1.4.0"))
     }
 }

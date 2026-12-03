@@ -1,34 +1,49 @@
 // swift-tools-version:6.0
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import PackageDescription
 
-// YankCore — the platform-agnostic core shared by the macOS app and the iOS app.
-// It lives in the standard `Sources/YankCore` layout (NOT `path: "."`): with the
-// package root as the target path, llbuild's directory-structure scan recursively
-// stats the whole repo — following any symlink it finds (e.g. a DMG-staging
-// `Applications -> /Applications`) and ballooning its build database to tens of GB.
-// A dedicated source directory keeps that scan tiny and stable. The macOS/iOS Xcode
-// targets reference these same files in place via project.yml, so there's still no
-// duplication and no module import across the app/core boundary.
-//
-// The Xcode app target already builds this code with `SWIFT_VERSION = 6.0` and
-// complete strict concurrency. Pinning the package to the same mode makes
-// `swift test` enforce the identical concurrency rules, so the test target can't
-// pass under weaker checking than ships.
+// Keep package targets under Sources so llbuild does not scan unrelated files and symlinks.
 let package = Package(
     name: "YankCore",
     platforms: [.macOS(.v14), .iOS(.v17)],
     products: [
         .library(name: "YankCore", targets: ["YankCore"]),
-        .library(name: "YankCloudKitSync", targets: ["YankCloudKitSync"])
+        .library(name: "YankCloudKitSync", targets: ["YankCloudKitSync"]),
+        .library(name: "YankSync", targets: ["YankSync"]),
+        .library(name: "YankServerSync", targets: ["YankServerSync"]),
+        .executable(name: "yank-sync-selftest", targets: ["YankSyncSelfTest"])
     ],
     targets: [
         .target(
             name: "YankCore",
+            // An unconditional dependency keeps YankSync in YankServerSync's build order.
+            dependencies: ["YankSync"],
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
         .target(
             name: "YankCloudKitSync",
             dependencies: ["YankCore"],
+            swiftSettings: [.swiftLanguageMode(.v6)]
+        ),
+        .target(
+            name: "YankSync",
+            swiftSettings: [.swiftLanguageMode(.v6)],
+            linkerSettings: [
+                .linkedLibrary("bcrypt", .when(platforms: [.windows])),
+                .linkedLibrary("crypt32", .when(platforms: [.windows]))
+            ]
+        ),
+        .executableTarget(
+            name: "YankSyncSelfTest",
+            dependencies: ["YankSync"],
+            path: "Sources/YankSyncSelfTest",
+            swiftSettings: [.swiftLanguageMode(.v6)]
+        ),
+        .target(
+            name: "YankServerSync",
+            dependencies: ["YankCore", "YankSync"],
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
         .testTarget(
@@ -39,6 +54,11 @@ let package = Package(
         .testTarget(
             name: "YankCloudKitSyncTests",
             dependencies: ["YankCore", "YankCloudKitSync"],
+            swiftSettings: [.swiftLanguageMode(.v6)]
+        ),
+        .testTarget(
+            name: "YankSyncTests",
+            dependencies: ["YankSync"],
             swiftSettings: [.swiftLanguageMode(.v6)]
         )
     ]

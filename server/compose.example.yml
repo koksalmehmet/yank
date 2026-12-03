@@ -1,0 +1,22 @@
+services:
+  yank-sync:
+    build:
+      context: .
+    environment:
+      - YANK_SYNC_ENROL_TOKEN=${YANK_SYNC_ENROL_TOKEN:?set YANK_SYNC_ENROL_TOKEN before starting}
+      - YANK_SYNC_PUBLIC_ADDRESS=${YANK_SYNC_PUBLIC_ADDRESS:-http://127.0.0.1:8080}
+      - YANK_SYNC_RELAY_URL
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - yank-sync-data:/var/lib/yank-sync
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 25s
+    restart: unless-stopped
+
+volumes:
+  yank-sync-data:

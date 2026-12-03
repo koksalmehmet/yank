@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
+#if canImport(ImageIO) && canImport(UniformTypeIdentifiers)
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -44,3 +48,4 @@ enum PNGDownsampler {
         return data as Data
     }
 }
+#endif

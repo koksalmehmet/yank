@@ -1,5 +1,7 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Cocoa
-import SwiftUI
 import Observation
 import Darwin
 
@@ -7,9 +9,16 @@ import Darwin
 @Observable
 final class AppStatus {
     var hotkeyRegistrationFailed = false
-    /// The clip the next history window open should select and scroll to. Set by the controller
-    /// right before it shows the window, and cleared by the history view once it has used it.
-    var historyFocusClipID: UUID?
+    var launcherHotkeyRegistrationFailed = false
+    var serverSync: ServerSyncController?
+    var mcpServer: MCPServerController?
+    var hasServerSyncAccount: Bool {
+        switch serverSync?.accountStatus {
+        case .active, .changingKey: true
+        default: false
+        }
+    }
+    @ObservationIgnored var changeSyncRoute: ((SyncRoute) async -> Bool)?
 }
 
 struct CloudKitBackfillCommandOutcome: Equatable {
@@ -57,53 +66,75 @@ struct CloudKitBackfillCommandOutcome: Equatable {
     }
 }
 
-/// The composition root. It owns the shared clipboard state, accessibility permission,
-/// app status, menu-bar hub, and app-level lifecycle callbacks.
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private static let backfillArgument = "--cloudkit-backfill"
     private static let backfillDryRunArgument = "--cloudkit-backfill-dry-run"
 
     let settings = SettingsManager.shared
-    let axPermission = AccessibilityPermission()
+    let permissions = YankPermissions.shared
+    var axPermission: AccessibilityPermission { permissions.accessibility }
     let appStatus = AppStatus()
-    let clipboardStore = ClipboardStore(settings: SettingsManager.shared.captureSettings, deferHistoryLoad: true)
+    let clipboardStore = ClipboardStore(
+        settings: SettingsManager.shared.captureSettings,
+        deferHistoryLoad: true,
+        rememberClipSources: SettingsManager.shared.rememberClipSources
+    )
 
     private var clipboardController: ClipboardController?
     private var hub: HubController?
-    private var welcomeWindowController: WelcomeWindowController?
-    /// A Spotlight result tapped before the controller existed (cold start); opened right after it starts.
+    private var yankWindowController: YankWindowController?
+    private var pendingYankReopen = false
+    private var pendingToolImport: String?
+    private var pendingLibraryInvite: String?
+    #if DEBUG
+    private var noteFixture: FloatingNoteController?
+    #endif
+    /// Spotlight requests received during a cold launch wait for the clipboard controller.
     private var pendingSpotlightClipID: UUID?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if startCloudKitBackfillCommandIfRequested() {
+        if !DebugSyncSettings.usesFixture, startCloudKitBackfillCommandIfRequested() {
             return
         }
 
         NSApp.setActivationPolicy(.accessory)
+        installMainMenu()
 
-        // First touch of the singleton restores a staged update and posts a state change, so it
-        // happens before the hub exists and registers its observers.
-        UpdateService.shared.checkIfJustUpdated()
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-YankDebugNoteFixture") {
+            let note = FloatingNoteController(text: "Send the draft\nPick up the keys\nBook the train")
+            noteFixture = note
+            note.showWindow(nil)
+            return
+        }
+        #endif
 
+        // Restore staged update state before the hub registers its observers.
+        if !DebugSyncSettings.usesFixture {
+            settings.prepareYankWindowUpgrade()
+            clipboardStore.captureSettings = settings.captureSettings
+            clipboardStore.setRememberClipSources(settings.rememberClipSources)
+            UpdateService.shared.checkIfJustUpdated()
+        }
+
+        settings.applyLauncherAppearance()
+        AppLockController.shared.configure(enabled: settings.appLockEnabled, timeout: settings.appLockTimeout)
         let hub = HubController(footer: HubAppFooter(
             updateMenu: { UpdateService.shared.menuPresentation },
             updateAttention: { UpdateService.shared.state.attentionText },
             onUpdateAction: { UpdateService.shared.handleMenuAction($0) },
-            onRestart: { [weak self] in self?.restartOrFinishUpdate() },
             onQuit: { NSApplication.shared.terminate(nil) }
         ), settings: settings)
         self.hub = hub
 
-        // The saved history loads off the main thread. The controller (watcher, hotkeys, windows
-        // and sync) is built only afterwards, so nothing can capture, sync or show history over
-        // an unloaded store, and a push that arrives during the load is covered by the pull that
-        // starting the controller begins.
-        // Age retention waits for sync to read the synced settings when sync will run, so a stale
-        // local window never deletes clips the user chose to keep from another device.
-        clipboardStore.isRetentionHeldForSettings = settings.syncEnabled
-            && CloudContainerProvisioning.isProvisioned(for: ClipboardController.cloudContainerID)
-        Task { @MainActor in
+        // Load history before enabling capture or sync. When sync is available, wait for its settings before applying age retention.
+        clipboardStore.isRetentionHeldForSettings = !DebugSyncSettings.usesFixture
+            && (settings.syncRoute == .yourServer
+                || (settings.syncEnabled && CloudContainerProvisioning.isProvisioned(
+                    for: ClipboardController.cloudContainerID)))
+        Task { @MainActor [weak self] in
+            guard let self else { return }
             await clipboardStore.hydrate()
             let clipboard = ClipboardController(
                 dependencies: ClipboardDependencies(
@@ -112,52 +143,98 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     axPermission: axPermission,
                     appStatus: appStatus,
                     hub: hub,
-                    hotkeys: HotkeyRegistry()
+                    hotkeys: HotkeyRegistry(),
+                    openYankWindow: { [weak self] (place: YankSettingsPlace, setting: String?) in
+                        self?.openYankWindow(place, setting: setting)
+                    },
+                    recordRegisteredShortcut: { [weak self] (candidate: ShortcutCandidate) in
+                        self?.yankWindowController?.recordRegisteredShortcut(candidate) ?? false
+                    },
+                    launcherDidPresent: { [weak self] (launcher: LauncherWindowController) in
+                        self?.yankWindowController?.launcherDidPresent(launcher)
+                    }
                 )
             )
             clipboardController = clipboard
             clipboard.start()
-            if let clipID = pendingSpotlightClipID {
+            if let pendingToolImport {
+                clipboard.importSharedTool(pendingToolImport)
+                self.pendingToolImport = nil
+            }
+            if let pendingLibraryInvite {
+                openLibraryInvite(pendingLibraryInvite)
+                self.pendingLibraryInvite = nil
+            }
+            #if DEBUG
+            if let link = Self.argument(after: "-YankDebugImportTool") {
+                clipboard.importSharedTool(link)
+            }
+            #endif
+            defer {
+                pendingYankReopen = false
                 pendingSpotlightClipID = nil
+            }
+            #if DEBUG
+            if let place = DebugYankWindow.place {
+                openYankWindow(place, setting: DebugYankWindow.setting, previewFirstRun: DebugYankWindow.firstRun)
+                return
+            }
+            if DebugLauncherSimulation.opensAtLaunchAndStaysOpen { return }
+            #endif
+            if let clipID = pendingSpotlightClipID {
                 clipboard.showHistoryWindow(focusing: clipID)
+            }
+            if pendingYankReopen || (settings.pendingYankSetup != nil && pendingSpotlightClipID == nil) {
+                openYankWindow()
             }
         }
 
+        guard !DebugSyncSettings.usesFixture else { return }
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(3))
             UpdateService.shared.checkOnLaunchIfNeeded()
         }
         UpdateService.shared.startPeriodicChecks()
-
-        if !UserDefaults.standard.bool(forKey: "yankWelcomeSeen") {
-            Task { @MainActor in
-                try? await Task.sleep(for: .seconds(0.5))
-                self.showWelcomeWindow()
-            }
-        }
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
-        axPermission.refresh()
+        permissions.applicationDidBecomeActive()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        SyncRecoveryKeyPasteboard.clearIfCurrent()
         Self.terminate(store: clipboardStore, controller: clipboardController)
     }
 
-    /// Commits before tearing down sync so a delete pending its 10s auto-commit still mints a
-    /// tombstone and pushes, instead of silently resurrecting on next launch.
+    /// Commit pending deletes before tearing down sync so the tombstones can be pushed.
     static func terminate(store: ClipboardStore, controller: ClipboardController?) {
         store.commitPendingDeleteIfNeeded()
-        controller?.stop()
+        if let controller { controller.stop() }
+        else { store.discardExpiringClips(among: Set(store.expiringClips.map(\.item.id))) }
         store.flushPendingWrites()
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard let url = urls.first else { return }
+        if SyncAccountCoordinator.isSharedLibraryInviteURL(url) {
+            if clipboardController != nil {
+                openLibraryInvite(url.absoluteString)
+            } else {
+                pendingLibraryInvite = url.absoluteString
+            }
+            return
+        }
+        if let clipboardController {
+            clipboardController.importSharedTool(url.absoluteString)
+        } else {
+            pendingToolImport = url.absoluteString
+        }
     }
 
     func application(_ application: NSApplication, didReceiveRemoteNotification userInfo: [String: Any]) {
         clipboardController?.handleRemoteChange()
     }
 
-    /// A tap on a Spotlight result opens the history window on that clip.
     func application(
         _ application: NSApplication,
         continue userActivity: NSUserActivity,
@@ -176,20 +253,89 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Log.app.error("Could not register for remote notifications: \(error.localizedDescription, privacy: .public)")
     }
 
-    /// Reopening the app (e.g. from Finder) surfaces Settings — the recovery path when the
-    /// menu-bar icon is hidden, so the user is never stranded.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !settings.showMenuBarIcon {
-            clipboardController?.openSettings()
+        if clipboardController == nil {
+            pendingYankReopen = true
+        } else {
+            openYankWindow()
         }
-        return true
+        return false
     }
 
-    private func showWelcomeWindow() {
-        let syncAvailable = CloudContainerProvisioning.isProvisioned(for: ClipboardController.cloudContainerID)
-        let controller = WelcomeWindowController(axPermission: axPermission, syncAvailable: syncAvailable, store: clipboardStore, manager: settings)
-        controller.showWindow(nil)
-        welcomeWindowController = controller
+    #if DEBUG
+    private static func argument(after flag: String) -> String? {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: flag), arguments.indices.contains(index + 1) else { return nil }
+        let value = arguments[index + 1]
+        return value.hasPrefix("-") ? nil : value
+    }
+    #endif
+
+    @objc private func openSettingsFromMenu() {
+        openYankWindow()
+    }
+
+    @objc private func openAboutFromMenu() {
+        openYankWindow(.about)
+    }
+
+    private func installMainMenu() {
+        let main = NSMenu()
+        let app = NSMenu(title: "Yank")
+        let edit = NSMenu(title: "Edit")
+        for menu in [app, edit] {
+            let item = NSMenuItem(title: menu.title, action: nil, keyEquivalent: "")
+            main.addItem(item)
+            item.submenu = menu
+        }
+
+        app.addItem(withTitle: "About Yank", action: #selector(openAboutFromMenu), keyEquivalent: "").target = self
+        app.addItem(withTitle: "Settings…", action: #selector(openSettingsFromMenu), keyEquivalent: ",").target = self
+        app.addItem(.separator())
+        app.addItem(withTitle: "Hide Yank", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        app.addItem(.separator())
+        app.addItem(withTitle: "Quit Yank", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+
+        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        NSApp.mainMenu = main
+    }
+
+    private func openLibraryInvite(_ link: String) {
+        openYankWindow(.sync)
+        yankWindowController?.openJoinLibrary(link: link)
+    }
+
+    private func openYankWindow(_ place: YankSettingsPlace = .general, setting: String? = nil,
+                                previewFirstRun: Bool = false) {
+        if let yankWindowController {
+            yankWindowController.open(place, setting: setting, previewFirstRun: previewFirstRun)
+            return
+        }
+        guard let clipboardController, let launcher = clipboardController.launcherModel else {
+            pendingYankReopen = true
+            return
+        }
+        let model = YankWindowModel(
+            settings: settings, store: clipboardStore, status: appStatus, permissions: permissions, launcher: launcher,
+            clearHistory: { [weak self, weak clipboardController] in
+                guard let window = self?.yankWindowController?.window else { return }
+                clipboardController?.clearHistory(attachedTo: window)
+            },
+            installShortcuts: { [weak clipboardController] (launcher: ShortcutCandidate, clipboard: ShortcutCandidate) in
+                clipboardController?.installSetupShortcuts(launcher: launcher, clipboard: clipboard) ?? false
+            }
+        )
+        let controller = YankWindowController(model: model) { [weak self] in
+            self?.hub?.showFirstRunMenuHint()
+        }
+        yankWindowController = controller
+        controller.open(place, setting: setting, previewFirstRun: previewFirstRun)
     }
 
     // MARK: - One-time CloudKit recovery
@@ -200,7 +346,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard dryRun || arguments.contains(Self.backfillArgument) else { return false }
 
         NSApp.setActivationPolicy(.prohibited)
-        Task { @MainActor in
+        Task { @MainActor [weak self] in
+            guard let self else { return }
             await clipboardStore.hydrate()
             guard settings.syncEnabled else {
                 finishBackfillCommand(.prerequisiteFailure("sync-disabled"))
@@ -236,37 +383,4 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         try? FileHandle.standardOutput.synchronize()
     }
 
-    // MARK: - App-global footer actions (wired into the hub footer)
-
-    private static let restartDelaySeconds: TimeInterval = 0.4
-
-    private func restartOrFinishUpdate() {
-        if UpdateService.shared.finishStagedUpdateIfAvailable() { return }
-        restart()
-    }
-
-    private func restart() {
-        let appPath = Bundle.main.bundleURL.path
-        let launchScript = "sleep \(Self.restartDelaySeconds); /usr/bin/open \(ShellQuoting.quoted(appPath))"
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", launchScript]
-
-        do {
-            try process.run()
-            NSApplication.shared.terminate(nil)
-        } catch {
-            Log.app.error("Failed to restart Yank: \(error.localizedDescription)")
-            showRestartFailure()
-        }
-    }
-
-    private func showRestartFailure() {
-        let alert = NSAlert()
-        alert.messageText = "Could Not Restart Yank"
-        alert.informativeText = "Quit Yank and open it again from Finder."
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: "OK")
-        alert.runModal()
-    }
 }

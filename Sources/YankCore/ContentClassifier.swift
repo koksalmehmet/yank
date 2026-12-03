@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Foundation
 
 /// A platform-neutral colour result (0...1 channels), so the CSS-colour parsing can live
@@ -31,6 +34,38 @@ enum ContentClassifier {
         guard parts.count == 2, !parts[0].isEmpty,
               parts[1].contains("."), parts[1].last != "." else { return nil }
         return raw
+    }
+
+    static let oneTimeCodeSourceBundleIDs: Set<String> = ["com.apple.MobileSMS", "com.apple.mail", "com.apple.Passwords"]
+    private static let oneTimeCodeSourceNames: Set<String> = ["messages", "mail", "passwords"]
+    private static let yearRange = 1900...2099
+
+    static func isOneTimeCode(_ text: String, sourceBundleID: String?) -> Bool {
+        guard let sourceBundleID, oneTimeCodeSourceBundleIDs.contains(sourceBundleID) else { return false }
+        return looksLikeOneTimeCode(text)
+    }
+
+    static func isOneTimeCode(_ text: String, sourceApp: String?, resolvedSourceNames: Set<String> = []) -> Bool {
+        guard let sourceApp else { return false }
+        let normalized = sourceApp.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalized.isEmpty else { return false }
+        let folded = normalized.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+        let isCodeSource = oneTimeCodeSourceBundleIDs.contains { $0.caseInsensitiveCompare(normalized) == .orderedSame }
+            || oneTimeCodeSourceNames.contains(folded)
+            || resolvedSourceNames.contains(folded)
+        guard isCodeSource else { return false }
+        return looksLikeOneTimeCode(text)
+    }
+
+    private static func looksLikeOneTimeCode(_ text: String) -> Bool {
+        let code = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (4...8).contains(code.count),
+              code.unicodeScalars.allSatisfy(CharacterSet.decimalDigits.contains) else { return false }
+        if code.count == 4 {
+            let number = code.compactMap(\.wholeNumberValue).reduce(0) { $0 * 10 + $1 }
+            return !yearRange.contains(number)
+        }
+        return true
     }
 
     /// A phone-like token: optional `+`, then digits and separators, ≥7 digits, no letters.
@@ -125,7 +160,7 @@ enum ContentClassifier {
         }
     }
 
-    private static func hslToRGB(h: Double, s: Double, l: Double) -> (Double, Double, Double) {
+    static func hslToRGB(h: Double, s: Double, l: Double) -> (Double, Double, Double) {
         let h = h.truncatingRemainder(dividingBy: 360)
         let s = max(0, min(1, s)), l = max(0, min(1, l))
         if s == 0 { return (l, l, l) }

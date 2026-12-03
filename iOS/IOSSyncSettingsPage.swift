@@ -1,0 +1,1074 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
+import Accessibility
+import Observation
+import SwiftUI
+
+struct IOSSyncSettingsPage: View {
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @FocusState private var focusedField: ServerSyncSetupIssue.Field?
+
+    let store: ClipStore
+    let settings: IOSSettings
+    let runtime: IOSAppRuntime?
+
+    @State private var way = SyncWay.newAccount
+    @State private var address = ""
+    @State private var webClientAddress = ""
+    @State private var webClientError: String?
+    @State private var credential = ""
+    @State private var issue: ServerSyncSetupIssue?
+    @State private var rejoining = false
+    @State private var initialized = false
+    @State private var waitingExpanded = false
+    @State private var editingAddress = false
+    @State private var headersAddress: SyncServerAddress?
+    @State private var dialog = IOSSyncDialog()
+
+    private var server: ServerSyncController? { runtime?.serverSync }
+
+    private var route: SyncRoute {
+        #if DEBUG
+        if let fixtureState = dialog.fixtureState { return fixtureState.route }
+        #endif
+        return settings.syncRoute
+    }
+
+    private var isActive: Bool {
+        #if DEBUG
+        if let fixtureState = dialog.fixtureState { return fixtureState.connected }
+        #endif
+        if case .active = server?.accountStatus { return true }
+        if case .changingKey = server?.accountStatus { return true }
+        return false
+    }
+
+    private var isRemoved: Bool {
+        #if DEBUG
+        if let fixtureState = dialog.fixtureState { return fixtureState.removed }
+        #endif
+        if case .needsPairingAgain = server?.accountStatus { return true }
+        return false
+    }
+
+    private var busy: Bool { server?.isPerformingAction == true || runtime?.isChangingSyncRoute == true }
+
+    private var accountBusy: Bool {
+        busy || server?.isRestoring == true || (route == .yourServer && server?.acceptsActions == false)
+    }
+
+    private var serverRouteReady: Bool {
+        server?.isRestoring != true && server?.acceptsActions != false
+    }
+
+    private var storageError: String? {
+        if runtime?.serverSyncStorageError != nil ||
+            (route == .yourServer && runtime?.push.isAvailable == true && runtime?.push.storageUnavailable == true) {
+            return SyncCopy.secureStorageUnavailable
+        }
+        if settings.storageUnavailable && !DebugSyncSettings.usesFixture {
+            return "Sync storage is unavailable. Try again."
+        }
+        return nil
+    }
+
+    private var flow: IOSSyncFlow? {
+        #if DEBUG
+        if let fixtureState = dialog.fixtureState { return fixtureState.flow }
+        #endif
+        guard let server, route == .yourServer || dialog.pendingRoute != nil else {
+            return dialog.pendingRoute.map { _ in .switchRoute(route) }
+        }
+        if let key = server.recoveryKey {
+            return .recovery(address: server.serverAddress, key: key.text, afterKeyChange: server.recoveryKeyFromKeyChange)
+        }
+        if let change = server.keyChange { return .changeKey(change) }
+        if dialog.removing { return .removeDevice }
+        if let offer = server.pairingOffer {
+            return .addDevice(address: offer.address.text, code: offer.code,
+                              expires: Date(timeIntervalSince1970: Double(offer.expires)), now: nil,
+                              approved: server.pairingApproved)
+        }
+        if let pairing = server.pairingConfirmation {
+            return .join(code: pairing.text, expires: Date(timeIntervalSince1970: Double(pairing.expires)), now: nil)
+        }
+        return dialog.pendingRoute.map { _ in .switchRoute(route) }
+    }
+
+    var body: some View {
+        Form {
+            routeSection
+            switch route {
+            case .off:
+                EmptyView()
+            case .icloud:
+                iCloudSections
+            case .yourServer:
+                if isActive || (isRemoved && !rejoining) {
+                    connectedSections
+                } else {
+                    setupSections
+                }
+            }
+            if let error = dialog.routeError ?? (flow == nil ? server?.actionError : nil), error != storageError {
+                Section {
+                    errorText(error)
+                }
+            }
+        }
+        .navigationTitle("Sync")
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: Binding(
+            get: { headersAddress != nil },
+            set: { if !$0 { headersAddress = nil } }
+        )) {
+            if let server, let headersAddress {
+                SyncHeadersEditor(controller: server, address: headersAddress, close: { self.headersAddress = nil })
+            }
+        }
+        .fullScreenCover(isPresented: Binding(get: { flow != nil }, set: { _ in })) {
+            IOSSyncFlowHost { flowPage }
+        }
+        .fullScreenCover(isPresented: Binding(get: { dialog.scanning }, set: { dialog.scanning = $0 })) {
+            IOSPairingScanner(
+                preview: DebugSyncSettings.usesFixture, initiallyInvalid: scannerFixtureIsInvalid,
+                cancel: { dialog.scanning = false },
+                unavailable: {
+                    dialog.scanning = false
+                    dialog.scanUnavailable = true
+                },
+                scanned: applyScannedCode
+            )
+        }
+        .transaction { if reduceMotion { $0.disablesAnimations = true } }
+        .onAppear(perform: initializeForm)
+        .onChange(of: serverRouteReady) { _, ready in
+            if ready, let queuedRoute = dialog.queuedRoute { selectRoute(queuedRoute) }
+        }
+        .onChange(of: server?.serverAddress) { _, restored in
+            if let restored, !restored.isEmpty, !editingAddress, address.isEmpty { address = restored }
+        }
+        .onChange(of: server?.setupIssue) { _, next in
+            issue = next
+            if let next { focusedField = next.field }
+        }
+        .onChange(of: isActive) { wasActive, active in
+            if active {
+                credential = ""
+                rejoining = false
+                if !wasActive {
+                    IOSMotion.successFeedback(enabled: settings.hapticsEnabled)
+                }
+                Task { await server?.refreshInboxTokens() }
+            }
+        }
+        .onChange(of: server?.pairingApproved) { wasApproved, approved in
+            if approved == true && wasApproved != true {
+                IOSMotion.successFeedback(enabled: settings.hapticsEnabled)
+            }
+        }
+        .onChange(of: server?.pairingOffer?.code) { _, _ in dialog.confirmation = "" }
+        #if DEBUG
+        .onChange(of: debugAvailability, initial: true) { _, _ in runDebugActions() }
+        #endif
+    }
+
+    // MARK: - Route section
+
+    private var routeSection: some View {
+        Section {
+            Picker("Sync", selection: Binding(get: { route }, set: { selectRoute($0) })) {
+                ForEach(SyncRoute.allCases, id: \.self) { option in
+                    Text(option.label).tag(option)
+                }
+            }
+            .pickerStyle(.segmented)
+            .disabled(busy)
+
+            if let storageError, route == .yourServer || dialog.routeError == storageError {
+                errorText(storageError)
+            }
+        } footer: {
+            if route == .off {
+                Text(SyncCopy.routeOff)
+            }
+        }
+    }
+
+    // MARK: - iCloud sections
+
+    @ViewBuilder private var iCloudSections: some View {
+        Section {
+            switch iCloudStatus {
+            case .localOnly(let reason):
+                switch reason {
+                case .disabled: LabeledContent("Status", value: SyncCopy.disabled)
+                case .notProvisioned: LabeledContent("Status", value: SyncCopy.notProvisioned)
+                case .notAuthenticated: LabeledContent("Status", value: SyncCopy.signedOut)
+                }
+            case .syncing:
+                LabeledContent("Status", value: store.syncClipsReceived.map(SyncCopy.syncingWithCount) ?? SyncCopy.syncingHeadline)
+            case .healthy(let date):
+                TimelineView(.periodic(from: .now, by: 60)) { _ in
+                    LabeledContent("Status") {
+                        Label(iCloudSyncedText(date), systemImage: "checkmark.circle")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            case .failed(let message):
+                LabeledContent("Status") {
+                    Label(message, systemImage: "exclamationmark.circle")
+                        .foregroundStyle(Color.yankDanger)
+                }
+                if let hint = SyncCopy.pathHint(for: store.syncFailureKind) {
+                    Text(hint).font(.yank(.footnote)).foregroundStyle(.secondary)
+                }
+            }
+            waitingClipsRows
+        } footer: {
+            if let encryption = iCloudEncryption {
+                Text(SyncCopy.encryption(encryption))
+            }
+        }
+
+        Section {
+            switch iCloudStatus {
+            case .localOnly(.notAuthenticated):
+                Button(SyncCopy.openSettingsTitle, action: openSystemSettings)
+            case .failed:
+                ForEach(SyncCopy.actions(for: store.syncFailureKind), id: \.self) { action in
+                    Button(SyncCopy.title(for: action)) {
+                        switch action {
+                        case .openSettings: openSystemSettings()
+                        case .tryAgain: Task { await runtime?.retrySync() }
+                        }
+                    }
+                }
+            default:
+                Button(SyncCopy.syncNow, action: syncICloudNow)
+                    .disabled(!canSyncICloudNow)
+            }
+        }
+    }
+
+    // MARK: - Server setup sections
+
+    @ViewBuilder private var setupSections: some View {
+        Section("Account") {
+            Picker("Account", selection: Binding(get: { way }, set: { selectWay($0) })) {
+                ForEach(SyncWay.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .disabled(busy)
+
+            TextField("Server address", text: Binding(
+                get: { address },
+                set: { newValue in
+                    address = newValue
+                    persistAddressDraft()
+                }
+            ), prompt: Text("https://sync.example.com"))
+            .focused($focusedField, equals: .address)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .keyboardType(.URL)
+            .submitLabel(.go)
+            .onSubmit(submitFromField)
+            .disabled(busy)
+
+            if issue?.field == .address, let message = issue?.message {
+                errorText(message)
+            }
+
+            headersRow(for: address)
+
+            HStack {
+                if way == .newAccount {
+                    SecureField(way.fieldTitle, text: credentialEntryBinding)
+                        .focused($focusedField, equals: way.field)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.go)
+                        .onSubmit(submitFromField)
+                } else {
+                    TextField(way.fieldTitle, text: credentialEntryBinding)
+                        .focused($focusedField, equals: way.field)
+                        .font(.system(.body, design: .monospaced))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.go)
+                        .onSubmit(submitFromField)
+                }
+                if way == .joinWithCode {
+                    Button { openScanner() } label: {
+                        Image(systemName: "qrcode.viewfinder")
+                            .font(.yank(.title3))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.tint)
+                    .accessibilityLabel("Scan QR Code")
+                }
+            }
+            .disabled(busy)
+
+            if way == .joinWithCode && dialog.scanUnavailable {
+                Text(IOSPairingCamera.unavailableMessage)
+                    .font(.yank(.footnote))
+                    .foregroundStyle(.secondary)
+            }
+
+            if issue?.field == way.field, let message = issue?.message {
+                errorText(message)
+            }
+        }
+
+        Section {
+            Button(way.action, action: submit)
+                .frame(maxWidth: .infinity)
+                .disabled(accountBusy || (server == nil && !DebugSyncSettings.usesFixture))
+
+            if case .settingUp = server?.accountStatus {
+                Button("Cancel Setup", role: .destructive) {
+                    Task { _ = await server?.cancelSetup() }
+                }
+                .disabled(accountBusy)
+            }
+        }
+    }
+
+    private var credentialEntryBinding: Binding<String> {
+        Binding(get: { credential }, set: { newText in
+            guard newText != credential else { return }
+            if way != .newAccount {
+                let lines = newText.split(whereSeparator: \.isNewline)
+                let pasted = way == .useRecoveryKey && lines.count == 2
+                    && lines[0].hasPrefix("Yank recovery key for ") ? String(lines[1]) : newText
+                let additions = pasted.difference(from: credential).insertions.count
+                credential = additions > 1 || pasted != newText
+                    ? YankSyncPresentation.groupedCode(pasted) : pasted.uppercased()
+            } else {
+                credential = newText
+            }
+            clearIssue(for: way.field)
+        })
+    }
+
+    private func headersRow(for rawAddress: String) -> some View {
+        let address = try? ServerSyncSetupIssue.parseAddress(rawAddress)
+        return Button {
+            headersAddress = address
+        } label: {
+            LabeledContent("Headers") {
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .foregroundStyle(.primary)
+            .disabled(address == nil || server?.canEditRequestHeaders != true || accountBusy || server?.keyChange != nil)
+    }
+
+    // MARK: - Server connected sections
+
+    @ViewBuilder private var connectedSections: some View {
+        let status = connectionStatus
+        Section {
+            LabeledContent("Server") {
+                Text(displayedAddress)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .foregroundStyle(.secondary)
+            }
+            if !isRemoved {
+                headersRow(for: displayedAddress)
+                TextField("Web client address", text: Binding(
+                    get: { webClientAddress },
+                    set: { newValue in
+                        webClientAddress = newValue
+                        webClientError = nil
+                        let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if trimmed.isEmpty {
+                            _ = server?.setWebClientAddress("")
+                        } else if server?.setWebClientAddress(trimmed) == nil {
+                            webClientError = nil
+                        }
+                    }
+                ), prompt: Text("https://"))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+                .submitLabel(.done)
+                .onSubmit {
+                    webClientError = server?.setWebClientAddress(webClientAddress)
+                    if webClientError == nil, let saved = server?.webClientAddress {
+                        webClientAddress = saved
+                    }
+                }
+                if let webClientError {
+                    errorText(webClientError)
+                }
+            }
+            if isRemoved {
+                LabeledContent("Status") {
+                    Label("Removed from account", systemImage: "exclamationmark.circle")
+                        .foregroundStyle(Color.yankDanger)
+                }
+            } else {
+                LabeledContent("Status") {
+                    HStack(spacing: Space.xs) {
+                        if status.isProblem {
+                            Image(systemName: "exclamationmark.circle")
+                        } else if status.headline.hasPrefix("Synced") {
+                            Image(systemName: "checkmark.circle")
+                        }
+                        Text(status.reason ?? status.headline)
+                    }
+                    .foregroundStyle(status.isProblem ? Color.yankDanger : .secondary)
+                }
+            }
+        } footer: {
+            if isRemoved {
+                Text("Your clips are still on this iPhone.")
+            }
+        }
+
+        if isRemoved {
+            Section {
+                Button("Add This iPhone Again", action: rejoin)
+                    .disabled(busy)
+                Button("Turn Off Sync", role: .destructive, action: turnOff)
+                    .disabled(busy)
+            }
+        } else {
+            if !devices.isEmpty {
+                Section("Devices") {
+                    ForEach(devices) { device in
+                        LabeledContent(device.name, value: device.kind)
+                    }
+                }
+            }
+
+            if let push = runtime?.push, push.isAvailable {
+                Section {
+                    Toggle("Receive Sent Clips", isOn: Binding(
+                        get: { push.receivesClips },
+                        set: { enabled in Task { await push.setReceivesClips(enabled) } }
+                    ))
+                    .disabled(accountBusy || push.updatingPreference || !push.canReceiveClips)
+                }
+            }
+
+            if let server, !server.inboxTokens.isEmpty {
+                Section("Inbox") {
+                    ForEach(server.inboxTokens, id: \.id) { token in
+                        LabeledContent(token.name, value: token.kind.rawValue.capitalized)
+                    }
+                }
+            }
+
+            if hasWaitingClips {
+                Section {
+                    waitingClipsRows
+                }
+            }
+
+            Section {
+                Button(connectionStatus.isProblem ? SyncCopy.tryAgain : SyncCopy.syncNow, action: syncServerNow)
+                    .disabled(accountBusy)
+                Button("Add a Device", action: startPairing)
+                    .disabled(accountBusy)
+                Button("Remove a Device", role: .destructive, action: removeDevice)
+                    .disabled(accountBusy)
+            }
+        }
+    }
+
+    // MARK: - Waiting clips
+
+    private var hasWaitingClips: Bool {
+        if !store.visibleWaitingClips.isEmpty { return true }
+        #if DEBUG
+        if dialog.fixtureState?.fixture == .icloudWaiting { return true }
+        #endif
+        if let pending = store.pendingDeletion,
+           pending.items.contains(where: { item in store.waitingClips.contains { $0.id == item.id } }) {
+            return true
+        }
+        return false
+    }
+
+    @ViewBuilder private var waitingClipsRows: some View {
+        let entries = store.visibleWaitingClips
+        #if DEBUG
+        if dialog.fixtureState?.fixture == .icloudWaiting {
+            DisclosureGroup(SyncCopy.waitingCount(2), isExpanded: $waitingExpanded) {
+                waitingRow("Meeting notes, Friday 14 Nov",
+                           reason: "Its saved data is damaged and can’t be uploaded", keep: {}, delete: {})
+                waitingRow("Image", reason: "Its saved file is missing on this device", keep: {}, delete: {})
+                Button(SyncCopy.keepAllOnDevice) {}
+            }
+        }
+        #endif
+        if !entries.isEmpty {
+            DisclosureGroup(SyncCopy.waitingCount(entries.count), isExpanded: $waitingExpanded) {
+                ForEach(entries) { entry in
+                    waitingRow(entry.item.previewText, reason: SyncCopy.waitingReason(entry.clip.reason),
+                               keep: { runtime?.keepLocalOnly([entry.id]) }, delete: { store.delete(entry.item) })
+                }
+                if entries.count > 1 {
+                    Button(SyncCopy.keepAllOnDevice) { runtime?.keepLocalOnly(entries.map(\.id)) }
+                }
+            }
+        }
+        if let pending = store.pendingDeletion,
+           pending.items.contains(where: { item in store.waitingClips.contains { $0.id == item.id } }) {
+            HStack {
+                Text(PendingDeletePolicy.deletedMessage(count: pending.items.count))
+                Spacer()
+                Button("Undo") { store.undoPendingDelete() }
+            }
+            .font(.yank(.footnote))
+        }
+    }
+
+    private func waitingRow(
+        _ name: String,
+        reason: String,
+        keep: @escaping () -> Void,
+        delete: @escaping () -> Void
+    ) -> some View {
+        VStack(alignment: .leading, spacing: Space.sm) {
+            Text(name).font(.yank(.body)).lineLimit(1)
+            Text(reason).font(.yank(.footnote)).foregroundStyle(.secondary)
+            HStack(spacing: Space.md) {
+                Button(SyncCopy.keepOnDevice, action: keep)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                Button(SyncCopy.deleteWaitingClip, role: .destructive, action: delete)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+        }
+        .padding(.vertical, Space.xxs)
+    }
+
+    // MARK: - Flow page
+
+    @ViewBuilder private var flowPage: some View {
+        if let flow {
+            IOSSyncFlowPage(
+                flow: flow,
+                theme: settings.theme,
+                hapticsEnabled: settings.hapticsEnabled,
+                confirmation: Binding(get: { dialog.confirmation }, set: { dialog.confirmation = $0 }),
+                mismatch: pairingMismatch,
+                busy: accountBusy,
+                actionError: dialog.routeError ?? server?.actionError,
+                cancel: { cancel(flow) },
+                primary: { perform(flow) },
+                regenerate: regeneratePairing,
+                confirmationEdited: clearPairingMismatch
+            )
+            #if DEBUG
+            .onAppear { dialog.flowVisible = true }
+            .onDisappear { dialog.flowVisible = false }
+            #endif
+        }
+    }
+
+    // MARK: - Presentation helpers
+
+    private var pairingMismatch: Bool {
+        #if DEBUG
+        if let fixtureState = dialog.fixtureState { return fixtureState.mismatch }
+        #endif
+        return server?.pairingMismatch == true
+    }
+
+    private var displayedAddress: String {
+        #if DEBUG
+        if let fixtureState = dialog.fixtureState { return fixtureState.connectedAddress }
+        #endif
+        return server?.serverAddress ?? ""
+    }
+
+    private var connectionStatus: YankSyncPresentation.Status {
+        #if DEBUG
+        if let fixtureState = dialog.fixtureState { return fixtureState.status }
+        #endif
+        let status = YankSyncPresentation.status(server?.status ?? .idle, lastSynced: server?.lastSynced, now: .now)
+        if let message = server?.statusMessage, message == SyncCopy.inboxNeedsAnotherDevice, !status.isProblem {
+            return .init(status.headline, reason: message, isProblem: false)
+        }
+        if let message = server?.statusMessage, status.isProblem || message.hasPrefix("Some records") {
+            return .init(SyncCopy.problemHeadline, reason: message, isProblem: true)
+        }
+        return status
+    }
+
+    private struct Device: Identifiable {
+        let id: Data
+        let name: String
+        let platform: SyncDevicePlatform
+
+        var kind: String {
+            switch platform {
+            case .macOS: "Mac"
+            case .iOS: "iPhone"
+            case .windows: "Windows"
+            case .android: "Android"
+            case .linux: "Linux"
+            case .web: "Browser"
+            case .other(let raw): raw.isEmpty ? "Device" : raw
+            }
+        }
+    }
+
+    private var devices: [Device] {
+        #if DEBUG
+        if let fixtureState = dialog.fixtureState {
+            return [
+                Device(id: Data([0]), name: "This Mac", platform: .macOS),
+                Device(id: Data([1]), name: "Deniz’s iPhone", platform: .iOS),
+                Device(id: Data([2]), name: fixtureState.otherDeviceName, platform: .windows)
+            ]
+        }
+        #endif
+        guard let server else { return [] }
+        return server.devices.sorted {
+            if $0.id == server.deviceID { return $1.id != server.deviceID }
+            if $1.id == server.deviceID { return false }
+            return $0.name.value.localizedStandardCompare($1.name.value) == .orderedAscending
+        }.map {
+            Device(id: $0.id, name: $0.id == server.deviceID ? "This iPhone" : $0.name.value, platform: $0.platform.value)
+        }
+    }
+
+    private var iCloudStatus: SyncStatus {
+        #if DEBUG
+        if let fixtureState = dialog.fixtureState { return fixtureState.iCloudStatus }
+        #endif
+        return store.syncStatus
+    }
+
+    private var iCloudEncryption: SyncEncryptionStatus? {
+        #if DEBUG
+        if let sample = dialog.fixtureState {
+            if case .healthy = sample.iCloudStatus { return .complete }
+            return nil
+        }
+        #endif
+        return store.encryptionStatus
+    }
+
+    private func iCloudSyncedText(_ date: Date) -> String {
+        #if DEBUG
+        if dialog.fixtureState != nil { return "Synced 2 minutes ago" }
+        #endif
+        return SyncCopy.syncedText(lastSynced: date)
+    }
+
+    private var canSyncICloudNow: Bool {
+        switch iCloudStatus {
+        case .localOnly(.notAuthenticated), .localOnly(.notProvisioned), .syncing, .failed: false
+        default: true
+        }
+    }
+
+    private func errorText(_ message: String) -> some View {
+        Text(message)
+            .font(.yank(.footnote))
+            .foregroundStyle(Color.yankDanger)
+            .onAppear { AccessibilityNotification.Announcement(message).post() }
+    }
+
+    // MARK: - Actions
+
+    private func syncICloudNow() {
+        Task { await runtime?.retrySync() }
+    }
+
+    private func syncServerNow() {
+        server?.syncNow()
+    }
+
+    private func removeDevice() {
+        dialog.removing = true
+    }
+
+    private func turnOff() {
+        applyRoute(.off)
+    }
+
+    private func initializeForm() {
+        guard !initialized else { return }
+        initialized = true
+        #if DEBUG
+        if let fixture = DebugSyncSettings.fixture, let sample = IOSSyncFixtureState(fixture) {
+            dialog.fixtureState = sample
+            way = sample.way
+            address = sample.address
+            credential = sample.credential
+            dialog.confirmation = sample.confirmation
+            issue = sample.issue
+            waitingExpanded = fixture == .icloudWaiting
+            dialog.scanning = fixture == .scan || fixture == .scanInvalid
+            dialog.scanUnavailable = fixture == .scanDenied
+            return
+        }
+        #endif
+        address = settings.serverAddressDraft
+        if address.isEmpty { address = server?.serverAddress ?? "" }
+        webClientAddress = server?.webClientAddress ?? ""
+        if let issue = server?.setupIssue { server?.clearSetupIssue(for: issue.field) }
+        if isActive {
+            Task { await server?.refreshInboxTokens() }
+        }
+    }
+
+    private func selectRoute(_ next: SyncRoute) {
+        guard !busy else { return }
+        dialog.queuedRoute = nil
+        guard next != route else { return }
+        dialog.routeError = nil
+        server?.clearActionError()
+        #if DEBUG
+        if dialog.fixtureState != nil {
+            dialog.fixtureState?.selectRoute(next)
+            return
+        }
+        #endif
+        if let storageError, next == .yourServer || settings.storageUnavailable {
+            dialog.routeError = storageError
+            return
+        }
+        if route == .yourServer && !serverRouteReady {
+            dialog.queuedRoute = next
+            return
+        }
+        if route == .icloud || (route == .yourServer && isActive) {
+            focusedField = nil
+            dialog.pendingRoute = next
+        } else {
+            applyRoute(next)
+        }
+    }
+
+    private func applyRoute(_ next: SyncRoute) {
+        guard let runtime else { return }
+        Task {
+            if await runtime.changeSyncRoute(to: next) {
+                dialog.pendingRoute = nil
+                credential = ""
+                focusedField = nil
+                issue = nil
+                rejoining = false
+            } else {
+                dialog.routeError = runtime.serverSync?.actionError ?? storageError ?? "Yank couldn’t change sync. Try again."
+            }
+        }
+    }
+
+    private func selectWay(_ next: SyncWay) {
+        guard next != way else { return }
+        if let issue { server?.clearSetupIssue(for: issue.field) }
+        issue = nil
+        credential = ""
+        focusedField = nil
+        way = next
+        server?.clearActionError()
+    }
+
+    private func persistAddressDraft() {
+        editingAddress = true
+        #if DEBUG
+        if dialog.fixtureState == nil { settings.serverAddressDraft = address }
+        #else
+        settings.serverAddressDraft = address
+        #endif
+        clearIssue(for: .address)
+    }
+
+    private func clearPairingMismatch() {
+        #if DEBUG
+        dialog.fixtureState?.clearMismatch()
+        #endif
+        server?.clearPairingMismatch()
+    }
+
+    private func clearIssue(for field: ServerSyncSetupIssue.Field) {
+        if issue?.field == field { issue = nil }
+        server?.clearSetupIssue(for: field)
+        server?.clearActionError()
+        dialog.routeError = nil
+    }
+
+    private func submitFromField() {
+        if !address.isEmpty && !credential.isEmpty { submit() }
+    }
+
+    private func submit() {
+        guard !accountBusy else { return }
+        dialog.routeError = nil
+        #if DEBUG
+        if let sample = dialog.fixtureState {
+            let next = sample.validationIssue(way: way, address: address, credential: credential)
+            issue = next
+            focusedField = next.field
+            return
+        }
+        #endif
+        guard let server else { return }
+        issue = nil
+        let address = address
+        let credential = credential
+        let way = way
+        Task {
+            switch way {
+            case .newAccount: await server.createAccount(address: address, enrollmentToken: credential)
+            case .joinWithCode: await server.joinWithCode(address: address, code: credential)
+            case .useRecoveryKey: await server.joinWithRecoveryKey(address: address, key: credential)
+            }
+            if let next = server.setupIssue {
+                issue = next
+                focusedField = next.field
+            } else {
+                focusedField = nil
+            }
+        }
+    }
+
+    private func rejoin() {
+        rejoining = true
+        way = .joinWithCode
+        address = displayedAddress
+        persistAddressDraft()
+        credential = ""
+    }
+
+    private func startPairing() {
+        focusedField = nil
+        #if DEBUG
+        if dialog.fixtureState != nil {
+            dialog.fixtureState?.regeneratePairing()
+            return
+        }
+        #endif
+        Task { await server?.startAddingDevice() }
+    }
+
+    private func regeneratePairing() {
+        dialog.confirmation = ""
+        startPairing()
+    }
+
+    private func perform(_ flow: IOSSyncFlow) {
+        #if DEBUG
+        if dialog.fixtureState != nil {
+            dialog.fixtureState?.perform(flow, confirmation: dialog.confirmation)
+            return
+        }
+        #endif
+        switch flow {
+        case .switchRoute:
+            if let pendingRoute = dialog.pendingRoute { applyRoute(pendingRoute) }
+        case .addDevice:
+            let confirmation = dialog.confirmation
+            Task { await server?.confirmAddingDevice(confirmation) }
+        case .removeDevice:
+            Task {
+                if await server?.changeKey() == true { dialog.removing = false }
+            }
+        case .recovery:
+            IOSMotion.successFeedback(enabled: settings.hapticsEnabled)
+            Task { await server?.confirmRecoveryKey() }
+        case .join, .changeKey:
+            break
+        }
+    }
+
+    private func cancel(_ flow: IOSSyncFlow) {
+        #if DEBUG
+        if dialog.fixtureState != nil {
+            dialog.fixtureState?.dismiss()
+            return
+        }
+        #endif
+        switch flow {
+        case .switchRoute:
+            dialog.pendingRoute = nil
+            dialog.routeError = nil
+        case .addDevice, .join:
+            Task { await server?.cancelPairing() }
+        case .removeDevice:
+            dialog.removing = false
+        case .changeKey(.failed):
+            server?.dismissKeyChangeFailure()
+        case .changeKey(.progress):
+            Task { await server?.cancelKeyChange() }
+        case .changeKey(.finishing), .changeKey(.cancelling), .recovery:
+            break
+        }
+    }
+
+    private var scannerFixtureIsInvalid: Bool {
+        #if DEBUG
+        dialog.fixtureState?.fixture == .scanInvalid
+        #else
+        false
+        #endif
+    }
+
+    private func openScanner() {
+        guard !dialog.checkingCamera, !dialog.scanning else { return }
+        #if DEBUG
+        if let fixture = dialog.fixtureState?.fixture {
+            dialog.scanUnavailable = fixture == .scanDenied
+            dialog.scanning = !dialog.scanUnavailable
+            return
+        }
+        #endif
+        dialog.checkingCamera = true
+        Task {
+            defer { dialog.checkingCamera = false }
+            let available = await IOSPairingCamera.requestAccess()
+            guard way == .joinWithCode, route == .yourServer else { return }
+            dialog.scanUnavailable = !available
+            if available {
+                focusedField = nil
+                dialog.scanning = true
+            }
+        }
+    }
+
+    private func applyScannedCode(address scannedAddress: SyncServerAddress, code: String) {
+        address = scannedAddress.text
+        persistAddressDraft()
+        credential = code
+        clearIssue(for: .pairingCode)
+        dialog.scanning = false
+        IOSMotion.lightImpact(enabled: settings.hapticsEnabled)
+    }
+
+    #if DEBUG
+    private struct DebugAvailability: Equatable {
+        let ready: Bool
+        let busy: Bool
+        let accountBusy: Bool
+        let route: SyncRoute
+        let active: Bool
+        let removed: Bool
+        let rejoining: Bool
+        let flow: IOSSyncFlow?
+        let flowVisible: Bool
+        let syncICloud: Bool
+        let canReceiveClips: Bool
+    }
+
+    private var debugAvailability: DebugAvailability {
+        DebugAvailability(ready: initialized && runtime?.isForeground == true,
+                          busy: busy, accountBusy: accountBusy, route: route,
+                          active: isActive, removed: isRemoved, rejoining: rejoining, flow: flow,
+                          flowVisible: dialog.flowVisible, syncICloud: canSyncICloudNow,
+                          canReceiveClips: runtime?.push.canReceiveClips == true)
+    }
+
+    private func runDebugActions() {
+        guard initialized, runtime?.isForeground == true, !busy else { return }
+        let commands = IOSDebugSyncActions.shared
+        if let setup = commands.setup {
+            if route != .yourServer, flow == nil, !commands.selectedServer {
+                commands.selectedServer = true
+                selectRoute(.yourServer)
+                return
+            }
+            if let flow, case .switchRoute = flow, dialog.pendingRoute == .yourServer,
+               dialog.flowVisible, !accountBusy {
+                perform(flow)
+                return
+            }
+            if route == .yourServer, flow == nil, !isActive, !accountBusy, server != nil {
+                commands.setup = nil
+                if isRemoved && !rejoining { rejoin() }
+                selectWay(setup.way)
+                address = setup.address
+                persistAddressDraft()
+                credential = setup.credential
+                clearIssue(for: way.field)
+                submit()
+                return
+            }
+        }
+        guard !accountBusy else { return }
+        if let press = commands.press, debugAction(for: press) != nil {
+            commands.press = nil
+            Task {
+                try? await Task.sleep(for: IOSDebugSyncActions.pressDelay)
+                debugAction(for: press)?()
+            }
+        }
+        if let confirmation = commands.confirmation, !confirmation.isEmpty, dialog.flowVisible,
+           let flow, case .addDevice(_, _, let expires, let now, false) = flow, (now ?? .now) < expires {
+            commands.confirmation = nil
+            dialog.confirmation = confirmation
+            clearPairingMismatch()
+            perform(flow)
+        }
+    }
+
+    private func debugAction(for press: IOSDebugSyncActions.Press) -> (() -> Void)? {
+        if let flow {
+            guard dialog.flowVisible else { return nil }
+            switch (press, flow) {
+            case (.changeKey, .removeDevice), (.savedIt, .recovery), (.turnOff, .switchRoute):
+                return { perform(flow) }
+            default:
+                return nil
+            }
+        }
+        switch press {
+        case .syncNow where route == .icloud && canSyncICloudNow: return syncICloudNow
+        case .syncNow where route == .yourServer && isActive: return syncServerNow
+        case .receiveClips where route == .yourServer && isActive && runtime?.push.canReceiveClips == true:
+            return { Task { await runtime?.push.setReceivesClips(true) } }
+        case .addDevice where route == .yourServer && isActive: return startPairing
+        case .removeDevice where route == .yourServer && isActive: return removeDevice
+        case .rejoin where route == .yourServer && isRemoved && !rejoining: return rejoin
+        case .turnOff where route == .yourServer && isRemoved && !rejoining: return turnOff
+        default: return nil
+        }
+    }
+    #endif
+
+    private func openSystemSettings() {
+        guard !DebugSyncSettings.usesFixture,
+              let url = URL(string: UIApplication.openSettingsURLString) else { return }
+        UIApplication.shared.open(url)
+    }
+}
+
+@MainActor
+@Observable
+private final class IOSSyncDialog {
+    var confirmation = ""
+    var pendingRoute: SyncRoute?
+    var queuedRoute: SyncRoute?
+    var removing = false
+    var routeError: String?
+    var scanning = false
+    var scanUnavailable = false
+    var checkingCamera = false
+
+    #if DEBUG
+    var fixtureState: IOSSyncFixtureState?
+    var flowVisible = false
+    #endif
+}
+
+private struct IOSSyncFlowHost<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View { content() }
+}

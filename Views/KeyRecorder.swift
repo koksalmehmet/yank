@@ -1,20 +1,52 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import SwiftUI
 import AppKit
+import Carbon.HIToolbox
 
-/// A key+modifier combination a user tried to bind, paired with whether it collides
-/// with a reserved system shortcut. Pure value so the conflict rule is easy to reason
-/// about (and test, if `HotkeyModifiers` ever moves into `YankCore`).
-struct ShortcutCandidate {
+struct ShortcutCandidate: Equatable {
     let keyCode: UInt16
     let modifiers: HotkeyModifiers
 
     private static let reservedCommandKeyCodes: Set<UInt16> = [
-        12, 13, 9, 8, 7, 0, 6, 4, 46, 50, 49,
+        12, 13, 9, 8, 7, 0, 6, 4, 46, 50, UInt16(kVK_ANSI_Comma),
     ]
 
     private static let reservedControlCommandKeyCodes: Set<UInt16> = [
         49, 12,
     ]
+
+    private static let specialKeys: [UInt16: (label: String, character: Int)] = [
+        UInt16(kVK_Return): ("↩", NSCarriageReturnCharacter),
+        UInt16(kVK_ANSI_KeypadEnter): ("⌤", NSEnterCharacter),
+        UInt16(kVK_Delete): ("⌫", NSBackspaceCharacter),
+        UInt16(kVK_ForwardDelete): ("⌦", NSDeleteCharacter),
+        UInt16(kVK_Home): ("↖", NSHomeFunctionKey),
+        UInt16(kVK_End): ("↘", NSEndFunctionKey),
+        UInt16(kVK_PageUp): ("⇞", NSPageUpFunctionKey),
+        UInt16(kVK_PageDown): ("⇟", NSPageDownFunctionKey),
+        UInt16(kVK_UpArrow): ("↑", NSUpArrowFunctionKey),
+        UInt16(kVK_DownArrow): ("↓", NSDownArrowFunctionKey),
+        UInt16(kVK_LeftArrow): ("←", NSLeftArrowFunctionKey),
+        UInt16(kVK_RightArrow): ("→", NSRightArrowFunctionKey),
+    ]
+
+    private var keyName: String { keyCodeNames[keyCode] ?? Self.specialKeys[keyCode]?.label ?? "?" }
+
+    var menuKeyEquivalent: String? {
+        if let special = Self.specialKeys[keyCode], let scalar = UnicodeScalar(special.character) {
+            return String(scalar)
+        }
+        if keyCode == UInt16(kVK_Space) { return " " }
+        guard let name = keyCodeNames[keyCode] else { return nil }
+        if name.count == 1 { return name.lowercased() }
+        if name.hasPrefix("F"), let number = Int(name.dropFirst()),
+           let scalar = UnicodeScalar(NSF1FunctionKey + number - 1) {
+            return String(scalar)
+        }
+        return nil
+    }
 
     var conflictsWithReservedShortcut: Bool {
         let commandOnly = modifiers.command && !modifiers.shift && !modifiers.option && !modifiers.control
@@ -26,9 +58,52 @@ struct ShortcutCandidate {
         return false
     }
 
-    /// A human label for the colliding combo, for the helper text and VoiceOver.
     var displayString: String {
-        modifiers.displayString + (keyCodeNames[keyCode] ?? "?")
+        modifiers.displayString + keyName
+    }
+
+    var keycaps: [String] {
+        modifiers.displayString.map(String.init) + [keyName]
+    }
+
+    var reservedShortcutMessage: String {
+        "\(displayString) is reserved by macOS. Try another shortcut."
+    }
+}
+
+enum YankShortcutGate {
+    @MainActor
+    static func rejection(
+        _ candidate: ShortcutCandidate,
+        ignoring storageKey: String?,
+        rowKeys: [String: [String]],
+        toolKeys: [String: YankToolKey],
+        launcher: ShortcutCandidate?,
+        clipboard: ShortcutCandidate
+    ) -> String? {
+        if candidate.conflictsWithReservedShortcut {
+            return "\(candidate.displayString) is reserved by macOS."
+        }
+        let mods = candidate.modifiers
+        let commandOnly = mods.command && !mods.shift && !mods.option && !mods.control
+        let name = keyCodeNames[candidate.keyCode]
+        let yankChord = (commandOnly && (["K", "E", "N", "Y", ","].contains(name ?? "") || name.flatMap(Int.init) != nil))
+            || (mods.command && mods.shift && !mods.option && !mods.control && name == "P")
+            || (mods.command && mods.option && !mods.shift && !mods.control && name == "C")
+            || (commandOnly && [36, 51, 76].contains(candidate.keyCode))
+        if candidate == launcher || candidate == clipboard || candidate == SpotlightShortcut.current() || yankChord {
+            return "\(candidate.displayString) is already in use."
+        }
+        let value = [String(candidate.keyCode)] + mods.toArray()
+        if rowKeys.contains(where: { $0.key != storageKey && $0.value == value }) {
+            return "\(candidate.displayString) is already assigned to a result."
+        }
+        if toolKeys.contains(where: { _, tool in
+            tool.keyCode == candidate.keyCode && HotkeyModifiers(from: tool.modifiers) == mods
+        }) {
+            return "\(candidate.displayString) is already assigned to a tool."
+        }
+        return nil
     }
 }
 
@@ -36,16 +111,18 @@ struct ShortcutCandidate {
 /// reserved-shortcut set before committing; conflicts are surfaced to the caller so the
 /// recorder can stay armed and announce the rejection.
 struct KeyRecorder: NSViewRepresentable {
-    @Binding var isRecording: Bool
+    let isRecording: Bool
     let onRecord: (UInt16, HotkeyModifiers) -> Void
     let onConflict: (String?) -> Void
     var onCancel: (() -> Void)? = nil
+    var onModifiers: ((HotkeyModifiers) -> Void)? = nil
 
     func makeNSView(context: Context) -> KeyRecorderView {
         let view = KeyRecorderView()
         view.onRecord = onRecord
         view.onConflict = onConflict
         view.onCancel = onCancel
+        view.onModifiers = onModifiers
         return view
     }
 
@@ -53,17 +130,22 @@ struct KeyRecorder: NSViewRepresentable {
         nsView.onRecord = onRecord
         nsView.onConflict = onConflict
         nsView.onCancel = onCancel
+        nsView.onModifiers = onModifiers
         nsView.setRecording(isRecording)
+    }
+
+    static func dismantleNSView(_ nsView: KeyRecorderView, coordinator: ()) {
+        nsView.setRecording(false)
     }
 }
 
 final class KeyRecorderView: NSView {
     private(set) var isRecording = false
+    private var eventMonitor: Any?
     var onRecord: ((UInt16, HotkeyModifiers) -> Void)?
     var onConflict: ((String?) -> Void)?
     var onCancel: (() -> Void)?
-
-    override var acceptsFirstResponder: Bool { true }
+    var onModifiers: ((HotkeyModifiers) -> Void)?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -74,34 +156,40 @@ final class KeyRecorderView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    /// Host window already owns first-responder, so this just claims it. Announces
-    /// the start of recording for VoiceOver.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updateMonitor()
+    }
+
     func setRecording(_ recording: Bool) {
         guard recording != isRecording else { return }
         isRecording = recording
+        updateMonitor()
         if recording {
-            window?.makeFirstResponder(self)
             NSAccessibility.post(element: self, notification: .announcementRequested,
                                  userInfo: [.announcement: "Recording shortcut. Press your new shortcut.",
                                             .priority: NSAccessibilityPriorityLevel.high.rawValue])
         }
     }
 
-    override func keyDown(with event: NSEvent) {
-        guard isRecording else {
-            super.keyDown(with: event)
+    private func updateMonitor() {
+        guard isRecording, window != nil else {
+            if let eventMonitor {
+                NSEvent.removeMonitor(eventMonitor)
+                self.eventMonitor = nil
+            }
             return
         }
-
-        let escapeKeyCode: UInt16 = 53
-        if event.keyCode == escapeKeyCode {
-            onConflict?(nil)
-            onCancel?()
-            return
+        guard eventMonitor == nil else { return }
+        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
+            guard let self else { return event }
+            return self.handle(event)
         }
+    }
 
-        let modifierKeyCodes: Set<UInt16> = [54, 55, 56, 58, 59, 60, 61, 62]
-        if modifierKeyCodes.contains(event.keyCode) { return }
+    private func handle(_ event: NSEvent) -> NSEvent? {
+        guard isRecording, let window, window.isKeyWindow,
+              event.window == nil || event.window === window else { return event }
 
         let mods = HotkeyModifiers(
             shift: event.modifierFlags.contains(.shift),
@@ -109,19 +197,34 @@ final class KeyRecorderView: NSView {
             option: event.modifierFlags.contains(.option),
             control: event.modifierFlags.contains(.control)
         )
+        if event.type == .flagsChanged {
+            onModifiers?(mods)
+            return event
+        }
 
-        guard mods.shift || mods.command || mods.option || mods.control else { return }
+        let isTab = event.keyCode == UInt16(kVK_Tab)
+        if isTab || event.keyCode == UInt16(kVK_Escape) {
+            setRecording(false)
+            onConflict?(nil)
+            onCancel?()
+            return isTab ? event : nil
+        }
+        guard !event.isARepeat else { return nil }
+
+        guard mods.shift || mods.command || mods.option || mods.control else { return nil }
 
         let candidate = ShortcutCandidate(keyCode: event.keyCode, modifiers: mods)
         if candidate.conflictsWithReservedShortcut {
             onConflict?(candidate.displayString)
             NSAccessibility.post(element: self, notification: .announcementRequested,
-                                 userInfo: [.announcement: "\(candidate.displayString) is reserved by macOS. Try another shortcut.",
+                                 userInfo: [.announcement: candidate.reservedShortcutMessage,
                                             .priority: NSAccessibilityPriorityLevel.high.rawValue])
-            return
+            return nil
         }
 
+        setRecording(false)
         onConflict?(nil)
         onRecord?(event.keyCode, mods)
+        return nil
     }
 }

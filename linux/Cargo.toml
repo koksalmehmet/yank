@@ -1,0 +1,38 @@
+[package]
+name = "yank"
+version = "0.1.0"
+edition = "2024"
+description = "Yank launcher and clipboard manager for Linux"
+license = "AGPL-3.0-only"
+
+[[bin]]
+name = "yank"
+path = "src/main.rs"
+
+[dependencies]
+aes-gcm = "0.10"
+ashpd = { version = "0.14", features = ["background", "global_shortcuts"] }
+base64 = "0.22"
+futures-util = "0.3"
+gtk4 = { version = "0.11", features = ["v4_18"] }
+hex = "0.4"
+hkdf = "0.12"
+hmac = "0.12"
+ml-kem = { version = "0.3.4", features = ["getrandom"] }
+x-wing = { version = "0.1.1", features = ["getrandom"] }
+p256 = { version = "0.13", features = ["ecdsa"] }
+libadwaita = { version = "0.9", features = ["v1_8"] }
+libc = "0.2"
+oo7 = "0.7"
+qrcode = "0.14"
+rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+rusqlite = "0.43"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+url = "2"
+x25519-dalek = { version = "3", features = ["static_secrets"] }
+zbus = "5"

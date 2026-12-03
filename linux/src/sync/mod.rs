@@ -1,0 +1,2349 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
+pub mod client;
+pub mod crypto;
+pub mod models;
+pub mod secret_store;
+
+use crate::storage::{
+    ClipItem, ClipKind, SnippetItem, Storage, SyncRetryRecord, clip_differs_from_remote,
+    snippet_differs_from_remote,
+};
+use crate::sync::client::{SyncApiError, SyncClient};
+use crate::sync::crypto::{
+    AccountKeys, CryptoError, FIXED_RECORD_ID, FIXED_RECORD_ID_HEX, FileDescriptor, ID_SIZE,
+    InboxPlaintext, KEY_SIZE, PROTOCOL_VERSION, PairingOffer, PairingRequestState, SEED_SIZE,
+    OpenedPairingRequest, SharePayload, create_pairing_offer, create_pairing_request,
+    create_pairing_response, decode_recovery_key, derive_account_keys, encode_recovery_key,
+    inbox_attachment_id, open_file, open_inbox_item, open_pairing_request_for_offer,
+    open_pairing_response, open_record, seal_file,
+    seal_record, seal_share, sealed_file_size, sha256,
+};
+use crate::sync::models::{
+    AccountMarker, ClipAnnotationClocks, ClipSourceWire, ClipWire, DeviceField, DeviceRecordWire,
+    LiveClipWire, RecordEnvelope, RemoteRecord, ServerInfo, ShareExpiryChoice, SnippetFieldWire,
+    SnippetWire,
+};
+use base64::{
+    Engine as _,
+    engine::general_purpose::{STANDARD as BASE64_STANDARD, URL_SAFE_NO_PAD},
+};
+use std::collections::{BTreeMap, HashSet};
+use std::fmt;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const INLINE_TEXT_LIMIT: usize = 50_000;
+const PREVIEW_CHARS: usize = 500;
+const CONFLICT_RETRIES: usize = 3;
+const DEVICES_CURSOR_START: &str = "clips/ffffffffffffffffffffffffffffffff";
+
+#[derive(Debug)]
+pub enum SyncError {
+    Crypto(CryptoError),
+    Api(SyncApiError),
+    NoAccountForRecoveryKey,
+    PairingAlreadyUsed,
+    PairingResponseConflict,
+    RecordTooLarge,
+    FileTooLarge,
+    IncompleteClip(String),
+    Serialization(String),
+}
+
+impl fmt::Display for SyncError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Crypto(err) => write!(f, "{err}"),
+            Self::Api(err) => write!(f, "{err}"),
+            Self::NoAccountForRecoveryKey => {
+                f.write_str("no account was found for that recovery key on this server")
+            }
+            Self::PairingAlreadyUsed => {
+                f.write_str("this pairing code was already used for another device")
+            }
+            Self::PairingResponseConflict => {
+                f.write_str("pairing response did not match — start pairing again")
+            }
+            Self::RecordTooLarge => f.write_str("record exceeds the server size limit"),
+            Self::FileTooLarge => f.write_str("file exceeds the server size limit"),
+            Self::IncompleteClip(msg) => write!(f, "incomplete clip content: {msg}"),
+            Self::Serialization(msg) => write!(f, "sync record encoding error: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for SyncError {}
+
+impl From<CryptoError> for SyncError {
+    fn from(value: CryptoError) -> Self {
+        Self::Crypto(value)
+    }
+}
+
+impl From<SyncApiError> for SyncError {
+    fn from(value: SyncApiError) -> Self {
+        Self::Api(value)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SyncSession {
+    pub client: SyncClient,
+    pub keys: AccountKeys,
+    pub device_id: [u8; ID_SIZE],
+    pub device_name: String,
+    pub server_info: ServerInfo,
+    pub pending_setup: bool,
+    reported_unopenable_inbox: Arc<Mutex<HashSet<String>>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SyncedDevice {
+    pub id: [u8; ID_SIZE],
+    pub id_hex: String,
+    pub name: String,
+    pub platform: String,
+    pub changed_at: u64,
+    pub request_hash: Option<[u8; KEY_SIZE]>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SyncPullOutcome {
+    pub clips: Vec<ClipItem>,
+    pub snippets: Vec<SnippetItem>,
+    pub devices: Vec<SyncedDevice>,
+    pub failed_retries: Vec<SyncRetryRecord>,
+    pub inbox_arrivals: usize,
+    pub inbox_issues: usize,
+    pub inbox_needs_device: usize,
+    pub next_bookmark: u64,
+    pub more: bool,
+}
+
+#[derive(Debug)]
+enum DecodeResult<T> {
+    Ready(T),
+    Failed(String),
+}
+
+pub const SEPARATE_WEB_CLIENT_HOST_ERROR: &str =
+    "Web client address must use a separate hostname outside your sync server’s domain.";
+
+fn normalized_host(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let rest = match trimmed.split_once("://") {
+        Some((_, after)) => after,
+        None => trimmed,
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host = if let Some(after_open) = host_port.strip_prefix('[') {
+        after_open.split(']').next().unwrap_or("")
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    host.trim_end_matches('.').to_ascii_lowercase()
+}
+
+pub fn api_host_covered_by_client(web_client_origin: &str, server_address: &str) -> bool {
+    let client_host = normalized_host(web_client_origin);
+    let api_host = normalized_host(server_address);
+    if client_host.is_empty() || api_host.is_empty() {
+        return false;
+    }
+    api_host == client_host
+        || api_host
+            .strip_suffix(&client_host)
+            .is_some_and(|prefix| prefix.ends_with('.'))
+}
+
+pub fn strip_default_port(address: &str) -> String {
+    let trimmed = address.trim().trim_end_matches('/');
+    if let Some(stripped) = trimmed.strip_suffix(":443")
+        && stripped.starts_with("https://")
+    {
+        return stripped.to_string();
+    }
+    if let Some(stripped) = trimmed.strip_suffix(":80")
+        && stripped.starts_with("http://")
+    {
+        return stripped.to_string();
+    }
+    trimmed.to_string()
+}
+
+fn percent_encode_component(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            use std::fmt::Write;
+            let _ = write!(&mut out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
+pub fn now_unix_seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+pub async fn revoke_on_disconnect(
+    server_address: &str,
+    account_id_hex: &str,
+    client: Option<SyncClient>,
+) {
+    if account_id_hex.is_empty() {
+        return;
+    }
+    let client = match client {
+        Some(client) => client,
+        None => {
+            if server_address.is_empty() {
+                return;
+            }
+            match SyncClient::new(server_address) {
+                Ok(client) => client,
+                Err(_) => return,
+            }
+        }
+    };
+    client.revoke_own_grant(account_id_hex).await;
+}
+
+impl SyncSession {
+    pub fn from_seed(
+        server_address: &str,
+        seed: [u8; SEED_SIZE],
+        device_id: [u8; ID_SIZE],
+        device_name: String,
+    ) -> Result<Self, SyncError> {
+        let client = SyncClient::new(server_address)?;
+        client.remember_device_name(&device_name);
+        let keys = derive_account_keys(&seed)?;
+        Ok(Self {
+            client,
+            keys,
+            device_id,
+            device_name,
+            server_info: ServerInfo::default(),
+            pending_setup: false,
+            reported_unopenable_inbox: Arc::new(Mutex::new(HashSet::new())),
+        })
+    }
+
+    pub fn account_scope(&self) -> String {
+        format!("{}::{}", self.client.base_url(), self.keys.account_header())
+    }
+
+    pub fn account_id_hex(&self) -> String {
+        self.keys.account_header()
+    }
+
+    pub fn server_address(&self) -> &str {
+        self.client.base_url()
+    }
+
+    pub async fn revoke_own_grant(&self) {
+        self.client
+            .revoke_own_grant(&self.keys.account_header())
+            .await;
+    }
+
+    pub fn recovery_key(&self) -> String {
+        encode_recovery_key(&self.keys.seed)
+    }
+
+    pub async fn refresh_server_info(&mut self) -> Result<ServerInfo, SyncError> {
+        let info = self.client.get_info().await?;
+        if !info.versions.contains(&PROTOCOL_VERSION) {
+            return Err(SyncError::Crypto(CryptoError::InvalidVersion));
+        }
+        self.server_info = info.clone();
+        Ok(info)
+    }
+
+    pub async fn create_new_account(
+        server_address: &str,
+        enrol_token: &str,
+        device_id: [u8; ID_SIZE],
+        device_name: String,
+        seed: [u8; SEED_SIZE],
+    ) -> Result<Self, SyncError> {
+        let mut session = Self::from_seed(server_address, seed, device_id, device_name)?;
+        let _ = session.refresh_server_info().await;
+        match session.client.create_account(&session.keys, enrol_token).await {
+            Ok(()) => Ok(session),
+            Err(SyncApiError::Accepted(err)) => {
+                eprintln!("yank: account was accepted but the grant was not stored: {err}");
+                session.pending_setup = true;
+                Ok(session)
+            }
+            Err(err) => Err(SyncError::Api(err)),
+        }
+    }
+
+    pub async fn join_with_recovery_key(
+        server_address: &str,
+        recovery_key: &str,
+        device_id: [u8; ID_SIZE],
+        device_name: String,
+    ) -> Result<Self, SyncError> {
+        let seed = decode_recovery_key(recovery_key)?;
+        let mut session = Self::from_seed(server_address, seed, device_id, device_name)?;
+        let _ = session.refresh_server_info().await;
+        session
+            .client
+            .sign_in(&session.keys)
+            .await
+            .map_err(recovery_sign_in_error)?;
+        if let Err(err) = session.verify_account_marker().await {
+            let _ = secret_store::delete_grant(&session.account_id_hex()).await;
+            return Err(err);
+        }
+        session.register_inbox_key().await?;
+        session.publish_device_record(None).await?;
+        Ok(session)
+    }
+
+    pub async fn start_pairing_join(
+        server_address: &str,
+        pairing_code: &str,
+    ) -> Result<PairingRequestState, SyncError> {
+        let client = SyncClient::new(server_address)?;
+        let state = create_pairing_request(pairing_code, client.base_url(), now_unix_seconds())?;
+        client
+            .post_pairing_request(&hex::encode(state.keys.pairing_id), &state.message)
+            .await?;
+        Ok(state)
+    }
+
+    pub async fn poll_pairing_join(
+        request: &PairingRequestState,
+        device_id: [u8; ID_SIZE],
+        device_name: String,
+    ) -> Result<Option<Self>, SyncError> {
+        let now = now_unix_seconds();
+        if now >= request.expires {
+            return Err(SyncError::Crypto(CryptoError::PairingExpired));
+        }
+        let client = SyncClient::new(&request.server_address)?;
+        let messages = client
+            .fetch_pairing_messages(&hex::encode(request.keys.pairing_id), "response")
+            .await?;
+        if now_unix_seconds() >= request.expires {
+            return Err(SyncError::Crypto(CryptoError::PairingExpired));
+        }
+        if messages.is_empty() {
+            return Ok(None);
+        }
+        if messages.len() > 1 {
+            return Err(SyncError::PairingResponseConflict);
+        }
+        let raw = URL_SAFE_NO_PAD
+            .decode(&messages[0])
+            .map_err(|_| SyncError::PairingResponseConflict)?;
+        let seed = open_pairing_response(&raw, request, now_unix_seconds())?;
+        let mut session = Self::from_seed(&request.server_address, seed, device_id, device_name)?;
+        let _ = session.refresh_server_info().await;
+        session
+            .client
+            .sign_in(&session.keys)
+            .await
+            .map_err(recovery_sign_in_error)?;
+        if let Err(err) = session.verify_account_marker().await {
+            let _ = secret_store::delete_grant(&session.account_id_hex()).await;
+            return Err(err);
+        }
+        session.register_inbox_key().await?;
+        session
+            .publish_device_record(Some(&request.request_hash))
+            .await?;
+        Ok(Some(session))
+    }
+
+    pub fn create_add_device_offer(&self) -> Result<PairingOffer, SyncError> {
+        Ok(create_pairing_offer(
+            self.client.base_url(),
+            now_unix_seconds(),
+        )?)
+    }
+
+    /// Approves a matching pairing request, persisting the consumed offer and exact sealed response.
+    pub async fn approve_pairing_confirmation(
+        &self,
+        offer: &PairingOffer,
+        typed_confirmation: &str,
+        db_path: &Path,
+    ) -> Result<Option<[u8; KEY_SIZE]>, SyncError> {
+        let now = now_unix_seconds();
+        if now >= offer.expires {
+            return Err(SyncError::Crypto(CryptoError::PairingExpired));
+        }
+        let pairing_id_hex = hex::encode(offer.keys.pairing_id);
+        let scope = self.account_scope();
+
+        let normalized_input = normalize_code_input(typed_confirmation);
+        let messages = self
+            .client
+            .fetch_pairing_messages(&pairing_id_hex, "request")
+            .await?;
+        if now_unix_seconds() >= offer.expires {
+            return Err(SyncError::Crypto(CryptoError::PairingExpired));
+        }
+
+        let mut matched: Option<OpenedPairingRequest> = None;
+        for encoded in messages {
+            let Ok(raw) = URL_SAFE_NO_PAD.decode(&encoded) else {
+                continue;
+            };
+            let Ok(opened) = open_pairing_request_for_offer(offer, &raw) else {
+                continue;
+            };
+            if normalize_code_input(&opened.confirmation) == normalized_input {
+                matched = Some(opened);
+                break;
+            }
+        }
+        let Some(opened) = matched else {
+            return Ok(None);
+        };
+        let req_hash_hex = hex::encode(opened.request_hash);
+
+        let store = Storage::open(db_path)
+            .map_err(|err| SyncError::Serialization(format!("database error: {err}")))?;
+        let _ = store.prune_expired_pairing_offers(now);
+
+        let response = if let Some(claimed) = store
+            .get_claimed_pairing_offer(&pairing_id_hex, &scope)
+            .map_err(|err| SyncError::Serialization(err.to_string()))?
+        {
+            if claimed.expires_at <= now {
+                return Err(SyncError::Crypto(CryptoError::PairingExpired));
+            }
+            if claimed.request_hash_hex != req_hash_hex {
+                return Err(SyncError::PairingAlreadyUsed);
+            }
+            URL_SAFE_NO_PAD
+                .decode(&claimed.response_b64)
+                .map_err(|_| SyncError::Serialization("corrupt saved pairing response".to_string()))?
+        } else {
+            let created = create_pairing_response(
+                offer,
+                &opened.recipient_public,
+                &opened.mlkem_public,
+                &opened.request_hash,
+                &self.keys.seed,
+            )?;
+            store
+                .claim_pairing_offer(
+                    &pairing_id_hex,
+                    &scope,
+                    offer.expires,
+                    &req_hash_hex,
+                    &URL_SAFE_NO_PAD.encode(&created),
+                )
+                .map_err(|err| SyncError::Serialization(err.to_string()))?;
+            created
+        };
+
+        if now_unix_seconds() >= offer.expires {
+            return Err(SyncError::Crypto(CryptoError::PairingExpired));
+        }
+        self.client
+            .post_pairing_response(&pairing_id_hex, &response)
+            .await?;
+        Ok(Some(opened.request_hash))
+    }
+
+    /// Polls the `devices` collection until another device publishes a verified record carrying `request_hash`.
+    pub async fn poll_pairing_device_joined(
+        &self,
+        request_hash: &[u8; KEY_SIZE],
+    ) -> Result<Option<SyncedDevice>, SyncError> {
+        let mut cursor = DEVICES_CURSOR_START.to_string();
+        loop {
+            let page = self
+                .client
+                .list_records(&self.keys, Some(cursor.as_str()))
+                .await?;
+            let mut previous = cursor.clone();
+            let mut reached_other = false;
+            for entry in &page.records {
+                let current = format!("{}/{}", entry.collection, entry.id);
+                if current <= previous {
+                    return Err(SyncError::Api(SyncApiError::Decode(
+                        "non-monotonic record index".to_string(),
+                    )));
+                }
+                previous = current;
+                if entry.collection.as_str() > "devices" {
+                    reached_other = true;
+                    break;
+                }
+                if entry.collection != "devices" {
+                    continue;
+                }
+                let rec = self
+                    .client
+                    .get_record(&self.keys, "devices", &entry.id)
+                    .await?;
+                if let DecodeResult::Ready(dev) = self.decode_device_record(&rec)
+                    && dev.id != self.device_id
+                    && dev.request_hash.as_ref() == Some(request_hash)
+                {
+                    return Ok(Some(dev));
+                }
+            }
+            if reached_other || !page.more || page.next == cursor {
+                return Ok(None);
+            }
+            cursor = page.next;
+        }
+    }
+
+    pub async fn verify_account_marker(&self) -> Result<(), SyncError> {
+        let record = match self
+            .client
+            .get_record(&self.keys, "account", FIXED_RECORD_ID_HEX)
+            .await
+        {
+            Ok(rec) => rec,
+            Err(SyncApiError::Status { status: 404, .. }) => {
+                return Err(SyncError::NoAccountForRecoveryKey);
+            }
+            Err(err) => return Err(SyncError::Api(err)),
+        };
+        let salt = decode_fixed_b64::<KEY_SIZE>(&record.salt)?;
+        let ct = URL_SAFE_NO_PAD
+            .decode(&record.ciphertext)
+            .map_err(|_| SyncError::NoAccountForRecoveryKey)?;
+        let plain = open_record(
+            &salt,
+            &ct,
+            &self.keys.account_id,
+            &self.keys.data_key,
+            "account",
+            &FIXED_RECORD_ID,
+        )
+        .map_err(|_| SyncError::NoAccountForRecoveryKey)?;
+        let marker: AccountMarker =
+            serde_json::from_slice(&plain).map_err(|_| SyncError::NoAccountForRecoveryKey)?;
+        if marker.v != PROTOCOL_VERSION {
+            return Err(SyncError::NoAccountForRecoveryKey);
+        }
+        Ok(())
+    }
+
+    pub async fn complete_account_setup(&mut self) -> Result<(), SyncError> {
+        self.write_account_marker().await?;
+        self.register_inbox_key().await?;
+        self.publish_device_record(None).await?;
+        Ok(())
+    }
+
+    pub async fn write_account_marker(&self) -> Result<(), SyncError> {
+        let json = serde_json::to_vec(&AccountMarker {
+            v: PROTOCOL_VERSION,
+        })
+        .map_err(|err| SyncError::Serialization(err.to_string()))?;
+        let sealed = seal_record(
+            &json,
+            &self.keys.account_id,
+            &self.keys.data_key,
+            "account",
+            &FIXED_RECORD_ID,
+        )?;
+        match self
+            .client
+            .put_record(
+                &self.keys,
+                "account",
+                FIXED_RECORD_ID_HEX,
+                &sealed.write_salt,
+                sealed.ciphertext,
+                None,
+            )
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(SyncApiError::Status { status: 412, .. }) => self.verify_account_marker().await,
+            Err(err) => Err(SyncError::Api(err)),
+        }
+    }
+
+    pub async fn register_inbox_key(&self) -> Result<(), SyncError> {
+        let record = self.keys.inbox_key_record()?;
+        match self.client.put_inbox_key(&self.keys, &record).await {
+            Ok(()) => Ok(()),
+            Err(SyncApiError::Status { status: 409, code, .. }) if code == "inbox-key-downgrade" => {
+                Ok(())
+            }
+            Err(err) => Err(SyncError::Api(err)),
+        }
+    }
+
+    pub async fn publish_device_record(
+        &self,
+        request_hash: Option<&[u8; KEY_SIZE]>,
+    ) -> Result<u64, SyncError> {
+        let now = now_unix_seconds();
+        let id_hex = hex::encode(self.device_id);
+        let id_b64 = BASE64_STANDARD.encode(self.device_id);
+        let req_hash_b64 = request_hash.map(|h| BASE64_STANDARD.encode(h));
+
+        let mut base_position = None;
+        let mut device = DeviceRecordWire {
+            v: PROTOCOL_VERSION,
+            id: id_b64.clone(),
+            name: DeviceField {
+                value: self.device_name.clone(),
+                changed_at: now,
+            },
+            platform: DeviceField {
+                value: "linux".to_string(),
+                changed_at: now,
+            },
+            push_handle: DeviceField {
+                value: None,
+                changed_at: now,
+            },
+            request_hash: DeviceField {
+                value: req_hash_b64.clone(),
+                changed_at: now,
+            },
+            receives_clips: None,
+        };
+
+        if let Ok(existing) = self.client.get_record(&self.keys, "devices", &id_hex).await {
+            base_position = Some(existing.position);
+            if let Some(incumbent) = self.decode_device_wire(&existing) {
+                device = merge_device_wire(&incumbent, &device, now, req_hash_b64.as_deref());
+            }
+        }
+
+        for _ in 0..CONFLICT_RETRIES {
+            let envelope = RecordEnvelope {
+                v: PROTOCOL_VERSION,
+                files: BTreeMap::new(),
+                item: serde_json::to_value(&device)
+                    .map_err(|err| SyncError::Serialization(err.to_string()))?,
+            };
+            let json = serde_json::to_vec(&envelope)
+                .map_err(|err| SyncError::Serialization(err.to_string()))?;
+            let sealed = seal_record(
+                &json,
+                &self.keys.account_id,
+                &self.keys.data_key,
+                "devices",
+                &self.device_id,
+            )?;
+            match self
+                .client
+                .put_record(
+                    &self.keys,
+                    "devices",
+                    &id_hex,
+                    &sealed.write_salt,
+                    sealed.ciphertext,
+                    base_position,
+                )
+                .await
+            {
+                Ok(pos) => return Ok(pos),
+                Err(SyncApiError::Status {
+                    status: 412,
+                    conflict_record,
+                    ..
+                }) => {
+                    if let Some(current) = conflict_record {
+                        base_position = Some(current.position);
+                        if let Some(incumbent) = self.decode_device_wire(&current) {
+                            device = merge_device_wire(
+                                &incumbent,
+                                &device,
+                                now_unix_seconds(),
+                                req_hash_b64.as_deref(),
+                            );
+                        }
+                    } else {
+                        base_position = None;
+                    }
+                }
+                Err(err) => return Err(SyncError::Api(err)),
+            }
+        }
+        Err(SyncError::Serialization(
+            "too many version conflicts while publishing device record".to_string(),
+        ))
+    }
+
+    pub async fn upload_clip(&self, initial_clip: &ClipItem, db_path: &Path) -> Result<u64, SyncError> {
+        let id_bytes = decode_hex_id(&initial_clip.id)?;
+        let scope = self.account_scope();
+        let mut working = initial_clip.clone();
+        let mut base_position = working.remote_position;
+
+        for _ in 0..CONFLICT_RETRIES {
+            if !working.is_deleted()
+                && working.kind == ClipKind::Image
+                && working.image_bytes.is_none()
+            {
+                return Err(SyncError::IncompleteClip(
+                    "image bytes missing locally".to_string(),
+                ));
+            }
+
+            let incumbent_files = working.remote_files.clone();
+            let mut newly_uploaded: Vec<String> = Vec::new();
+
+            let (envelope_files, item_value) = if let Some(deleted_at) = working.deleted_at_ms {
+                let wire = ClipWire {
+                    deleted_at: Some(deleted_at),
+                    clip: None,
+                };
+                let val = serde_json::to_value(&wire)
+                    .map_err(|err| SyncError::Serialization(err.to_string()))?;
+                (BTreeMap::new(), val)
+            } else {
+                match self.prepare_live_clip_envelope(&working, &mut newly_uploaded).await {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        self.cleanup_uploaded_files(&newly_uploaded).await;
+                        return Err(err);
+                    }
+                }
+            };
+
+            let envelope = RecordEnvelope {
+                v: PROTOCOL_VERSION,
+                files: envelope_files.clone(),
+                item: item_value,
+            };
+            let json = serde_json::to_vec(&envelope)
+                .map_err(|err| SyncError::Serialization(err.to_string()))?;
+            let sealed = seal_record(
+                &json,
+                &self.keys.account_id,
+                &self.keys.data_key,
+                "clips",
+                &id_bytes,
+            )?;
+
+            if (sealed.ciphertext.len() as u64) > self.server_info.max_record_bytes {
+                self.cleanup_uploaded_files(&newly_uploaded).await;
+                return Err(SyncError::RecordTooLarge);
+            }
+
+            match self
+                .client
+                .put_record(
+                    &self.keys,
+                    "clips",
+                    &working.id,
+                    &sealed.write_salt,
+                    sealed.ciphertext,
+                    base_position,
+                )
+                .await
+            {
+                Ok(pos) => {
+                    let kept_ids: HashSet<&str> =
+                        envelope_files.values().map(|d| d.id.as_str()).collect();
+                    let superseded: Vec<String> = incumbent_files
+                        .values()
+                        .filter(|d| !kept_ids.contains(d.id.as_str()))
+                        .filter_map(|d| descriptor_file_id_hex(d).ok())
+                        .collect();
+                    self.cleanup_uploaded_files(&superseded).await;
+
+                    if let Ok(store) = Storage::open(db_path) {
+                        let _ = store.mark_clip_synced(
+                            &working.id,
+                            working.modified_at_ms,
+                            pos,
+                            &envelope_files,
+                            &scope,
+                            working.is_deleted(),
+                        );
+                    }
+                    return Ok(pos);
+                }
+                Err(SyncApiError::Status {
+                    status: 412,
+                    conflict_record,
+                    ..
+                }) => {
+                    self.cleanup_uploaded_files(&newly_uploaded).await;
+                    let Some(current) = conflict_record else {
+                        base_position = None;
+                        continue;
+                    };
+                    base_position = Some(current.position);
+                    match self.decode_clip_record(&current).await {
+                        DecodeResult::Ready(mut remote) => {
+                            remote.account_scope = Some(scope.clone());
+                            let mut merged = working.merge_with(&remote);
+                            merged.remote_position = Some(current.position);
+                            merged.account_scope = Some(scope.clone());
+                            let differs = clip_differs_from_remote(&merged, &remote);
+                            merged.needs_sync = differs;
+                            if let Ok(store) = Storage::open(db_path) {
+                                let _ = store.upsert_clip(&merged);
+                            }
+                            if !differs {
+                                return Ok(current.position);
+                            }
+                            working = merged;
+                        }
+                        DecodeResult::Failed(reason) => {
+                            return Err(SyncError::IncompleteClip(reason));
+                        }
+                    }
+                }
+                Err(err) => {
+                    if err.is_record_write_refused() {
+                        self.cleanup_uploaded_files(&newly_uploaded).await;
+                    }
+                    return Err(SyncError::Api(err));
+                }
+            }
+        }
+
+        Err(SyncError::Serialization(
+            "too many version conflicts while uploading clip".to_string(),
+        ))
+    }
+
+    async fn prepare_live_clip_envelope(
+        &self,
+        clip: &ClipItem,
+        newly_uploaded: &mut Vec<String>,
+    ) -> Result<(BTreeMap<String, FileDescriptor>, serde_json::Value), SyncError> {
+        let mut files = BTreeMap::new();
+        let mut inline_text = clip.text_content.clone();
+        let mut has_text_file = false;
+        let mut has_image_file = false;
+        let mut is_truncated = clip.is_truncated;
+        let mut original_size_bytes = clip.original_size_bytes;
+
+        // Preserve any incumbent rich-text file descriptor from Mac/iOS without modifying it.
+        if clip.has_rich_file
+            && let Some(rich_desc) = clip.remote_files.get("rich")
+        {
+            files.insert("rich".to_string(), rich_desc.clone());
+        }
+        let has_rich_file = files.contains_key("rich");
+        let has_rich_content = clip.has_rich_content || has_rich_file;
+
+        if clip.kind == ClipKind::Image {
+            if let Some(image_bytes) = &clip.image_bytes {
+                let desc = self
+                    .reuse_or_upload_file("image", image_bytes, &clip.remote_files, newly_uploaded)
+                    .await?;
+                files.insert("image".to_string(), desc);
+                has_image_file = true;
+                original_size_bytes = Some(image_bytes.len() as i64);
+            }
+        } else if let Some(text) = &clip.text_content {
+            let text_bytes = text.as_bytes();
+            let needs_file = text_bytes.len() > INLINE_TEXT_LIMIT
+                || (text_bytes.len() as u64) + 16_384 > self.server_info.max_record_bytes;
+            if needs_file {
+                if sealed_file_size(text_bytes.len() as u64)
+                    .map(|s| s <= self.server_info.max_file_bytes)
+                    .unwrap_or(false)
+                {
+                    let desc = self
+                        .reuse_or_upload_file("text", text_bytes, &clip.remote_files, newly_uploaded)
+                        .await?;
+                    files.insert("text".to_string(), desc);
+                    has_text_file = true;
+                    is_truncated = false;
+                    original_size_bytes = Some(text_bytes.len() as i64);
+                    inline_text = Some(text.chars().take(PREVIEW_CHARS).collect());
+                } else {
+                    is_truncated = true;
+                    original_size_bytes = Some(text_bytes.len() as i64);
+                    inline_text = Some(text.chars().take(PREVIEW_CHARS).collect());
+                }
+            }
+        }
+
+        let live = LiveClipWire {
+            clip_type: if clip.kind == ClipKind::Image {
+                "image".to_string()
+            } else {
+                "text".to_string()
+            },
+            timestamp: clip.timestamp_ms,
+            source_app: clip.source_app.clone(),
+            text_content: inline_text,
+            has_text_file,
+            has_image_file,
+            has_rich_file,
+            has_rich_content,
+            is_pinned: clip.pinned,
+            is_bookmarked: clip.bookmarked,
+            tags: clip.tags.clone(),
+            ocr_text: clip.ocr_text.clone(),
+            is_truncated,
+            original_size_bytes,
+            search_index: clip.search_index.clone(),
+            ai_tags: clip.ai_tags.clone(),
+            ai_title: clip.ai_title.clone(),
+            ai_enriched_at: clip.ai_enriched_at_ms,
+            modified_at: clip.modified_at_ms,
+            device_origin: if clip.device_origin.is_empty() {
+                self.device_name.clone()
+            } else {
+                clip.device_origin.clone()
+            },
+            annotation_clocks: Some(ClipAnnotationClocks {
+                pinned_at: clip.pinned_at_ms,
+                bookmarked_at: clip.bookmarked_at_ms,
+                tags_at: clip.tags_at_ms,
+            }),
+            source: clip.source_changed_at_ms.map(|changed_at| ClipSourceWire {
+                address: clip.source_address.clone(),
+                changed_at,
+            }),
+        };
+
+        let mut item_val = serde_json::to_value(&ClipWire {
+            deleted_at: None,
+            clip: Some(live),
+        })
+        .map_err(|err| SyncError::Serialization(err.to_string()))?;
+
+        if let Some(extras) = &clip.remote_extras {
+            merge_json_extras(&mut item_val, extras);
+        }
+        attach_source_extras(&mut item_val, &clip.source_extras);
+
+        Ok((files, item_val))
+    }
+
+    async fn reuse_or_upload_file(
+        &self,
+        slot: &str,
+        plain: &[u8],
+        incumbent_files: &BTreeMap<String, FileDescriptor>,
+        newly_uploaded: &mut Vec<String>,
+    ) -> Result<FileDescriptor, SyncError> {
+        let digest_b64 = URL_SAFE_NO_PAD.encode(sha256(plain));
+        if let Some(existing) = incumbent_files.get(slot)
+            && existing.length == plain.len()
+            && existing.sha256 == digest_b64
+            && descriptor_file_id_hex(existing).is_ok()
+        {
+            return Ok(existing.clone());
+        }
+        if let Some(existing) = incumbent_files
+            .values()
+            .find(|d| d.length == plain.len() && d.sha256 == digest_b64)
+            && descriptor_file_id_hex(existing).is_ok()
+        {
+            return Ok(existing.clone());
+        }
+
+        let Some(sealed_len) = sealed_file_size(plain.len() as u64) else {
+            return Err(SyncError::FileTooLarge);
+        };
+        if sealed_len > self.server_info.max_file_bytes {
+            return Err(SyncError::FileTooLarge);
+        }
+        let (stored, desc) = seal_file(plain)?;
+        let file_id_hex = descriptor_file_id_hex(&desc)?;
+        self.client
+            .put_file(&self.keys, &file_id_hex, stored)
+            .await?;
+        newly_uploaded.push(file_id_hex);
+        Ok(desc)
+    }
+
+    async fn cleanup_uploaded_files(&self, file_ids: &[String]) {
+        for file_id in file_ids {
+            let _ = self.client.delete_file(&self.keys, file_id).await;
+        }
+    }
+
+    pub async fn upload_snippet(
+        &self,
+        initial_snippet: &SnippetItem,
+        db_path: &Path,
+    ) -> Result<u64, SyncError> {
+        let id_bytes = decode_hex_id(&initial_snippet.id)?;
+        let scope = self.account_scope();
+        let mut working = initial_snippet.clone();
+        let mut base_position = working.remote_position;
+
+        for _ in 0..CONFLICT_RETRIES {
+            let wire = if working.deleted {
+                SnippetWire {
+                    created_at: working.created_at_ms,
+                    name: SnippetFieldWire {
+                        value: String::new(),
+                        changed_at: working.title_changed_at_ms,
+                    },
+                    keyword: SnippetFieldWire {
+                        value: None,
+                        changed_at: working.keyword_changed_at_ms,
+                    },
+                    text: SnippetFieldWire {
+                        value: String::new(),
+                        changed_at: working.content_changed_at_ms,
+                    },
+                    deleted: SnippetFieldWire {
+                        value: true,
+                        changed_at: working.deleted_changed_at_ms,
+                    },
+                }
+            } else {
+                SnippetWire {
+                    created_at: working.created_at_ms,
+                    name: SnippetFieldWire {
+                        value: working.title.clone(),
+                        changed_at: working.title_changed_at_ms,
+                    },
+                    keyword: SnippetFieldWire {
+                        value: working.keyword.clone().filter(|k| !k.is_empty()),
+                        changed_at: working.keyword_changed_at_ms,
+                    },
+                    text: SnippetFieldWire {
+                        value: working.content.clone(),
+                        changed_at: working.content_changed_at_ms,
+                    },
+                    deleted: SnippetFieldWire {
+                        value: false,
+                        changed_at: working.deleted_changed_at_ms,
+                    },
+                }
+            };
+
+            let mut item_val = serde_json::to_value(&wire)
+                .map_err(|err| SyncError::Serialization(err.to_string()))?;
+            if !working.deleted
+                && let Some(extras) = &working.remote_extras
+            {
+                merge_json_extras(&mut item_val, extras);
+            }
+
+            let envelope = RecordEnvelope {
+                v: PROTOCOL_VERSION,
+                files: BTreeMap::new(),
+                item: item_val,
+            };
+            let json = serde_json::to_vec(&envelope)
+                .map_err(|err| SyncError::Serialization(err.to_string()))?;
+            let sealed = seal_record(
+                &json,
+                &self.keys.account_id,
+                &self.keys.data_key,
+                "snippets",
+                &id_bytes,
+            )?;
+            if (sealed.ciphertext.len() as u64) > self.server_info.max_record_bytes {
+                return Err(SyncError::RecordTooLarge);
+            }
+
+            match self
+                .client
+                .put_record(
+                    &self.keys,
+                    "snippets",
+                    &working.id,
+                    &sealed.write_salt,
+                    sealed.ciphertext,
+                    base_position,
+                )
+                .await
+            {
+                Ok(pos) => {
+                    if let Ok(store) = Storage::open(db_path) {
+                        let _ = store.mark_snippet_synced(
+                            &working.id,
+                            working.newest_change_ms(),
+                            pos,
+                            &scope,
+                        );
+                    }
+                    return Ok(pos);
+                }
+                Err(SyncApiError::Status {
+                    status: 412,
+                    conflict_record,
+                    ..
+                }) => {
+                    let Some(current) = conflict_record else {
+                        base_position = None;
+                        continue;
+                    };
+                    base_position = Some(current.position);
+                    match self.decode_snippet_record(&current) {
+                        DecodeResult::Ready(mut remote) => {
+                            remote.account_scope = Some(scope.clone());
+                            let mut merged = working.merge_with(&remote);
+                            merged.remote_position = Some(current.position);
+                            merged.account_scope = Some(scope.clone());
+                            let differs = snippet_differs_from_remote(&merged, &remote);
+                            merged.needs_sync = differs;
+                            if let Ok(store) = Storage::open(db_path) {
+                                let _ = store.upsert_snippet(&merged);
+                            }
+                            if !differs {
+                                return Ok(current.position);
+                            }
+                            working = merged;
+                        }
+                        DecodeResult::Failed(reason) => {
+                            return Err(SyncError::Serialization(reason));
+                        }
+                    }
+                }
+                Err(err) => return Err(SyncError::Api(err)),
+            }
+        }
+
+        Err(SyncError::Serialization(
+            "too many version conflicts while uploading snippet".to_string(),
+        ))
+    }
+
+    pub async fn import_inbox(&self) -> Result<(usize, usize, usize), SyncError> {
+        let mut imported = 0usize;
+        let mut skipped = 0usize;
+        let mut needs_device = 0usize;
+        let mut after: Option<String> = None;
+
+        loop {
+            let page = self.client.list_inbox(&self.keys, after.as_deref()).await?;
+            for item in &page.items {
+                let id_bytes = match decode_hex_id(&item.id) {
+                    Ok(id) => id,
+                    Err(err) => {
+                        eprintln!("yank: inbox item {} could not be opened: {err}", item.id);
+                        skipped += 1;
+                        continue;
+                    }
+                };
+                let enc_bytes = match URL_SAFE_NO_PAD.decode(&item.enc) {
+                    Ok(enc) => enc,
+                    Err(err) => {
+                        eprintln!("yank: inbox item {} could not be opened: {err}", item.id);
+                        skipped += 1;
+                        continue;
+                    }
+                };
+                let ct_bytes = match URL_SAFE_NO_PAD.decode(&item.ciphertext) {
+                    Ok(bytes) => bytes,
+                    Err(err) => {
+                        eprintln!("yank: inbox item {} could not be opened: {err}", item.id);
+                        skipped += 1;
+                        continue;
+                    }
+                };
+                let opened = match open_inbox_item(
+                    &self.keys.inbox_key,
+                    &self.keys.xwing_seed,
+                    &self.keys.account_id,
+                    &id_bytes,
+                    &enc_bytes,
+                    &ct_bytes,
+                ) {
+                    Ok(opened) => opened,
+                    Err(CryptoError::InboxNeedsAnotherDevice) => {
+                        let first = self
+                            .reported_unopenable_inbox
+                            .lock()
+                            .map(|mut seen| seen.insert(item.id.clone()))
+                            .unwrap_or(false);
+                        if first {
+                            eprintln!(
+                                "yank: another device can import inbox item {}",
+                                item.id
+                            );
+                            needs_device += 1;
+                        }
+                        continue;
+                    }
+                    Err(err) => {
+                        eprintln!("yank: inbox item {} could not be opened: {err}", item.id);
+                        skipped += 1;
+                        continue;
+                    }
+                };
+
+                let Some(planned) = build_inbox_clips(&id_bytes, &opened, &item.kind, &item.source)
+                else {
+                    eprintln!(
+                        "yank: inbox item {} could not be imported and was left queued",
+                        item.id
+                    );
+                    skipped += 1;
+                    continue;
+                };
+                if planned.is_empty() {
+                    eprintln!(
+                        "yank: inbox item {} could not be imported and was left queued",
+                        item.id
+                    );
+                    skipped += 1;
+                    continue;
+                }
+
+                let mut any_created = false;
+                let mut all_settled = true;
+
+                for planned_clip in planned {
+                    match self.publish_inbox_clip(&planned_clip).await {
+                        Ok(InboxClipPutResult::Created) => {
+                            any_created = true;
+                        }
+                        Ok(InboxClipPutResult::AlreadyExists) => {}
+                        Ok(InboxClipPutResult::Skipped) => {
+                            all_settled = false;
+                            break;
+                        }
+                        Err(err) => return Err(err),
+                    }
+                }
+
+                if all_settled {
+                    if any_created {
+                        imported += 1;
+                    }
+                    let _ = self.client.delete_inbox_item(&self.keys, &item.id).await;
+                } else {
+                    skipped += 1;
+                }
+            }
+            if !page.more || page.next.is_empty() {
+                break;
+            }
+            if after.as_deref() == Some(page.next.as_str()) {
+                break;
+            }
+            after = Some(page.next);
+        }
+        Ok((imported, skipped, needs_device))
+    }
+
+    async fn publish_inbox_clip(
+        &self,
+        clip: &PlannedInboxClip,
+    ) -> Result<InboxClipPutResult, SyncError> {
+        let mut files = BTreeMap::new();
+        let mut uploaded: Vec<String> = Vec::new();
+        let mut live = clip.live.clone();
+
+        if let Some(img_bytes) = &clip.image_file {
+            match self.upload_inbox_blob(img_bytes).await {
+                Ok((file_id_hex, desc)) => {
+                    uploaded.push(file_id_hex);
+                    files.insert("image".to_string(), desc);
+                    live.has_image_file = true;
+                }
+                Err(err) => {
+                    self.cleanup_uploaded_files(&uploaded).await;
+                    if is_fatal_inbox_error(&err) {
+                        return Err(err);
+                    }
+                    return Ok(InboxClipPutResult::Skipped);
+                }
+            }
+        }
+
+        if let Some(text_bytes) = &clip.text_file {
+            match self.upload_inbox_blob(text_bytes).await {
+                Ok((file_id_hex, desc)) => {
+                    uploaded.push(file_id_hex);
+                    files.insert("text".to_string(), desc);
+                    live.has_text_file = true;
+                }
+                Err(err) => {
+                    self.cleanup_uploaded_files(&uploaded).await;
+                    if is_fatal_inbox_error(&err) {
+                        return Err(err);
+                    }
+                    return Ok(InboxClipPutResult::Skipped);
+                }
+            }
+        }
+
+        let sealed = match self.seal_inbox_clip(&clip.id, &live, &files) {
+            Ok(s) => s,
+            Err(_) => {
+                self.cleanup_uploaded_files(&uploaded).await;
+                return Ok(InboxClipPutResult::Skipped);
+            }
+        };
+
+        // If an inline text record still exceeds the server's max_record_bytes, fall back to file-backed upload.
+        let sealed = if (sealed.ciphertext.len() as u64) > self.server_info.max_record_bytes {
+            if !live.has_text_file
+                && let Some(full_text) = live.text_content.clone()
+                && !full_text.is_empty()
+            {
+                let full_bytes = full_text.as_bytes();
+                match self.upload_inbox_blob(full_bytes).await {
+                    Ok((file_id_hex, desc)) => {
+                        uploaded.push(file_id_hex);
+                        files.insert("text".to_string(), desc);
+                        live.has_text_file = true;
+                        live.original_size_bytes = Some(full_bytes.len() as i64);
+                        live.text_content = Some(full_text.chars().take(PREVIEW_CHARS).collect());
+                        match self.seal_inbox_clip(&clip.id, &live, &files) {
+                            Ok(re_sealed)
+                                if (re_sealed.ciphertext.len() as u64)
+                                    <= self.server_info.max_record_bytes =>
+                            {
+                                re_sealed
+                            }
+                            _ => {
+                                self.cleanup_uploaded_files(&uploaded).await;
+                                return Ok(InboxClipPutResult::Skipped);
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        self.cleanup_uploaded_files(&uploaded).await;
+                        if is_fatal_inbox_error(&err) {
+                            return Err(err);
+                        }
+                        return Ok(InboxClipPutResult::Skipped);
+                    }
+                }
+            } else {
+                self.cleanup_uploaded_files(&uploaded).await;
+                return Ok(InboxClipPutResult::Skipped);
+            }
+        } else {
+            sealed
+        };
+
+        let id_hex = hex::encode(clip.id);
+        match self
+            .client
+            .put_record(
+                &self.keys,
+                "clips",
+                &id_hex,
+                &sealed.write_salt,
+                sealed.ciphertext,
+                None,
+            )
+            .await
+        {
+            Ok(_) => Ok(InboxClipPutResult::Created),
+            Err(SyncApiError::Status {
+                status: 409 | 412, ..
+            }) => {
+                self.cleanup_uploaded_files(&uploaded).await;
+                Ok(InboxClipPutResult::AlreadyExists)
+            }
+            Err(err) => {
+                if err.is_record_write_refused() {
+                    self.cleanup_uploaded_files(&uploaded).await;
+                }
+                if err.is_fatal_sync() {
+                    Err(SyncError::Api(err))
+                } else {
+                    Ok(InboxClipPutResult::Skipped)
+                }
+            }
+        }
+    }
+
+    fn seal_inbox_clip(
+        &self,
+        id: &[u8; ID_SIZE],
+        live: &LiveClipWire,
+        files: &BTreeMap<String, FileDescriptor>,
+    ) -> Result<crypto::SealedRecord, SyncError> {
+        let envelope = RecordEnvelope {
+            v: PROTOCOL_VERSION,
+            files: files.clone(),
+            item: serde_json::to_value(&ClipWire {
+                deleted_at: None,
+                clip: Some(live.clone()),
+            })
+            .map_err(|err| SyncError::Serialization(err.to_string()))?,
+        };
+        let json = serde_json::to_vec(&envelope)
+            .map_err(|err| SyncError::Serialization(err.to_string()))?;
+        Ok(seal_record(
+            &json,
+            &self.keys.account_id,
+            &self.keys.data_key,
+            "clips",
+            id,
+        )?)
+    }
+
+    async fn upload_inbox_blob(
+        &self,
+        plain: &[u8],
+    ) -> Result<(String, FileDescriptor), SyncError> {
+        let Some(sealed_len) = sealed_file_size(plain.len() as u64) else {
+            return Err(SyncError::FileTooLarge);
+        };
+        if sealed_len > self.server_info.max_file_bytes {
+            return Err(SyncError::FileTooLarge);
+        }
+        let (stored, desc) = seal_file(plain)?;
+        let file_id_hex = descriptor_file_id_hex(&desc)?;
+        self.client
+            .put_file(&self.keys, &file_id_hex, stored)
+            .await?;
+        Ok((file_id_hex, desc))
+    }
+
+    pub async fn pull_changes(
+        &self,
+        after: u64,
+        wait_seconds: u64,
+    ) -> Result<SyncPullOutcome, SyncError> {
+        let capped_wait = wait_seconds.min(self.server_info.max_wait_seconds);
+        let mut page = self
+            .client
+            .get_changes(&self.keys, after, capped_wait)
+            .await?;
+        let mut inbox_arrivals = 0usize;
+        let mut inbox_issues = 0usize;
+        let mut inbox_needs_device = 0usize;
+        if page.inbox > 0 {
+            match self.import_inbox().await {
+                Ok((imported, skipped, needs_device)) => {
+                    inbox_arrivals = imported;
+                    inbox_issues = skipped;
+                    inbox_needs_device = needs_device;
+                    if imported > 0 {
+                        page = self.client.get_changes(&self.keys, after, 0).await?;
+                    }
+                }
+                Err(err) if is_fatal_inbox_error(&err) => return Err(err),
+                Err(err) => {
+                    eprintln!("yank: inbox import deferred: {err}");
+                    inbox_issues = 1;
+                }
+            }
+        }
+
+        let mut clips = Vec::new();
+        let mut snippets = Vec::new();
+        let mut devices = Vec::new();
+        let mut failed_retries = Vec::new();
+
+        for rec in &page.records {
+            match rec.collection.as_str() {
+                "clips" => match self.decode_clip_record(rec).await {
+                    DecodeResult::Ready(clip) => clips.push(clip),
+                    DecodeResult::Failed(reason) => {
+                        failed_retries.push(SyncRetryRecord {
+                            collection: rec.collection.clone(),
+                            id: rec.id.clone(),
+                            position: rec.position,
+                            reason,
+                        });
+                    }
+                },
+                "snippets" => match self.decode_snippet_record(rec) {
+                    DecodeResult::Ready(snippet) => snippets.push(snippet),
+                    DecodeResult::Failed(reason) => {
+                        failed_retries.push(SyncRetryRecord {
+                            collection: rec.collection.clone(),
+                            id: rec.id.clone(),
+                            position: rec.position,
+                            reason,
+                        });
+                    }
+                },
+                "devices" => match self.decode_device_record(rec) {
+                    DecodeResult::Ready(dev) => devices.push(dev),
+                    DecodeResult::Failed(reason) => {
+                        failed_retries.push(SyncRetryRecord {
+                            collection: rec.collection.clone(),
+                            id: rec.id.clone(),
+                            position: rec.position,
+                            reason,
+                        });
+                    }
+                },
+                _ => {}
+            }
+        }
+
+        Ok(SyncPullOutcome {
+            clips,
+            snippets,
+            devices,
+            failed_retries,
+            inbox_arrivals,
+            inbox_issues,
+            inbox_needs_device,
+            next_bookmark: page.next,
+            more: page.more,
+        })
+    }
+
+    pub async fn retry_failed_records(
+        &self,
+        retries: &[SyncRetryRecord],
+    ) -> Result<
+        (
+            Vec<ClipItem>,
+            Vec<SnippetItem>,
+            Vec<SyncedDevice>,
+            Vec<(String, String)>,
+            Vec<SyncRetryRecord>,
+        ),
+        SyncError,
+    > {
+        let mut clips = Vec::new();
+        let mut snippets = Vec::new();
+        let mut devices = Vec::new();
+        let mut resolved = Vec::new();
+        let mut still_failed = Vec::new();
+
+        for retry in retries {
+            let rec = match self
+                .client
+                .get_record(&self.keys, &retry.collection, &retry.id)
+                .await
+            {
+                Ok(r) => r,
+                Err(SyncApiError::Status { status: 404, .. }) => {
+                    resolved.push((retry.collection.clone(), retry.id.clone()));
+                    continue;
+                }
+                Err(err) if err.is_fatal_sync() => return Err(SyncError::Api(err)),
+                Err(err) => {
+                    still_failed.push(SyncRetryRecord {
+                        collection: retry.collection.clone(),
+                        id: retry.id.clone(),
+                        position: retry.position,
+                        reason: err.to_string(),
+                    });
+                    continue;
+                }
+            };
+
+            match retry.collection.as_str() {
+                "clips" => match self.decode_clip_record(&rec).await {
+                    DecodeResult::Ready(clip) => {
+                        clips.push(clip);
+                        resolved.push((retry.collection.clone(), retry.id.clone()));
+                    }
+                    DecodeResult::Failed(reason) => {
+                        still_failed.push(SyncRetryRecord {
+                            collection: retry.collection.clone(),
+                            id: retry.id.clone(),
+                            position: rec.position,
+                            reason,
+                        });
+                    }
+                },
+                "snippets" => match self.decode_snippet_record(&rec) {
+                    DecodeResult::Ready(snippet) => {
+                        snippets.push(snippet);
+                        resolved.push((retry.collection.clone(), retry.id.clone()));
+                    }
+                    DecodeResult::Failed(reason) => {
+                        still_failed.push(SyncRetryRecord {
+                            collection: retry.collection.clone(),
+                            id: retry.id.clone(),
+                            position: rec.position,
+                            reason,
+                        });
+                    }
+                },
+                "devices" => match self.decode_device_record(&rec) {
+                    DecodeResult::Ready(dev) => {
+                        devices.push(dev);
+                        resolved.push((retry.collection.clone(), retry.id.clone()));
+                    }
+                    DecodeResult::Failed(reason) => {
+                        still_failed.push(SyncRetryRecord {
+                            collection: retry.collection.clone(),
+                            id: retry.id.clone(),
+                            position: rec.position,
+                            reason,
+                        });
+                    }
+                },
+                _ => {
+                    resolved.push((retry.collection.clone(), retry.id.clone()));
+                }
+            }
+        }
+
+        Ok((clips, snippets, devices, resolved, still_failed))
+    }
+
+    pub async fn create_share_link(
+        &self,
+        clip: &ClipItem,
+        choice: ShareExpiryChoice,
+        web_client_origin: &str,
+    ) -> Result<String, SyncError> {
+        let trimmed_client = web_client_origin.trim();
+        if trimmed_client.is_empty() {
+            return Err(SyncError::Serialization(
+                "Set a web client address in Sync settings before sharing links.".to_string(),
+            ));
+        }
+        let normalized_client = crypto::normalize_server_address(trimmed_client)?;
+        let client_origin = strip_default_port(&normalized_client);
+        let server_origin = strip_default_port(self.client.base_url());
+        if api_host_covered_by_client(&client_origin, &server_origin) {
+            return Err(SyncError::Serialization(
+                SEPARATE_WEB_CLIENT_HOST_ERROR.to_string(),
+            ));
+        }
+        let payload = if clip.kind == ClipKind::Image {
+            let bytes = clip.image_bytes.as_ref().ok_or_else(|| {
+                SyncError::Serialization("clip image bytes unavailable".to_string())
+            })?;
+            SharePayload {
+                v: PROTOCOL_VERSION,
+                kind: "image".to_string(),
+                text: None,
+                name: Some("clip.png".to_string()),
+                mime: Some("image/png".to_string()),
+                data: Some(URL_SAFE_NO_PAD.encode(bytes)),
+            }
+        } else {
+            SharePayload {
+                v: PROTOCOL_VERSION,
+                kind: "text".to_string(),
+                text: Some(clip.text_content.clone().unwrap_or_default()),
+                name: None,
+                mime: None,
+                data: None,
+            }
+        };
+        let sealed = seal_share(&payload)?;
+        let expires_at = now_unix_seconds() as i64 + choice.ttl_seconds();
+        self.client
+            .create_share(
+                &self.keys,
+                &sealed.id_hex,
+                &sealed.ciphertext,
+                expires_at,
+                choice.is_one_view(),
+            )
+            .await?;
+        let server_origin = strip_default_port(self.client.base_url());
+        let encoded_server = percent_encode_component(&server_origin);
+        Ok(format!(
+            "{client_origin}/#/s/{encoded_server}/{}/{}",
+            sealed.id_hex, sealed.key_fragment
+        ))
+    }
+
+    async fn decode_clip_record(&self, rec: &RemoteRecord) -> DecodeResult<ClipItem> {
+        let id_bytes = match decode_hex_id(&rec.id) {
+            Ok(id) => id,
+            Err(err) => return DecodeResult::Failed(format!("invalid clip id: {err}")),
+        };
+        let salt = match decode_fixed_b64::<KEY_SIZE>(&rec.salt) {
+            Ok(s) => s,
+            Err(err) => return DecodeResult::Failed(format!("invalid record salt: {err}")),
+        };
+        let ct = match URL_SAFE_NO_PAD.decode(&rec.ciphertext) {
+            Ok(bytes) => bytes,
+            Err(err) => return DecodeResult::Failed(format!("invalid ciphertext encoding: {err}")),
+        };
+        let plain = match open_record(
+            &salt,
+            &ct,
+            &self.keys.account_id,
+            &self.keys.data_key,
+            &rec.collection,
+            &id_bytes,
+        ) {
+            Ok(p) => p,
+            Err(err) => return DecodeResult::Failed(format!("record decrypt failed: {err}")),
+        };
+        let envelope = match serde_json::from_slice::<RecordEnvelope>(&plain) {
+            Ok(env) => env,
+            Err(err) => return DecodeResult::Failed(format!("invalid envelope JSON: {err}")),
+        };
+        if envelope.v != PROTOCOL_VERSION {
+            return DecodeResult::Failed(format!("unsupported record version {}", envelope.v));
+        }
+        let extras = extract_clip_extras(&envelope.item);
+        let source_extras = extract_source_extras(&envelope.item);
+        let wire = match serde_json::from_value::<ClipWire>(envelope.item) {
+            Ok(w) => w,
+            Err(err) => return DecodeResult::Failed(format!("invalid clip JSON: {err}")),
+        };
+        if let Some(deleted_at) = wire.deleted_at {
+            if wire.clip.is_some() {
+                return DecodeResult::Failed("clip record has both deletedAt and clip".to_string());
+            }
+            return DecodeResult::Ready(ClipItem::tombstone(
+                rec.id.clone(),
+                deleted_at,
+                Some(rec.position),
+            ));
+        }
+        let Some(live) = wire.clip else {
+            return DecodeResult::Failed("clip record missing live payload".to_string());
+        };
+
+        let mut text_content = live.text_content.clone();
+        if live.has_text_file {
+            let Some(desc) = envelope.files.get("text") else {
+                return DecodeResult::Failed("missing text file descriptor".to_string());
+            };
+            let bytes = match self.download_and_open_file(desc).await {
+                Ok(b) => b,
+                Err(err) => {
+                    return DecodeResult::Failed(format!("text file download failed: {err}"));
+                }
+            };
+            let full_text = match String::from_utf8(bytes) {
+                Ok(t) => t,
+                Err(err) => {
+                    return DecodeResult::Failed(format!("text file invalid UTF-8: {err}"));
+                }
+            };
+            text_content = Some(full_text);
+        }
+
+        let mut image_bytes = None;
+        if live.has_image_file {
+            let Some(desc) = envelope.files.get("image") else {
+                return DecodeResult::Failed("missing image file descriptor".to_string());
+            };
+            match self.download_and_open_file(desc).await {
+                Ok(bytes) => image_bytes = Some(bytes),
+                Err(err) => {
+                    return DecodeResult::Failed(format!("image file download failed: {err}"));
+                }
+            }
+        }
+
+        let clocks = live.annotation_clocks.as_ref();
+        let pinned_at_ms = clocks.map(|c| c.pinned_at).unwrap_or(live.modified_at);
+        let bookmarked_at_ms = clocks.map(|c| c.bookmarked_at).unwrap_or(live.modified_at);
+        let tags_at_ms = clocks.map(|c| c.tags_at).unwrap_or(live.modified_at);
+
+        let kind = if live.clip_type == "image" {
+            ClipKind::Image
+        } else {
+            ClipKind::classify_text(text_content.as_deref().unwrap_or(""))
+        };
+
+        let (source_address, source_changed_at_ms) = match live.source {
+            Some(src) => (src.address, Some(src.changed_at)),
+            None => (None, None),
+        };
+
+        let item = ClipItem {
+            id: rec.id.clone(),
+            kind,
+            text_content,
+            image_bytes,
+            image_thumb: None,
+            source_app: live.source_app,
+            source_address,
+            source_changed_at_ms,
+            source_extras,
+            timestamp_ms: live.timestamp,
+            modified_at_ms: live.modified_at,
+            pinned: live.is_pinned,
+            pinned_at_ms,
+            bookmarked: live.is_bookmarked,
+            bookmarked_at_ms,
+            tags: live.tags,
+            tags_at_ms,
+            ocr_text: live.ocr_text,
+            search_index: live.search_index,
+            ai_tags: live.ai_tags,
+            ai_title: live.ai_title,
+            ai_enriched_at_ms: live.ai_enriched_at,
+            is_truncated: live.is_truncated,
+            original_size_bytes: live.original_size_bytes,
+            has_rich_content: live.has_rich_content,
+            has_rich_file: live.has_rich_file,
+            device_origin: live.device_origin,
+            remote_files: envelope.files,
+            remote_extras: extras,
+            remote_position: Some(rec.position),
+            deleted_at_ms: None,
+            needs_sync: false,
+            account_scope: Some(self.account_scope()),
+        };
+        DecodeResult::Ready(item)
+    }
+
+    fn decode_snippet_record(&self, rec: &RemoteRecord) -> DecodeResult<SnippetItem> {
+        let id_bytes = match decode_hex_id(&rec.id) {
+            Ok(id) => id,
+            Err(err) => return DecodeResult::Failed(format!("invalid snippet id: {err}")),
+        };
+        let salt = match decode_fixed_b64::<KEY_SIZE>(&rec.salt) {
+            Ok(s) => s,
+            Err(err) => return DecodeResult::Failed(format!("invalid record salt: {err}")),
+        };
+        let ct = match URL_SAFE_NO_PAD.decode(&rec.ciphertext) {
+            Ok(bytes) => bytes,
+            Err(err) => return DecodeResult::Failed(format!("invalid ciphertext encoding: {err}")),
+        };
+        let plain = match open_record(
+            &salt,
+            &ct,
+            &self.keys.account_id,
+            &self.keys.data_key,
+            &rec.collection,
+            &id_bytes,
+        ) {
+            Ok(p) => p,
+            Err(err) => return DecodeResult::Failed(format!("snippet decrypt failed: {err}")),
+        };
+        let envelope = match serde_json::from_slice::<RecordEnvelope>(&plain) {
+            Ok(env) => env,
+            Err(err) => return DecodeResult::Failed(format!("invalid envelope JSON: {err}")),
+        };
+        if envelope.v != PROTOCOL_VERSION || !envelope.files.is_empty() {
+            return DecodeResult::Failed("invalid snippet envelope".to_string());
+        }
+        let extras = extract_snippet_extras(&envelope.item);
+        let wire = match serde_json::from_value::<SnippetWire>(envelope.item) {
+            Ok(w) => w,
+            Err(err) => return DecodeResult::Failed(format!("invalid snippet JSON: {err}")),
+        };
+        if wire.deleted.value
+            && (!wire.name.value.is_empty()
+                || wire.keyword.value.is_some()
+                || !wire.text.value.is_empty())
+        {
+            return DecodeResult::Failed("deleted snippet retained content".to_string());
+        }
+        DecodeResult::Ready(SnippetItem {
+            id: rec.id.clone(),
+            created_at_ms: wire.created_at,
+            title: wire.name.value,
+            title_changed_at_ms: wire.name.changed_at,
+            keyword: wire.keyword.value.filter(|k| !k.is_empty()),
+            keyword_changed_at_ms: wire.keyword.changed_at,
+            content: wire.text.value,
+            content_changed_at_ms: wire.text.changed_at,
+            deleted: wire.deleted.value,
+            deleted_changed_at_ms: wire.deleted.changed_at,
+            remote_position: Some(rec.position),
+            needs_sync: false,
+            account_scope: Some(self.account_scope()),
+            remote_extras: extras,
+        })
+    }
+
+    fn decode_device_wire(&self, rec: &RemoteRecord) -> Option<DeviceRecordWire> {
+        let id_bytes = decode_hex_id(&rec.id).ok()?;
+        let salt = decode_fixed_b64::<KEY_SIZE>(&rec.salt).ok()?;
+        let ct = URL_SAFE_NO_PAD.decode(&rec.ciphertext).ok()?;
+        let plain = open_record(
+            &salt,
+            &ct,
+            &self.keys.account_id,
+            &self.keys.data_key,
+            &rec.collection,
+            &id_bytes,
+        )
+        .ok()?;
+        let envelope = serde_json::from_slice::<RecordEnvelope>(&plain).ok()?;
+        if envelope.v != PROTOCOL_VERSION {
+            return None;
+        }
+        serde_json::from_value::<DeviceRecordWire>(envelope.item).ok()
+    }
+
+    fn decode_device_record(&self, rec: &RemoteRecord) -> DecodeResult<SyncedDevice> {
+        let id_bytes = match decode_hex_id(&rec.id) {
+            Ok(id) => id,
+            Err(err) => return DecodeResult::Failed(format!("invalid device id: {err}")),
+        };
+        let Some(dev) = self.decode_device_wire(rec) else {
+            return DecodeResult::Failed("device decrypt or decode failed".to_string());
+        };
+        let decoded_id = match decode_device_bytes::<ID_SIZE>(&dev.id) {
+            Ok(id) => id,
+            Err(err) => return DecodeResult::Failed(format!("invalid device id bytes: {err}")),
+        };
+        if decoded_id != id_bytes {
+            return DecodeResult::Failed("device id mismatch".to_string());
+        }
+        let request_hash = match &dev.request_hash.value {
+            Some(encoded) => match decode_device_bytes::<KEY_SIZE>(encoded) {
+                Ok(h) => Some(h),
+                Err(_) => return DecodeResult::Failed("invalid device requestHash".to_string()),
+            },
+            None => None,
+        };
+        DecodeResult::Ready(SyncedDevice {
+            id: id_bytes,
+            id_hex: rec.id.clone(),
+            name: dev.name.value,
+            platform: dev.platform.value,
+            changed_at: dev
+                .name
+                .changed_at
+                .max(dev.platform.changed_at)
+                .max(dev.request_hash.changed_at),
+            request_hash,
+        })
+    }
+
+    async fn download_and_open_file(&self, desc: &FileDescriptor) -> Result<Vec<u8>, SyncError> {
+        let file_id_hex = descriptor_file_id_hex(desc)?;
+        let stored = self.client.get_file(&self.keys, &file_id_hex).await?;
+        Ok(open_file(&stored, desc)?)
+    }
+}
+
+struct PlannedInboxClip {
+    id: [u8; ID_SIZE],
+    live: LiveClipWire,
+    text_file: Option<Vec<u8>>,
+    image_file: Option<Vec<u8>>,
+}
+
+enum InboxClipPutResult {
+    Created,
+    AlreadyExists,
+    Skipped,
+}
+
+const INBOX_TOKEN_NAME_MAX_BYTES: usize = 64;
+
+fn build_inbox_clips(
+    item_id: &[u8; ID_SIZE],
+    opened: &InboxPlaintext,
+    server_kind: &str,
+    server_source: &str,
+) -> Option<Vec<PlannedInboxClip>> {
+    let (kind, token_name) = inbox_attribution(opened, server_kind, server_source);
+    if (!server_kind.is_empty() || !server_source.is_empty())
+        && !matches!(kind.as_str(), "webhook" | "agent" | "email")
+    {
+        eprintln!("yank: inbox item listed an unknown kind; importing without that label");
+    }
+    let when_ms = opened.received_at.saturating_mul(1000);
+    let source_label = inbox_source_label(&kind, &token_name, opened.sender.as_deref());
+
+    if kind != "email" {
+        if opened.text.is_empty() {
+            return None;
+        }
+        return Some(vec![make_inbox_text_clip(
+            *item_id,
+            &opened.text,
+            &source_label,
+            when_ms,
+        )]);
+    }
+
+    let mut clips = Vec::new();
+    let mut attachment_clips = Vec::new();
+    let mut other_notes = Vec::new();
+
+    for (index, att) in opened.attachments.iter().enumerate() {
+        let clip_id = inbox_attachment_id(item_id, index);
+        let mime = att.mime.to_ascii_lowercase();
+        if mime.starts_with("image/") {
+            let live = LiveClipWire {
+                clip_type: "image".to_string(),
+                timestamp: when_ms,
+                source_app: Some(source_label.clone()),
+                text_content: None,
+                has_text_file: false,
+                has_image_file: true,
+                has_rich_file: false,
+                has_rich_content: false,
+                is_pinned: false,
+                is_bookmarked: false,
+                tags: Vec::new(),
+                ocr_text: None,
+                is_truncated: false,
+                original_size_bytes: Some(att.data.len() as i64),
+                search_index: None,
+                ai_tags: Vec::new(),
+                ai_title: None,
+                ai_enriched_at: None,
+                modified_at: when_ms,
+                device_origin: String::new(),
+                annotation_clocks: None,
+                source: None,
+            };
+            attachment_clips.push(PlannedInboxClip {
+                id: clip_id,
+                live,
+                text_file: None,
+                image_file: Some(att.data.clone()),
+            });
+        } else if (mime.starts_with("text/") || mime == "application/json")
+            && let Ok(text) = std::str::from_utf8(&att.data)
+            && !text.trim().is_empty()
+        {
+            attachment_clips.push(make_inbox_text_clip(clip_id, text, &source_label, when_ms));
+        } else {
+            other_notes.push(format!("[Attachment: {} ({})]", att.name, att.mime));
+        }
+    }
+
+    let mut sections = Vec::new();
+    if let Some(subject) = opened.title.as_deref().map(str::trim)
+        && !subject.is_empty()
+    {
+        sections.push(subject.to_string());
+    }
+    let body = opened.text.trim();
+    if !body.is_empty() {
+        sections.push(body.to_string());
+    }
+    if !other_notes.is_empty() {
+        sections.push(other_notes.join("\n"));
+    }
+
+    if !sections.is_empty() {
+        clips.push(make_inbox_text_clip(
+            *item_id,
+            &sections.join("\n\n"),
+            &source_label,
+            when_ms,
+        ));
+    }
+    clips.extend(attachment_clips);
+    Some(clips)
+}
+
+fn inbox_attribution(opened: &InboxPlaintext, server_kind: &str, server_source: &str) -> (String, String) {
+    if server_kind.is_empty() && server_source.is_empty() {
+        (opened.kind.clone(), opened.source.clone())
+    } else {
+        (server_kind.to_string(), server_source.to_string())
+    }
+}
+
+fn valid_inbox_token_name(name: &str) -> bool {
+    (1..=INBOX_TOKEN_NAME_MAX_BYTES).contains(&name.len())
+        && name.chars().all(|c| {
+            let code = u32::from(c);
+            code >= 0x20 && code != 0x7f
+        })
+}
+
+fn inbox_source_label(kind: &str, token_name: &str, sender: Option<&str>) -> String {
+    if kind == "email" {
+        if let Some(from) = sender.map(str::trim).filter(|from| !from.is_empty()) {
+            return format!("From email · {from}");
+        }
+        return "From email".to_string();
+    }
+    if kind == "webhook" || kind == "agent" {
+        if valid_inbox_token_name(token_name) {
+            return format!("From {kind} · {token_name}");
+        }
+        return format!("From {kind}");
+    }
+    if valid_inbox_token_name(token_name) {
+        if token_name.starts_with("From ") {
+            return token_name.to_string();
+        }
+        return format!("From {token_name}");
+    }
+    "From inbox".to_string()
+}
+
+fn make_inbox_text_clip(
+    id: [u8; ID_SIZE],
+    text: &str,
+    source_label: &str,
+    when_ms: i64,
+) -> PlannedInboxClip {
+    let bytes = text.as_bytes();
+    let (inline_text, text_file, has_text_file, original_size_bytes) =
+        if bytes.len() <= INLINE_TEXT_LIMIT {
+            (Some(text.to_string()), None, false, None)
+        } else {
+            let preview: String = text.chars().take(PREVIEW_CHARS).collect();
+            (
+                Some(preview),
+                Some(bytes.to_vec()),
+                true,
+                Some(bytes.len() as i64),
+            )
+        };
+
+    let live = LiveClipWire {
+        clip_type: "text".to_string(),
+        timestamp: when_ms,
+        source_app: Some(source_label.to_string()),
+        text_content: inline_text,
+        has_text_file,
+        has_image_file: false,
+        has_rich_file: false,
+        has_rich_content: false,
+        is_pinned: false,
+        is_bookmarked: false,
+        tags: Vec::new(),
+        ocr_text: None,
+        is_truncated: false,
+        original_size_bytes,
+        search_index: None,
+        ai_tags: Vec::new(),
+        ai_title: None,
+        ai_enriched_at: None,
+        modified_at: when_ms,
+        device_origin: String::new(),
+        annotation_clocks: None,
+        source: None,
+    };
+    PlannedInboxClip {
+        id,
+        live,
+        text_file,
+        image_file: None,
+    }
+}
+
+fn recovery_sign_in_error(err: SyncApiError) -> SyncError {
+    if err.is_account_gone() || err.is_invalid_grant() {
+        SyncError::NoAccountForRecoveryKey
+    } else {
+        SyncError::Api(err)
+    }
+}
+
+fn is_fatal_inbox_error(err: &SyncError) -> bool {
+    matches!(err, SyncError::Api(api) if api.is_fatal_sync())
+}
+
+fn merge_device_wire(
+    incumbent: &DeviceRecordWire,
+    desired: &DeviceRecordWire,
+    now: u64,
+    new_req_hash: Option<&str>,
+) -> DeviceRecordWire {
+    let bump = |prev: u64| now.max(prev.saturating_add(1));
+    let name = if incumbent.name.value == desired.name.value {
+        incumbent.name.clone()
+    } else {
+        DeviceField {
+            value: desired.name.value.clone(),
+            changed_at: bump(incumbent.name.changed_at),
+        }
+    };
+    let platform = if incumbent.platform.value == desired.platform.value {
+        incumbent.platform.clone()
+    } else {
+        DeviceField {
+            value: desired.platform.value.clone(),
+            changed_at: bump(incumbent.platform.changed_at),
+        }
+    };
+    let request_hash = match new_req_hash {
+        Some(hash) if incumbent.request_hash.value.as_deref() != Some(hash) => DeviceField {
+            value: Some(hash.to_string()),
+            changed_at: bump(incumbent.request_hash.changed_at),
+        },
+        _ => incumbent.request_hash.clone(),
+    };
+    DeviceRecordWire {
+        v: PROTOCOL_VERSION,
+        id: desired.id.clone(),
+        name,
+        platform,
+        push_handle: incumbent.push_handle.clone(),
+        request_hash,
+        receives_clips: incumbent.receives_clips.clone(),
+    }
+}
+
+fn extract_source_extras(
+    item: &serde_json::Value,
+) -> Option<serde_json::Map<String, serde_json::Value>> {
+    const KNOWN: &[&str] = &["address", "changedAt"];
+    let source = item
+        .get("clip")
+        .and_then(|clip| clip.get("source"))
+        .and_then(|source| source.as_object())?;
+    let mut extras = serde_json::Map::new();
+    for (key, value) in source {
+        if !KNOWN.contains(&key.as_str()) {
+            extras.insert(key.clone(), value.clone());
+        }
+    }
+    if extras.is_empty() { None } else { Some(extras) }
+}
+
+fn attach_source_extras(
+    item: &mut serde_json::Value,
+    extras: &Option<serde_json::Map<String, serde_json::Value>>,
+) {
+    let Some(extras) = extras else {
+        return;
+    };
+    let Some(source) = item
+        .get_mut("clip")
+        .and_then(|clip| clip.get_mut("source"))
+        .and_then(|source| source.as_object_mut())
+    else {
+        return;
+    };
+    for (key, value) in extras {
+        if key != "address" && key != "changedAt" {
+            source.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+    }
+}
+
+fn extract_clip_extras(
+    item: &serde_json::Value,
+) -> Option<serde_json::Map<String, serde_json::Value>> {
+    const TOP_KNOWN: &[&str] = &["deletedAt", "clip"];
+    const CLIP_KNOWN: &[&str] = &[
+        "type",
+        "timestamp",
+        "sourceApp",
+        "textContent",
+        "hasTextFile",
+        "hasImageFile",
+        "hasRichFile",
+        "hasRichContent",
+        "isPinned",
+        "isBookmarked",
+        "tags",
+        "ocrText",
+        "isTruncated",
+        "originalSizeBytes",
+        "searchIndex",
+        "aiTags",
+        "aiTitle",
+        "aiEnrichedAt",
+        "modifiedAt",
+        "deviceOrigin",
+        "annotationClocks",
+        "source",
+    ];
+    let obj = item.as_object()?;
+    let mut extras = serde_json::Map::new();
+    for (k, v) in obj {
+        if !TOP_KNOWN.contains(&k.as_str()) {
+            extras.insert(k.clone(), v.clone());
+        }
+    }
+    if let Some(clip_obj) = obj.get("clip").and_then(|v| v.as_object()) {
+        let mut clip_extras = serde_json::Map::new();
+        for (k, v) in clip_obj {
+            if !CLIP_KNOWN.contains(&k.as_str()) {
+                clip_extras.insert(k.clone(), v.clone());
+            }
+        }
+        if !clip_extras.is_empty() {
+            extras.insert("clip".to_string(), serde_json::Value::Object(clip_extras));
+        }
+    }
+    if extras.is_empty() {
+        None
+    } else {
+        Some(extras)
+    }
+}
+
+fn extract_snippet_extras(
+    item: &serde_json::Value,
+) -> Option<serde_json::Map<String, serde_json::Value>> {
+    const KNOWN: &[&str] = &["createdAt", "name", "keyword", "text", "deleted"];
+    let obj = item.as_object()?;
+    let mut extras = serde_json::Map::new();
+    for (k, v) in obj {
+        if !KNOWN.contains(&k.as_str()) {
+            extras.insert(k.clone(), v.clone());
+        }
+    }
+    if extras.is_empty() {
+        None
+    } else {
+        Some(extras)
+    }
+}
+
+fn merge_json_extras(
+    target: &mut serde_json::Value,
+    extras: &serde_json::Map<String, serde_json::Value>,
+) {
+    let Some(obj) = target.as_object_mut() else {
+        return;
+    };
+    for (k, v) in extras {
+        match (obj.get_mut(k), v) {
+            (Some(existing), serde_json::Value::Object(sub_extras))
+                if existing.is_object() =>
+            {
+                merge_json_extras(existing, sub_extras);
+            }
+            (None, _) => {
+                obj.insert(k.clone(), v.clone());
+            }
+            _ => {}
+        }
+    }
+}
+
+fn descriptor_file_id_hex(desc: &FileDescriptor) -> Result<String, SyncError> {
+    let bytes = URL_SAFE_NO_PAD
+        .decode(&desc.id)
+        .map_err(|_| CryptoError::InvalidLength)?;
+    if bytes.len() != ID_SIZE {
+        return Err(SyncError::Crypto(CryptoError::InvalidLength));
+    }
+    Ok(hex::encode(bytes))
+}
+
+fn decode_hex_id(id_hex: &str) -> Result<[u8; ID_SIZE], SyncError> {
+    let bytes = hex::decode(id_hex).map_err(|_| CryptoError::InvalidLength)?;
+    let arr: [u8; ID_SIZE] = bytes.try_into().map_err(|_| CryptoError::InvalidLength)?;
+    Ok(arr)
+}
+
+fn decode_fixed_b64<const N: usize>(encoded: &str) -> Result<[u8; N], SyncError> {
+    let bytes = URL_SAFE_NO_PAD
+        .decode(encoded)
+        .map_err(|_| CryptoError::InvalidLength)?;
+    let arr: [u8; N] = bytes.try_into().map_err(|_| CryptoError::InvalidLength)?;
+    Ok(arr)
+}
+
+fn decode_device_bytes<const N: usize>(encoded: &str) -> Result<[u8; N], SyncError> {
+    let bytes = BASE64_STANDARD
+        .decode(encoded)
+        .or_else(|_| URL_SAFE_NO_PAD.decode(encoded))
+        .map_err(|_| CryptoError::InvalidLength)?;
+    let arr: [u8; N] = bytes.try_into().map_err(|_| CryptoError::InvalidLength)?;
+    Ok(arr)
+}
+
+fn normalize_code_input(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| !matches!(c, ' ' | '-' | '\n' | '\r' | '\t' | '·'))
+        .map(|c| match c.to_ascii_uppercase() {
+            'O' => '0',
+            'I' | 'L' => '1',
+            other => other,
+        })
+        .collect()
+}

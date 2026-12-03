@@ -1,7 +1,6 @@
 # Contributing to Yank
 
-Thanks for helping improve Yank. The repository is designed so every non-device quality gate can
-run from a clean checkout without maintainer credentials, private planning files, or Apple signing.
+Thanks for helping improve Yank. You can build both Apple apps from a clean checkout.
 
 Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 
@@ -20,8 +19,8 @@ XCODEGEN_BIN="$(scripts/install_xcodegen.sh)"
 ```
 
 Do not add signing identities, provisioning profiles, `.env` files, or App Store Connect
-credentials to the repository. Unsigned builds run local-only; CloudKit and physical extension
-handoff require signed builds and are maintainer release gates.
+credentials to the repository. Use a signed, provisioned build to check iCloud, push, and
+App Group handoff on devices.
 
 ## Required checks
 
@@ -31,43 +30,44 @@ Run these commands from the repository root:
 # Install and select the checksum-verified project generator
 XCODEGEN_BIN="$(scripts/install_xcodegen.sh)"
 
-# Package tests, public-link checks, and plist/privacy-manifest validation
+# Swift package tests, including encryption and shared sync protocol vectors
 swift test
 
 # Generate the app project from its tracked source of truth
 "$XCODEGEN_BIN" generate
 
-# macOS app and app-unit tests
+# macOS app build
 xcodebuild \
   -project Yank.xcodeproj \
   -scheme Yank \
   -configuration Debug \
   -destination 'platform=macOS' \
   CODE_SIGNING_ALLOWED=NO \
-  test
+  build
 
-# iOS app, keyboard/share extensions, and iOS-unit tests
+# iOS simulator build, including the extensions
 xcodebuild \
   -project Yank.xcodeproj \
   -scheme YankiOS \
   -configuration Debug \
-  -destination 'platform=iOS Simulator,name=iPhone 17' \
+  -destination 'generic/platform=iOS Simulator' \
   CODE_SIGNING_ALLOWED=NO \
-  test
+  build
 ```
 
-The package test suite validates every tracked property list and privacy manifest and checks
-relative links in public Markdown. `project.yml` is the source of truth for `Yank.xcodeproj`;
-regenerate the project whenever sources or target settings change.
+Regenerate `Yank.xcodeproj` from `project.yml` whenever sources or target settings change.
+`swift test` runs the package suites, including the encryption and shared sync protocol vectors.
 
-Physical iPhone/iPad, App Group, keyboard insertion, Share extension, CloudKit push, VoiceOver,
-and TestFlight checks are release gates documented in
-[`docs/iOS_DEVICE_QA.md`](docs/iOS_DEVICE_QA.md), not substitutes for the commands above.
+Check the apps by hand. On the Mac, open the launcher and verify search, paste, and any
+permissions the change uses. On iPhone and iPad, check the affected flows, including keyboard
+insertion and Share handoff where relevant. Use signed builds on real devices to check iCloud
+sync and push delivery. To check server sync, pair both apps with a server you run and verify
+that a change on one device reaches the other.
 
 ## Change expectations
 
-- Keep changes focused and include regression tests with production-code changes.
-- Preserve clipboard privacy: do not log or upload captured content.
+- Keep changes focused and verify the behavior in the affected app.
+- Keep captured content out of logs. Use the selected sync route for sync and the selected AI provider for explicit AI requests.
 - Do not weaken size limits, file protection, synchronization receipts, or accessibility behavior.
 - Use Conventional Commit subjects such as `fix(sync): preserve failed push receipts`.
 - Update [`CHANGELOG.md`](CHANGELOG.md) for user-visible changes.
@@ -85,3 +85,17 @@ ordering or crash-safety constraint, a platform or API quirk, or a deliberate tr
 
 Security reports should follow [`SECURITY.md`](SECURITY.md). General support belongs in
 [`SUPPORT.md`](SUPPORT.md).
+
+## Licensing of contributions
+
+Yank is licensed under AGPL-3.0-only. By opening a pull request, you agree that:
+
+- your contribution is your own work, or you have the right to submit it;
+- it is licensed under AGPL-3.0-only, like the rest of the project; and
+- you also grant the project maintainer (koksalmehmet) a perpetual, worldwide, non-exclusive,
+  royalty-free licence to distribute your contribution as part of Yank under other terms where a
+  distribution channel requires it, such as the Apple App Store. The project itself stays under
+  AGPL-3.0-only.
+
+New source files start with the licence identifier used by the surrounding files, for example
+`// SPDX-License-Identifier: AGPL-3.0-only`.

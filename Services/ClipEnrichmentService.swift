@@ -1,8 +1,9 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import AppKit
 
-/// Runs on-device AI tagging after a capture: debounced, off the hot path, text-only, gated
-/// by the opt-in setting. Gating logic lives in `ClipEnrichmentPolicy`. No privacy check here —
-/// excluded/concealed clips never reach the store, so the capture pipeline's gate already covers it.
+/// The capture pipeline keeps excluded or concealed clips out of on-device tagging.
 @MainActor
 final class ClipEnrichmentService {
     private let store: ClipboardStore

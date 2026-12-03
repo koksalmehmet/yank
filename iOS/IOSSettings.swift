@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import SwiftUI
 
 enum IOSCaptureMethod: String, CaseIterable, Identifiable, Sendable {
@@ -42,17 +45,12 @@ enum IOSForegroundCaptureMode: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// iOS user preferences, backed by App-Group defaults so they survive relaunches. Mirrors the
-/// iOS-relevant slice of macOS `SettingsManager`; keys come from shared `SettingsKeys`/
-/// `SettingsDefaults`, which `ClipStore` reads directly for limit/retention enforcement.
 @MainActor
 @Observable
 final class IOSSettings {
     var themeID: String { didSet { defaults?.set(themeID, forKey: SettingsKeys.themeID) } }
     var viewMode: ClipViewMode { didSet { defaults?.set(viewMode.rawValue, forKey: SettingsKeys.viewMode) } }
     var density: ClipDensity { didSet { defaults?.set(density.rawValue, forKey: SettingsKeys.density) } }
-    /// Value plus stamp in one place, so the limit can never move without its stamp. The
-    /// choose-versus-adopt rule lives in `SyncedHistoryLimit` and is shared with macOS.
     private var syncedHistoryLimit: SyncedHistoryLimit {
         didSet {
             defaults?.set(syncedHistoryLimit.historyLimit.rawValue, forKey: SettingsKeys.historyLimit)
@@ -75,11 +73,49 @@ final class IOSSettings {
     var retentionMinutes: Int {
         syncedHistoryLimit.current.retentionMinutes ?? SettingsDefaults.retentionMinutes
     }
-    var syncEnabled: Bool { didSet { defaults?.set(syncEnabled, forKey: SettingsKeys.syncEnabled) } }
+    private(set) var syncRoute: SyncRoute
+    var syncEnabled: Bool {
+        get { syncRoute == .icloud }
+        set {
+            guard syncRoute != .yourServer else { return }
+            setSyncRoute(newValue ? .icloud : .off)
+        }
+    }
+
+    var serverAddressDraft: String {
+        get { defaults?.string(forKey: Self.serverAddressDraftKey) ?? "" }
+        set { defaults?.set(newValue, forKey: Self.serverAddressDraftKey) }
+    }
+
+    func clearServerAddressDraft() {
+        defaults?.removeObject(forKey: Self.serverAddressDraftKey)
+    }
+
+    private static let serverAddressDraftKey = "serverSyncAddressDraft"
+
+    static func storedSyncRoute(in defaults: UserDefaults?) -> SyncRoute {
+        SyncRoute(stored: defaults?.string(forKey: SettingsKeys.syncRoute),
+                  legacyICloudEnabled: defaults?.object(forKey: SettingsKeys.syncEnabled) as? Bool
+                      ?? SettingsDefaults.syncEnabled)
+    }
+
+    func setSyncRoute(_ route: SyncRoute) {
+        syncRoute = route
+        defaults?.set(route.rawValue, forKey: SettingsKeys.syncRoute)
+        defaults?.set(syncEnabled, forKey: SettingsKeys.syncEnabled)
+    }
     var spotlightIndexing: Bool { didSet { defaults?.set(spotlightIndexing, forKey: SettingsKeys.spotlightIndexing) } }
-    /// Device-local and not part of `SyncedSettings`: it never reaches CloudKit or the Mac.
     var includeHistoryInBackups: Bool {
         didSet { defaults?.set(includeHistoryInBackups, forKey: SettingsKeys.includeHistoryInBackups) }
+    }
+    var hapticsEnabled: Bool {
+        didSet { defaults?.set(hapticsEnabled, forKey: SettingsKeys.hapticsEnabled) }
+    }
+    var appLockEnabled: Bool {
+        didSet { defaults?.set(appLockEnabled, forKey: SettingsKeys.appLockEnabled) }
+    }
+    var appLockTimeout: AppLockTimeout {
+        didSet { defaults?.set(appLockTimeout.rawValue, forKey: SettingsKeys.appLockTimeoutSeconds) }
     }
     private(set) var foregroundCaptureMode: IOSForegroundCaptureMode
     var confirmedCaptureMethods: Set<IOSCaptureMethod> {
@@ -103,16 +139,18 @@ final class IOSSettings {
 
     private let defaults: UserDefaults?
 
-    /// Everything `init` reads from the App Group defaults, so a later re-read gets the same answer.
     @MainActor
     private struct StoredValues {
         let themeID: String
         let viewMode: ClipViewMode
         let density: ClipDensity
         let syncedHistoryLimit: SyncedHistoryLimit
-        let syncEnabled: Bool
+        let syncRoute: SyncRoute
         let spotlightIndexing: Bool
         let includeHistoryInBackups: Bool
+        let hapticsEnabled: Bool
+        let appLockEnabled: Bool
+        let appLockTimeout: AppLockTimeout
         let foregroundCaptureMode: IOSForegroundCaptureMode
         let confirmedCaptureMethods: Set<IOSCaptureMethod>
         let captureSetupCompleted: Bool
@@ -134,10 +172,13 @@ final class IOSSettings {
                 updatedAt: defaults?.object(forKey: SettingsKeys.historyLimitUpdatedAt) as? Date
                     ?? .distantPast
             )
-            syncEnabled = defaults?.object(forKey: SettingsKeys.syncEnabled) as? Bool
-                ?? SettingsDefaults.syncEnabled
-            spotlightIndexing = defaults?.bool(forKey: SettingsKeys.spotlightIndexing) ?? false
+            syncRoute = IOSSettings.storedSyncRoute(in: defaults)
             includeHistoryInBackups = defaults?.bool(forKey: SettingsKeys.includeHistoryInBackups) ?? false
+            hapticsEnabled = defaults?.object(forKey: SettingsKeys.hapticsEnabled) as? Bool ?? true
+            appLockEnabled = defaults?.bool(forKey: SettingsKeys.appLockEnabled) ?? SettingsDefaults.appLockEnabled
+            let storedSpotlight = defaults?.bool(forKey: SettingsKeys.spotlightIndexing) ?? false
+            spotlightIndexing = appLockEnabled ? false : storedSpotlight
+            appLockTimeout = AppLockTimeout(storedSeconds: defaults?.object(forKey: SettingsKeys.appLockTimeoutSeconds) as? Int)
             foregroundCaptureMode = IOSForegroundCaptureMode(
                 rawValue: defaults?.string(forKey: IOSSettings.foregroundCaptureModeKey) ?? ""
             ) ?? .undecided
@@ -160,9 +201,12 @@ final class IOSSettings {
         self.viewMode = stored.viewMode
         self.density = stored.density
         self.syncedHistoryLimit = stored.syncedHistoryLimit
-        self.syncEnabled = stored.syncEnabled
+        self.syncRoute = stored.syncRoute
         self.spotlightIndexing = stored.spotlightIndexing
         self.includeHistoryInBackups = stored.includeHistoryInBackups
+        self.hapticsEnabled = stored.hapticsEnabled
+        self.appLockEnabled = stored.appLockEnabled
+        self.appLockTimeout = stored.appLockTimeout
         self.foregroundCaptureMode = stored.foregroundCaptureMode
         self.confirmedCaptureMethods = stored.confirmedCaptureMethods
         self.captureSetupCompleted = stored.captureSetupCompleted
@@ -171,26 +215,25 @@ final class IOSSettings {
         }
     }
 
-    /// Reads every setting again, then seeds the keys that are really absent. For a launch that
-    /// started before the first unlock, once the defaults can be read.
     func reloadAfterDefaultsReadable() {
         let stored = StoredValues(defaults: defaults)
         themeID = stored.themeID
         viewMode = stored.viewMode
         density = stored.density
         syncedHistoryLimit = stored.syncedHistoryLimit
-        syncEnabled = stored.syncEnabled
+        syncRoute = stored.syncRoute
         spotlightIndexing = stored.spotlightIndexing
         includeHistoryInBackups = stored.includeHistoryInBackups
+        hapticsEnabled = stored.hapticsEnabled
+        appLockEnabled = stored.appLockEnabled
+        appLockTimeout = stored.appLockTimeout
         foregroundCaptureMode = stored.foregroundCaptureMode
         confirmedCaptureMethods = stored.confirmedCaptureMethods
         captureSetupCompleted = stored.captureSetupCompleted
         seedDefaults()
     }
 
-    /// Writes resolved values back when absent, so the lean `ClipStore` and extensions — which
-    /// read App-Group defaults raw — see the same limit/retention the UI shows, instead of
-    /// falling back to "unlimited" until Settings is first opened. Only seeds missing keys.
+    /// Seed missing keys so the store and extensions apply the same limits as the UI.
     private func seedDefaults() {
         guard let defaults else { return }
         if defaults.object(forKey: SettingsKeys.historyLimit) == nil {
@@ -211,11 +254,21 @@ final class IOSSettings {
         if defaults.object(forKey: SettingsKeys.density) == nil {
             defaults.set(density.rawValue, forKey: SettingsKeys.density)
         }
-        if defaults.object(forKey: SettingsKeys.syncEnabled) == nil {
-            defaults.set(syncEnabled, forKey: SettingsKeys.syncEnabled)
+        if defaults.string(forKey: SettingsKeys.syncRoute) != syncRoute.rawValue
+            || defaults.object(forKey: SettingsKeys.syncEnabled) as? Bool != syncEnabled {
+            setSyncRoute(syncRoute)
         }
         if defaults.object(forKey: SettingsKeys.spotlightIndexing) == nil {
             defaults.set(spotlightIndexing, forKey: SettingsKeys.spotlightIndexing)
+        }
+        if defaults.object(forKey: SettingsKeys.hapticsEnabled) == nil {
+            defaults.set(hapticsEnabled, forKey: SettingsKeys.hapticsEnabled)
+        }
+        if defaults.object(forKey: SettingsKeys.appLockEnabled) == nil {
+            defaults.set(appLockEnabled, forKey: SettingsKeys.appLockEnabled)
+        }
+        if defaults.object(forKey: SettingsKeys.appLockTimeoutSeconds) == nil {
+            defaults.set(appLockTimeout.rawValue, forKey: SettingsKeys.appLockTimeoutSeconds)
         }
         if defaults.object(forKey: Self.confirmedCaptureMethodsKey) == nil {
             defaults.set([String](), forKey: Self.confirmedCaptureMethodsKey)
@@ -225,13 +278,11 @@ final class IOSSettings {
         }
     }
 
-    /// A user-driven history-limit change. Announced so the sync service reconciles it.
     func setHistoryLimit(_ value: HistoryLimit) {
         guard syncedHistoryLimit.choose(value) else { return }
         NotificationCenter.default.post(name: .yankSyncedSettingsChanged, object: nil)
     }
 
-    /// A user-driven retention change, announced like the history limit.
     func setRetentionMinutes(_ value: Int) {
         guard syncedHistoryLimit.chooseRetentionMinutes(value) else { return }
         NotificationCenter.default.post(name: .yankSyncedSettingsChanged, object: nil)

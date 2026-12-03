@@ -1,18 +1,23 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Foundation
 import Observation
 import os
+#if canImport(WidgetKit)
+import WidgetKit
+#endif
 
-/// iOS store log — declared locally because the macOS `Log` enum (`Services/Log.swift`)
-/// is not compiled into the iOS target / its extensions. Same subsystem as the rest of
-/// the app so entries land together in the unified log.
 let clipStoreLog = Logger(subsystem: "com.thepatientzero.yank", category: "store")
 
 /// iOS clipboard store. Captures the clipboard while the host app is foreground or via explicit
-/// extension handoff — no background clipboard monitoring on iOS. Persists to the shared App
-/// Group so the keyboard and share extensions read the same data.
+/// extension handoff — no background clipboard monitoring on iOS. Only the container app compiles
+/// this type and keeps canonical history in the shared App Group. The keyboard reads a bounded
+/// projection, not this store, and the Share extension writes a separate handoff inbox.
 @MainActor
 @Observable
-final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueReporting, PendingDeletionReporting {
+final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueReporting, PendingDeletionReporting,
+    ClipSourceSyncStore {
     private struct PendingForegroundCapture {
         let pasteboardGeneration: Int
         let item: ClipboardItem
@@ -56,13 +61,11 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
 
     var heldClipCount: Int { heldElements.count }
 
-    /// Monotonic in-process signal for consumers that care about content edits, not just count.
     private(set) var contentRevision: UInt64 = 0
 
     private(set) var firstSyncState: FirstSyncState = .idle
 
-    /// False until the saved history has been read, so the list can tell a history that is still
-    /// loading from a genuinely empty one and never flash "No clips" or the onboarding screen.
+    /// Wait for history to load before showing an empty state or onboarding.
     private(set) var hasLoaded = false
 
     private(set) var syncStatus: SyncStatus = .localOnly(reason: .notProvisioned) {
@@ -76,51 +79,52 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
     /// Clip records iCloud has delivered so far in a pull that spans several pages; nil otherwise.
     private(set) var syncClipsReceived: Int?
 
-    /// Why sync is in its failed state, when the sync service could tell; nil for any other state.
     private(set) var syncFailureKind: SyncFailureKind?
 
-    /// Clips the last push could not prepare for upload.
     private(set) var waitingClips: [SyncWaitingClip] = []
 
-    /// How far the move to end-to-end encrypted clip content has come; nil until sync reports it.
+    struct WaitingClip: Identifiable {
+        let clip: SyncWaitingClip
+        let item: ClipboardItem
+
+        var id: UUID { clip.id }
+    }
+
+    var visibleWaitingClips: [WaitingClip] {
+        guard !waitingClips.isEmpty else { return [] }
+        let visible = PendingDeletePolicy.visibleItems(items, pending: pendingDeletion)
+        let itemsByID = Dictionary(visible.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return waitingClips.compactMap { clip in
+            itemsByID[clip.id].map { WaitingClip(clip: clip, item: $0) }
+        }
+    }
+
     private(set) var encryptionStatus: SyncEncryptionStatus?
 
-    /// True when the blobs container or its at-rest protection class failed to set up — synced
-    /// image/text blobs may be missing or weaker than `completeUntilFirstUserAuthentication`.
-    /// Surfaced to the UI; never silently swallowed.
+    /// Surface blob setup failures because content may be missing or lack the intended data protection class.
     private(set) var storageUnavailable = false
 
-    /// True while the history could not be read only because iOS has not made the files
-    /// readable yet (the phone was not unlocked since it restarted). Nothing is written, and
-    /// sync does not start, until `retryStorageIfUnreadable()` finds the files readable. A
-    /// corrupt file is not this state.
+    /// Block writes and sync while protected files await the first device unlock.
     private(set) var isAwaitingFirstUnlock = false
 
     @ObservationIgnored private var tombstones: [UUID: Date] = [:]
-    /// Blobs no clip references any more stay on disk until the snapshot that stopped
-    /// referencing them is durable (a sync reconcile, a delete, a clear, retention or the history
-    /// cap). Survives a failed write so a later successful snapshot can finish cleanup without
-    /// data loss.
+    /// Retain unreferenced blobs until a durable snapshot omits them. Failed writes leave them queued.
     @ObservationIgnored private var blobDeletionsAwaitingSnapshot: Set<ClipboardBlobReference> = []
 
     private(set) var pendingDeletion: PendingDeletion? {
         didSet { filterCache.invalidate() }
     }
+    @ObservationIgnored private var pendingDeletionCommitTask: Task<Void, Never>?
 
     /// Memoised filtered/sorted view of `items`, invalidated when `items` changes. Internal
-    /// (not private) so `ClipStore+Mutations`'s app-only `filteredItems` can access it —
-    /// `ClipQuery` isn't compiled into the lean extensions that also build this file.
+    /// (not private) so `filteredItems` in `ClipStore+Mutations` can read it. Only the container
+    /// app compiles this file.
     @ObservationIgnored var filterCache = ClipFilterCache()
     @ObservationIgnored var tagCache: [String]?
 
-    /// What kept storage from setting up cleanly; `storageUnavailable`, `isAwaitingFirstUnlock`
-    /// and `historyWritesDisabled` are derived from it by `refreshStorageState()`.
     private enum StorageFault {
-        /// No App Group container: permanent.
         case missingContainer
-        /// The blobs folder or a file attribute could not be set up; may pass once files are readable.
         case folderSetup
-        /// A history file could not be read; may pass once files are readable.
         case unreadableHistory
         /// The history is corrupt or its recovery failed: fail closed, never retried.
         case unusableHistory
@@ -129,23 +133,19 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
 
     @ObservationIgnored private var storageFaults: Set<StorageFault> = []
     @ObservationIgnored private var historyWritesDisabled = false
-    /// True from `init(deferHistoryLoad: true)` until `hydrate()` has applied the saved history.
-    /// While it is set nothing may write the history file or apply synced state: an empty
-    /// in-memory list must never replace the unloaded file.
+    /// Prevent writes and sync until hydration so an empty in-memory list cannot replace the saved file.
     @ObservationIgnored private var isHistoryLoadPending = false
     @ObservationIgnored private var hydrateTask: Task<Void, Never>?
-    /// A retention pass was requested while the history was still loading; `hydrate()` runs it.
     @ObservationIgnored private var retentionPassOwed = false
     @ObservationIgnored private let appGroupContext: AppGroupContext?
-    /// Keeps history storage out of device backups unless the user opted in; nil without an App Group.
     @ObservationIgnored private let backupExclusion: BackupExclusion?
     @ObservationIgnored private var isDrainingShareInbox = false
     @ObservationIgnored private var pendingForegroundCapture: PendingForegroundCapture?
     @ObservationIgnored private var latestHistoryWriteReceipt: HistorySnapshotWriteReceipt?
 
     /// Shared snapshot → encode → write pipeline (same type as the macOS store). Writes
-    /// immediately (debounce `.zero`) rather than batching, because this file also compiles
-    /// into the lean keyboard/share extensions, which risk teardown before a debounced write lands.
+    /// immediately (debounce `.zero`) rather than batching. Only the container app compiles this
+    /// file; the keyboard and Share extension do not.
     @ObservationIgnored private lazy var historyWriter: HistorySnapshotWriter? = {
         guard let appGroupContext else { return nil }
         return HistorySnapshotWriter(
@@ -157,9 +157,7 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
     }()
 
     nonisolated static let appGroup = AppGroupContext.identifier
-    /// `UserDefaults.standard` flag set at launch when the history file was missing (a fresh or
-    /// restored device) and cleared once the iCloud download position has been dropped. Durable,
-    /// so a launch that finds sync off or iCloud signed out still refills when sync next starts.
+    /// Persist a missing-history marker until sync can clear the iCloud download position.
     nonisolated static let pullPositionRestartPendingKey = "yank.pullPositionRestartPending"
     nonisolated private static let historyWriteOptions: Data.WritingOptions = [
         .atomic,
@@ -168,29 +166,90 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
 
     private var historyURL: URL? { appGroupContext?.historyURL }
     private var tombstonesURL: URL? { appGroupContext?.tombstonesURL }
-    /// All blob filesystem work lives here; the store keeps history, persistence, and sync.
+    private var sourceFile: ClipSourceFile? {
+        appGroupContext.map {
+            ClipSourceFile(directory: $0.containerURL.appendingPathComponent("ClipSources", isDirectory: true))
+        }
+    }
+    @ObservationIgnored private let sourceIO = DispatchQueue(label: "com.thepatientzero.yank.ios.sources", qos: .utility)
+    @ObservationIgnored private var storedSources: ClipSourceStore?
+    @ObservationIgnored private var sourceRevision = 0
+    @ObservationIgnored private var durableSourceRevision = 0
+
+    private var canSyncSources: Bool {
+        hasLoaded && !isAwaitingFirstUnlock && !historyWritesDisabled
+    }
+
+    var sourcesForSync: ClipSourceStore? {
+        canSyncSources ? storedSources : nil
+    }
+
+    func prepareSourcesForCloudSync() async throws {
+        guard canSyncSources, let sourceFile else { return }
+        if storedSources == nil {
+            let loaded: ClipSourceStore = try await withCheckedThrowingContinuation { continuation in
+                sourceIO.async { continuation.resume(with: Result { try sourceFile.loadDurably() }) }
+            }
+            try Task.checkCancellation()
+            guard canSyncSources else { return }
+            if storedSources == nil { storedSources = loaded }
+        }
+        pruneSources()
+        try await flushSources()
+    }
+
+    func replaceSourcesForSync(_ sources: ClipSourceStore) throws {
+        guard sourcesForSync != nil, let sourceFile else { throw PersistenceError.writesDisabled }
+        try sourceIO.sync { try sourceFile.saveDurably(sources) }
+        storedSources = sources
+        sourceRevision += 1
+        durableSourceRevision = sourceRevision
+    }
+
+    func replaceSourcesFromCloudSync(_ sources: ClipSourceStore) async throws {
+        try Task.checkCancellation()
+        guard sourcesForSync != nil else { throw PersistenceError.writesDisabled }
+        storedSources = sources
+        sourceRevision += 1
+        try await flushSources()
+    }
+
+    private func flushSources() async throws {
+        guard sourceRevision > durableSourceRevision, let sources = sourcesForSync, let sourceFile else { return }
+        let revision = sourceRevision
+        try await withCheckedThrowingContinuation { continuation in
+            sourceIO.async { continuation.resume(with: Result { try sourceFile.saveDurably(sources) }) }
+        }
+        durableSourceRevision = max(durableSourceRevision, revision)
+    }
+
+    @discardableResult
+    private func pruneSources() -> Bool {
+        guard var sources = sourcesForSync, !sources.isEmpty,
+              sources.keepOnly(Set(items.map(\.id))) else { return false }
+        storedSources = sources
+        sourceRevision += 1
+        return true
+    }
+
     private var blobStore: IOSClipBlobStore
 
-    /// Settings the user set in-app (App-Group backed). `0` means unlimited / off.
+    /// Zero means unlimited history or no age expiry.
     private var prefs: UserDefaults? { appGroupContext?.defaults }
     private var historyLimit: Int { prefs?.integer(forKey: SettingsKeys.historyLimit) ?? 0 }
     private var retentionMinutes: Int { prefs.map(SettingsDefaults.storedRetentionMinutes(in:)) ?? 0 }
-    private var isSyncEnabled: Bool {
-        prefs?.object(forKey: SettingsKeys.syncEnabled) as? Bool ?? SettingsDefaults.syncEnabled
+    private var syncRoute: SyncRoute { IOSSettings.storedSyncRoute(in: prefs) }
+
+    /// Wait for synced settings before expiring clips because a stale local window could delete them on every device.
+    private var hasReadSyncedSettings = false
+    private var effectiveRetentionMinutes: Int {
+        syncRoute != .off && !hasReadSyncedSettings ? 0 : retentionMinutes
     }
 
-    /// Whether sync has read the synced settings in this process. Until it has, age retention
-    /// waits when sync is on: this device's own window can be stale, and a clip expired under it
-    /// is deleted on every device, including clips the user chose to keep from another device.
-    private var hasReadSyncedSettings = false
-
-    /// The window the keyboard projection was last written with, so a window change that deletes
-    /// nothing still reaches the keyboard.
+    /// Refresh the keyboard projection when the retention window changes even if it removes no clips.
     @ObservationIgnored private var projectedRetentionMinutes = 0
 
-    /// With `deferHistoryLoad` the saved history is not read here: call `hydrate()` and wait for
-    /// it before anything captures, syncs or shows the history. The app does this so the load
-    /// does not block launch; the default keeps the synchronous load for every other caller.
+    /// Call and await `hydrate()` before using a store opened with deferred loading.
     init(context: AppGroupContext? = AppGroupContext.live(), deferHistoryLoad: Bool = false) {
         self.appGroupContext = context
         self.backupExclusion = context.map(BackupExclusion.init(context:))
@@ -208,8 +267,6 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
         }
     }
 
-    /// Blobs folder, protection classes and the history load, unless the load is deferred to
-    /// `hydrate()`. Safe to run again.
     private func prepareStorage(context: AppGroupContext, deferHistoryLoad: Bool) {
         let fileManager = FileManager.default
         do {
@@ -218,9 +275,7 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
             storageFaults.insert(.folderSetup)
             clipStoreLog.error("Failed to create iOS blobs directory: \(error.localizedDescription)")
         }
-        // Data-protection class is the iOS default for App-Group containers, but setting it
-        // explicitly keeps blobs encrypted at rest after first unlock while staying readable in
-        // the background for sync/extensions. A failure here silently weakens encryption, so it's surfaced.
+        // Set the protection class explicitly so blobs stay encrypted and background reads work after first unlock.
         do {
             try fileManager.setAttributes(
                 [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
@@ -244,27 +299,25 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
         )
     }
 
-    /// Reads the saved history off the main thread, then applies it and does the launch work
-    /// that follows a load. Concurrent and repeated callers share one load.
+    /// Concurrent and repeated callers share one load.
     func hydrate() async {
         if let hydrateTask {
             await hydrateTask.value
             return
         }
         guard isHistoryLoadPending else { return }
-        // Pending is only ever set with a context, so there is always somewhere to load from.
         guard let historyURL, let tombstonesURL else {
             isHistoryLoadPending = false
             hasLoaded = true
             return
         }
         let task = Task { @MainActor in
-            // Checked before loading, because the loader replays an interrupted write.
+            // Check file readability before the loader can replay an interrupted write.
             let historyFileExisted = self.historyFileExistsOrIsPending()
             let result = await Task.detached(priority: .userInitiated) {
                 HistorySnapshotLoader.load(historyURL: historyURL, tombstonesURL: tombstonesURL)
             }.value
-            // Cleared first, so everything below that persists is not swallowed by the guard.
+            // Clear this first: the load guard would drop the writes the next two calls make.
             self.isHistoryLoadPending = false
             self.applyLoadResult(result, historyFileExisted: historyFileExisted)
             self.finishStorageSetup()
@@ -273,15 +326,13 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
         await task.value
     }
 
-    /// What follows a setup attempt: backup exclusion, and only when the history loaded the orphan
-    /// blob sweep (an empty `items` from a failed load would make every blob look orphaned) and the
-    /// keyboard projection, then any retention pass that was requested meanwhile. Marks the
-    /// history ready last.
+    /// Sweep orphans only after a successful load. An empty failed load makes every blob look orphaned.
     private func finishStorageSetup() {
         reconcileBackupExclusionInBackground()
         if !historyWritesDisabled {
             sweepOrphanBlobs()
             publishKeyboardProjection()
+            publishPinnedWidgetProjection()
         }
         hasLoaded = true
         if retentionPassOwed {
@@ -290,7 +341,6 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
         }
     }
 
-    /// Sets the three derived flags from `storageFaults`, notifying observers only on a change.
     private func refreshStorageState() {
         let unavailable = !storageFaults.isEmpty
         if storageUnavailable != unavailable { storageUnavailable = unavailable }
@@ -302,10 +352,7 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
         )
     }
 
-    /// Runs storage setup again when the only trouble was files that were not readable yet, as
-    /// after a launch before the first unlock. Clears only the faults it owns: a keyboard
-    /// projection failure stays unless the projection works now. Does nothing for a corrupt
-    /// file or a missing App Group. Returns whether the history is usable afterwards.
+    /// Retry faults caused by storage awaiting device unlock. Clear a projection fault only after a successful projection write.
     @discardableResult
     func retryStorageIfUnreadable() -> Bool {
         guard isAwaitingFirstUnlock, let appGroupContext else { return false }
@@ -318,9 +365,7 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
         return true
     }
 
-    /// Capture a foreground pasteboard generation and return only after its canonical
-    /// history snapshot is durable. A failed receipt remains retryable under the same
-    /// generation without creating another file-backed item or blob.
+    /// The same generation can retry a failed write without creating another clip or blob.
     @discardableResult
     func captureForegroundText(
         _ text: String,
@@ -390,8 +435,7 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
         return await insertForegroundCapture(item, pasteboardGeneration: pasteboardGeneration)
     }
 
-    /// Same durability contract as `captureForegroundText`, for a pasteboard image already
-    /// downsampled to PNG. Images are never merged with an earlier copy, as on the Mac.
+    /// Image captures share the text capture durability contract, but each image remains a separate clip.
     @discardableResult
     func captureForegroundImage(
         _ pngData: Data,
@@ -408,9 +452,7 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
         return await insertForegroundCapture(item, pasteboardGeneration: pasteboardGeneration)
     }
 
-    /// Persists again the capture of this pasteboard generation whose save failed earlier, as
-    /// long as the clip is still the one captured. Nil when there is nothing to retry. Needs no
-    /// clipboard read, so the coordinator calls it before reading.
+    /// Retry a failed capture before reading the pasteboard to avoid another permission prompt.
     func retryPendingForegroundCapture(
         pasteboardGeneration: Int
     ) async -> IOSForegroundCaptureOutcome? {
@@ -542,8 +584,7 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
             for entry in entries {
                 do {
                     var didImport = false
-                    // The durable record also covers a handoff whose clip was merged by
-                    // deduplication or deleted, which leaves no item with the entry's ID.
+                    // The receipt survives deduplication and deletion because neither leaves a clip with the entry ID.
                     let entryID = entry.id
                     let alreadyProcessed = try await Task.detached(priority: .utility) {
                         try inbox.isProcessed(entryID)
@@ -552,9 +593,7 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
                         try await importShareCapture(entry, from: inbox)
                         didImport = true
                     }
-                    // Always schedule the current canonical state before removing the
-                    // handoff. A prior failed writer operation has already been consumed;
-                    // seeing the ID in memory alone is not proof that it reached disk.
+                    // An entry ID in memory is insufficient. Checkpoint the current history before removing the handoff.
                     persist(notify: didImport)
                     try await flushPendingWritesBeforeSuspension()
                     if !alreadyProcessed {
@@ -670,8 +709,7 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
         applyHistoryLimit()
     }
 
-    /// Resolve a new local inline-text capture against existing eligible records. Sync itself
-    /// remains UUID-based; this is invoked only from explicit local capture/ingestion paths.
+    /// Deduplicate inline text only on local capture. Sync identifies records by UUID.
     private func refreshDuplicateCapture(with incoming: ClipboardItem) -> UUID? {
         // A clip waiting out its undo window is not a match: the fresh copy must outlive it.
         guard case .refresh(let existingID) = DuplicateCaptureDecision.decide(
@@ -687,7 +725,6 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
         return existingID
     }
 
-    /// Mark an item most-recently-used (e.g. after copying it to the pasteboard).
     func touch(_ item: ClipboardItem) {
         moveToTop(item.id)
     }
@@ -708,21 +745,34 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
 
     private func softDelete(_ toDelete: [ClipboardItem]) {
         commitPendingDelete()
-        pendingDeletion = PendingDeletion(items: toDelete)
+        let deletion = PendingDeletion(items: toDelete)
+        pendingDeletion = deletion
+        armPendingDeletionCommitTimer(for: deletion.id)
     }
 
     func undoPendingDelete() {
+        pendingDeletionCommitTask?.cancel()
+        pendingDeletionCommitTask = nil
         pendingDeletion = nil
     }
 
     func commitPendingDelete() {
+        pendingDeletionCommitTask?.cancel()
+        pendingDeletionCommitTask = nil
         guard let pending = pendingDeletion else { return }
         pendingDeletion = nil
         removeItems(ids: Set(pending.items.map(\.id)))
     }
 
-    /// Shared removal glue: tombstone the ids, drop orphaned blobs, persist.
-    /// Identical pure decisions as the macOS store via `ClipboardMutations.removeItems`.
+    private func armPendingDeletionCommitTimer(for deletionID: UUID) {
+        pendingDeletionCommitTask?.cancel()
+        pendingDeletionCommitTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(PendingDeletePolicy.undoWindowSeconds))
+            guard !Task.isCancelled, let self, self.pendingDeletion?.id == deletionID else { return }
+            self.commitPendingDelete()
+        }
+    }
+
     private func removeItems(ids: Set<UUID>) {
         let result = ClipboardMutations.removeItems(ids: ids, from: items)
         blobDeletionsAwaitingSnapshot.formUnion(result.blobReferencesToDelete)
@@ -737,19 +787,271 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
         }
     }
 
-    /// Apply an in-place edit to the clip list and persist (which schedules a sync
-    /// push). The one mutation entry point, so `items`' setter stays encapsulated and
-    /// the feature edits (pin/bookmark/tag/OCR) can live in an app-only extension.
     func mutate(_ block: (inout [ClipboardItem]) -> Void) {
         block(&items)
         persist()
     }
 
-    /// Remove every clip, leaving tombstones so the clearance propagates via sync.
+    struct ClipTextPayloadRevision: Equatable, Sendable {
+        let id: UUID
+        let type: ClipboardItemType
+        let textContent: String?
+        let textFilename: String?
+        let richFilename: String?
+        let hasRichContent: Bool
+        let isTruncated: Bool
+        let originalSizeBytes: Int?
+        let searchIndex: String?
+
+        init(_ item: ClipboardItem) {
+            self.id = item.id
+            self.type = item.type
+            self.textContent = item.textContent
+            self.textFilename = item.textFilename
+            self.richFilename = item.richFilename
+            self.hasRichContent = item.hasRichContent
+            self.isTruncated = item.isTruncated
+            self.originalSizeBytes = item.originalSizeBytes
+            self.searchIndex = item.searchIndex
+        }
+    }
+
+    enum ClipTextEditResult: Equatable, Sendable {
+        case saved(ClipTextPayloadRevision)
+        case savedCopy(ClipboardItem)
+        case conflict
+        case requiresPlainTextCopy
+        case unavailable
+        case failed
+    }
+
+    func editText(
+        _ text: String,
+        clipID: UUID,
+        expectedRevision: ClipTextPayloadRevision
+    ) async -> ClipTextEditResult {
+        guard expectedRevision.id == clipID,
+              expectedRevision.type == .text,
+              !expectedRevision.isTruncated,
+              !text.allSatisfy(\.isWhitespace),
+              !historyWritesDisabled else { return .failed }
+        guard !expectedRevision.hasRichContent, expectedRevision.richFilename == nil else {
+            return .requiresPlainTextCopy
+        }
+
+        let storage = await Task.detached(priority: .userInitiated) { TextCapturePlan.make(for: text).storage }.value
+        guard !Task.isCancelled else { return .failed }
+        let content: String
+        var blobFilename: String?
+        var size: Int?
+        var searchIndex: String?
+        switch storage {
+        case let .inline(value):
+            content = value
+        case let .fileBacked(preview, fullText, originalSize, index):
+            guard let filename = await saveTextBlob(fullText) else { return .failed }
+            content = preview
+            blobFilename = filename
+            size = originalSize
+            searchIndex = index
+        case .truncated:
+            return .failed
+        }
+
+        func discardNewBlobIfUnreferenced() {
+            guard let blobFilename else { return }
+            let ref = ClipboardBlobReference(kind: .text, filename: blobFilename)
+            let stillUsed = items.contains { $0.textFilename == blobFilename }
+            if !stillUsed { blobStore.delete([ref]) }
+        }
+
+        guard !Task.isCancelled, !isHistoryLoadPending, !historyWritesDisabled,
+              let index = items.firstIndex(where: { $0.id == clipID }),
+              pendingDeletion?.items.contains(where: { $0.id == clipID }) != true else {
+            discardNewBlobIfUnreferenced()
+            return .unavailable
+        }
+
+        let existing = items[index]
+        guard !existing.hasRichContent, existing.richFilename == nil else {
+            discardNewBlobIfUnreferenced()
+            return .requiresPlainTextCopy
+        }
+        guard ClipTextPayloadRevision(existing) == expectedRevision else {
+            discardNewBlobIfUnreferenced()
+            return .conflict
+        }
+
+        let replacement = ClipboardItem(
+            id: existing.id,
+            type: .text,
+            timestamp: existing.timestamp,
+            sourceApp: existing.sourceApp,
+            textContent: content,
+            textFilename: blobFilename,
+            isPinned: existing.isPinned,
+            isBookmarked: existing.isBookmarked,
+            tags: existing.tags,
+            ocrText: existing.ocrText,
+            originalSizeBytes: size,
+            searchIndex: searchIndex,
+            aiTags: existing.aiTags,
+            aiTitle: existing.aiTitle,
+            aiEnrichedAt: existing.aiEnrichedAt,
+            modifiedAt: max(.now, existing.modifiedAt.addingTimeInterval(0.001)),
+            deviceOrigin: DeviceIdentity.current,
+            annotationClocks: existing.annotationClocks ?? .init(allAt: existing.modifiedAt)
+        )
+        let replacementRevision = ClipTextPayloadRevision(replacement)
+        items[index] = replacement
+
+        guard let receipt = persist(notify: false) else {
+            restoreFailedTextEdit(
+                clipID: clipID,
+                stagedRevision: replacementRevision,
+                previous: existing
+            )
+            discardNewBlobIfUnreferenced()
+            return .failed
+        }
+
+        switch await receipt.value() {
+        case .success:
+            let obsolete = ClipboardBlobCleanup.referencesToDelete(removing: [existing], keeping: items)
+            if !obsolete.isEmpty { blobStore.delete(obsolete) }
+            NotificationCenter.default.post(name: .yankLocalStoreDidChange, object: self)
+            return .saved(replacementRevision)
+        case .failure:
+            restoreFailedTextEdit(
+                clipID: clipID,
+                stagedRevision: replacementRevision,
+                previous: existing
+            )
+            discardNewBlobIfUnreferenced()
+            return .failed
+        }
+    }
+
+    func saveEditedPlainTextCopy(_ text: String, basedOn source: ClipboardItem) async -> ClipTextEditResult {
+        guard !text.allSatisfy(\.isWhitespace), !historyWritesDisabled else { return .failed }
+        let storage = await Task.detached(priority: .userInitiated) { TextCapturePlan.make(for: text).storage }.value
+        guard !Task.isCancelled else { return .failed }
+        let content: String
+        var blobFilename: String?
+        var size: Int?
+        var searchIndex: String?
+        switch storage {
+        case let .inline(value):
+            content = value
+        case let .fileBacked(preview, fullText, originalSize, index):
+            guard let filename = await saveTextBlob(fullText) else { return .failed }
+            content = preview
+            blobFilename = filename
+            size = originalSize
+            searchIndex = index
+        case .truncated:
+            return .failed
+        }
+
+        func discardNewBlobIfUnreferenced() {
+            guard let blobFilename else { return }
+            let ref = ClipboardBlobReference(kind: .text, filename: blobFilename)
+            let stillUsed = items.contains { $0.textFilename == blobFilename }
+            if !stillUsed { blobStore.delete([ref]) }
+        }
+
+        guard !Task.isCancelled, !isHistoryLoadPending, !historyWritesDisabled else {
+            discardNewBlobIfUnreferenced()
+            return .failed
+        }
+
+        let now = Date()
+        let copy = ClipboardItem(
+            id: UUID(),
+            type: .text,
+            timestamp: now,
+            sourceApp: source.sourceApp,
+            textContent: content,
+            textFilename: blobFilename,
+            tags: source.tags,
+            originalSizeBytes: size,
+            searchIndex: searchIndex,
+            modifiedAt: now,
+            deviceOrigin: DeviceIdentity.current
+        )
+        let copyRevision = ClipTextPayloadRevision(copy)
+        items.insert(copy, at: 0)
+
+        guard let receipt = persist(notify: false) else {
+            removeStagedCopy(id: copy.id, stagedRevision: copyRevision)
+            discardNewBlobIfUnreferenced()
+            return .failed
+        }
+
+        switch await receipt.value() {
+        case .success:
+            if historyLimitCapResult() != nil {
+                _ = applyHistoryLimit()
+                persist(notify: false)
+            }
+            NotificationCenter.default.post(name: .yankLocalStoreDidChange, object: self)
+            return .savedCopy(copy)
+        case .failure:
+            removeStagedCopy(id: copy.id, stagedRevision: copyRevision)
+            discardNewBlobIfUnreferenced()
+            return .failed
+        }
+    }
+
+    private func restoreFailedTextEdit(
+        clipID: UUID,
+        stagedRevision: ClipTextPayloadRevision,
+        previous: ClipboardItem
+    ) {
+        guard let currentIndex = items.firstIndex(where: { $0.id == clipID }) else { return }
+        let live = items[currentIndex]
+        guard ClipTextPayloadRevision(live) == stagedRevision else { return }
+        let liveClock = live.annotationClocks.map { max($0.pinnedAt, max($0.bookmarkedAt, $0.tagsAt)) }
+        let restoredModifiedAt = max(previous.modifiedAt, liveClock ?? previous.modifiedAt)
+        items[currentIndex] = ClipboardItem(
+            id: live.id,
+            type: previous.type,
+            timestamp: live.timestamp,
+            sourceApp: previous.sourceApp,
+            textContent: previous.textContent,
+            textFilename: previous.textFilename,
+            imageFilename: previous.imageFilename,
+            richFilename: previous.richFilename,
+            hasRichContent: previous.hasRichContent,
+            isPinned: live.isPinned,
+            isBookmarked: live.isBookmarked,
+            tags: live.tags,
+            ocrText: live.ocrText,
+            isTruncated: previous.isTruncated,
+            originalSizeBytes: previous.originalSizeBytes,
+            searchIndex: previous.searchIndex,
+            aiTags: live.aiTags,
+            aiTitle: live.aiTitle,
+            aiEnrichedAt: live.aiEnrichedAt,
+            modifiedAt: restoredModifiedAt,
+            deletedAt: live.deletedAt,
+            deviceOrigin: previous.deviceOrigin,
+            annotationClocks: live.annotationClocks
+        )
+    }
+
+    private func removeStagedCopy(id: UUID, stagedRevision: ClipTextPayloadRevision) {
+        guard let currentIndex = items.firstIndex(where: { $0.id == id }),
+              ClipTextPayloadRevision(items[currentIndex]) == stagedRevision else { return }
+        items.remove(at: currentIndex)
+    }
+
     func clear() {
-        if isSyncEnabled {
+        if syncRoute == .icloud {
             CloudKitSyncService.requestHistoryClear(containerIdentifier: IOSCloudSyncController.containerID)
         }
+        pendingDeletionCommitTask?.cancel()
+        pendingDeletionCommitTask = nil
         pendingDeletion = nil
         heldElements = []
         removeItems(ids: Set(items.map(\.id)))
@@ -767,7 +1069,7 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
             items: items,
             tombstones: tombstones,
             historyLimit: historyLimit,
-            retentionMinutes: isSyncEnabled && !hasReadSyncedSettings ? 0 : retentionMinutes,
+            retentionMinutes: effectiveRetentionMinutes,
             now: Date(),
             agesOutUnpushedTombstones: isSyncOff
         )
@@ -796,8 +1098,7 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
         syncStatus = .healthy(lastSynced: date)
         syncFailureKind = nil
         syncClipsReceived = nil
-        // The end of a run settles a first sync, also when no page ever applied a change, and
-        // clears a failure an earlier run left behind (a remote-change pull never marks a start).
+        // Settle first sync on completion even when the pull applied no records.
         if firstSyncState != .settled {
             firstSyncState = .settled
         }
@@ -812,7 +1113,6 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
         }
     }
 
-    /// A failure without a known cause: the generic "Try again" action applies.
     func markSyncFailed(_ message: String) {
         recordSyncFailure(message: message, kind: nil)
     }
@@ -839,7 +1139,6 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
         waitingClips = clips
     }
 
-    /// Sync is about to read the synced settings again, so age retention waits for it once more.
     func holdRetentionForSettings() {
         hasReadSyncedSettings = false
     }
@@ -870,8 +1169,15 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
         }
         waitingClips = []
         encryptionStatus = nil
-        // Nothing will push the deletes now, so the ones past the horizon can go.
+        // With sync off, tombstones past the retention horizon do not need to be pushed.
         enforceRetentionAndLimit()
+    }
+
+    func prepareForServerSync() {
+        isSyncOff = false
+        waitingClips = []
+        encryptionStatus = nil
+        holdRetentionForSettings()
     }
 
     func markEncryptionStatus(_ status: SyncEncryptionStatus?) {
@@ -891,15 +1197,13 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
         let expiredVisibleCount: Int
     }
 
-    /// Applies the canonical state in memory and reports whether anything a snapshot stores
-    /// changed. Nothing is assigned when nothing changed, so an echo of this device's own pushes
-    /// neither redraws the list nor writes the disk.
+    /// Skip unchanged assignments so echoes of local pushes do not redraw the list or write to disk.
     private func applyReconciledInMemory(_ canonical: [ClipboardItem]) -> ReconcileOutcome {
         let result = SyncReconcile.apply(
             canonical: canonical,
             replacing: items,
             historyLimit: historyLimit,
-            retentionMinutes: retentionMinutes,
+            retentionMinutes: effectiveRetentionMinutes,
             now: Date()
         )
         let changed = SyncReconcile.changesPersistedState(result, items: items, tombstones: tombstones)
@@ -918,8 +1222,6 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
         return ReconcileOutcome(changed: true, expiredVisibleCount: result.expiredVisibleCount)
     }
 
-    /// A page of a pull that spans several pages is not the end of the sync: the status keeps
-    /// reading "Syncing" until the service reports the run finished.
     private func settleFirstSyncUnlessPulling() {
         guard syncClipsReceived == nil else { return }
         markSyncSucceeded(at: Date())
@@ -960,8 +1262,6 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
         releaseDeferredBlobDeletions(batch)
     }
 
-    /// Deletes the batch's blob files that no current clip references, once the snapshot that
-    /// stopped referencing them is durable, and forgets exactly that batch.
     private func releaseDeferredBlobDeletions(_ batch: Set<ClipboardBlobReference>) {
         let referencedBlobs = Set(items.flatMap { ClipboardBlobCleanup.references(in: $0) })
         deleteBlobReferences(Array(batch.subtracting(referencedBlobs)))
@@ -1043,9 +1343,7 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
 
     // MARK: - Persistence
 
-    /// Whether the history was here before this launch. Checked before loading, because the loader
-    /// replays an interrupted write and a write creates the file. A pending write means the
-    /// history was here, not restored without it.
+    /// Check for an existing history before the loader can replay a pending write and create the file.
     private func historyFileExistsOrIsPending() -> Bool {
         guard let historyURL else { return true }
         let fileManager = FileManager.default
@@ -1061,7 +1359,6 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
     ) {
         switch result {
         case .success(let snapshot):
-            // Nothing may change the history before it is loaded, so this replaces an empty state.
             assert(items.isEmpty && tombstones.isEmpty, "History changed before it finished loading.")
             items = snapshot.items
             tombstones = snapshot.tombstones
@@ -1076,7 +1373,6 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
         refreshStorageState()
     }
 
-    /// An unreadable file may be readable after the first unlock; every other failure is final.
     private static func fault(for error: HistorySnapshotLoader.LoadError) -> StorageFault {
         switch error {
         case .unreadableHistory, .unreadableTombstones, .unreadableTransaction:
@@ -1086,17 +1382,12 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
         }
     }
 
-    /// A missing history file means a fresh install or a device restored from a backup that left
-    /// history out. The sync position in the always-backed-up preferences may then claim that
-    /// everything was already downloaded, so record that it must be dropped before sync starts,
-    /// and write the empty snapshot so the file exists from now on and this fires only once.
+    /// A missing history file invalidates the CloudKit download position. Persist that signal before creating the empty snapshot.
     private func markPullPositionRestartPending() {
         UserDefaults.standard.set(true, forKey: Self.pullPositionRestartPendingKey)
         persist(notify: false)
     }
 
-    /// Re-applies the backup choice off the main actor, because it creates folders and writes
-    /// file attributes. `BackupExclusion.reconcile()` reads the setting itself when it runs.
     func reconcileBackupExclusionInBackground() {
         // The load may still be replaying an interrupted write to these files; `hydrate()` runs
         // this once it has finished.
@@ -1106,15 +1397,13 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
         }
     }
 
-    /// Hook for the writer queue: files replaced by a write lose their exclusion flag.
+    /// Reapply backup exclusion after writes because a replacement can lose the file's flag.
     private var reconcileBackupExclusionAfterWrite: (@Sendable () -> Void)? {
         guard let backupExclusion else { return nil }
         return { backupExclusion.reconcile() }
     }
 
-    /// Once per launch, after the snapshot loads and before sync or capture can add anything.
-    /// Only called on a successful load — an empty `items` from a failed one would make every
-    /// existing blob look orphaned.
+    /// Wait for a successful load and sweep before capture or sync can add blobs.
     private func sweepOrphanBlobs() {
         let referenced = Set(items.flatMap { ClipboardBlobCleanup.references(in: $0) }.map(\.filename))
         let removedCount = blobStore.sweepOrphans(referenced: referenced)
@@ -1134,6 +1423,23 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
         if kept != heldElements { heldElements = kept }
     }
 
+    private var afterSuccessfulHistoryWrite: @Sendable () -> Void {
+        let reconcile = reconcileBackupExclusionAfterWrite
+        let shouldReloadWidget = !IOSAppLock.shared.isEnabled
+        return {
+            reconcile?()
+            if shouldReloadWidget {
+                Self.reloadPinnedWidgetTimeline()
+            }
+        }
+    }
+
+    private nonisolated static func reloadPinnedWidgetTimeline() {
+        #if canImport(WidgetKit)
+        WidgetCenter.shared.reloadTimelines(ofKind: "com.thepatientzero.yank.pinned-clips")
+        #endif
+    }
+
     /// Snapshot on the calling (main) actor, then build and encode both the canonical snapshot
     /// and bounded keyboard projection on the writer's utility queue. The local-change
     /// notification (which schedules a sync push) is thread-agnostic on the receiver.
@@ -1144,7 +1450,14 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
             return nil
         }
         releaseHeldElements()
+        if pruneSources() {
+            Task { [weak self] in
+                do { try await self?.flushSources() }
+                catch { clipStoreLog.error("Could not prune clip sources.") }
+            }
+        }
         let projectionURL = appGroupContext?.keyboardProjectionURL
+        let pinnedWidgetURL = IOSAppLock.shared.isEnabled ? nil : appGroupContext?.pinnedWidgetProjectionURL
         if projectionURL != nil { projectedRetentionMinutes = retentionMinutes }
         let receipt = historyWriter.scheduleSave(
             items: items,
@@ -1152,9 +1465,13 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
             tombstones: tombstones,
             keyboardProjectionURL: projectionURL,
             keyboardRetentionMinutes: projectedRetentionMinutes,
-            afterSuccessfulWrite: reconcileBackupExclusionAfterWrite,
+            pinnedWidgetProjectionURL: pinnedWidgetURL,
+            afterSuccessfulWrite: afterSuccessfulHistoryWrite,
             onKeyboardProjectionError: { error in
                 clipStoreLog.error("Failed to publish keyboard history: \(error.localizedDescription)")
+            },
+            onPinnedWidgetProjectionError: { error in
+                clipStoreLog.error("Failed to publish pinned widget history: \(error.localizedDescription)")
             }
         )
         latestHistoryWriteReceipt = receipt
@@ -1165,10 +1482,7 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
         return receipt
     }
 
-    /// Deletes the blobs waiting on a snapshot once this write is on disk. The batch is the set
-    /// as it is now, released only on this write's own receipt, so an earlier write finishing can
-    /// never delete files that a later, not yet durable snapshot still lists. A failed write
-    /// leaves the batch in the set for the next successful save.
+    /// A write may release only the blobs in its own deletion batch after it reaches disk. Failed batches stay queued.
     private func releaseBlobsOnceDurable(after receipt: HistorySnapshotWriteReceipt) {
         let batch = blobDeletionsAwaitingSnapshot
         guard !batch.isEmpty else { return }
@@ -1179,17 +1493,14 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
         }
     }
 
-    /// Synchronously commit the latest scheduled snapshot before an extension or App Intent
-    /// returns control to the system and risks suspension.
+    /// Flush before returning control to iOS because the extension or intent can be suspended.
     func flushPendingWrites() throws {
         guard !historyWritesDisabled else { throw PersistenceError.writesDisabled }
         guard let historyWriter else { throw PersistenceError.appGroupUnavailable }
         try historyWriter.flush().get()
     }
 
-    /// Await the newest iOS snapshot without blocking the main actor. The iOS writer
-    /// dispatches every save immediately (`debounce == .zero`), so its exact receipt is
-    /// also the completion boundary for the paired history/tombstone transaction.
+    /// The receipt covers both history and tombstones because iOS writes without debouncing.
     func flushPendingWritesBeforeSuspension() async throws {
         guard !historyWritesDisabled else { throw PersistenceError.writesDisabled }
         guard historyWriter != nil else { throw PersistenceError.appGroupUnavailable }
@@ -1202,6 +1513,11 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
             try result.get()
             return
         }
+    }
+
+    func flushServerWakeWrites() async throws {
+        guard let receipt = latestHistoryWriteReceipt else { return }
+        try await receipt.value().get()
     }
 
     private func publishKeyboardProjection() {
@@ -1219,6 +1535,28 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
                 }
             },
             afterWrite: reconcileBackupExclusionAfterWrite
+        )
+    }
+
+    func publishPinnedWidgetProjection() {
+        guard let appGroupContext, let historyWriter else { return }
+        if IOSAppLock.shared.isEnabled {
+            historyWriter.schedulePinnedWidgetProjectionClear(
+                at: appGroupContext.pinnedWidgetProjectionURL,
+                onError: { error in
+                    clipStoreLog.error("Failed to publish pinned widget history: \(error.localizedDescription)")
+                },
+                afterWrite: afterSuccessfulHistoryWrite
+            )
+            return
+        }
+        historyWriter.schedulePinnedWidgetProjection(
+            items: items,
+            to: appGroupContext.pinnedWidgetProjectionURL,
+            onError: { error in
+                clipStoreLog.error("Failed to publish pinned widget history: \(error.localizedDescription)")
+            },
+            afterWrite: afterSuccessfulHistoryWrite
         )
     }
 }

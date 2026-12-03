@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Foundation
 import Testing
 @testable import YankCore
@@ -27,7 +30,7 @@ import Testing
 
         let (visible, tombstones) = SyncReconcile.split(canonical)
 
-        #expect(visible.map(\.id) == [clipID(2), clipID(1)])   // newest-first, tombstone excluded
+        #expect(visible.map(\.id) == [clipID(2), clipID(1)])
         #expect(tombstones == [clipID(3): deletedAt])
     }
 

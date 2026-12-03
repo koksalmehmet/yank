@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Foundation
 import Testing
 @testable import YankCore
@@ -111,12 +114,11 @@ import Testing
     @Test func capBelowLimitReturnsAllNewestFirst() {
         let capped = ClipboardRetention.capped(sample, limit: 100)
         #expect(capped.count == sample.count)
-        // Newest (item 2, 3 days old) first.
         #expect(capped.first?.id == item(2, ageDays: 3).id)
     }
 
     @Test func capKeepsNewestUnprotectedWithinBudget() {
-        let items = (1...10).map { item($0, ageDays: Double(11 - $0)) } // item 10 newest
+        let items = (1...10).map { item($0, ageDays: Double(11 - $0)) }
         let capped = ClipboardRetention.capped(items, limit: 3)
         #expect(capped.count == 3)
         #expect(capped.map(\.id) == [item(10, ageDays: 1).id, item(9, ageDays: 2).id, item(8, ageDays: 3).id])

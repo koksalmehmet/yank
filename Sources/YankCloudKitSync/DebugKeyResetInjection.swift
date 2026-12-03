@@ -1,12 +1,14 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 #if DEBUG
 import Foundation
 import CloudKit
 
 /// Debug-only wrapper that makes the live database report an encrypted-data key reset once from
-/// a zone fetch and once from a save, so the recovery path can be watched without resetting a
-/// real iCloud account. Active only when the process is launched with `launchArgument`. Only
-/// requests for the clip zone are affected: the device registry zone is a separate zone that a
-/// reset of the encrypted-data key does not turn into a recovery for clip sync.
+/// a zone fetch and once from a save, without resetting a real iCloud account. Active only when
+/// the process is launched with `launchArgument`. Only requests for the clip zone are affected.
+/// The device registry is a separate zone, so a reset there is not treated as clip-sync recovery.
 @MainActor
 final class KeyResetInjectingDatabase: CloudKitDatabase {
     static let launchArgument = "-yankSimulateEncryptedDataKeyReset"
@@ -39,6 +41,10 @@ final class KeyResetInjectingDatabase: CloudKitDatabase {
 
     func ensureSubscription(id subscriptionID: String) async throws {
         try await base.ensureSubscription(id: subscriptionID)
+    }
+
+    func fetchDatabaseChanges(since token: CKServerChangeToken?) async throws -> CloudKitDatabaseChanges? {
+        try await base.fetchDatabaseChanges(since: token)
     }
 
     func fetchZoneChanges(

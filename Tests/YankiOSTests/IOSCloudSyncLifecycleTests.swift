@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import CloudKit
 import Foundation
 import Testing
@@ -851,8 +854,7 @@ struct IOSCloudSyncLifecycleTests {
     @Test("A first-run account identity is stored without resetting anything")
     func firstRunAccountIdentityIsStoredWithoutReset() async throws {
         let fixture = try makeAccountIdentityFixture()
-        // No prior identity marker — simulates the first launch after this feature shipped,
-        // with checkpoints a pre-existing install already carried.
+        // No prior identity marker, with existing checkpoints already on disk.
         fixture.syncDefaults.set(Data([1]), forKey: fixture.receiptsKey)
         let controller = fixture.makeController(resolvedIdentity: { CKRecord.ID(recordName: "account-C") })
 

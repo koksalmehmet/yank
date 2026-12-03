@@ -1,9 +1,12 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Foundation
 
 /// Pure, in-place edits on a clip list — shared by the macOS `ClipboardStore` and iOS `ClipStore`
 /// so pin/bookmark/tag/OCR edits behave identically and stamp `modifiedAt` for last-writer-wins
 /// sync. No I/O; callers persist and push after calling these.
-enum ClipboardMutations {
+public enum ClipboardMutations {
     static func togglePin(_ items: inout [ClipboardItem], id: UUID, now: Date = Date()) {
         update(&items, id: id, now: now) { $0.isPinned.toggle() }
     }
@@ -51,7 +54,7 @@ enum ClipboardMutations {
     /// newest clip through sync, sectioning and retention. Reusing the frontmost clip still refreshes
     /// it. Returns false only when the clip does not exist.
     @discardableResult
-    static func moveToTop(_ id: UUID, in items: inout [ClipboardItem], now: Date = Date()) -> Bool {
+    public static func moveToTop(_ id: UUID, in items: inout [ClipboardItem], now: Date = Date()) -> Bool {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return false }
         let original = items.remove(at: index)
         var moved = original
@@ -93,7 +96,7 @@ enum ClipboardMutations {
     /// user/derived annotations. Unlike `moveToTop`, refreshing an already-frontmost item is
     /// still a mutation because its capture timestamp and attribution advance.
     @discardableResult
-    static func refreshDuplicateCapture(
+    public static func refreshDuplicateCapture(
         existingID: UUID,
         with incoming: ClipboardItem,
         in items: inout [ClipboardItem]

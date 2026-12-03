@@ -1,8 +1,9 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Foundation
 
-/// Adapts `IOSSettings` to the sync transport's `SyncedSettingsStore` port. Unlike macOS, which
-/// re-trims off `.yankCaptureSettingsChanged`, iOS has no such broadcast — adoption re-applies
-/// retention directly here since `SettingsView`'s `onChange` only fires while on screen.
+/// Apply retention here because the settings view observes changes only while it is visible.
 @MainActor
 final class IOSSyncedSettingsBridge: SyncedSettingsStore {
     private let settings: IOSSettings
@@ -13,8 +14,7 @@ final class IOSSyncedSettingsBridge: SyncedSettingsStore {
         self.store = store
     }
 
-    /// `nil` without the App Group: preferences cannot be persisted, so this device has no
-    /// durable opinion to weigh against a remote one.
+    /// Treat the setting as absent when the App Group is unavailable.
     var syncedSettings: SyncedSettings? {
         guard !settings.storageUnavailable else { return nil }
         return settings.syncedSettings

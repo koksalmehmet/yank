@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import AppKit
 
 @MainActor
@@ -5,26 +8,29 @@ enum Sounds {
     private static var cachedSounds: [SoundResource: NSSound] = [:]
 
     static func play(_ cue: HapticCue, isEnabled: Bool, choice: SoundEffectChoice) {
+        guard isEnabled, let sound = sound(for: cue, choice: choice) else { return }
+        play(sound)
+    }
+
+    static func playCopy(isEnabled: Bool, choice: SoundEffectChoice) {
         guard isEnabled else { return }
-        play(cue, choice: choice)
+        guard let sound = sound(for: choice.copySound) ?? sound(for: .system("Tink")) else {
+            Log.app.warning("Could not load Yank’s copy sound.")
+            return
+        }
+        play(sound)
     }
 
-    static func preview(_ choice: SoundEffectChoice) {
-        play(.capture, choice: choice)
-    }
-
-    private static func play(_ cue: HapticCue, choice: SoundEffectChoice) {
-        guard let sound = sound(for: cue, choice: choice) else { return }
+    private static func play(_ sound: NSSound) {
         sound.stop()
         sound.currentTime = 0
-        sound.play()
+        if !sound.play() { Log.app.warning("Could not play Yank’s feedback sound.") }
     }
 
     private static func sound(for cue: HapticCue, choice: SoundEffectChoice) -> NSSound? {
         switch cue {
-        case .capture: sound(for: choice.captureSound)
         case .paste: sound(for: choice.pasteSound)
-        case .pin, .delete: nil
+        case .capture, .pin, .delete, .launcherConfirm, .settingsToggle: nil
         }
     }
 
@@ -53,7 +59,7 @@ private enum SoundResource: Hashable {
 }
 
 private extension SoundEffectChoice {
-    var captureSound: SoundResource {
+    var copySound: SoundResource {
         switch self {
         case .system: .system("Tink")
         case .tick: .asset("YankSoundTickCapture")

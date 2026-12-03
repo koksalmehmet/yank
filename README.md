@@ -1,51 +1,135 @@
 <h1 align="center">Yank</h1>
 
 <p align="center">
-  <strong>A fast, private clipboard for your Mac and iPhone — no subscriptions, no AI gimmicks.</strong>
+  <strong>Clipboard history for Mac, iPhone, and iPad, with a keyboard launcher on the Mac.</strong>
 </p>
+
+<p align="center"><a href="https://koksalmehmet.github.io/yank/">koksalmehmet.github.io/yank</a></p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/macOS-14.0+-black?style=for-the-badge&logo=apple" alt="macOS 14+">
   <img src="https://img.shields.io/badge/Swift-6-orange?style=for-the-badge&logo=swift" alt="Swift 6">
-  <img src="https://img.shields.io/badge/License-MIT-blue?style=for-the-badge" alt="MIT">
+  <img src="https://img.shields.io/badge/License-AGPL--3.0-blue?style=for-the-badge" alt="AGPL-3.0">
   <a href="https://scorecard.dev/viewer/?uri=github.com/koksalmehmet/yank"><img src="https://img.shields.io/ossf-scorecard/github.com/koksalmehmet/yank?style=for-the-badge&label=OpenSSF%20Scorecard" alt="OpenSSF Scorecard"></a>
 </p>
 
 > **Status: Yank is publicly available for macOS, iPhone, and iPad.** Yank started as a
 > clean-slate evolution of [Buffer](https://github.com/samirpatil2000/Buffer) (MIT, by
-> Samir Patil). The Mac ships as a signed, notarized app; the iOS app and its read-only
-> keyboard and Share extensions ship through the App Store.
+> Samir Patil). The Mac ships as a signed, notarised app. The iOS app and its read-only
+> keyboard and Share extensions ship through the App Store. The launcher and server sync
+> are unreleased. The Windows app is unreleased. See the [Windows build guide](docs/WINDOWS-BUILD.md).
 
 ---
 
 ## Why Yank?
 
-- **Fast & lightweight** — small footprint, minimal RAM/CPU, zero third-party runtime libraries.
-- **Private by design** — your history stays yours. The local clipboard is on‑device; optional
-  **cross‑device sync uses your own iCloud** (CloudKit private database), never our servers, and
-  known password managers are excluded by default while secret‑marked pasteboard copies are skipped.
-- **Free & open source** — everything is free, including cross‑device sync (Mac ↔ iPhone).
-  No purchase, no subscription, no account to create. If Yank saves you time, consider
-  [sponsoring development](https://github.com/sponsors/koksalmehmet).
-- **Text + Images + OCR** — captures plain text, links, rich text, images, and screenshots;
-  extracts searchable text from images on-device with Apple Vision.
-- **Purposeful, on-device intelligence** — optional Apple Intelligence (macOS 26+): tag
-  suggestions, Smart Paste rewrites, and natural-language search. On-device via Foundation Models,
-  opt-in, no cloud, no account — intelligence stays purposeful, never a gimmick.
-- **Organized** — pins, bookmarks, and color‑coded tags with `#` filtering.
-- **Multi‑select & multi‑paste** — select several items and paste them together.
-- **Large‑content friendly** — chunked previews and disk‑backed storage for multi‑MB text.
-- **Native feel** — SwiftUI + AppKit menu‑bar app; quick access with **⇧⌘V**.
+- **Local clipboard history.** Yank saves clips on the device by default. It excludes known
+  password managers on the Mac and skips copies marked as secret.
+- **Free & open source.** Yank is free, including optional sync. If Yank saves you time,
+  consider [sponsoring development](https://github.com/sponsors/koksalmehmet).
+- **Text, images, and OCR.** Yank captures plain text, links, rich text, images, and screenshots.
+  Apple Vision makes text in images searchable on the device.
+- **On-device Apple Intelligence.** On eligible Macs with macOS 26 or later, Yank can suggest
+  tags, rewrite clips with Smart Paste, and search clips in plain language.
+- **Pins, bookmarks, and tags.** Use `#` to filter by tag.
+- **Multi-paste.** Select several items and paste them together.
+- **Large text clips.** Yank stores large clips in files and loads previews in chunks.
+- **Menu bar.** Click Yank for the launcher, Clipboard History, and capture controls. **⇧⌘V** opens the clipboard picker.
 
-Read the [Privacy Policy](PRIVACY.md) for a complete description of local storage, optional
-iCloud sync, extensions, on-device intelligence, permissions, and deletion controls.
+Read the [Privacy Policy](PRIVACY.md) for details about what Yank stores and shares.
 For help or to report a problem, see [Yank Support](SUPPORT.md).
+
+## Yank home on Mac
+
+Choose **Settings** from the Yank menu or the gear in Clipboard History. You can also
+reopen Yank from Finder, press **⌘,** in Clipboard History, or run **Settings** in the
+launcher. The Dock icon is visible while the home window is open.
+
+**Tools** has one switch per tool and lists its settings. Turning off Clipboard history
+pauses new copies while keeping saved clips and sync available. **Assistant** configures AI,
+**Devices** manages sync, **Access** shows permissions, and **Yank** holds app-wide settings,
+the version, and updates. Use **⌘F** to search tools and settings.
+
+## Mac launcher
+
+Choose **Open Yank** from the Yank menu bar menu. To open it with a key combination, go
+to **Tools → Launcher → Shortcut** and choose **Record**. The launcher
+starts without a shortcut. The clipboard shortcut still defaults to **⇧⌘V**.
+
+- Find and open apps and Spotlight-indexed files. Search clipboard history, paste reusable
+  snippets, and open saved links with or without a search term.
+- Calculate, convert units, and transform text. Search the previous app's menus, look up
+  definitions, and find emoji by name.
+- Move or switch windows, run system commands, start or cancel timers, and keep one
+  floating note.
+- Find Apple Shortcuts, run your own scripts, open browser bookmarks, and switch browser tabs.
+  See upcoming calendar events and add reminders.
+- Ask questions or rewrite selected text and eligible clips with Apple Intelligence or a
+  model you configure.
+
+See the [launcher reference](docs/LAUNCHER.md) for commands, keys, layouts, and permissions.
+The optional **Open snippets with ;** toggle in **Settings → Clipboard → Paste** is off by default.
+In a supported text field, type `;` at the start of a word to find a snippet, text clip, date,
+time, or calculation without opening the launcher window.
+
+In the launcher or Clipboard History, choose **Open Source** to reopen a clip’s saved page
+or document or reveal an executable file in Finder. Yank can save a source only when it
+already has Accessibility access and the app supplies the location. Turn off **Remember where
+clips come from** in **Settings → Clipboard → History** to clear saved locations on this Mac.
+
+## Sync
+
+Sync is off by default. Choose one route under **Devices** on Mac or **Settings → Sync** on iPhone and iPad. **iCloud** syncs history between Apple
+devices on the same Apple Account. **Your server** encrypts content on the device before it is
+stored. Server sync is unreleased. The table lists server sync features by app.
+See the [self-hosting guide](server/README.md) to set up a server, and the [Privacy Policy](PRIVACY.md)
+for what each route can see.
+
+| | Mac | iPhone and iPad | Windows | Android | Linux | Web |
+| --- | --- | --- | --- | --- | --- | --- |
+| Clips | yes | yes | yes | yes | yes | yes |
+| Snippets | yes | yes | yes | yes | yes | no |
+| Quicklinks | yes | yes | no | no | no | no |
+| Memory, including forget markers | yes | no | no | no | no | no |
+| Settings | yes | yes | no | no | no | no |
+| Devices | yes | yes | yes | yes | yes | registers as `web` |
+| Inbox | collects | collects | collects | collects | collects | collects, and shows a send key |
+| Share a clip as a link | yes | yes | yes | yes | yes | yes |
+| Open a share link | no | no | no | no | no | yes |
+| Shared libraries | yes | syncs, no screen | no | no | no | read only |
+
+Android and Linux are in this tree. A device list shows a `web` pairing as Browser. Share links open in the web client. The iPhone app’s sync controller stores shared libraries, and the app has no screen for creating or joining one.
+
+## Permissions
+
+Each permission is tied to a feature. macOS can ask on the first use of that feature.
+Some features ask you to grant permission in System Settings. The app declares its
+signing capabilities without a separate prompt for each one.
+
+| macOS access or capability | What uses it |
+| --- | --- |
+| Accessibility | Automatic paste, Paste Sequence, placement near a focused field, the caret list, clip sources, window commands, other apps' menus and selected text, and Firefox and Zen tabs. Grant it from **Access** in the Yank home. |
+| Automation (Apple Events) | Apple Shortcuts, Safari and supported Chromium-based browser tabs, and system commands that use Finder or System Events. Yank declares the Apple Events entitlement, and macOS asks once for each app it controls. |
+| Full Disk Access | Safari bookmarks. Yank opens the Full Disk Access page in System Settings when you choose the access result. |
+| Browser bookmark files | For **Browser bookmarks**, Yank opens the bookmark files of supported Chromium-based browsers and Safari, and the bookmark database in Firefox and Zen profile folders. The Mac app is not sandboxed, so this limit is kept by Yank's code, not enforced by macOS. |
+| Full Calendar access | Upcoming events and their meeting links. |
+| Full Reminders access | Adding the reminder you type to your default list. |
+| Notifications | A notification when a launcher timer finishes. |
+| CloudKit and Apple Push Notification service (APNs) | The signed app declares its iCloud container and environment for iCloud sync, and registers for background change notifications when that route is in use. |
+| App Sandbox | Yank's Mac app runs with the sandbox disabled. |
+
+On iPhone and iPad, clipboard capture uses the system's **Paste from Other Apps** permission
+when it applies. **Scan QR Code** requests camera access. **Receive Sent Clips** requests
+notification permission when you enable it. The signed app declares CloudKit and
+remote notifications for sync. The app, keyboard, and share extension share an App Group for local data. The app and
+notification extension share a Keychain group for decrypting phone clip alerts. The keyboard
+does not request Full Access.
 
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
 |----------|--------|
-| `⇧⌘V` | Open the Quick Picker (Settings → General → "Shortcut opens" can open Full history instead) |
+| `⇧⌘V` | Open the Quick Picker. To change the shortcut, use **Clipboard key** in **Settings → General → Keys**. To expand the picker, choose **Show all** when available or press `⌘O`. |
 | `↑` / `↓` | Navigate items |
 | `⇧↑` / `⇧↓` | Expand selection (multi‑select) |
 | `↵` Enter | Paste selected item |
@@ -55,7 +139,8 @@ For help or to report a problem, see [Yank Support](SUPPORT.md).
 | `⌘T` | Add tag to selected item |
 | `⌘S` | Save image to disk (image items) |
 | `⌘⌫` | Delete selected item |
-| `⌘,` | Open Settings from the history window |
+| `⌘,` | Open the Yank home from any Yank window |
+| `⌘O` | Open the selected clip's saved source, when available |
 | `⌥⌘1`–`⌥⌘5` | Switch layout: List, Grid, Masonry, Gallery, Split |
 | `⎋` Esc | Clear the search text; press again to close the history window |
 | `⌘Z` | Undo a delete within 10 seconds (otherwise undoes typing in the search field) |
@@ -94,7 +179,7 @@ A Paste Sequence collects text as you copy it and pastes it back one item at a t
 the "Paste Sequence" button in the Quick Picker or "Start Paste Sequence" in the menu-bar menu.
 While it runs, the shortcut (`⇧⌘V` by default) pastes the next item instead of opening the picker,
 and a small panel at the top of the screen shows the status. To cancel, click "Cancel" on that
-panel, choose "Cancel Paste Sequence" in the menu-bar menu (right-click or Control-click the icon),
+panel, choose "Cancel paste sequence" in the Yank menu bar menu,
 or let it expire after 10 minutes without activity. Cancelling leaves your clipboard and history as
 they are. Paste Sequence needs Accessibility access to send the paste.
 
@@ -131,12 +216,13 @@ open Yank.xcodeproj
 **Requirements:** macOS 14+ to run, Xcode 26+ to build (the UI adopts Liquid Glass with
 runtime fallbacks below macOS 26), and Swift 6. The repository installer builds and
 checksum-verifies the pinned [XcodeGen](https://github.com/yonaskolb/XcodeGen) release; the iOS app
-targets iOS 17+. An unsigned source build runs **local-only**:
-CloudKit sync needs the iCloud container entitlement, which only the signed builds (notarized DMG on
-Mac, App Store on iPhone) carry.
+targets iOS 17+. Use the `Yank` scheme for macOS and `YankiOS` for iPhone and iPad.
+CloudKit sync requires signing with access to the configured iCloud container. iOS features
+that use the App Group also need signing and provisioning for that group on a device.
+Server sync needs access to the system's secure key storage. Phone push also needs a signed
+iOS build configured with a relay.
 
-See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the complete unsigned package, generated-project,
-macOS, iOS simulator, privacy-manifest, and public-link gate matrix.
+See [Contributing](CONTRIBUTING.md) for build commands and manual checks.
 
 ## Acknowledgments
 
@@ -146,6 +232,9 @@ contributors whose work this builds on. See [`NOTICE`](NOTICE) for full attribut
 
 ## License
 
-Released under the **MIT License** — see [`LICENSE`](LICENSE). This is a derivative work: the
-original copyright notice is retained alongside the current maintainer's, as required by the MIT
-License. See [`NOTICE`](NOTICE) for the complete attribution and credits.
+Yank is licensed under the **GNU Affero General Public License, version 3** (AGPL-3.0-only); see
+[`LICENSE`](LICENSE). You may use, study, change and share it. If you distribute a changed version,
+or let people use a changed version over a network, you must publish its full source code under
+the same licence. Releases up to 1.5.0 were published under the MIT License and remain available
+under it, as does the code that comes from Buffer. See [`NOTICE`](NOTICE) for attribution and
+[`TRADEMARK.md`](TRADEMARK.md) for the name and logo.

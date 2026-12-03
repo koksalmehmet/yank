@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Testing
 import Foundation
 @testable import YankCore
@@ -14,8 +17,8 @@ import Foundation
     @Test func rejectsNonHTTPOrMalformedLinks() {
         #expect(ContentClassifier.linkURL("ftp://example.com") == nil)
         #expect(ContentClassifier.linkURL("not a url") == nil)
-        #expect(ContentClassifier.linkURL("https://") == nil)          // no host
-        #expect(ContentClassifier.linkURL("hello https://x.com") == nil) // embedded whitespace
+        #expect(ContentClassifier.linkURL("https://") == nil)
+        #expect(ContentClassifier.linkURL("hello https://x.com") == nil)
     }
 
     // MARK: Email
@@ -25,11 +28,11 @@ import Foundation
     }
 
     @Test func rejectsMalformedEmail() {
-        #expect(ContentClassifier.email("a@b") == nil)        // no dotted domain
-        #expect(ContentClassifier.email("@b.com") == nil)     // empty local part
-        #expect(ContentClassifier.email("a@@b.com") == nil)   // two @
-        #expect(ContentClassifier.email("a@b.com.") == nil)   // trailing dot
-        #expect(ContentClassifier.email("a b@c.com") == nil)  // whitespace
+        #expect(ContentClassifier.email("a@b") == nil)
+        #expect(ContentClassifier.email("@b.com") == nil)
+        #expect(ContentClassifier.email("a@@b.com") == nil)
+        #expect(ContentClassifier.email("a@b.com.") == nil)
+        #expect(ContentClassifier.email("a b@c.com") == nil)
     }
 
     // MARK: Phone
@@ -39,8 +42,8 @@ import Foundation
     }
 
     @Test func rejectsNonPhone() {
-        #expect(ContentClassifier.phone("12345") == nil)            // < 7 digits
-        #expect(ContentClassifier.phone("call 5551234567") == nil)  // letters
+        #expect(ContentClassifier.phone("12345") == nil)
+        #expect(ContentClassifier.phone("call 5551234567") == nil)
     }
 
     // MARK: Code
@@ -79,7 +82,7 @@ import Foundation
     @Test func rejectsNonColors() {
         #expect(ContentClassifier.cssColor("#xyz") == nil)
         #expect(ContentClassifier.cssColor("hello") == nil)
-        #expect(ContentClassifier.cssColor("#12") == nil)   // invalid hex length
+        #expect(ContentClassifier.cssColor("#12") == nil)
         #expect(ContentClassifier.cssColor("") == nil)
     }
 

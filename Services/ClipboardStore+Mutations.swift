@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Foundation
 
 @MainActor
@@ -11,10 +14,14 @@ extension ClipboardStore {
     }
 
     private func softDelete(_ toDelete: [ClipboardItem]) {
+        let expiringIDs = Set(toDelete.filter { $0.expiration != nil }.map(\.id))
+        discardExpiringClips(among: expiringIDs)
+        let durable = toDelete.filter { $0.expiration == nil }
+        guard !durable.isEmpty else { return }
         commitPendingDeleteIfNeeded()
         // At enqueue, not at commit: a copy made inside the undo window must not be dropped.
         resetCaptureSuppression()
-        pendingDeletion = PendingDeletion(items: toDelete)
+        pendingDeletion = PendingDeletion(items: durable)
         Feedback.emit(.delete)
     }
 
@@ -44,7 +51,6 @@ extension ClipboardStore {
         persist()
     }
 
-    /// All tags across items, memoised and recomputed only when `items` changes.
     var allTags: [String] { cachedTags }
 
     /// Search / `#tag` / `@app`-filtered, pinned-first. Memoised until `items` changes,
@@ -84,6 +90,7 @@ extension ClipboardStore {
     }
 
     func clear() {
+        discardExpiringClips(among: Set(expiringClips.map(\.item.id)))
         pendingDeletion = nil
         resetCaptureSuppression()
         heldElements = []
@@ -92,5 +99,46 @@ extension ClipboardStore {
         recordTombstones(result.tombstones)
         items = result.items
         persist()
+    }
+
+    func editText(_ text: String, in original: ClipboardItem) async -> Bool {
+        guard original.type == .text, !text.allSatisfy(\.isWhitespace), !historyWritesDisabled else { return false }
+        let storage = await Task.detached(priority: .userInitiated) { TextCapturePlan.make(for: text).storage }.value
+        guard !Task.isCancelled else { return false }
+        let content: String
+        var blob: PersistedClipboardCaptureBlobs?
+        var size: Int?
+        var searchIndex: String?
+        switch storage {
+        case let .inline(text):
+            content = text
+        case let .fileBacked(preview, fullText, originalSize, index):
+            guard let written = await blobStore.persistCaptureBlobs(primary: .text(fullText), richArchive: nil) else {
+                return false
+            }
+            content = preview
+            blob = written
+            size = originalSize
+            searchIndex = index
+        case .truncated:
+            return false
+        }
+        guard !Task.isCancelled, !isHistoryLoadPending, !historyWritesDisabled,
+              let index = items.firstIndex(of: original),
+              pendingDeletion?.items.contains(where: { $0.id == original.id }) != true else {
+            if let blob { await blobStore.discardCaptureBlobs(blob) }
+            return false
+        }
+        let replacement = ClipboardItem(
+            id: original.id, type: .text, timestamp: original.timestamp, sourceApp: original.sourceApp,
+            textContent: content, textFilename: blob?.primaryFilename, isPinned: original.isPinned,
+            isBookmarked: original.isBookmarked, tags: original.tags, originalSizeBytes: size, searchIndex: searchIndex,
+            modifiedAt: max(.now, original.modifiedAt.addingTimeInterval(0.001)), deviceOrigin: original.deviceOrigin,
+            annotationClocks: original.annotationClocks ?? .init(allAt: original.modifiedAt)
+        )
+        items[index] = replacement
+        blobDeletionsAwaitingSnapshot.formUnion(ClipboardBlobCleanup.referencesToDelete(removing: [original], keeping: items))
+        resetCaptureSuppression()
+        return persist() != nil
     }
 }

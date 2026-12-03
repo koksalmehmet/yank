@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Foundation
 import CloudKit
 #if SWIFT_PACKAGE
@@ -48,7 +51,7 @@ enum CloudKitSyncFailureClassifier {
         return failures.first
     }
 
-    private static func partialErrors(of error: any Error) -> [any Error] {
+    static func partialErrors(of error: any Error) -> [any Error] {
         let itemErrors: [AnyHashable: any Error]?
         if let cloudKitError = error as? CKError {
             itemErrors = cloudKitError.partialErrorsByItemID

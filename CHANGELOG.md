@@ -8,6 +8,97 @@ and passes that section to `gh release create --notes-file`.
 
 ## [Unreleased]
 
+## [2.0.0-preview.1] - 2026-12-03
+
+### Licence
+
+- Yank is now licensed under the GNU Affero General Public License, version 3 (AGPL-3.0-only). Releases up to 1.5.0 remain available under the MIT License. The Yank name and logo are covered by a separate trademark policy.
+
+### Mac setup and settings
+
+- Set up the Yank and Clipboard keys in one window. Settings, sync pairing and updates open in the same window.
+- Click Yank in the menu bar to open Yank or Clipboard History and access capture, paste sequence, and sync controls. Running timers count down beside the icon.
+- Clipboard copy and delete use the same confirmation, with ⌘Z to undo deletion.
+- Copy feedback flies to the menu bar when it is visible on the same display, and the optional copy sound plays for copies made from Yank’s panels.
+- Swipe clipboard rows left to delete or right to pin. New clips, pinning, colour swatches and drag previews animate when Reduce Motion is off.
+- Setup checkmarks draw as steps become ready, shortcuts show a key press, and the settings sidebar highlight follows the selection. Settings switches give a trackpad tap when Haptics is on.
+
+### Launcher
+
+- Ask a question in the Mac launcher to search clipboard history on this Mac, with Forget and a Settings switch.
+- Writing helpers fix spelling and grammar in place with Undo, rewrite tone live in an inline card, underline words above CEFR B1 with meanings when translating to Dutch or chosen learning languages, and draft three replies in your voice.
+- On Mac, turn on the local MCP server under **Settings › Launcher › Agents** to let authorized local agents search eligible clips, list snippets, put text on the clipboard, and run Yank actions with on-screen approval.
+- On Mac, turn a plain-language request into a plan you can review, run, and undo.
+- Search a chosen folder directly, and make, review, and run tools from the Yank window.
+- Grab Text copies recognized text from a selected screen region to the clipboard and history.
+- Pick Colour samples a screen colour and offers hex, RGB, HSL, SwiftUI and CSS formats.
+- Translate works on typed text, clips and the current selection on macOS 15 or later.
+- Keep Awake prevents display sleep for one hour, three hours or until turned off, with a menu bar countdown and Allow Sleep control.
+- Use the File Shelf, app-aware Smart paste and optional expiry for one-time codes and private clips. Press the Yank key twice to act on selected text.
+- Open the Mac launcher from the menu bar or record your own shortcut. Find apps, Spotlight-indexed files, and Yank commands.
+- The Mac launcher opens as a single search bar. Click it, press Down Arrow, or start typing to show results. With an empty search, Escape folds it and a second Escape closes it.
+- The folded search bar offers rotating tips. Search prefixes become mode pills, calculator digits roll as the result changes, and shortcut hints react to their keys.
+- See suggestions, pinned items, commands, and apps without typing. Choose Most used, Recently used, or Name under Sort apps in Launcher settings.
+- Swipe down from the top to close the launcher. The launcher, clipboard panel, and action confirmation animate and respect Reduce Motion.
+- Paste from clipboard history, create reusable snippets, and open quicklinks that can take a search term.
+- Choose Rows, Split, or Tiles for Clips, Snippets, and Quicklinks.
+- Reopen a clip's saved page or document, or reveal an executable file in Finder.
+- Save clip text as a snippet and use placeholders for the date, time, newest text clip, and caret position.
+- Set an alias to find a supported launcher command by a short name.
+- Calculate, convert units, generate sample text and IDs, and copy results from encoding, hash, date, colour, or JWT commands.
+- Paste a clip or snippet in a different case, trimmed, on one line, URL-encoded or decoded, or formatted as JSON.
+- Add clips to Paste Stack and paste them one at a time with Paste Sequence.
+- Switch windows, tile or center the front window, maximize it, or move it to another display.
+- Quit apps and run system commands for sleep, volume, disks, power, and Trash.
+- Search the previous app's menu, look up a definition, or find and paste emoji.
+- Start or cancel a timer and get an alert when it finishes.
+- Type `note` to show or hide one floating note, or `note` and some text to add a line to it.
+- Run Apple Shortcuts and scripts from Yank's Application Scripts folder.
+- Open browser bookmarks and switch tabs in supported browsers. Safari bookmarks require Full Disk Access.
+- See upcoming calendar events and add reminders.
+- Ask a question or rewrite selected text and eligible clips with Apple Intelligence or a model you configure.
+- Turn on **Open snippets with ;** under **Settings → Clipboard → Paste** to find snippets, text clips, dates, times, and calculations inside supported fields.
+- Before text goes to your own AI service, Yank hides keys, tokens, passwords, email addresses, phone numbers, IBANs and card numbers, then puts them back in the answer. Hide secrets is on by default.
+- Pack context gathers chosen clips, the selection, files and the front window's title into one Markdown block to copy or paste.
+- Save prompts with `{selection}`, `{clipboard}`, `{app}`, `{url}`, `{date}` and your own fill-in fields. A token meter shows how much a request sends.
+- Ask about the screen answers a question about the front window. With Hide secrets on, only its recognized text is sent, with secrets hidden.
+- Plans run with Apple's on-device model when no AI service is set. When a step fails, fix it and continue, or undo what ran.
+- Forget in Ask your history removes an item from memory and keeps the clip. Forget everything from one app or a time range. Text Yank works on, such as translations and grabbed text, is remembered unless you turn it off. Memory syncs encrypted, and one answer can use your AI service.
+- Tools can be JavaScript files or Shortcuts, get their own key and alias, and be shared by link. A shared or generated tool runs only after you review its code, and again after the code changes.
+
+### Sync
+
+- Choose iCloud for Apple-only clip sync or Your server for end-to-end encrypted sync of clips, snippets, quicklinks, and supported settings.
+- Add a device to your server account with a pairing code or recover the account with its recovery key.
+- Change the account key to remove a device.
+- Snippets, quicklinks, and a clip's recorded source also sync through iCloud when that route is chosen.
+- A webhook or an agent seals text before it reaches your server, using a send key your device shows once. `yank-send` posts that sealed item, and `yank-send mcp` is the local agent tool. The MCP connection is local. Your Mac adds the item to your history.
+- Share one clip as a link that works once, for a day or for a week. Links open in your configured standalone web client with the sync server address, share ID and decryption key in the URL fragment, so neither the client host nor the sync server can read the clip.
+- Yank on the web is a separate, signed static client hosted on its own origin (`web/Dockerfile` for self-hosting or signed GitHub Pages builds with `SHA256SUMS`, build provenance, strict CSP and Subresource Integrity). The sync server is API-only and allows browser origins explicitly via `YANK_SYNC_WEB_ORIGINS` (CORS with credentials off, bearer tokens only, and WebAuthn bound to configured origins). The browser keeps the account seed in tab memory only, so reloading asks for your passkey again.
+- Self-hosters can place an optional OpenID Connect provider (such as Pocket ID) in front of web API access using a cross-origin public-client PKCE flow. The web client posts the ID token once to `/v1/web/oidc/exchange` and then sends the opaque grant in `Yank-OIDC`. The server checks that grant by hash, expiry, origin and scope. Signature, audience and the allow-list are checked at exchange, on a single claim kind (`sub:` or verified `email:`). Native apps, inbox posts, email intake and public share-link API calls stay outside that gate.
+- Forward email to your server's inbox. Each email arrives on your Mac as a clip with its attachments.
+- Share a snippet library with other people on the same server through a one-time invite link. Removing a member changes the library's key.
+- Add up to eight custom headers for your server, such as a Cloudflare Access service token, on every app and in `yank-send`. Headers are saved per server and sent only to that address. A gateway's login page or redirect shows as "Can't reach the server".
+
+### iPhone
+
+- Create and edit snippets and quicklinks on iPhone and iPad. Copy a snippet or open a quicklink from the library.
+- Scan a pairing QR code when adding a device to Your server.
+- Turn on Receive Sent Clips to get a notification when a Mac sends a clip. This needs an iOS build and server configured for a push relay. Delivery through Apple's live service is unverified.
+- On iPhone, browse one list grouped into Pinned, Today, Yesterday and Earlier. Tap to copy, press and hold for actions, or swipe to pin or delete. The keyboard shows clips in a grid with filters. Add a pinned-clips widget, and on iOS 18 the Save Clipboard and Open Yank controls.
+
+### Windows
+
+- The unreleased Windows app uses C# and WinUI 3. It covers the launcher, clipboard history with images, the tray menu, notifications, and sync through a server you run.
+
+### Android
+
+- The unreleased Android app uses Kotlin and Jetpack Compose. It keeps clip history, adds a clip keyboard, a share target and a Quick Settings tile, and syncs through a server you run.
+
+### Linux
+
+- The unreleased Linux app uses GTK 4 and libadwaita. It has the launcher, clipboard history and preferences, and syncs through a server you run.
+
 ## [1.5.0] - 2026-11-20
 
 ### Added

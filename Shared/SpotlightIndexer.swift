@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import CoreSpotlight
 import Foundation
 import UniformTypeIdentifiers
@@ -9,10 +12,7 @@ struct SpotlightDocument: Equatable, Sendable {
     let contentDescription: String
 }
 
-/// Reads the clip a tapped Spotlight result points at. Result identifiers are the clip's UUID
-/// string (`SpotlightIndexStorage` indexes each text clip under `item.id.uuidString`), so the
-/// format has one owner next to where it is written. Synchronous: read the activity inside the
-/// system's callback and pass on only the id.
+/// Read the activity inside the system callback. The result identifier is the clip's UUID string.
 enum SpotlightActivity {
     static func clipID(from activity: NSUserActivity) -> UUID? {
         guard activity.activityType == CSSearchableItemActionType,
@@ -21,7 +21,6 @@ enum SpotlightActivity {
     }
 }
 
-/// Abstracts the Core Spotlight index so `SpotlightIndexStorage` can be tested without `CSSearchableIndex`.
 protocol SpotlightIndexClient: Sendable {
     func index(_ documents: [SpotlightDocument]) async throws
     func delete(identifiers: [String]) async throws
@@ -92,6 +91,7 @@ actor SpotlightIndexStorage {
     private let client: any SpotlightIndexClient
     private var indexedRevisions: [String: String] = [:]
     private var hasCleanProcessBaseline = false
+    private var isBlockedByAppLock = false
     private var debounced: Task<Void, Never>?
     private var operationTask: Task<Void, any Error>?
     private var operationID: UInt64 = 0
@@ -105,15 +105,27 @@ actor SpotlightIndexStorage {
         self.client = client
     }
 
+    func setAppLockEnabled(_ enabled: Bool) async throws {
+        isBlockedByAppLock = enabled
+        if enabled {
+            debounced?.cancel()
+            debounced = nil
+            try await enqueue(.clear).value
+        }
+    }
+
     func index(_ items: [ClipboardItem]) async throws {
         debounced?.cancel()
         debounced = nil
+        guard !isBlockedByAppLock else { return }
         try await enqueue(.reconcile(items)).value
     }
 
     func schedule(_ items: [ClipboardItem], delay: TimeInterval = 0.6) {
-        let snapshot = items
         debounced?.cancel()
+        debounced = nil
+        guard !isBlockedByAppLock else { return }
+        let snapshot = items
         debounced = Task { [weak self] in
             do {
                 try await Task.sleep(for: .seconds(max(0, delay)))
@@ -169,9 +181,8 @@ actor SpotlightIndexStorage {
     }
 
     private func reconcile(_ items: [ClipboardItem]) async throws {
-        // In-memory revision tracking cannot know which Yank records survived a prior app
-        // process. Clear only Yank's domain once per process before rebuilding the desired
-        // set, preventing a clip deleted just before termination from lingering in Spotlight.
+        guard !isBlockedByAppLock else { return }
+        // Clear only Yank's domain before rebuilding the index because in-memory revisions cannot track older entries.
         if !hasCleanProcessBaseline {
             try await client.delete(domainIdentifiers: [Self.domainIdentifier])
             indexedRevisions.removeAll()
@@ -216,17 +227,25 @@ actor SpotlightIndexStorage {
         document.title + "\u{1F}" + document.contentDescription
     }
 
-    /// First non-empty line, trimmed and length-capped: a useful result without exposing
-    /// a full clipboard body to the system index or lock-screen suggestions.
+    /// Index only a short excerpt to limit disclosure in Spotlight and lock-screen suggestions.
     private static func snippet(from text: String, limit: Int = 100) -> String {
         let firstLine = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
         return String(firstLine.trimmingCharacters(in: .whitespaces).prefix(limit))
     }
 }
 
-/// Fire-and-forget facade over `SpotlightIndexStorage`; failures are logged, never thrown to callers.
 enum SpotlightIndexer {
     private static let storage = SpotlightIndexStorage()
+
+    static func setAppLockEnabled(_ enabled: Bool) {
+        Task {
+            do {
+                try await storage.setAppLockEnabled(enabled)
+            } catch {
+                Logger.spotlight.error("Spotlight app-lock update failed: \(error.localizedDescription)")
+            }
+        }
+    }
 
     static func index(_ items: [ClipboardItem]) {
         Task {

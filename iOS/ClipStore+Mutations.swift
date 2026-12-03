@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import UIKit
 import os
 import UniformTypeIdentifiers
@@ -24,9 +27,7 @@ enum IOSPasteboardItemBuilder {
         ]]
     }
 
-    /// Returns the new generation only when the item carrying our tag is still current. Another
-    /// process can replace the pasteboard right after `setItems`; re-validating the tag between
-    /// two generation reads prevents that external write from being marked handled by us.
+    /// Recheck the write tag between generation reads so a concurrent external copy is never marked handled.
     static func writeAndValidateCurrentGeneration(
         _ items: [[String: Any]],
         marker: IOSPasteboardOriginMarker,
@@ -49,8 +50,8 @@ enum IOSPasteboardItemBuilder {
 }
 
 /// iOS clip edits (pin/bookmark/tag/OCR) and payload loading — built on the shared
-/// `ClipboardMutations` so edits behave like macOS and stamp `modifiedAt` for sync. App-only:
-/// kept out of the lean shared `ClipStore`, which the extensions also compile.
+/// `ClipboardMutations` so edits behave like macOS and stamp `modifiedAt` for sync.
+/// Only the container app compiles this file; the keyboard and Share extension do not.
 extension ClipStore {
     func togglePin(_ item: ClipboardItem) {
         mutate { ClipboardMutations.togglePin(&$0, id: item.id) }
@@ -80,9 +81,7 @@ extension ClipStore {
         return tags
     }
 
-    /// Search/`#tag`/`@app`-filtered, pinned-first via the shared `ClipQuery`, memoised until
-    /// `items` changes — a cache hit is a tuple compare instead of a fresh filter + sort.
-    /// App-only: `ClipQuery` isn't linked into the lean keyboard/share extensions.
+    /// Cache filtered results because the history view reads them repeatedly between edits.
     func filteredItems(search: String, activeTag: String?) -> [ClipboardItem] {
         filterCache.filtered(items, pending: pendingDeletion, search: search, activeTag: activeTag)
     }
@@ -99,27 +98,110 @@ extension ClipStore {
         mutate { ClipboardMutations.setBookmarked(bookmarked, ids: ids, in: &$0) }
     }
 
-    /// Share payload for a selection — full text and decoded images, ready for a
-    /// `UIActivityViewController`. Clips that can't be materialised are skipped.
-    func shareItems(for items: [ClipboardItem]) async -> [Any] {
+    struct ClipSharePreparation {
+        let items: [Any]
+        let skippedCount: Int
+        let previewOnlyCount: Int
+
+        var warningMessage: String? {
+            var parts: [String] = []
+            if skippedCount > 0 {
+                parts.append(
+                    skippedCount == 1
+                        ? "1 clip could not be loaded and will be skipped."
+                        : "\(skippedCount) clips could not be loaded and will be skipped."
+                )
+            }
+            if previewOnlyCount > 0 {
+                parts.append(
+                    previewOnlyCount == 1
+                        ? "1 clip was truncated and will share only its preview."
+                        : "\(previewOnlyCount) clips were truncated and will share only their previews."
+                )
+            }
+            return parts.isEmpty ? nil : parts.joined(separator: " ")
+        }
+    }
+
+    enum ClipCopyResult: Equatable, Sendable {
+        case copied
+        case copiedPreviewOnly
+        case payloadUnavailable
+        case pasteboardFailed
+
+        var succeeded: Bool {
+            self == .copied || self == .copiedPreviewOnly
+        }
+
+        var bannerMessage: String {
+            switch self {
+            case .copied: "Copied"
+            case .copiedPreviewOnly: "Copied preview only"
+            case .payloadUnavailable: "Clip unavailable"
+            case .pasteboardFailed: "Couldn't copy"
+            }
+        }
+
+        var announcement: String {
+            switch self {
+            case .copied: "Copied to clipboard"
+            case .copiedPreviewOnly: "Copied preview only to clipboard"
+            case .payloadUnavailable: "Clip could not be loaded"
+            case .pasteboardFailed: "Could not copy to clipboard"
+            }
+        }
+    }
+
+    func prepareShareItems(for items: [ClipboardItem]) async -> ClipSharePreparation {
         var payload: [Any] = []
+        var skippedCount = 0
+        var previewOnlyCount = 0
+        let fileManager = FileManager.default
+
         for item in items {
             switch item.type {
             case .text:
-                if let text = await fullText(for: item) { payload.append(text) }
+                if item.isTruncated {
+                    if let preview = item.textContent, !preview.isEmpty {
+                        payload.append(preview)
+                        previewOnlyCount += 1
+                    } else {
+                        skippedCount += 1
+                    }
+                } else if let text = await fullText(for: item) {
+                    payload.append(text)
+                } else {
+                    skippedCount += 1
+                }
             case .image:
-                if let url = blobURL(for: item) { payload.append(url) }
+                if let url = blobURL(for: item), fileManager.isReadableFile(atPath: url.path) {
+                    payload.append(url)
+                } else {
+                    skippedCount += 1
+                }
             }
         }
-        return payload
+        return ClipSharePreparation(
+            items: payload,
+            skippedCount: skippedCount,
+            previewOnlyCount: previewOnlyCount
+        )
     }
 
-    /// Full text for a clip — the file-backed blob for large clips, else the inline content.
     func fullText(for item: ClipboardItem) async -> String? {
         do {
             return try await ClipboardPayloadLoader.fullText(for: item, blobURL: blobURL(for: item))
         } catch {
             clipStoreLog.error("Failed to load full text for clip: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    func imagePNGData(for item: ClipboardItem) async -> Data? {
+        do {
+            return try await ClipboardPayloadLoader.imagePNGData(for: item, blobURL: blobURL(for: item))
+        } catch {
+            clipStoreLog.error("Failed to load image data for clip: \(error.localizedDescription)")
             return nil
         }
     }
@@ -151,14 +233,16 @@ extension ClipStore {
         }
     }
 
-    /// Put a clip on the system pasteboard (text or image) and float it to the top.
     @discardableResult
-    func copyToPasteboard(_ item: ClipboardItem) async -> Bool {
+    func copyToPasteboard(_ item: ClipboardItem) async -> ClipCopyResult {
+        IOSAppLock.shared.checkExpiry()
+        guard !IOSAppLock.shared.isLocked else { return .pasteboardFailed }
+        let generation = IOSAppLock.shared.lockGeneration
         guard let marker = pasteboardOriginMarkerForWrite(
             bundleIdentifier: Bundle.main.bundleIdentifier
         ) else {
             clipStoreLog.error("Cannot mark an iOS pasteboard write for this installation.")
-            return false
+            return .pasteboardFailed
         }
 
         let pasteboardItems: [[String: Any]]?
@@ -170,14 +254,54 @@ extension ClipStore {
                 pasteboardItems = nil
             }
         case .image:
-            if let data = try? await ClipboardPayloadLoader.imagePNGData(for: item, blobURL: blobURL(for: item)) {
+            if let data = await imagePNGData(for: item) {
                 pasteboardItems = IOSPasteboardItemBuilder.imagePNG(data, marker: marker)
             } else {
                 pasteboardItems = nil
             }
         }
-        guard let pasteboardItems else { return false }
+        IOSAppLock.shared.checkExpiry()
+        guard !IOSAppLock.shared.isLocked, IOSAppLock.shared.lockGeneration == generation else {
+            return .pasteboardFailed
+        }
+        guard let pasteboardItems else { return .payloadUnavailable }
+        guard writeOwnedPasteboardItems(pasteboardItems, marker: marker) else { return .pasteboardFailed }
+        touch(item)
+        return item.isTruncated ? .copiedPreviewOnly : .copied
+    }
 
+    @discardableResult
+    func copyPlainTextToPasteboard(_ item: ClipboardItem) async -> ClipCopyResult {
+        IOSAppLock.shared.checkExpiry()
+        guard !IOSAppLock.shared.isLocked else { return .pasteboardFailed }
+        let generation = IOSAppLock.shared.lockGeneration
+        guard item.type == .text, let text = await fullText(for: item), !text.isEmpty else {
+            return .payloadUnavailable
+        }
+        IOSAppLock.shared.checkExpiry()
+        guard !IOSAppLock.shared.isLocked, IOSAppLock.shared.lockGeneration == generation else {
+            return .pasteboardFailed
+        }
+        guard copyStringToPasteboard(text) else { return .pasteboardFailed }
+        touch(item)
+        return item.isTruncated ? .copiedPreviewOnly : .copied
+    }
+
+    @discardableResult
+    func copyStringToPasteboard(_ text: String) -> Bool {
+        guard let marker = pasteboardOriginMarkerForWrite(bundleIdentifier: Bundle.main.bundleIdentifier) else {
+            clipStoreLog.error("Cannot mark an iOS pasteboard write for this installation.")
+            return false
+        }
+        return writeOwnedPasteboardItems(IOSPasteboardItemBuilder.text(text, marker: marker), marker: marker)
+    }
+
+    func copySnippetToPasteboard(_ text: String) -> Bool {
+        copyStringToPasteboard(text)
+    }
+
+    @discardableResult
+    private func writeOwnedPasteboardItems(_ pasteboardItems: [[String: Any]], marker: IOSPasteboardOriginMarker) -> Bool {
         let pasteboard = UIPasteboard.general
         let writtenGeneration = IOSPasteboardItemBuilder.writeAndValidateCurrentGeneration(
             pasteboardItems,
@@ -187,12 +311,8 @@ extension ClipStore {
             readTypes: { pasteboard.types },
             readData: { pasteboard.data(forPasteboardType: $0) }
         )
-        if let writtenGeneration {
-            IOSForegroundRefreshCoordinator.shared.markPasteboardChangeHandled(
-                writtenGeneration
-            )
-        }
-        touch(item)
+        guard let writtenGeneration else { return false }
+        IOSForegroundRefreshCoordinator.shared.markPasteboardChangeHandled(writtenGeneration)
         return true
     }
 }

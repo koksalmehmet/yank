@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import AppKit
 import Observation
 import SwiftUI
@@ -27,10 +30,7 @@ final class PasteSequenceHUDState {
     var itemCount = 0
     var nextIndex = 0
     var shortcut = ""
-    /// True while the sequence can still be cancelled; the HUD then offers a Cancel button.
     var canCancel = false
-    /// Runs when the Cancel button is pressed. Set by the coordinator, which guards against a
-    /// late press.
     @ObservationIgnored var onCancel: (() -> Void)?
 
     var statusText: String {
@@ -169,40 +169,13 @@ final class PasteSequenceHUDController {
 
     func show() {
         moveToActiveDisplay()
-        guard !panel.isVisible else {
-            syncCancelPanel(alpha: panel.alphaValue)
-            return
-        }
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            panel.alphaValue = 1
-            panel.orderFrontRegardless()
-            syncCancelPanel(alpha: 1)
-            return
-        }
-        panel.alphaValue = 0
-        panel.orderFrontRegardless()
-        syncCancelPanel(alpha: 0)
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = YankPanelTokens.fadeInDuration
-            panel.animator().alphaValue = 1
-            cancelPanel.animator().alphaValue = 1
-        }
+        if !panel.isVisible { panel.orderFrontRegardless() }
+        syncCancelPanel()
     }
 
     func close() {
-        // The button goes at once, so a click during the fade-out finds nothing to press.
         hideCancelPanel()
-        guard panel.isVisible else { return }
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            panel.close()
-            return
-        }
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = YankPanelTokens.fadeOutDuration
-            panel.animator().alphaValue = 0
-        } completionHandler: { [weak panel] in
-            Task { @MainActor in panel?.close() }
-        }
+        if panel.isVisible { panel.close() }
     }
 
     func announce(_ message: String) {
@@ -216,9 +189,8 @@ final class PasteSequenceHUDController {
         )
     }
 
-    /// Shows the Cancel button at the HUD's trailing edge while the sequence can be cancelled,
-    /// and removes it otherwise. It is a child window, so it moves with the HUD.
-    private func syncCancelPanel(alpha: CGFloat) {
+    /// Make Cancel a child window so it follows the HUD.
+    private func syncCancelPanel() {
         guard state.canCancel else {
             hideCancelPanel()
             return
@@ -228,7 +200,6 @@ final class PasteSequenceHUDController {
             x: hudFrame.maxX - Space.xl - Self.cancelButtonSize.width,
             y: hudFrame.midY - Self.cancelButtonSize.height / 2
         ))
-        cancelPanel.alphaValue = alpha
         if cancelPanel.parent == nil {
             panel.addChildWindow(cancelPanel, ordered: .above)
         }
@@ -257,9 +228,6 @@ final class PasteSequenceHUDController {
 
 private struct PasteSequenceHUDView: View {
     @Bindable var state: PasteSequenceHUDState
-
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     var body: some View {
         HStack(spacing: Space.lg) {
@@ -291,29 +259,12 @@ private struct PasteSequenceHUDView: View {
         .padding(.horizontal, Space.xl)
         .frame(width: PasteSequenceHUDController.panelSize.width,
                height: PasteSequenceHUDController.panelSize.height)
-        .background(background)
-        .clipShape(RoundedRectangle(cornerRadius: Radius.lg, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: Radius.lg, style: .continuous)
-                .strokeBorder(
-                    Color.yankHairline.opacity(colorSchemeContrast == .increased ? 1 : 0.72),
-                    lineWidth: colorSchemeContrast == .increased ? Stroke.focusRing : Hairline.width
-                )
-        )
+        .modifier(YankPanelMaterial(radius: Radius.lg, material: .popover))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Paste Sequence")
     }
-
-    @ViewBuilder private var background: some View {
-        if reduceTransparency {
-            Color.yankSurface
-        } else {
-            Rectangle().fill(.ultraThinMaterial)
-        }
-    }
 }
 
-/// The Cancel button, hosted in its own small window so the rest of the HUD stays click-through.
 private struct PasteSequenceCancelButton: View {
     static let accessibilityLabel = "Cancel Paste Sequence"
 

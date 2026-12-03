@@ -1,57 +1,107 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import SwiftUI
 
 struct SettingsView: View {
     var store: ClipStore
     @Bindable var settings: IOSSettings
-    var onRetrySync: (() async -> Void)? = nil
-    var onKeepLocalOnly: (([UUID]) -> Void)? = nil
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var syncRuntime: IOSAppRuntime? = nil
+    var syncSettingsRequest = 0
+    var onReviewSetup: (() -> Void)? = nil
+
+    @State private var showSync = false
     @State private var showClearConfirm = false
     @State private var historyLimitConfirmation = HistoryLimitConfirmation()
     @State private var retentionConfirmation = RetentionConfirmation()
+    @State private var wordmarkPulse = 0
 
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .caption) private var checkmarkSize: CGFloat = TypeScale.caption
+
+    private var usesServerSync: Bool { settings.syncRoute == .yourServer }
 
     private var appVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—"
     }
 
-    private var syncSectionDescription: String {
-        if case .localOnly(.notProvisioned) = store.syncStatus {
-            return SyncCopy.localOnlySectionDescription
-        }
-        return SyncCopy.sectionDescription
-    }
-
     var body: some View {
         NavigationStack {
             Form {
-                captureSection
-                appearanceSection
+                generalSection
+                privacySection
                 syncSection
+                if let syncRuntime {
+                    librarySection(syncRuntime)
+                }
                 historySection
                 dataSection
                 aboutSection
             }
+            .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(isPresented: $showSync) {
+                IOSSyncSettingsPage(store: store, settings: settings, runtime: syncRuntime)
+            }
+            .onChange(of: syncSettingsRequest, initial: true) { _, request in
+                if request != 0 { showSync = true }
+            }
             .toolbar {
-                ToolbarItem(placement: .principal) { YankWordmark() }
-                ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
             }
             .animation(IOSMotion.state(reduceMotion), value: settings.themeID)
-            .animation(IOSMotion.state(reduceMotion), value: settings.viewMode)
-            .animation(IOSMotion.state(reduceMotion), value: settings.density)
             .animation(IOSMotion.state(reduceMotion), value: settings.foregroundCaptureMode)
+            .animation(IOSMotion.state(reduceMotion), value: settings.appLockEnabled)
         }
+        .overlay {
+            if IOSAppLock.shared.isLocked {
+                IOSAppLockOverlay(
+                    theme: settings.theme,
+                    isAuthenticating: IOSAppLock.shared.isAuthenticating,
+                    errorMessage: IOSAppLock.shared.errorMessage
+                ) {
+                    Task { await IOSAppLock.shared.unlock() }
+                }
+            }
+        }
+        .interactiveDismissDisabled(
+            syncRuntime?.serverSync?.recoveryKey != nil
+                || syncRuntime?.serverSync?.keyChange != nil
+        )
     }
 
-    // MARK: - Capture section
+    // MARK: - General
 
-    private var captureSection: some View {
-        Section {
+    private static let accentSwatchSize: CGFloat = 26
+
+    private var generalSection: some View {
+        Section("General") {
+            VStack(alignment: .leading, spacing: Space.sm) {
+                Text("Accent")
+                    .font(.yank(.body))
+                HStack(spacing: 0) {
+                    ForEach(AppTheme.allCases) { theme in
+                        accentSwatch(theme)
+                    }
+                }
+                .padding(.vertical, Space.xxs)
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Accent colour")
+
+            Toggle("Haptics", isOn: Binding(
+                get: { settings.hapticsEnabled },
+                set: { enabled in
+                    settings.hapticsEnabled = enabled
+                    IOSMotion.lightImpact(enabled: enabled)
+                }
+            ))
+
             Picker(
-                "When Yank is active",
+                "Clipboard access",
                 selection: Binding(
                     get: { settings.foregroundCaptureMode },
                     set: { settings.setForegroundCaptureMode($0) }
@@ -61,253 +111,125 @@ struct SettingsView: View {
                     Text(mode.choiceTitle).tag(mode)
                 }
             }
-            .pickerStyle(.navigationLink)
             .disabled(settings.storageUnavailable)
-        } header: {
-            Text("Clipboard Capture")
-        } footer: {
-            Text(settings.foregroundCaptureMode.choiceDescription)
+
+            if let onReviewSetup {
+                Button("Set up keyboard & capture") {
+                    dismiss()
+                    onReviewSetup()
+                }
+            }
         }
     }
 
-    // MARK: - Sync section
+    private func accentSwatch(_ theme: AppTheme) -> some View {
+        let selected = settings.themeID == theme.id
+        return Button { selectTheme(theme) } label: {
+            Circle()
+                .fill(theme.color)
+                .frame(width: Self.accentSwatchSize, height: Self.accentSwatchSize)
+                .overlay(
+                    Circle().strokeBorder(Color.yankStrongSwatchBorder, lineWidth: selected ? 2.5 : 0)
+                )
+                .overlay(
+                    Image(systemName: "checkmark")
+                        .font(.system(size: checkmarkSize, weight: .bold))
+                        .foregroundStyle(theme.onAccent)
+                        .opacity(selected ? 1 : 0)
+                )
+                .scaleEffect(selected && !reduceMotion ? 1.10 : 1)
+                .frame(maxWidth: .infinity, minHeight: ControlTarget.touch)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(theme.label)
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+        .animation(IOSMotion.snappy(reduceMotion), value: settings.themeID)
+    }
+
+    // MARK: - Privacy
+
+    private var privacySection: some View {
+        Section("Privacy") {
+            Toggle("Lock Yank", isOn: Binding(
+                get: { settings.appLockEnabled },
+                set: { enabled in
+                    if enabled {
+                        settings.appLockEnabled = true
+                        if settings.spotlightIndexing {
+                            settings.spotlightIndexing = false
+                        }
+                        IOSAppLock.shared.applySettings(enabled: true, timeout: settings.appLockTimeout)
+                    } else {
+                        Task { @MainActor in
+                            if await IOSAppLock.shared.authenticateToDisable() {
+                                settings.appLockEnabled = false
+                                IOSAppLock.shared.applySettings(enabled: false, timeout: settings.appLockTimeout)
+                                store.publishPinnedWidgetProjection()
+                            }
+                        }
+                    }
+                }
+            ))
+            .disabled(settings.storageUnavailable)
+
+            if settings.appLockEnabled {
+                Picker("Require after", selection: Binding(
+                    get: { settings.appLockTimeout },
+                    set: { timeout in
+                        settings.appLockTimeout = timeout
+                        IOSAppLock.shared.applySettings(enabled: settings.appLockEnabled, timeout: timeout)
+                    }
+                )) {
+                    ForEach(AppLockTimeout.allCases) { choice in
+                        Text(choice.label).tag(choice)
+                    }
+                }
+                .disabled(settings.storageUnavailable)
+            }
+        }
+    }
+
+    // MARK: - Sync
 
     private var syncSection: some View {
         Section {
-            Toggle(isOn: $settings.syncEnabled) {
-                Label("iCloud Sync", systemImage: "icloud")
-            }
-            syncStatusRow
-            waitingClipsRow
-            encryptionStatusRow
-        } header: {
-            Text("Sync")
-        } footer: {
-            Text("\(SyncCopy.optInDescription) \(syncSectionDescription)")
-        }
-    }
-
-    @ViewBuilder private var encryptionStatusRow: some View {
-        if case .localOnly = store.syncStatus {
-            EmptyView()
-        } else if let status = store.encryptionStatus {
-            let text = SyncCopy.encryption(status)
-            let isWarning: Bool = if case .olderDeviceSeen = status { true } else { false }
-            Label(text, systemImage: isWarning ? "exclamationmark.icloud" : "lock.icloud")
-                .foregroundStyle(isWarning ? Color.yankDanger : Color.secondary)
-                .font(.yank(.caption))
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel(text)
-        }
-    }
-
-    @ViewBuilder private var syncStatusRow: some View {
-        switch store.syncStatus {
-        case .localOnly(let reason):
-            switch reason {
-            case .disabled:
-                Label(SyncCopy.disabled, systemImage: "icloud.slash")
-                    .foregroundStyle(.secondary)
-                    .font(.yank(.subheadline))
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel(SyncCopy.disabled)
-            case .notProvisioned:
-                Label(SyncCopy.notProvisioned, systemImage: "icloud.slash")
-                    .foregroundStyle(.secondary)
-                    .font(.yank(.subheadline))
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel("Sync unavailable. \(SyncCopy.notProvisioned)")
-            case .notAuthenticated:
-                HStack {
-                    Label(SyncCopy.signedOut, systemImage: "person.crop.circle.badge.exclamationmark")
-                        .foregroundStyle(.secondary)
-                        .font(.yank(.subheadline))
-                    Spacer()
-                    Button {
-                        if let url = URL(string: UIApplication.openSettingsURLString) {
-                            UIApplication.shared.open(url)
-                        }
-                    } label: {
-                        Text("Settings")
-                            .font(.yank(.subheadline))
-                    }
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("Signed out of iCloud. \(SyncCopy.signedOut)")
-                .accessibilityHint("Opens Settings to sign in")
-            }
-        case .syncing:
-            HStack(spacing: Space.md) {
-                ProgressView()
-                    .controlSize(.small)
-                Text(store.syncClipsReceived.map(SyncCopy.syncingWithCount) ?? SyncCopy.syncingHeadline)
-                    .foregroundStyle(.secondary)
-                    .font(.yank(.subheadline))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel(SyncCopy.syncingYourClipsLabel)
-            .accessibilityValue(store.syncClipsReceived.map(SyncCopy.receivedCount) ?? "")
-        case .healthy(let lastSynced):
-            HStack {
-                Label("Synced", systemImage: "checkmark.icloud.fill")
-                    .foregroundStyle(.tint)
-                    .font(.yank(.subheadline))
-                Spacer()
-                Text(lastSynced, style: .relative)
-                    .font(.yank(.caption))
-                    .foregroundStyle(.secondary)
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("Synced")
-            .accessibilityValue(Text(lastSynced, style: .relative))
-        case .failed(let message):
-            VStack(alignment: .leading, spacing: Space.xs) {
-                Label(SyncCopy.problemHeadline, systemImage: "exclamationmark.icloud.fill")
-                    .foregroundStyle(Color.yankDanger)
-                    .font(.yank(.subheadline))
-                Text(message)
-                    .font(.yank(.caption))
-                    .foregroundStyle(.secondary)
-                if let hint = SyncCopy.pathHint(for: store.syncFailureKind) {
-                    Text(hint)
-                        .font(.yank(.caption))
-                        .foregroundStyle(.secondary)
-                }
-                HStack(spacing: Space.md) {
-                    ForEach(SyncCopy.actions(for: store.syncFailureKind), id: \.self) { action in
-                        failureActionButton(action)
-                    }
-                }
-                .padding(.top, Space.xs)
-            }
-            .accessibilityElement(children: .contain)
-        }
-    }
-
-    @ViewBuilder private func failureActionButton(_ action: SyncCopy.FailureAction) -> some View {
-        switch action {
-        case .openSettings:
-            Button(SyncCopy.title(for: action)) {
-                if let url = URL(string: UIApplication.openSettingsURLString) {
-                    UIApplication.shared.open(url)
-                }
-            }
-            .buttonStyle(.bordered)
-        case .tryAgain:
-            if let onRetrySync {
-                Button(SyncCopy.title(for: action)) {
-                    Task { await onRetrySync() }
-                }
-                .buttonStyle(.bordered)
-            }
-        }
-    }
-
-    @ViewBuilder private var waitingClipsRow: some View {
-        let waiting = store.visibleWaitingClips
-        if !waiting.isEmpty {
             NavigationLink {
-                WaitingClipsView(store: store, onKeepLocalOnly: onKeepLocalOnly)
+                IOSSyncSettingsPage(store: store, settings: settings, runtime: syncRuntime)
             } label: {
-                Label(SyncCopy.waitingCount(waiting.count), systemImage: "exclamationmark.icloud")
-                    .foregroundStyle(Color.yankDanger)
-                    .font(.yank(.subheadline))
-            }
-        }
-    }
-
-    // MARK: - Appearance section
-
-    private var appearanceSection: some View {
-        Section("Appearance") {
-            VStack(alignment: .leading, spacing: Space.sm) {
-                Text("Accent").font(.yank(.subheadline))
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: Space.xs) {
-                        ForEach(AppTheme.allCases) { theme in
-                            Button { selectTheme(theme) } label: {
-                                Circle()
-                                    .fill(theme.color)
-                                    .frame(width: 28, height: 28)
-                                    .overlay(Circle().strokeBorder(Color.yankStrongSwatchBorder,
-                                                                   lineWidth: settings.themeID == theme.id ? 2.5 : 0))
-                                    .overlay(Image(systemName: "checkmark")
-                                        .font(.system(size: checkmarkSize, weight: .bold))
-                                        .foregroundStyle(theme.onAccent)
-                                        .opacity(settings.themeID == theme.id ? 1 : 0))
-                                    .scaleEffect(settings.themeID == theme.id && !reduceMotion ? 1.12 : 1)
-                                    .frame(width: 44, height: 44)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(theme.label)
-                            .accessibilityHint(settings.themeID == theme.id ? "Currently selected" : "Tap to select \(theme.label) accent")
-                            .accessibilityAddTraits(settings.themeID == theme.id ? [.isButton, .isSelected] : .isButton)
-                            .animation(IOSMotion.state(reduceMotion), value: settings.themeID)
-                        }
-                    }
-                    .padding(.horizontal, Space.xxs)
+                HStack {
+                    Text("Sync")
+                    Spacer()
+                    Text(settings.syncRoute.label)
+                        .foregroundStyle(.secondary)
                 }
-                .mask(
-                    LinearGradient(
-                        stops: [
-                            .init(color: .black, location: 0),
-                            .init(color: .black, location: 0.9),
-                            .init(color: .clear, location: 1)
-                        ],
-                        startPoint: .leading, endPoint: .trailing
-                    )
-                )
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Accent color")
-            Picker("View", selection: $settings.viewMode) {
-                ForEach(ClipViewMode.platformCases) { mode in Text(mode.label).tag(mode) }
-            }
-            .onChange(of: settings.viewMode) { _, newMode in
-                coerceMacOnlyViewMode(newMode)
-            }
-            .onAppear { coerceMacOnlyViewMode(settings.viewMode) }
-            Picker("Density", selection: $settings.density) {
-                ForEach(ClipDensity.allCases) { density in Text(density.label).tag(density) }
             }
         }
     }
 
-    private func selectHistoryLimit(_ tier: HistoryLimit) {
-        guard let applied = historyLimitConfirmation.select(
-            tier,
-            current: settings.historyLimit,
-            items: store.items
-        ) else { return }
-        settings.setHistoryLimit(applied)
+    // MARK: - Library
+
+    private func librarySection(_ runtime: IOSAppRuntime) -> some View {
+        Section {
+            NavigationLink {
+                IOSLauncherLibraryView(store: runtime.library, theme: settings.theme, history: store)
+            } label: {
+                Label("Snippets & Quicklinks", systemImage: "books.vertical")
+            }
+        }
     }
 
-    private func selectRetentionMinutes(_ minutes: Int) {
-        guard let applied = retentionConfirmation.select(
-            minutes,
-            current: settings.retentionMinutes,
-            items: store.items,
-            syncEnabled: settings.syncEnabled
-        ) else { return }
-        settings.setRetentionMinutes(applied)
-    }
-
-    private func coerceMacOnlyViewMode(_ mode: ClipViewMode) {
-        if mode == .split { settings.viewMode = .list }
-    }
-
-    // MARK: - History section
+    // MARK: - History
 
     private var historySection: some View {
         Section {
-            // Committed-value binding: see `HistoryLimitConfirmation` for the cancel-path guarantee.
             Picker("Keep", selection: Binding(
                 get: { settings.historyLimit },
                 set: { selectHistoryLimit($0) }
             )) {
-                ForEach(HistoryLimit.allCases, id: \.self) { tier in Text(tier.label).tag(tier) }
+                ForEach(HistoryLimit.allCases, id: \.self) { tier in
+                    Text(tier.label).tag(tier)
+                }
             }
             .confirmationDialog(
                 "Reduce History Limit?",
@@ -324,9 +246,9 @@ struct SettingsView: View {
                 }
                 Button("Cancel", role: .cancel) { historyLimitConfirmation.cancel() }
             } message: {
-                Text(SyncCopy.historyLimitReduction(syncEnabled: settings.syncEnabled))
+                Text(SyncCopy.historyLimitReduction(syncEnabled: settings.syncEnabled, serverSync: usesServerSync))
             }
-            // Committed-value binding: see `RetentionConfirmation` for the cancel-path guarantee.
+
             Picker("Auto-delete", selection: Binding(
                 get: { settings.retentionMinutes },
                 set: { selectRetentionMinutes($0) }
@@ -354,13 +276,20 @@ struct SettingsView: View {
                     Text(SyncCopy.retentionReduction(
                         minutes: pending.minutes,
                         deleting: pending.deleting,
-                        syncEnabled: settings.syncEnabled
+                        syncEnabled: settings.syncEnabled,
+                        serverSync: usesServerSync
                     ))
                 }
             }
-            Toggle(isOn: Binding(
-                get: { settings.spotlightIndexing },
+
+            Toggle("Spotlight Indexing", isOn: Binding(
+                get: { settings.spotlightIndexing && !settings.appLockEnabled },
                 set: { newValue in
+                    guard !settings.appLockEnabled else {
+                        settings.spotlightIndexing = false
+                        SpotlightIndexer.setAppLockEnabled(true)
+                        return
+                    }
                     settings.spotlightIndexing = newValue
                     if newValue {
                         SpotlightIndexer.index(store.items)
@@ -368,67 +297,93 @@ struct SettingsView: View {
                         SpotlightIndexer.clear()
                     }
                 }
-            )) {
-                Label("Spotlight Indexing", systemImage: "magnifyingglass")
-            }
+            ))
+            .disabled(settings.appLockEnabled)
         } header: {
             Text("History")
         } footer: {
-            Text("Keeps up to \(settings.historyLimit.subtitle). \(SyncCopy.historyLimitScope(syncEnabled: settings.syncEnabled)) \(SyncCopy.retentionCaption(syncEnabled: settings.syncEnabled))")
+            let spotlightNote = settings.appLockEnabled ? " Spotlight indexing is off while Lock Yank is on." : ""
+            Text("Keeps up to \(settings.historyLimit.subtitle). \(SyncCopy.historyLimitScope(syncEnabled: settings.syncEnabled, serverSync: usesServerSync)) \(SyncCopy.retentionCaption(syncEnabled: settings.syncEnabled, serverSync: usesServerSync))\(spotlightNote)")
         }
         .onChange(of: settings.historyLimit) { _, _ in store.enforceRetentionAndLimit() }
         .onChange(of: settings.retentionMinutes) { _, _ in
-            // An adopted remote window must not be overwritten by a late "Delete Clips".
             retentionConfirmation.cancel()
             store.enforceRetentionAndLimit()
         }
     }
 
-    // MARK: - Data section
+    // MARK: - Data
 
     private var dataSection: some View {
         Section {
-            Button(role: .destructive) { showClearConfirm = true } label: {
-                Label("Clear History", systemImage: "trash")
-            }
-            .confirmationDialog(SyncCopy.clearHistoryTitle(syncEnabled: settings.syncEnabled),
-                                isPresented: $showClearConfirm, titleVisibility: .visible) {
-                Button("Clear History", role: .destructive) { store.clear() }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text([
-                    SyncCopy.clearHistoryMessage(syncEnabled: settings.syncEnabled),
-                    HeldClipsNotice.clearWarning(count: store.heldClipCount)
-                ].compactMap { $0 }.joined(separator: " "))
-            }
-            Toggle(isOn: $settings.includeHistoryInBackups) {
-                Label("Include History in Device Backups", systemImage: "externaldrive.badge.icloud")
-            }
+            Toggle("Include History in Device Backups", isOn: $settings.includeHistoryInBackups)
+            Button("Clear History", role: .destructive) { showClearConfirm = true }
+                .confirmationDialog(
+                    SyncCopy.clearHistoryTitle(syncEnabled: settings.syncEnabled, serverSync: usesServerSync),
+                    isPresented: $showClearConfirm,
+                    titleVisibility: .visible
+                ) {
+                    Button("Clear History", role: .destructive) {
+                        IOSMotion.warningFeedback(enabled: settings.hapticsEnabled)
+                        store.clear()
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text([
+                        usesServerSync
+                            ? "This permanently deletes every clip on this iPhone. Clips this iPhone knows about will also be deleted from other devices as they sync."
+                            : SyncCopy.clearHistoryMessage(syncEnabled: settings.syncEnabled),
+                        HeldClipsNotice.clearWarning(count: store.heldClipCount)
+                    ].compactMap { $0 }.joined(separator: " "))
+                }
         } header: {
             Text("Data")
         } footer: {
-            Text("\(store.items.count) clips on this device. \(SyncCopy.backupFooter(syncEnabled: settings.syncEnabled))")
+            let backup = usesServerSync
+                ? "Off by default. Rejoin your server sync account to restore synced clips. iOS treats this as a request and may still include the files."
+                : SyncCopy.backupFooter(syncEnabled: settings.syncEnabled)
+            Text("\(store.items.count) clips on this device. \(backup)")
         }
     }
 
-    // MARK: - About section
+    // MARK: - About
 
     private var aboutSection: some View {
         Section("About") {
-            LabeledContent("Version", value: appVersion)
-            Link("Star on GitHub", destination: URL(string: "https://github.com/koksalmehmet/yank")!)
+            HStack {
+                YankWordmark(size: 20, dotColor: settings.theme.color, pulseTrigger: wordmarkPulse)
+                Spacer()
+                Text(appVersion)
+                    .foregroundStyle(.secondary)
+            }
+            Link("GitHub", destination: URL(string: "https://github.com/koksalmehmet/yank")!)
             Link("Privacy Policy", destination: YankLinks.privacyPolicy)
             Link("Report an Issue", destination: URL(string: "https://github.com/koksalmehmet/yank/issues/new")!)
-            Link("Sponsor Yank", destination: URL(string: "https://github.com/sponsors/koksalmehmet")!)
-            Text("Designed to disappear. Built to remember.")
-                .font(.yank(.footnote))
-                .italic()
-                .foregroundStyle(.secondary)
         }
     }
 
     private func selectTheme(_ theme: AppTheme) {
-        IOSMotion.selectionFeedback()
+        IOSMotion.selectionFeedback(enabled: settings.hapticsEnabled)
+        wordmarkPulse &+= 1
         withAnimation(IOSMotion.state(reduceMotion)) { settings.themeID = theme.id }
+    }
+
+    private func selectHistoryLimit(_ tier: HistoryLimit) {
+        guard let applied = historyLimitConfirmation.select(
+            tier,
+            current: settings.historyLimit,
+            items: store.items
+        ) else { return }
+        settings.setHistoryLimit(applied)
+    }
+
+    private func selectRetentionMinutes(_ minutes: Int) {
+        guard let applied = retentionConfirmation.select(
+            minutes,
+            current: settings.retentionMinutes,
+            items: store.items,
+            syncEnabled: settings.syncRoute != .off
+        ) else { return }
+        settings.setRetentionMinutes(applied)
     }
 }

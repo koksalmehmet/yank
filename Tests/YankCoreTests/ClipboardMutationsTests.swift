@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Testing
 import Foundation
 @testable import YankCore
@@ -187,12 +190,12 @@ import Foundation
 
     @Test func setPinnedAppliesToSelectionAndStampsOnlyChanged() {
         var items = [item(1, mod: 100), item(2, mod: 100), item(3, mod: 100)]
-        items[1].isPinned = true   // item 2 already pinned → should not be re-stamped
+        items[1].isPinned = true
         ClipboardMutations.setPinned(true, ids: [clipID(1), clipID(2)], in: &items, now: now)
         #expect(items[0].isPinned)
-        #expect(items[0].modifiedAt == now)             // changed → stamped
-        #expect(items[1].modifiedAt == Date(timeIntervalSinceReferenceDate: 100)) // no-op → untouched
-        #expect(!(items[2].isPinned))                    // outside selection → untouched
+        #expect(items[0].modifiedAt == now)
+        #expect(items[1].modifiedAt == Date(timeIntervalSinceReferenceDate: 100))
+        #expect(!(items[2].isPinned))
     }
 
     @Test func setPinnedFalseUnpinsSelection() {

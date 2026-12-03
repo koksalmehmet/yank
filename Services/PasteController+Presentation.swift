@@ -1,22 +1,24 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Cocoa
 import UniformTypeIdentifiers
 
 @MainActor
 extension PasteController {
-    /// How long the manual-paste card stays on screen.
     private static let accessibilityCardDuration: Duration = .seconds(6)
+    private static let smartPasteHUD = YankActionHUD()
+    private static let smartPasteHUDDuration: Duration = .seconds(3)
+    private static var delayedPaste: Task<Void, Never>?
+    private static var pasteGeneration = 0
 
-    /// Shown after a pick copied a clip but Accessibility access is missing, so Yank cannot paste:
-    /// tells the user to press ⌘V and offers the one shared grant flow. The card never takes focus;
-    /// `previousApp` is brought back to the front (only if Yank is still active, so a late pick
-    /// does not pull the user back to a stale app) so the user's ⌘V lands there.
+    /// Restore the prior app for manual paste only while Yank still has focus.
     static func showAccessibilityHUD(_ permission: AccessibilityPermission,
                                      previousApp: NSRunningApplication? = nil) {
         if NSApp.isActive {
             previousApp?.activate()
         }
 
-        // Only one card exists at a time: a newer pick replaces the earlier card.
         PasteControllerHUDOpener.shared.pendingPanel?.close()
 
         let (panel, content) = YankPanelFactory.makePanel(
@@ -50,9 +52,7 @@ extension PasteController {
             )
         )
 
-        panel.alphaValue = 0
-        YankPanelFactory.show(panel)
-        YankPanelFactory.fadeIn(panel)
+        panel.orderFrontRegardless()
         // A non-key panel is not announced by itself.
         NSAccessibility.post(
             element: NSApp as Any,
@@ -63,24 +63,24 @@ extension PasteController {
             ]
         )
         Task { @MainActor in
-            try? await Task.sleep(for: accessibilityCardDuration)
-            guard PasteControllerHUDOpener.shared.pendingPanel === panel else { return }
-            YankPanelFactory.fadeOut(panel) {
-                if PasteControllerHUDOpener.shared.pendingPanel === panel {
-                    PasteControllerHUDOpener.shared.pendingPanel = nil
-                    PasteControllerHUDOpener.shared.permission = nil
-                }
-                panel.close()
+            do {
+                try await Task.sleep(for: accessibilityCardDuration)
+            } catch is CancellationError {
+                return
+            } catch {
+                Log.paste.warning("Could not wait to dismiss the paste permission card: \(error.localizedDescription)")
             }
+            guard PasteControllerHUDOpener.shared.pendingPanel === panel else { return }
+            PasteControllerHUDOpener.shared.pendingPanel = nil
+            PasteControllerHUDOpener.shared.permission = nil
+            panel.close()
         }
     }
 
     private static let accessibilityCardTitle = "Copied"
     private static let accessibilityCardAnnouncement = "Copied. Press Command V to paste."
 
-    /// Wait for target focus, then dispatch only while the pasteboard still contains the exact
-    /// generation Yank wrote. A newer external copy must never become the payload of Yank's
-    /// delayed synthetic Command + V.
+    /// Check the pasteboard generation after waiting for focus so Command-V cannot paste a newer external copy.
     static func dispatchPasteIfCurrent(
         receipt: PasteboardWriteReceipt,
         pasteboard: NSPasteboard = .general,
@@ -92,33 +92,66 @@ extension PasteController {
     ) async -> Bool {
         do {
             try await sleeper(delay)
+        } catch is CancellationError {
+            return false
         } catch {
+            Log.paste.warning("Could not wait to dispatch paste: \(error.localizedDescription)")
             return false
         }
         guard !Task.isCancelled, receipt.isCurrent(on: pasteboard) else { return false }
         return eventDispatcher()
     }
 
-    /// Simulate Command + V after a deliberate delay. The delay is load-bearing — it gives the
-    /// OS time to finish activating the target app and process any preceding synthetic ⌘V
-    /// first.
+    /// Let macOS activate the target and process any preceding Command-V before sending another.
     static func simulatePasteWithCustomDelay(
         _ delay: TimeInterval,
         receipt: PasteboardWriteReceipt,
-        pasteboard: NSPasteboard
+        pasteboard: NSPasteboard,
+        target: NSRunningApplication? = nil,
+        aroundDispatch: DispatchGuard? = nil,
+        smartFormat: SmartPasteRules.Format? = nil,
+        authorization: AppLockController.PasteAuthorization? = nil
     ) {
-        Task { @MainActor in
-            _ = await dispatchPasteIfCurrent(
+        delayedPaste?.cancel()
+        delayedPaste = Task { @MainActor in
+            let dispatched = await dispatchPasteIfCurrent(
                 receipt: receipt,
                 pasteboard: pasteboard,
-                delay: .seconds(delay)
+                delay: .seconds(delay),
+                eventDispatcher: {
+                    guard AppLockController.shared.isPasteAuthorized(authorization) else { return false }
+                    return dispatchPaste(to: target, around: aroundDispatch)
+                }
             )
+            guard !Task.isCancelled else { return }
+            delayedPaste = nil
+            if dispatched, let smartFormat { showSmartPasteHUD(smartFormat.message) }
         }
     }
 
+    static func cancelPendingPaste() {
+        pasteGeneration &+= 1
+        delayedPaste?.cancel()
+        delayedPaste = nil
+        deferredWriteCoordinator.cancel(for: .general)
+        cancelCaretMove()
+    }
+
+    static func pasteAfterClosing(_ paste: @escaping @MainActor () -> Void) -> @MainActor () -> Void {
+        let generation = pasteGeneration
+        return {
+            guard generation == pasteGeneration else { return }
+            paste()
+        }
+    }
+
+    static func showSmartPasteHUD(_ message: String) {
+        smartPasteHUD.show(.init(message: "\(message) · ⇧↵ for the other version"), on: NSScreen.main,
+                           holdTime: smartPasteHUDDuration)
+    }
+
     static func saveImageToDisk(_ image: NSImage) {
-        // Defer presentation to a fresh main-actor turn so the modal panel does not run
-        // synchronously inside the caller (e.g. a menu/button action). No timing delay.
+        // Defer the modal panel so it cannot interrupt the caller's menu or button action.
         Task { @MainActor in
             let panel = NSSavePanel()
             panel.allowedContentTypes = [.png]

@@ -1,0 +1,94 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
+using System.Runtime.InteropServices;
+using Microsoft.UI.Xaml;
+
+namespace Yank.Windows;
+
+internal sealed class TrayIcon
+{
+    private const uint IconId = 1;
+    private readonly nint _hwnd;
+    private readonly DispatcherTimer _dip = new() { Interval = TimeSpan.FromMilliseconds(Metrics.TrayDipMilliseconds) };
+    private nint _icon;
+    private bool _paused;
+    private bool _added;
+
+    public TrayIcon(nint hwnd)
+    {
+        _hwnd = hwnd;
+        _dip.Tick += (_, _) =>
+        {
+            _dip.Stop();
+            Update(shift: 0);
+        };
+        Update(shift: 0);
+    }
+
+    public void SetPaused(bool paused)
+    {
+        if (_paused == paused && _added)
+        {
+            return;
+        }
+
+        _paused = paused;
+        Update(shift: 0);
+    }
+
+    public void Dip()
+    {
+        if (!Motion.Effects)
+        {
+            return;
+        }
+
+        Update(shift: Metrics.TrayDipPixels);
+        _dip.Stop();
+        _dip.Start();
+    }
+
+    public void Remove()
+    {
+        if (!_added)
+        {
+            return;
+        }
+
+        var data = Data();
+        Native.Shell_NotifyIcon(Native.NimDelete, ref data);
+        _added = false;
+        Native.DestroyIconHandle(_icon);
+        _icon = 0;
+    }
+
+    private void Update(int shift)
+    {
+        var next = Native.BrandIcon(shift, _paused);
+        var data = Data();
+        data.hIcon = next;
+        var ok = Native.Shell_NotifyIcon(_added ? Native.NimModify : Native.NimAdd, ref data);
+        if (!ok)
+        {
+            Log.Write("Tray", new InvalidOperationException("The tray icon was not updated (" + Marshal.GetLastWin32Error() + ")."));
+        }
+        else
+        {
+            _added = true;
+        }
+
+        Native.DestroyIconHandle(_icon);
+        _icon = next;
+    }
+
+    private Native.NOTIFYICONDATA Data() => new()
+    {
+        cbSize = Marshal.SizeOf<Native.NOTIFYICONDATA>(),
+        hWnd = _hwnd,
+        uID = IconId,
+        uFlags = Native.NifMessage | Native.NifIcon | Native.NifTip,
+        uCallbackMessage = Native.TrayCallback,
+        szTip = "Yank",
+    };
+}

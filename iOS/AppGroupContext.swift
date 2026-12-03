@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Foundation
 
 /// The single App Group resolution boundary shared by the iOS host and its extensions.
@@ -27,6 +30,7 @@ struct AppGroupContext {
     var tombstonesURL: URL { container.url.appendingPathComponent("tombstones.json") }
     var blobsURL: URL { container.url.appendingPathComponent("blobs", isDirectory: true) }
     var keyboardProjectionURL: URL { container.keyboardProjectionURL }
+    var pinnedWidgetProjectionURL: URL { container.pinnedWidgetProjectionURL }
     var shareInbox: ShareCaptureInbox { container.shareInbox }
 
     func existingPasteboardOriginMarker(

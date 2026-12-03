@@ -1,32 +1,72 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import SwiftUI
 
-/// The iOS clip detail: full text or image, extracted (OCR) text, tags, and the
-/// pin / bookmark / copy / delete actions — bringing the Mac's detail pane to iOS.
 struct ClipDetailView: View {
     let item: ClipboardItem
     var store: ClipStore
+    var settings: IOSSettings? = nil
+    var syncRuntime: IOSAppRuntime? = nil
+    var onCreatedCopy: ((ClipboardItem) -> Void)? = nil
+
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     @State private var model: ClipDetailContentModel
+    @State private var draftText = ""
+    @State private var loadedOriginalText = ""
+    @State private var loadedRevision: ClipStore.ClipTextPayloadRevision?
+    @State private var isLoadingText = false
+    @State private var textLoadFailed = false
+    @State private var isSaving = false
+    @State private var showConflictAlert = false
+    @State private var showRichCopyAlert = false
     @State private var localOCR: String?
     @State private var isExtracting = false
     @State private var foundNoText = false
     @State private var newTag = ""
-    @State private var copied = false
+    @State private var statusBanner: String?
+    @State private var statusIsError = false
+    @State private var statusBannerTask: Task<Void, Never>?
+    @State private var shareItems: [Any] = []
+    @State private var showShare = false
+    @State private var pendingShareWarning: String?
+    @State private var shareTask: Task<Void, Never>?
+    @State private var shareLinkTask: Task<Void, Never>?
 
-    /// Clip content reads a touch larger than the stock body, still scaling with Dynamic Type.
-    @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = IOSType.readingBody
-
-    init(item: ClipboardItem, store: ClipStore) {
+    init(
+        item: ClipboardItem,
+        store: ClipStore,
+        settings: IOSSettings? = nil,
+        syncRuntime: IOSAppRuntime? = nil,
+        onCreatedCopy: ((ClipboardItem) -> Void)? = nil
+    ) {
         self.item = item
         self.store = store
+        self.settings = settings
+        self.syncRuntime = syncRuntime
+        self.onCreatedCopy = onCreatedCopy
         _model = State(wrappedValue: ClipDetailContentModel(store: store))
     }
 
-    /// Re-read from the store so pin/bookmark/tag toggles reflect immediately.
     private var current: ClipboardItem { store.items.first { $0.id == item.id } ?? item }
+    private var currentTextRevision: ClipStore.ClipTextPayloadRevision { .init(current) }
+    private var hapticsEnabled: Bool { settings?.hapticsEnabled ?? true }
+    private var canEditText: Bool { current.type == .text && !current.isTruncated }
+    private var hasRichFormatting: Bool { current.hasRichContent || current.richFilename != nil }
+    private var hasUnsavedEdits: Bool {
+        canEditText
+            && loadedRevision != nil
+            && draftText != loadedOriginalText
+            && !draftText.allSatisfy(\.isWhitespace)
+    }
+    private var canShareLink: Bool {
+        guard !current.isTruncated,
+              settings?.syncRoute == .yourServer,
+              let account = syncRuntime?.serverSync else { return false }
+        return account.canShare(current)
+    }
     private var tagSuggestions: [String] {
         TagSuggestions.suggestions(forInput: newTag, in: store.allTags, excluding: current.tags)
     }
@@ -34,180 +74,194 @@ struct ClipDetailView: View {
     private var canExtract: Bool { current.type == .image && model.previewImage != nil && ocrText == nil }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Space.lg) {
-                sizeHeader
-                content
-                if current.richContentState != .none {
-                    richContentNote
+        Form {
+            contentSection
+            if let ocr = ocrText {
+                Section("Extracted text") {
+                    Text(ocr)
+                        .font(.yank(.body))
+                        .textSelection(.enabled)
                 }
-                if let ocr = ocrText {
-                    ocrSection(ocr)
-                } else if foundNoText {
-                    noTextFoundNote
+            } else if foundNoText {
+                Section {
+                    Text(Self.noTextFoundMessage)
+                        .font(.yank(.footnote))
+                        .foregroundStyle(.secondary)
                 }
-                tagSection
             }
-            .padding(Space.lg)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            tagsSection
+            actionsSection
         }
-        .navigationTitle(current.kind.label.capitalized)
+        .navigationTitle(canEditText ? "Edit" : current.kind.label.capitalized)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbar }
-        .safeAreaInset(edge: .bottom) { copyBar }
-        .animation(IOSMotion.state(reduceMotion), value: copied)
-        .animation(IOSMotion.state(reduceMotion), value: isExtracting)
+        .overlay(alignment: .top) {
+            if let statusBanner {
+                FeedbackCapsule(
+                    message: statusBanner,
+                    symbol: statusIsError ? "exclamationmark.triangle" : "checkmark",
+                    isError: statusIsError
+                )
+                .padding(.top, Space.md)
+                .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .sheet(isPresented: $showShare) { ShareSheet(items: shareItems) }
+        .confirmationDialog(
+            "Incomplete Clip",
+            isPresented: Binding(
+                get: { pendingShareWarning != nil },
+                set: { if !$0 { pendingShareWarning = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Share Preview") {
+                pendingShareWarning = nil
+                guard !IOSAppLock.shared.isLocked else {
+                    shareItems = []
+                    return
+                }
+                showShare = true
+            }
+            Button("Cancel", role: .cancel) {
+                pendingShareWarning = nil
+                shareItems = []
+            }
+        } message: {
+            if let pendingShareWarning {
+                Text(pendingShareWarning)
+            }
+        }
+        .onDisappear {
+            shareTask?.cancel()
+            shareTask = nil
+            shareLinkTask?.cancel()
+            shareLinkTask = nil
+            showShare = false
+            pendingShareWarning = nil
+            shareItems = []
+        }
+        .alert("Clip Updated Elsewhere", isPresented: $showConflictAlert) {
+            Button("Save as New Copy") {
+                Task { await saveAsPlainTextCopy() }
+            }
+            Button("Load Latest", role: .destructive) {
+                Task { await loadContent() }
+            }
+            Button("Keep Editing", role: .cancel) {}
+        } message: {
+            Text("This clip changed on another device while you were editing. Save your changes as a new copy or load the latest version.")
+        }
+        .alert("Formatted Clip", isPresented: $showRichCopyAlert) {
+            Button("Save Plain-Text Copy") {
+                Task { await saveAsPlainTextCopy() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This clip has formatting that cannot be preserved here. Saving creates a new plain-text copy and keeps the formatted original.")
+        }
+        .animation(IOSMotion.snappy(reduceMotion), value: statusBanner)
         .animation(IOSMotion.state(reduceMotion), value: ocrText)
         .animation(IOSMotion.state(reduceMotion), value: foundNoText)
-        .animation(IOSMotion.present(reduceMotion), value: model.previewImage != nil)
-        .task(id: item.id) { await model.load(current) }
-    }
-
-    @ViewBuilder private var sizeHeader: some View {
-        if current.isFileBacked || (current.type == .image && model.itemSize != nil) {
-            HStack(spacing: Space.sm) {
-                if current.isFileBacked {
-                    Text("Large")
-                        .font(.yank(.caption2, weight: .bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, Space.xs)
-                        .padding(.vertical, Space.xxs)
-                        .background(Color.yankOversize, in: RoundedRectangle(cornerRadius: Radius.sm))
-                        .accessibilityLabel("Large clip")
-                }
-                if let size = model.itemSize, size > 0 {
-                    Text(model.formattedBytes(size))
-                        .font(.yank(.caption2))
-                        .foregroundStyle(Color.yankTextTertiary)
-                }
-            }
+        .task(id: item.id) { await loadContent() }
+        .onChange(of: currentTextRevision) { _, updated in
+            guard canEditText, !isSaving, !hasUnsavedEdits, loadedRevision != nil, loadedRevision != updated else { return }
+            Task { await loadContent() }
         }
     }
 
-    private var richContentNote: some View {
-        HStack(spacing: Space.sm) {
-            Image(systemName: current.richContentState == .availableLocally ? "wand.and.stars.inverse" : "wand.and.stars")
-                .font(.yank(.caption))
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-            Text(richContentNoteText)
-                .font(.yank(.caption))
-                .foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, Space.md)
-        .padding(.vertical, Space.xs)
-        .background(Color.yankRaised.opacity(0.6), in: RoundedRectangle(cornerRadius: Radius.sm))
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(richContentNoteText)
-    }
-
-    private var richContentNoteText: String {
-        switch current.richContentState {
-        case .none:
-            ""
-        case .availableLocally:
-            "Formatting is preserved when pasted from this device."
-        case .unavailableOnThisDevice:
-            "This clip included formatting when captured. Plain content is available here."
-        }
-    }
-
-    // MARK: - Content
-
-    @ViewBuilder private var content: some View {
-        switch current.type {
-        case .text:
-            VStack(alignment: .leading, spacing: Space.md) {
-                Text(model.visibleText)
-                    .font(.system(size: bodySize, design: current.kind.isCode ? .monospaced : .default))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if current.isTruncated {
-                    truncationNote
-                } else if model.isLoadingMore {
-                    ProgressView()
-                        .controlSize(.small)
-                        .accessibilityLabel("Loading more text")
-                } else if model.hasMore {
-                    Button {
-                        Task { await model.loadNextChunk(current) }
-                    } label: {
-                        Text("— \(model.formattedBytes(model.totalBytes)) total · load more —")
-                            .font(.yank(.caption))
-                            .foregroundStyle(Color.yankTextTertiary)
-                            .frame(maxWidth: .infinity)
+    @ViewBuilder private var contentSection: some View {
+        Section {
+            switch current.type {
+            case .text:
+                if canEditText {
+                    if textLoadFailed {
+                        VStack(alignment: .leading, spacing: Space.md) {
+                            Label("Couldn’t load the full text.", systemImage: "exclamationmark.triangle")
+                                .font(.yank(.subheadline, weight: .semibold))
+                                .foregroundStyle(Color.yankDanger)
+                            Button("Try Again") {
+                                Task { await loadContent() }
+                            }
+                            .buttonStyle(.bordered)
+                            if let preview = current.textContent, !preview.isEmpty {
+                                Divider()
+                                Text("Preview only")
+                                    .font(.yank(.caption, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                Text(preview)
+                                    .font(current.kind.isCode ? .system(.body, design: .monospaced) : .yank(.body))
+                                    .textSelection(.enabled)
+                            }
+                        }
+                        .padding(.vertical, Space.xs)
+                    } else if isLoadingText && loadedRevision == nil {
+                        ProgressView()
+                            .frame(maxWidth: .infinity, minHeight: 160)
+                    } else {
+                        TextEditor(text: $draftText)
+                            .font(current.kind.isCode ? .system(.body, design: .monospaced) : .yank(.body))
+                            .frame(minHeight: 160)
+                            .disabled(loadedRevision == nil || isSaving)
                     }
-                    .buttonStyle(.plain)
-                    .padding(.vertical, Space.sm)
+                } else {
+                    VStack(alignment: .leading, spacing: Space.sm) {
+                        Text(current.textContent ?? "")
+                            .font(current.kind.isCode ? .system(.body, design: .monospaced) : .yank(.body))
+                            .textSelection(.enabled)
+                        if current.isTruncated {
+                            Text(ClipActionCopy.tooLargeNote(sizeText: model.formattedBytes(current.originalSizeBytes ?? 0)))
+                                .font(.yank(.footnote))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            case .image:
+                if let previewImage = model.previewImage {
+                    Image(uiImage: previewImage)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity)
+                        .clipShape(RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+                        .accessibilityLabel(current.imageAccessibilityLabel)
+                } else if model.imageLoadFailed {
+                    VStack(alignment: .leading, spacing: Space.sm) {
+                        Label("Couldn’t load this image.", systemImage: "exclamationmark.triangle")
+                            .font(.yank(.subheadline, weight: .semibold))
+                            .foregroundStyle(Color.yankDanger)
+                        Button("Try Again") {
+                            Task { await loadContent() }
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    .padding(.vertical, Space.xs)
+                } else {
+                    ProgressView()
+                        .frame(maxWidth: .infinity, minHeight: 140)
                 }
             }
-        case .image:
-            if let previewImage = model.previewImage {
-                Image(uiImage: previewImage)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(maxWidth: .infinity)
-                    .clipShape(RoundedRectangle(cornerRadius: Radius.md))
-                    .accessibilityLabel(current.imageAccessibilityLabel)
-            } else {
-                imagePlaceholder
+        } footer: {
+            VStack(alignment: .leading, spacing: Space.xs) {
+                if canEditText && hasRichFormatting && !textLoadFailed {
+                    Text("Formatted clip — saving creates a plain-text copy and keeps the original.")
+                }
+                if let meta = metadataSummary {
+                    Text(meta)
+                }
             }
         }
     }
 
-    /// Shown when text recognition returned nothing (including when it failed); the extraction
-    /// action stays available for another try.
-    private var noTextFoundNote: some View {
-        Text(Self.noTextFoundMessage)
-            .font(.yank(.caption))
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
+    private var metadataSummary: String? {
+        var parts: [String] = []
+        if let source = current.sourceApp, !source.isEmpty { parts.append(source) }
+        parts.append(current.relativeAge)
+        if let size = model.itemSize, size > 0 { parts.append(model.formattedBytes(size)) }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    private static let noTextFoundMessage = "Couldn't read any text from this image."
-
-    private var truncationNote: some View {
-        Label(
-            ClipActionCopy.tooLargeNote(sizeText: model.formattedBytes(current.originalSizeBytes ?? 0)),
-            systemImage: "exclamationmark.triangle"
-        )
-        .font(.yank(.caption))
-        .foregroundStyle(.secondary)
-        .accessibilityElement(children: .combine)
-    }
-
-    private var imagePlaceholder: some View {
-        RoundedRectangle(cornerRadius: Radius.md)
-            .fill(Color.yankSubtleFill)
-            .aspectRatio(4 / 3, contentMode: .fit)
-            .frame(maxWidth: .infinity)
-            .overlay(
-                Image(systemName: "photo")
-                    .font(.system(size: bodySize, weight: .light))
-                    .foregroundStyle(Color.yankTextTertiary)
-            )
-            .redacted(reason: .placeholder)
-            .accessibilityLabel("Loading image preview")
-    }
-
-    private func ocrSection(_ text: String) -> some View {
-        VStack(alignment: .leading, spacing: Space.sm) {
-            Label("Extracted text", systemImage: "text.viewfinder")
-                .font(.yank(.caption))
-                .foregroundStyle(.secondary)
-            Text(text)
-                .font(.system(size: bodySize))
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(Space.md)
-        .background(Color.yankRaised.opacity(0.72), in: RoundedRectangle(cornerRadius: Radius.md))
-        .overlay(RoundedRectangle(cornerRadius: Radius.md).strokeBorder(Color.yankHairline, lineWidth: Hairline.width))
-        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.985)))
-    }
-
-    private var tagSection: some View {
-        VStack(alignment: .leading, spacing: Space.sm) {
+    private var tagsSection: some View {
+        Section("Tags") {
             if !current.tags.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: Space.xs) {
@@ -215,11 +269,11 @@ struct ClipDetailView: View {
                             TagChip(label: tag, onRemove: { store.removeTag(tag, from: current) })
                         }
                     }
+                    .padding(.vertical, Space.xxs)
                 }
             }
             HStack(spacing: Space.sm) {
                 TextField("Add tag", text: $newTag)
-                    .textFieldStyle(.roundedBorder)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
                     .onSubmit(addTag)
@@ -236,81 +290,257 @@ struct ClipDetailView: View {
                             })
                         }
                     }
+                    .padding(.vertical, Space.xxs)
                 }
-                .transition(reduceMotion ? .opacity : .scale(scale: 0.97).combined(with: .opacity))
             }
         }
-        .animation(IOSMotion.state(reduceMotion), value: current.tags)
-        .animation(IOSMotion.quick(reduceMotion), value: tagSuggestions.isEmpty)
     }
 
-    // MARK: - Toolbar / actions
-
-    @ToolbarContentBuilder private var toolbar: some ToolbarContent {
-        ToolbarItemGroup(placement: .topBarTrailing) {
+    private var actionsSection: some View {
+        Section {
             Button {
+                copyClip(plainText: false)
+            } label: {
+                Label("Copy", systemImage: "doc.on.doc")
+            }
+            if current.type == .text {
+                Button {
+                    copyClip(plainText: true)
+                } label: {
+                    Label("Copy as plain text", systemImage: "text.alignleft")
+                }
+            }
+            Button {
+                IOSMotion.lightImpact(enabled: hapticsEnabled)
                 store.togglePin(current)
             } label: {
-                Image(systemName: current.isPinned ? "pin.fill" : "pin")
+                Label(current.isPinned ? "Unpin" : "Pin", systemImage: current.isPinned ? "pin.slash" : "pin")
             }
-            .accessibilityLabel(ClipActionCopy.pin(isPinned: current.isPinned))
-
             Button {
+                IOSMotion.lightImpact(enabled: hapticsEnabled)
                 store.toggleBookmark(current)
             } label: {
-                Image(systemName: current.isBookmarked ? "bookmark.fill" : "bookmark")
+                Label(
+                    ClipActionCopy.bookmark(isBookmarked: current.isBookmarked),
+                    systemImage: current.isBookmarked ? "bookmark.slash" : "bookmark"
+                )
             }
-            .accessibilityLabel(ClipActionCopy.bookmark(isBookmarked: current.isBookmarked))
-
-            Menu {
-                if canExtract {
-                    Button { Task { await extract() } } label: { Label("Extract Text", systemImage: "text.viewfinder") }
-                }
-                Button(role: .destructive) {
-                    store.delete(current)
-                    dismiss()
+            if canExtract {
+                Button {
+                    Task { await extract() }
                 } label: {
-                    Label("Delete", systemImage: "trash")
+                    Label(isExtracting ? "Extracting…" : "Extract Text", systemImage: "text.viewfinder")
                 }
-            } label: {
-                Image(systemName: "ellipsis.circle")
+                .disabled(isExtracting)
             }
-            .accessibilityLabel("More actions")
-            .disabled(isExtracting)
+            Button {
+                shareClip()
+            } label: {
+                Label("Share", systemImage: "square.and.arrow.up")
+            }
+            if canShareLink {
+                Menu {
+                    ForEach(ClipShareChoice.allCases) { choice in
+                        Button(choice.shortTitle) {
+                            shareLink(choice)
+                        }
+                    }
+                } label: {
+                    Label("Share Link", systemImage: "link")
+                }
+            }
+            Button(role: .destructive) {
+                IOSMotion.warningFeedback(enabled: hapticsEnabled)
+                store.delete(current)
+                dismiss()
+            } label: {
+                Label("Delete", systemImage: "trash")
+            }
         }
     }
 
-    private var copyBar: some View {
-        Button(action: copy) {
-            Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark.circle.fill" : "doc.on.doc")
-                .frame(maxWidth: .infinity)
-                .contentTransition(.symbolEffect(.replace))
+    @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+        if hasUnsavedEdits {
+            ToolbarItem(placement: .confirmationAction) {
+                Button(hasRichFormatting ? "Save Copy" : "Save") {
+                    Task {
+                        if hasRichFormatting {
+                            await saveAsPlainTextCopy()
+                        } else {
+                            await saveEdit()
+                        }
+                    }
+                }
+                .disabled(isSaving)
+            }
         }
-        .buttonStyle(.borderedProminent)
-        .controlSize(.large)
-        .scaleEffect(copied && !reduceMotion ? 0.985 : 1)
-        .padding()
-        .background(copyBarBackground)
     }
 
-    @ViewBuilder private var copyBarBackground: some View {
-        if reduceTransparency {
-            Color.yankRaised
+    private static let noTextFoundMessage = "Couldn't read any text from this image."
+
+    private func loadContent() async {
+        let targetItem = current
+        let targetID = targetItem.id
+        let targetRevision = ClipStore.ClipTextPayloadRevision(targetItem)
+
+        loadedRevision = nil
+        loadedOriginalText = ""
+        draftText = ""
+        textLoadFailed = false
+        isLoadingText = canEditText
+
+        await model.load(targetItem)
+        guard !Task.isCancelled, item.id == targetID else { return }
+
+        guard targetItem.type == .text, !targetItem.isTruncated else {
+            isLoadingText = false
+            return
+        }
+
+        let loaded = await store.fullText(for: targetItem)
+        guard !Task.isCancelled, item.id == targetID else { return }
+        isLoadingText = false
+
+        guard let full = loaded else {
+            textLoadFailed = true
+            return
+        }
+        loadedOriginalText = full
+        draftText = full
+        loadedRevision = targetRevision
+    }
+
+    private func saveEdit() async {
+        guard hasUnsavedEdits, let expectedRevision = loadedRevision else { return }
+        let submittedText = draftText
+        let targetID = expectedRevision.id
+        isSaving = true
+        defer { isSaving = false }
+
+        let result = await store.editText(submittedText, clipID: targetID, expectedRevision: expectedRevision)
+        guard !Task.isCancelled, item.id == targetID else { return }
+
+        switch result {
+        case .saved(let updatedRevision):
+            loadedOriginalText = submittedText
+            loadedRevision = updatedRevision
+            IOSMotion.lightImpact(enabled: hapticsEnabled)
+            UIAccessibility.post(notification: .announcement, argument: "Saved")
+            showBanner("Saved")
+        case .savedCopy(let copy):
+            handleSavedCopy(copy)
+        case .conflict:
+            IOSMotion.warningFeedback(enabled: hapticsEnabled)
+            showConflictAlert = true
+        case .requiresPlainTextCopy:
+            IOSMotion.warningFeedback(enabled: hapticsEnabled)
+            showRichCopyAlert = true
+        case .unavailable, .failed:
+            IOSMotion.warningFeedback(enabled: hapticsEnabled)
+            UIAccessibility.post(notification: .announcement, argument: "Could not save edit")
+            showBanner("Could not save edit", isError: true)
+        }
+    }
+
+    private func saveAsPlainTextCopy() async {
+        guard hasUnsavedEdits else { return }
+        let submittedText = draftText
+        let sourceItem = current
+        isSaving = true
+        defer { isSaving = false }
+
+        let result = await store.saveEditedPlainTextCopy(submittedText, basedOn: sourceItem)
+        guard !Task.isCancelled, item.id == sourceItem.id else { return }
+
+        switch result {
+        case .savedCopy(let copy):
+            handleSavedCopy(copy)
+        default:
+            IOSMotion.warningFeedback(enabled: hapticsEnabled)
+            UIAccessibility.post(notification: .announcement, argument: "Could not save copy")
+            showBanner("Could not save copy", isError: true)
+        }
+    }
+
+    private func handleSavedCopy(_ copy: ClipboardItem) {
+        IOSMotion.lightImpact(enabled: hapticsEnabled)
+        UIAccessibility.post(notification: .announcement, argument: "Saved as plain-text copy")
+        if let onCreatedCopy {
+            onCreatedCopy(copy)
         } else {
-            Rectangle().fill(.ultraThinMaterial)
+            draftText = loadedOriginalText
+            showBanner("Saved as copy")
         }
     }
 
-    // MARK: - Behaviour
-
-    private func copy() {
+    private func copyClip(plainText: Bool) {
         Task { @MainActor in
-            guard await store.copyToPasteboard(current) else { return }
-            IOSMotion.successFeedback()
-            UIAccessibility.post(notification: .announcement, argument: "Copied to clipboard")
-            withAnimation(IOSMotion.state(reduceMotion)) { copied = true }
-            try? await Task.sleep(for: .milliseconds(1_400))
-            withAnimation(IOSMotion.state(reduceMotion)) { copied = false }
+            let result = plainText
+                ? await store.copyPlainTextToPasteboard(current)
+                : await store.copyToPasteboard(current)
+            UIAccessibility.post(notification: .announcement, argument: result.announcement)
+            if result.succeeded {
+                IOSMotion.lightImpact(enabled: hapticsEnabled)
+                showBanner(result.bannerMessage)
+            } else {
+                IOSMotion.warningFeedback(enabled: hapticsEnabled)
+                showBanner(result.bannerMessage, isError: true)
+            }
+        }
+    }
+
+    private func shareClip() {
+        IOSAppLock.shared.checkExpiry()
+        guard !IOSAppLock.shared.isLocked else { return }
+        let generation = IOSAppLock.shared.lockGeneration
+        shareTask?.cancel()
+        shareTask = Task { @MainActor in
+            let preparation = await store.prepareShareItems(for: [current])
+            IOSAppLock.shared.checkExpiry()
+            guard !Task.isCancelled,
+                  !IOSAppLock.shared.isLocked,
+                  IOSAppLock.shared.lockGeneration == generation else {
+                return
+            }
+            guard !preparation.items.isEmpty else {
+                IOSMotion.warningFeedback(enabled: hapticsEnabled)
+                UIAccessibility.post(notification: .announcement, argument: "Clip could not be loaded to share")
+                showBanner("Clip unavailable", isError: true)
+                return
+            }
+            shareItems = preparation.items
+            if let warning = preparation.warningMessage {
+                pendingShareWarning = warning
+            } else {
+                showShare = true
+            }
+        }
+    }
+
+    private func shareLink(_ choice: ClipShareChoice) {
+        IOSAppLock.shared.checkExpiry()
+        guard !IOSAppLock.shared.isLocked else { return }
+        let generation = IOSAppLock.shared.lockGeneration
+        shareLinkTask?.cancel()
+        shareLinkTask = Task { @MainActor in
+            let result = await IOSClipShareAction.share(
+                current,
+                choice: choice,
+                store: store,
+                account: syncRuntime?.serverSync
+            )
+            guard !Task.isCancelled,
+                  !IOSAppLock.shared.isLocked,
+                  IOSAppLock.shared.lockGeneration == generation else {
+                return
+            }
+            if result.copied {
+                IOSMotion.lightImpact(enabled: hapticsEnabled)
+            } else {
+                IOSMotion.warningFeedback(enabled: hapticsEnabled)
+            }
+            UIAccessibility.post(notification: .announcement, argument: result.message)
+            showBanner(result.message, isError: !result.copied)
         }
     }
 
@@ -322,7 +552,6 @@ struct ClipDetailView: View {
     }
 
     private func extract() async {
-        // Convert on the main actor so only the Sendable CGImage crosses to the OCR task.
         guard let cgImage = model.previewImage?.cgImage else { return }
         isExtracting = true
         foundNoText = false
@@ -335,56 +564,43 @@ struct ClipDetailView: View {
             UIAccessibility.post(notification: .announcement, argument: Self.noTextFoundMessage)
         }
     }
+
+    private func showBanner(_ text: String, isError: Bool = false) {
+        statusBannerTask?.cancel()
+        statusIsError = isError
+        withAnimation(IOSMotion.snappy(reduceMotion)) { statusBanner = text }
+        statusBannerTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(1_400))
+            guard !Task.isCancelled else { return }
+            if statusBanner == text {
+                withAnimation(IOSMotion.state(reduceMotion)) { statusBanner = nil }
+            }
+        }
+    }
 }
 
 @MainActor
 @Observable
 final class ClipDetailContentModel {
     var previewImage: UIImage?
-    private var paging = ChunkedTextPaging()
+    var imageLoadFailed = false
     var itemSize: Int?
 
     private let store: ClipStore
 
     private static let previewMaxPixel = 1_600
 
-    var visibleText: String { paging.visibleText }
-    var totalBytes: Int { paging.totalBytes }
-    var isLoadingMore: Bool { paging.isLoadingMore }
-    var hasMore: Bool { paging.hasMore }
-
     init(store: ClipStore) { self.store = store }
 
     func load(_ item: ClipboardItem) async {
         previewImage = nil
-        paging.begin(itemID: item.id)
+        imageLoadFailed = false
         itemSize = store.itemSize(for: item)
-        switch item.type {
-        case .image:
-            previewImage = await loadImage(item)
-        case .text:
-            if item.isFileBacked {
-                guard let request = paging.firstRequest() else { return }
-                await read(request, of: item)
-            } else {
-                paging.showInline(item.textContent ?? "")
-            }
-        }
-    }
-
-    func loadNextChunk(_ item: ClipboardItem) async {
-        guard let request = paging.nextRequest() else { return }
-        await read(request, of: item)
-    }
-
-    /// Reads one page off the main thread and hands it back; the paging state drops a page that
-    /// arrives after focus moved to another clip, so a page costs its own bytes however much is shown.
-    private func read(_ request: ChunkedTextPaging.Request, of item: ClipboardItem) async {
-        let textURL = store.blobURL(for: item)
-        let page = await Task.detached(priority: .userInitiated) {
-            ClipStore.textChunk(for: item, textURL: textURL, charCount: request.charCount, byteOffset: request.byteOffset)
-        }.value
-        paging.apply(page, for: request.itemID, at: request.byteOffset)
+        guard item.type == .image else { return }
+        let loaded = await loadImage(item)
+        guard !Task.isCancelled else { return }
+        previewImage = loaded
+        imageLoadFailed = loaded == nil
     }
 
     private func loadImage(_ item: ClipboardItem) async -> UIImage? {

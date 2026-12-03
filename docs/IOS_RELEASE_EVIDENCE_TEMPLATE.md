@@ -22,10 +22,10 @@
 | macOS host tests | `xcodebuild ... -scheme Yank ... test` | | |
 | iOS simulator tests | `xcodebuild ... -scheme YankiOS ... test` | | |
 | Release configuration | XcodeGen generation and archive validation | | |
-| Signed archive structure | host app, keyboard extension, and share extension bundles | | |
+| Signed IPA structure | Host app and four extensions (keyboard, share, notification service and widgets) | | |
 | Debug diagnostic entitlements | host: CloudKit `Development`, APNs `development` | | |
-| Signed Release archive entitlements | host: CloudKit `Production`, APNs `production`, expected CloudKit service/container and App Group; extensions: App Group only | | |
-| Packaged privacy manifests | `PrivacyInfo.xcprivacy` in the host app and both extension bundles | | |
+| Signed release IPA entitlements | Host has production CloudKit and APNs. Host, keyboard, share and widgets use the App Group. Host and notification service share the push Keychain group. Widgets use `NSFileProtectionComplete`. Extensions omit CloudKit and APNs. | | |
+| Packaged privacy manifests | `PrivacyInfo.xcprivacy` in the host app and all four extension bundles | | |
 | Archive privacy report | required-reason API declarations match packaged behavior | | |
 
 Automated and simulator results do not prove signed-archive contents, system paste permission,

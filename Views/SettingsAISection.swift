@@ -1,0 +1,141 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
+import Accessibility
+import SwiftUI
+
+struct SettingsAISection: View {
+    @Bindable var settings: LauncherAISettings
+    var setting: String? = nil
+    @State private var key = ""
+    @State private var keyError: String?
+    @State private var confirmKeyRemoval = false
+    @State private var keyRemovalMessage: String?
+
+    var body: some View {
+        YankSettingsGroup("AI") {
+            let unavailable = MacLauncherAI.unavailableReason
+            YankSettingsRow(.ai) {
+                Picker("AI provider", selection: $settings.provider) {
+                    ForEach(LauncherAISettings.Provider.allCases, id: \.self) { provider in
+                        Text(provider.title)
+                            .tag(provider)
+                            .disabled(provider == .onDevice && unavailable != nil)
+                    }
+                }
+                .labelsHidden()
+                .fixedSize()
+            }
+            YankSettingsToggle(.aiHideSecrets, isOn: $settings.hideSecrets)
+            if let unavailable {
+                note(unavailable)
+            }
+            if showsService {
+                serviceFields
+            }
+            YankSettingsRow(.aiRemoveKeys) {
+                Button("Remove…", role: .destructive) { confirmKeyRemoval = true }
+                    .accessibilityLabel("Remove saved API keys")
+            }
+            if let keyRemovalMessage {
+                note(keyRemovalMessage, color: keyError == nil ? .secondary : .yankDanger)
+                    .onChange(of: keyRemovalMessage, initial: true) { _, message in
+                        AccessibilityNotification.Announcement(message).post()
+                    }
+            }
+        }
+        .alert("Remove Saved API Keys?", isPresented: $confirmKeyRemoval) {
+            Button("Cancel", role: .cancel) {}
+            Button("Remove Keys", role: .destructive, action: removeSavedKeys)
+        } message: {
+            Text("This removes saved Launcher AI keys for all service addresses on this Mac.")
+        }
+    }
+
+    private var showsService: Bool {
+        settings.provider == .ownService ||
+            [LauncherSetting.aiAddress, .aiModel, .aiKey].contains { $0.rawValue == setting }
+    }
+
+    private var serviceFields: some View {
+        let endpoint = settings.endpoint
+        return Group {
+            YankSettingsRow(.aiAddress) {
+                TextField("Base address", text: $settings.address, prompt: Text("https://…"))
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 240)
+            }
+            if !settings.address.isEmpty && endpoint == nil {
+                note("Use HTTPS for remote addresses. HTTP is allowed for loopback addresses.", color: .yankDanger)
+            }
+            YankSettingsRow(.aiModel) {
+                TextField("Model name", text: $settings.model)
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 240)
+            }
+            YankSettingsRow(.aiKey) {
+                SecureField("API key", text: Binding(get: { key }, set: { value in
+                    key = value
+                    guard let endpoint else { return }
+                    keyRemovalMessage = nil
+                    keyOperation { try settings.saveKey(value, for: endpoint) }
+                }), prompt: endpoint?.isLoopback == true ? Text("Optional") : nil)
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 240)
+                    .disabled(endpoint == nil)
+            }
+            if let keyError { note(keyError, color: .yankDanger) }
+            if settings.provider == .ownService {
+                note("When you run an AI command, its text is sent to the address you entered.")
+            }
+        }
+        .onChange(of: endpoint, initial: true) { _, endpoint in
+            key = ""
+            keyOperation {
+                if let endpoint { key = try settings.loadKey(for: endpoint) }
+            }
+        }
+        .onDisappear {
+            key = ""
+            keyError = nil
+        }
+    }
+
+    private func note(_ text: String, color: Color = .secondary) -> some View {
+        Text(text)
+            .font(.system(size: TypeScale.control))
+            .foregroundStyle(color)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, Space.lg)
+            .padding(.bottom, Space.md)
+    }
+
+    private func removeSavedKeys() {
+        do {
+            let removed = try settings.removeSavedKeys()
+            key = ""
+            keyError = nil
+            keyRemovalMessage = removed ? "Saved API keys removed." : "No saved API keys."
+        } catch {
+            keyError = error.message
+            keyRemovalMessage = error.message
+            if let endpoint = settings.endpoint {
+                do { key = try settings.loadKey(for: endpoint) }
+                catch { keyError = (error as? LauncherAIError)?.message ?? "Could not access Keychain." }
+            }
+        }
+    }
+
+    private func keyOperation(_ operation: () throws -> Void) {
+        do {
+            try operation()
+            keyError = nil
+        } catch {
+            keyError = (error as? LauncherAIError)?.message ?? "Could not access Keychain."
+        }
+    }
+}

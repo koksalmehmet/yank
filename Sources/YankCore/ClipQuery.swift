@@ -1,8 +1,11 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Foundation
 
 /// The history search/filter, shared by the macOS history window and the iOS list so
 /// both resolve `@app`, `#tag`, and plain-text queries identically. Pure and testable.
-enum ClipQuery {
+public enum ClipQuery {
     /// How long typing must pause before the list is filtered for the typed text, so a burst of
     /// keystrokes scans the history once instead of once per key.
     static let searchDebounce: Duration = .milliseconds(120)
@@ -16,7 +19,7 @@ enum ClipQuery {
     /// Filter and order clips for display: `@app` matches source app (contains), `#tag` matches
     /// a tag prefix, plain text searches content/OCR — all case-insensitive. `activeTag` ANDs
     /// with the search box. Pinned clips float to top; everything else keeps input order.
-    static func filter(_ items: [ClipboardItem], search: String, activeTag: String?) -> [ClipboardItem] {
+    public static func filter(_ items: [ClipboardItem], search: String, activeTag: String?) -> [ClipboardItem] {
         var base = items
         if let activeTag {
             // Case-insensitive on both sides: tags written by builds before the shared

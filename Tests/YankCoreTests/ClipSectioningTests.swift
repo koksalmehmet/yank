@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Foundation
 import Testing
 @testable import YankCore
@@ -32,7 +35,7 @@ import Testing
     }
 
     @Test func pinnedToUnpinnedBoundary() {
-        #expect(ClipSectioning.startsSection(at: 2, in: sample))   // last pinned → first unpinned
+        #expect(ClipSectioning.startsSection(at: 2, in: sample))
     }
 
     @Test func withinPinnedRunIsNotABoundary() {
@@ -40,11 +43,11 @@ import Testing
     }
 
     @Test func sameDayUnpinnedIsNotABoundary() {
-        #expect(!(ClipSectioning.startsSection(at: 3, in: sample)))  // today/today
+        #expect(!(ClipSectioning.startsSection(at: 3, in: sample)))
     }
 
     @Test func differentDayIsABoundary() {
-        #expect(ClipSectioning.startsSection(at: 4, in: sample))   // today → yesterday
+        #expect(ClipSectioning.startsSection(at: 4, in: sample))
     }
 
     @Test func outOfRangeIndexIsSafe() {

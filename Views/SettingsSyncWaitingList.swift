@@ -1,66 +1,59 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import SwiftUI
 
-// Clips this Mac cannot upload: keep one on this Mac or delete it.
-extension SettingsView {
+extension YankSyncSettings {
     @ViewBuilder
     func waitingClipsSection(_ store: ClipboardStore) -> some View {
         let waiting = store.visibleWaitingClips
         if !waiting.isEmpty {
-            DisclosureGroup {
-                VStack(alignment: .leading, spacing: Space.sm) {
-                    Text(SyncCopy.waitingListHeading)
-                        .font(.system(size: TypeScale.micro))
-                        .foregroundColor(.yankTextTertiary)
-                    ForEach(waiting) { entry in
-                        waitingClipRow(entry)
-                    }
-                    if waiting.count > 1 {
-                        Button(SyncCopy.keepAllOnDevice) { keepOnThisDevice(waiting.map(\.id)) }
+            waitingDisclosure(waiting.count) {
+                ForEach(waiting) { entry in
+                    waitingClipRow(name: entry.item.previewText, reason: SyncCopy.waitingReason(entry.clip.reason),
+                                   keep: { keepOnThisDevice([entry.id]) }, delete: { state.deleteWaitingClip(entry.item) })
+                }
+                if waiting.count > 1 {
+                    Button(SyncCopy.keepAllOnDevice) { keepOnThisDevice(waiting.map(\.id)) }
+                        .buttonStyle(.bordered)
+                }
+            }
+        }
+        if let pending = store.pendingDeletion,
+           pending.items.contains(where: { item in store.waitingClips.contains { $0.id == item.id } }) {
+            Section {
+                syncRow {
+                    LabeledContent(PendingDeletePolicy.deletedMessage(count: pending.items.count)) {
+                        Button("Undo", action: state.undoWaitingClipDelete)
                             .buttonStyle(.bordered)
-                            .controlSize(.small)
                     }
                 }
-                .padding(.top, Space.xs)
-            } label: {
-                Label(SyncCopy.waitingCount(waiting.count), systemImage: SyncCopy.Symbol.problem)
-                    .font(.system(size: TypeScale.caption, weight: .medium))
-                    .foregroundColor(.yankDanger)
             }
         }
-        if let pending = store.pendingDeletion, pendingDeleteHidesWaitingClip(pending, in: store) {
+    }
+
+    func waitingDisclosure<Content: View>(_ count: Int, @ViewBuilder content: @escaping () -> Content) -> some View {
+        Section {
+            syncRow(.waiting) {
+                DisclosureGroup(SyncCopy.waitingCount(count), isExpanded: $state.waitingClipsExpanded, content: content)
+                    .focused($syncFocus, equals: .waiting)
+            }
+        }
+    }
+
+    func waitingClipRow(name: String, reason: String, keep: @escaping () -> Void, delete: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            Text(name).lineLimit(1)
+            Text(reason)
+                .font(.system(size: TypeScale.caption))
+                .foregroundStyle(.secondary)
             HStack(spacing: Space.sm) {
-                Text(PendingDeletePolicy.deletedMessage(count: pending.items.count))
-                    .font(.system(size: TypeScale.caption))
-                    .foregroundColor(.secondary)
-                Button("Undo") { onUndoDelete?() }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                Button(SyncCopy.keepOnDevice, action: keep)
+                Button(SyncCopy.deleteWaitingClip, role: .destructive, action: delete)
             }
+            .buttonStyle(.bordered)
         }
-    }
-
-    private func pendingDeleteHidesWaitingClip(_ pending: PendingDeletion, in store: ClipboardStore) -> Bool {
-        let waitingIDs = Set(store.waitingClips.map(\.id))
-        return pending.items.contains { waitingIDs.contains($0.id) }
-    }
-
-    private func waitingClipRow(_ entry: WaitingClipEntry) -> some View {
-        HStack(alignment: .top, spacing: Space.md) {
-            VStack(alignment: .leading, spacing: Space.xxs) {
-                Text(entry.item.previewText)
-                    .font(.system(size: TypeScale.caption))
-                    .lineLimit(2)
-                Text(SyncCopy.waitingReason(entry.clip.reason))
-                    .font(.system(size: TypeScale.micro))
-                    .foregroundColor(.yankTextTertiary)
-            }
-            Spacer(minLength: Space.md)
-            Button(SyncCopy.keepOnDevice) { keepOnThisDevice([entry.id]) }
-                .buttonStyle(.bordered)
-            Button(SyncCopy.deleteWaitingClip, role: .destructive) { onDeleteClip?(entry.item) }
-                .buttonStyle(.bordered)
-        }
-        .controlSize(.small)
+        .padding(.vertical, Space.xs)
         .accessibilityElement(children: .contain)
     }
 

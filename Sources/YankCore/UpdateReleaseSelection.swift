@@ -1,7 +1,10 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Foundation
 
 /// A GitHub release as Yank's updater consumes it — decoded straight from the releases
-/// API instead of spelunking an untyped `[[String: Any]]`.
+/// API instead of reading an untyped `[[String: Any]]`.
 struct UpdateRelease: Decodable, Equatable {
     let tagName: String
     let prerelease: Bool

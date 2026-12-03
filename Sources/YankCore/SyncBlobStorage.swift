@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Foundation
 
 /// Off-main blob file I/O for CloudKit assets. Stores decide the destination URL;
@@ -62,6 +65,23 @@ public enum SyncBlobStorage {
         }.value
     }
 
+    #if os(Windows)
+    public static func write(
+        _ data: Data,
+        to url: URL,
+        maxBytes: Int? = nil,
+        writeOptions: Data.WritingOptions = .atomic
+    ) async throws {
+        try await Task.detached(priority: .utility) {
+            if let maxBytes, data.count > maxBytes {
+                throw Error.oversizedBlob(actualBytes: data.count, maxBytes: maxBytes)
+            }
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+                                                    withIntermediateDirectories: true)
+            try data.write(to: url, options: writeOptions)
+        }.value
+    }
+    #else
     /// Writes `data` to `url` off the calling actor, creating missing directories; throws `Error.oversizedBlob` when `maxBytes` is set and exceeded.
     public static func write(
         _ data: Data,
@@ -85,4 +105,5 @@ public enum SyncBlobStorage {
             )
         }.value
     }
+    #endif
 }

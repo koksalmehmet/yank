@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Testing
 import Foundation
 @testable import YankCore
@@ -20,7 +23,7 @@ import Foundation
 
     @Test func emptyQueryReturnsAllPinnedFirst() {
         let result = ClipQuery.filter(items, search: "", activeTag: nil)
-        #expect(result.first?.id == clipID(3))           // pinned floats up
+        #expect(result.first?.id == clipID(3))
         #expect(result.count == 4)
     }
 
@@ -40,22 +43,18 @@ import Foundation
     }
 
     @Test func activeTagAndsWithSearch() {
-        // active tag "work" → items 1 & 3; pinned (3) floats first.
         let tagged = ClipQuery.filter(items, search: "", activeTag: "work")
         #expect(tagged.map(\.id) == [clipID(3), clipID(1)])
-        // ANDed with a text search that only matches item 1.
         let both = ClipQuery.filter(items, search: "hello", activeTag: "work")
         #expect(both.map(\.id) == [clipID(1)])
     }
 
     @Test func bareSigilIsNotAFilter() {
-        // "@" / "#" alone (count == 1) fall through to "show all".
         #expect(ClipQuery.filter(items, search: "#", activeTag: nil).count == 4)
         #expect(ClipQuery.filter(items, search: "@", activeTag: nil).count == 4)
     }
 
-    /// Tags written before the shared normalization rule can carry uppercase. They are inside
-    /// the compatibility boundary, so both the sigil search and the chip must still find them.
+    /// Stored tags may carry uppercase; both sigil search and active-tag filters match case-insensitively.
     @Test func storedTagCaseDoesNotHideAClip() {
         let legacy = [
             item(1, text: "design note", tags: ["Design-System"]),

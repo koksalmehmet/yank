@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
+#if canImport(Darwin)
 import Foundation
 
 enum PrivateFileAttributes {
@@ -31,3 +35,4 @@ enum PrivateFileAttributes {
         error.domain == NSPOSIXErrorDomain && (error.code == EINVAL || error.code == ENOTSUP)
     }
 }
+#endif

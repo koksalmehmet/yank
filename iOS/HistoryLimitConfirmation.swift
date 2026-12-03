@@ -1,8 +1,9 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Foundation
 
-/// Holds the tier awaiting confirmation while the reduction dialog is up. Extracted from
-/// `SettingsView` so the cancel path is unit-testable: nothing is written until `confirm()`
-/// returns the tier, so a cancelled reduction can't move the value, its stamp, or sync it.
+/// Write and sync a reduced history limit only after confirmation.
 @MainActor
 @Observable
 final class HistoryLimitConfirmation {
@@ -10,8 +11,7 @@ final class HistoryLimitConfirmation {
 
     var isConfirming: Bool { pendingTier != nil }
 
-    /// Returns the tier to apply immediately, or `nil` when the choice is either a no-op or now
-    /// waiting on confirmation.
+    /// Returns a tier only when the change can be applied immediately.
     func select(
         _ tier: HistoryLimit,
         current: HistoryLimit,
@@ -29,7 +29,6 @@ final class HistoryLimitConfirmation {
         }
     }
 
-    /// Returns the tier the user agreed to, clearing the pending state.
     func confirm() -> HistoryLimit? {
         defer { pendingTier = nil }
         return pendingTier

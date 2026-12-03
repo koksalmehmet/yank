@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Foundation
 
 /// A semantic feedback moment in Yank — *what happened*, not *how it feels*. Call sites speak in
@@ -12,13 +15,15 @@ public enum HapticCue: Sendable, CaseIterable {
     case pin
     /// An item was removed.
     case delete
+    case launcherConfirm
+    case settingsToggle
 
     /// The tactile pattern this cue performs. Encodes a deliberate feel:
     /// discrete confirmations are `.generic`; "snap into place" actions are `.alignment`.
     public var pattern: HapticPattern {
         switch self {
-        case .capture, .paste, .delete: .generic
-        case .pin: .alignment
+        case .capture, .paste, .delete, .launcherConfirm: .generic
+        case .pin, .settingsToggle: .alignment
         }
     }
 }

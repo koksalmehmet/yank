@@ -1,24 +1,44 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Foundation
 
-/// Cross-platform default settings values, shared so macOS and iOS agree out of the box.
-/// Lives in `Shared/`, not the lean extensions, because it references the shared setting types.
+enum LauncherAppSortOrder: String, CaseIterable {
+    case mostUsed, recentlyUsed, name
+
+    var title: String {
+        switch self {
+        case .mostUsed: "Most used"
+        case .recentlyUsed: "Recently used"
+        case .name: "Name"
+        }
+    }
+}
+
 enum SettingsDefaults {
     static let themeID = AppTheme.amber.id
     static let viewMode: ClipViewMode = .list
     static let density: ClipDensity = .cozy
-    /// Conservative by design — a clipboard manager shouldn't hoard.
     static let historyLimit: HistoryLimit = .essential
-    /// `0` = keep forever (auto-delete off).
     static let retentionMinutes = 0
-    /// Auto-delete windows in minutes, offered on every platform in the order shown. `0` is "Never".
+    /// Zero disables auto-delete.
     static let retentionChoices = [0, 60, 240, 720] + [1, 7, 30, 90].map { $0 * SyncedSettings.minutesPerDay }
     static let syncEnabled = false
+    static let launcherAppSortOrder: LauncherAppSortOrder = .mostUsed
+    static let appLockEnabled = false
+    static let appLockTimeout: AppLockTimeout = .defaultChoice
 
     /// The stored auto-delete window, carrying forward a whole-day choice saved by an older build.
     static func storedRetentionMinutes(in defaults: UserDefaults) -> Int {
         if defaults.object(forKey: SettingsKeys.retentionMinutes) != nil {
             return defaults.integer(forKey: SettingsKeys.retentionMinutes)
         }
-        return defaults.integer(forKey: SettingsKeys.legacyRetentionDays) * SyncedSettings.minutesPerDay
+        return legacyRetentionMinutes(in: defaults) ?? retentionMinutes
+    }
+
+    static func legacyRetentionMinutes(in defaults: UserDefaults) -> Int? {
+        guard let days = defaults.object(forKey: SettingsKeys.legacyRetentionDays) as? Int, days >= 0 else { return nil }
+        let (minutes, overflow) = days.multipliedReportingOverflow(by: SyncedSettings.minutesPerDay)
+        return overflow ? nil : minutes
     }
 }

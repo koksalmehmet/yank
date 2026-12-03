@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Foundation
 import Testing
 @testable import YankCore
@@ -32,8 +35,7 @@ import Testing
         #expect(change == .confirm(.essential))
     }
 
-    /// The case iOS used to get wrong in the other direction and macOS still warned about: a
-    /// smaller number that deletes nothing should not raise a destructive prompt.
+    /// A smaller limit that deletes nothing applies without raising a destructive prompt.
     @Test func reducingWithRoomToSpareAppliesWithoutAsking() {
         let change = HistoryLimitChange.requested(
             .essential,

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Foundation
 import AppKit
 
@@ -189,9 +192,6 @@ enum ClipboardCaptureBlobPersistence {
     }
 }
 
-/// Owns the on-disk blob layout for `ClipboardStore`: directory tree (texts / images / rich),
-/// private-file/data-protection attributes, and blob read/write/delete. `ClipboardStore` keeps
-/// only in-memory history, persistence, and sync coordination — filesystem concerns live here.
 @MainActor
 final class ClipBlobStore {
     private let fileManager = FileManager.default
@@ -215,8 +215,7 @@ final class ClipBlobStore {
 
     var storageDirectory: URL {
         if let storageDirectoryOverride { return storageDirectoryOverride }
-        // Application Support effectively always exists for a Mac app, but never trap the
-        // app at launch if the lookup is empty (sandbox/odd-volume edge) — fail soft to tmp.
+        // Fall back to the temporary directory if Application Support cannot be resolved.
         let base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? fileManager.temporaryDirectory
         return base.appendingPathComponent("Yank", isDirectory: true)
@@ -234,11 +233,8 @@ final class ClipBlobStore {
         storageDirectory.appendingPathComponent("rich", isDirectory: true)
     }
 
-    /// Creates the storage tree, applies private attributes, secures pre-existing files, and
-    /// excludes the subtree from backups. Returns `false` (each failure already logged) when
-    /// history can't be persisted this session — the caller surfaces that via `storageUnavailable`.
     @discardableResult
-    func ensureDirectoriesExist() -> Bool {
+    func ensureDirectoriesExist(includesHistoryInBackups: Bool = false) -> Bool {
         let directories = [storageDirectory, imagesDirectory, textsDirectory, richDirectory]
         var succeeded = true
         for directory in directories {
@@ -257,18 +253,33 @@ final class ClipBlobStore {
             }
         }
         ClipboardStoreFileSecurity.secureExistingFiles(in: directories)
-        // Keep clip history (which can hold secrets) out of Time Machine / iCloud backups;
-        // excluding the parent covers the whole subtree. CloudKit sync is the intended
-        // cross-device/restore path for clips the user wants to keep.
-        excludeFromBackup(storageDirectory)
+        if succeeded || !includesHistoryInBackups {
+            do {
+                try setIncludesHistoryInBackups(includesHistoryInBackups)
+            } catch {
+                Log.store.error("Failed to apply the clipboard backup preference: \(error.localizedDescription)")
+            }
+        }
         return succeeded
     }
 
-    private func excludeFromBackup(_ url: URL) {
+    func setIncludesHistoryInBackups(_ included: Bool) throws {
+        if included, storageDirectoryOverride == nil {
+            for name in ["Launcher", "ServerSync", "Updates"] {
+                let directory = storageDirectory.appendingPathComponent(name, isDirectory: true)
+                try fileManager.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                attributes: ClipboardStoreFileSecurity.directoryAttributes)
+                try setBackupExclusion(true, at: directory)
+            }
+        }
+        try setBackupExclusion(!included, at: storageDirectory)
+    }
+
+    private func setBackupExclusion(_ excluded: Bool, at url: URL) throws {
         var url = url
         var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try? url.setResourceValues(values)
+        values.isExcludedFromBackup = excluded
+        try url.setResourceValues(values)
     }
 
     // MARK: - Blob URL resolution
@@ -378,9 +389,7 @@ final class ClipBlobStore {
         }
     }
 
-    /// Every blob file actually present across the owned directories, or `nil` if any
-    /// directory listing failed (permissions, odd volume) — callers should skip a sweep
-    /// entirely rather than delete from a partial listing.
+    /// Skip the sweep if any directory listing fails to avoid acting on a partial inventory.
     func allBlobReferences() -> Set<ClipboardBlobReference>? {
         var result: Set<ClipboardBlobReference> = []
         for kind in [SyncBlobKind.image, .text, .rich] {

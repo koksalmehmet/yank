@@ -1,16 +1,5 @@
 #!/bin/bash
-# Updates the Homebrew cask in the sibling homebrew-tap repo after a DMG release.
-#
-# Run AFTER `build_dmg.sh` and after the DMG is uploaded as `Yank.dmg` to the
-# GitHub release on koksalmehmet/yank. By default the cask URL points at
-# `v<version>`; set RELEASE_TAG when the pushed tag is different.
-#
-# Usage:
-#   ./scripts/update_homebrew_cask.sh <version> [dmg-path]
-#   e.g. ./scripts/update_homebrew_cask.sh 1.0.0
-#
-# Defaults: dmg-path = build/dist/Yank.dmg, tap = ../homebrew-tap (override with TAP_DIR),
-# release tag = v<version> (override with RELEASE_TAG).
+# Run after publishing Yank.dmg. Set RELEASE_TAG if the published tag omits the v prefix.
 
 set -eo pipefail
 
@@ -42,7 +31,7 @@ cask "yank" do
       verified: "github.com/koksalmehmet/yank/"
   name "Yank"
   desc "Fast, private clipboard manager with iCloud sync"
-  homepage "https://getyank.vercel.app/"
+  homepage "https://koksalmehmet.github.io/yank/"
 
   livecheck do
     url "https://github.com/koksalmehmet/yank"
@@ -87,8 +76,7 @@ grep -q "version \"${VERSION}\"" "${CASK_PATH}" || { echo "Failed to write versi
 grep -q "sha256 \"${SHA256}\"" "${CASK_PATH}" || { echo "Failed to write sha256"; exit 1; }
 grep -q "releases/download/${URL_TAG}/Yank.dmg" "${CASK_PATH}" || { echo "Failed to write release URL"; exit 1; }
 
-# `brew style` only resolves casks inside a registered tap, so check via the tap token
-# when it's installed; the raw working-clone path is invisible to it.
+# brew style resolves casks only through a registered tap.
 if command -v brew >/dev/null 2>&1 && brew tap 2>/dev/null | grep -q "^koksalmehmet/tap$"; then
     brew style --cask koksalmehmet/tap/yank \
         || { echo "brew style failed — fix the cask before committing"; exit 1; }

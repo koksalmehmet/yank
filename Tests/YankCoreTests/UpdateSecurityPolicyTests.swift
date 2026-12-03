@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Foundation
 import Testing
 @testable import YankCore
@@ -58,7 +61,7 @@ import Testing
         }
     }
 
-    @Test func allowsTrustedGithubReleaseHostsOverHTTPS() throws {
+    @Test func allowsTrustedGitHubReleaseHostsOverHTTPS() throws {
         try UpdateSecurityPolicy.validateReleaseAssetURL(
             #require(URL(string: "https://github.com/koksalmehmet/yank/releases/download/v1.2.0/Yank-1.2.0-universal.zip"))
         )

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Foundation
 
 /// Pure helpers for the CloudKit sync transport, shared by the macOS `ClipboardStore`
@@ -87,6 +90,17 @@ enum SyncReconcile {
         }
     }
 }
+
+#if os(Windows)
+public extension ClipboardRetention {
+    static func reconciledHistory(_ canonical: [ClipboardItem], limit: Int, retentionMinutes: Int,
+                                  now: Date = .now) -> (items: [ClipboardItem], tombstones: [ClipboardItem]) {
+        let result = SyncReconcile.apply(canonical: canonical, replacing: [], historyLimit: limit,
+                                         retentionMinutes: retentionMinutes, now: now)
+        return (result.visibleItems, SyncReconcile.tombstoneItems(result.tombstones))
+    }
+}
+#endif
 
 /// JSON codec for the on-disk tombstone log (`[UUID: Date]` ⇄ `[String: Date]`),
 /// shared by both stores' persistence so the format never drifts.

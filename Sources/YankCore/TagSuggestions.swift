@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import Foundation
 
 /// Tag autocomplete: which tags to suggest for a search query. Shared by the macOS
@@ -13,7 +16,7 @@ enum TagSuggestions {
         return allTags.filter { $0.lowercased().hasPrefix(prefix) }
     }
 
-    /// Tags to offer while the user types into a clip's "Add tag" field. The text is normalized
+    /// Tags to offer while the user types into a clip's "Add tag" field. The text is normalised
     /// like a stored tag, so no `#` is needed; empty input offers nothing. Matches are
     /// case-insensitive prefixes in the order of `allTags`, minus the tags the clip already has
     /// (compared case-insensitively, since older tags may be stored in other cases).
@@ -28,7 +31,7 @@ enum TagSuggestions {
     }
 
     /// Tag to apply when the user commits a `#tag` search. Exact matches win over
-    /// prefix suggestions, matching the established macOS behavior.
+    /// prefix suggestions, matching the established macOS behaviour.
     static func completion(searchText: String, in allTags: [String]) -> String? {
         guard searchText.hasPrefix("#") else { return nil }
         let query = String(searchText.dropFirst()).trimmingCharacters(in: .whitespaces).lowercased()

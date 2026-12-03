@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
 import AppKit
 import Observation
 // `kAXTrustedCheckOptionPrompt` is a C global the compiler rejects from this @MainActor
@@ -7,7 +10,9 @@ import Observation
 @MainActor
 @Observable
 final class AccessibilityPermission {
+    static let trustDidChange = Notification.Name("yankAccessibilityTrustDidChange")
     private(set) var isTrusted: Bool
+    private(set) var isWaitingForGrant = false
 
     @ObservationIgnored private var trustObserver: NSObjectProtocol?
     @ObservationIgnored private var pollTask: Task<Void, Never>?
@@ -15,9 +20,7 @@ final class AccessibilityPermission {
     init() {
         isTrusted = AXIsProcessTrusted()
 
-        // Menu-bar accessories don't reliably get `applicationDidBecomeActive` on return from System
-        // Settings, so this distributed notification is the reliable signal for an Accessibility
-        // grant. TCC can lag it by a beat — `refresh()` re-checks on the next runloop tick.
+        // Menu-bar apps can miss activation callbacks. Recheck on the next run loop tick because TCC can lag its notification.
         trustObserver = DistributedNotificationCenter.default().addObserver(
             forName: Self.apiChangedNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -25,7 +28,6 @@ final class AccessibilityPermission {
         }
     }
 
-    // Runs on the main actor so it can drop the non-Sendable observer token safely.
     isolated deinit {
         pollTask?.cancel()
         if let trustObserver {
@@ -34,12 +36,13 @@ final class AccessibilityPermission {
     }
 
     func refresh() {
-        isTrusted = AXIsProcessTrusted()
+        let trusted = AXIsProcessTrusted()
+        guard trusted != isTrusted else { return }
+        isTrusted = trusted
+        NotificationCenter.default.post(name: Self.trustDidChange, object: self)
     }
 
-    /// The one "grant access" action every button in the app runs. The first time ever it shows the
-    /// macOS dialog (which also adds Yank to the Accessibility list); after that it opens the
-    /// Accessibility pane directly. Either way it then watches for the grant.
+    /// Show the system grant prompt once and open Accessibility settings on subsequent requests.
     func grantAccess() {
         if Self.hasShownPrompt {
             Self.openSettings()
@@ -50,8 +53,15 @@ final class AccessibilityPermission {
         awaitGrant()
     }
 
-    /// For flows that cannot offer a button (Paste Sequence): shows the macOS dialog once ever and
-    /// does nothing on later calls, so a repeated start never reopens it.
+    func openSetupSettings() -> Bool {
+        if !Self.hasShownPrompt {
+            Self.markPromptShown()
+            Self.requestPrompt()
+        }
+        return Self.openSettings()
+    }
+
+    /// Background flows may show the macOS prompt once without presenting a button.
     func promptIfFirstTime() {
         guard !Self.hasShownPrompt else { return }
         Self.markPromptShown()
@@ -59,12 +69,14 @@ final class AccessibilityPermission {
         awaitGrant()
     }
 
-    /// Polls for the grant — the distributed notification can be missed, so this is the reliable
-    /// fallback. Re-checks once a second for up to `grantPollSeconds`, then stops; no permanent
-    /// timer runs unless the user is actively granting.
+    /// Use a bounded poll because the distributed grant notification can be missed.
     private func awaitGrant() {
         pollTask?.cancel()
+        isWaitingForGrant = true
         pollTask = Task { @MainActor [weak self] in
+            defer {
+                if !Task.isCancelled { self?.isWaitingForGrant = false }
+            }
             for _ in 0..<Self.grantPollSeconds {
                 try? await Task.sleep(for: .seconds(1))
                 if Task.isCancelled { return }
@@ -76,7 +88,7 @@ final class AccessibilityPermission {
 
     private static let grantPollSeconds = 60
 
-    /// Local one-time flag (never synced): whether the macOS Accessibility dialog was already shown.
+    /// The one-time grant prompt flag is device-local.
     private static let promptShownKey = "yankAccessibilityPromptShown"
 
     private static var hasShownPrompt: Bool {
@@ -92,16 +104,15 @@ final class AccessibilityPermission {
         _ = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
     }
 
-    /// Posted by the system when Accessibility (and related) authorization changes.
     private static let apiChangedNotification = Notification.Name("com.apple.accessibility.api")
 
     private static let settingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
 
-    private static func openSettings() {
+    @discardableResult
+    static func openSettings() -> Bool {
         NSWorkspace.shared.open(settingsURL)
     }
 
-    /// User-facing copy shared by the history footer and Settings so the two can't drift apart.
     enum Copy {
         static let accessNeeded = "Accessibility access needed for auto-paste"
         static let openSettings = "Open System Settings"
