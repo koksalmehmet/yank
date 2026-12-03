@@ -97,3 +97,6 @@ design/
 docs/MANUAL-ACTIONS.md
 /.dd*
 /.spm*
+
+# Screenshots and walk captures stay local
+docs/evidence/
