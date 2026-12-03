@@ -61,6 +61,7 @@ final class ServerSyncController {
     private(set) var isRestoring = false
     var isBusy: Bool { isPerformingAction || isRestoring }
     var acceptsActions: Bool { lifecycle.canRun }
+    var canEditRequestHeaders: Bool { requestHeaders != nil }
     private(set) var setupIssue: ServerSyncSetupIssue?
     private(set) var actionError: String?
     private(set) var pairingOffer: SyncPairingCodePresentation?
@@ -105,6 +106,7 @@ final class ServerSyncController {
     private let vault: any SyncSeedVault
     private let deviceKeys: any SyncDeviceKeyStore
     private let grants: any SyncGrantStore
+    private let requestHeaders: KeychainSyncRequestHeaderStore?
     @ObservationIgnored private var account: AccountRuntime?
     @ObservationIgnored private var engineRun: EngineRun?
     @ObservationIgnored private var drainingEngine: Task<Void, Never>?
@@ -137,7 +139,7 @@ final class ServerSyncController {
 
     init(store: any SyncableStore & SyncIssueReporting, settings: any SyncedSettingsStore,
          directory: URL, vault: any SyncSeedVault, deviceKeys: any SyncDeviceKeyStore,
-         grants: any SyncGrantStore, deviceDescription: String,
+         grants: any SyncGrantStore, requestHeaders: KeychainSyncRequestHeaderStore, deviceDescription: String,
          deviceProfile: @escaping () throws(SyncError) -> SyncDeviceProfile,
          makeLauncher: @escaping (URL) throws -> any LauncherLibrarySyncStore,
          makeMemory: ((URL) throws -> any HistoryMemorySyncStore)? = nil) {
@@ -147,6 +149,11 @@ final class ServerSyncController {
         self.vault = vault
         self.deviceKeys = deviceKeys
         self.grants = grants
+        #if DEBUG
+        self.requestHeaders = DebugSyncSettings.usesFileVault ? nil : requestHeaders
+        #else
+        self.requestHeaders = requestHeaders
+        #endif
         self.deviceDescription = deviceDescription
         self.deviceProfile = deviceProfile
         self.makeLauncher = makeLauncher
@@ -396,6 +403,7 @@ final class ServerSyncController {
         try await vault.deleteAll()
         try await grants.deleteAll()
         try await deviceKeys.deleteAll()
+        try await requestHeaders?.deleteAll()
         try files.removeItem(at: leavingDirectory)
     }
 
@@ -516,7 +524,7 @@ final class ServerSyncController {
         let coordinator = try SyncAccountCoordinator(
             directory: accountDirectory, sync: YankSync(primitives: AppleSyncPrimitives()), vault: vault,
             adapters: adapters + [sharedLibraries], inboxClips: InboxClipMaker(),
-            deviceKeys: deviceKeys, grants: grants
+            deviceKeys: deviceKeys, grants: grants, requestHeaders: requestHeaders
         )
         let runtime = AccountRuntime(coordinator: coordinator, clips: clips, launcher: launcher, memory: memory,
                                      reporting: ServerSyncReporting(store: store, clips: clips))
@@ -794,6 +802,24 @@ final class ServerSyncController {
 }
 
 extension ServerSyncController {
+    func loadRequestHeaders(for address: SyncServerAddress) async throws(SyncError) -> [SyncRequestHeader] {
+        guard let requestHeaders else { throw .inputOutput }
+        return try await requestHeaders.load(for: address)
+    }
+
+    func saveRequestHeaders(_ headers: [SyncRequestHeader], for address: SyncServerAddress) async -> Bool {
+        await runAction(returning: false, reportsInterruption: false) {
+            do {
+                guard let requestHeaders = self.requestHeaders else { return false }
+                try await requestHeaders.save(headers, for: address)
+                self.clearSetupIssue(for: .address)
+                return true
+            } catch {
+                return false
+            }
+        }
+    }
+
     func createAccount(address: String, enrollmentToken: String) async {
         await connect(address: address, field: .token) { coordinator, address in
             _ = try await coordinator.setUp(address: address, enrollmentToken: enrollmentToken,

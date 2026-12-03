@@ -9,6 +9,7 @@ extension YankSyncState {
             return route == .icloud ? "Turn Off iCloud Sync?" : "Turn Off Server Sync?"
         }
         if showRemoveDevice { return "Remove device" }
+        if headersAddress != nil { return "Headers" }
         if showNewToken { return "New token" }
         if showNewLibrary { return "New library" }
         if showJoinLibrary, let controller, case .active = controller.accountStatus { return "Join library" }
@@ -38,6 +39,8 @@ extension YankSyncSettings {
             )
         } else if state.showRemoveDevice {
             SyncRemoveDeviceSheet(cancel: { state.showRemoveDevice = false }, confirm: beginKeyChange)
+        } else if let address = state.headersAddress, let controller = syncController {
+            SyncHeadersEditor(controller: controller, address: address, close: { state.headersAddress = nil })
         } else if state.showNewToken, let controller = syncController {
             SyncNewTokenSheet(
                 serverAddress: displayAddress(controller.serverAddress),

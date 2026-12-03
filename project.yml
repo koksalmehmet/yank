@@ -116,6 +116,7 @@ targets:
       - Shared/SyncDebugFixtures.swift
       - Shared/ServerSyncAccountController.swift
       - Shared/SyncCodeViews.swift
+      - Shared/SyncHeadersEditor.swift
       - Shared/SyncSettingsChoices.swift
       - Shared/ClipActionCopy.swift
       - Shared/YankWordmark.swift

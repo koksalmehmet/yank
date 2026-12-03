@@ -56,6 +56,45 @@ public actor KeychainSyncSeedVault: SyncSeedVault {
     }
 }
 
+public actor KeychainSyncRequestHeaderStore: SyncRequestHeaderStore {
+    private let service: String
+    private let keychain = SystemSyncKeychain()
+
+    public init(bundleIdentifier: String) throws(SyncError) {
+        guard !bundleIdentifier.isEmpty else { throw .invalidPayload }
+        #if DEBUG
+        service = bundleIdentifier + ".debug.ServerSync.RequestHeaders"
+        #else
+        service = bundleIdentifier + ".ServerSync.RequestHeaders"
+        #endif
+    }
+
+    public func load(for address: SyncServerAddress) throws(SyncError) -> [SyncRequestHeader] {
+        guard let data = try keychain.load(service: service, account: address.text) else { return [] }
+        let headers: [SyncRequestHeader]
+        do { headers = try JSONDecoder().decode([SyncRequestHeader].self, from: data) }
+        catch { throw .invalidPayload }
+        guard headers.count <= SyncRequestHeader.limit else { throw .invalidPayload }
+        return headers
+    }
+
+    public func save(_ headers: [SyncRequestHeader], for address: SyncServerAddress) throws(SyncError) {
+        guard headers.count <= SyncRequestHeader.limit else { throw .invalidPayload }
+        if headers.isEmpty {
+            try keychain.delete(service: service, account: address.text)
+        } else {
+            let data: Data
+            do { data = try JSONEncoder().encode(headers) }
+            catch { throw .inputOutput }
+            try keychain.store(data, service: service, account: address.text)
+        }
+    }
+
+    public func deleteAll() throws(SyncError) {
+        try keychain.delete(service: service, account: nil)
+    }
+}
+
 struct SystemSyncKeychain: SyncKeychainStore {
     private func query(service: String, account: String?) -> [String: Any] {
         var query: [String: Any] = [

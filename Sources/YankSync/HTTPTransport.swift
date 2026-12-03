@@ -20,6 +20,13 @@ public struct SyncHTTPResponse: Sendable {
     func header(_ name: String) -> String? {
         headers.first { $0.key.caseInsensitiveCompare(name) == .orderedSame }?.value
     }
+
+    var mediaType: String? {
+        header("Content-Type")?.split(separator: ";", maxSplits: 1).first?
+            .trimmingCharacters(in: .whitespaces).lowercased()
+    }
+
+    var isHTML: Bool { mediaType == "text/html" || mediaType == "application/xhtml+xml" }
 }
 
 public protocol SyncHTTPTransport: Sendable {
@@ -85,6 +92,7 @@ public final class URLSessionSyncTransport: SyncHTTPTransport {
             try Task.checkCancellation()
             let metadata = try Self.response(response)
             if (200..<300).contains(metadata.status) {
+                guard !metadata.isHTML else { throw SyncHTTPError.unreachable }
                 try FileManager.default.moveItem(at: location, to: file)
                 return metadata
             }

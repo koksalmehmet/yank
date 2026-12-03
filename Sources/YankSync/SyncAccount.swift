@@ -101,6 +101,7 @@ public actor SyncAccountCoordinator {
     let clock: @Sendable () -> UInt64
     let deviceKeys: any SyncDeviceKeyStore
     let grants: any SyncGrantStore
+    private let requestHeaders: (any SyncRequestHeaderStore)?
     private let journalFile: URL
     var journal: SyncAccountJournal
     private var states: [Data: SyncState] = [:]
@@ -119,10 +120,11 @@ public actor SyncAccountCoordinator {
                 inboxClips: (any SyncInboxClipMaking)? = nil,
                 transport: any SyncHTTPTransport = URLSessionSyncTransport(),
                 deviceKeys: (any SyncDeviceKeyStore)? = nil,
-                grants: (any SyncGrantStore)? = nil) throws(SyncAccountError) {
+                grants: (any SyncGrantStore)? = nil,
+                requestHeaders: (any SyncRequestHeaderStore)? = nil) throws(SyncAccountError) {
         try self.init(directory: directory, sync: sync, vault: vault, adapters: adapters, inboxClips: inboxClips,
                       transport: transport, clock: { UInt64(max(0, Date().timeIntervalSince1970)) },
-                      deviceKeys: deviceKeys, grants: grants)
+                      deviceKeys: deviceKeys, grants: grants, requestHeaders: requestHeaders)
     }
 
     init(directory: URL, sync: YankSync, vault: any SyncSeedVault,
@@ -130,7 +132,8 @@ public actor SyncAccountCoordinator {
          transport: any SyncHTTPTransport,
          clock: @escaping @Sendable () -> UInt64,
          deviceKeys: (any SyncDeviceKeyStore)? = nil,
-         grants: (any SyncGrantStore)? = nil) throws(SyncAccountError) {
+         grants: (any SyncGrantStore)? = nil,
+         requestHeaders: (any SyncRequestHeaderStore)? = nil) throws(SyncAccountError) {
         guard directory.isFileURL, !adapters.contains(where: { $0.collection == .account || $0.collection == .devices }),
               Set(adapters.map(\.collection)).count == adapters.count else { throw .invalidConfiguration }
         self.directory = directory
@@ -148,6 +151,7 @@ public actor SyncAccountCoordinator {
         self.deviceKeys = deviceKeys
         #endif
         self.grants = grants ?? MemorySyncGrantStore()
+        self.requestHeaders = requestHeaders
         journalFile = directory.appendingPathComponent("account.json")
         do {
             try SyncDisk.createDirectory(directory)
@@ -458,7 +462,7 @@ public actor SyncAccountCoordinator {
     func client(at address: SyncServerAddress) -> SyncServerClient {
         if let existing = clients[address.text] { return existing }
         let client = SyncServerClient(address: address, transport: transport, deviceKeys: deviceKeys, grants: grants,
-                                      sync: sync, clock: clock)
+                                      sync: sync, requestHeaders: requestHeaders, clock: clock)
         clients[address.text] = client
         return client
     }

@@ -224,6 +224,7 @@ extension YankSyncSettings {
                     setupError(for: .address)
                 }
             }
+            headersRow(for: state.syncForm.address)
             syncRow(.credential) {
                 VStack(alignment: .leading, spacing: Space.xs) {
                     LabeledContent(state.syncForm.way.fieldTitle) {
@@ -260,6 +261,17 @@ extension YankSyncSettings {
             state.syncForm.addressWasEdited = true
             clearSyncIssue(.address)
         })
+    }
+
+    private func headersRow(for rawAddress: String, busy: Bool = false) -> some View {
+        let address = try? ServerSyncSetupIssue.parseAddress(rawAddress)
+        return syncRow {
+            LabeledContent("Headers") {
+                Button("Edit…") { state.headersAddress = address }
+                    .accessibilityLabel("Edit server headers")
+                    .disabled(address == nil || syncController?.canEditRequestHeaders != true || busy)
+            }
+        }
     }
 
     private var serverCredential: Binding<String> {
@@ -384,6 +396,7 @@ extension YankSyncSettings {
                          syncNow: @escaping () -> Void = {}, add: @escaping () -> Void = {}) -> some View {
         Section {
             serverAddressRow(address)
+            headersRow(for: address, busy: busy)
             webClientAddressRow
             syncRow(.web) {
                 Button("Open Yank on the web") {

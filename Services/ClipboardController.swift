@@ -475,9 +475,11 @@ final class ClipboardController {
                 let vault = try makeSyncSeedVault(directory: directory, bundleIdentifier: bundleIdentifier)
                 let deviceKeys = try makeSyncDeviceKeyStore(directory: directory, bundleIdentifier: bundleIdentifier)
                 let grants = try makeSyncGrantStore(directory: directory, bundleIdentifier: bundleIdentifier)
+                let requestHeaders = try KeychainSyncRequestHeaderStore(bundleIdentifier: bundleIdentifier)
                 dependencies.appStatus.serverSync = ServerSyncController(
                     store: store, settings: dependencies.settings, launcher: launcher, memory: historyMemory,
-                    directory: directory, vault: vault, deviceKeys: deviceKeys, grants: grants
+                    directory: directory, vault: vault, deviceKeys: deviceKeys, grants: grants,
+                    requestHeaders: requestHeaders
                 )
                 launcher.pushAccount = dependencies.appStatus.serverSync
             } catch {

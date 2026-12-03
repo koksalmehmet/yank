@@ -33,7 +33,7 @@ enum YankToolShareLink {
               parts[1].allSatisfy(\.isHexDigit), let id = hexData(parts[1]) else { return nil }
         var origin = URLComponents()
         origin.scheme = scheme
-        origin.host = host
+        origin.host = host.lowercased()
         origin.port = components.port
         guard let address = origin.url else { return nil }
         return Page(address: address, id: id, key: key)
@@ -66,7 +66,7 @@ enum YankToolShareLink {
               let serverHost = serverComponents.host else { return nil }
         var origin = URLComponents()
         origin.scheme = serverScheme
-        origin.host = serverHost
+        origin.host = serverHost.lowercased()
         origin.port = serverComponents.port
         guard let address = origin.url else { return nil }
         return Page(address: address, id: id, key: key)
@@ -322,7 +322,8 @@ enum YankToolShare {
 
     static func open(
         _ request: YankToolImportRequest,
-        allowedConfiguredOrigin: String? = nil
+        allowedConfiguredOrigin: String? = nil,
+        configuredHeaders: [SyncRequestHeader] = []
     ) async throws -> YankToolShareBody {
         switch request {
         case let .payload(data):
@@ -336,7 +337,8 @@ enum YankToolShare {
             if YankToolShareLink.isLoopbackOrPrivateHost(page.address.host) && targetOrigin != configuredOrigin {
                 throw YankToolFormatError(YankToolShareLink.localHostErrorMessage)
             }
-            let ciphertext = try await ciphertext(for: page)
+            let headers = targetOrigin == configuredOrigin ? configuredHeaders : []
+            let ciphertext = try await ciphertext(for: page, headers: headers)
             let sync = YankSync(primitives: AppleSyncPrimitives())
             let json: Data
             do { json = try sync.openShare(ciphertext, id: page.id, key: page.key) } catch {
@@ -347,17 +349,20 @@ enum YankToolShare {
         }
     }
 
-    private static func ciphertext(for page: YankToolShareLink.Page) async throws -> Data {
+    private static func ciphertext(for page: YankToolShareLink.Page, headers: [SyncRequestHeader]) async throws -> Data {
         let hex = Wire.hex(page.id)
         let info = page.address.appending(path: "v1/shares/\(hex)")
         var request = URLRequest(url: info)
         request.httpMethod = "GET"
         request.httpShouldHandleCookies = false
         request.cachePolicy = .reloadIgnoringLocalCacheData
+        for header in headers {
+            request.addValue(header.value, forHTTPHeaderField: header.name)
+        }
         let (data, response) = try await fetchSession.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw YankToolFormatError("Could not open the shared tool.") }
-        if (300..<400).contains(http.statusCode) {
-            throw YankToolFormatError("The server redirected the shared tool request.")
+        if isGatewayResponse(http, body: data) {
+            throw YankToolFormatError("Could not reach the server.")
         }
         guard http.statusCode == 200 else {
             throw YankToolFormatError(http.statusCode == 404 ? "This link is no longer available." : "Could not open the shared tool.")
@@ -390,6 +395,17 @@ enum YankToolShare {
             throw YankToolFormatError("Could not open the shared tool.")
         }
         return ciphertext
+    }
+
+    private static func isGatewayResponse(_ response: HTTPURLResponse, body: Data) -> Bool {
+        let mediaType = response.value(forHTTPHeaderField: "Content-Type")?
+            .split(separator: ";", maxSplits: 1).first?
+            .trimmingCharacters(in: .whitespaces).lowercased()
+        let utf8BOM: [UInt8] = [0xef, 0xbb, 0xbf]
+        let text = body.starts(with: utf8BOM) ? body.dropFirst(utf8BOM.count) : body[...]
+        let first = text.first { !(9...13).contains($0) && $0 != 32 }
+        return (300..<400).contains(response.statusCode) || response.statusCode == 401 || response.statusCode == 403
+            || mediaType == "text/html" || mediaType == "application/xhtml+xml" || first == UInt8(ascii: "<")
     }
 
     private struct PublicShare: Decodable {

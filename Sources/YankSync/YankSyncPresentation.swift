@@ -54,7 +54,7 @@ public enum YankSyncPresentation {
 
     public static func failureReason(_ error: SyncEngineError) -> String {
         switch error {
-        case .http(.network), .http(.unreachable), .http(.internalServer), .http(.badGateway):
+        case .http(.network), .http(.unreachable), .fileDownload(.unreachable), .http(.internalServer), .http(.badGateway):
             "Can’t reach the server"
         case .incompatibleServer:
             "This version of Yank cannot sync with your server."

@@ -16,6 +16,7 @@ final class YankSyncState {
     var pendingSyncRoute: SyncRoute?
     var syncRouteChanging = false
     var showRemoveDevice = false
+    var headersAddress: SyncServerAddress?
     var showNewToken = false
     var showNewLibrary = false
     var showJoinLibrary = false
@@ -75,6 +76,7 @@ final class YankSyncState {
         didClose()
         if !syncRouteChanging { pendingSyncRoute = nil }
         showRemoveDevice = false
+        headersAddress = nil
         showNewToken = false
         showNewLibrary = false
         showJoinLibrary = false

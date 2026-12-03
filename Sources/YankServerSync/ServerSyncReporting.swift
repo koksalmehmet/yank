@@ -34,7 +34,7 @@ public final class ServerSyncSession {
 
     public nonisolated static func failureMessage(_ error: SyncEngineError) -> String {
         switch error {
-        case .http(.network), .http(.unreachable), .http(.badGateway), .http(.internalServer):
+        case .http(.network), .http(.unreachable), .fileDownload(.unreachable), .http(.badGateway), .http(.internalServer):
             "Can’t reach the server"
         case .incompatibleServer:
             "This version of Yank cannot sync with your server."

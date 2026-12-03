@@ -5,7 +5,7 @@ import Accessibility
 import AppKit
 import SwiftUI
 
-private struct SyncSheet<Content: View>: View {
+struct SyncSheet<Content: View>: View {
     let title: String
     var alignment: HorizontalAlignment = .leading
     @ViewBuilder let content: Content

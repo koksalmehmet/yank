@@ -71,10 +71,12 @@ final class IOSAppRuntime {
                 let vault = try Self.makeSyncSeedVault(directory: directory, bundleIdentifier: identifier)
                 let deviceKeys = try Self.makeSyncDeviceKeyStore(directory: directory, bundleIdentifier: identifier)
                 let grants = try Self.makeSyncGrantStore(directory: directory, bundleIdentifier: identifier)
+                let requestHeaders = try KeychainSyncRequestHeaderStore(bundleIdentifier: identifier)
                 self.serverSync = ServerSyncController(
                     store: store, settings: IOSSyncedSettingsBridge(settings: settings, store: store),
                     directory: directory, vault: vault, deviceKeys: deviceKeys, grants: grants,
-                    deviceDescription: "iPhone", deviceProfile: { () throws(SyncError) -> SyncDeviceProfile in
+                    requestHeaders: requestHeaders, deviceDescription: "iPhone",
+                    deviceProfile: { () throws(SyncError) -> SyncDeviceProfile in
                         try SyncDeviceProfile(name: UIDevice.current.name, platform: .iOS)
                     }, makeLauncher: { _ in
                         try library.loadIfNeeded()

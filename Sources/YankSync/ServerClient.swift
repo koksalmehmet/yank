@@ -239,14 +239,18 @@ public struct SyncServerClient: Sendable {
     private let transport: any SyncHTTPTransport
     private let sync: YankSync
     private let session: SyncCredentialSession
+    private let requestHeaders: (any SyncRequestHeaderStore)?
 
     public init(address: SyncServerAddress, transport: any SyncHTTPTransport = URLSessionSyncTransport(),
                 deviceKeys: any SyncDeviceKeyStore, grants: any SyncGrantStore, sync: YankSync,
+                requestHeaders: (any SyncRequestHeaderStore)? = nil,
                 clock: @escaping @Sendable () -> UInt64 = { UInt64(max(0, Date().timeIntervalSince1970)) }) {
         self.address = address
         self.transport = transport
         self.sync = sync
-        session = SyncCredentialSession(address: address, deviceKeys: deviceKeys, grants: grants, sync: sync, clock: clock)
+        self.requestHeaders = requestHeaders
+        session = SyncCredentialSession(address: address, deviceKeys: deviceKeys, grants: grants, sync: sync,
+                                        requestHeaders: requestHeaders, clock: clock)
     }
 
     public func rememberDeviceName(_ name: String) async {
@@ -576,7 +580,7 @@ private extension SyncServerClient {
     func exchange(_ call: Call, token: String?) async throws(SyncHTTPError) -> SyncHTTPResponse {
         try await syncExchange(address: address, transport: transport, method: call.method, path: call.path,
                                query: call.query, headers: call.headers, body: call.body, timeout: call.timeout,
-                               token: token, nonceRoute: call.nonceRoute, transfer: call.transfer,
+                               token: token, nonceRoute: call.nonceRoute, transfer: call.transfer, requestHeaders: requestHeaders,
                                proof: { () async throws(SyncHTTPError) -> String in
                                    try await self.session.proof(method: call.method, path: call.path, token: token,
                                                                 nonceRoute: call.nonceRoute)

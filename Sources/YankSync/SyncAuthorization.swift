@@ -25,16 +25,17 @@ func syncErrorCode(_ body: Data) -> String? {
 func syncExchange(address: SyncServerAddress, transport: any SyncHTTPTransport, method: String, path: String,
                   query: [URLQueryItem] = [], headers: [String: String] = [:], body: Data? = nil,
                   timeout: TimeInterval = 60, token: String?, nonceRoute: Bool, transfer: SyncTransfer? = nil,
+                  requestHeaders: (any SyncRequestHeaderStore)? = nil,
                   proof: @Sendable () async throws(SyncHTTPError) -> String,
                   observe: @Sendable (SyncHTTPResponse) async -> Void) async throws(SyncHTTPError) -> SyncHTTPResponse {
     let first = try await syncOnce(address: address, transport: transport, method: method, path: path, query: query,
                                    headers: headers, body: body, timeout: timeout, token: token, nonceRoute: nonceRoute,
-                                   transfer: transfer, proof: proof)
+                                   transfer: transfer, requestHeaders: requestHeaders, proof: proof)
     if nonceRoute { await observe(first) }
     guard nonceRoute, first.status == 400, syncErrorCode(first.body) == "use_dpop_nonce" else { return first }
     let second = try await syncOnce(address: address, transport: transport, method: method, path: path, query: query,
                                     headers: headers, body: body, timeout: timeout, token: token, nonceRoute: nonceRoute,
-                                    transfer: transfer, proof: proof)
+                                    transfer: transfer, requestHeaders: requestHeaders, proof: proof)
     await observe(second)
     return second
 }
@@ -42,6 +43,7 @@ func syncExchange(address: SyncServerAddress, transport: any SyncHTTPTransport, 
 private func syncOnce(address: SyncServerAddress, transport: any SyncHTTPTransport, method: String, path: String,
                       query: [URLQueryItem], headers: [String: String], body: Data?, timeout: TimeInterval,
                       token: String?, nonceRoute: Bool, transfer: SyncTransfer?,
+                      requestHeaders: (any SyncRequestHeaderStore)?,
                       proof: @Sendable () async throws(SyncHTTPError) -> String) async throws(SyncHTTPError) -> SyncHTTPResponse {
     guard var components = URLComponents(string: address.text) else { throw .invalidRequest }
     components.path = path
@@ -63,10 +65,37 @@ private func syncOnce(address: SyncServerAddress, transport: any SyncHTTPTranspo
         }
         request.httpBody = body
     }
+    if let requestHeaders {
+        let custom: [SyncRequestHeader]
+        do { custom = try await requestHeaders.load(for: address) }
+        catch { throw .fileIO }
+        for header in custom where headers.keys.allSatisfy({ $0.caseInsensitiveCompare(header.name) != .orderedSame }) {
+            request.addValue(header.value, forHTTPHeaderField: header.name)
+        }
+    }
+    let response: SyncHTTPResponse
     switch transfer {
-    case .upload(let file): return try await transport.upload(request, from: file)
-    case .download(let file): return try await transport.download(request, to: file)
-    case nil: return try await transport.send(request)
+    case .upload(let file): response = try await transport.upload(request, from: file)
+    case .download(let file): response = try await transport.download(request, to: file)
+    case nil: response = try await transport.send(request)
+    }
+    try rejectGatewayResponse(response, nonceRoute: nonceRoute)
+    return response
+}
+
+private func rejectGatewayResponse(_ response: SyncHTTPResponse, nonceRoute: Bool) throws(SyncHTTPError) {
+    let utf8BOM: [UInt8] = [0xef, 0xbb, 0xbf]
+    let body = response.body.starts(with: utf8BOM) ? response.body.dropFirst(utf8BOM.count) : response.body[...]
+    let first = body.first { !(9...13).contains($0) && $0 != 32 }
+    if response.isHTML || first == UInt8(ascii: "<") || (300..<400).contains(response.status) { throw .unreachable }
+    guard response.status == 401 || response.status == 403 else { return }
+    guard response.mediaType == "application/json",
+          !nonceRoute || response.header("DPoP-Nonce") != nil else { throw .unreachable }
+    switch (response.status, syncErrorCode(response.body)) {
+    case (401, "unauthorized"), (401, "invalid_dpop_proof"), (401, "oidc-required"), (403, "forbidden"):
+        return
+    default:
+        throw .unreachable
     }
 }
 
@@ -75,6 +104,7 @@ actor SyncCredentialSession {
     private let deviceKeys: any SyncDeviceKeyStore
     private let grants: any SyncGrantStore
     private let sync: YankSync
+    private let requestHeaders: (any SyncRequestHeaderStore)?
     private let clock: @Sendable () -> UInt64
     private var deviceKey: (any SyncDeviceKey)?
     private var deviceKeyReplaced = false
@@ -83,11 +113,13 @@ actor SyncCredentialSession {
     private var inflight: [Data: (id: UUID, task: Task<SyncGrant, any Error>)] = [:]
 
     init(address: SyncServerAddress, deviceKeys: any SyncDeviceKeyStore, grants: any SyncGrantStore, sync: YankSync,
+         requestHeaders: (any SyncRequestHeaderStore)? = nil,
          clock: @escaping @Sendable () -> UInt64) {
         self.address = address
         self.deviceKeys = deviceKeys
         self.grants = grants
         self.sync = sync
+        self.requestHeaders = requestHeaders
         self.clock = clock
     }
 
@@ -244,7 +276,8 @@ actor SyncCredentialSession {
     private func post(_ path: String, body: Data, token: String?, transport: any SyncHTTPTransport,
                       timeout: TimeInterval = 60) async throws(SyncHTTPError) -> SyncHTTPResponse {
         try await syncExchange(address: address, transport: transport, method: "POST", path: path,
-                               headers: ["Content-Type": SyncForm.contentType], body: body, timeout: timeout, token: token, nonceRoute: true,
+                               headers: ["Content-Type": SyncForm.contentType], body: body, timeout: timeout,
+                               token: token, nonceRoute: true, requestHeaders: requestHeaders,
                                proof: { () async throws(SyncHTTPError) -> String in
                                    try await self.proof(method: "POST", path: path, token: token, nonceRoute: true)
                                },

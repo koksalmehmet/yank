@@ -24,6 +24,7 @@ struct IOSSyncSettingsPage: View {
     @State private var initialized = false
     @State private var waitingExpanded = false
     @State private var editingAddress = false
+    @State private var headersAddress: SyncServerAddress?
     @State private var dialog = IOSSyncDialog()
 
     private var server: ServerSyncController? { runtime?.serverSync }
@@ -119,6 +120,14 @@ struct IOSSyncSettingsPage: View {
         }
         .navigationTitle("Sync")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: Binding(
+            get: { headersAddress != nil },
+            set: { if !$0 { headersAddress = nil } }
+        )) {
+            if let server, let headersAddress {
+                SyncHeadersEditor(controller: server, address: headersAddress, close: { self.headersAddress = nil })
+            }
+        }
         .fullScreenCover(isPresented: Binding(get: { flow != nil }, set: { _ in })) {
             IOSSyncFlowHost { flowPage }
         }
@@ -273,6 +282,8 @@ struct IOSSyncSettingsPage: View {
                 errorText(message)
             }
 
+            headersRow(for: address)
+
             HStack {
                 if way == .newAccount {
                     SecureField(way.fieldTitle, text: credentialEntryBinding)
@@ -344,6 +355,21 @@ struct IOSSyncSettingsPage: View {
         })
     }
 
+    private func headersRow(for rawAddress: String) -> some View {
+        let address = try? ServerSyncSetupIssue.parseAddress(rawAddress)
+        return Button {
+            headersAddress = address
+        } label: {
+            LabeledContent("Headers") {
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .foregroundStyle(.primary)
+            .disabled(address == nil || server?.canEditRequestHeaders != true || accountBusy || server?.keyChange != nil)
+    }
+
     // MARK: - Server connected sections
 
     @ViewBuilder private var connectedSections: some View {
@@ -356,6 +382,7 @@ struct IOSSyncSettingsPage: View {
                     .foregroundStyle(.secondary)
             }
             if !isRemoved {
+                headersRow(for: displayedAddress)
                 TextField("Web client address", text: Binding(
                     get: { webClientAddress },
                     set: { newValue in

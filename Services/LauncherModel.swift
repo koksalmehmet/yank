@@ -4293,6 +4293,18 @@ extension LauncherModel {
         return toolLibrary.assignAlias(id, alias)
     }
 
+    private func configuredShareHeaders(for request: YankToolImportRequest, configuredOrigin: String?) async throws
+        -> [SyncRequestHeader] {
+        guard case let .link(linkText) = request, let page = YankToolShareLink.page(in: linkText),
+              ClipShareLink.canonicalOrigin(page.address.absoluteString) == configuredOrigin,
+              let account = pushAccount, !account.serverAddress.isEmpty, account.canEditRequestHeaders else { return [] }
+        do {
+            return try await account.loadRequestHeaders(for: SyncServerAddress(account.serverAddress))
+        } catch {
+            throw YankToolFormatError("Yank could not read the headers saved for your sync server.")
+        }
+    }
+
     func importSharedTool(from text: String) async {
         guard let request = YankToolShareLink.importRequest(in: text) else {
             toolLibrary.report("This is not a Yank share link.")
@@ -4321,7 +4333,11 @@ extension LauncherModel {
             }
         }
         do {
-            let body = try await YankToolShare.open(request, allowedConfiguredOrigin: configuredOrigin)
+            let body = try await YankToolShare.open(
+                request,
+                allowedConfiguredOrigin: configuredOrigin,
+                configuredHeaders: await configuredShareHeaders(for: request, configuredOrigin: configuredOrigin)
+            )
             let tool = try toolLibrary.importShared(manifestText: body.manifest, source: body.entry)
             let allowed = await toolLibrary.approveIfNeeded(tool) { [weak self] in
                 self?.openYankWindowSetting(.tools, nil)
