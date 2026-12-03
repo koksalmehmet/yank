@@ -55,21 +55,21 @@ struct SyncHeadersEditor: View {
 
     private var form: some View {
         Form {
-            if let draft = Binding($draft) {
+            if let current = draft {
                 Section {
-                    TextField("Name", text: draft.name)
+                    TextField("Name", text: draftField(\.name))
                         #if os(iOS)
                         .textInputAutocapitalization(.never)
                         #endif
                         .autocorrectionDisabled()
-                    SecureField("Value", text: draft.value)
+                    SecureField("Value", text: draftField(\.value))
                         #if os(iOS)
                         .textInputAutocapitalization(.never)
                         #endif
                         .autocorrectionDisabled()
                         .privacySensitive()
                 }
-                if let index = draft.wrappedValue.index {
+                if let index = current.index {
                     Section {
                         Button("Remove", role: .destructive) { removeHeader(at: index) }
                     }
@@ -103,6 +103,10 @@ struct SyncHeadersEditor: View {
         }
         .formStyle(.grouped)
         .disabled(saving)
+    }
+
+    private func draftField(_ field: WritableKeyPath<Draft, String>) -> Binding<String> {
+        Binding(get: { draft?[keyPath: field] ?? "" }, set: { draft?[keyPath: field] = $0 })
     }
 
     private var cancelButton: some View {
