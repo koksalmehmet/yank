@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 using System.Globalization;
+using Microsoft.Data.Sqlite;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -404,7 +405,7 @@ internal sealed class YankWindow
         yield return new Block("Launcher", "Open Yank", ["hotkey", "shortcut", "space"], () => KeyButton("Open Yank", _host.LauncherKey.Text, "launcher"));
         yield return new Block("Launcher", "Clipboard", ["hotkey", "shortcut", "paste"], () => KeyButton("Clipboard", _host.ClipboardKey.Text, "clipboard"));
         yield return new Block("Launcher", "Applications", ["sort", "apps"], SortRow);
-        yield return new Block("Sync", "Sync", ["server", "account", "pair", "recovery", "sync", "devices"], SyncBlock);
+        yield return new Block("Sync", "Sync", ["server", "account", "pair", "recovery", "sync", "devices", "headers"], SyncBlock);
         yield return new Block("About", "About", ["version"], About);
     }
 
@@ -548,6 +549,7 @@ internal sealed class YankWindow
             stack.Children.Add(Widgets.Text(_host.Server, 14, secondary: true));
             _syncStatusBlock = Widgets.Text(_host.SyncStatus, 12, secondary: true);
             stack.Children.Add(_syncStatusBlock);
+            stack.Children.Add(HeadersSection(() => _host.Server));
             _deviceList = new StackPanel { Spacing = 8 };
             var devices = _host.PairedDevices();
             FillDeviceList(_deviceList, devices, DeviceKey(devices));
@@ -652,7 +654,12 @@ internal sealed class YankWindow
 
         var server = Field("Server");
         server.Text = _syncServer;
-        server.TextChanged += (_, _) => _syncServer = server.Text;
+        var headers = HeadersSection(() => _syncServer);
+        server.TextChanged += (_, _) =>
+        {
+            _syncServer = server.Text;
+            headers.IsExpanded = false;
+        };
 
         var secret = Field("Enrol token");
         secret.Text = _syncSecret;
@@ -663,8 +670,10 @@ internal sealed class YankWindow
         void ShowMode(string next)
         {
             _syncMode = next;
+            headers.IsExpanded = false;
             form.Children.Clear();
             form.Children.Add(server);
+            form.Children.Add(headers);
             if (next == "create")
             {
                 secret.PlaceholderText = "Enrol token";
@@ -720,6 +729,148 @@ internal sealed class YankWindow
         stack.Children.Add(join);
         stack.Children.Add(recover);
         return stack;
+    }
+
+    private Expander HeadersSection(Func<string> address)
+    {
+        var body = new StackPanel { Spacing = 8 };
+        var error = Widgets.Text("", 12);
+        error.Foreground = Theme.Danger;
+        error.TextWrapping = TextWrapping.Wrap;
+        var section = new Expander
+        {
+            Header = "Headers",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+        };
+
+        void Run(Action action)
+        {
+            error.Text = "";
+            try
+            {
+                action();
+            }
+            catch (Exception ex) when (ex is FormatException or InvalidOperationException)
+            {
+                error.Text = ex.Message;
+            }
+            catch (SqliteException)
+            {
+                error.Text = "Windows could not access the saved headers.";
+            }
+        }
+
+        void ShowList(int? focusPosition = null)
+        {
+            body.Children.Clear();
+            var origin = ServerAddress.Canonical(address());
+            if (!ServerAddress.AllowsPlainHttp(origin))
+            {
+                throw new FormatException("Plain HTTP is only used for a server on this machine.");
+            }
+
+            var headers = _host.LoadSyncHeaders(origin);
+            Button? focus = null;
+            for (var index = 0; index < headers.Count; index++)
+            {
+                var position = index;
+                var name = headers[position].Name;
+                var edit = Widgets.Quiet("Edit");
+                AutomationProperties.SetName(edit, "Edit " + name);
+                edit.Click += (_, _) => Run(() => ShowEditor(origin, position));
+                if (position == focusPosition)
+                {
+                    focus = edit;
+                }
+
+                var remove = Widgets.Quiet("Remove");
+                AutomationProperties.SetName(remove, "Remove " + name);
+                remove.Click += (_, _) => Run(() =>
+                {
+                    var updated = _host.LoadSyncHeaders(origin).ToList();
+                    updated.RemoveAt(position);
+                    _host.SaveSyncHeaders(origin, updated);
+                    ShowList(position);
+                });
+                var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+                actions.Children.Add(edit);
+                actions.Children.Add(remove);
+                body.Children.Add(Row(name, actions));
+            }
+
+            var add = Widgets.Quiet("Add");
+            add.IsEnabled = headers.Count < SyncRequestHeader.Limit;
+            add.Click += (_, _) => Run(() => ShowEditor(origin, null));
+            body.Children.Add(add);
+            if (focusPosition.HasValue)
+            {
+                (focus ?? add).Focus(FocusState.Programmatic);
+            }
+        }
+
+        void ShowEditor(string origin, int? position)
+        {
+            var name = Field("Name");
+            var value = new PasswordBox
+            {
+                PlaceholderText = "Value",
+                PasswordRevealMode = PasswordRevealMode.Hidden,
+                FontFamily = Theme.Sans,
+                FontSize = 14,
+                Height = Metrics.RowHeight,
+                BorderThickness = new Thickness(0),
+                Background = Theme.Group,
+            };
+            AutomationProperties.SetName(value, "Value");
+            value.Unloaded += (_, _) => value.Password = "";
+            if (position is int current)
+            {
+                var header = _host.LoadSyncHeaders(origin)[current];
+                name.Text = header.Name;
+                value.Password = header.Value;
+            }
+
+            var save = Widgets.Quiet("Save");
+            save.Click += (_, _) => Run(() =>
+            {
+                var updated = _host.LoadSyncHeaders(origin).ToList();
+                var header = new SyncRequestHeader(name.Text, value.Password);
+                if (position is int editing)
+                {
+                    updated[editing] = header;
+                }
+                else
+                {
+                    updated.Add(header);
+                }
+
+                _host.SaveSyncHeaders(origin, updated);
+                value.Password = "";
+                ShowList(position ?? updated.Count - 1);
+            });
+            var cancel = Widgets.Quiet("Cancel");
+            cancel.Click += (_, _) => Run(() => ShowList(position ?? SyncRequestHeader.Limit));
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            actions.Children.Add(save);
+            actions.Children.Add(cancel);
+            body.Children.Clear();
+            body.Children.Add(name);
+            body.Children.Add(value);
+            body.Children.Add(actions);
+            name.Focus(FocusState.Programmatic);
+        }
+
+        var note = Widgets.Text("Sent with every request to this server.", 12, secondary: true);
+        note.TextWrapping = TextWrapping.Wrap;
+        var content = new StackPanel { Spacing = 8 };
+        content.Children.Add(body);
+        content.Children.Add(note);
+        content.Children.Add(error);
+        section.Content = content;
+        section.Expanding += (_, _) => Run(() => ShowList());
+        section.Collapsed += (_, _) => body.Children.Clear();
+        return section;
     }
 
     private UIElement About()

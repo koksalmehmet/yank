@@ -10,6 +10,7 @@ namespace Yank.Windows;
 internal sealed class ProtectedGrantStore : IGrantStore
 {
     private const string KeyPrefix = "sync.grant.";
+    private const string HeaderPrefix = "sync.headers.";
 
     private readonly YankDatabase _database;
     private readonly object _gate = new();
@@ -36,7 +37,59 @@ internal sealed class ProtectedGrantStore : IGrantStore
         lock (_gate)
         {
             _generation++;
-            DeleteAllUnlocked();
+            DeleteAllUnlocked(includeHeaders: true);
+        }
+    }
+
+    public IReadOnlyList<SyncRequestHeader> LoadHeaders(string server)
+    {
+        lock (_gate)
+        {
+            var stored = _database.GetSetting(HeaderPrefix + ServerKey(server));
+            if (string.IsNullOrEmpty(stored))
+            {
+                return [];
+            }
+
+            var plain = Secrets.Unprotect(stored);
+            try
+            {
+                var headers = JsonSerializer.Deserialize<SyncRequestHeader[]>(plain) ?? [];
+                SyncRequestHeader.Validate(headers);
+                return headers;
+            }
+            catch (Exception ex) when (ex is JsonException or FormatException)
+            {
+                throw new InvalidOperationException("Windows could not read the saved headers.");
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(plain);
+            }
+        }
+    }
+
+    public void SaveHeaders(string server, IReadOnlyList<SyncRequestHeader> headers)
+    {
+        SyncRequestHeader.Validate(headers);
+        var key = HeaderPrefix + ServerKey(server);
+        lock (_gate)
+        {
+            if (headers.Count == 0)
+            {
+                _database.DeleteSetting(key);
+                return;
+            }
+
+            var json = JsonSerializer.SerializeToUtf8Bytes(headers);
+            try
+            {
+                _database.SetSetting(key, Secrets.Protect(json));
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(json);
+            }
         }
     }
 
@@ -132,11 +185,12 @@ internal sealed class ProtectedGrantStore : IGrantStore
         }
     }
 
-    private void DeleteAllUnlocked()
+    private void DeleteAllUnlocked(bool includeHeaders = false)
     {
         foreach (var (key, _) in _database.ListSettings())
         {
-            if (key.StartsWith(KeyPrefix, StringComparison.Ordinal))
+            if (key.StartsWith(KeyPrefix, StringComparison.Ordinal)
+                || (includeHeaders && key.StartsWith(HeaderPrefix, StringComparison.Ordinal)))
             {
                 _database.DeleteSetting(key);
             }
@@ -180,12 +234,10 @@ internal sealed class ProtectedGrantStore : IGrantStore
 
     private static string SettingKey(string server, byte[] accountId) => ServerPrefix(server) + DeviceNames.IdKey(accountId);
 
-    private static string ServerPrefix(string server)
-    {
-        var canonical = ServerAddress.Canonical(server);
-        var hash = SyncCrypto.Hex(SyncCrypto.Sha256(Encoding.UTF8.GetBytes(canonical)));
-        return KeyPrefix + hash + ".";
-    }
+    private static string ServerPrefix(string server) => KeyPrefix + ServerKey(server) + ".";
+
+    private static string ServerKey(string server) =>
+        SyncCrypto.Hex(SyncCrypto.Sha256(Encoding.UTF8.GetBytes(ServerAddress.Canonical(server))));
 
     private static string AccountOnlyGrantKey(byte[] accountId) => KeyPrefix + DeviceNames.IdKey(accountId);
 

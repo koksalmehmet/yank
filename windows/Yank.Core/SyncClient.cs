@@ -80,6 +80,7 @@ public sealed class SyncClient : IDisposable
     private readonly HttpClient _http;
     private readonly bool _ownsClient;
     private readonly string _origin;
+    private readonly Func<string, IReadOnlyList<SyncRequestHeader>>? _requestHeaders;
     private readonly AccountKeys _keys;
     private readonly IDeviceKeyStore? _deviceKeys;
     private readonly IGrantStore? _grants;
@@ -91,7 +92,8 @@ public sealed class SyncClient : IDisposable
 
     private static readonly ConcurrentDictionary<string, AuthFlight> AuthInFlight = new(StringComparer.Ordinal);
 
-    public SyncClient(string serverAddress, AccountKeys keys, HttpClient? http = null, IDeviceKeyStore? deviceKeys = null, IGrantStore? grants = null, string? deviceName = null)
+    public SyncClient(string serverAddress, AccountKeys keys, HttpClient? http = null, IDeviceKeyStore? deviceKeys = null, IGrantStore? grants = null, string? deviceName = null,
+        Func<string, IReadOnlyList<SyncRequestHeader>>? requestHeaders = null)
     {
         _origin = ServerAddress.Canonical(serverAddress);
         if (!ServerAddress.AllowsPlainHttp(_origin))
@@ -104,7 +106,13 @@ public sealed class SyncClient : IDisposable
             throw new ArgumentException("Signing in needs both a device key store and a grant store.");
         }
 
+        if (http is not null && requestHeaders is not null)
+        {
+            throw new ArgumentException("Custom headers require a sync transport with redirects disabled.");
+        }
+
         _keys = keys;
+        _requestHeaders = requestHeaders;
         _deviceKeys = deviceKeys;
         _grants = grants;
         _deviceName = DeviceNames.Normalize(deviceName);
@@ -384,16 +392,14 @@ public sealed class SyncClient : IDisposable
     public async Task PostPairing(string kind, string pairingIdHex, byte[] message, CancellationToken cancellationToken)
     {
         var json = "{\"id\":" + ProtocolJson.String(pairingIdHex) + ",\"message\":" + ProtocolJson.String(SyncCrypto.Base64Url(message)) + "}";
-        using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/pairing/" + kind) { Content = Json(json) };
-        using var response = await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        using var response = await Send(HttpMethod.Post, "/v1/pairing/" + kind, Json(json), false, cancellationToken).ConfigureAwait(false);
         await Expect(response, HttpStatusCode.NoContent, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<IReadOnlyList<byte[]>> FetchPairing(string pairingIdHex, string kind, CancellationToken cancellationToken)
     {
         var json = "{\"id\":" + ProtocolJson.String(pairingIdHex) + ",\"kind\":" + ProtocolJson.String(kind) + "}";
-        using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/pairing/fetch") { Content = Json(json) };
-        using var response = await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        using var response = await Send(HttpMethod.Post, "/v1/pairing/fetch", Json(json), false, cancellationToken).ConfigureAwait(false);
         var body = await Expect(response, HttpStatusCode.OK, cancellationToken).ConfigureAwait(false);
         var page = JsonSerializer.Deserialize<PairingPageDto>(body, JsonOptions) ?? throw new SyncException(200, "bad-request", "The pairing response was empty.");
         var messages = new List<byte[]>();
@@ -477,7 +483,7 @@ public sealed class SyncClient : IDisposable
         {
             using var request = new HttpRequestMessage(method, path) { Content = content };
             prepare?.Invoke(request);
-            return await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            return await SendRequest(request, cancellationToken).ConfigureAwait(false);
         }
 
         RequireStores();
@@ -505,6 +511,79 @@ public sealed class SyncClient : IDisposable
         var refreshed = await AccessToken(token, cancellationToken).ConfigureAwait(false);
         return await SendProof(method, path, payload, refreshed, false, prepare, cancellationToken).ConfigureAwait(false);
     }
+
+    private async Task<HttpResponseMessage> SendRequest(HttpRequestMessage request, CancellationToken cancellationToken, bool nonceRoute = false)
+    {
+        if (_requestHeaders is not null)
+        {
+            var origin = new Uri(_origin);
+            if (request.RequestUri is not Uri uri
+                || !Uri.TryCreate(origin, uri, out var target)
+                || Uri.Compare(origin, target, UriComponents.SchemeAndServer, UriFormat.UriEscaped, StringComparison.OrdinalIgnoreCase) != 0)
+            {
+                throw Unreachable();
+            }
+
+            request.RequestUri = target;
+            foreach (var header in _requestHeaders(_origin))
+            {
+                if (!request.Headers.TryAddWithoutValidation(header.Name, header.Value))
+                {
+                    throw Unreachable();
+                }
+            }
+        }
+
+        var response = await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var mediaType = response.Content.Headers.ContentType?.MediaType;
+            var authorized = request.Headers.Contains("Authorization");
+            if ((int)response.StatusCode is >= 300 and < 400
+                || string.Equals(mediaType, "text/html", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(mediaType, "application/xhtml+xml", StringComparison.OrdinalIgnoreCase)
+                || !await HasYankAuthResponse(response, mediaType, nonceRoute, authorized, cancellationToken).ConfigureAwait(false))
+            {
+                throw Unreachable(response.StatusCode);
+            }
+
+            return response;
+        }
+        catch
+        {
+            response.Dispose();
+            throw;
+        }
+    }
+
+    private static async Task<bool> HasYankAuthResponse(HttpResponseMessage response, string? mediaType, bool nonceRoute, bool authorized, CancellationToken cancellationToken)
+    {
+        if (response.StatusCode is not (HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden))
+        {
+            return true;
+        }
+
+        if ((!nonceRoute && !authorized)
+            || !string.Equals(mediaType, "application/json", StringComparison.OrdinalIgnoreCase)
+            || (nonceRoute && !response.Headers.Contains("DPoP-Nonce")))
+        {
+            return false;
+        }
+
+        var code = await ErrorCode(response, cancellationToken).ConfigureAwait(false);
+        if (response.StatusCode == HttpStatusCode.Forbidden)
+        {
+            return code == "forbidden";
+        }
+
+        return code == "oidc-required"
+            || (code is "unauthorized" or "invalid_dpop_proof"
+                && (nonceRoute || response.Headers.WwwAuthenticate.Any(static challenge =>
+                    string.Equals(challenge.Scheme, "DPoP", StringComparison.OrdinalIgnoreCase))));
+    }
+
+    private static HttpRequestException Unreachable(HttpStatusCode? status = null) =>
+        new("Could not reach the server.", null, status);
 
     private static ByteArrayContent Json(string json)
     {
@@ -577,11 +656,11 @@ public sealed class SyncClient : IDisposable
             await Throw(response, cancellationToken).ConfigureAwait(false);
         }
 
+        var issued = await Read(response, cancellationToken).ConfigureAwait(false);
         ServerAcceptedAccount = true;
         AccountAccepted?.Invoke(_origin);
         if (response.StatusCode == HttpStatusCode.Created)
         {
-            var issued = await Read(response, cancellationToken).ConfigureAwait(false);
             var grant = ReadGrant(issued, _deviceName, null);
             DropReplacedGrants();
             SaveGrant(grant, generation);
@@ -819,7 +898,7 @@ public sealed class SyncClient : IDisposable
         var content = new ByteArrayContent(body);
         content.Headers.ContentType = new MediaTypeHeaderValue(SyncForm.ContentType);
         request.Content = content;
-        var response = await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        var response = await SendRequest(request, cancellationToken, nonceRoute: true).ConfigureAwait(false);
         ObserveNonce(response);
         return response;
     }
@@ -840,7 +919,7 @@ public sealed class SyncClient : IDisposable
             request.Content = content;
         }
 
-        return await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        return await SendRequest(request, cancellationToken).ConfigureAwait(false);
     }
 
     private void AddProof(HttpRequestMessage request, string path, string? token, bool nonceRoute)
@@ -1243,8 +1322,22 @@ public sealed class SyncClient : IDisposable
         return true;
     }
 
-    private static async Task<byte[]> Read(HttpResponseMessage response, CancellationToken cancellationToken) =>
-        await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+    private static async Task<byte[]> Read(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        var body = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+        var offset = body.AsSpan().StartsWith("\uFEFF"u8) ? "\uFEFF"u8.Length : 0;
+        while (offset < body.Length && body[offset] is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n')
+        {
+            offset++;
+        }
+
+        if (offset < body.Length && body[offset] == (byte)'<')
+        {
+            throw Unreachable(response.StatusCode);
+        }
+
+        return body;
+    }
 
     private sealed class InfoDto
     {

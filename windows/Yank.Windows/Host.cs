@@ -1079,6 +1079,19 @@ internal sealed class Host
         }
     }
 
+    public IReadOnlyList<SyncRequestHeader> LoadSyncHeaders(string server) =>
+        Lock.IsLocked ? [] : _grants.LoadHeaders(server);
+
+    public void SaveSyncHeaders(string server, IReadOnlyList<SyncRequestHeader> headers)
+    {
+        if (Lock.IsLocked)
+        {
+            throw new InvalidOperationException(SyncLockedMessage);
+        }
+
+        _grants.SaveHeaders(server, headers);
+    }
+
     public void CopyRecoveryKey()
     {
         if (RecoveryKey is not string recovery || !RequireUnlocked("Unlock Yank to copy your recovery key."))
@@ -2163,7 +2176,7 @@ internal sealed class Host
             var requestHash = SyncCrypto.Sha256(request);
             var confirmation = Pairing.Confirmation(keys, canonicalServer, publicKey, mlkemPublic);
 
-            relayClient = new SyncClient(canonicalServer, AccountKeys.CreateNew());
+            relayClient = new SyncClient(canonicalServer, AccountKeys.CreateNew(), requestHeaders: _grants.LoadHeaders);
             await relayClient.PostPairing("request", SyncCrypto.Hex(keys.Id), request, token).ConfigureAwait(false);
 
             _queue.TryEnqueue(() =>
@@ -2256,7 +2269,7 @@ internal sealed class Host
         try
         {
             var keys = Pairing.KeysFor(offer.Commitment);
-            client = new SyncClient(offer.ServerAddress, AccountKeys.CreateNew());
+            client = new SyncClient(offer.ServerAddress, AccountKeys.CreateNew(), requestHeaders: _grants.LoadHeaders);
             while (!token.IsCancellationRequested && NowSeconds() < offer.ExpiresAt)
             {
                 var messages = await client.FetchPairing(SyncCrypto.Hex(keys.Id), "request", token).ConfigureAwait(false);
@@ -2393,7 +2406,7 @@ internal sealed class Host
     }
 
     private SyncClient OpenAccountClient(string server, AccountKeys keys) =>
-        new(server, keys, deviceKeys: _deviceKeys, grants: _grants);
+        new(server, keys, deviceKeys: _deviceKeys, grants: _grants, requestHeaders: _grants.LoadHeaders);
 
     // The server already has this account, so a later sign-in failure must not drop the seed.
     private void PersistAcceptedSeed(string server, AccountKeys keys)
