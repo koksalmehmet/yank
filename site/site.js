@@ -19,7 +19,7 @@ function detectPlatform() {
   return "web";
 }
 
-const mine = options.find((option) => option.dataset.os === detectPlatform());
+const mine = options.find((option) => option.dataset.os === detectPlatform()) ?? options[0];
 primary.href = mine.href;
 primary.querySelector("svg").replaceWith(mine.querySelector("svg").cloneNode(true));
 primary.querySelector(".cta").textContent = mine.dataset.cta;
@@ -39,6 +39,7 @@ let closeTimer = 0;
 function openMenu(focusFirst) {
   window.clearTimeout(closeTimer);
   menu.hidden = false;
+  menu.inert = false;
   toggle.setAttribute("aria-expanded", "true");
   requestAnimationFrame(() => {
     menu.classList.add("open");
@@ -50,6 +51,7 @@ function openMenu(focusFirst) {
 function closeMenu(returnFocus) {
   if (toggle.getAttribute("aria-expanded") !== "true") return;
   window.clearTimeout(closeTimer);
+  menu.inert = true;
   menu.classList.remove("open");
   toggle.setAttribute("aria-expanded", "false");
   highlight(null);
@@ -115,6 +117,7 @@ async function showStars() {
     const response = await fetch(REPO_API, { headers: { Accept: "application/vnd.github+json" } });
     if (!response.ok) throw new Error(`GitHub answered ${response.status}`);
     const { stargazers_count: count } = await response.json();
+    if (!Number.isSafeInteger(count) || count < 0) throw new Error("GitHub sent no star count");
     stars.querySelector(".count").textContent = shortCount(count);
     stars.parentElement.setAttribute("aria-label", `GitHub, ${count} stars`);
     stars.hidden = false;
