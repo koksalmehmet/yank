@@ -570,7 +570,7 @@ class SyncEngine(
         serverEndedAccount = false
         val oldAccountId = vault.activeAccountIdHex()
         activeOutgoingPairing = null
-        vault.clearAccount()
+        vault.clearAccount(dropRequestHeaders = true)
         if (oldAccountId != null) {
             withContext(Dispatchers.IO) {
                 val staged = stagedUploadDao.getForAccount(oldAccountId)
@@ -590,6 +590,34 @@ class SyncEngine(
         WorkManager.getInstance(context).cancelUniqueWork(PERIODIC_WORK_NAME)
         _state.value = SyncUiState(webClientAddress = vault.loadWebClientAddress())
         revokeCancelled?.let { throw it }
+    }
+
+    fun requestHeaderNames(rawAddress: String): List<String> = visibleRequestHeaders(rawAddress).map { it.name }
+
+    fun requestHeaderAt(rawAddress: String, index: Int): SyncRequestHeader? =
+        visibleRequestHeaders(rawAddress).getOrNull(index)
+
+    fun addRequestHeader(rawAddress: String, name: String, value: String) {
+        val address = canonicalHeaderAddress(rawAddress)
+        val headers = draftRequestHeaders(address)
+        headers.add(SyncRequestHeader(name.trim(), value))
+        commitRequestHeaders(address, headers)
+    }
+
+    fun replaceRequestHeader(rawAddress: String, index: Int, name: String, value: String) {
+        val address = canonicalHeaderAddress(rawAddress)
+        val headers = draftRequestHeaders(address)
+        if (index !in headers.indices) throw IllegalArgumentException("That header is no longer there.")
+        headers[index] = SyncRequestHeader(name.trim(), value)
+        commitRequestHeaders(address, headers)
+    }
+
+    fun removeRequestHeader(rawAddress: String, index: Int) {
+        val address = canonicalHeaderAddress(rawAddress)
+        val headers = draftRequestHeaders(address)
+        if (index !in headers.indices) return
+        headers.removeAt(index)
+        commitRequestHeaders(address, headers)
     }
 
     fun updateWebClientAddress(raw: String): String? {
@@ -3204,6 +3232,31 @@ class SyncEngine(
             errorMessage = syncFailureMessage(error),
             pendingRecoveryKey = SyncCrypto.encodeRecoveryKey(keys.seed),
         )
+    }
+
+    private fun visibleRequestHeaders(rawAddress: String): List<SyncRequestHeader> {
+        val address = runCatching { canonicalHeaderAddress(rawAddress) }.getOrNull() ?: return emptyList()
+        return draftRequestHeaders(address)
+    }
+
+    private fun draftRequestHeaders(address: String): MutableList<SyncRequestHeader> {
+        val stored = vault.loadRequestHeaders() ?: return mutableListOf()
+        if (stored.first != address) return mutableListOf()
+        return stored.second.toMutableList()
+    }
+
+    private fun canonicalHeaderAddress(rawAddress: String): String {
+        val address = parseAddress(rawAddress).canonical
+        val connected = vault.loadConfig()?.serverAddress
+        if (connected != null && connected != address) {
+            throw IllegalArgumentException("Disconnect before changing server headers.")
+        }
+        return address
+    }
+
+    private fun commitRequestHeaders(address: String, headers: List<SyncRequestHeader>) {
+        SyncRequestHeaders.validate(headers)
+        if (headers.isEmpty()) vault.clearRequestHeaders() else vault.saveRequestHeaders(address, headers)
     }
 
     private fun syncFailureMessage(error: Exception): String = when (error) {

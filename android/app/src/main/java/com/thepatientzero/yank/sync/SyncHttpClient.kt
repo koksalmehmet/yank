@@ -18,9 +18,12 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
@@ -28,8 +31,10 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
 import java.net.URLEncoder
+import java.util.Locale
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.coroutineContext
@@ -176,7 +181,7 @@ class SyncHttpClient(
             body = null,
         )
         ensureOk(response.status, response.body)
-        return json.decodeFromString(ServerInfo.serializer(), String(response.body, Charsets.UTF_8))
+        return decodeJson(ServerInfo.serializer(), response.body)
     }
 
     suspend fun createAccount(
@@ -256,7 +261,7 @@ class SyncHttpClient(
             keys = keys,
         )
         ensureOk(response.status, response.body)
-        return json.decodeFromString(RemoteRecord.serializer(), String(response.body, Charsets.UTF_8))
+        return decodeJson(RemoteRecord.serializer(), response.body)
     }
 
     suspend fun listRecords(
@@ -279,7 +284,7 @@ class SyncHttpClient(
             query = query.removePrefix("?"),
         )
         ensureOk(response.status, response.body)
-        return json.decodeFromString(RecordInventoryPage.serializer(), String(response.body, Charsets.UTF_8))
+        return decodeJson(RecordInventoryPage.serializer(), response.body)
     }
 
     suspend fun putRecord(
@@ -309,7 +314,7 @@ class SyncHttpClient(
             body = ciphertext,
         )
         ensureOk(response.status, response.body)
-        return json.decodeFromString(PutRecordResponse.serializer(), String(response.body, Charsets.UTF_8)).position
+        return decodeJson(PutRecordResponse.serializer(), response.body).position
     }
 
     suspend fun getChanges(
@@ -328,7 +333,7 @@ class SyncHttpClient(
             readTimeoutMs = (waitSeconds + 15) * 1000,
         )
         ensureOk(response.status, response.body)
-        return json.decodeFromString(ChangePage.serializer(), String(response.body, Charsets.UTF_8))
+        return decodeJson(ChangePage.serializer(), response.body)
     }
 
     suspend fun uploadFile(
@@ -362,6 +367,9 @@ class SyncHttpClient(
                 val status = connection.responseCode
                 val stream = if (status in 200..399) connection.inputStream else connection.errorStream
                 val body = stream?.use { readBounded(it, MAX_ERROR_BODY_BYTES) } ?: ByteArray(0)
+                if (isHtmlContentType(connection.contentType) || bodyLooksLikeHtml(body)) {
+                    throw IOException(UNREACHABLE)
+                }
                 if (status != 200 && status != 201) throw parseError(status, body)
             } finally {
                 connection.disconnect()
@@ -389,6 +397,7 @@ class SyncHttpClient(
                     val errorBody = connection.errorStream?.use { readBounded(it, MAX_ERROR_BODY_BYTES) } ?: ByteArray(0)
                     throw parseError(status, errorBody)
                 }
+                if (isHtmlContentType(connection.contentType)) throw IOException(UNREACHABLE)
                 val declaredLength = connection.contentLengthLong
                 if (declaredLength > maxBytes) {
                     throw SyncHttpException(statusCode = 413, errorCode = "too-large")
@@ -456,7 +465,7 @@ class SyncHttpClient(
             query = query.removePrefix("?"),
         )
         ensureOk(response.status, response.body)
-        return json.decodeFromString(InboxPage.serializer(), String(response.body, Charsets.UTF_8))
+        return decodeJson(InboxPage.serializer(), response.body)
     }
 
     suspend fun deleteInboxItem(serverAddress: String, keys: AccountKeys, itemIdHex: String) {
@@ -477,7 +486,7 @@ class SyncHttpClient(
             keys = keys,
         )
         ensureOk(response.status, response.body)
-        return json.decodeFromString(InboxTokenListResponse.serializer(), String(response.body, Charsets.UTF_8)).tokens
+        return decodeJson(InboxTokenListResponse.serializer(), response.body).tokens
     }
 
     suspend fun createInboxToken(
@@ -497,7 +506,7 @@ class SyncHttpClient(
             body = payload,
         )
         if (response.status != 200 && response.status != 201) throw parseError(response.status, response.body)
-        return json.decodeFromString(CreatedInboxTokenResponse.serializer(), String(response.body, Charsets.UTF_8))
+        return decodeJson(CreatedInboxTokenResponse.serializer(), response.body)
     }
 
     suspend fun deleteInboxToken(serverAddress: String, keys: AccountKeys, tokenIdHex: String) {
@@ -543,7 +552,7 @@ class SyncHttpClient(
             body = payload,
         )
         ensureOk(response.status, response.body)
-        val parsed = json.decodeFromString(PairingFetchResponse.serializer(), String(response.body, Charsets.UTF_8))
+        val parsed = decodeJson(PairingFetchResponse.serializer(), response.body)
         return parsed.messages.map { SyncCrypto.base64UrlDecode(it) }
     }
 
@@ -654,9 +663,9 @@ class SyncHttpClient(
         requirePath(path)
         val token = tokenFor(serverAddress, keys, rejected = null)
         var response = sendAccount(method, serverAddress, path, query, token, extraHeaders, body, readTimeoutMs)
-        if (response.status == 401) {
-            val code = responseError(response.body)
-            if (code != "oidc-required" && code != "invalid_dpop_proof") {
+        if (response.status == 401 && !isGatewayResponse(response.status, response.body)) {
+            val code = yankErrorCode(response.body)
+            if (code != null && code != "oidc-required" && code != "invalid_dpop_proof") {
                 val next = tokenFor(serverAddress, keys, rejected = token)
                 if (next != token) {
                     response = sendAccount(method, serverAddress, path, query, next, extraHeaders, body, readTimeoutMs)
@@ -832,9 +841,11 @@ class SyncHttpClient(
         )
         if (challenge.status != 200) throw parseError(challenge.status, challenge.body)
         val parsed = try {
-            json.decodeFromString(OauthChallengeBody.serializer(), String(challenge.body, Charsets.UTF_8))
+            decodeJson(OauthChallengeBody.serializer(), challenge.body)
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (error: IOException) {
+            throw error
         } catch (error: Exception) {
             throw SyncHttpException(challenge.status, "bad-response")
         }
@@ -1003,9 +1014,11 @@ class SyncHttpClient(
         generation: Long,
     ): StoredGrant {
         val parsed = try {
-            json.decodeFromString(OauthTokenBody.serializer(), String(body, Charsets.UTF_8))
+            decodeJson(OauthTokenBody.serializer(), body)
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (error: IOException) {
+            throw error
         } catch (error: Exception) {
             throw SyncHttpException(200, "bad-response")
         }
@@ -1169,19 +1182,81 @@ class SyncHttpClient(
         if (status !in 200..299) throw parseError(status, body)
     }
 
-    private fun parseError(status: Int, body: ByteArray): SyncHttpException {
+    private fun <T> decodeJson(deserializer: DeserializationStrategy<T>, body: ByteArray): T {
+        if (bodyLooksLikeHtml(body)) throw IOException(UNREACHABLE)
+        return json.decodeFromString(deserializer, String(body, Charsets.UTF_8))
+    }
+
+    private fun parseError(status: Int, body: ByteArray): IOException {
+        if (isGatewayResponse(status, body)) return IOException(UNREACHABLE)
         val parsed = try {
             json.decodeFromString(ErrorBody.serializer(), String(body, Charsets.UTF_8))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (error: Exception) {
-            Log.w(TAG, "Non-JSON error response (HTTP $status): ${error.message}")
-            null
+            Log.w(TAG, "Non-JSON error response (HTTP $status)")
+            return SyncHttpException(statusCode = status, errorCode = "http-$status")
         }
         return SyncHttpException(
             statusCode = status,
-            errorCode = parsed?.error ?: "http-$status",
-            conflictRecord = parsed?.record,
-            movedSuccessor = parsed?.successor,
+            errorCode = parsed.error,
+            conflictRecord = parsed.record,
+            movedSuccessor = parsed.successor,
         )
+    }
+
+    private fun isGatewayResponse(status: Int, body: ByteArray): Boolean {
+        if (bodyLooksLikeHtml(body) || status in 300..399) return true
+        if (status != 401 && status != 403) return false
+        val code = yankErrorCode(body) ?: return true
+        return code !in YANK_AUTH_ERRORS
+    }
+
+    private fun yankErrorCode(body: ByteArray): String? {
+        if (body.isEmpty() || bodyLooksLikeHtml(body)) return null
+        val obj = try {
+            json.parseToJsonElement(String(body, Charsets.UTF_8)) as? JsonObject
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return null
+        } ?: return null
+        val primitive = obj["error"] as? JsonPrimitive ?: return null
+        if (!primitive.isString) return null
+        val code = primitive.content
+        if (code.isEmpty()) return null
+        return code
+    }
+
+    private fun isHtmlContentType(contentType: String?): Boolean {
+        val mediaType = contentType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT) ?: return false
+        return mediaType == "text/html" || mediaType == "application/xhtml+xml"
+    }
+
+    private fun bodyLooksLikeHtml(body: ByteArray): Boolean {
+        var start = 0
+        if (
+            body.size >= 3 &&
+            body[0] == 0xEF.toByte() &&
+            body[1] == 0xBB.toByte() &&
+            body[2] == 0xBF.toByte()
+        ) {
+            start = 3
+        }
+        while (start < body.size) {
+            val b = body[start]
+            if (b != ' '.code.toByte() && b != '\t'.code.toByte() && b != '\n'.code.toByte() && b != '\r'.code.toByte()) {
+                break
+            }
+            start++
+        }
+        val end = minOf(body.size, start + HTML_SNIFF_BYTES)
+        if (start >= end || body[start] != '<'.code.toByte()) return false
+        val sample = String(body.copyOfRange(start, end), Charsets.ISO_8859_1).lowercase(Locale.ROOT)
+        return sample.startsWith("<!doctype html") ||
+            sample.startsWith("<html") ||
+            sample.startsWith("<head") ||
+            sample.startsWith("<body")
     }
 
     private fun openConnection(
@@ -1191,14 +1266,65 @@ class SyncHttpClient(
         readTimeoutMs: Int,
         connectTimeoutMs: Int = DEFAULT_CONNECT_TIMEOUT_MS,
     ): HttpURLConnection {
-        return (URL(url).openConnection() as HttpURLConnection).apply {
+        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = method
             instanceFollowRedirects = false
             connectTimeout = connectTimeoutMs
             readTimeout = readTimeoutMs
             useCaches = false
-            for ((k, v) in headers) setRequestProperty(k, v)
         }
+        applyConfiguredHeaders(connection, url, headers.keys)
+        for ((name, value) in headers) connection.setRequestProperty(name, value)
+        return connection
+    }
+
+    private fun applyConfiguredHeaders(
+        connection: HttpURLConnection,
+        url: String,
+        protocolHeaders: Set<String>,
+    ) {
+        val stored = try {
+            vault.loadRequestHeaders()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w(TAG, "Could not read request headers")
+            return
+        } ?: return
+        if (!requestMatchesServer(url, stored.first)) return
+        val taken = protocolHeaders.mapTo(HashSet()) { it.lowercase(Locale.ROOT) }
+        var sent = 0
+        for (header in stored.second) {
+            if (sent >= SyncRequestHeaders.MAX_COUNT) break
+            if (!SyncRequestHeaders.canSend(header)) continue
+            if (header.name.lowercase(Locale.ROOT) in taken) continue
+            connection.addRequestProperty(header.name, header.value)
+            sent++
+        }
+    }
+
+    private fun requestMatchesServer(requestUrl: String, serverAddress: String): Boolean {
+        val request = originKey(requestUrl) ?: return false
+        val server = originKey(serverAddress) ?: return false
+        return request == server
+    }
+
+    private fun originKey(raw: String): String? {
+        val uri = try {
+            URI(raw)
+        } catch (_: Exception) {
+            return null
+        }
+        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
+        if (scheme != "https" && scheme != "http") return null
+        val host = uri.host?.lowercase(Locale.ROOT) ?: return null
+        if (host.isEmpty()) return null
+        val port = when {
+            uri.port != -1 -> uri.port
+            scheme == "https" -> 443
+            else -> 80
+        }
+        return "$scheme://$host:$port"
     }
 
     private suspend fun execute(
@@ -1224,6 +1350,9 @@ class SyncHttpClient(
             val stream = if (status in 200..399) connection.inputStream else connection.errorStream
             val limit = if (status in 200..399) maxResponseBytes else MAX_ERROR_BODY_BYTES
             val responseBytes = stream?.use { readBounded(it, limit) } ?: ByteArray(0)
+            if (isHtmlContentType(connection.contentType) || bodyLooksLikeHtml(responseBytes)) {
+                throw IOException(UNREACHABLE)
+            }
             val nonce = connection.getHeaderField("DPoP-Nonce")
             val retryAfter = connection.getHeaderField("Retry-After")
             RawHttp(status, responseBytes, nonce, retryAfter)
@@ -1264,6 +1393,14 @@ class SyncHttpClient(
         private const val FORM_CONTENT_TYPE = "application/x-www-form-urlencoded"
         private const val AUTHORITY_GRANT = "urn:yank:params:oauth:grant-type:authority"
         private const val FORM_HEX = "0123456789ABCDEF"
+        private const val UNREACHABLE = "Can't reach the server"
+        private const val HTML_SNIFF_BYTES = 128
+        private val YANK_AUTH_ERRORS = setOf(
+            "unauthorized",
+            "invalid_dpop_proof",
+            "oidc-required",
+            "forbidden",
+        )
 
         private fun escapeJsonString(text: String): String {
             val sb = StringBuilder(text.length + 2)

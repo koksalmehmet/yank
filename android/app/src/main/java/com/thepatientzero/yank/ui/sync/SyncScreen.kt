@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -64,8 +65,15 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.password
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
@@ -78,6 +86,7 @@ import com.thepatientzero.yank.sync.PairingExpiredException
 import com.thepatientzero.yank.sync.PairingOffer
 import com.thepatientzero.yank.sync.PairingRequestState
 import com.thepatientzero.yank.sync.SyncEngine
+import com.thepatientzero.yank.sync.SyncRequestHeaders
 import com.thepatientzero.yank.sync.SyncUiState
 import kotlinx.coroutines.flow.flowOf
 import com.thepatientzero.yank.ui.theme.LocalHapticsEnabled
@@ -132,6 +141,9 @@ fun SyncScreen(
     var offerExpired by remember { mutableStateOf(false) }
     var showRecoverySheet by remember { mutableStateOf(false) }
     var showDisconnectConfirm by remember { mutableStateOf(false) }
+    val headerAddress = if (syncState.connected) syncState.serverAddress else serverAddress
+    var headerNames by remember { mutableStateOf(syncEngine.requestHeaderNames(headerAddress)) }
+    var headerDialog by remember { mutableStateOf<HeaderDialog?>(null) }
 
     val unimportedLocalClips by remember(syncState.connected, syncState.accountIdHex) {
         if (syncState.connected && syncState.accountIdHex.isNotEmpty()) {
@@ -146,7 +158,13 @@ fun SyncScreen(
     var showNewTokenDialog by remember { mutableStateOf(false) }
     var createdTokenValue by remember { mutableStateOf<String?>(null) }
 
+    LaunchedEffect(headerAddress) {
+        headerNames = syncEngine.requestHeaderNames(headerAddress)
+    }
+
     LaunchedEffect(syncState.connected) {
+        headerDialog = null
+        headerNames = syncEngine.requestHeaderNames(headerAddress)
         if (syncState.connected) {
             syncEngine.loadPersistedDevices()
             try {
@@ -306,6 +324,15 @@ fun SyncScreen(
                             placeholder = { Text("https://sync.example.com") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
+                        )
+
+                        RequestHeadersSection(
+                            names = headerNames,
+                            address = headerAddress,
+                            syncEngine = syncEngine,
+                            horizontalPadding = 0.dp,
+                            onChanged = { headerNames = it },
+                            onOpenDialog = { headerDialog = HeaderDialog(it) },
                         )
 
                         when (mode) {
@@ -528,6 +555,19 @@ fun SyncScreen(
                             )
                         }
                     }
+                }
+
+                item { HorizontalDivider(thickness = 0.5.dp, color = yankColors.hairline) }
+
+                item {
+                    RequestHeadersSection(
+                        names = headerNames,
+                        address = headerAddress,
+                        syncEngine = syncEngine,
+                        horizontalPadding = 16.dp,
+                        onChanged = { headerNames = it },
+                        onOpenDialog = { headerDialog = HeaderDialog(it) },
+                    )
                 }
 
                 item { HorizontalDivider(thickness = 0.5.dp, color = yankColors.hairline) }
@@ -929,6 +969,182 @@ fun SyncScreen(
             },
         )
     }
+
+    val openHeaderDialog = headerDialog
+    if (openHeaderDialog != null) {
+        RequestHeaderDialog(
+            index = openHeaderDialog.index,
+            address = headerAddress,
+            syncEngine = syncEngine,
+            onSaved = {
+                headerNames = syncEngine.requestHeaderNames(headerAddress)
+                headerDialog = null
+            },
+            onDismiss = { headerDialog = null },
+        )
+    }
+}
+
+@Composable
+private fun RequestHeadersSection(
+    names: List<String>,
+    address: String,
+    syncEngine: SyncEngine,
+    horizontalPadding: Dp,
+    onChanged: (List<String>) -> Unit,
+    onOpenDialog: (Int?) -> Unit,
+) {
+    val yankColors = LocalYankColors.current
+    var removeError by remember(address) { mutableStateOf<String?>(null) }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = horizontalPadding),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "Headers",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = yankColors.accentForeground,
+            )
+            TextButton(
+                enabled = address.isNotBlank() && names.size < SyncRequestHeaders.MAX_COUNT,
+                onClick = { onOpenDialog(null) },
+            ) {
+                Text("Add")
+            }
+        }
+        names.forEachIndexed { index, name ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = name,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                IconButton(onClick = { onOpenDialog(index) }) {
+                    Icon(Icons.Outlined.Edit, contentDescription = "Edit header")
+                }
+                IconButton(
+                    onClick = {
+                        removeError = runCatching { syncEngine.removeRequestHeader(address, index) }
+                            .exceptionOrNull()
+                            ?.let { it.message ?: "Could not remove that header." }
+                        onChanged(syncEngine.requestHeaderNames(address))
+                    },
+                ) {
+                    Icon(
+                        Icons.Outlined.Delete,
+                        contentDescription = "Remove header",
+                        tint = yankColors.danger,
+                    )
+                }
+            }
+        }
+        Text(
+            text = "Sent with every request to this server.",
+            fontSize = 13.sp,
+            color = yankColors.secondaryInk,
+        )
+        removeError?.let {
+            Text(text = it, fontSize = 13.sp, color = yankColors.danger)
+        }
+    }
+}
+
+private class HeaderDialog(val index: Int?)
+
+@Composable
+private fun RequestHeaderDialog(
+    index: Int?,
+    address: String,
+    syncEngine: SyncEngine,
+    onSaved: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val yankColors = LocalYankColors.current
+    var name by remember(index) {
+        mutableStateOf(index?.let { syncEngine.requestHeaderAt(address, it) }?.name.orEmpty())
+    }
+    var value by remember(index) {
+        mutableStateOf(index?.let { syncEngine.requestHeaderAt(address, it) }?.value.orEmpty())
+    }
+    var errorText by remember(index) { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+        title = { Text(if (index == null) "Add header" else "Edit header") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = {
+                        name = it
+                        errorText = null
+                    },
+                    label = { Text("Name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = value,
+                    onValueChange = {
+                        value = it
+                        errorText = null
+                    },
+                    label = { Text("Value") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { password() },
+                )
+                if (errorText != null) {
+                    Text(
+                        text = errorText.orEmpty(),
+                        color = yankColors.danger,
+                        fontSize = 13.sp,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = name.isNotBlank(),
+                onClick = {
+                    val failure = runCatching {
+                        if (index == null) {
+                            syncEngine.addRequestHeader(address, name, value)
+                        } else {
+                            syncEngine.replaceRequestHeader(address, index, name, value)
+                        }
+                    }.exceptionOrNull()
+                    if (failure == null) {
+                        onSaved()
+                    } else {
+                        errorText = failure.message ?: "Could not save that header."
+                    }
+                },
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        },
+    )
 }
 
 @Composable

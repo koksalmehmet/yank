@@ -9,6 +9,8 @@ import android.security.keystore.KeyProperties
 import android.util.Log
 import com.thepatientzero.yank.sync.AccountKeys
 import com.thepatientzero.yank.sync.SyncCrypto
+import com.thepatientzero.yank.sync.SyncRequestHeader
+import com.thepatientzero.yank.sync.SyncRequestHeaders
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
@@ -334,10 +336,63 @@ class SyncSeedVault(context: Context) {
         }
     }
 
-    fun clearAccount() {
+    fun loadRequestHeaders(): Pair<String, List<SyncRequestHeader>>? {
+        synchronized(grantLock) {
+            val sealed = prefs.getString(KEY_REQUEST_HEADERS, null) ?: return null
+            val plain = try {
+                unsealBytes(SyncCrypto.base64UrlDecode(sealed))
+            } catch (error: Exception) {
+                Log.w(TAG, "Could not open stored request headers")
+                return null
+            }
+            try {
+                val stored = json.decodeFromString(
+                    StoredRequestHeaders.serializer(),
+                    String(plain, Charsets.UTF_8),
+                )
+                val usable = stored.serverAddress.isNotEmpty() &&
+                    stored.headers.size <= SyncRequestHeaders.MAX_COUNT &&
+                    stored.headers.all(SyncRequestHeaders::canSend)
+                if (!usable) {
+                    prefs.edit().remove(KEY_REQUEST_HEADERS).commit()
+                    return null
+                }
+                return stored.serverAddress to stored.headers
+            } catch (error: Exception) {
+                Log.w(TAG, "Ignoring malformed request headers")
+                prefs.edit().remove(KEY_REQUEST_HEADERS).commit()
+                return null
+            } finally {
+                plain.fill(0)
+            }
+        }
+    }
+
+    fun saveRequestHeaders(serverAddress: String, headers: List<SyncRequestHeader>) {
+        val plain = json.encodeToString(
+            StoredRequestHeaders.serializer(),
+            StoredRequestHeaders(serverAddress, headers),
+        ).toByteArray(Charsets.UTF_8)
+        try {
+            val sealed = SyncCrypto.base64UrlEncode(sealBytes(plain))
+            synchronized(grantLock) {
+                prefs.edit().putString(KEY_REQUEST_HEADERS, sealed).commit()
+            }
+        } finally {
+            plain.fill(0)
+        }
+    }
+
+    fun clearRequestHeaders() {
+        synchronized(grantLock) {
+            prefs.edit().remove(KEY_REQUEST_HEADERS).commit()
+        }
+    }
+
+    fun clearAccount(dropRequestHeaders: Boolean = false) {
         synchronized(grantLock) {
             accountGeneration.incrementAndGet()
-            prefs.edit()
+            val editor = prefs.edit()
                 .remove(KEY_SERVER_ADDRESS)
                 .remove(KEY_SEALED_SEED)
                 .remove(KEY_BOOKMARK)
@@ -355,7 +410,8 @@ class SyncSeedVault(context: Context) {
                 .remove(KEY_PENDING_CLEAR_HISTORY_MS)
                 .remove(KEY_CLAIMED_PAIRING_CODES)
                 .remove(KEY_GRANTS)
-                .commit()
+            if (dropRequestHeaders) editor.remove(KEY_REQUEST_HEADERS)
+            editor.commit()
         }
     }
 
@@ -441,5 +497,12 @@ class SyncSeedVault(context: Context) {
         private const val KEY_PENDING_CLEAR_HISTORY_MS = "pending_clear_history_ms"
         private const val KEY_CLAIMED_PAIRING_CODES = "claimed_pairing_codes"
         private const val KEY_GRANTS = "grants"
+        private const val KEY_REQUEST_HEADERS = "request_headers"
     }
 }
+
+@Serializable
+private class StoredRequestHeaders(
+    val serverAddress: String,
+    val headers: List<SyncRequestHeader>,
+)
