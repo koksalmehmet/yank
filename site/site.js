@@ -28,6 +28,7 @@ mine.parentElement.hidden = true;
 const shown = options.filter((option) => option !== mine);
 
 function highlight(option) {
+  for (const each of options) each.classList.toggle("on", each === option);
   menuList.style.setProperty("--o", option ? "1" : "0");
   if (!option) return;
   menuList.style.setProperty("--y", `${option.parentElement.offsetTop}px`);
@@ -47,7 +48,8 @@ function openMenu(focusFirst) {
 }
 
 function closeMenu(returnFocus) {
-  if (menu.hidden) return;
+  if (toggle.getAttribute("aria-expanded") !== "true") return;
+  window.clearTimeout(closeTimer);
   menu.classList.remove("open");
   toggle.setAttribute("aria-expanded", "false");
   highlight(null);
@@ -70,13 +72,16 @@ toggle.addEventListener("keydown", (event) => {
 menuList.addEventListener("pointerover", (event) => highlight(event.target.closest("a")));
 menuList.addEventListener("pointerleave", () => highlight(menu.contains(document.activeElement) ? document.activeElement : null));
 menu.addEventListener("focusin", (event) => highlight(event.target.closest("a")));
+menu.addEventListener("focusout", (event) => {
+  if (!menu.contains(event.relatedTarget)) highlight(null);
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || toggle.getAttribute("aria-expanded") !== "true") return;
+  event.preventDefault();
+  closeMenu(true);
+});
 menu.addEventListener("keydown", (event) => {
   const index = shown.indexOf(document.activeElement);
-  if (event.key === "Escape") {
-    event.preventDefault();
-    closeMenu(true);
-    return;
-  }
   const moves = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: shown.length - 1 };
   if (!(event.key in moves)) return;
   event.preventDefault();

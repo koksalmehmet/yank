@@ -17,7 +17,9 @@
   --raised: #FCF9F4;
   --popover-shadow: 0 10px 28px rgba(26, 25, 22, 0.14);
   --ease: cubic-bezier(0.23, 1, 0.32, 1);
-  --focus-ring: 0 0 0 2px rgba(251, 191, 36, 0.55);
+  --focus: #826312;
+  --focus-ring: 0 0 0 2px var(--surface), 0 0 0 4px var(--focus);
+  --secondary-selected: #5C554B;
   --edge: max(24px, calc((100vw - 1200px) / 2));
   --row: 44px;
   --s2: 8px;
@@ -36,6 +38,8 @@
     --brand-arrow: #FBBF24;
     --wordmark-dot: #FBBF24;
     --selection: rgba(251, 191, 36, 0.20);
+    --focus: #FBBF24;
+    --secondary-selected: #BDB5AB;
     --amber-pill: rgba(251, 191, 36, 0.18);
     --raised: #232220;
     --popover-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
@@ -43,6 +47,7 @@
 }
 
 html { background: var(--surface); color: var(--ink); overflow-x: clip; }
+[hidden] { display: none !important; }
 body {
   margin: 0;
   min-height: 100vh;
@@ -56,7 +61,7 @@ body {
 
 a { color: inherit; text-decoration: none; }
 a:hover { text-decoration: underline; text-underline-offset: 3px; }
-a:focus-visible { outline: none; box-shadow: var(--focus-ring); border-radius: 4px; }
+a:focus-visible { outline: 2px solid transparent; box-shadow: var(--focus-ring); border-radius: 4px; }
 
 .top {
   display: flex;
@@ -126,7 +131,7 @@ h1 {
 }
 .split > *:hover { background: var(--amber-hover); text-decoration: none; }
 .split > *:active { transform: translateY(1px); }
-.split > *:focus-visible { outline: none; box-shadow: var(--focus-ring); position: relative; z-index: 1; }
+.split > *:focus-visible { outline: 2px solid transparent; box-shadow: var(--focus-ring); position: relative; z-index: 1; }
 .primary { gap: var(--s2); padding: 0 18px 0 var(--s3); border-radius: 8px 0 0 8px; font-weight: 600; }
 .more { justify-content: center; width: 40px; padding: 0; border-left: 1px solid var(--amber-split) !important; border-radius: 0 8px 8px 0; }
 .more svg { transition: transform 160ms var(--ease); }
@@ -176,7 +181,8 @@ h1 {
   border-radius: 6px;
 }
 .menu a:hover { text-decoration: none; }
-.menu a:focus-visible { box-shadow: inset var(--focus-ring); }
+.menu a:focus-visible { box-shadow: inset 0 0 0 2px var(--focus); }
+.menu a.on .req, .menu a.on .act, .menu a.on svg { color: var(--secondary-selected); }
 .menu svg { grid-area: icon; color: var(--secondary); }
 .menu .name { grid-area: name; }
 .menu .req { grid-area: req; }
@@ -208,10 +214,11 @@ h1 {
   font: 600 15px/1 ui-serif, "New York", Georgia, serif;
   opacity: 0;
   transform: translate(-50%, 8px) scale(0.96);
-  transition: opacity 160ms var(--ease), transform 160ms var(--ease);
+  visibility: hidden;
+  transition: opacity 160ms var(--ease), transform 160ms var(--ease), visibility 0s linear 160ms;
   pointer-events: none;
 }
-.toast.show { opacity: 1; transform: translate(-50%, 0) scale(1); }
+.toast.show { opacity: 1; transform: translate(-50%, 0) scale(1); visibility: visible; transition-delay: 0s; }
 
 @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
 @keyframes slide { from { opacity: 0; transform: translateX(32px); } }
