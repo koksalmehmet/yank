@@ -5,10 +5,9 @@ import AppKit
 import SwiftUI
 
 struct YankSettingsView: View {
-    /// Matches the grouped form's own section inset, so the title, the groups and the Tools page share one edge.
     private static let paneInset = Space.xxl
-    /// Gives every sidebar symbol the same box, so the place names share one left edge.
     private static let placeIconWidth: CGFloat = 18
+    private static let titleGap = Space.md
 
     let model: YankWindowModel
     let sync: YankSyncState
@@ -27,7 +26,7 @@ struct YankSettingsView: View {
         HStack(spacing: 0) {
             sidebar
             Rectangle().fill(Color.yankHairline).frame(width: Hairline.width)
-            VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: Self.titleGap) {
                 Text(navigation.place.title)
                     .font(.system(size: TypeScale.input, weight: .semibold))
                     .padding(.horizontal, Self.paneInset)
@@ -382,20 +381,23 @@ struct YankSettingsView: View {
 
     @ViewBuilder
     private var about: some View {
-        VStack(alignment: .leading, spacing: Space.xxs) {
-            YankWordmark(size: LauncherLayout.fieldType)
-                .tint(AppTheme.active.foreground)
-            if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
-                Text("Version \(version)")
-                    .font(.system(size: TypeScale.body))
-                    .foregroundStyle(.secondary)
+        Section {
+            SettingsUpdatesRow()
+        } header: {
+            VStack(alignment: .leading, spacing: Space.xxs) {
+                YankWordmark(size: LauncherLayout.fieldType)
+                    .tint(AppTheme.active.foreground)
+                if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+                    Text("Version \(version)")
+                        .font(.system(size: TypeScale.body))
+                        .foregroundStyle(.secondary)
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(highlightedRow == LauncherSetting.about.rawValue ? AppTheme.active.selectionFill : .clear,
+                        in: RoundedRectangle(cornerRadius: Radius.md))
+            .id(LauncherSetting.about.rawValue)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(highlightedRow == LauncherSetting.about.rawValue ? AppTheme.active.selectionFill : .clear,
-                    in: RoundedRectangle(cornerRadius: Radius.md))
-        .id(LauncherSetting.about.rawValue)
-        YankSettingsGroup { SettingsUpdatesRow() }
         YankSettingsGroup {
             YankSettingsRow("privacy", title: "Privacy Policy") { Link("Open", destination: YankLinks.privacyPolicy) }
             aboutLink("Report an Issue", "https://github.com/koksalmehmet/yank/issues/new")
