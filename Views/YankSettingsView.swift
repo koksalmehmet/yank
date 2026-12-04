@@ -5,6 +5,11 @@ import AppKit
 import SwiftUI
 
 struct YankSettingsView: View {
+    /// Matches the grouped form's own section inset, so the title, the groups and the Tools page share one edge.
+    private static let paneInset = Space.xxl
+    /// Gives every sidebar symbol the same box, so the place names share one left edge.
+    private static let placeIconWidth: CGFloat = 18
+
     let model: YankWindowModel
     let sync: YankSyncState
     @FocusState private var searchFocused: Bool
@@ -22,14 +27,14 @@ struct YankSettingsView: View {
         HStack(spacing: 0) {
             sidebar
             Rectangle().fill(Color.yankHairline).frame(width: Hairline.width)
-            VStack(alignment: .leading, spacing: Space.xl) {
+            VStack(alignment: .leading, spacing: 0) {
                 Text(navigation.place.title)
                     .font(.system(size: TypeScale.input, weight: .semibold))
-                    .padding(.horizontal, Space.xxxl)
+                    .padding(.horizontal, Self.paneInset)
                     .accessibilityAddTraits(.isHeader)
                 pane
             }
-            .padding(.top, Space.xxxl)
+            .padding(.top, Self.paneInset)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(reduceTransparency ? Color.yankRaised : Color.yankSurface)
         }
@@ -87,7 +92,12 @@ struct YankSettingsView: View {
                             navigation.show(place)
                             searchFocused = false
                         } label: {
-                            Label(place.title, systemImage: place.symbol)
+                            HStack(spacing: Space.md) {
+                                Image(systemName: place.symbol)
+                                    .frame(width: Self.placeIconWidth)
+                                    .accessibilityHidden(true)
+                                Text(place.title)
+                            }
                                 .font(.system(size: TypeScale.body, weight: navigation.place == place ? .semibold : .regular))
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.horizontal, Space.md)
@@ -149,10 +159,10 @@ struct YankSettingsView: View {
         if navigation.place == .sync {
             let setting = navigation.selectedRow.flatMap(LauncherSetting.init(rawValue:))
             YankSyncSettings(state: sync, setting: setting?.name ?? navigation.selectedRow, request: navigation.request)
-                .padding(.horizontal, Space.xxxl)
         } else if navigation.place == .tools {
             YankToolsPage(model: model)
-                .padding(.horizontal, Space.xxxl)
+                .padding(.horizontal, Self.paneInset)
+                .padding(.top, Self.paneInset)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         } else {
             ScrollViewReader { proxy in
@@ -170,7 +180,6 @@ struct YankSettingsView: View {
                 }
                 .formStyle(.grouped)
                 .scrollContentBackground(.hidden)
-                .contentMargins(.horizontal, Space.xxxl, for: .scrollContent)
                 .buttonStyle(.bordered)
                 .id(navigation.place)
                 .task(id: navigation.request) {
@@ -475,7 +484,6 @@ struct YankSettingsRow<Control: View>: View {
             control
         }
         .font(.system(size: TypeScale.body))
-        .frame(minHeight: 40)
         .listRowInsets(EdgeInsets(top: 0, leading: Space.lg, bottom: 0, trailing: Space.lg))
         .listRowBackground(highlighted == id ? AppTheme.active.selectionFill : nil)
         .id(id)

@@ -84,7 +84,6 @@ struct YankSyncSettings: View {
     @ViewBuilder
     func syncRow<Content: View>(_ id: SyncSettingsFocus? = nil, @ViewBuilder content: () -> Content) -> some View {
         let row = content()
-            .frame(minHeight: 40)
             .listRowInsets(EdgeInsets(top: 0, leading: Space.lg, bottom: 0, trailing: Space.lg))
         if let id {
             row.listRowBackground(highlighted == id ? AppTheme.active.selectionFill : nil)

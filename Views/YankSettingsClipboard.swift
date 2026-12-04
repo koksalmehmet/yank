@@ -183,12 +183,13 @@ struct YankSettingsClipboard: View {
                 let step = 10
                 let value = settings.minCaptureLength
                 let label = value == minimum ? "Off" : "\(value.formatted()) characters"
-                Stepper(value: saved(\.minCaptureLength, in: settings), in: minimum...maximum, step: step) {
-                    Text(label)
-                }
-                .fixedSize()
-                .accessibilityLabel(LauncherSetting.short.name)
-                .accessibilityValue(label)
+                Text(label)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                Stepper(LauncherSetting.short.name, value: saved(\.minCaptureLength, in: settings),
+                        in: minimum...maximum, step: step)
+                    .labelsHidden()
+                    .accessibilityValue(label)
             }
             YankSettingsToggle(.forgetPrivateClips, isOn: saved(\.forgetPrivateClips, in: settings))
                 .help("Keep one-time codes and private copies briefly on this Mac.")

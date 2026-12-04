@@ -32,16 +32,20 @@ extension YankSyncSettings {
     var syncSection: some View {
         Section {
             syncRow(.route) {
-                Picker("Sync", selection: Binding(get: { syncRoute }, set: { chooseSyncRoute($0) })) {
-                    ForEach(SyncRoute.allCases, id: \.self) { Text($0.label).tag($0) }
+                HStack(spacing: Space.lg) {
+                    Text("Sync")
+                        .accessibilityHidden(true)
+                    Spacer(minLength: Space.md)
+                    Picker("Sync", selection: Binding(get: { syncRoute }, set: { chooseSyncRoute($0) })) {
+                        ForEach(SyncRoute.allCases, id: \.self) { Text($0.label).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .accessibilityLabel("Sync")
+                    .fixedSize()
+                    .focused($syncFocus, equals: .route)
+                    .disabled(state.syncRouteChanging || syncController?.isBusy == true)
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .accessibilityLabel("Sync")
-                .frame(maxWidth: 296)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .focused($syncFocus, equals: .route)
-                .disabled(state.syncRouteChanging || syncController?.isBusy == true)
             }
         }
         switch syncRoute {
