@@ -57,13 +57,17 @@ extension View {
 }
 
 enum IOSDeviceWords {
-    static var name: String {
+    @MainActor static var name: String {
         UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
     }
 
-    static var thisDevice: String { "This \(name)" }
+    @MainActor static var thisDevice: String { thisDevice(named: name) }
 
-    static var onThisDevice: String { "this \(name)" }
+    @MainActor static var onThisDevice: String { onThisDevice(named: name) }
+
+    static func thisDevice(named deviceName: String) -> String { "This \(deviceName)" }
+
+    static func onThisDevice(named deviceName: String) -> String { "this \(deviceName)" }
 
     static let iCloudSignInPath = "Settings, then your name, then iCloud."
 

@@ -51,7 +51,7 @@ final class ShareViewController: UIViewController {
             case .malformedItem: "couldn't be read"
             case .imageTooLarge: "image too large"
             case .imageWriteFailed: "image couldn't be saved"
-            case .captureQueueFull: "waiting for Yank to open"
+            case .captureQueueFull: "because the queue was full"
             case .textTooLarge: "text too large"
             case .emptyText: "no text"
             case .fileNotSupported: "files aren't saved"
@@ -196,7 +196,13 @@ final class ShareViewController: UIViewController {
         let parts = counts.sorted { $0.key < $1.key }.map { label, count in
             "\(count) \(label)"
         }
-        return "Skipped: \(parts.joined(separator: ". "))."
+        let queueFullCount = failures.filter { ($0.error as? ShareError) == .captureQueueFull }.count
+        let summary = "Skipped: \(parts.joined(separator: ". "))."
+        if queueFullCount > 0 {
+            let noun = queueFullCount == 1 ? "item" : "items"
+            return "\(summary) Open Yank, then share the skipped \(noun) again."
+        }
+        return summary
     }
 
     private func localizedReason(for error: Error) -> String? {

@@ -83,25 +83,13 @@ struct IOSLauncherLibraryView: View {
         }
     }
 
-    private enum NewestClipText {
-        case ready(ClipboardItem)
-        case unavailable
-        case none
+    private var latestTextClip: ClipboardItem? {
+        guard let history else { return nil }
+        return PendingDeletePolicy.visibleItems(history.items, pending: history.pendingDeletion)
+            .filter { $0.type == .text }.max { $0.timestamp < $1.timestamp }
     }
 
-    private var newestClipText: NewestClipText {
-        guard let history else { return .none }
-        let visible = PendingDeletePolicy.visibleItems(history.items, pending: history.pendingDeletion)
-        guard let newest = visible.max(by: { $0.timestamp < $1.timestamp }) else { return .none }
-        if newest.type == .text, !newest.isTruncated { return .ready(newest) }
-        return .unavailable
-    }
-
-    private var clipboardPreview: String? {
-        if let fixtureClipboard { return fixtureClipboard }
-        if case .ready(let clip) = newestClipText { return clip.excerpt }
-        return nil
-    }
+    private var clipboardPreview: String? { fixtureClipboard ?? latestTextClip?.excerpt }
 
     var body: some View {
         let all = entries
@@ -223,7 +211,7 @@ struct IOSLauncherLibraryView: View {
                 if preview != nil {
                     Task {
                         guard let text = await clipboardText() else {
-                            errorMessage = "The newest clip isn't available. Open it from History to copy it."
+                            errorMessage = "Yank couldn’t read the latest text clip."
                             return
                         }
                         editor = LauncherLibraryDraft(kind: .snippet, content: text)
@@ -380,27 +368,16 @@ struct IOSLauncherLibraryView: View {
 
     private func clipboardText() async -> String? {
         if let fixtureClipboard { return fixtureClipboard }
-        guard let history else { return nil }
-        switch newestClipText {
-        case .ready(let clip):
-            return await history.fullText(for: clip)
-        case .unavailable:
-            return nil
-        case .none:
-            return ""
-        }
+        guard let history, let latestTextClip else { return nil }
+        return await history.fullText(for: latestTextClip)
     }
 
     private func copy(_ snippet: LauncherSnippet) async {
         let template = LauncherSnippetTemplate(snippet.text)
         let clipboard: String
-        if template.usesClipboard {
-            if case .unavailable = newestClipText {
-                errorMessage = "The newest clip isn't available. Open it from History to copy it."
-                return
-            }
+        if template.usesClipboard, clipboardPreview != nil {
             guard let text = await clipboardText() else {
-                errorMessage = "The newest clip isn't available. Open it from History to copy it."
+                errorMessage = "Yank couldn’t read the latest text clip."
                 return
             }
             clipboard = text

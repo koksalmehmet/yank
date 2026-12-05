@@ -878,16 +878,18 @@ extension ServerSyncController {
         }
     }
 
-    func confirmRecoveryKey() async {
-        guard let accountID = recoveryKey?.accountID, let coordinator = account?.coordinator else { return }
-        await runAction(returning: (), reportsInterruption: false) { [self] in
+    @discardableResult
+    func confirmRecoveryKey() async -> Bool {
+        guard let accountID = recoveryKey?.accountID, let coordinator = account?.coordinator else { return false }
+        return await runAction(returning: false, reportsInterruption: false) { [self] in
+            guard lifecycle.canRun, !Task.isCancelled else { return false }
             do throws(SyncAccountError) {
                 try await coordinator.confirmRecoveryKey(for: accountID)
             } catch {
                 if lifecycle.canRun, !Task.isCancelled {
                     actionError = "Yank couldn’t save your confirmation. Try again."
                 }
-                return
+                return false
             }
             assignRecoveryKey(nil)
             do throws(SyncAccountError) {
@@ -896,6 +898,7 @@ extension ServerSyncController {
             } catch {
                 if lifecycle.canRun, !Task.isCancelled { reportAccountFailure(error) }
             }
+            return true
         }
     }
 

@@ -611,37 +611,31 @@ struct IOSSyncSettingsPage: View {
     private struct Device: Identifiable {
         let id: Data
         let name: String
-        let platform: SyncDevicePlatform
-
-        let isCurrent: Bool
-
-        var kind: String {
-            if isCurrent { return IOSDeviceWords.name }
-            return IOSDeviceWords.familyLabel(platform)
-        }
+        let kind: String
     }
 
     private var devices: [Device] {
         #if DEBUG
         if let fixtureState = dialog.fixtureState {
             return [
-                Device(id: Data([0]), name: "This Mac", platform: .macOS, isCurrent: false),
-                Device(id: Data([1]), name: "Deniz’s iPhone", platform: .iOS, isCurrent: false),
-                Device(id: Data([2]), name: fixtureState.otherDeviceName, platform: .windows, isCurrent: false)
+                Device(id: Data([0]), name: "This Mac", kind: IOSDeviceWords.familyLabel(.macOS)),
+                Device(id: Data([1]), name: "Deniz’s iPhone", kind: IOSDeviceWords.familyLabel(.iOS)),
+                Device(id: Data([2]), name: fixtureState.otherDeviceName, kind: IOSDeviceWords.familyLabel(.windows))
             ]
         }
         #endif
         guard let server else { return [] }
+        let deviceName = IOSDeviceWords.name
         return server.devices.sorted {
             if $0.id == server.deviceID { return $1.id != server.deviceID }
             if $1.id == server.deviceID { return false }
             return $0.name.value.localizedStandardCompare($1.name.value) == .orderedAscending
         }.map {
-            Device(
+            let isCurrent = $0.id == server.deviceID
+            return Device(
                 id: $0.id,
-                name: $0.id == server.deviceID ? IOSDeviceWords.thisDevice : $0.name.value,
-                platform: $0.platform.value,
-                isCurrent: $0.id == server.deviceID
+                name: isCurrent ? IOSDeviceWords.thisDevice(named: deviceName) : $0.name.value,
+                kind: isCurrent ? deviceName : IOSDeviceWords.familyLabel($0.platform.value)
             )
         }
     }
@@ -884,8 +878,7 @@ struct IOSSyncSettingsPage: View {
             }
         case .recovery:
             Task {
-                await server?.confirmRecoveryKey()
-                if server?.actionError == nil, server?.recoveryKey == nil {
+                if await server?.confirmRecoveryKey() == true {
                     IOSMotion.successFeedback(enabled: settings.hapticsEnabled)
                     AccessibilityNotification.Announcement("Recovery key saved").post()
                 }
@@ -1081,6 +1074,11 @@ struct IOSSyncSettingsPage: View {
             Text("Waiting for notification registration.")
                 .font(.yank(.footnote))
                 .foregroundStyle(.secondary)
+        case .registrationFailed:
+            Text("Notification registration failed, so sent clips can’t arrive.")
+                .font(.yank(.footnote))
+                .foregroundStyle(.secondary)
+            Button("Try Again", action: push.retryDelivery)
         }
     }
 }
