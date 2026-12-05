@@ -25,7 +25,7 @@ fun DrawnTick(
     modifier: Modifier = Modifier,
     size: Dp = 18.dp,
     strokeWidth: Dp = 2.dp,
-    animationKey: Any = Unit,
+    animationKey: Int = 0,
 ) {
     val reduceMotion = LocalReduceMotion.current
     val progress = remember(animationKey) { Animatable(if (reduceMotion) 1f else 0f) }

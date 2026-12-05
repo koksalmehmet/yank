@@ -110,11 +110,20 @@ interface ClipDao {
     @Query("DELETE FROM clips WHERE syncAccountId = :accountId AND deletedAtMs IS NOT NULL")
     suspend fun deleteTombstonesForAccount(accountId: String)
 
-    @Query("SELECT * FROM clips WHERE deletedAtMs IS NULL AND pendingDeleteAtMs IS NULL AND isPinned = 0 AND timestampMs < :cutoffMs")
+    @Query("SELECT * FROM clips WHERE deletedAtMs IS NULL AND pendingDeleteAtMs IS NULL AND isPinned = 0 AND isBookmarked = 0 AND timestampMs < :cutoffMs")
     suspend fun getClipsOlderThan(cutoffMs: Long): List<ClipEntity>
 
-    @Query("DELETE FROM clips WHERE deletedAtMs IS NULL AND pendingDeleteAtMs IS NULL AND isPinned = 0 AND timestampMs < :cutoffMs")
+    @Query("DELETE FROM clips WHERE deletedAtMs IS NULL AND pendingDeleteAtMs IS NULL AND isPinned = 0 AND isBookmarked = 0 AND timestampMs < :cutoffMs")
     suspend fun pruneOlderThan(cutoffMs: Long): Int
+
+    @Query(
+        """
+        SELECT * FROM clips
+        WHERE deletedAtMs IS NULL AND pendingDeleteAtMs IS NULL AND isPinned = 0 AND isBookmarked = 0
+        ORDER BY timestampMs DESC
+        """,
+    )
+    suspend fun getUnprotectedLiveClipsNewestFirst(): List<ClipEntity>
 }
 
 @Dao

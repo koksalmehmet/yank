@@ -3,26 +3,34 @@
 
 package com.thepatientzero.yank.capture
 
-import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.lifecycleScope
 import com.thepatientzero.yank.YankApplication
-import kotlinx.coroutines.CoroutineScope
+import com.thepatientzero.yank.ui.theme.YankTheme
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-class ShareReceiverActivity : Activity() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+class ShareReceiverActivity : ComponentActivity() {
+    private val app: YankApplication get() = requireNotNull(application as? YankApplication)
+    private var failureMessage by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val app = application as YankApplication
         val action = intent?.action
         val mime = intent?.type
         if (action != Intent.ACTION_SEND || mime == null) {
@@ -30,22 +38,50 @@ class ShareReceiverActivity : Activity() {
             return
         }
 
+        setContent {
+            val settings by app.settingsStore.settings.collectAsState()
+            val message = failureMessage
+            if (message != null) {
+                YankTheme(
+                    accent = settings.accent,
+                    useDynamicColor = settings.useDynamicColor,
+                    hapticsEnabled = settings.hapticsEnabled,
+                ) {
+                    AlertDialog(
+                        onDismissRequest = { finish() },
+                        title = { Text("Could not save clip") },
+                        text = { Text(message) },
+                        confirmButton = {
+                            TextButton(onClick = { finish() }) {
+                                Text("Close")
+                            }
+                        },
+                    )
+                }
+            }
+        }
+
         val callingPkg = referrer?.host?.takeIf { it != packageName }
         val callingLabel = callingPkg?.let { resolveAppName(it) } ?: "Share sheet"
 
-        scope.launch {
-            var toastMessage = "Nothing to save"
+        lifecycleScope.launch {
+            var errorReason = "Nothing to save."
             val saved = when {
                 mime.startsWith("image/", ignoreCase = true) -> {
                     val streamUri = readStreamUri(intent)
-                    if (streamUri == null || !ClipboardCapture.isAllowedExternalImageUri(this@ShareReceiverActivity, streamUri, intent.flags)) {
+                    if (
+                        streamUri == null ||
+                        !ClipboardCapture.isAllowedExternalImageUri(this@ShareReceiverActivity, streamUri, intent.flags)
+                    ) {
                         Log.w(TAG, "Rejected untrusted or ungranted image share URI")
-                        toastMessage = "Could not read shared image"
+                        errorReason = "Could not read the shared image."
                         false
                     } else {
-                        when (val outcome = withContext(Dispatchers.IO) {
-                            ClipboardCapture.readValidatedImageBytes(this@ShareReceiverActivity, streamUri)
-                        }) {
+                        when (
+                            val outcome = withContext(Dispatchers.IO) {
+                                ClipboardCapture.readValidatedImageBytes(this@ShareReceiverActivity, streamUri)
+                            }
+                        ) {
                             is ImageReadOutcome.Success -> {
                                 val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)
                                 app.clipRepository.saveImageClip(
@@ -57,11 +93,11 @@ class ShareReceiverActivity : Activity() {
                                 ) != null
                             }
                             ImageReadOutcome.TooLarge -> {
-                                toastMessage = "Image is too large to save"
+                                errorReason = "Image is too large to save."
                                 false
                             }
                             ImageReadOutcome.InvalidOrUnreadable -> {
-                                toastMessage = "Could not read shared image"
+                                errorReason = "Could not read the shared image."
                                 false
                             }
                         }
@@ -83,14 +119,15 @@ class ShareReceiverActivity : Activity() {
                 }
             }
 
-            app.clipRepository.pruneByRetention(app.settingsStore.settings.value.retention)
+            val currentSettings = app.settingsStore.settings.value
+            app.clipRepository.pruneHistory(currentSettings.retention, currentSettings.historyLimit)
             if (saved) {
                 app.syncEngine.requestBackgroundSync()
                 Toast.makeText(this@ShareReceiverActivity, "Saved to Yank", Toast.LENGTH_SHORT).show()
+                finish()
             } else {
-                Toast.makeText(this@ShareReceiverActivity, toastMessage, Toast.LENGTH_SHORT).show()
+                failureMessage = errorReason
             }
-            finish()
         }
     }
 

@@ -160,7 +160,7 @@ fun ClipPreview(
                     contentDescription = null,
                     modifier = modifier
                         .size(size)
-                        .clip(RoundedCornerShape(9.dp)),
+                        .clip(RoundedCornerShape(YankRadius.md)),
                 )
             } else {
                 Box(
@@ -179,7 +179,7 @@ fun ClipPreview(
     }
 }
 
-private fun decodeSampledBitmap(path: String, reqSize: Int): Bitmap? {
+internal fun decodeSampledBitmap(path: String, reqSize: Int): Bitmap? {
     return try {
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(path, opts)

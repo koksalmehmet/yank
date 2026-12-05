@@ -8,7 +8,6 @@ import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.view.WindowManager
-import android.widget.Toast
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.core.Animatable
@@ -47,7 +46,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.navigation.compose.NavHost
@@ -61,16 +59,20 @@ import com.thepatientzero.yank.ui.settings.SettingsScreen
 import com.thepatientzero.yank.ui.sync.SyncScreen
 import com.thepatientzero.yank.ui.theme.LocalReduceMotion
 import com.thepatientzero.yank.ui.theme.LocalYankColors
+import com.thepatientzero.yank.ui.theme.YankControlTarget
+import com.thepatientzero.yank.ui.theme.YankMotion
 import com.thepatientzero.yank.ui.theme.YankRadius
 import com.thepatientzero.yank.ui.theme.YankSpace
 import com.thepatientzero.yank.ui.theme.YankTheme
+import com.thepatientzero.yank.ui.theme.YankTypeScale
 import kotlinx.coroutines.launch
 
 class MainActivity : FragmentActivity() {
-    private val app: YankApplication get() = application as YankApplication
+    private val app: YankApplication get() = requireNotNull(application as? YankApplication)
     private var unlockPromptRequest by mutableIntStateOf(0)
     private var isActivityResumed by mutableStateOf(false)
     private var lockErrorMessage by mutableStateOf<String?>(null)
+    private var captureErrorMessage by mutableStateOf<String?>(null)
     private var promptedForCurrentLock = false
     private var pendingKeyboardPasteUnlock = false
 
@@ -82,7 +84,7 @@ class MainActivity : FragmentActivity() {
 
         setContent {
             val settings by app.settingsStore.settings.collectAsState()
-            val clips by app.clipRepository.observeLiveClips().collectAsState(initial = emptyList())
+            val clips by app.clipRepository.observeLiveClips().collectAsState(initial = null)
             val syncState by app.syncEngine.state.collectAsState()
             val isLocked by app.appLockManager.isLocked.collectAsState()
             val unlockSequence by app.appLockManager.unlockSequence.collectAsState()
@@ -93,6 +95,9 @@ class MainActivity : FragmentActivity() {
 
             LaunchedEffect(isLocked, isActivityResumed, unlockPromptRequest) {
                 if (!isLocked) {
+                    if (pendingKeyboardPasteUnlock) {
+                        completeKeyboardPasteUnlock()
+                    }
                     promptedForCurrentLock = false
                     lockErrorMessage = null
                 } else if (isActivityResumed && (!promptedForCurrentLock || unlockPromptRequest > 0)) {
@@ -116,15 +121,20 @@ class MainActivity : FragmentActivity() {
                         lastAnimatedSequence = unlockSequence
                         if (reduceMotion) {
                             revealBlur.snapTo(0f)
-                            revealAlpha.snapTo(UNLOCK_INITIAL_ALPHA)
-                            revealAlpha.animateTo(1f, tween(REDUCED_UNLOCK_MS))
+                            revealAlpha.snapTo(1f)
                         } else {
                             revealBlur.snapTo(UNLOCK_BLUR_DP)
                             revealAlpha.snapTo(UNLOCK_INITIAL_ALPHA)
                             launch {
-                                revealBlur.animateTo(0f, tween(UNLOCK_DURATION_MS, easing = FastOutSlowInEasing))
+                                revealBlur.animateTo(
+                                    0f,
+                                    tween(YankMotion.NAVIGATION_MS, easing = FastOutSlowInEasing),
+                                )
                             }
-                            revealAlpha.animateTo(1f, tween(UNLOCK_DURATION_MS, easing = FastOutSlowInEasing))
+                            revealAlpha.animateTo(
+                                1f,
+                                tween(YankMotion.NAVIGATION_MS, easing = FastOutSlowInEasing),
+                            )
                         }
                     }
                 }
@@ -173,11 +183,17 @@ class MainActivity : FragmentActivity() {
                                 composable(ROUTE_HISTORY) {
                                     HistoryScreen(
                                         clips = clips,
+                                        capturePaused = settings.capturePaused,
+                                        appLockEnabled = settings.appLockEnabled,
+                                        captureError = captureErrorMessage,
+                                        onResumeCapture = { app.settingsStore.setCapturePaused(false) },
+                                        onDismissCaptureError = { captureErrorMessage = null },
                                         repository = app.clipRepository,
                                         syncEngine = app.syncEngine,
                                         syncState = syncState,
                                         appLockManager = app.appLockManager,
                                         onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
+                                        onOpenSync = { navController.navigate(ROUTE_SYNC) },
                                     )
                                 }
 
@@ -265,21 +281,27 @@ class MainActivity : FragmentActivity() {
         if (!hasFocus || app.appLockManager.isLocked.value) return
         val currentSettings = app.settingsStore.settings.value
         lifecycleScope.launch {
-            if (currentSettings.captureOnOpen) {
-                when (val result = ClipboardCapture.captureCurrentClipboard(
-                    context = this@MainActivity,
-                    repository = app.clipRepository,
-                    retention = currentSettings.retention,
-                )) {
-                    is CaptureResult.Saved -> app.syncEngine.requestBackgroundSync()
+            if (currentSettings.captureOnOpen && !currentSettings.capturePaused) {
+                when (
+                    val result = ClipboardCapture.captureCurrentClipboard(
+                        context = this@MainActivity,
+                        repository = app.clipRepository,
+                        retention = currentSettings.retention,
+                        historyLimit = currentSettings.historyLimit,
+                    )
+                ) {
+                    is CaptureResult.Saved -> {
+                        captureErrorMessage = null
+                        app.syncEngine.requestBackgroundSync()
+                    }
                     is CaptureResult.FailedImageRead -> {
                         Log.w(TAG, "Clipboard image capture failed: ${result.reason}")
-                        Toast.makeText(this@MainActivity, result.reason, Toast.LENGTH_SHORT).show()
+                        captureErrorMessage = result.reason
                     }
                     else -> Unit
                 }
             }
-            app.clipRepository.pruneByRetention(currentSettings.retention)
+            app.clipRepository.pruneHistory(currentSettings.retention, currentSettings.historyLimit)
             if (app.syncEngine.isConnected()) {
                 app.syncEngine.syncNow()
             }
@@ -294,6 +316,14 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    private fun completeKeyboardPasteUnlock() {
+        pendingKeyboardPasteUnlock = false
+        app.appLockManager.grantKeyboardPaste()
+        if (!moveTaskToBack(true)) {
+            finish()
+        }
+    }
+
     private fun triggerBiometricUnlock() {
         lockErrorMessage = null
         val forKeyboardPaste = pendingKeyboardPasteUnlock
@@ -302,8 +332,7 @@ class MainActivity : FragmentActivity() {
             subtitle = "Unlock your clipboard history",
         ) { unlocked, error ->
             if (unlocked && forKeyboardPaste) {
-                pendingKeyboardPasteUnlock = false
-                app.appLockManager.grantKeyboardPaste()
+                completeKeyboardPasteUnlock()
             } else if (!unlocked && error != null) {
                 lockErrorMessage = error
             }
@@ -319,8 +348,6 @@ class MainActivity : FragmentActivity() {
         private const val ROUTE_SYNC = "sync"
         private const val UNLOCK_BLUR_DP = 10f
         private const val UNLOCK_INITIAL_ALPHA = 0.72f
-        private const val UNLOCK_DURATION_MS = 280
-        private const val REDUCED_UNLOCK_MS = 100
     }
 }
 
@@ -344,23 +371,23 @@ private fun AppLockOverlay(
             tint = yankColors.secondaryInk,
             modifier = Modifier.size(36.dp),
         )
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(YankSpace.xl))
         Text(
             text = "Yank is locked",
-            fontSize = 20.sp,
+            fontSize = YankTypeScale.stat,
             fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onSurface,
         )
         if (errorMessage != null) {
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(YankSpace.md))
             Text(
                 text = errorMessage,
-                fontSize = 13.sp,
+                fontSize = YankTypeScale.body,
                 color = yankColors.danger,
                 textAlign = TextAlign.Center,
             )
         }
-        Spacer(modifier = Modifier.height(24.dp))
+        Spacer(modifier = Modifier.height(YankSpace.xxxl))
         Button(
             onClick = onUnlock,
             shape = RoundedCornerShape(YankRadius.md),
@@ -368,7 +395,7 @@ private fun AppLockOverlay(
                 containerColor = yankColors.accentFill,
                 contentColor = yankColors.onAccentFill,
             ),
-            modifier = Modifier.heightIn(min = 48.dp),
+            modifier = Modifier.heightIn(min = YankControlTarget.touch),
         ) {
             Text(text = "Unlock", fontWeight = FontWeight.SemiBold)
         }

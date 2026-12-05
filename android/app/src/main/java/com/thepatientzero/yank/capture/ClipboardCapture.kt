@@ -17,6 +17,7 @@ import android.util.Log
 import androidx.core.content.FileProvider
 import com.thepatientzero.yank.data.ClipEntity
 import com.thepatientzero.yank.data.ClipRepository
+import com.thepatientzero.yank.data.HistoryClipLimit
 import com.thepatientzero.yank.data.RetentionPeriod
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -79,9 +80,10 @@ object ClipboardCapture {
         repository: ClipRepository,
         sourceLabel: String = "Clipboard",
         retention: RetentionPeriod? = null,
+        historyLimit: HistoryClipLimit? = null,
     ): CaptureResult {
         if (retention != null) {
-            repository.pruneByRetention(retention)
+            repository.pruneHistory(retention, historyLimit)
         }
         val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             ?: return CaptureResult.Empty
@@ -107,6 +109,9 @@ object ClipboardCapture {
                             title = description?.label?.toString()?.takeIf { it.isNotBlank() },
                             sourceApp = sourceLabel,
                         )
+                        if (saved != null && retention != null) {
+                            repository.pruneHistory(retention, historyLimit)
+                        }
                         if (saved != null) CaptureResult.Saved(saved) else CaptureResult.SkippedDuplicate
                     }
                     ImageReadOutcome.TooLarge ->
@@ -129,6 +134,9 @@ object ClipboardCapture {
             text = text,
             sourceApp = label ?: sourceLabel,
         )
+        if (saved != null && retention != null) {
+            repository.pruneHistory(retention, historyLimit)
+        }
         return if (saved != null) CaptureResult.Saved(saved) else CaptureResult.SkippedDuplicate
     }
 
@@ -142,23 +150,23 @@ object ClipboardCapture {
         if (clip.type == ClipRepository.TYPE_IMAGE && !plainTextOnly && clip.imageFilename != null) {
             val file = repository.imageFileFor(clip.imageFilename)
             if (file.exists()) {
-                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                val data = ClipData.newUri(context.contentResolver, "Yank", uri)
-                val nonce = UUID.randomUUID().toString()
-                data.description.extras = PersistableBundle().apply { putString(EXTRA_SELF_COPY_ID, nonce) }
-                repository.lastSelfCopyNonce = nonce
-                manager.setPrimaryClip(data)
-                return true
+                return try {
+                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                    val data = ClipData.newUri(context.contentResolver, "Yank", uri)
+                    val nonce = UUID.randomUUID().toString()
+                    data.description.extras = PersistableBundle().apply { putString(EXTRA_SELF_COPY_ID, nonce) }
+                    repository.lastSelfCopyNonce = nonce
+                    manager.setPrimaryClip(data)
+                    true
+                } catch (error: Exception) {
+                    Log.w(TAG, "Unable to copy image clip to clipboard: ${error.message}", error)
+                    false
+                }
             }
         }
         val raw = repository.fullTextFor(clip) ?: return false
         val text = if (plainTextOnly) stripFormatting(raw) else raw
-        val data = ClipData.newPlainText("Yank", text)
-        val nonce = UUID.randomUUID().toString()
-        data.description.extras = PersistableBundle().apply { putString(EXTRA_SELF_COPY_ID, nonce) }
-        repository.lastSelfCopyNonce = nonce
-        manager.setPrimaryClip(data)
-        return true
+        return copyPlainText(context, repository, text, sensitive = false)
     }
 
     fun copyPlainText(
@@ -166,22 +174,28 @@ object ClipboardCapture {
         repository: ClipRepository,
         text: String,
         sensitive: Boolean = false,
-    ) {
-        val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-        val data = ClipData.newPlainText("Yank", text)
-        val extras = PersistableBundle()
-        if (sensitive) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+    ): Boolean {
+        val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+        return try {
+            val data = ClipData.newPlainText("Yank", text)
+            val extras = PersistableBundle()
+            if (sensitive) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                }
+                extras.putBoolean(LEGACY_IS_SENSITIVE_KEY, true)
+            } else {
+                val nonce = UUID.randomUUID().toString()
+                extras.putString(EXTRA_SELF_COPY_ID, nonce)
+                repository.lastSelfCopyNonce = nonce
             }
-            extras.putBoolean(LEGACY_IS_SENSITIVE_KEY, true)
-        } else {
-            val nonce = UUID.randomUUID().toString()
-            extras.putString(EXTRA_SELF_COPY_ID, nonce)
-            repository.lastSelfCopyNonce = nonce
+            data.description.extras = extras
+            manager.setPrimaryClip(data)
+            true
+        } catch (error: Exception) {
+            Log.w(TAG, "Unable to write clipboard text: ${error.message}", error)
+            false
         }
-        data.description.extras = extras
-        manager.setPrimaryClip(data)
     }
 
     fun readValidatedImageBytes(context: Context, uri: Uri): ImageReadOutcome {
