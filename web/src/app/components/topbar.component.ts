@@ -136,8 +136,11 @@ export class TopbarComponent {
 
   async signOut(): Promise<void> {
     this.menuOpen.set(false);
+    await this.clips.flushPendingDeletes();
     this.clips.stopSync();
     this.libraries.clear();
+    this.auth.clearReturnUrl();
+    this.auth.setSessionNotice(null);
     await this.auth.signOut(true, true);
     await this.router.navigateByUrl('/signin');
   }
