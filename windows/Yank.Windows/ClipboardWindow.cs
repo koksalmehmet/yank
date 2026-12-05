@@ -496,7 +496,10 @@ internal sealed class ClipboardWindow
             return;
         }
 
-        if (args.Key == VirtualKey.Delete && (KeyState.Shift() || KeyState.Control()) && _results.Current is Entry doomed)
+        var textFocused = _filter.FocusState != FocusState.Unfocused
+            || (_window.Content?.XamlRoot is XamlRoot xamlRoot
+                && FocusManager.GetFocusedElement(xamlRoot) is TextBox or PasswordBox);
+        if (args.Key == VirtualKey.Delete && (KeyState.Shift() || (KeyState.Control() && !textFocused)) && _results.Current is Entry doomed)
         {
             args.Handled = true;
             _host.DeleteEntry(doomed);

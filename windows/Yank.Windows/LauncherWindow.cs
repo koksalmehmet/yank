@@ -407,7 +407,10 @@ internal sealed class LauncherWindow
             return;
         }
 
-        if (key == VirtualKey.Delete && (KeyState.Shift() || KeyState.Control()) && !_folded && _results.Current is Entry doomed)
+        var textFocused = _query.FocusState != FocusState.Unfocused
+            || (_window.Content?.XamlRoot is XamlRoot xamlRoot
+                && FocusManager.GetFocusedElement(xamlRoot) is TextBox or PasswordBox);
+        if (key == VirtualKey.Delete && (KeyState.Shift() || (KeyState.Control() && !textFocused)) && !_folded && _results.Current is Entry doomed)
         {
             args.Handled = true;
             _host.DeleteEntry(doomed);

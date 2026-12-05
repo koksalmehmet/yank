@@ -16,8 +16,9 @@ use crate::sync::secret_store::{
 };
 use crate::ui::{
     app_icon_widget, format_countdown, format_grouped_code, hold_confirm_button, key_cap_group,
-    qr_code_widget, wordmark_widget,
+    qr_code_widget, trigger_tokens, wordmark_widget,
 };
+use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
@@ -83,7 +84,12 @@ fn build_general_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
         .title("Yank key")
         .subtitle(&launcher_sub)
         .build();
-    yank_key_row.add_suffix(&key_cap_group(&["Alt", "Space"]));
+    if let Some(trigger) = portal_status.launcher_trigger() {
+        let tokens = trigger_tokens(trigger);
+        if !tokens.is_empty() {
+            yank_key_row.add_suffix(&key_cap_group(&tokens));
+        }
+    }
     let copy_l = gtk4::Button::from_icon_name("edit-copy-symbolic");
     copy_l.add_css_class("flat");
     copy_l.set_valign(gtk4::Align::Center);
@@ -108,7 +114,12 @@ fn build_general_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
         .title("Clipboard key")
         .subtitle(&clipboard_sub)
         .build();
-    clip_key_row.add_suffix(&key_cap_group(&["Ctrl", "Shift", "V"]));
+    if let Some(trigger) = portal_status.clipboard_trigger() {
+        let tokens = trigger_tokens(trigger);
+        if !tokens.is_empty() {
+            clip_key_row.add_suffix(&key_cap_group(&tokens));
+        }
+    }
     let copy_c = gtk4::Button::from_icon_name("edit-copy-symbolic");
     copy_c.add_css_class("flat");
     copy_c.set_valign(gtk4::Align::Center);
@@ -254,8 +265,12 @@ fn build_clipboard_page(
         .build();
     history_group.add(&capture_row);
 
-    let limit_model = gtk4::StringList::new(&["100 clips", "500 clips", "1,000 clips"]);
     let initial_limit = ctx.settings.borrow().history_limit;
+    let limit_model = if initial_limit == HistoryLimit::NoLimit {
+        gtk4::StringList::new(&["100 clips", "500 clips", "1,000 clips", "No limit"])
+    } else {
+        gtk4::StringList::new(&["100 clips", "500 clips", "1,000 clips"])
+    };
     let limit_row = adw::ComboRow::builder()
         .title("Keep up to")
         .model(&limit_model)
@@ -275,19 +290,32 @@ fn build_clipboard_page(
             if next == prev {
                 return;
             }
-            let affected = if next.max_clips() < prev.max_clips() {
-                ctx_s
-                    .storage
-                    .borrow()
-                    .count_clips_exceeding_limit(next.max_clips())
-                    .unwrap_or(0)
+            let lower = match (next.max_clips(), prev.max_clips()) {
+                (Some(next_max), Some(prev_max)) => next_max < prev_max,
+                (Some(_), None) => true,
+                (None, _) => false,
+            };
+            let affected = if let Some(next_max) = next.max_clips().filter(|_| lower) {
+                match ctx_s.storage.borrow().count_clips_exceeding_limit(next_max) {
+                    Ok(count) => count,
+                    Err(err) => {
+                        eprintln!("yank: could not count clips exceeding history limit: {err}");
+                        suppress.set(true);
+                        row.set_selected(prev.to_index());
+                        suppress.set(false);
+                        dlg.add_toast(adw::Toast::new(&format!(
+                            "Could not count affected clips: {err}"
+                        )));
+                        return;
+                    }
+                }
             } else {
                 0
             };
             if affected == 0 {
                 prev_limit.set(next);
                 ctx_s.update_settings(|s| s.history_limit = next);
-                ctx_s.prune_expired_clips();
+                ctx_s.apply_history_limit();
                 return;
             }
             let noun = if affected == 1 { "clip" } else { "clips" };
@@ -313,7 +341,7 @@ fn build_clipboard_page(
                 if response == "confirm" {
                     prev_c.set(next);
                     ctx_c.update_settings(|s| s.history_limit = next);
-                    ctx_c.prune_expired_clips();
+                    ctx_c.apply_history_limit();
                 } else {
                     sup_c.set(true);
                     row_c.set_selected(prev.to_index());
@@ -354,11 +382,19 @@ fn build_clipboard_page(
                         .unwrap_or(true);
                     if shorter {
                         let cutoff = now_millis().saturating_sub(max_age);
-                        ctx_s
-                            .storage
-                            .borrow()
-                            .count_clips_older_than(cutoff)
-                            .unwrap_or(0)
+                        match ctx_s.storage.borrow().count_clips_older_than(cutoff) {
+                            Ok(count) => count,
+                            Err(err) => {
+                                eprintln!("yank: could not count expired clips: {err}");
+                                suppress.set(true);
+                                row.set_selected(prev.to_index());
+                                suppress.set(false);
+                                dlg.add_toast(adw::Toast::new(&format!(
+                                    "Could not count affected clips: {err}"
+                                )));
+                                return;
+                            }
+                        }
                     } else {
                         0
                     }
@@ -487,12 +523,17 @@ fn build_clipboard_page(
             let dlg_toast = dlg.clone();
             ctx_c.confirm_clear_clipboard_history(
                 Some(dlg.upcast_ref::<gtk4::Widget>()),
-                Some(Rc::new(move |synced| {
-                    dlg_toast.add_toast(adw::Toast::new(if synced {
-                        "Clipboard history cleared on all devices"
-                    } else {
-                        "Clipboard history cleared"
-                    }));
+                Some(Rc::new(move |outcome| match outcome {
+                    Ok(synced) => {
+                        dlg_toast.add_toast(adw::Toast::new(if synced {
+                            "Clipboard history cleared on all devices"
+                        } else {
+                            "Clipboard history cleared"
+                        }));
+                    }
+                    Err(msg) => {
+                        dlg_toast.add_toast(adw::Toast::new(&msg));
+                    }
                 })),
             );
         });
@@ -1548,7 +1589,7 @@ fn show_recovery_key_sheet(
     let frame = gtk4::Frame::new(None);
     let key_lbl = gtk4::Label::new(Some(&grouped));
     key_lbl.add_css_class("yank-code-mono");
-    key_lbl.set_selectable(true);
+    key_lbl.set_selectable(false);
     key_lbl.set_wrap(true);
     key_lbl.set_justify(gtk4::Justification::Center);
     key_lbl.set_margin_top(16);
@@ -1576,15 +1617,16 @@ fn show_recovery_key_sheet(
     actions.set_valign(gtk4::Align::Start);
     let copy_btn = gtk4::Button::with_label("Copy");
     copy_btn.set_valign(gtk4::Align::Start);
-    {
+    let copy_recovery_action: Rc<dyn Fn()> = {
         let ctx_c = ctx.clone();
         let key_str = recovery_key.to_string();
         let err_l = copy_err;
-        copy_btn.connect_clicked(move |btn| {
+        let btn_c = copy_btn.clone();
+        Rc::new(move || {
             if ctx_c.clipboard.copy_text(&key_str) {
                 err_l.set_visible(false);
-                btn.set_label("Copied");
-                let btn_reset = btn.clone();
+                btn_c.set_label("Copied");
+                let btn_reset = btn_c.clone();
                 glib::timeout_add_local_once(Duration::from_secs(2), move || {
                     btn_reset.set_label("Copy");
                 });
@@ -1592,7 +1634,25 @@ fn show_recovery_key_sheet(
                 err_l.set_text("Could not copy recovery key");
                 err_l.set_visible(true);
             }
+        })
+    };
+    {
+        let copy_cb = copy_recovery_action.clone();
+        copy_btn.connect_clicked(move |_| copy_cb());
+    }
+    {
+        let key_ctrl = gtk4::EventControllerKey::new();
+        let copy_cb = copy_recovery_action;
+        key_ctrl.connect_key_pressed(move |_, key, _, state| {
+            if state.contains(gdk::ModifierType::CONTROL_MASK)
+                && matches!(key, gdk::Key::c | gdk::Key::C)
+            {
+                copy_cb();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
         });
+        sheet.add_controller(key_ctrl);
     }
     actions.append(&copy_btn);
 
@@ -1653,7 +1713,7 @@ fn show_add_device_sheet(
     code_row.set_halign(gtk4::Align::Center);
     let code_lbl = gtk4::Label::new(None);
     code_lbl.add_css_class("yank-code-mono");
-    code_lbl.set_selectable(true);
+    code_lbl.set_selectable(false);
     let copy_code_btn = gtk4::Button::with_label("Copy");
     copy_code_btn.set_valign(gtk4::Align::Center);
     {
@@ -1787,7 +1847,8 @@ fn show_add_device_sheet(
         })
     };
 
-    load_offer(current_offer.borrow().clone());
+    let first_offer = current_offer.borrow().clone();
+    load_offer(first_offer);
 
     {
         let ctx_n = ctx.clone();

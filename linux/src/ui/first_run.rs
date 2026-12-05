@@ -3,7 +3,7 @@
 
 use crate::app::AppContext;
 use crate::portal::PortalShortcutsStatus;
-use crate::ui::{animated_tick_widget, app_icon_widget, key_cap_group, wordmark_widget};
+use crate::ui::{animated_tick_widget, app_icon_widget, set_trigger_caps, wordmark_widget};
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
@@ -17,9 +17,11 @@ pub struct FirstRunWindow {
     window: adw::ApplicationWindow,
     toast_overlay: adw::ToastOverlay,
     clipboard_row: adw::ActionRow,
+    clipboard_caps: gtk4::Box,
     bind_btn: gtk4::Button,
     manual_clipboard_row: adw::ActionRow,
     manual_launcher_row: adw::ActionRow,
+    launcher_caps: gtk4::Box,
     clipboard_tick: Rc<dyn Fn()>,
     launcher_tick: Rc<dyn Fn()>,
     ctx: AppContext,
@@ -67,7 +69,10 @@ impl FirstRunWindow {
             .build();
         let clipboard_suffix = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
         clipboard_suffix.set_valign(gtk4::Align::Center);
-        clipboard_suffix.append(&key_cap_group(&["Ctrl", "Shift", "V"]));
+        let clipboard_caps = gtk4::Box::new(gtk4::Orientation::Horizontal, 3);
+        clipboard_caps.set_valign(gtk4::Align::Center);
+        clipboard_caps.set_visible(false);
+        clipboard_suffix.append(&clipboard_caps);
         let bind_btn = gtk4::Button::with_label("Bind clipboard key");
         bind_btn.set_valign(gtk4::Align::Center);
         {
@@ -117,7 +122,10 @@ impl FirstRunWindow {
             .build();
         let launcher_suffix = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
         launcher_suffix.set_valign(gtk4::Align::Center);
-        launcher_suffix.append(&key_cap_group(&["Alt", "Space"]));
+        let launcher_caps = gtk4::Box::new(gtk4::Orientation::Horizontal, 3);
+        launcher_caps.set_valign(gtk4::Align::Center);
+        launcher_caps.set_visible(false);
+        launcher_suffix.append(&launcher_caps);
         let copy_launcher_btn = gtk4::Button::with_label("Copy");
         copy_launcher_btn.set_valign(gtk4::Align::Center);
         {
@@ -174,9 +182,11 @@ impl FirstRunWindow {
             window,
             toast_overlay,
             clipboard_row,
+            clipboard_caps,
             bind_btn,
             manual_clipboard_row,
             manual_launcher_row,
+            launcher_caps,
             clipboard_tick,
             launcher_tick,
             ctx,
@@ -194,6 +204,7 @@ impl FirstRunWindow {
                 clipboard_trigger,
                 launcher_trigger,
             } => {
+                set_trigger_caps(&self.clipboard_caps, clipboard_trigger.as_deref());
                 if let Some(trigger) = clipboard_trigger {
                     self.clipboard_row.set_subtitle(&format!("Ready ({trigger})"));
                     self.bind_btn.set_visible(false);
@@ -203,6 +214,7 @@ impl FirstRunWindow {
                         .set_subtitle("Set in system keyboard shortcuts");
                     self.bind_btn.set_visible(true);
                 }
+                set_trigger_caps(&self.launcher_caps, launcher_trigger.as_deref());
                 if let Some(trigger) = launcher_trigger {
                     self.manual_launcher_row
                         .set_subtitle(&format!("Ready ({trigger})"));
@@ -212,6 +224,8 @@ impl FirstRunWindow {
                 }
             }
             PortalShortcutsStatus::Unavailable => {
+                set_trigger_caps(&self.clipboard_caps, None);
+                set_trigger_caps(&self.launcher_caps, None);
                 self.clipboard_row
                     .set_subtitle("Set in system keyboard shortcuts");
                 self.bind_btn.set_visible(false);
@@ -219,6 +233,8 @@ impl FirstRunWindow {
                 self.manual_launcher_row.set_subtitle("yank --launcher");
             }
             PortalShortcutsStatus::Checking => {
+                set_trigger_caps(&self.clipboard_caps, None);
+                set_trigger_caps(&self.launcher_caps, None);
                 self.clipboard_row
                     .set_subtitle("Opens your clipboard history");
                 self.bind_btn.set_visible(true);

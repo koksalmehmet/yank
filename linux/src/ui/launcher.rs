@@ -9,7 +9,8 @@ use crate::launcher_engine::{
 };
 use crate::theme::{animations_enabled, motion};
 use crate::ui::{
-    brand_glyph_widget, clamped_window_width, color_swatch_widget, flash_key_caps, key_cap_group,
+    brand_glyph_widget, clamped_window_width, color_swatch_widget, flash_key_caps,
+    focused_widget_is_button, key_cap_group,
 };
 use gtk4::gdk;
 use gtk4::glib;
@@ -368,6 +369,9 @@ impl LauncherWindow {
                     }
                 }
                 gdk::Key::Return | gdk::Key::KP_Enter => {
+                    if focused_widget_is_button(&this.window) {
+                        return glib::Propagation::Proceed;
+                    }
                     flash_key_caps(&this.enter_caps);
                     if !this.unfolded.get() {
                         this.set_unfolded(true);

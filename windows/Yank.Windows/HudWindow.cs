@@ -20,8 +20,11 @@ internal sealed class HudWindow
     private readonly TextBlock _label;
     private readonly Button _undo;
     private readonly StackPanel _row;
-    private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(Metrics.HudMilliseconds) };
+    private readonly DispatcherTimer _noticeTimer = new() { Interval = TimeSpan.FromMilliseconds(Metrics.HudMilliseconds) };
+    private readonly DispatcherTimer _undoTimer = new() { Interval = TimeSpan.FromMilliseconds(Metrics.UndoMilliseconds) };
     private Action? _undoAction;
+    private string? _undoText;
+    private string? _noticeText;
 
     public HudWindow()
     {
@@ -33,13 +36,7 @@ internal sealed class HudWindow
         _label.MaxWidth = 340;
         AutomationProperties.SetLiveSetting(_label, AutomationLiveSetting.Polite);
         _undo = Widgets.Quiet("Undo");
-        _undo.Click += (_, _) =>
-        {
-            var action = _undoAction;
-            _undoAction = null;
-            Hide();
-            action?.Invoke();
-        };
+        _undo.Click += (_, _) => _undoAction?.Invoke();
         _row = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -58,9 +55,33 @@ internal sealed class HudWindow
             Child = _row,
             RequestedTheme = Theme.Dark ? ElementTheme.Dark : ElementTheme.Light,
         };
-        _timer.Tick += (_, _) =>
+        _noticeTimer.Tick += (_, _) =>
         {
-            Hide();
+            _noticeTimer.Stop();
+            _noticeText = null;
+            if (_undoAction is not null && _undoText is string undoText)
+            {
+                Present(undoText, showUndo: true);
+            }
+            else
+            {
+                Hide();
+            }
+        };
+        _undoTimer.Tick += (_, _) =>
+        {
+            _undoTimer.Stop();
+            _undoAction = null;
+            _undoText = null;
+            if (_noticeText is string noticeText && _noticeTimer.IsEnabled)
+            {
+                Present(noticeText, showUndo: false);
+            }
+            else
+            {
+                Hide();
+            }
+
             Expired?.Invoke();
         };
         _window.AppWindow.Closing += (_, args) => args.Cancel = true;
@@ -70,9 +91,55 @@ internal sealed class HudWindow
 
     public void Show(string label, Action? undo)
     {
-        _undoAction = undo;
+        if (undo is not null)
+        {
+            _undoAction = undo;
+            _undoText = label;
+            _noticeTimer.Stop();
+            _noticeText = null;
+            _undoTimer.Stop();
+            _undoTimer.Interval = TimeSpan.FromMilliseconds(Metrics.UndoMilliseconds);
+            _undoTimer.Start();
+            Present(label, showUndo: true);
+            return;
+        }
+
+        _noticeText = label;
+        _noticeTimer.Stop();
+        _noticeTimer.Interval = TimeSpan.FromMilliseconds(Metrics.HudMilliseconds);
+        _noticeTimer.Start();
+        Present(label, showUndo: _undoAction is not null);
+    }
+
+    public void ClearUndo()
+    {
+        _undoTimer.Stop();
+        _undoAction = null;
+        _undoText = null;
+        if (_noticeText is string noticeText && _noticeTimer.IsEnabled)
+        {
+            Present(noticeText, showUndo: false);
+        }
+        else
+        {
+            Hide();
+        }
+    }
+
+    public void Hide()
+    {
+        _noticeTimer.Stop();
+        _undoTimer.Stop();
+        _noticeText = null;
+        _undoAction = null;
+        _undoText = null;
+        _window.AppWindow.Hide();
+    }
+
+    private void Present(string label, bool showUndo)
+    {
         _label.Text = label;
-        _undo.Visibility = undo is null ? Visibility.Collapsed : Visibility.Visible;
+        _undo.Visibility = showUndo ? Visibility.Visible : Visibility.Collapsed;
         if (_window.Content is FrameworkElement root)
         {
             root.RequestedTheme = Theme.Dark ? ElementTheme.Dark : ElementTheme.Light;
@@ -91,14 +158,5 @@ internal sealed class HudWindow
         _window.AppWindow.MoveAndResize(new global::Windows.Graphics.RectInt32(left, top, width, height));
         _window.Activate();
         FrameworkElementAutomationPeer.FromElement(_label)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
-        _timer.Stop();
-        _timer.Interval = TimeSpan.FromMilliseconds(undo is null ? Metrics.HudMilliseconds : Metrics.UndoMilliseconds);
-        _timer.Start();
-    }
-
-    public void Hide()
-    {
-        _timer.Stop();
-        _window.AppWindow.Hide();
     }
 }

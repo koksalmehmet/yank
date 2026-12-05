@@ -151,6 +151,47 @@ pub fn key_cap_group(keys: &[&str]) -> gtk4::Box {
     bx
 }
 
+pub fn trigger_tokens(trigger: &str) -> Vec<&str> {
+    let trimmed = trigger.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if trimmed.contains('+') {
+        trimmed
+            .split('+')
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .collect()
+    } else {
+        vec![trimmed]
+    }
+}
+
+pub fn set_trigger_caps(container: &gtk4::Box, trigger: Option<&str>) {
+    while let Some(child) = container.first_child() {
+        container.remove(&child);
+    }
+    let tokens = trigger.map(trigger_tokens).unwrap_or_default();
+    if tokens.is_empty() {
+        container.set_visible(false);
+        return;
+    }
+    for token in tokens {
+        let lbl = gtk4::Label::new(Some(token));
+        lbl.add_css_class("yank-kbd");
+        container.append(&lbl);
+    }
+    container.set_visible(true);
+}
+
+pub fn focused_widget_is_button(window: &adw::ApplicationWindow) -> bool {
+    let Some(focused) = gtk4::prelude::GtkWindowExt::focus(window) else {
+        return false;
+    };
+    focused.downcast_ref::<gtk4::Button>().is_some()
+        || focused.ancestor(gtk4::Button::static_type()).is_some()
+}
+
 pub fn flash_key_caps(container: &gtk4::Box) {
     if !animations_enabled() {
         return;

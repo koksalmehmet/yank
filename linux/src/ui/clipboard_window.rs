@@ -6,7 +6,8 @@ use crate::commands::CommandId;
 use crate::storage::{ClipItem, ClipKind, SnippetItem, format_compact_age, now_millis};
 use crate::sync::models::ShareExpiryChoice;
 use crate::ui::{
-    brand_glyph_widget, clamped_window_width, color_swatch_widget, flash_key_caps, key_cap_group,
+    brand_glyph_widget, clamped_window_width, color_swatch_widget, flash_key_caps,
+    focused_widget_is_button, key_cap_group,
 };
 use gtk4::gdk;
 use gtk4::glib;
@@ -23,8 +24,16 @@ const PANEL_HEIGHT_TALL: i32 = 620;
 const PREVIEW_WIDTH: i32 = 300;
 const TOAST_TIMEOUT_SECONDS: u32 = 4;
 const UNDO_TOAST_TIMEOUT_SECONDS: u32 = 10;
+const UNDO_WINDOW_MS: i64 = 10_000;
 const PASTE_DELAY_MS: u64 = 80;
 const CLIP_PAGE_SIZE: usize = 100;
+
+#[derive(Default)]
+struct PendingClipUndo {
+    clips: Vec<ClipItem>,
+    timer: Option<glib::SourceId>,
+    toast: Option<adw::Toast>,
+}
 
 #[derive(Clone, Copy)]
 enum RowTarget {
@@ -59,6 +68,7 @@ pub struct ClipboardWindow {
     has_more: Rc<Cell<bool>>,
     visible_clips: Rc<RefCell<Vec<ClipItem>>>,
     row_targets: Rc<RefCell<Vec<RowTarget>>>,
+    pending_undo: Rc<RefCell<PendingClipUndo>>,
     ctx: AppContext,
 }
 
@@ -230,6 +240,7 @@ impl ClipboardWindow {
             has_more: Rc::new(Cell::new(false)),
             visible_clips: Rc::new(RefCell::new(Vec::new())),
             row_targets: Rc::new(RefCell::new(Vec::new())),
+            pending_undo: Rc::new(RefCell::new(PendingClipUndo::default())),
             ctx,
         };
         cb_win.wire_events();
@@ -274,6 +285,39 @@ impl ClipboardWindow {
             toast.connect_button_clicked(move |_| cb());
         }
         self.toast_overlay.add_toast(toast);
+    }
+
+    pub fn invalidate_pending_undo(&self) {
+        let (timer, toast) = {
+            let mut state = self.pending_undo.borrow_mut();
+            state.clips.clear();
+            (state.timer.take(), state.toast.take())
+        };
+        if let Some(src) = timer {
+            src.remove();
+        }
+        if let Some(t) = toast {
+            t.dismiss();
+        }
+    }
+
+    pub fn commit_pending_undo(&self) {
+        let (ids, timer, toast) = {
+            let mut state = self.pending_undo.borrow_mut();
+            let ids: Vec<String> = state.clips.drain(..).map(|c| c.id).collect();
+            (ids, state.timer.take(), state.toast.take())
+        };
+        if let Some(src) = timer {
+            src.remove();
+        }
+        if let Some(t) = toast {
+            t.dismiss();
+        }
+        if !ids.is_empty()
+            && let Err(err) = self.ctx.storage.borrow().commit_deleted_clips(&ids)
+        {
+            eprintln!("yank: could not finalize deleted clips: {err}");
+        }
     }
 
     pub fn refresh(&self) {
@@ -431,7 +475,7 @@ impl ClipboardWindow {
                 && let Some(target) = this.row_targets.borrow().get(idx as usize).copied()
             {
                 match target {
-                    RowTarget::Clip(clip_idx) => this.paste_clip_index(clip_idx, false),
+                    RowTarget::Clip(clip_idx) => this.paste_clip_index(clip_idx),
                     RowTarget::LoadMore => this.load_more_clips(),
                     RowTarget::Divider => {}
                 }
@@ -489,10 +533,24 @@ impl ClipboardWindow {
             }
 
             if ctrl
+                && !shift
+                && (key == gdk::Key::z || key == gdk::Key::Z)
+                && !this.pending_undo.borrow().clips.is_empty()
+                && this.filter_entry.text().is_empty()
+            {
+                this.undo_pending_deletions();
+                return glib::Propagation::Stop;
+            }
+
+            if ctrl
                 && let Some(num) = digit_from_key(key)
                 && let Some(idx) = this.clip_index_for_number(num)
             {
-                this.paste_clip_index(idx, shift);
+                if shift {
+                    this.copy_clip_plain_index(idx);
+                } else {
+                    this.paste_clip_index(idx);
+                }
                 return glib::Propagation::Stop;
             }
 
@@ -525,7 +583,10 @@ impl ClipboardWindow {
                         glib::Propagation::Proceed
                     }
                 }
-                gdk::Key::space if this.filter_entry.text().is_empty() => {
+                gdk::Key::space
+                    if !focused_widget_is_button(&this.window)
+                        && this.filter_entry.text().is_empty() =>
+                {
                     this.set_preview_open(!this.preview_open.get());
                     glib::Propagation::Stop
                 }
@@ -552,10 +613,19 @@ impl ClipboardWindow {
                     glib::Propagation::Proceed
                 }
                 gdk::Key::Return | gdk::Key::KP_Enter => {
+                    if focused_widget_is_button(&this.window) {
+                        return glib::Propagation::Proceed;
+                    }
                     flash_key_caps(&this.paste_caps);
                     if let Some(target) = this.selected_row_target() {
                         match target {
-                            RowTarget::Clip(idx) => this.paste_clip_index(idx, shift),
+                            RowTarget::Clip(idx) => {
+                                if shift {
+                                    this.copy_clip_plain_index(idx);
+                                } else {
+                                    this.paste_clip_index(idx);
+                                }
+                            }
                             RowTarget::LoadMore => this.load_more_clips(),
                             RowTarget::Divider => {}
                         }
@@ -683,14 +753,14 @@ impl ClipboardWindow {
         }
     }
 
-    fn paste_clip_index(&self, clip_idx: usize, plain_override: bool) {
+    fn paste_clip_index(&self, clip_idx: usize) {
         let Some(listed) = self.visible_clips.borrow().get(clip_idx).cloned() else {
             return;
         };
         let Some(clip) = self.full_image_clip(&listed) else {
             return;
         };
-        let plain = plain_override || self.ctx.settings.borrow().paste_plain_by_default;
+        let plain = self.ctx.settings.borrow().paste_plain_by_default;
         if !self.ctx.clipboard.copy_clip(&clip, plain) {
             self.show_toast("Could not copy clip", None);
             return;
@@ -715,6 +785,20 @@ impl ClipboardWindow {
         }
     }
 
+    fn copy_clip_plain_index(&self, clip_idx: usize) {
+        let Some(listed) = self.visible_clips.borrow().get(clip_idx).cloned() else {
+            return;
+        };
+        if listed.kind == ClipKind::Image {
+            return;
+        }
+        if self.ctx.clipboard.copy_clip(&listed, true) {
+            self.show_toast("Copied as plain text", None);
+        } else {
+            self.show_toast("Could not copy clip", None);
+        }
+    }
+
     fn toggle_pin(&self, clip_idx: usize) {
         let Some(clip) = self.visible_clips.borrow().get(clip_idx).cloned() else {
             return;
@@ -730,32 +814,132 @@ impl ClipboardWindow {
         self.show_toast(if next { "Pinned" } else { "Unpinned" }, None);
     }
 
+    fn undo_pending_deletions(&self) {
+        let (snapshots, timer, toast) = {
+            let mut state = self.pending_undo.borrow_mut();
+            let snapshots: Vec<ClipItem> = state.clips.drain(..).collect();
+            (snapshots, state.timer.take(), state.toast.take())
+        };
+        if let Some(src) = timer {
+            src.remove();
+        }
+        if let Some(t) = toast {
+            t.dismiss();
+        }
+        if snapshots.is_empty() {
+            return;
+        }
+        match self.ctx.storage.borrow().restore_clips(&snapshots) {
+            Ok(restored) if restored > 0 => {
+                self.ctx.wake_sync();
+                self.ctx.schedule_next_prune();
+                self.refresh();
+            }
+            Ok(_) => {}
+            Err(err) => {
+                eprintln!("yank: undo delete failed: {err}");
+                self.show_toast(&format!("Could not restore clip: {err}"), None);
+            }
+        }
+    }
+
     fn delete_clip_with_undo(&self, clip_idx: usize) {
-        let Some(clip) = self.visible_clips.borrow().get(clip_idx).cloned() else {
+        let Some(listed) = self.visible_clips.borrow().get(clip_idx).cloned() else {
             return;
         };
+        let clip = match self.ctx.storage.borrow().get_clip(&listed.id) {
+            Ok(Some(full)) if !full.is_deleted() => full,
+            Ok(_) => {
+                self.refresh();
+                return;
+            }
+            Err(err) => {
+                eprintln!("yank: could not load clip before deleting: {err}");
+                self.show_toast(&format!("Could not delete clip: {err}"), None);
+                return;
+            }
+        };
         let now = now_millis();
-        if let Err(err) = self.ctx.storage.borrow().mark_clip_deleted(&clip.id, now) {
+        let undo_until = now.saturating_add(UNDO_WINDOW_MS);
+        if let Err(err) = self
+            .ctx
+            .storage
+            .borrow()
+            .mark_clip_deleted(&clip.id, now, undo_until)
+        {
+            eprintln!("yank: could not delete clip: {err}");
             self.show_toast(&format!("Could not delete clip: {err}"), None);
             return;
         }
+
+        let batch_ids: Vec<String> = {
+            let mut state = self.pending_undo.borrow_mut();
+            if let Some(pos) = state.clips.iter().position(|c| c.id == clip.id) {
+                state.clips[pos] = clip;
+            } else {
+                state.clips.push(clip);
+            }
+            state.clips.iter().map(|c| c.id.clone()).collect()
+        };
+        if batch_ids.len() > 1
+            && let Err(err) = self
+                .ctx
+                .storage
+                .borrow()
+                .extend_clip_undo_window(&batch_ids, undo_until)
+        {
+            eprintln!("yank: could not extend clip undo window: {err}");
+        }
+
         self.ctx.wake_sync();
         self.refresh();
 
-        let this = self.clone();
-        let clip_id = clip.id;
-        self.show_toast(
-            "Clip deleted",
-            Some(Box::new(move || {
-                if let Err(err) = this.ctx.storage.borrow().restore_clip(&clip_id) {
-                    eprintln!("yank: undo delete failed: {err}");
-                    return;
-                }
-                this.ctx.wake_sync();
-                this.ctx.schedule_next_prune();
-                this.refresh();
-            })),
+        let title = if batch_ids.len() == 1 {
+            "Clip deleted".to_string()
+        } else {
+            format!("{} clips deleted", batch_ids.len())
+        };
+
+        let prev_timer = self.pending_undo.borrow_mut().timer.take();
+        if let Some(src) = prev_timer {
+            src.remove();
+        }
+
+        let this_exp = self.clone();
+        let new_timer = glib::timeout_add_local_once(
+            Duration::from_secs(u64::from(UNDO_TOAST_TIMEOUT_SECONDS)),
+            move || {
+                this_exp.commit_pending_undo();
+            },
         );
+        self.pending_undo.borrow_mut().timer = Some(new_timer);
+
+        let existing_toast = self.pending_undo.borrow().toast.clone();
+        if let Some(toast) = existing_toast {
+            toast.set_title(&title);
+        } else {
+            let toast = adw::Toast::new(&title);
+            toast.set_timeout(0);
+            toast.set_priority(adw::ToastPriority::High);
+            toast.set_button_label(Some("Undo"));
+            {
+                let this_undo = self.clone();
+                toast.connect_button_clicked(move |_| {
+                    this_undo.undo_pending_deletions();
+                });
+            }
+            {
+                let pending_ref = self.pending_undo.clone();
+                toast.connect_dismissed(move |dismissed| {
+                    let mut state = pending_ref.borrow_mut();
+                    if state.toast.as_ref() == Some(dismissed) {
+                        state.toast = None;
+                    }
+                });
+            }
+            self.pending_undo.borrow_mut().toast = Some(toast.clone());
+            self.toast_overlay.add_toast(toast);
+        }
     }
 
     fn close_popover(&self) {
@@ -810,7 +994,7 @@ impl ClipboardWindow {
                 false,
                 Box::new(move || {
                     this.close_popover();
-                    this.paste_clip_index(clip_idx, false);
+                    this.paste_clip_index(clip_idx);
                 }),
             ));
         }
@@ -824,7 +1008,7 @@ impl ClipboardWindow {
                 false,
                 Box::new(move || {
                     this.close_popover();
-                    this.paste_clip_index(clip_idx, true);
+                    this.copy_clip_plain_index(clip_idx);
                 }),
             ));
         }
