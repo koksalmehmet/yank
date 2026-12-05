@@ -613,12 +613,12 @@ final class KeyboardViewController: UIInputViewController {
                 return
             }
             if item.holdsOnlyPreview {
-                tile?.flashInserted()
                 UIAccessibility.post(notification: .announcement, argument: KeyboardClipTile.previewOnlyAnnouncement)
                 return
             }
+            guard let text = item.textContent, !text.isEmpty else { return }
+            self.textDocumentProxy.insertText(text)
             tile?.flashInserted()
-            self.textDocumentProxy.insertText(item.textContent ?? "")
         }, for: .touchUpInside)
         return tile
     }
@@ -797,7 +797,6 @@ private final class KeyboardClipTile: UIControl {
         accessibilityLabel = item.accessibilityDescription(kindLabel: kind.label, excerpt: item.excerpt)
         accessibilityHint = item.holdsOnlyPreview ? Self.previewOnlyAnnouncement : "Inserts this clip"
         if item.holdsOnlyPreview {
-            titleLabel.textColor = .secondaryLabel
             accessibilityTraits = [.button, .notEnabled]
         }
     }
@@ -824,10 +823,10 @@ private final class KeyboardClipTile: UIControl {
         layer.shadowRadius = 0.5
         layer.shadowOffset = CGSize(width: 0, height: 1)
 
-        titleLabel.text = isPreviewOnly ? "\(text) (Open Yank)" : text
+        titleLabel.text = text
         titleLabel.numberOfLines = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 3 : 2
         titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.textColor = .label
+        titleLabel.textColor = isPreviewOnly ? .secondaryLabel : .label
         titleLabel.adjustsFontForContentSizeCategory = true
         let baseFont: UIFont = isCode
             ? .monospacedSystemFont(ofSize: 13, weight: .regular)
@@ -841,7 +840,21 @@ private final class KeyboardClipTile: UIControl {
         stack.isUserInteractionEnabled = false
         stack.translatesAutoresizingMaskIntoConstraints = false
         stack.addArrangedSubview(previewView)
-        stack.addArrangedSubview(titleLabel)
+        if isPreviewOnly {
+            let caption = UILabel()
+            caption.text = "Open Yank to copy"
+            caption.font = .preferredFont(forTextStyle: .caption1)
+            caption.adjustsFontForContentSizeCategory = true
+            caption.textColor = .secondaryLabel
+            caption.numberOfLines = 0
+
+            let labels = UIStackView(arrangedSubviews: [titleLabel, caption])
+            labels.axis = .vertical
+            labels.spacing = Space.xxs
+            stack.addArrangedSubview(labels)
+        } else {
+            stack.addArrangedSubview(titleLabel)
+        }
         addSubview(stack)
 
         NSLayoutConstraint.activate([

@@ -150,21 +150,30 @@ private struct PinnedClipsWidgetView: View {
                     .frame(maxWidth: .infinity, alignment: .center)
                     .privacySensitive()
                 Spacer(minLength: 0)
-            } else {
+            } else if isPrivacyRedacted {
                 VStack(alignment: .leading, spacing: Space.sm) {
                     ForEach(Array(entry.clips.prefix(maxRows))) { item in
-                        if isPrivacyRedacted {
-                            redactedRow
-                        } else {
-                            Link(destination: clipURL(for: item)) {
-                                widgetRow(item)
-                            }
-                            .privacySensitive()
-                        }
+                        redactedRow
                     }
                 }
                 .privacySensitive()
                 Spacer(minLength: 0)
+            } else {
+                ViewThatFits(in: .vertical) {
+                    ForEach((1...min(maxRows, entry.clips.count)).reversed(), id: \.self) { count in
+                        VStack(alignment: .leading, spacing: Space.sm) {
+                            ForEach(Array(entry.clips.prefix(count))) { item in
+                                Link(destination: clipURL(for: item)) {
+                                    widgetRow(item)
+                                }
+                                .privacySensitive()
+                            }
+                        }
+                    }
+                    Color.clear.frame(height: 0)
+                }
+                .frame(maxHeight: .infinity, alignment: .topLeading)
+                .privacySensitive()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -221,6 +230,8 @@ private struct PinnedClipsWidgetView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .frame(minWidth: ControlTarget.touch, minHeight: ControlTarget.touch)
+        .contentShape(Rectangle())
         .privacySensitive()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(rowAccessibilityLabel(item: item, title: title, source: hasSource ? source : nil))
