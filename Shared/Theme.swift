@@ -28,15 +28,10 @@ enum AppTheme: String, CaseIterable, Identifiable {
     }
 
     /// Ink for a glyph or label on the saturated `color` swatch, such as the selected checkmark.
-    /// Each swatch uses whichever of white and the warm near-black contrasts more. White meets
-    /// 4.5:1 (normal text) only on graphite (4.76:1). On indigo it is 4.47:1, which meets 3:1
-    /// (large text and graphics) and misses 4.5:1. White is under 3:1 on amber (1.67:1) and
-    /// teal (2.49:1), and between 3:1 and 4.5:1 on terracotta, rose, plum, and forest. The chosen
-    /// ink meets 4.5:1 except plum’s near-black (4.44:1) and indigo’s white (4.47:1), which meet
-    /// 3:1. The fill is the same in both appearances.
     var onAccent: Color {
         switch self {
-        case .indigo, .graphite: return .white
+        case .plum, .indigo: return .black
+        case .graphite: return .white
         default: return Color(red: 0.102, green: 0.098, blue: 0.086) // warm near-black (#1A1916)
         }
     }

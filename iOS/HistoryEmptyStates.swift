@@ -24,8 +24,11 @@ struct FirstRunSetupView: View {
     let onFinish: (_ finishedSetup: Bool) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var keyboardAdded = false
     @State private var openedKeyboardSettings = false
+    @State private var contentHeight: CGFloat = 0
 
     private static let appIconSize: CGFloat = 68
     private static let appIconRadius: CGFloat = 16
@@ -57,36 +60,52 @@ struct FirstRunSetupView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    header
-                        .listRowBackground(Color.clear)
-                        .listRowInsets(EdgeInsets(top: Space.lg, leading: 0, bottom: Space.sm, trailing: 0))
-                }
-
-                Section {
-                    if sections.contains(.methods) {
-                        keyboardRow
-                    }
-                    if sections.contains(.clipboard) {
-                        pasteRow
-                    }
-                    if sections.contains(.sync) {
-                        syncRow
-                    }
-                }
+        ScrollView {
+            VStack(spacing: Space.xxxl) {
+                header
+                setupGroup
+                continueButton
             }
-            .listStyle(.insetGrouped)
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                continueBar
-            }
-            .navigationBarTitleDisplayMode(.inline)
-            .onAppear {
-                keyboardAdded = settings.confirmedCaptureMethods.contains(.keyboard)
+            .padding(.horizontal, Space.xl)
+            .padding(.top, Space.xxxl)
+            .padding(.bottom, Space.xl)
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.height.rounded(.up) }) {
+                contentHeight = $0
             }
         }
+        .scrollBounceBehavior(.basedOnSize)
+        .background(Color.yankSurface)
+        .presentationDetents([sheetDetent])
         .presentationDragIndicator(.visible)
+        .onAppear {
+            keyboardAdded = settings.confirmedCaptureMethods.contains(.keyboard)
+        }
+    }
+
+    private var sheetDetent: PresentationDetent {
+        guard contentHeight > 0, !typeSize.isAccessibilitySize, verticalSizeClass != .compact else {
+            return .large
+        }
+        return .height(contentHeight)
+    }
+
+    private var setupGroup: some View {
+        VStack(spacing: Space.sm) {
+            if sections.contains(.methods) {
+                keyboardRow
+            }
+            if sections.contains(.clipboard) {
+                if sections.contains(.methods) { Divider() }
+                pasteRow
+            }
+            if sections.contains(.sync) {
+                if !sections.intersection([.methods, .clipboard]).isEmpty { Divider() }
+                syncRow
+            }
+        }
+        .padding(.horizontal, Space.xl)
+        .padding(.vertical, Space.md)
+        .background(Color.yankRaised, in: RoundedRectangle(cornerRadius: Radius.lg))
     }
 
     private var header: some View {
@@ -111,9 +130,10 @@ struct FirstRunSetupView: View {
                         .font(.yank(.body))
                     Text(openedKeyboardSettings && !keyboardAdded ? "Settings → Keyboards → Yank" : "Paste saved clips in any app")
                         .font(.yank(.footnote))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.yankTextTertiary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
 
                 if keyboardAdded {
                     Menu {
@@ -138,26 +158,39 @@ struct FirstRunSetupView: View {
                     .accessibilityLabel("Added")
                     .accessibilityHint("Open Settings or change keyboard status")
                 } else if !openedKeyboardSettings {
-                    Button("Add") {
+                    Button {
                         IOSMotion.lightImpact(enabled: settings.hapticsEnabled)
                         withAnimation(IOSMotion.snappy(reduceMotion)) {
                             openedKeyboardSettings = true
                         }
                         AppSettingsLink.open()
+                    } label: {
+                        Text("Add")
+                            .font(.yank(.footnote, weight: .semibold))
+                            .foregroundStyle(settings.theme.foreground)
+                            .padding(.horizontal, Space.lg)
+                            .padding(.vertical, Space.sm)
+                            .background(Color.yankRaised, in: Capsule())
+                            .overlay {
+                                Capsule().strokeBorder(Color.yankHairline, lineWidth: Hairline.width)
+                            }
+                            .frame(minWidth: ControlTarget.touch, minHeight: ControlTarget.touch)
+                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .buttonStyle(.plain)
                 }
             }
 
             if openedKeyboardSettings && !keyboardAdded {
-                HStack(spacing: Space.sm) {
+                let layout = typeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.sm))
+                    : AnyLayout(HStackLayout(spacing: Space.sm))
+                layout {
                     Button("Open Settings") {
                         AppSettingsLink.open()
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                    .lineLimit(1)
 
                     Button("I Added It") {
                         IOSMotion.lightImpact(enabled: settings.hapticsEnabled)
@@ -166,9 +199,8 @@ struct FirstRunSetupView: View {
                             keyboardAdded = true
                         }
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.bordered)
                     .controlSize(.small)
-                    .lineLimit(1)
                 }
                 .padding(.leading, Self.rowIconWidth + Space.md)
             }
@@ -192,8 +224,9 @@ struct FirstRunSetupView: View {
                         .font(.yank(.body))
                     Text("iOS asks for paste permission")
                         .font(.yank(.footnote))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.yankTextTertiary)
                 }
+                .fixedSize(horizontal: false, vertical: true)
             }
             .disabled(settings.storageUnavailable)
         }
@@ -214,15 +247,16 @@ struct FirstRunSetupView: View {
                         .font(.yank(.body))
                     Text(syncAvailable ? "Keep clips across your devices" : "Available on signed-in devices")
                         .font(.yank(.footnote))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.yankTextTertiary)
                 }
+                .fixedSize(horizontal: false, vertical: true)
             }
             .disabled(settings.storageUnavailable || !syncAvailable || settings.syncRoute == .yourServer)
         }
         .padding(.vertical, Space.xs)
     }
 
-    private var continueBar: some View {
+    private var continueButton: some View {
         Button {
             IOSMotion.lightImpact(enabled: settings.hapticsEnabled)
             if sections.contains(.clipboard) && settings.foregroundCaptureMode == .undecided && !settings.storageUnavailable {
@@ -237,9 +271,6 @@ struct FirstRunSetupView: View {
                 .background(settings.theme.color, in: Capsule())
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, Space.xl)
-        .padding(.top, Space.md)
-        .padding(.bottom, Space.xl)
     }
 }
 

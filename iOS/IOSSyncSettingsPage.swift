@@ -305,6 +305,8 @@ struct IOSSyncSettingsPage: View {
                     Button { openScanner() } label: {
                         Image(systemName: "qrcode.viewfinder")
                             .font(.yank(.title3))
+                            .frame(minWidth: ControlTarget.touch, minHeight: ControlTarget.touch)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(.tint)

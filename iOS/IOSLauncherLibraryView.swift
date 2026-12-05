@@ -111,7 +111,11 @@ struct IOSLauncherLibraryView: View {
         .background(Color.yankSurface)
         .navigationTitle(scope.rawValue)
         .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: scope.searchPrompt)
+        .searchable(
+            text: $search,
+            placement: .navigationBarDrawer(displayMode: .always),
+            prompt: Text(scope.searchPrompt).foregroundColor(.yankTextTertiary)
+        )
         .toolbar {
             if store.isReady && (!all.isEmpty || (scope == .snippets && clipboardPreview != nil)) {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -258,20 +262,21 @@ struct IOSLauncherLibraryView: View {
     private func row(_ entry: Entry, selected: Bool) -> IOSLibraryRow {
         switch entry {
         case .snippet(let snippet):
-            IOSLibraryRow(
+            let kind = ClipKind.classify(text: snippet.text)
+            return IOSLibraryRow(
                 title: snippet.name, detail: AttributedString(snippet.previewLine),
-                glyph: ClipKind.classify(text: snippet.text).glyph, keyword: snippet.keyword,
+                glyph: kind == .note ? nil : kind.glyph, keyword: snippet.keyword,
                 selected: selected, theme: theme
             )
         case .quicklink(let link):
-            IOSLibraryRow(title: link.name, detail: addressPreview(link.address), glyph: nil, keyword: nil,
-                          selected: selected, theme: theme)
+            return IOSLibraryRow(title: link.name, detail: addressPreview(link.address), glyph: nil, keyword: nil,
+                                 selected: selected, theme: theme)
         }
     }
 
     private func addressPreview(_ address: String) -> AttributedString {
         let parts = address.components(separatedBy: LauncherQuicklink.queryPlaceholder)
-        var slot = AttributedString("query")
+        var slot = AttributedString(LauncherQuicklink.queryPlaceholder)
         slot.backgroundColor = Color.yankSubtleFill
         var preview = AttributedString(parts[0])
         for part in parts.dropFirst() {
@@ -440,31 +445,37 @@ private struct IOSLibraryRow: View {
 
     @ScaledMetric(relativeTo: .subheadline) private var titleSize = TypeScale.input
     @ScaledMetric(relativeTo: .caption) private var detailSize = TypeScale.caption
-    @ScaledMetric(relativeTo: .body) private var glyphSize = IconSize.launcherGlyph
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(spacing: Space.lg) {
-            if let glyph {
-                Image(systemName: glyph)
-                    .font(.system(size: glyphSize))
-                    .foregroundStyle(secondaryInk)
-                    .frame(width: glyphSize)
-                    .accessibilityHidden(true)
-            }
+        Group {
             if typeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: Space.xxs) {
                     rowText
-                    if let keyword { badge(keyword) }
+                    if let keyword {
+                        badge(keyword).frame(maxWidth: .infinity, alignment: .trailing)
+                    }
                 }
             } else {
-                rowText
-                if let keyword { badge(keyword).frame(maxWidth: ControlTarget.touch * 2) }
+                HStack(spacing: Space.lg) {
+                    rowText
+                    if let keyword { badge(keyword) }
+                }
             }
         }
-        .padding(.horizontal, Space.lg)
+        .padding(.leading, Space.xxl)
+        .padding(.trailing, Space.lg)
         .padding(.vertical, Space.sm)
         .frame(minHeight: ControlTarget.touch + Space.xs)
+        .overlay(alignment: .leading) {
+            if let glyph {
+                Image(systemName: glyph)
+                    .font(.system(size: TypeScale.control))
+                    .foregroundStyle(secondaryInk)
+                    .frame(width: Space.xxl)
+                    .accessibilityHidden(true)
+            }
+        }
         .background(selected ? theme.color.opacity(0.22) : .clear, in: RoundedRectangle(cornerRadius: Radius.lg))
         .overlay {
             if selected {

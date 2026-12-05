@@ -82,7 +82,10 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: Space.sm) {
                 Text("Accent")
                     .font(.yank(.body))
-                HStack(spacing: 0) {
+                LazyVGrid(
+                    columns: [GridItem(.adaptive(minimum: ControlTarget.touch), spacing: Space.xs)],
+                    spacing: Space.xs
+                ) {
                     ForEach(AppTheme.allCases) { theme in
                         accentSwatch(theme)
                     }
@@ -138,7 +141,7 @@ struct SettingsView: View {
                         .opacity(selected ? 1 : 0)
                 )
                 .scaleEffect(selected && !reduceMotion ? 1.10 : 1)
-                .frame(maxWidth: .infinity, minHeight: ControlTarget.touch)
+                .frame(minWidth: ControlTarget.touch, maxWidth: .infinity, minHeight: ControlTarget.touch)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
