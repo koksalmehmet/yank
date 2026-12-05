@@ -167,7 +167,7 @@ struct YankSetupView: View {
                     Text(message).foregroundStyle(Color.yankDanger)
                     Spacer()
                     if state == .spotlight {
-                        Button("Free it", action: model.freeSpotlight)
+                        Button("Open Settings", action: model.freeSpotlight)
                         if candidate != YankSetupShortcut.alternateLauncher {
                             Button("Use ⌥Space") { model.useAlternate(slot) }
                         }

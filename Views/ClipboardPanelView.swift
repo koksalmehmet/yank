@@ -372,7 +372,12 @@ struct ClipboardPanelView: View {
                         .padding(Space.xs)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
-                if let number { LauncherKeycaps(keys: ["⌘", "\(number)"]).padding(Space.xs) }
+                if let number {
+                    LauncherKeycaps(keys: ["⌘", "\(number)"])
+                        .padding(Space.xxs)
+                        .background(Color.yankRaised, in: RoundedRectangle(cornerRadius: Radius.sm))
+                        .padding(Space.xs)
+                }
             }
         } else {
             rowLabel(row, number: number)
