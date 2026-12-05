@@ -329,7 +329,7 @@ struct HistoryView: View {
             guard let pending = store.pendingDeletion else { return }
             UIAccessibility.post(
                 notification: .announcement,
-                argument: "Undo last deletion. Double tap Undo to restore."
+                argument: "\(PendingDeletePolicy.deletedMessage(count: pending.items.count)). Double tap Undo to restore."
             )
         }
     }

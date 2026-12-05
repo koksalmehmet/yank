@@ -479,7 +479,7 @@ struct IOSSyncSettingsPage: View {
                     .disabled(accountBusy)
                 Button("Add a Device", action: startPairing)
                     .disabled(accountBusy)
-                Button("Change account key…", role: .destructive, action: removeDevice)
+                Button("Change Account Key…", role: .destructive, action: removeDevice)
                     .disabled(accountBusy)
             }
         }

@@ -22,14 +22,6 @@ enum ClipShareChoice: String, CaseIterable, Identifiable {
         }
     }
 
-    var shortTitle: String {
-        switch self {
-        case .oneView: "One view"
-        case .day: "1 day"
-        case .week: "7 days"
-        }
-    }
-
     var linkLimits: String {
         switch self {
         case .oneView: "Opens once · expires in 7 days"

@@ -3,16 +3,6 @@
 
 import Foundation
 
-enum IOSClipShareCopy {
-    static func limitLine(for choice: ClipShareChoice) -> String {
-        switch choice {
-        case .oneView: "Opens once · expires in 30 days"
-        case .day: "Expires in 1 day"
-        case .week: "Expires in 7 days"
-        }
-    }
-}
-
 @MainActor
 enum IOSClipShareAction {
     static func share(
@@ -54,7 +44,7 @@ enum IOSClipShareAction {
                 return (false, ClipShareSealer.lockedFailureMessage)
             }
             guard store.copyStringToPasteboard(created.url) else { return (false, "Could not copy the link") }
-            return (true, "Copied. \(IOSClipShareCopy.limitLine(for: choice))")
+            return (true, "Copied · \(choice.linkLimits)")
         case .failure(let error):
             return (false, error.message)
         }
