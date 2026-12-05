@@ -168,7 +168,7 @@ struct YankSettingsClipboard: View {
 
     private var capture: some View {
         YankSettingsGroup("Capture") {
-            YankSettingsToggle(.capture, isOn: Binding(get: { settings.capturePaused }, set: settings.setCapturePaused))
+            YankSettingsToggle(.capture, isOn: Binding(get: { settings.capturePaused }, set: { settings.setCapturePaused($0) }))
             YankSettingsRow(.apps) {
                 Text("\(settings.excludedBundleIDs.count) apps")
                     .foregroundStyle(.secondary)

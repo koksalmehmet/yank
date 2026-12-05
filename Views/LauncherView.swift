@@ -314,7 +314,7 @@ struct LauncherView: View {
                 .accessibilityAddTraits(.isSearchField)
             if sourceSelection == nil, model.queryLink == nil, !model.pickingForgetMemoryApp,
                model.availableScopes.count > 1 {
-                Picker("Search scope", selection: Binding(get: { model.scope }, set: model.selectScope)) {
+                Picker("Search scope", selection: Binding(get: { model.scope }, set: { model.selectScope($0) })) {
                     ForEach(model.availableScopes, id: \.self) { scope in
                         Text(scope.rawValue.capitalized).tag(scope)
                     }
