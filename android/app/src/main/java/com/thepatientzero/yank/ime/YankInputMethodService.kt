@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -38,6 +39,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Backspace
@@ -95,6 +97,8 @@ import com.thepatientzero.yank.ui.theme.LocalHapticsEnabled
 import com.thepatientzero.yank.ui.theme.LocalReduceMotion
 import com.thepatientzero.yank.ui.theme.LocalYankColors
 import com.thepatientzero.yank.ui.theme.YankHaptic
+import com.thepatientzero.yank.ui.theme.YankRadius
+import com.thepatientzero.yank.ui.theme.YankSpace
 import com.thepatientzero.yank.ui.theme.YankTheme
 import com.thepatientzero.yank.ui.theme.performYankHaptic
 import kotlinx.coroutines.CoroutineScope
@@ -389,7 +393,7 @@ private fun YankKeyboardContent(
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surfaceContainerLow)
             .navigationBarsPadding()
-            .padding(horizontal = 8.dp, vertical = 10.dp),
+            .padding(horizontal = YankSpace.md, vertical = YankSpace.md),
     ) {
         if (isLocked) {
             Column(
@@ -409,17 +413,19 @@ private fun YankKeyboardContent(
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = "Open Yank to unlock",
-                    fontSize = 15.sp,
+                    fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Spacer(modifier = Modifier.height(12.dp))
                 Button(
                     onClick = onOpenYankToUnlock,
+                    shape = RoundedCornerShape(YankRadius.md),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = yankColors.accentFill,
                         contentColor = yankColors.onAccentFill,
                     ),
+                    modifier = Modifier.heightIn(min = 48.dp),
                 ) {
                     Text(text = "Open Yank", fontWeight = FontWeight.SemiBold)
                 }
@@ -435,33 +441,39 @@ private fun YankKeyboardContent(
             for (filter in KeyboardFilter.entries) {
                 val selected = activeFilter == filter
                 val bg = if (selected) {
-                    yankColors.accentFill.copy(alpha = 0.28f)
+                    yankColors.accentFill
                 } else {
                     MaterialTheme.colorScheme.surface
                 }
                 val fg = if (selected) {
-                    yankColors.accentForeground
+                    yankColors.onAccentFill
                 } else {
                     MaterialTheme.colorScheme.onSurface
                 }
                 Box(
                     modifier = Modifier
-                        .height(30.dp)
-                        .clip(RoundedCornerShape(15.dp))
-                        .background(bg)
+                        .height(48.dp)
                         .clickable {
                             activeFilter = filter
                             performYankHaptic(view, hapticsEnabled, YankHaptic.TAP)
-                        }
-                        .padding(horizontal = 12.dp),
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        text = filter.label,
-                        fontSize = 13.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                        color = fg,
-                    )
+                    Box(
+                        modifier = Modifier
+                            .height(32.dp)
+                            .clip(CircleShape)
+                            .background(bg)
+                            .padding(horizontal = YankSpace.lg),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = filter.label,
+                            fontSize = 13.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = fg,
+                        )
+                    }
                 }
             }
         }
@@ -543,7 +555,7 @@ private fun YankKeyboardContent(
         }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(YankSpace.md))
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -613,7 +625,7 @@ private fun KeyboardTile(
     )
 
     Surface(
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(YankRadius.md),
         color = MaterialTheme.colorScheme.surface,
         tonalElevation = 1.dp,
         modifier = Modifier
@@ -674,11 +686,11 @@ private fun KeyCapButton(
     )
 
     Surface(
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(YankRadius.md),
         color = MaterialTheme.colorScheme.surfaceContainerHighest,
         shadowElevation = 1.dp,
         modifier = Modifier
-            .height(42.dp)
+            .height(48.dp)
             .widthIn(min = minWidth)
             .graphicsLayer {
                 scaleX = scale

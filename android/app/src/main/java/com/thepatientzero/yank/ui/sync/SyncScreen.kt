@@ -6,6 +6,7 @@ package com.thepatientzero.yank.ui.sync
 import android.util.Log
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -93,6 +94,8 @@ import com.thepatientzero.yank.ui.theme.LocalHapticsEnabled
 import com.thepatientzero.yank.ui.theme.LocalReduceMotion
 import com.thepatientzero.yank.ui.theme.LocalYankColors
 import com.thepatientzero.yank.ui.theme.YankHaptic
+import com.thepatientzero.yank.ui.theme.YankRadius
+import com.thepatientzero.yank.ui.theme.YankSpace
 import com.thepatientzero.yank.ui.theme.performYankHaptic
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -299,8 +302,8 @@ fun SyncScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                            .padding(YankSpace.xl),
+                        verticalArrangement = Arrangement.spacedBy(YankSpace.lg),
                     ) {
                         SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                             JoinMode.entries.forEachIndexed { index, item ->
@@ -353,13 +356,13 @@ fun SyncScreen(
                                 val req = pendingRequest
                                 if (req != null) {
                                     Surface(
-                                        shape = RoundedCornerShape(14.dp),
+                                        shape = RoundedCornerShape(YankRadius.lg),
                                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                         modifier = Modifier.fillMaxWidth(),
                                     ) {
                                         Column(
-                                            modifier = Modifier.padding(16.dp),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.padding(YankSpace.xl),
+                                            verticalArrangement = Arrangement.spacedBy(YankSpace.sm),
                                         ) {
                                             Text(
                                                 text = "Confirm on your other device",
@@ -368,7 +371,7 @@ fun SyncScreen(
                                             )
                                             Text(
                                                 text = req.confirmationSpaced,
-                                                fontSize = 22.sp,
+                                                fontSize = 20.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                                 fontFamily = FontFamily.Monospace,
                                             )
@@ -393,11 +396,14 @@ fun SyncScreen(
                                                 }
                                         }
                                     },
+                                    shape = RoundedCornerShape(YankRadius.md),
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = yankColors.accentFill,
                                         contentColor = yankColors.onAccentFill,
                                     ),
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp),
                                 ) {
                                     Text(if (pendingRequest != null) "Waiting for approval…" else "Join account")
                                 }
@@ -428,11 +434,14 @@ fun SyncScreen(
                                                 }
                                         }
                                     },
+                                    shape = RoundedCornerShape(YankRadius.md),
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = yankColors.accentFill,
                                         contentColor = yankColors.onAccentFill,
                                     ),
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp),
                                 ) {
                                     Text(if (busy) "Creating…" else "Create account")
                                 }
@@ -463,11 +472,14 @@ fun SyncScreen(
                                                 }
                                         }
                                     },
+                                    shape = RoundedCornerShape(YankRadius.md),
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = yankColors.accentFill,
                                         contentColor = yankColors.onAccentFill,
                                     ),
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp),
                                 ) {
                                     Text(if (busy) "Connecting…" else "Recover account")
                                 }
@@ -653,7 +665,7 @@ fun SyncScreen(
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = yankColors.accentForeground,
-                            modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 4.dp),
+                            modifier = Modifier.padding(start = YankSpace.xl, top = YankSpace.xl, bottom = YankSpace.xs),
                         )
                     }
                     items(syncState.devices.size) { index ->
@@ -730,12 +742,9 @@ fun SyncScreen(
                     ListItem(
                         headlineContent = { Text("Disconnect", color = yankColors.danger) },
                         supportingContent = { Text("Your local clips stay on this phone") },
-                        modifier = Modifier.padding(top = 4.dp),
-                        trailingContent = {
-                            TextButton(onClick = { showDisconnectConfirm = true }) {
-                                Text("Disconnect", color = yankColors.danger)
-                            }
-                        },
+                        modifier = Modifier
+                            .padding(top = YankSpace.xs)
+                            .clickable { showDisconnectConfirm = true },
                     )
                 }
             }
@@ -787,7 +796,7 @@ fun SyncScreen(
                         contentDescription = "Pairing QR code",
                         modifier = Modifier
                             .size(196.dp)
-                            .clip(RoundedCornerShape(10.dp)),
+                            .clip(RoundedCornerShape(YankRadius.md)),
                     )
                     Text(
                         text = offer.pairingCode,
@@ -858,7 +867,7 @@ fun SyncScreen(
             onDismissRequest = { showNewTokenDialog = false },
             title = { Text("New inbox token") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(YankSpace.lg)) {
                     OutlinedTextField(
                         value = tokenName,
                         onValueChange = { tokenName = it },
@@ -1189,7 +1198,7 @@ private fun RecoveryKeyDialog(
                     recoveryKey.split("-").chunked(3).joinToString("\n") { it.joinToString("-") }
                 }
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(YankRadius.lg),
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
@@ -1197,26 +1206,39 @@ private fun RecoveryKeyDialog(
                         text = formattedKey,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.SemiBold,
-                        fontSize = 15.sp,
-                        lineHeight = 24.sp,
-                        modifier = Modifier.padding(14.dp),
+                        fontSize = 14.sp,
+                        lineHeight = 22.sp,
+                        modifier = Modifier.padding(YankSpace.xl),
                     )
                 }
                 OutlinedButton(
                     onClick = onCopy,
-                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(YankRadius.md),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp),
                 ) {
                     Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.size(8.dp))
+                    Spacer(modifier = Modifier.size(YankSpace.md))
                     Text("Copy")
                 }
                 if (requiresHoldConfirm) {
+                    val holdBg = if (reduceMotion) {
+                        yankColors.accentFill
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHighest
+                    }
+                    val holdTextColor = if (reduceMotion || holdProgress > 0.5f) {
+                        yankColors.onAccentFill
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    }
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                            .clip(RoundedCornerShape(YankRadius.md))
+                            .background(holdBg)
                             .pointerInput(reduceMotion) {
                                 detectTapGestures(
                                     onTap = { if (reduceMotion) onConfirmed() },
@@ -1231,17 +1253,19 @@ private fun RecoveryKeyDialog(
                             },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(holdProgress)
-                                .height(48.dp)
-                                .align(Alignment.CenterStart)
-                                .background(yankColors.accentFill),
-                        )
+                        if (!reduceMotion) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(holdProgress)
+                                    .height(48.dp)
+                                    .align(Alignment.CenterStart)
+                                    .background(yankColors.accentFill),
+                            )
+                        }
                         Text(
                             text = if (reduceMotion) "I saved it" else "Hold — I saved it",
                             fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = holdTextColor,
                         )
                     }
                 }

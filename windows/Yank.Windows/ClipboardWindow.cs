@@ -62,7 +62,7 @@ internal sealed class ClipboardWindow
             VerticalAlignment = VerticalAlignment.Center,
             Visibility = Visibility.Collapsed,
         };
-        var lockTitle = Widgets.Text("Yank is locked", 15, semibold: true);
+        var lockTitle = Widgets.Text("Yank is locked", 16, semibold: true);
         lockTitle.HorizontalAlignment = HorizontalAlignment.Center;
         _lockPanel.Children.Add(lockTitle);
         _lockPanel.Children.Add(_lockError);

@@ -10,6 +10,7 @@ use crate::theme::animations_enabled;
 use gtk4::cairo;
 use gtk4::glib;
 use gtk4::prelude::*;
+use libadwaita as adw;
 use qrcode::QrCode;
 use std::cell::Cell;
 use std::f64::consts::PI;
@@ -139,7 +140,11 @@ pub fn animated_tick_widget(size: i32) -> (gtk4::DrawingArea, Rc<dyn Fn()>) {
         }
         let s = f64::from(w.min(h)) / 20.0;
         cr.scale(s, s);
-        cr.set_source_rgb(0.18, 0.62, 0.34);
+        if adw::StyleManager::default().is_dark() {
+            cr.set_source_rgb(72.0 / 255.0, 187.0 / 255.0, 120.0 / 255.0);
+        } else {
+            cr.set_source_rgb(37.0 / 255.0, 112.0 / 255.0, 74.0 / 255.0);
+        }
         cr.set_line_width(2.2);
         cr.set_line_cap(cairo::LineCap::Round);
         cr.set_line_join(cairo::LineJoin::Round);
@@ -197,7 +202,7 @@ pub fn color_swatch_widget(css_color: &str, size: i32) -> gtk4::DrawingArea {
     area.set_valign(gtk4::Align::Center);
     area.add_css_class("yank-swatch");
     area.set_draw_func(move |_area, cr, w, h| {
-        rounded_rect(cr, 0.5, 0.5, f64::from(w) - 1.0, f64::from(h) - 1.0, 5.0);
+        rounded_rect(cr, 0.5, 0.5, f64::from(w) - 1.0, f64::from(h) - 1.0, 6.0);
         cr.set_source_rgba(
             f64::from(parsed.red()),
             f64::from(parsed.green()),
@@ -217,7 +222,7 @@ pub fn qr_code_widget(data: &str, size: i32) -> gtk4::DrawingArea {
     area.set_halign(gtk4::Align::Center);
     area.set_draw_func(move |_area, cr, w, h| {
         cr.set_source_rgb(1.0, 1.0, 1.0);
-        rounded_rect(cr, 0.0, 0.0, f64::from(w), f64::from(h), 10.0);
+        rounded_rect(cr, 0.0, 0.0, f64::from(w), f64::from(h), 9.0);
         let _ = cr.fill();
         let Some(ref qr) = code else {
             return;

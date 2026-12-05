@@ -17,7 +17,7 @@ internal static class Metrics
     public const double RowHeight = 40;
     public const double FooterHeight = 40;
     public const double SectionHeight = 24;
-    public const double Corner = 8;
+    public const double Corner = 9;
     public const double ClipboardWidth = 400;
     public const double CaretGapBelow = 6;
     public const double CaretGapLeft = 8;
@@ -64,8 +64,9 @@ internal static class Theme
     public static readonly SolidColorBrush Ink = Make(27, 27, 27);
     public static readonly SolidColorBrush Secondary = Make(83, 83, 83);
     public static readonly SolidColorBrush Amber = Make(251, 191, 36);
-    public static readonly SolidColorBrush Arrow = Make(224, 161, 0);
-    public static readonly SolidColorBrush OnAmber = Make(27, 27, 27);
+    public static readonly SolidColorBrush AccentInk = Make(130, 99, 18);
+    public static readonly SolidColorBrush Arrow = Make(130, 99, 18);
+    public static readonly SolidColorBrush OnAmber = Make(26, 25, 22);
     public static readonly SolidColorBrush Danger = Make(196, 43, 28);
     public static readonly SolidColorBrush Selection = new(Color.FromArgb(13, 0, 0, 0));
     public static readonly SolidColorBrush Rule = new(Color.FromArgb(26, 0, 0, 0));
@@ -84,6 +85,9 @@ internal static class Theme
         Dark = dark;
         Ink.Color = dark ? Rgb(243, 243, 243) : Rgb(27, 27, 27);
         Secondary.Color = dark ? Rgb(196, 196, 196) : Rgb(83, 83, 83);
+        AccentInk.Color = dark ? Rgb(251, 191, 36) : Rgb(130, 99, 18);
+        Arrow.Color = dark ? Rgb(251, 191, 36) : Rgb(130, 99, 18);
+        Danger.Color = dark ? Rgb(255, 107, 90) : Rgb(196, 43, 28);
         Selection.Color = dark ? Color.FromArgb(20, 255, 255, 255) : Color.FromArgb(13, 0, 0, 0);
         Rule.Color = dark ? Color.FromArgb(31, 255, 255, 255) : Color.FromArgb(26, 0, 0, 0);
         Panel.Color = dark ? Color.FromArgb(210, 32, 32, 32) : Color.FromArgb(204, 243, 243, 243);
@@ -200,7 +204,7 @@ internal static class Widgets
         return new Border
         {
             Child = Text(label, 12, secondary: true),
-            Padding = new Thickness(5, 1, 5, 1),
+            Padding = new Thickness(6, 2, 6, 2),
             CornerRadius = new CornerRadius(4),
             BorderBrush = Theme.KeyBorder,
             BorderThickness = new Thickness(1),
@@ -250,8 +254,9 @@ internal static class Widgets
             Content = caption,
             Background = Theme.Amber,
             BorderThickness = new Thickness(0),
-            CornerRadius = new CornerRadius(4),
+            CornerRadius = new CornerRadius(Metrics.Corner),
             Padding = new Thickness(16, 6, 16, 6),
+            MinHeight = 32,
             HorizontalAlignment = HorizontalAlignment.Left,
         };
     }
@@ -263,7 +268,9 @@ internal static class Widgets
             Content = Text(label, 14),
             Background = Theme.Transparent,
             BorderThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(Metrics.Corner),
             Padding = new Thickness(8, 6, 8, 6),
+            MinHeight = 32,
             HorizontalAlignment = HorizontalAlignment.Left,
         };
     }
@@ -316,6 +323,7 @@ internal static class Widgets
         {
             Text = "Yank",
             FontFamily = Theme.Serif,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             FontSize = size,
             Foreground = Theme.Ink,
         });
@@ -323,8 +331,9 @@ internal static class Widgets
         {
             Text = ".",
             FontFamily = Theme.Serif,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             FontSize = size,
-            Foreground = Theme.Amber,
+            Foreground = Theme.AccentInk,
         });
         return row;
     }

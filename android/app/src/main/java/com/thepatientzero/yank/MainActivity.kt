@@ -21,8 +21,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.Button
@@ -59,6 +61,8 @@ import com.thepatientzero.yank.ui.settings.SettingsScreen
 import com.thepatientzero.yank.ui.sync.SyncScreen
 import com.thepatientzero.yank.ui.theme.LocalReduceMotion
 import com.thepatientzero.yank.ui.theme.LocalYankColors
+import com.thepatientzero.yank.ui.theme.YankRadius
+import com.thepatientzero.yank.ui.theme.YankSpace
 import com.thepatientzero.yank.ui.theme.YankTheme
 import kotlinx.coroutines.launch
 
@@ -330,7 +334,7 @@ private fun AppLockOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surface)
-            .padding(horizontal = 32.dp),
+            .padding(horizontal = YankSpace.xxxl),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -359,10 +363,12 @@ private fun AppLockOverlay(
         Spacer(modifier = Modifier.height(24.dp))
         Button(
             onClick = onUnlock,
+            shape = RoundedCornerShape(YankRadius.md),
             colors = ButtonDefaults.buttonColors(
                 containerColor = yankColors.accentFill,
                 contentColor = yankColors.onAccentFill,
             ),
+            modifier = Modifier.heightIn(min = 48.dp),
         ) {
             Text(text = "Unlock", fontWeight = FontWeight.SemiBold)
         }

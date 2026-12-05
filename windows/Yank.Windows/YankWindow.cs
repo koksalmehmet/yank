@@ -201,8 +201,8 @@ internal sealed class YankWindow
 
     private UIElement Welcome()
     {
-        var root = new StackPanel { Padding = new Thickness(36), Spacing = 20, VerticalAlignment = VerticalAlignment.Center };
-        root.Children.Add(Widgets.Wordmark(42));
+        var root = new StackPanel { Padding = new Thickness(24), Spacing = 20, VerticalAlignment = VerticalAlignment.Center };
+        root.Children.Add(Widgets.Wordmark(24));
         var launcher = KeyRow("Open Yank", _host.LauncherKey.Text, out _launcherCap);
         var clipboard = KeyRow("Clipboard", _host.ClipboardKey.Text, out _clipboardCap);
         root.Children.Add(launcher);
@@ -285,6 +285,7 @@ internal sealed class YankWindow
             Height = Metrics.RowHeight,
             BorderThickness = new Thickness(0),
             Background = Theme.Transparent,
+            UseSystemFocusVisuals = true,
         };
         AutomationProperties.SetName(search, "Search");
         var content = new StackPanel { Spacing = 0 };
@@ -314,7 +315,7 @@ internal sealed class YankWindow
             Fill(_searchQuery.Trim());
         };
         var sidebar = new StackPanel { Width = Metrics.SidebarWidth, Padding = new Thickness(12, 16, 12, 12), Spacing = 2 };
-        sidebar.Children.Add(Widgets.Wordmark(22));
+        sidebar.Children.Add(Widgets.Wordmark(24));
         foreach (var place in _places)
         {
             var name = place;
@@ -323,7 +324,7 @@ internal sealed class YankWindow
                 Content = Widgets.Text(name, 14, semibold: name == _place),
                 Background = name == _place ? Theme.Selection : Theme.Transparent,
                 BorderThickness = new Thickness(name == _place ? 3 : 0, 0, 0, 0),
-                BorderBrush = Theme.Amber,
+                BorderBrush = Theme.AccentInk,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Left,
                 Height = Metrics.RowHeight,
@@ -420,7 +421,6 @@ internal sealed class YankWindow
             FontFamily = Theme.Sans,
             FontSize = 14,
             Height = Metrics.RowHeight,
-            BorderThickness = new Thickness(0),
             Background = Theme.Group,
         };
         AutomationProperties.SetName(add, "Program");
@@ -530,8 +530,8 @@ internal sealed class YankWindow
             var keyPlate = new Border
             {
                 Background = Theme.Group,
-                CornerRadius = new CornerRadius(4),
-                Padding = new Thickness(12, 10, 12, 10),
+                CornerRadius = new CornerRadius(Metrics.Corner),
+                Padding = new Thickness(12),
                 Child = keyText,
             };
             stack.Children.Add(keyPlate);
@@ -583,7 +583,9 @@ internal sealed class YankWindow
             stack.Children.Add(webClient);
             if (_webClientError.Length > 0)
             {
-                stack.Children.Add(Widgets.Text(_webClientError, 12, secondary: true));
+                var webErr = Widgets.Text(_webClientError, 12);
+                webErr.Foreground = Theme.Danger;
+                stack.Children.Add(webErr);
             }
 
             stack.Children.Add(saveWebClient);
@@ -596,7 +598,7 @@ internal sealed class YankWindow
 
             if (_host.OfferCode.Length > 0)
             {
-                stack.Children.Add(Widgets.Text(_host.OfferCode, 18, semibold: true));
+                stack.Children.Add(Widgets.Text(_host.OfferCode, 20, semibold: true));
                 _offerStatusBlock = Widgets.Text(_host.OfferStatus, 12, secondary: true);
                 stack.Children.Add(_offerStatusBlock);
                 if (_host.OfferAwaitingConfirmation)
@@ -642,7 +644,7 @@ internal sealed class YankWindow
         if (_host.JoinConfirmation.Length > 0)
         {
             stack.Children.Add(Widgets.Text("Confirmation code", 12, secondary: true));
-            stack.Children.Add(Widgets.Text(_host.JoinConfirmation, 18, semibold: true));
+            stack.Children.Add(Widgets.Text(_host.JoinConfirmation, 20, semibold: true));
             var cancel = Widgets.Quiet("Cancel");
             cancel.Click += (_, _) => _host.CancelPairing();
             stack.Children.Add(cancel);
@@ -667,6 +669,9 @@ internal sealed class YankWindow
 
         var primary = Widgets.Primary("Create account");
         var form = new StackPanel { Spacing = 8 };
+        var create = Widgets.Quiet("Create account");
+        var join = Widgets.Quiet("Join");
+        var recover = Widgets.Quiet("Use recovery key");
         void ShowMode(string next)
         {
             _syncMode = next;
@@ -700,6 +705,9 @@ internal sealed class YankWindow
             }
 
             form.Children.Add(primary);
+            create.Visibility = next == "create" ? Visibility.Collapsed : Visibility.Visible;
+            join.Visibility = next == "join" ? Visibility.Collapsed : Visibility.Visible;
+            recover.Visibility = next == "recover" ? Visibility.Collapsed : Visibility.Visible;
         }
 
         primary.Click += (_, _) =>
@@ -717,14 +725,11 @@ internal sealed class YankWindow
                 _host.CreateAccount(_syncServer, _syncSecret);
             }
         };
+        create.Click += (_, _) => ShowMode("create");
+        join.Click += (_, _) => ShowMode("join");
+        recover.Click += (_, _) => ShowMode("recover");
         ShowMode(_syncMode);
         stack.Children.Add(form);
-        var create = Widgets.Quiet("Create account");
-        create.Click += (_, _) => ShowMode("create");
-        var join = Widgets.Quiet("Join");
-        join.Click += (_, _) => ShowMode("join");
-        var recover = Widgets.Quiet("Use recovery key");
-        recover.Click += (_, _) => ShowMode("recover");
         stack.Children.Add(create);
         stack.Children.Add(join);
         stack.Children.Add(recover);
@@ -819,7 +824,6 @@ internal sealed class YankWindow
                 FontFamily = Theme.Sans,
                 FontSize = 14,
                 Height = Metrics.RowHeight,
-                BorderThickness = new Thickness(0),
                 Background = Theme.Group,
             };
             AutomationProperties.SetName(value, "Value");
@@ -876,7 +880,7 @@ internal sealed class YankWindow
     private UIElement About()
     {
         var stack = new StackPanel { Spacing = 8 };
-        stack.Children.Add(Widgets.Wordmark(28));
+        stack.Children.Add(Widgets.Wordmark(24));
         stack.Children.Add(Widgets.Text("1.0.0", 14, secondary: true));
         return stack;
     }
@@ -931,7 +935,6 @@ internal sealed class YankWindow
             FontFamily = Theme.Sans,
             FontSize = 14,
             Height = Metrics.RowHeight,
-            BorderThickness = new Thickness(0),
             Background = Theme.Group,
         };
         AutomationProperties.SetName(box, name);

@@ -111,7 +111,7 @@ impl LauncherWindow {
             .build();
         body.append(&scrolled);
 
-        let footer = gtk4::Box::new(gtk4::Orientation::Horizontal, 14);
+        let footer = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
         footer.add_css_class("yank-footer");
         let spacer = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
@@ -746,8 +746,8 @@ impl LauncherWindow {
                     let row = gtk4::ListBoxRow::new();
                     row.set_widget_name(&label.to_ascii_lowercase());
                     let bx = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-                    bx.set_margin_top(5);
-                    bx.set_margin_bottom(5);
+                    bx.set_margin_top(6);
+                    bx.set_margin_bottom(6);
                     bx.set_margin_start(6);
                     bx.set_margin_end(6);
                     let img = gtk4::Image::from_icon_name(icon);
@@ -815,12 +815,13 @@ impl LauncherWindow {
 fn build_launcher_row(item: &LauncherItem, index: usize, show_pinned_shortcut: bool) -> gtk4::ListBoxRow {
     let row = gtk4::ListBoxRow::new();
     row.add_css_class("yank-launcher-row");
-    let bx = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+    let bx = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     bx.set_valign(gtk4::Align::Center);
     bx.set_margin_start(4);
     bx.set_margin_end(4);
 
     match &item.icon {
+        RowIcon::None => {}
         RowIcon::Gio(gicon) => {
             let img = gtk4::Image::from_gicon(gicon);
             img.set_pixel_size(22);

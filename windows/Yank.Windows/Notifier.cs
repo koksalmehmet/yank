@@ -117,7 +117,7 @@ internal sealed class Notifier
                 Content = Widgets.Text(action.Title, 14),
                 Height = 32,
                 MinWidth = 120,
-                CornerRadius = new CornerRadius(4),
+                CornerRadius = new CornerRadius(Metrics.Corner),
                 BorderBrush = Theme.Rule,
                 BorderThickness = new Thickness(1),
                 Background = Theme.KeyFill,

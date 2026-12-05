@@ -27,8 +27,28 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.thepatientzero.yank.data.YankAccent
+
+object YankSpace {
+    val xxs = 2.dp
+    val xs = 4.dp
+    val sm = 6.dp
+    val md = 8.dp
+    val lg = 12.dp
+    val xl = 16.dp
+    val xxl = 20.dp
+    val xxxl = 24.dp
+}
+
+object YankRadius {
+    val xs = 4.dp
+    val sm = 6.dp
+    val md = 9.dp
+    val lg = 13.dp
+    val window = 18.dp
+}
 
 @Immutable
 data class YankExtendedColors(
@@ -94,7 +114,7 @@ enum class YankHaptic { TAP, CONFIRM, LONG_PRESS, REJECT }
 
 private fun yankLightScheme(accent: YankAccent): ColorScheme {
     val primary = Color(accent.lightForegroundRgb)
-    val container = Color(accent.fillRgb).copy(alpha = 0.24f)
+    val container = Color(accent.fillRgb).copy(alpha = 0.22f)
     return lightColorScheme(
         primary = primary,
         onPrimary = Color.White,
@@ -156,8 +176,8 @@ private val YankTypography = Typography(
     headlineLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 32.sp,
-        lineHeight = 38.sp,
+        fontSize = 24.sp,
+        lineHeight = 30.sp,
     ),
     titleLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
@@ -208,26 +228,41 @@ fun YankTheme(
     val context = LocalContext.current
     val reduceMotion = remember(context) { isReduceMotionEnabled(context) }
 
+    val isDynamic = useDynamicColor && accent == YankAccent.AMBER && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val colorScheme = when {
-        useDynamicColor && accent == YankAccent.AMBER && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+        isDynamic -> {
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }
         darkTheme -> yankDarkScheme(accent)
         else -> yankLightScheme(accent)
     }
 
-    val extended = remember(accent, darkTheme) {
-        YankExtendedColors(
-            accentFill = Color(accent.fillRgb),
-            accentForeground = Color(if (darkTheme) accent.darkForegroundRgb else accent.lightForegroundRgb),
-            onAccentFill = Color(accent.onAccentRgb),
-            hairline = Color(if (darkTheme) 0xFF33302B else 0xFFE7E0D5),
-            secondaryInk = Color(if (darkTheme) 0xFF9C948A else 0xFF6E665A),
-            danger = Color(if (darkTheme) 0xFFFF6B5A else 0xFFC2371F),
-            success = Color(if (darkTheme) 0xFF48BB78 else 0xFF25704A),
-            pinSwipeFill = Color(0xFF8A6400),
-            surfaceRaised = Color(if (darkTheme) 0xFF232220 else 0xFFFCF9F4),
-        )
+    val extended = remember(accent, darkTheme, isDynamic, colorScheme) {
+        if (isDynamic) {
+            YankExtendedColors(
+                accentFill = colorScheme.primary,
+                accentForeground = colorScheme.primary,
+                onAccentFill = colorScheme.onPrimary,
+                hairline = colorScheme.outlineVariant,
+                secondaryInk = colorScheme.onSurfaceVariant,
+                danger = Color(if (darkTheme) 0xFFFF6B5A else 0xFFC2371F),
+                success = Color(if (darkTheme) 0xFF48BB78 else 0xFF25704A),
+                pinSwipeFill = Color(0xFF8A6400),
+                surfaceRaised = colorScheme.surfaceContainerLow,
+            )
+        } else {
+            YankExtendedColors(
+                accentFill = Color(accent.fillRgb),
+                accentForeground = Color(if (darkTheme) accent.darkForegroundRgb else accent.lightForegroundRgb),
+                onAccentFill = Color(accent.onAccentRgb),
+                hairline = Color(if (darkTheme) 0xFF33302B else 0xFFE7E0D5),
+                secondaryInk = Color(if (darkTheme) 0xFF9C948A else 0xFF6E665A),
+                danger = Color(if (darkTheme) 0xFFFF6B5A else 0xFFC2371F),
+                success = Color(if (darkTheme) 0xFF48BB78 else 0xFF25704A),
+                pinSwipeFill = Color(0xFF8A6400),
+                surfaceRaised = Color(if (darkTheme) 0xFF232220 else 0xFFFCF9F4),
+            )
+        }
     }
 
     CompositionLocalProvider(

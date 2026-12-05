@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -59,6 +60,8 @@ import com.thepatientzero.yank.ui.components.YankWordmark
 import com.thepatientzero.yank.ui.theme.LocalHapticsEnabled
 import com.thepatientzero.yank.ui.theme.LocalYankColors
 import com.thepatientzero.yank.ui.theme.YankHaptic
+import com.thepatientzero.yank.ui.theme.YankRadius
+import com.thepatientzero.yank.ui.theme.YankSpace
 import com.thepatientzero.yank.ui.theme.performYankHaptic
 
 @Composable
@@ -116,12 +119,12 @@ fun FirstRunScreen(
                 contentDescription = "Yank",
                 modifier = Modifier
                     .size(72.dp)
-                    .clip(RoundedCornerShape(18.dp)),
+                    .clip(RoundedCornerShape(YankRadius.window)),
             )
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(YankSpace.xl))
 
-            YankWordmark(fontSize = 36.sp)
+            YankWordmark(fontSize = 24.sp)
 
             Spacer(modifier = Modifier.height(40.dp))
 
@@ -164,7 +167,7 @@ fun FirstRunScreen(
                     performYankHaptic(view, hapticsEnabled, YankHaptic.TAP)
                     onContinue()
                 },
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(YankRadius.md),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = yankColors.accentFill,
                     contentColor = yankColors.onAccentFill,
@@ -213,8 +216,10 @@ private fun SetupOptionRow(
         } else {
             OutlinedButton(
                 onClick = onClick,
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.widthIn(min = 96.dp),
+                shape = RoundedCornerShape(YankRadius.md),
+                modifier = Modifier
+                    .widthIn(min = 96.dp)
+                    .heightIn(min = 48.dp),
             ) {
                 Text(actionLabel)
             }

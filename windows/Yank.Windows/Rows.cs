@@ -42,7 +42,7 @@ internal sealed class ResultList : Grid
         {
             Width = 3,
             Height = 16,
-            Background = Theme.Amber,
+            Background = Theme.AccentInk,
             HorizontalAlignment = HorizontalAlignment.Left,
             VerticalAlignment = VerticalAlignment.Top,
             IsHitTestVisible = false,
@@ -473,6 +473,7 @@ internal sealed class ActionMenu
         _query.FontSize = 14;
         _query.Height = 36;
         _query.BorderThickness = new Thickness(0);
+        _query.UseSystemFocusVisuals = true;
         _query.Background = Theme.Transparent;
         _query.Padding = new Thickness(12, 0, 12, 0);
         AutomationProperties.SetName(_query, "Search actions");

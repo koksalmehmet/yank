@@ -54,6 +54,7 @@ import com.google.mlkit.vision.common.InputImage
 import com.thepatientzero.yank.BuildConfig
 import com.thepatientzero.yank.sync.SyncCrypto
 import com.thepatientzero.yank.sync.SyncServerAddress
+import com.thepatientzero.yank.ui.theme.YankRadius
 import java.util.concurrent.Executors
 
 data class ScannedPairingQr(
@@ -274,7 +275,7 @@ fun QrScannerScreen(
 
                 if (invalidCodeSeen) {
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(YankRadius.lg),
                         color = MaterialTheme.colorScheme.surface,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
