@@ -35,7 +35,14 @@ enum class HistoryClipLimit(val count: Int, val label: String) {
     CLIPS_100(100, "100 clips"),
     CLIPS_500(500, "500 clips"),
     CLIPS_1000(1000, "1,000 clips"),
+    UNLIMITED(0, "No limit"),
     ;
+
+    fun isLowerThan(other: HistoryClipLimit): Boolean {
+        if (count <= 0) return false
+        if (other.count <= 0) return true
+        return count < other.count
+    }
 
     companion object {
         val DEFAULT: HistoryClipLimit = CLIPS_1000
@@ -91,17 +98,29 @@ data class YankSettings(
 )
 
 class SettingsStore(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val _settings = MutableStateFlow(load())
     val settings: StateFlow<YankSettings> = _settings.asStateFlow()
+
+    private fun resolveHistoryLimit(): HistoryClipLimit {
+        if (prefs.contains(KEY_HISTORY_LIMIT_COUNT)) {
+            return HistoryClipLimit.fromCount(
+                prefs.getInt(KEY_HISTORY_LIMIT_COUNT, HistoryClipLimit.DEFAULT.count),
+            )
+        }
+        val isExistingInstall = prefs.all.isNotEmpty() ||
+            appContext.getDatabasePath(YankDatabase.DATABASE_NAME).exists()
+        val initial = if (isExistingInstall) HistoryClipLimit.UNLIMITED else HistoryClipLimit.DEFAULT
+        prefs.edit().putInt(KEY_HISTORY_LIMIT_COUNT, initial.count).apply()
+        return initial
+    }
 
     private fun load(): YankSettings = YankSettings(
         accent = YankAccent.fromId(prefs.getString(KEY_ACCENT, YankAccent.AMBER.id)),
         useDynamicColor = prefs.getBoolean(KEY_DYNAMIC_COLOR, true),
         hapticsEnabled = prefs.getBoolean(KEY_HAPTICS, true),
-        historyLimit = HistoryClipLimit.fromCount(
-            prefs.getInt(KEY_HISTORY_LIMIT_COUNT, HistoryClipLimit.DEFAULT.count),
-        ),
+        historyLimit = resolveHistoryLimit(),
         retention = RetentionPeriod.fromDays(prefs.getInt(KEY_RETENTION_DAYS, RetentionPeriod.DAYS_30.days)),
         capturePaused = prefs.getBoolean(KEY_CAPTURE_PAUSED, false),
         captureOnOpen = prefs.getBoolean(KEY_CAPTURE_ON_OPEN, true),

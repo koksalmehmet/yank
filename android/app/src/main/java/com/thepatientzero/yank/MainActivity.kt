@@ -142,7 +142,10 @@ class MainActivity : FragmentActivity() {
                 if (isLocked) {
                     AppLockOverlay(
                         errorMessage = lockErrorMessage,
-                        onUnlock = { triggerBiometricUnlock() },
+                        onUnlock = {
+                            pendingKeyboardPasteUnlock = false
+                            triggerBiometricUnlock()
+                        },
                     )
                 } else {
                     val navController = rememberNavController()
@@ -189,6 +192,7 @@ class MainActivity : FragmentActivity() {
                                         onResumeCapture = { app.settingsStore.setCapturePaused(false) },
                                         onDismissCaptureError = { captureErrorMessage = null },
                                         repository = app.clipRepository,
+                                        pendingDeleteController = app.pendingDeleteController,
                                         syncEngine = app.syncEngine,
                                         syncState = syncState,
                                         appLockManager = app.appLockManager,
@@ -203,6 +207,7 @@ class MainActivity : FragmentActivity() {
                                         settingsStore = app.settingsStore,
                                         appLockManager = app.appLockManager,
                                         repository = app.clipRepository,
+                                        pendingDeleteController = app.pendingDeleteController,
                                         syncEngine = app.syncEngine,
                                         syncState = syncState,
                                         onBack = { navController.popBackStack() },
@@ -268,6 +273,7 @@ class MainActivity : FragmentActivity() {
     override fun onStop() {
         super.onStop()
         promptedForCurrentLock = false
+        pendingKeyboardPasteUnlock = false
         app.appLockManager.onAppBackgrounded()
     }
 
@@ -333,8 +339,13 @@ class MainActivity : FragmentActivity() {
         ) { unlocked, error ->
             if (unlocked && forKeyboardPaste) {
                 completeKeyboardPasteUnlock()
-            } else if (!unlocked && error != null) {
-                lockErrorMessage = error
+            } else if (!unlocked) {
+                if (forKeyboardPaste) {
+                    pendingKeyboardPasteUnlock = false
+                }
+                if (error != null) {
+                    lockErrorMessage = error
+                }
             }
         }
     }

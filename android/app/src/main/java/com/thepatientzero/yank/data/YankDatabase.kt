@@ -26,16 +26,6 @@ interface ClipDao {
     )
     fun observeLiveClips(): Flow<List<ClipEntity>>
 
-    @Query(
-        """
-        SELECT * FROM clips
-        WHERE deletedAtMs IS NULL AND pendingDeleteAtMs IS NULL
-        ORDER BY isPinned DESC, timestampMs DESC
-        LIMIT :limit
-        """,
-    )
-    suspend fun getRecentLiveClips(limit: Int): List<ClipEntity>
-
     @Query("SELECT * FROM clips WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): ClipEntity?
 
@@ -112,9 +102,6 @@ interface ClipDao {
 
     @Query("SELECT * FROM clips WHERE deletedAtMs IS NULL AND pendingDeleteAtMs IS NULL AND isPinned = 0 AND isBookmarked = 0 AND timestampMs < :cutoffMs")
     suspend fun getClipsOlderThan(cutoffMs: Long): List<ClipEntity>
-
-    @Query("DELETE FROM clips WHERE deletedAtMs IS NULL AND pendingDeleteAtMs IS NULL AND isPinned = 0 AND isBookmarked = 0 AND timestampMs < :cutoffMs")
-    suspend fun pruneOlderThan(cutoffMs: Long): Int
 
     @Query(
         """
@@ -220,7 +207,7 @@ abstract class YankDatabase : RoomDatabase() {
     abstract fun pendingFileRemovalDao(): PendingFileRemovalDao
 
     companion object {
-        private const val DATABASE_NAME = "yank.db"
+        const val DATABASE_NAME = "yank.db"
 
         val MIGRATION_1_2: Migration = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {

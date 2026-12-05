@@ -82,6 +82,7 @@ import com.thepatientzero.yank.BuildConfig
 import com.thepatientzero.yank.data.AppLockTimeout
 import com.thepatientzero.yank.data.ClipRepository
 import com.thepatientzero.yank.data.HistoryClipLimit
+import com.thepatientzero.yank.data.PendingDeleteController
 import com.thepatientzero.yank.data.RetentionPeriod
 import com.thepatientzero.yank.data.SettingsStore
 import com.thepatientzero.yank.data.YankAccent
@@ -103,6 +104,7 @@ import com.thepatientzero.yank.ui.theme.YankHaptic
 import com.thepatientzero.yank.ui.theme.YankSpace
 import com.thepatientzero.yank.ui.theme.YankTypeScale
 import com.thepatientzero.yank.ui.theme.performYankHaptic
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -134,7 +136,7 @@ private enum class SettingsItemId(val section: String, val keywords: List<String
     HAPTICS("General", listOf("haptics", "haptic feedback", "vibration", "touch")),
     APP_LOCK("General", listOf("lock yank", "biometric", "fingerprint", "face", "pin", "password", "privacy", "security")),
     APP_LOCK_TIMEOUT("General", listOf("require after", "lock", "timeout", "idle", "after", "privacy")),
-    PAUSE_CAPTURE("Clipboard", listOf("pause capture", "resume", "record clipboard", "stop", "clipboard")),
+    PAUSE_CAPTURE("Clipboard", listOf("pause capture", "resume", "record clipboard", "stop", "automatic", "clipboard")),
     CAPTURE_ON_OPEN("Clipboard", listOf("capture when yank opens", "foreground", "sensitive", "clipboard")),
     HISTORY_LIMIT("Clipboard", listOf("history limit", "keep", "capacity", "maximum clips", "count", "size")),
     RETENTION("Clipboard", listOf("keep clips for", "keep history", "retention", "expire", "auto-delete", "delete old copies", "age")),
@@ -162,6 +164,7 @@ fun SettingsScreen(
     settingsStore: SettingsStore,
     appLockManager: AppLockManager,
     repository: ClipRepository,
+    pendingDeleteController: PendingDeleteController,
     syncEngine: SyncEngine,
     syncState: SyncUiState,
     onBack: () -> Unit,
@@ -216,13 +219,22 @@ fun SettingsScreen(
     fun chooseHistoryLimit(option: HistoryClipLimit) {
         showHistoryLimitDialog = false
         if (option == settings.historyLimit) return
-        if (option.count >= settings.historyLimit.count) {
+        if (!option.isLowerThan(settings.historyLimit)) {
             settingsStore.setHistoryLimit(option)
             performYankHaptic(view, hapticsEnabled, YankHaptic.TAP)
             return
         }
         scope.launch {
-            val deleting = repository.countClipsExceedingLimit(option)
+            val deleting = try {
+                repository.countClipsExceedingLimit(option)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(SETTINGS_TAG, "Unable to count clips exceeding limit: ${error.message}", error)
+                performYankHaptic(view, hapticsEnabled, YankHaptic.REJECT)
+                showCapsule("Could not check affected clips", isError = true)
+                return@launch
+            }
             if (deleting > 0) {
                 pendingLimitConfirm = PendingLimitConfirmation(option, deleting)
             } else {
@@ -241,7 +253,16 @@ fun SettingsScreen(
             return
         }
         scope.launch {
-            val deleting = repository.countClipsOlderThan(option)
+            val deleting = try {
+                repository.countClipsOlderThan(option)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(SETTINGS_TAG, "Unable to count expired clips: ${error.message}", error)
+                performYankHaptic(view, hapticsEnabled, YankHaptic.REJECT)
+                showCapsule("Could not check affected clips", isError = true)
+                return@launch
+            }
             if (deleting > 0) {
                 pendingRetentionConfirm = PendingRetentionConfirmation(option, deleting)
             } else {
@@ -577,7 +598,9 @@ fun SettingsScreen(
                                 item {
                                     ListItem(
                                         headlineContent = { Text("Pause capture") },
-                                        supportingContent = { Text("Stop saving new copies until you resume") },
+                                        supportingContent = {
+                                            Text("Stop automatic capture until you resume; manual saves still work")
+                                        },
                                         trailingContent = {
                                             Switch(
                                                 checked = settings.capturePaused,
@@ -849,12 +872,15 @@ fun SettingsScreen(
     }
 
     if (showHistoryLimitDialog) {
+        val visibleLimitOptions = HistoryClipLimit.entries.filter {
+            it != HistoryClipLimit.UNLIMITED || settings.historyLimit == HistoryClipLimit.UNLIMITED
+        }
         AlertDialog(
             onDismissRequest = { showHistoryLimitDialog = false },
             title = { Text("History limit") },
             text = {
                 Column {
-                    for (option in HistoryClipLimit.entries) {
+                    for (option in visibleLimitOptions) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -893,7 +919,7 @@ fun SettingsScreen(
             text = {
                 Text(
                     "This permanently deletes $countNoun on this phone to fit ${limitConfirm.limit.label}. " +
-                        "Pinned clips are kept.",
+                        "Pinned, bookmarked, and tagged clips are kept.",
                 )
             },
             confirmButton = {
@@ -901,10 +927,18 @@ fun SettingsScreen(
                     onClick = {
                         val chosen = limitConfirm.limit
                         pendingLimitConfirm = null
-                        settingsStore.setHistoryLimit(chosen)
                         scope.launch {
-                            repository.pruneHistory(settings.retention, chosen)
-                            performYankHaptic(view, hapticsEnabled, YankHaptic.CONFIRM)
+                            try {
+                                repository.pruneHistory(settings.retention, chosen)
+                                settingsStore.setHistoryLimit(chosen)
+                                performYankHaptic(view, hapticsEnabled, YankHaptic.CONFIRM)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                Log.w(SETTINGS_TAG, "Unable to prune clips for new history limit: ${error.message}", error)
+                                performYankHaptic(view, hapticsEnabled, YankHaptic.REJECT)
+                                showCapsule("Could not apply history limit", isError = true)
+                            }
                         }
                     },
                 ) {
@@ -964,7 +998,7 @@ fun SettingsScreen(
             text = {
                 Text(
                     "This permanently deletes $countNoun older than ${retentionConfirm.retention.label} on this phone. " +
-                        "Pinned clips are kept.",
+                        "Pinned, bookmarked, and tagged clips are kept.",
                 )
             },
             confirmButton = {
@@ -972,10 +1006,18 @@ fun SettingsScreen(
                     onClick = {
                         val chosen = retentionConfirm.retention
                         pendingRetentionConfirm = null
-                        settingsStore.setRetention(chosen)
                         scope.launch {
-                            repository.pruneHistory(chosen, settings.historyLimit)
-                            performYankHaptic(view, hapticsEnabled, YankHaptic.CONFIRM)
+                            try {
+                                repository.pruneHistory(chosen, settings.historyLimit)
+                                settingsStore.setRetention(chosen)
+                                performYankHaptic(view, hapticsEnabled, YankHaptic.CONFIRM)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                Log.w(SETTINGS_TAG, "Unable to prune expired clips: ${error.message}", error)
+                                performYankHaptic(view, hapticsEnabled, YankHaptic.REJECT)
+                                showCapsule("Could not apply retention limit", isError = true)
+                            }
                         }
                     },
                 ) {
@@ -1054,6 +1096,7 @@ fun SettingsScreen(
                     onClick = {
                         showClearDialog = false
                         scope.launch {
+                            pendingDeleteController.clearPendingState()
                             syncEngine.clearHistoryAcrossDevices()
                             performYankHaptic(view, hapticsEnabled, YankHaptic.CONFIRM)
                         }

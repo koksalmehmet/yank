@@ -14,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -65,9 +66,6 @@ class ClipRepository(
 
     fun observeLiveClipCountOutsideAccount(accountId: String): Flow<Int> =
         clipDao.observeLiveClipCountOutsideAccount(accountId)
-
-    suspend fun getRecentLiveClips(limit: Int = 50): List<ClipEntity> =
-        withContext(Dispatchers.IO) { clipDao.getRecentLiveClips(limit) }
 
     suspend fun getClipById(id: String): ClipEntity? =
         withContext(Dispatchers.IO) { clipDao.getById(id) }
@@ -334,9 +332,10 @@ class ClipRepository(
         }
     }
 
-    suspend fun cancelPendingDeleteMany(ids: Set<String>) = withContext(Dispatchers.IO) {
-        if (ids.isEmpty()) return@withContext
+    suspend fun cancelPendingDeleteMany(ids: Set<String>): Int = withContext(Dispatchers.IO) {
+        if (ids.isEmpty()) return@withContext 0
         database.withTransaction {
+            var restored = 0
             for (id in ids) {
                 val clip = clipDao.getById(id) ?: continue
                 if (clip.deletedAtMs != null || clip.pendingDeleteAtMs == null) continue
@@ -346,7 +345,9 @@ class ClipRepository(
                         localRevision = clip.localRevision + 1L,
                     ),
                 )
+                restored += 1
             }
+            restored
         }
     }
 
@@ -450,14 +451,32 @@ class ClipRepository(
         }
     }
 
+    private fun hasTags(clip: ClipEntity): Boolean {
+        val raw = clip.remoteClipJson ?: return false
+        return try {
+            val tags = json.parseToJsonElement(raw).jsonObject["tags"] as? JsonArray ?: return false
+            tags.any { (it as? JsonPrimitive)?.contentOrNull?.isNotBlank() == true }
+        } catch (error: Exception) {
+            Log.w(TAG, "Unable to read tags for ${clip.id}: ${error.message}")
+            false
+        }
+    }
+
+    private fun isProtected(clip: ClipEntity): Boolean =
+        clip.isPinned || clip.isBookmarked || hasTags(clip)
+
+    private suspend fun unprotectedLiveClipsNewestFirst(): List<ClipEntity> =
+        clipDao.getUnprotectedLiveClipsNewestFirst().filterNot(::isProtected)
+
     suspend fun countClipsOlderThan(retention: RetentionPeriod): Int = withContext(Dispatchers.IO) {
         if (retention.days <= 0) return@withContext 0
         val cutoffMs = System.currentTimeMillis() - retention.days.toLong() * MILLIS_PER_DAY
-        clipDao.getClipsOlderThan(cutoffMs).size
+        clipDao.getClipsOlderThan(cutoffMs).count { !isProtected(it) }
     }
 
     suspend fun countClipsExceedingLimit(limit: HistoryClipLimit): Int = withContext(Dispatchers.IO) {
-        val unprotectedCount = clipDao.getUnprotectedLiveClipsNewestFirst().size
+        if (limit.count <= 0) return@withContext 0
+        val unprotectedCount = unprotectedLiveClipsNewestFirst().size
         (unprotectedCount - limit.count).coerceAtLeast(0)
     }
 
@@ -468,15 +487,15 @@ class ClipRepository(
         database.withTransaction {
             if (retention.days > 0) {
                 val cutoffMs = System.currentTimeMillis() - retention.days.toLong() * MILLIS_PER_DAY
-                val expired = clipDao.getClipsOlderThan(cutoffMs)
-                clipDao.pruneOlderThan(cutoffMs)
+                val expired = clipDao.getClipsOlderThan(cutoffMs).filterNot(::isProtected)
                 for (clip in expired) {
+                    clipDao.deleteById(clip.id)
                     clip.imageFilename?.let { removeUnreferencedImageFile(it, clip.id) }
                     clip.textFilename?.let { removeUnreferencedTextFile(it, clip.id) }
                 }
             }
             if (historyLimit != null && historyLimit.count > 0) {
-                val overflow = clipDao.getUnprotectedLiveClipsNewestFirst().drop(historyLimit.count)
+                val overflow = unprotectedLiveClipsNewestFirst().drop(historyLimit.count)
                 for (clip in overflow) {
                     clipDao.deleteById(clip.id)
                     clip.imageFilename?.let { removeUnreferencedImageFile(it, clip.id) }

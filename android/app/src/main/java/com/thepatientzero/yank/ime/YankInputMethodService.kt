@@ -119,6 +119,7 @@ import com.thepatientzero.yank.ui.theme.YankSpace
 import com.thepatientzero.yank.ui.theme.YankTheme
 import com.thepatientzero.yank.ui.theme.YankTypeScale
 import com.thepatientzero.yank.ui.theme.performYankHaptic
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -135,6 +136,12 @@ private const val DELETE_REPEAT_INITIAL_DELAY_MS = 400L
 private const val DELETE_REPEAT_INTERVAL_MS = 55L
 private const val TILE_FLASH_DURATION_MS = 220L
 private const val TILE_FLASH_ALPHA = 0.24f
+private const val ERROR_BANNER_DURATION_MS = 3000L
+
+private sealed interface SnippetClipboardResult {
+    data class Available(val text: String) : SnippetClipboardResult
+    data class Unavailable(val message: String) : SnippetClipboardResult
+}
 
 private enum class KeyboardFilter(val label: String) {
     ALL("All"),
@@ -212,7 +219,7 @@ class YankInputMethodService :
                         snippets = if (keyboardLocked) emptyList() else snippets,
                         repository = app.clipRepository,
                         onOpenYankToUnlock = { openYankToUnlock() },
-                        onInsertClip = { clip, onCommitted ->
+                        onInsertClip = { clip, onResult ->
                             if (app.appLockManager.isKeyboardLocked()) return@YankKeyboardContent
                             val lockGen = app.appLockManager.currentLockGeneration()
                             val editorGen = editorSessionGeneration
@@ -225,12 +232,16 @@ class YankInputMethodService :
                                 if (isInsertSessionValid(lockGen, editorGen, expectedPackage, expectedInputType, expectedFieldId) &&
                                     text.isNotEmpty()
                                 ) {
-                                    insertText(text)
-                                    onCommitted()
+                                    if (insertText(text)) {
+                                        onResult(true, null)
+                                    } else {
+                                        Log.w(IME_TAG, "InputConnection rejected clip text commit")
+                                        onResult(false, "Could not insert clip")
+                                    }
                                 }
                             }
                         },
-                        onInsertSnippet = { snippet, onCommitted ->
+                        onInsertSnippet = { snippet, onResult ->
                             if (app.appLockManager.isKeyboardLocked()) return@YankKeyboardContent
                             val lockGen = app.appLockManager.currentLockGeneration()
                             val editorGen = editorSessionGeneration
@@ -241,7 +252,15 @@ class YankInputMethodService :
                             pendingInsertJob = serviceScope.launch {
                                 val template = SnippetTemplate(snippet.text)
                                 val clipboardValue = if (template.usesClipboard) {
-                                    resolveClipboardForSnippet()
+                                    when (val resolved = resolveClipboardForSnippet()) {
+                                        is SnippetClipboardResult.Available -> resolved.text
+                                        is SnippetClipboardResult.Unavailable -> {
+                                            if (isInsertSessionValid(lockGen, editorGen, expectedPackage, expectedInputType, expectedFieldId)) {
+                                                onResult(false, resolved.message)
+                                            }
+                                            return@launch
+                                        }
+                                    }
                                 } else {
                                     ""
                                 }
@@ -249,8 +268,12 @@ class YankInputMethodService :
                                 if (isInsertSessionValid(lockGen, editorGen, expectedPackage, expectedInputType, expectedFieldId) &&
                                     expansion.fullText.isNotEmpty()
                                 ) {
-                                    insertExpansion(expansion)
-                                    onCommitted()
+                                    if (insertExpansion(expansion)) {
+                                        onResult(true, null)
+                                    } else {
+                                        Log.w(IME_TAG, "InputConnection rejected snippet text commit")
+                                        onResult(false, "Could not insert snippet")
+                                    }
                                 }
                             }
                         },
@@ -280,19 +303,28 @@ class YankInputMethodService :
             editor?.fieldId == expectedFieldId
     }
 
-    private suspend fun resolveClipboardForSnippet(): String {
+    private suspend fun resolveClipboardForSnippet(): SnippetClipboardResult {
         val manager = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        val primary = manager?.primaryClip
-        if (primary != null && primary.itemCount > 0 && !ClipboardCapture.isSensitive(primary.description)) {
-            val coerced = withContext(Dispatchers.IO) {
+            ?: return SnippetClipboardResult.Unavailable("Current clipboard item is unavailable")
+        val primary = manager.primaryClip
+        if (primary == null || primary.itemCount == 0 || ClipboardCapture.isSensitive(primary.description)) {
+            return SnippetClipboardResult.Unavailable("Current clipboard item is unavailable")
+        }
+        val coerced = try {
+            withContext(Dispatchers.IO) {
                 primary.getItemAt(0).coerceToText(this@YankInputMethodService)?.toString()?.trimEnd('\u0000')
             }
-            if (!coerced.isNullOrEmpty()) return coerced
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w(IME_TAG, "Unable to read clipboard for snippet: ${error.message}", error)
+            null
         }
-        val latest = app.clipRepository.getRecentLiveClips(limit = 10)
-            .firstOrNull { it.type == ClipRepository.TYPE_TEXT }
-            ?: return ""
-        return app.clipRepository.fullTextFor(latest).orEmpty()
+        return if (!coerced.isNullOrEmpty()) {
+            SnippetClipboardResult.Available(coerced)
+        } else {
+            SnippetClipboardResult.Unavailable("Current clipboard item is unavailable")
+        }
     }
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
@@ -386,26 +418,39 @@ class YankInputMethodService :
         }
     }
 
-    private fun insertText(text: String) {
-        val connection = currentInputConnection ?: return
-        connection.commitText(text, 1)
-        app.appLockManager.revokeKeyboardPaste()
+    private fun insertText(text: String): Boolean {
+        val connection = currentInputConnection ?: return false
+        val committed = connection.commitText(text, 1)
+        if (committed) {
+            app.appLockManager.revokeKeyboardPaste()
+        }
+        return committed
     }
 
-    private fun insertExpansion(expansion: SnippetExpansion) {
-        val connection = currentInputConnection ?: return
+    private fun insertExpansion(expansion: SnippetExpansion): Boolean {
+        val connection = currentInputConnection ?: return false
         if (expansion.afterCursor.isEmpty()) {
-            connection.commitText(expansion.beforeCursor, 1)
-        } else {
-            connection.beginBatchEdit()
-            try {
-                connection.commitText(expansion.beforeCursor, 1)
-                connection.commitText(expansion.afterCursor, 0)
-            } finally {
-                connection.endBatchEdit()
+            val committed = connection.commitText(expansion.beforeCursor, 1)
+            if (committed) {
+                app.appLockManager.revokeKeyboardPaste()
             }
+            return committed
         }
-        app.appLockManager.revokeKeyboardPaste()
+        connection.beginBatchEdit()
+        var beforeOk = false
+        var afterOk = false
+        try {
+            beforeOk = connection.commitText(expansion.beforeCursor, 1)
+            if (beforeOk) {
+                afterOk = connection.commitText(expansion.afterCursor, 0)
+            }
+        } finally {
+            connection.endBatchEdit()
+        }
+        if (beforeOk) {
+            app.appLockManager.revokeKeyboardPaste()
+        }
+        return beforeOk && afterOk
     }
 
     private fun openYankToUnlock() {
@@ -455,8 +500,8 @@ private fun YankKeyboardContent(
     snippets: List<SnippetEntity>,
     repository: ClipRepository,
     onOpenYankToUnlock: () -> Unit,
-    onInsertClip: (ClipEntity, () -> Unit) -> Unit,
-    onInsertSnippet: (SnippetEntity, () -> Unit) -> Unit,
+    onInsertClip: (ClipEntity, (Boolean, String?) -> Unit) -> Unit,
+    onInsertSnippet: (SnippetEntity, (Boolean, String?) -> Unit) -> Unit,
     onSwitchKeyboard: () -> Unit,
     onDelete: () -> Unit,
     onEnter: () -> Unit,
@@ -468,6 +513,8 @@ private fun YankKeyboardContent(
     var activeFilter by remember { mutableStateOf(KeyboardFilter.ALL) }
     var flashedTileKey by remember { mutableStateOf<String?>(null) }
     var flashNonce by remember { mutableIntStateOf(0) }
+    var statusError by remember { mutableStateOf<String?>(null) }
+    var statusErrorNonce by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(flashNonce) {
         if (flashNonce > 0) {
@@ -476,10 +523,24 @@ private fun YankKeyboardContent(
         }
     }
 
+    LaunchedEffect(statusErrorNonce) {
+        if (statusErrorNonce > 0) {
+            delay(ERROR_BANNER_DURATION_MS)
+            statusError = null
+        }
+    }
+
     fun triggerFlash(tileKey: String) {
+        statusError = null
         flashedTileKey = tileKey
         flashNonce += 1
         performYankHaptic(view, hapticsEnabled, YankHaptic.CONFIRM)
+    }
+
+    fun showError(message: String) {
+        statusError = message
+        statusErrorNonce += 1
+        performYankHaptic(view, hapticsEnabled, YankHaptic.REJECT)
     }
 
     val textClips = remember(clips) {
@@ -562,6 +623,7 @@ private fun YankKeyboardContent(
                         selected = selected,
                         onClick = {
                             activeFilter = filter
+                            statusError = null
                             performYankHaptic(view, hapticsEnabled, YankHaptic.TAP)
                         },
                         label = {
@@ -609,7 +671,13 @@ private fun YankKeyboardContent(
                                     leading = null,
                                     onClick = {
                                         performYankHaptic(view, hapticsEnabled, YankHaptic.TAP)
-                                        onInsertSnippet(snippet) { triggerFlash(tileKey) }
+                                        onInsertSnippet(snippet) { ok, error ->
+                                            if (ok) {
+                                                triggerFlash(tileKey)
+                                            } else if (error != null) {
+                                                showError(error)
+                                            }
+                                        }
                                     },
                                 )
                             }
@@ -670,10 +738,37 @@ private fun YankKeyboardContent(
                                 },
                                 onClick = {
                                     performYankHaptic(view, hapticsEnabled, YankHaptic.TAP)
-                                    onInsertClip(clip) { triggerFlash(tileKey) }
+                                    onInsertClip(clip) { ok, error ->
+                                        if (ok) {
+                                            triggerFlash(tileKey)
+                                        } else if (error != null) {
+                                            showError(error)
+                                        }
+                                    }
                                 },
                             )
                         }
+                    }
+                }
+                val errorText = statusError
+                if (errorText != null) {
+                    Surface(
+                        shape = RoundedCornerShape(YankRadius.md),
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        tonalElevation = 2.dp,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(horizontal = YankSpace.sm, vertical = YankSpace.xs)
+                            .semantics { liveRegion = LiveRegionMode.Polite },
+                    ) {
+                        Text(
+                            text = errorText,
+                            fontSize = YankTypeScale.body,
+                            fontWeight = FontWeight.Medium,
+                            color = yankColors.danger,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = YankSpace.md, vertical = YankSpace.xs),
+                        )
                     }
                 }
             }

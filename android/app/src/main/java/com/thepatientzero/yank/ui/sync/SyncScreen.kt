@@ -77,8 +77,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.password
 import androidx.compose.ui.semantics.role
@@ -271,6 +273,7 @@ fun SyncScreen(
 
     fun submitPairingJoin(targetAddress: String, targetCode: String) {
         if (busy || targetAddress.isBlank() || targetCode.isBlank()) return
+        pendingRequest = null
         busy = true
         errorText = null
         confirmationCopyError = null
@@ -409,6 +412,7 @@ fun SyncScreen(
         QrScannerScreen(
             onScanned = { scanned ->
                 showScanner = false
+                pendingRequest = null
                 serverAddress = scanned.serverAddress
                 pairingCode = scanned.pairingCode
                 mode = JoinMode.PAIR
@@ -459,6 +463,9 @@ fun SyncScreen(
                                     SegmentedButton(
                                         selected = mode == item,
                                         onClick = {
+                                            if (mode != item) {
+                                                pendingRequest = null
+                                            }
                                             mode = item
                                             errorText = null
                                         },
@@ -472,6 +479,7 @@ fun SyncScreen(
                             OutlinedTextField(
                                 value = serverAddress,
                                 onValueChange = { next ->
+                                    pendingRequest = null
                                     val parsedRecovery = extractPastedRecoveryNote(next)
                                     if (parsedRecovery != null) {
                                         serverAddress = parsedRecovery.first
@@ -506,6 +514,7 @@ fun SyncScreen(
                                     OutlinedTextField(
                                         value = pairingCode,
                                         onValueChange = {
+                                            pendingRequest = null
                                             pairingCode = it
                                             errorText = null
                                         },
@@ -513,7 +522,10 @@ fun SyncScreen(
                                         singleLine = true,
                                         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
                                         trailingIcon = {
-                                            IconButton(onClick = { showScanner = true }) {
+                                            IconButton(
+                                                enabled = !busy && pendingRequest == null,
+                                                onClick = { showScanner = true },
+                                            ) {
                                                 Icon(Icons.Outlined.QrCodeScanner, contentDescription = "Scan QR code")
                                             }
                                         },
@@ -940,7 +952,11 @@ fun SyncScreen(
                             headlineContent = { Text("Recovery key") },
                             supportingContent = {
                                 Text(
-                                    if (syncState.pendingRecoveryKey != null) "Not saved yet" else "Saved",
+                                    if (syncState.pendingRecoveryKey != null) {
+                                        "Not saved yet"
+                                    } else {
+                                        "Shown during account setup"
+                                    },
                                 )
                             },
                         )
@@ -1609,9 +1625,17 @@ private fun RecoveryKeyDialog(
     val reduceMotion = LocalReduceMotion.current
     var holdProgress by remember { mutableFloatStateOf(0f) }
     var holding by remember { mutableStateOf(false) }
+    var confirmed by remember { mutableStateOf(false) }
     var copied by remember { mutableStateOf(false) }
     var copyNonce by remember { mutableIntStateOf(0) }
     var copyFailed by remember { mutableStateOf(false) }
+
+    fun confirmOnce() {
+        if (confirmed) return
+        confirmed = true
+        holding = false
+        onConfirmed()
+    }
 
     LaunchedEffect(copyNonce) {
         if (copyNonce > 0) {
@@ -1621,21 +1645,25 @@ private fun RecoveryKeyDialog(
         }
     }
 
-    LaunchedEffect(holding) {
+    LaunchedEffect(holding, reduceMotion) {
         if (!holding) {
             holdProgress = 0f
             return@LaunchedEffect
         }
         val startMs = SystemClock.elapsedRealtime()
-        while (isActive) {
-            delay(HOLD_TICK_MS)
-            val elapsed = SystemClock.elapsedRealtime() - startMs
-            val progress = (elapsed.toFloat() / HOLD_CONFIRM_DURATION_MS.toFloat()).coerceIn(0f, 1f)
-            holdProgress = progress
-            if (elapsed >= HOLD_CONFIRM_DURATION_MS) {
-                holding = false
-                onConfirmed()
-                break
+        if (reduceMotion) {
+            delay(HOLD_CONFIRM_DURATION_MS)
+            confirmOnce()
+        } else {
+            while (isActive) {
+                delay(HOLD_TICK_MS)
+                val elapsed = SystemClock.elapsedRealtime() - startMs
+                val progress = (elapsed.toFloat() / HOLD_CONFIRM_DURATION_MS.toFloat()).coerceIn(0f, 1f)
+                holdProgress = progress
+                if (elapsed >= HOLD_CONFIRM_DURATION_MS) {
+                    confirmOnce()
+                    break
+                }
             }
         }
     }
@@ -1645,7 +1673,10 @@ private fun RecoveryKeyDialog(
         properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
         title = { Text("Recovery key") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(YankSpace.lg)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(YankSpace.lg),
+            ) {
                 Text(
                     text = "Save this key now — it is shown once. Anyone with it can read your synced clips.",
                     fontSize = YankTypeScale.input,
@@ -1697,65 +1728,68 @@ private fun RecoveryKeyDialog(
                         color = yankColors.danger,
                     )
                 }
-
-                val holdBg = if (reduceMotion) {
-                    yankColors.accentFill
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerHighest
-                }
-                val holdTextColor = if (reduceMotion || holdProgress > 0.5f) {
-                    yankColors.onAccentFill
-                } else {
-                    MaterialTheme.colorScheme.onSurface
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(IntrinsicSize.Min)
-                        .heightIn(min = YankControlTarget.touch)
-                        .clip(RoundedCornerShape(YankRadius.md))
-                        .background(holdBg)
-                        .semantics {
-                            role = Role.Button
-                            contentDescription = "I saved it"
-                            onClick(label = "Confirm you saved the recovery key") {
-                                onConfirmed()
-                                true
-                            }
-                        }
-                        .pointerInput(reduceMotion) {
-                            detectTapGestures(
-                                onTap = { if (reduceMotion) onConfirmed() },
-                                onPress = {
-                                    if (!reduceMotion) {
-                                        holding = true
-                                        tryAwaitRelease()
-                                        holding = false
-                                    }
-                                },
-                            )
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (!reduceMotion) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(holdProgress)
-                                .fillMaxHeight()
-                                .align(Alignment.CenterStart)
-                                .background(yankColors.accentFill),
-                        )
-                    }
-                    Text(
-                        text = if (reduceMotion) "I saved it" else "Hold — I saved it",
-                        fontWeight = FontWeight.SemiBold,
-                        color = holdTextColor,
-                        modifier = Modifier.padding(horizontal = YankSpace.xl, vertical = YankSpace.md),
-                    )
-                }
             }
         },
-        confirmButton = {},
+        confirmButton = {
+            val holdBg = if (reduceMotion && holding) {
+                yankColors.accentFill
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerHighest
+            }
+            val holdTextColor = if ((reduceMotion && holding) || (!reduceMotion && holdProgress > 0.5f)) {
+                yankColors.onAccentFill
+            } else {
+                MaterialTheme.colorScheme.onSurface
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min)
+                    .heightIn(min = YankControlTarget.touch)
+                    .clip(RoundedCornerShape(YankRadius.md))
+                    .background(holdBg)
+                    .semantics(mergeDescendants = true) {
+                        role = Role.Button
+                        contentDescription = "Hold — I saved it"
+                        onClick(label = "Confirm saved") {
+                            confirmOnce()
+                            true
+                        }
+                        customActions = listOf(
+                            CustomAccessibilityAction(label = "Confirm saved") {
+                                confirmOnce()
+                                true
+                            },
+                        )
+                    }
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onPress = {
+                                holding = true
+                                tryAwaitRelease()
+                                holding = false
+                            },
+                        )
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (!reduceMotion) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(holdProgress)
+                            .fillMaxHeight()
+                            .align(Alignment.CenterStart)
+                            .background(yankColors.accentFill),
+                    )
+                }
+                Text(
+                    text = "Hold — I saved it",
+                    fontWeight = FontWeight.SemiBold,
+                    color = holdTextColor,
+                    modifier = Modifier.padding(horizontal = YankSpace.xl, vertical = YankSpace.md),
+                )
+            }
+        },
     )
 }
 

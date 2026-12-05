@@ -4,6 +4,7 @@
 package com.thepatientzero.yank.ui.history
 
 import android.content.Intent
+import android.util.Log
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -72,8 +73,8 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -105,12 +106,12 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.core.content.FileProvider
-import com.thepatientzero.yank.YankApplication
 import com.thepatientzero.yank.capture.ClipboardCapture
 import com.thepatientzero.yank.data.ClipEntity
 import com.thepatientzero.yank.data.ClipKind
 import com.thepatientzero.yank.data.ClipRepository
 import com.thepatientzero.yank.data.ClipTimeGroup
+import com.thepatientzero.yank.data.PendingDeleteController
 import com.thepatientzero.yank.security.AppLockManager
 import com.thepatientzero.yank.sync.ShareExpiryOption
 import com.thepatientzero.yank.sync.SyncEngine
@@ -129,11 +130,13 @@ import com.thepatientzero.yank.ui.theme.YankRadius
 import com.thepatientzero.yank.ui.theme.YankSpace
 import com.thepatientzero.yank.ui.theme.YankTypeScale
 import com.thepatientzero.yank.ui.theme.performYankHaptic
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private const val HISTORY_TAG = "YankHistoryScreen"
 private const val CONTEXT_OVERLAY_TEXT_LIMIT = 100_000
 private const val SHEET_IMAGE_SAMPLE_PX = 1024
 private const val FULL_IMAGE_SAMPLE_PX = 2048
@@ -158,6 +161,7 @@ fun HistoryScreen(
     onResumeCapture: () -> Unit,
     onDismissCaptureError: () -> Unit,
     repository: ClipRepository,
+    pendingDeleteController: PendingDeleteController,
     syncEngine: SyncEngine,
     syncState: SyncUiState,
     appLockManager: AppLockManager,
@@ -191,17 +195,7 @@ fun HistoryScreen(
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
-
-    DisposableEffect(Unit) {
-        val app = context.applicationContext as? YankApplication
-        onDispose {
-            app?.applicationScope?.launch {
-                if (repository.commitAllPendingDeletes()) {
-                    syncEngine.requestBackgroundSync()
-                }
-            }
-        }
-    }
+    val pendingDeleteBatch by pendingDeleteController.batch.collectAsState()
 
     LaunchedEffect(capsuleNonce) {
         if (capsuleNonce > 0) {
@@ -219,6 +213,35 @@ fun HistoryScreen(
         capsuleNonce += 1
     }
 
+    LaunchedEffect(pendingDeleteBatch.generation) {
+        snackbarHostState.currentSnackbarData?.dismiss()
+        val count = pendingDeleteBatch.ids.size
+        if (count == 0) return@LaunchedEffect
+        val message = if (count == 1) "Clip deleted" else "$count clips deleted"
+        val result = snackbarHostState.showSnackbar(
+            message = message,
+            actionLabel = "Undo",
+            duration = SnackbarDuration.Indefinite,
+        )
+        if (result == SnackbarResult.ActionPerformed) {
+            scope.launch {
+                try {
+                    val restored = pendingDeleteController.undo()
+                    if (restored > 0) {
+                        performYankHaptic(view, hapticsEnabled, YankHaptic.CONFIRM)
+                        showCapsule(if (restored == 1) "Clip restored" else "$restored clips restored")
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    Log.w(HISTORY_TAG, "Could not restore deleted clips: ${error.message}", error)
+                    performYankHaptic(view, hapticsEnabled, YankHaptic.REJECT)
+                    showCapsule("Could not restore clips", isError = true)
+                }
+            }
+        }
+    }
+
     fun copyClip(clip: ClipEntity, plainTextOnly: Boolean = false) {
         scope.launch {
             if (ClipboardCapture.copyToClipboard(context, repository, clip, plainTextOnly)) {
@@ -234,27 +257,17 @@ fun HistoryScreen(
     fun deleteClipsWithUndo(ids: Set<String>) {
         if (ids.isEmpty()) return
         scope.launch {
-            val markedIds = repository.markPendingDeleteMany(ids)
-            if (markedIds.isEmpty()) return@launch
-            performYankHaptic(view, hapticsEnabled, YankHaptic.TAP)
-            snackbarHostState.currentSnackbarData?.dismiss()
-            val message = if (markedIds.size == 1) {
-                "Clip deleted"
-            } else {
-                "${markedIds.size} clips deleted"
-            }
-            val result = snackbarHostState.showSnackbar(
-                message = message,
-                actionLabel = "Undo",
-                duration = SnackbarDuration.Long,
-            )
-            if (result == SnackbarResult.ActionPerformed) {
-                repository.cancelPendingDeleteMany(markedIds)
-            } else {
-                val synced = repository.commitPendingDeleteMany(markedIds)
-                if (synced) {
-                    syncEngine.requestBackgroundSync()
+            try {
+                val staged = pendingDeleteController.stageDelete(ids)
+                if (staged > 0) {
+                    performYankHaptic(view, hapticsEnabled, YankHaptic.TAP)
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(HISTORY_TAG, "Could not delete clips: ${error.message}", error)
+                performYankHaptic(view, hapticsEnabled, YankHaptic.REJECT)
+                showCapsule("Could not delete clip", isError = true)
             }
         }
     }
