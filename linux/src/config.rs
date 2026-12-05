@@ -147,6 +147,40 @@ impl AccentChoice {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+pub enum HistoryLimit {
+    OneHundred,
+    FiveHundred,
+    OneThousand,
+}
+
+impl HistoryLimit {
+    pub fn from_index(idx: u32) -> Self {
+        match idx {
+            0 => Self::OneHundred,
+            1 => Self::FiveHundred,
+            _ => Self::OneThousand,
+        }
+    }
+
+    pub fn to_index(self) -> u32 {
+        match self {
+            Self::OneHundred => 0,
+            Self::FiveHundred => 1,
+            Self::OneThousand => 2,
+        }
+    }
+
+    pub fn max_clips(self) -> usize {
+        match self {
+            Self::OneHundred => 100,
+            Self::FiveHundred => 500,
+            Self::OneThousand => 1000,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum RetentionDays {
     Seven,
     Thirty,
@@ -228,6 +262,7 @@ pub struct Settings {
     pub appearance: AppearanceMode,
     pub accent: AccentChoice,
     pub capture_paused: bool,
+    pub history_limit: HistoryLimit,
     pub retention: RetentionDays,
     pub excluded_apps: Vec<String>,
     pub ignore_short_copies: bool,
@@ -275,6 +310,7 @@ impl Default for Settings {
             appearance: AppearanceMode::System,
             accent: AccentChoice::Amber,
             capture_paused: false,
+            history_limit: HistoryLimit::FiveHundred,
             retention: RetentionDays::Thirty,
             excluded_apps: vec![
                 "org.keepassxc.KeePassXC".to_string(),

@@ -4,6 +4,7 @@
 using Microsoft.UI.Xaml;
 using Windows.Foundation;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
@@ -21,6 +22,7 @@ internal sealed class ResultList : Grid
 
     private readonly Grid _layer = new() { VerticalAlignment = VerticalAlignment.Top };
     private readonly Border _bar;
+    private readonly TextBlock _liveStatus;
     private readonly Spring _barY;
     private readonly DispatcherTimer _stagger = new() { Interval = TimeSpan.FromSeconds(Motion.FrameSeconds) };
     private readonly List<Entry> _entries = [];
@@ -47,6 +49,14 @@ internal sealed class ResultList : Grid
             VerticalAlignment = VerticalAlignment.Top,
             IsHitTestVisible = false,
         };
+        _liveStatus = new TextBlock
+        {
+            Opacity = 0,
+            Height = 0,
+            Width = 0,
+            IsHitTestVisible = false,
+        };
+        AutomationProperties.SetLiveSetting(_liveStatus, AutomationLiveSetting.Polite);
         _barY = new Spring(BarInset);
         _barY.Changed += value => _bar.Margin = new Thickness(0, value, 0, 0);
         _stagger.Tick += (_, _) => Reveal();
@@ -57,9 +67,12 @@ internal sealed class ResultList : Grid
         };
         Children.Add(_layer);
         Children.Add(_bar);
+        Children.Add(_liveStatus);
     }
 
     public event Action? RowInvoked;
+
+    public event Action<Entry?>? SelectionChanged;
 
     public event Action<double>? ScrollTo;
 
@@ -92,6 +105,7 @@ internal sealed class ResultList : Grid
         ContentHeight = 0;
         _layer.Height = 0;
         _bar.Visibility = Visibility.Collapsed;
+        SelectionChanged?.Invoke(null);
     }
 
     public void Set(IReadOnlyList<Entry> entries, bool scrollToSelection = false)
@@ -335,7 +349,9 @@ internal sealed class ResultList : Grid
         {
             if (_items[index].Row >= 0 && element is Panel row)
             {
-                row.Background = _items[index].Row == _selected ? Theme.Selection : Theme.Transparent;
+                var isSelected = _items[index].Row == _selected;
+                row.Background = isSelected ? Theme.Selection : Theme.Transparent;
+                AutomationProperties.SetItemStatus(row, isSelected ? "Selected" : "");
             }
         }
 
@@ -343,11 +359,21 @@ internal sealed class ResultList : Grid
         {
             _barY.MoveTo(_items[_rowItems[_selected]].Top + BarInset);
         }
+
+        var current = Current;
+        if (current is not null)
+        {
+            _liveStatus.Text = current.Detail.Length > 0 ? $"{current.Title}, {current.Detail}" : current.Title;
+            FrameworkElementAutomationPeer.FromElement(_liveStatus)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+        }
+
+        SelectionChanged?.Invoke(current);
     }
 
     private static Grid BuildRow(Entry entry)
     {
         var row = new Grid { Height = Metrics.RowHeight, Background = Theme.Transparent };
+        AutomationProperties.SetName(row, entry.Detail.Length > 0 ? $"{entry.Title}, {entry.Detail}" : entry.Title);
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(16) });
         var column = 1;
         var icon = IconFor(entry);
@@ -432,11 +458,11 @@ internal static class Glyphs
             "Pin" or "Unpin" => "\uE718",
             "Keep as top result" => "\uE734",
             "Keep as snippet" => "\uE70B",
-            "Share one view" or "Share for 1 day" or "Share for 7 days" => "\uE72D",
+            var s when s.StartsWith("Share", StringComparison.Ordinal) => "\uE72D",
             "Delete" => "\uE74D",
             "Pause capture" or "Resume" => "\uE769",
             "Ignore next copy" => "\uE711",
-            "Paste sequence" => "\uE8FD",
+            "Paste sequence" or "Paste last 5 clips" => "\uE8FD",
             "Settings…" => "\uE713",
             "Quit" => "\uE7E8",
             _ => "",
@@ -463,6 +489,7 @@ internal sealed class ActionMenu
     private readonly Popup _popup = new() { IsLightDismissEnabled = true };
     private readonly TextBox _query = new();
     private readonly StackPanel _rows = new();
+    private readonly TextBlock _liveStatus;
     private IReadOnlyList<RowAction> _actions = [];
     private int _selected;
 
@@ -470,22 +497,25 @@ internal sealed class ActionMenu
     {
         _query.PlaceholderText = "Search actions";
         _query.FontFamily = Theme.Sans;
-        _query.FontSize = 14;
+        _query.FontSize = TypeScale.Input;
         _query.Height = 36;
         _query.BorderThickness = new Thickness(0);
         _query.UseSystemFocusVisuals = true;
         _query.Background = Theme.Transparent;
-        _query.Padding = new Thickness(12, 0, 12, 0);
+        _query.Padding = new Thickness(Space.Lg, 0, Space.Lg, 0);
         AutomationProperties.SetName(_query, "Search actions");
         _query.TextChanged += (_, _) => Paint();
         _query.PreviewKeyDown += (_, args) => args.Handled = Handle(args.Key);
+        _liveStatus = new TextBlock { Opacity = 0, Height = 0, Width = 0, IsHitTestVisible = false };
+        AutomationProperties.SetLiveSetting(_liveStatus, AutomationLiveSetting.Polite);
         var panel = new StackPanel { Width = Metrics.ActionWidth };
         panel.Children.Add(_query);
         panel.Children.Add(_rows);
+        panel.Children.Add(_liveStatus);
         _popup.Child = new Border
         {
             Background = Theme.Panel,
-            CornerRadius = new CornerRadius(Metrics.Corner),
+            CornerRadius = new CornerRadius(Radius.Lg),
             BorderBrush = Theme.Rule,
             BorderThickness = new Thickness(1),
             Child = panel,
@@ -503,7 +533,8 @@ internal sealed class ActionMenu
         _selected = 0;
         Paint();
         _popup.PlacementTarget = anchor;
-        _popup.HorizontalOffset = anchor.ActualWidth;
+        _popup.HorizontalOffset = Math.Max(Space.Md, anchor.ActualWidth - Metrics.ActionWidth - Space.Md);
+        _popup.VerticalOffset = anchor.ActualHeight;
         _popup.IsOpen = true;
         _query.Focus(FocusState.Programmatic);
     }
@@ -566,8 +597,11 @@ internal sealed class ActionMenu
                 _rows.Children.Add(new Border { Height = 1, Margin = new Thickness(12, 4, 12, 4), Background = Theme.Rule });
             }
 
-            var row = new Grid { Height = Metrics.ActionRowHeight, Background = index == _selected ? Theme.Selection : Theme.Transparent, Padding = new Thickness(12, 0, 12, 0) };
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(24) });
+            var isSelected = index == _selected;
+            var row = new Grid { Height = Metrics.ActionRowHeight, Background = isSelected ? Theme.Selection : Theme.Transparent, Padding = new Thickness(Space.Lg, 0, Space.Lg, 0) };
+            AutomationProperties.SetName(row, action.Accelerator.Length > 0 ? $"{action.Title}, {action.Accelerator}" : action.Title);
+            AutomationProperties.SetItemStatus(row, isSelected ? "Selected" : "");
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Space.Xxxl) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             var glyph = Glyphs.For(action.Title);
@@ -600,6 +634,13 @@ internal sealed class ActionMenu
                 args.Handled = true;
             };
             _rows.Children.Add(row);
+        }
+
+        if (_selected >= 0 && _selected < shown.Count)
+        {
+            var current = shown[_selected];
+            _liveStatus.Text = current.Accelerator.Length > 0 ? $"{current.Title}, {current.Accelerator}" : current.Title;
+            FrameworkElementAutomationPeer.FromElement(_liveStatus)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
         }
     }
 

@@ -7,8 +7,8 @@ use crate::config::{
     APP_ID, AppearanceMode, Settings, SyncMode, database_path, load_settings, save_settings,
 };
 use crate::portal::{
-    PortalEvent, PortalShortcutsStatus, SHORTCUT_ID_CLIPBOARD, SHORTCUT_ID_LAUNCHER, init_portals,
-    request_background_portal,
+    PortalEvent, PortalShortcutsStatus, SHORTCUT_ID_CLIPBOARD, SHORTCUT_ID_LAUNCHER,
+    bind_global_shortcuts, init_portals, request_background_portal,
 };
 use crate::storage::{ClipItem, SnippetItem, Storage, now_millis};
 use crate::sync::{
@@ -157,9 +157,11 @@ pub struct AppContext {
     pairing_join_task: Rc<RefCell<Option<tokio::task::JoinHandle<()>>>>,
     prune_timer: Rc<RefCell<Option<glib::SourceId>>>,
     sync_ui_tx: tokio::sync::mpsc::UnboundedSender<SyncUiMessage>,
+    portal_tx: tokio::sync::mpsc::UnboundedSender<PortalEvent>,
     launcher: Rc<RefCell<Option<LauncherWindow>>>,
     clipboard_win: Rc<RefCell<Option<ClipboardWindow>>>,
     first_run: Rc<RefCell<Option<FirstRunWindow>>>,
+    preferences_dialog: Rc<RefCell<Option<adw::PreferencesDialog>>>,
     bg_hold: Rc<RefCell<Option<gio::ApplicationHoldGuard>>>,
     enrollment_reserved: Rc<Cell<bool>>,
 }
@@ -219,8 +221,99 @@ impl AppContext {
         self.update_settings(|s| s.first_run_completed = true);
     }
 
+    pub fn request_portal_shortcuts(&self) {
+        let s = self.settings.borrow();
+        let l_pref = s.launcher_shortcut.clone();
+        let c_pref = s.clipboard_shortcut.clone();
+        let tx = self.portal_tx.clone();
+        self.runtime.spawn(async move {
+            bind_global_shortcuts(l_pref, c_pref, tx).await;
+        });
+    }
+
     pub fn open_preferences(&self, initial_page: Option<PreferencesPageId>) {
-        present_preferences(None, self, initial_page);
+        if let Some(existing) = self.preferences_dialog.borrow().clone() {
+            if let Some(page_id) = initial_page {
+                existing.set_visible_page_name(page_id.name());
+            }
+            existing.present(None::<&gtk4::Widget>);
+            return;
+        }
+        let dialog = present_preferences(None, self, initial_page);
+        let slot = self.preferences_dialog.clone();
+        dialog.connect_closed(move |_| {
+            let _ = slot.borrow_mut().take();
+        });
+        *self.preferences_dialog.borrow_mut() = Some(dialog);
+    }
+
+    pub fn confirm_clear_clipboard_history(
+        &self,
+        parent: Option<&gtk4::Widget>,
+        on_cleared: Option<Rc<dyn Fn(bool)>>,
+    ) {
+        let synced = self.has_active_sync();
+        let body = if synced {
+            "This permanently deletes all saved clips on this computer and your synced devices."
+        } else {
+            "This permanently deletes all saved clips on this computer."
+        };
+        let alert = adw::AlertDialog::new(Some("Clear clipboard history?"), Some(body));
+        alert.add_response("cancel", "Cancel");
+        alert.add_response("confirm", "Clear history");
+        alert.set_response_appearance("confirm", adw::ResponseAppearance::Destructive);
+        alert.set_default_response(Some("cancel"));
+        alert.set_close_response("cancel");
+        let this = self.clone();
+        alert.connect_response(None, move |_dlg, response| {
+            if response == "confirm" {
+                let cleared_synced = this.clear_clipboard_history_now();
+                if let Some(ref cb) = on_cleared {
+                    cb(cleared_synced);
+                }
+            }
+        });
+        alert.present(parent);
+    }
+
+    fn clear_clipboard_history_now(&self) -> bool {
+        let active_scope = self
+            .sync_session
+            .borrow()
+            .as_ref()
+            .map(SyncSession::account_scope);
+        let synced = active_scope.is_some();
+        if let Err(err) = self.storage.borrow().clear_all_clips(active_scope.as_deref()) {
+            self.toast_active_window(&format!("Could not clear history: {err}"));
+        } else {
+            self.wake_sync();
+            if let Some(cb) = self.clipboard_win.borrow().as_ref() {
+                cb.refresh();
+            }
+            if let Some(l) = self.launcher.borrow().as_ref() {
+                l.refresh_if_visible();
+            }
+            self.toast_active_window(if synced {
+                "Clipboard history cleared on all devices"
+            } else {
+                "Clipboard history cleared"
+            });
+        }
+        synced
+    }
+
+    fn active_parent_widget(&self) -> Option<gtk4::Widget> {
+        if let Some(cb) = self.clipboard_win.borrow().as_ref()
+            && cb.widget().is_visible()
+        {
+            return Some(cb.widget().clone().upcast());
+        }
+        if let Some(l) = self.launcher.borrow().as_ref()
+            && l.widget().is_visible()
+        {
+            return Some(l.widget().clone().upcast());
+        }
+        None
     }
 
     pub fn run_command(&self, cmd: CommandId) {
@@ -260,28 +353,8 @@ impl AppContext {
                 self.open_new_snippet_dialog();
             }
             CommandId::ClearClipboardHistory => {
-                let active_scope = self
-                    .sync_session
-                    .borrow()
-                    .as_ref()
-                    .map(SyncSession::account_scope);
-                let synced = active_scope.is_some();
-                if let Err(err) = self.storage.borrow().clear_all_clips(active_scope.as_deref()) {
-                    self.toast_active_window(&format!("Could not clear history: {err}"));
-                } else {
-                    self.wake_sync();
-                    if let Some(cb) = self.clipboard_win.borrow().as_ref() {
-                        cb.refresh();
-                    }
-                    if let Some(l) = self.launcher.borrow().as_ref() {
-                        l.refresh_if_visible();
-                    }
-                    self.toast_active_window(if synced {
-                        "Clipboard history cleared on all devices"
-                    } else {
-                        "Clipboard history cleared"
-                    });
-                }
+                let parent = self.active_parent_widget();
+                self.confirm_clear_clipboard_history(parent.as_ref(), None);
             }
             CommandId::Quit => {
                 self.stop_sync_worker();
@@ -292,22 +365,30 @@ impl AppContext {
     }
 
     pub fn prune_expired_clips(&self) {
+        let mut pruned_total = 0usize;
+        let max_clips = self.settings.borrow().history_limit.max_clips();
+        match self.storage.borrow().prune_excess_clips(max_clips) {
+            Ok(pruned) => pruned_total += pruned,
+            Err(err) => {
+                eprintln!("yank: could not trim clips over limit: {err}");
+            }
+        }
         if let Some(max_age) = self.settings.borrow().retention.max_age_millis() {
             let cutoff = now_millis().saturating_sub(max_age);
             match self.storage.borrow().prune_older_than(cutoff) {
-                Ok(pruned) if pruned > 0 => {
-                    self.wake_sync();
-                    if let Some(cb) = self.clipboard_win.borrow().as_ref() {
-                        cb.refresh();
-                    }
-                    if let Some(l) = self.launcher.borrow().as_ref() {
-                        l.refresh_if_visible();
-                    }
-                }
-                Ok(_) => {}
+                Ok(pruned) => pruned_total += pruned,
                 Err(err) => {
                     eprintln!("yank: could not prune expired clips: {err}");
                 }
+            }
+        }
+        if pruned_total > 0 {
+            self.wake_sync();
+            if let Some(cb) = self.clipboard_win.borrow().as_ref() {
+                cb.refresh();
+            }
+            if let Some(l) = self.launcher.borrow().as_ref() {
+                l.refresh_if_visible();
             }
         }
         self.schedule_next_prune();
@@ -354,13 +435,6 @@ impl AppContext {
 
     pub fn sync_status_text(&self) -> String {
         self.sync_status.borrow().clone()
-    }
-
-    pub fn current_recovery_key(&self) -> Option<String> {
-        self.sync_session
-            .borrow()
-            .as_ref()
-            .map(SyncSession::recovery_key)
     }
 
     fn stop_sync_worker(&self) {
@@ -761,7 +835,7 @@ impl AppContext {
     }
 
     pub fn join_with_pairing_code<
-        FConf: FnOnce(Result<String, String>) + 'static,
+        FConf: FnOnce(Result<(String, u64), String>) + 'static,
         FResult: FnOnce(Result<SyncPersistence, String>) + 'static,
     >(
         &self,
@@ -785,7 +859,7 @@ impl AppContext {
                     return;
                 }
             };
-            let _ = conf_tx.send(Ok(req.confirmation.clone()));
+            let _ = conf_tx.send(Ok((req.confirmation.clone(), req.expires)));
 
             loop {
                 if now_unix_seconds() >= req.expires {
@@ -1120,11 +1194,27 @@ impl AppContext {
     fn open_new_snippet_dialog(&self) {
         let dialog = adw::Dialog::builder()
             .title("New snippet")
-            .content_width(420)
+            .content_width(440)
             .build();
 
         let wrapper = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-        wrapper.append(&adw::HeaderBar::new());
+        let header = adw::HeaderBar::new();
+        header.set_show_start_title_buttons(false);
+        header.set_show_end_title_buttons(false);
+
+        let cancel_btn = gtk4::Button::with_label("Cancel");
+        {
+            let dlg = dialog.clone();
+            cancel_btn.connect_clicked(move |_| { dlg.close(); });
+        }
+        header.pack_start(&cancel_btn);
+
+        let save_btn = gtk4::Button::with_label("Save snippet");
+        save_btn.add_css_class("suggested-action");
+        save_btn.add_css_class("yank-primary-btn");
+        save_btn.set_sensitive(false);
+        header.pack_end(&save_btn);
+        wrapper.append(&header);
 
         let form = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
         form.set_margin_top(16);
@@ -1132,24 +1222,60 @@ impl AppContext {
         form.set_margin_start(20);
         form.set_margin_end(20);
 
-        let title_entry = gtk4::Entry::builder().placeholder_text("Title").build();
-        let keyword_entry = gtk4::Entry::builder()
-            .placeholder_text("Keyword (optional, e.g. inv)")
-            .build();
+        let fields_group = adw::PreferencesGroup::new();
+        let title_entry = adw::EntryRow::builder().title("Title").build();
+        let keyword_entry = adw::EntryRow::builder().title("Keyword (optional)").build();
+        fields_group.add(&title_entry);
+        fields_group.add(&keyword_entry);
+        form.append(&fields_group);
+
+        let content_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+        let content_label = gtk4::Label::new(Some("Content"));
+        content_label.add_css_class("heading");
+        content_label.set_xalign(0.0);
         let content_view = gtk4::TextView::builder()
             .wrap_mode(gtk4::WrapMode::WordChar)
-            .height_request(110)
+            .height_request(120)
+            .top_margin(8)
+            .bottom_margin(8)
+            .left_margin(8)
+            .right_margin(8)
             .build();
+        content_view.update_property(&[gtk4::accessible::Property::Label("Content")]);
+        content_label.set_mnemonic_widget(Some(&content_view));
         let frame = gtk4::Frame::new(None);
         frame.set_child(Some(&content_view));
+        content_box.append(&content_label);
+        content_box.append(&frame);
+        form.append(&content_box);
 
-        let save_btn = gtk4::Button::with_label("Save snippet");
-        save_btn.add_css_class("suggested-action");
-        save_btn.add_css_class("yank-primary-btn");
+        let update_save_state = {
+            let t_e = title_entry.clone();
+            let c_v = content_view.clone();
+            let s_b = save_btn.clone();
+            Rc::new(move || {
+                let has_title = !t_e.text().trim().is_empty();
+                let buf = c_v.buffer();
+                let has_content = !buf
+                    .text(&buf.start_iter(), &buf.end_iter(), false)
+                    .trim()
+                    .is_empty();
+                s_b.set_sensitive(has_title && has_content);
+            })
+        };
+        {
+            let update = update_save_state.clone();
+            title_entry.connect_changed(move |_| update());
+        }
+        {
+            let update = update_save_state;
+            content_view.buffer().connect_changed(move |_| update());
+        }
+
         {
             let this = self.clone();
-            let t_e = title_entry.clone();
-            let k_e = keyword_entry.clone();
+            let t_e = title_entry;
+            let k_e = keyword_entry;
             let c_v = content_view;
             let dlg = dialog.clone();
             save_btn.connect_clicked(move |_| {
@@ -1166,6 +1292,7 @@ impl AppContext {
                 let snippet = SnippetItem::new(title, keyword, content);
                 if let Err(err) = this.storage.borrow().upsert_snippet(&snippet) {
                     eprintln!("yank: could not save snippet: {err}");
+                    this.toast_active_window(&format!("Could not save snippet: {err}"));
                 } else {
                     this.wake_sync();
                     if let Some(l) = this.launcher.borrow().as_ref() {
@@ -1177,14 +1304,11 @@ impl AppContext {
             });
         }
 
-        form.append(&title_entry);
-        form.append(&keyword_entry);
-        form.append(&frame);
-        form.append(&save_btn);
         wrapper.append(&form);
         dialog.set_child(Some(&wrapper));
 
-        dialog.present(None::<&gtk4::Widget>);
+        let parent = self.active_parent_widget();
+        dialog.present(parent.as_ref());
     }
 
     fn toast_active_window(&self, msg: &str) {
@@ -1861,9 +1985,11 @@ pub fn run_application() -> glib::ExitCode {
             pairing_join_task: Rc::new(RefCell::new(None)),
             prune_timer: Rc::new(RefCell::new(None)),
             sync_ui_tx,
+            portal_tx: portal_tx.clone(),
             launcher: Rc::new(RefCell::new(None)),
             clipboard_win: Rc::new(RefCell::new(None)),
             first_run: Rc::new(RefCell::new(None)),
+            preferences_dialog: Rc::new(RefCell::new(None)),
             bg_hold: Rc::new(RefCell::new(Some(hold))),
             enrollment_reserved: Rc::new(Cell::new(false)),
         };
@@ -1879,6 +2005,10 @@ pub fn run_application() -> glib::ExitCode {
         {
             let ctx_cap = ctx.clone();
             clipboard.on_clip_captured(move |_clip| {
+                let max_clips = ctx_cap.settings.borrow().history_limit.max_clips();
+                if let Err(err) = ctx_cap.storage.borrow().prune_excess_clips(max_clips) {
+                    eprintln!("yank: could not apply the history limit: {err}");
+                }
                 ctx_cap.wake_sync();
                 ctx_cap.schedule_next_prune();
                 if let Some(cb) = ctx_cap.clipboard_win.borrow().as_ref() {
@@ -2061,8 +2191,11 @@ pub fn run_application() -> glib::ExitCode {
                             if generation != current_gen {
                                 continue;
                             }
-                            ctx_s.clipboard.copy_text(&link);
-                            ctx_s.toast_active_window("Share link copied");
+                            if ctx_s.clipboard.copy_text(&link) {
+                                ctx_s.toast_active_window("Share link copied");
+                            } else {
+                                ctx_s.toast_active_window("Could not copy share link");
+                            }
                         }
                         SyncUiMessage::Error {
                             generation,

@@ -29,12 +29,17 @@ internal static class Chrome
         var hwnd = Handle(window);
         var switcher = role is WindowRole.Settings;
         var presenter = OverlappedPresenter.Create();
-        presenter.SetBorderAndTitleBar(false, false);
-        presenter.IsResizable = false;
-        presenter.IsMaximizable = false;
+        presenter.SetBorderAndTitleBar(switcher, switcher);
+        presenter.IsResizable = switcher;
+        presenter.IsMaximizable = switcher;
         presenter.IsMinimizable = switcher;
         presenter.IsAlwaysOnTop = role is WindowRole.Launcher or WindowRole.Clipboard or WindowRole.Menu or WindowRole.Hud or WindowRole.Toast or WindowRole.Picker;
         window.AppWindow.SetPresenter(presenter);
+        if (switcher)
+        {
+            window.ExtendsContentIntoTitleBar = true;
+        }
+
         window.SystemBackdrop = switcher ? new MicaBackdrop() : new DesktopAcrylicBackdrop();
         Native.Style(hwnd, hideFromTaskbar: !switcher, noActivate: role is WindowRole.Hud or WindowRole.Toast or WindowRole.Anchor);
         Native.Round(hwnd);

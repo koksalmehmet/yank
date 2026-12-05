@@ -8,24 +8,65 @@ pub mod preferences;
 
 use crate::theme::animations_enabled;
 use gtk4::cairo;
+use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use qrcode::QrCode;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::f64::consts::PI;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const BRAND_AMBER_R: f64 = 251.0 / 255.0;
 const BRAND_AMBER_G: f64 = 191.0 / 255.0;
 const BRAND_AMBER_B: f64 = 36.0 / 255.0;
+const HOLD_DURATION_MS: u64 = 900;
+const MONITOR_EDGE_MARGIN: i32 = 32;
+const MIN_CLAMPED_WIDTH: i32 = 320;
+
+pub fn clamped_window_width(preferred: i32) -> i32 {
+    let Some(display) = gdk::Display::default() else {
+        return preferred;
+    };
+    let Some(obj) = display.monitors().item(0) else {
+        return preferred;
+    };
+    let Ok(monitor) = obj.downcast::<gdk::Monitor>() else {
+        return preferred;
+    };
+    let max_width = (monitor.geometry().width() - MONITOR_EDGE_MARGIN).max(MIN_CLAMPED_WIDTH);
+    preferred.min(max_width)
+}
+
+pub fn format_countdown(expires_unix: u64, now_unix: u64) -> (u64, String) {
+    let remaining = expires_unix.saturating_sub(now_unix);
+    (
+        remaining,
+        format!("{}:{:02}", remaining / 60, remaining % 60),
+    )
+}
+
+pub fn format_grouped_code(code: &str, groups_per_line: usize) -> String {
+    let groups: Vec<&str> = code.split('-').filter(|g| !g.is_empty()).collect();
+    if groups.len() <= groups_per_line || groups_per_line == 0 {
+        return code.to_string();
+    }
+    groups
+        .chunks(groups_per_line)
+        .map(|chunk| chunk.join("-"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
 
 pub fn brand_glyph_widget(size: i32) -> gtk4::DrawingArea {
-    let area = gtk4::DrawingArea::new();
-    area.set_content_width(size);
-    area.set_content_height(size);
-    area.set_valign(gtk4::Align::Center);
+    let area = gtk4::DrawingArea::builder()
+        .accessible_role(gtk4::AccessibleRole::Img)
+        .content_width(size)
+        .content_height(size)
+        .valign(gtk4::Align::Center)
+        .build();
+    area.update_property(&[gtk4::accessible::Property::Label("Yank")]);
     area.set_draw_func(|_area, cr, w, h| {
         let s = f64::from(w.min(h)) / 24.0;
         cr.scale(s, s);
@@ -53,11 +94,14 @@ pub fn brand_glyph_widget(size: i32) -> gtk4::DrawingArea {
 }
 
 pub fn app_icon_widget(size: i32) -> gtk4::DrawingArea {
-    let area = gtk4::DrawingArea::new();
-    area.set_content_width(size);
-    area.set_content_height(size);
-    area.set_halign(gtk4::Align::Center);
-    area.set_valign(gtk4::Align::Center);
+    let area = gtk4::DrawingArea::builder()
+        .accessible_role(gtk4::AccessibleRole::Img)
+        .content_width(size)
+        .content_height(size)
+        .halign(gtk4::Align::Center)
+        .valign(gtk4::Align::Center)
+        .build();
+    area.update_property(&[gtk4::accessible::Property::Label("Yank icon")]);
     area.set_draw_func(|_area, cr, w, h| {
         let s = f64::from(w.min(h)) / 1024.0;
         cr.scale(s, s);
@@ -127,10 +171,13 @@ pub fn flash_key_caps(container: &gtk4::Box) {
 
 pub fn animated_tick_widget(size: i32) -> (gtk4::DrawingArea, Rc<dyn Fn()>) {
     let progress = Rc::new(Cell::new(0.0f64));
-    let area = gtk4::DrawingArea::new();
-    area.set_content_width(size);
-    area.set_content_height(size);
-    area.set_valign(gtk4::Align::Center);
+    let area = gtk4::DrawingArea::builder()
+        .accessible_role(gtk4::AccessibleRole::Img)
+        .content_width(size)
+        .content_height(size)
+        .valign(gtk4::Align::Center)
+        .build();
+    area.update_property(&[gtk4::accessible::Property::Label("Not set")]);
 
     let p_draw = progress.clone();
     area.set_draw_func(move |_area, cr, w, h| {
@@ -169,6 +216,7 @@ pub fn animated_tick_widget(size: i32) -> (gtk4::DrawingArea, Rc<dyn Fn()>) {
     let p_trigger = progress;
     let area_trigger = area.clone();
     let trigger: Rc<dyn Fn()> = Rc::new(move || {
+        area_trigger.update_property(&[gtk4::accessible::Property::Label("Done")]);
         if !animations_enabled() {
             p_trigger.set(1.0);
             area_trigger.queue_draw();
@@ -196,10 +244,15 @@ pub fn animated_tick_widget(size: i32) -> (gtk4::DrawingArea, Rc<dyn Fn()>) {
 pub fn color_swatch_widget(css_color: &str, size: i32) -> gtk4::DrawingArea {
     let parsed = gtk4::gdk::RGBA::parse(css_color)
         .unwrap_or_else(|_| gtk4::gdk::RGBA::new(0.98, 0.75, 0.14, 1.0));
-    let area = gtk4::DrawingArea::new();
-    area.set_content_width(size);
-    area.set_content_height(size);
-    area.set_valign(gtk4::Align::Center);
+    let area = gtk4::DrawingArea::builder()
+        .accessible_role(gtk4::AccessibleRole::Img)
+        .content_width(size)
+        .content_height(size)
+        .valign(gtk4::Align::Center)
+        .build();
+    area.update_property(&[gtk4::accessible::Property::Label(&format!(
+        "Colour {css_color}"
+    ))]);
     area.add_css_class("yank-swatch");
     area.set_draw_func(move |_area, cr, w, h| {
         rounded_rect(cr, 0.5, 0.5, f64::from(w) - 1.0, f64::from(h) - 1.0, 6.0);
@@ -216,10 +269,13 @@ pub fn color_swatch_widget(css_color: &str, size: i32) -> gtk4::DrawingArea {
 
 pub fn qr_code_widget(data: &str, size: i32) -> gtk4::DrawingArea {
     let code = QrCode::new(data.as_bytes()).ok();
-    let area = gtk4::DrawingArea::new();
-    area.set_content_width(size);
-    area.set_content_height(size);
-    area.set_halign(gtk4::Align::Center);
+    let area = gtk4::DrawingArea::builder()
+        .accessible_role(gtk4::AccessibleRole::Img)
+        .content_width(size)
+        .content_height(size)
+        .halign(gtk4::Align::Center)
+        .build();
+    area.update_property(&[gtk4::accessible::Property::Label("Pairing QR code")]);
     area.set_draw_func(move |_area, cr, w, h| {
         cr.set_source_rgb(1.0, 1.0, 1.0);
         rounded_rect(cr, 0.0, 0.0, f64::from(w), f64::from(h), 9.0);
@@ -247,6 +303,169 @@ pub fn qr_code_widget(data: &str, size: i32) -> gtk4::DrawingArea {
         }
     });
     area
+}
+
+pub fn hold_confirm_button(label: &str, on_confirm: Rc<dyn Fn()>) -> gtk4::Box {
+    let wrapper = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+    wrapper.set_halign(gtk4::Align::End);
+
+    let progress = Rc::new(Cell::new(0.0f64));
+    let timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+    let fired = Rc::new(Cell::new(false));
+    let holding = Rc::new(Cell::new(false));
+
+    let fill = gtk4::DrawingArea::new();
+    fill.set_hexpand(true);
+    fill.set_vexpand(true);
+    {
+        let p = progress.clone();
+        fill.set_draw_func(move |_area, cr, w, h| {
+            let frac = p.get().clamp(0.0, 1.0);
+            if frac <= 0.0 {
+                return;
+            }
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.22);
+            cr.rectangle(0.0, 0.0, f64::from(w) * frac, f64::from(h));
+            let _ = cr.fill();
+        });
+    }
+
+    let lbl = gtk4::Label::new(Some(label));
+    lbl.set_margin_start(16);
+    lbl.set_margin_end(16);
+    lbl.set_margin_top(6);
+    lbl.set_margin_bottom(6);
+
+    let overlay = gtk4::Overlay::new();
+    overlay.set_child(Some(&fill));
+    overlay.add_overlay(&lbl);
+
+    let btn = gtk4::Button::new();
+    btn.set_child(Some(&overlay));
+    btn.add_css_class("suggested-action");
+    btn.add_css_class("yank-primary-btn");
+    btn.add_css_class("yank-hold-btn");
+    btn.update_property(&[
+        gtk4::accessible::Property::Label(label),
+        gtk4::accessible::Property::Description("Hold for 0.9 seconds to confirm"),
+    ]);
+
+    let hint = gtk4::Label::new(Some("Hold"));
+    hint.add_css_class("yank-row-secondary");
+    hint.set_halign(gtk4::Align::Center);
+
+    let start_hold: Rc<dyn Fn()> = {
+        let progress = progress.clone();
+        let timer = timer.clone();
+        let fired = fired.clone();
+        let holding = holding.clone();
+        let fill = fill.clone();
+        let hint = hint.clone();
+        let on_confirm = on_confirm.clone();
+        Rc::new(move || {
+            if fired.get() || holding.get() {
+                return;
+            }
+            holding.set(true);
+            let started = Instant::now();
+            let p_tick = progress.clone();
+            let timer_tick = timer.clone();
+            let fired_tick = fired.clone();
+            let holding_tick = holding.clone();
+            let fill_tick = fill.clone();
+            let hint_tick = hint.clone();
+            let cb_tick = on_confirm.clone();
+            let animated = animations_enabled();
+            let source_id = glib::timeout_add_local(Duration::from_millis(16), move || {
+                let elapsed = started.elapsed().as_millis() as f64;
+                let frac = (elapsed / HOLD_DURATION_MS as f64).clamp(0.0, 1.0);
+                p_tick.set(if animated { frac } else if frac >= 1.0 { 1.0 } else { 0.35 });
+                fill_tick.queue_draw();
+                if frac >= 1.0 {
+                    fired_tick.set(true);
+                    holding_tick.set(false);
+                    let _ = timer_tick.borrow_mut().take();
+                    hint_tick.set_text("Saved");
+                    cb_tick();
+                    glib::ControlFlow::Break
+                } else {
+                    glib::ControlFlow::Continue
+                }
+            });
+            if let Some(prev) = timer.borrow_mut().replace(source_id) {
+                prev.remove();
+            }
+        })
+    };
+
+    let cancel_hold: Rc<dyn Fn()> = {
+        let progress = progress.clone();
+        let timer = timer.clone();
+        let fired = fired.clone();
+        let holding = holding.clone();
+        let fill = fill.clone();
+        let hint = hint.clone();
+        Rc::new(move || {
+            if fired.get() {
+                return;
+            }
+            let was_holding = holding.replace(false);
+            if let Some(prev) = timer.borrow_mut().take() {
+                prev.remove();
+            }
+            progress.set(0.0);
+            fill.queue_draw();
+            if was_holding {
+                hint.set_text("Hold to confirm");
+            }
+        })
+    };
+
+    let click = gtk4::GestureClick::new();
+    click.set_button(1);
+    click.set_propagation_phase(gtk4::PropagationPhase::Capture);
+    {
+        let start = start_hold.clone();
+        click.connect_pressed(move |_, _, _, _| start());
+    }
+    {
+        let cancel = cancel_hold.clone();
+        click.connect_released(move |_, _, _, _| cancel());
+    }
+    {
+        let cancel = cancel_hold.clone();
+        click.connect_stopped(move |_| cancel());
+    }
+    {
+        let cancel = cancel_hold.clone();
+        click.connect_unpaired_release(move |_, _, _, _, _| cancel());
+    }
+    btn.add_controller(click);
+
+    let key_ctrl = gtk4::EventControllerKey::new();
+    {
+        let start = start_hold;
+        key_ctrl.connect_key_pressed(move |_, key, _, _| {
+            if matches!(key, gdk::Key::space | gdk::Key::Return | gdk::Key::KP_Enter) {
+                start();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let cancel = cancel_hold;
+        key_ctrl.connect_key_released(move |_, key, _, _| {
+            if matches!(key, gdk::Key::space | gdk::Key::Return | gdk::Key::KP_Enter) {
+                cancel();
+            }
+        });
+    }
+    btn.add_controller(key_ctrl);
+
+    wrapper.append(&btn);
+    wrapper.append(&hint);
+    wrapper
 }
 
 fn rounded_rect(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {

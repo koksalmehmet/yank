@@ -31,6 +31,7 @@ internal sealed class Host
     private const string KeyLauncher = "hotkey.launcher";
     private const string KeyClipboard = "hotkey.clipboard";
     private const string KeyHistory = "history.limit";
+    private const string KeyRetention = "history.retentionDays";
     private const string KeySort = "apps.sort";
     private const string KeyServer = "sync.server";
     private const string KeyWebClient = "sync.webClient";
@@ -40,6 +41,7 @@ internal sealed class Host
     private const string KeyRecoverySeen = "sync.recoverySeen";
     private const string KeyPaused = "capture.paused";
     private const string KeyStartup = "start.windows";
+    private const string KeyAccent = "theme.accent";
     private const string KeyAppLockEnabled = "app.lock.enabled";
     private const string KeyAppLockTimeout = "app.lock.timeout";
     private const string RunPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -105,17 +107,27 @@ internal sealed class Host
     public string WebClientAddress { get; private set; } = "";
     public string ActiveScope => _keys is null || Server.Length == 0 ? "" : YankDatabase.AccountScope(Server, _keys.AccountId);
     public string? RecoveryKey => _keys is null || Database.GetSetting(KeyRecoverySeen) == "1" ? null : _keys.RecoveryKey;
+    public bool HasPendingUndo => _undo is not null;
+    public bool IsSyncing => _syncing;
+    public bool SyncBusy { get; private set; }
+    public string SyncError { get; private set; } = "";
     public bool LauncherRegistered { get; private set; }
+    public bool ClipboardRegistered { get; private set; }
     public HotkeyGesture LauncherKey { get; private set; } = HotkeyGesture.LauncherDefault;
     public HotkeyGesture ClipboardKey { get; private set; } = HotkeyGesture.ClipboardDefault;
     public int HistoryLimit { get; private set; } = Metrics.HistoryDefault;
+    public int RetentionDays { get; private set; }
     public string AppSort { get; private set; } = "most";
     public bool StartWithWindows { get; private set; }
+    public string AccentId { get; private set; } = Accents.Amber.Id;
     public string OfferCode { get; private set; } = "";
     public string OfferStatus { get; private set; } = "";
+    public long OfferExpiresAt => _offer?.ExpiresAt ?? 0;
+    public string OfferQrPayload => _offer is null ? "" : $"yank-pair:{_offer.ServerAddress}#{_offer.Code.Replace("-", "", StringComparison.Ordinal)}";
     public bool OfferAwaitingConfirmation { get; private set; }
     public bool OfferWaitingForDevice { get; private set; }
     public string JoinConfirmation { get; private set; } = "";
+    public long JoinExpiresAt { get; private set; }
     public bool FilesOnly { get; private set; }
     public Native.CaretPlace Caret { get; private set; }
 
@@ -137,6 +149,7 @@ internal sealed class Host
         };
         _anchor.Activate();
         _hud = new HudWindow();
+        _hud.Expired += DropUndo;
         _notifier = new Notifier(this, _queue);
         _launcher = new LauncherWindow(this);
         _clipboard = new ClipboardWindow(this);
@@ -172,8 +185,13 @@ internal sealed class Host
         };
         _debounce = debounce;
         var period = new DispatcherTimer { Interval = TimeSpan.FromSeconds(Metrics.SyncPeriodSeconds) };
-        period.Tick += (_, _) => SyncNow();
+        period.Tick += (_, _) =>
+        {
+            PruneOlderClips();
+            SyncNow();
+        };
         period.Start();
+        PruneOlderClips();
         var index = new Thread(Index) { IsBackground = true, Name = "Yank.Index" };
         index.SetApartmentState(ApartmentState.STA);
         index.Start();
@@ -686,7 +704,7 @@ internal sealed class Host
 
             if (HasAccount && CanShare(clip))
             {
-                actions.Add(new RowAction { Title = "Share one view", Run = () => Share(clip, TimeSpan.FromDays(1), true) });
+                actions.Add(new RowAction { Title = "Share link (Opens once · expires in 7 days)", Run = () => Share(clip, TimeSpan.FromDays(7), true) });
                 actions.Add(new RowAction { Title = "Share for 1 day", Run = () => Share(clip, TimeSpan.FromDays(1), false) });
                 actions.Add(new RowAction { Title = "Share for 7 days", Run = () => Share(clip, TimeSpan.FromDays(7), false) });
             }
@@ -699,7 +717,7 @@ internal sealed class Host
 
         if (entry.Kind is EntryKind.Clip or EntryKind.Snippet)
         {
-            actions.Add(new RowAction { Title = "Delete", Accelerator = "Del", Danger = true, Run = () => DeleteEntry(entry) });
+            actions.Add(new RowAction { Title = "Delete", Accelerator = "Shift+Del", Danger = true, Run = () => DeleteEntry(entry) });
         }
 
         return actions;
@@ -939,14 +957,17 @@ internal sealed class Host
     public bool SetClipboardKey(HotkeyGesture gesture)
     {
         var previous = ClipboardKey;
+        var previousRegistered = ClipboardRegistered;
         if (!TryRegister(HotkeyClipboard, gesture))
         {
-            TryRegister(HotkeyClipboard, previous);
+            ClipboardRegistered = previousRegistered && TryRegister(HotkeyClipboard, previous);
+            Changed?.Invoke();
             ShowHud("Windows is using " + gesture.Text + ".", undo: false);
             return false;
         }
 
         ClipboardKey = gesture;
+        ClipboardRegistered = true;
         Database.SetSetting(KeyClipboard, gesture.Text);
         Changed?.Invoke();
         return true;
@@ -1019,12 +1040,78 @@ internal sealed class Host
         }
     }
 
+    public int CountExcessClips(int limit) => Database.CountClipsExceedingLimit(limit);
+
+    public int CountOlderClips(int days) =>
+        days <= 0 ? 0 : Database.CountClipsOlderThan(NowMillis() - days * 86_400_000L);
+
     public void SetHistoryLimit(int limit)
     {
         HistoryLimit = Math.Clamp(limit, 1, Metrics.HistoryLimitMax);
         Database.SetSetting(KeyHistory, HistoryLimit.ToString(CultureInfo.InvariantCulture));
         Database.TrimHistory(HistoryLimit, ActiveScope);
+        AfterLocalChange();
+    }
+
+    public void SetRetentionDays(int days)
+    {
+        RetentionDays = days is 7 or 30 or 90 ? days : 0;
+        Database.SetSetting(KeyRetention, RetentionDays.ToString(CultureInfo.InvariantCulture));
+        PruneOlderClips();
+        AfterLocalChange();
+    }
+
+    public void ClearClipboardHistory()
+    {
+        if (!RequireUnlocked("Unlock Yank to clear clipboard history."))
+        {
+            return;
+        }
+
+        var synced = HasAccount;
+        Database.ClearAllClips(ActiveScope);
+        AfterLocalChange();
+        ShowHud(synced ? "Clipboard history cleared on all devices." : "Clipboard history cleared.", undo: false);
+    }
+
+    public void OpenUrl(string url)
+    {
+        try
+        {
+            Open(url);
+        }
+        catch (Exception ex)
+        {
+            Log.Write("Open", ex);
+            ShowHud(ex.Message, undo: false);
+        }
+    }
+
+    public void ClearSyncError()
+    {
+        if (SyncError.Length == 0)
+        {
+            return;
+        }
+
+        SyncError = "";
         Changed?.Invoke();
+    }
+
+    private void PruneOlderClips()
+    {
+        if (RetentionDays <= 0)
+        {
+            return;
+        }
+
+        var pruned = Database.PruneOlderThan(NowMillis() - RetentionDays * 86_400_000L, ActiveScope);
+        if (pruned > 0)
+        {
+            ScheduleSync();
+            RefreshOpen();
+            RefreshJumpList();
+        }
     }
 
     public void SetAppSort(string sort)
@@ -1032,6 +1119,15 @@ internal sealed class Host
         AppSort = sort is "recent" or "name" ? sort : "most";
         Database.SetSetting(KeySort, AppSort);
         RefreshOpen();
+        Changed?.Invoke();
+    }
+
+    public void SetAccent(string id)
+    {
+        var accent = Accents.FromId(id);
+        AccentId = accent.Id;
+        Database.SetSetting(KeyAccent, AccentId);
+        Theme.SetAccent(accent);
         Changed?.Invoke();
     }
 
@@ -1092,15 +1188,28 @@ internal sealed class Host
         _grants.SaveHeaders(server, headers);
     }
 
-    public void CopyRecoveryKey()
+    public bool CopyRecoveryKey()
     {
         if (RecoveryKey is not string recovery || !RequireUnlocked("Unlock Yank to copy your recovery key."))
         {
-            return;
+            return false;
         }
 
-        CopyText(recovery, excludeFromHistory: true);
-        ShowHud("Recovery key copied.", undo: false);
+        return CopyTextSafe(recovery, excludeFromHistory: true);
+    }
+
+    public bool CopyTextSafe(string text, bool excludeFromHistory)
+    {
+        try
+        {
+            CopyText(text, excludeFromHistory);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Log.Write("Clipboard", ex);
+            return false;
+        }
     }
 
     public void BeginOffer(string server)
@@ -1117,6 +1226,7 @@ internal sealed class Host
         }
 
         CancelPairing();
+        SyncError = "";
         try
         {
             var offer = Pairing.CreateOffer(server.Length == 0 ? Server : server, NowSeconds());
@@ -1131,7 +1241,8 @@ internal sealed class Host
         catch (Exception ex)
         {
             Log.Write("Pairing", ex);
-            ShowHud(ex.Message, undo: false);
+            SyncError = ex.Message;
+            Changed?.Invoke();
             return;
         }
 
@@ -1146,11 +1257,14 @@ internal sealed class Host
 
     public void ApproveOffer(string confirmation)
     {
-        if (_offer is null || _keys is null || OfferWaitingForDevice || !RequireUnlocked(SyncLockedMessage))
+        if (_offer is null || _keys is null || OfferWaitingForDevice || SyncBusy || !RequireUnlocked(SyncLockedMessage))
         {
             return;
         }
 
+        SyncError = "";
+        SyncBusy = true;
+        Changed?.Invoke();
         var token = _pairing?.Token ?? CancellationToken.None;
         _ = SendOfferAsync(_offer, confirmation, token);
     }
@@ -1166,6 +1280,9 @@ internal sealed class Host
         OfferAwaitingConfirmation = false;
         OfferWaitingForDevice = false;
         JoinConfirmation = "";
+        JoinExpiresAt = 0;
+        SyncBusy = false;
+        SyncError = "";
         Changed?.Invoke();
     }
 
@@ -1177,6 +1294,7 @@ internal sealed class Host
         }
 
         _syncing = true;
+        Changed?.Invoke();
         var engine = _engine;
         var generation = _accountGeneration;
         var token = _syncCts?.Token ?? CancellationToken.None;
@@ -2044,6 +2162,14 @@ internal sealed class Host
 
     private async Task CreateAccountAsync(string server, string enrol)
     {
+        if (SyncBusy)
+        {
+            return;
+        }
+
+        SyncBusy = true;
+        SyncError = "";
+        Changed?.Invoke();
         SyncClient? client = null;
         AccountKeys? keys = null;
         try
@@ -2069,6 +2195,8 @@ internal sealed class Host
             var origin = client.Origin;
             _queue.TryEnqueue(() =>
             {
+                SyncBusy = false;
+                SyncError = "";
                 SaveAccount(origin, createdKeys, seen: false);
                 SyncNow();
             });
@@ -2083,13 +2211,19 @@ internal sealed class Host
                 PersistAcceptedSeed(origin, kept);
                 _queue.TryEnqueue(() =>
                 {
+                    SyncBusy = false;
+                    SyncError = ex.Message;
                     SaveAccount(origin, kept, seen: false);
-                    ShowHud(ex.Message, undo: false);
                 });
             }
             else
             {
-                _queue.TryEnqueue(() => ShowHud(ex.Message, undo: false));
+                _queue.TryEnqueue(() =>
+                {
+                    SyncBusy = false;
+                    SyncError = ex.Message;
+                    Changed?.Invoke();
+                });
             }
         }
         finally
@@ -2105,6 +2239,14 @@ internal sealed class Host
 
     private async Task RecoveryAsync(string server, string recovery)
     {
+        if (SyncBusy)
+        {
+            return;
+        }
+
+        SyncBusy = true;
+        SyncError = "";
+        Changed?.Invoke();
         SyncClient? client = null;
         AccountKeys? keys = null;
         try
@@ -2120,6 +2262,8 @@ internal sealed class Host
             var origin = client.Origin;
             _queue.TryEnqueue(() =>
             {
+                SyncBusy = false;
+                SyncError = "";
                 SaveAccount(origin, account, seen: true);
                 SyncNow();
             });
@@ -2132,7 +2276,12 @@ internal sealed class Host
                 AbandonAttempt(client.Origin, keys);
             }
 
-            _queue.TryEnqueue(() => ShowHud(ex.Message, undo: false));
+            _queue.TryEnqueue(() =>
+            {
+                SyncBusy = false;
+                SyncError = ex.Message;
+                Changed?.Invoke();
+            });
         }
         finally
         {
@@ -2142,7 +2291,15 @@ internal sealed class Host
 
     private async Task JoinAsync(string server, string code)
     {
+        if (SyncBusy)
+        {
+            return;
+        }
+
         CancelPairing();
+        SyncBusy = true;
+        SyncError = "";
+        Changed?.Invoke();
         var cts = new CancellationTokenSource(TimeSpan.FromMinutes(PairingMinutes));
         _pairing = cts;
         var token = cts.Token;
@@ -2183,7 +2340,9 @@ internal sealed class Host
             {
                 if (!token.IsCancellationRequested)
                 {
+                    SyncBusy = false;
                     JoinConfirmation = confirmation;
+                    JoinExpiresAt = expiresAt;
                     Changed?.Invoke();
                 }
             });
@@ -2209,7 +2368,10 @@ internal sealed class Host
                     joined = true;
                     _queue.TryEnqueue(() =>
                     {
+                        SyncBusy = false;
+                        SyncError = "";
                         JoinConfirmation = "";
+                        JoinExpiresAt = 0;
                         SaveAccount(origin, account, seen: true);
                         SyncNow();
                         ShowHud("Paired with your account.", undo: false);
@@ -2225,12 +2387,18 @@ internal sealed class Host
                 _queue.TryEnqueue(() =>
                 {
                     CancelPairing();
-                    ShowHud("No device answered the pairing code.", undo: false);
+                    SyncError = "No device answered the pairing code.";
+                    Changed?.Invoke();
                 });
             }
         }
         catch (OperationCanceledException)
         {
+            _queue.TryEnqueue(() =>
+            {
+                SyncBusy = false;
+                Changed?.Invoke();
+            });
         }
         catch (Exception ex)
         {
@@ -2238,7 +2406,8 @@ internal sealed class Host
             _queue.TryEnqueue(() =>
             {
                 CancelPairing();
-                ShowHud(ex.Message, undo: false);
+                SyncError = ex.Message;
+                Changed?.Invoke();
             });
         }
         finally
@@ -2296,8 +2465,9 @@ internal sealed class Host
                 {
                     if (ReferenceEquals(_offer, offer) && !OfferWaitingForDevice)
                     {
-                        CancelPairing();
-                        ShowHud("That pairing code expired.", undo: false);
+                        OfferStatus = "Expired";
+                        OfferAwaitingConfirmation = false;
+                        Changed?.Invoke();
                     }
                 });
             }
@@ -2308,7 +2478,11 @@ internal sealed class Host
         catch (Exception ex)
         {
             Log.Write("Pairing", ex);
-            _queue.TryEnqueue(() => ShowHud(ex.Message, undo: false));
+            _queue.TryEnqueue(() =>
+            {
+                SyncError = ex.Message;
+                Changed?.Invoke();
+            });
         }
         finally
         {
@@ -2358,6 +2532,7 @@ internal sealed class Host
             {
                 if (ReferenceEquals(_offer, offer))
                 {
+                    SyncBusy = false;
                     OfferAwaitingConfirmation = false;
                     OfferWaitingForDevice = true;
                     OfferStatus = "Waiting for the new device to join…";
@@ -2387,17 +2562,28 @@ internal sealed class Host
                 _queue.TryEnqueue(() =>
                 {
                     CancelPairing();
-                    ShowHud("The other device did not finish joining in time.", undo: false);
+                    SyncError = "The other device did not finish joining in time.";
+                    Changed?.Invoke();
                 });
             }
         }
         catch (OperationCanceledException)
         {
+            _queue.TryEnqueue(() =>
+            {
+                SyncBusy = false;
+                Changed?.Invoke();
+            });
         }
         catch (Exception ex)
         {
             Log.Write("Pairing", ex);
-            _queue.TryEnqueue(() => ShowHud(ex.Message, undo: false));
+            _queue.TryEnqueue(() =>
+            {
+                SyncBusy = false;
+                SyncError = ex.Message;
+                Changed?.Invoke();
+            });
         }
         finally
         {
@@ -2611,9 +2797,17 @@ internal sealed class Host
         Paused = Database.GetSetting(KeyPaused) == "1";
         AppSort = Database.GetSetting(KeySort) ?? "most";
         StartWithWindows = Database.GetSetting(KeyStartup) == "1";
+        var savedAccent = Accents.FromId(Database.GetSetting(KeyAccent));
+        AccentId = savedAccent.Id;
+        Theme.SetAccent(savedAccent);
         if (int.TryParse(Database.GetSetting(KeyHistory), out var limit))
         {
             HistoryLimit = Math.Clamp(limit, 1, Metrics.HistoryLimitMax);
+        }
+
+        if (int.TryParse(Database.GetSetting(KeyRetention), out var retention) && retention is 0 or 7 or 30 or 90)
+        {
+            RetentionDays = retention;
         }
 
         LauncherKey = ParseGesture(Database.GetSetting(KeyLauncher), HotkeyGesture.LauncherDefault);
@@ -2626,7 +2820,8 @@ internal sealed class Host
     private void RegisterSavedHotkeys()
     {
         LauncherRegistered = TryRegister(HotkeyLauncher, LauncherKey);
-        if (!TryRegister(HotkeyClipboard, ClipboardKey))
+        ClipboardRegistered = TryRegister(HotkeyClipboard, ClipboardKey);
+        if (!ClipboardRegistered)
         {
             Log.Write("Hotkey", new InvalidOperationException(ClipboardKey.Text + " is already in use."));
         }

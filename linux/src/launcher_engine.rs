@@ -403,7 +403,10 @@ fn build_unified_search_results(
     }
 
     let encoded_query = url_encode(query);
-    let url = settings.web_search_url.replace("%s", &encoded_query);
+    let url = settings
+        .web_search_url
+        .replace("{query}", &encoded_query)
+        .replace("%s", &encoded_query);
     out.push(LauncherItem {
         item_key: format!("web:{query}"),
         group: ResultGroup::WebSearch,

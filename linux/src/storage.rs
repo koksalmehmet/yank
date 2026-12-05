@@ -1037,6 +1037,93 @@ impl Storage {
         Ok(tombstoned)
     }
 
+    pub fn count_clips_older_than(&self, cutoff_ms: i64) -> Result<usize, rusqlite::Error> {
+        self.conn.query_row(
+            "SELECT COUNT(*)
+             FROM clips
+             WHERE pinned = 0
+               AND bookmarked = 0
+               AND (tags_json IS NULL OR tags_json = '[]' OR tags_json = '')
+               AND deleted_at_ms IS NULL
+               AND timestamp_ms < ?1",
+            params![cutoff_ms],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|n| n.max(0) as usize)
+    }
+
+    pub fn count_clips_exceeding_limit(&self, limit: usize) -> Result<usize, rusqlite::Error> {
+        let total: i64 = self.conn.query_row(
+            "SELECT COUNT(*)
+             FROM clips
+             WHERE pinned = 0
+               AND bookmarked = 0
+               AND (tags_json IS NULL OR tags_json = '[]' OR tags_json = '')
+               AND deleted_at_ms IS NULL",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok((total.max(0) as usize).saturating_sub(limit))
+    }
+
+    pub fn prune_excess_clips(&self, limit: usize) -> Result<usize, rusqlite::Error> {
+        let tx = self.conn.unchecked_transaction()?;
+        let deleted_local = tx.execute(
+            "DELETE FROM clips
+             WHERE pinned = 0
+               AND bookmarked = 0
+               AND (tags_json IS NULL OR tags_json = '[]' OR tags_json = '')
+               AND deleted_at_ms IS NULL
+               AND remote_position IS NULL
+               AND (account_scope IS NULL OR account_scope = '')
+               AND id NOT IN (
+                   SELECT id FROM clips
+                   WHERE pinned = 0
+                     AND bookmarked = 0
+                     AND (tags_json IS NULL OR tags_json = '[]' OR tags_json = '')
+                     AND deleted_at_ms IS NULL
+                   ORDER BY timestamp_ms DESC
+                   LIMIT ?1
+               )",
+            params![limit as i64],
+        )?;
+        let tombstoned_synced = tx.execute(
+            "UPDATE clips
+             SET deleted_at_ms = timestamp_ms,
+                 modified_at_ms = MAX(modified_at_ms, timestamp_ms),
+                 text_content = NULL,
+                 image_bytes = NULL,
+                 image_thumb = NULL,
+                 source_app = NULL,
+                 source_address = NULL,
+                 ocr_text = NULL,
+                 search_index = NULL,
+                 ai_tags_json = '[]',
+                 ai_title = NULL,
+                 ai_enriched_at_ms = NULL,
+                 has_rich_content = 0,
+                 has_rich_file = 0,
+                 needs_sync = 1
+             WHERE pinned = 0
+               AND bookmarked = 0
+               AND (tags_json IS NULL OR tags_json = '[]' OR tags_json = '')
+               AND deleted_at_ms IS NULL
+               AND (remote_position IS NOT NULL OR (account_scope IS NOT NULL AND account_scope != ''))
+               AND id NOT IN (
+                   SELECT id FROM clips
+                   WHERE pinned = 0
+                     AND bookmarked = 0
+                     AND (tags_json IS NULL OR tags_json = '[]' OR tags_json = '')
+                     AND deleted_at_ms IS NULL
+                   ORDER BY timestamp_ms DESC
+                   LIMIT ?1
+               )",
+            params![limit as i64],
+        )?;
+        tx.commit()?;
+        Ok(deleted_local + tombstoned_synced)
+    }
+
     pub fn prune_older_than(&self, cutoff_ms: i64) -> Result<usize, rusqlite::Error> {
         let tx = self.conn.unchecked_transaction()?;
         let deleted_local = tx.execute(

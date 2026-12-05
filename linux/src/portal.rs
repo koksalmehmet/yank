@@ -79,6 +79,14 @@ pub async fn init_portals(
     });
 }
 
+pub async fn bind_global_shortcuts(
+    launcher_pref: String,
+    clipboard_pref: String,
+    tx: tokio::sync::mpsc::UnboundedSender<PortalEvent>,
+) {
+    run_global_shortcuts(launcher_pref, clipboard_pref, tx).await;
+}
+
 pub async fn request_background_portal(autostart: bool) -> Result<bool, String> {
     let request = Background::request()
         .reason("Keep Yank running to capture clipboard history and respond to global shortcuts.")

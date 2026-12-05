@@ -5,7 +5,9 @@ use crate::app::AppContext;
 use crate::commands::CommandId;
 use crate::storage::{ClipItem, ClipKind, SnippetItem, format_compact_age, now_millis};
 use crate::sync::models::ShareExpiryChoice;
-use crate::ui::{brand_glyph_widget, color_swatch_widget, flash_key_caps, key_cap_group};
+use crate::ui::{
+    brand_glyph_widget, clamped_window_width, color_swatch_widget, flash_key_caps, key_cap_group,
+};
 use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -13,12 +15,15 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
 const PANEL_WIDTH: i32 = 420;
 const PANEL_HEIGHT_COMPACT: i32 = 430;
 const PANEL_HEIGHT_TALL: i32 = 620;
 const PREVIEW_WIDTH: i32 = 300;
 const TOAST_TIMEOUT_SECONDS: u32 = 4;
+const UNDO_TOAST_TIMEOUT_SECONDS: u32 = 10;
+const PASTE_DELAY_MS: u64 = 80;
 const CLIP_PAGE_SIZE: usize = 100;
 
 #[derive(Clone, Copy)]
@@ -33,9 +38,13 @@ pub struct ClipboardWindow {
     window: adw::ApplicationWindow,
     toast_overlay: adw::ToastOverlay,
     filter_entry: gtk4::Entry,
+    preview_btn: gtk4::ToggleButton,
     stack: gtk4::Stack,
+    empty_page: adw::StatusPage,
     list_box: gtk4::ListBox,
     scrolled: gtk4::ScrolledWindow,
+    footer: gtk4::Box,
+    paste_lbl: gtk4::Label,
     preview_box: gtk4::Box,
     preview_title: gtk4::Label,
     preview_meta: gtk4::Label,
@@ -55,12 +64,13 @@ pub struct ClipboardWindow {
 
 impl ClipboardWindow {
     pub fn new(app: &adw::Application, ctx: AppContext) -> Self {
+        let panel_width = clamped_window_width(PANEL_WIDTH);
         let window = adw::ApplicationWindow::builder()
             .application(app)
             .title("Clipboard History")
             .decorated(false)
-            .resizable(false)
-            .default_width(PANEL_WIDTH)
+            .resizable(true)
+            .default_width(panel_width)
             .hide_on_close(true)
             .build();
         window.add_css_class("yank-floating");
@@ -71,7 +81,8 @@ impl ClipboardWindow {
 
         let panel = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         panel.add_css_class("yank-clipboard-panel");
-        panel.set_width_request(PANEL_WIDTH);
+        panel.set_width_request(panel_width);
+        panel.set_hexpand(true);
 
         let filter_bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
         filter_bar.add_css_class("yank-filter-bar");
@@ -85,9 +96,17 @@ impl ClipboardWindow {
         filter_entry.add_css_class("yank-filter-entry");
         filter_bar.append(&filter_entry);
 
+        let preview_btn = gtk4::ToggleButton::new();
+        preview_btn.set_icon_name("sidebar-show-right-symbolic");
+        preview_btn.add_css_class("flat");
+        preview_btn.set_tooltip_text(Some("Preview (Space)"));
+        preview_btn.update_property(&[gtk4::accessible::Property::Label("Preview")]);
+        filter_bar.append(&preview_btn);
+
         let prefs_btn = gtk4::Button::from_icon_name("emblem-system-symbolic");
         prefs_btn.add_css_class("flat");
         prefs_btn.set_tooltip_text(Some("Preferences (Ctrl+,)"));
+        prefs_btn.update_property(&[gtk4::accessible::Property::Label("Preferences")]);
         let ctx_prefs = ctx.clone();
         prefs_btn.connect_clicked(move |_| ctx_prefs.run_command(CommandId::OpenPreferences));
         filter_bar.append(&prefs_btn);
@@ -112,7 +131,7 @@ impl ClipboardWindow {
         let empty_page = adw::StatusPage::builder()
             .icon_name("edit-paste-symbolic")
             .title("No clips yet")
-            .description("Copies appear here while Yank is running.")
+            .description("Copy anything to see it here.")
             .build();
 
         stack.add_named(&scrolled, Some("list"));
@@ -126,7 +145,11 @@ impl ClipboardWindow {
         footer.append(&spacer);
 
         let paste_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-        let paste_lbl = gtk4::Label::new(Some("Copy"));
+        let paste_lbl = gtk4::Label::new(Some(if ctx.clipboard.can_auto_paste() {
+            "Paste"
+        } else {
+            "Copy"
+        }));
         let paste_caps = key_cap_group(&["Enter"]);
         paste_box.append(&paste_lbl);
         paste_box.append(&paste_caps);
@@ -186,9 +209,13 @@ impl ClipboardWindow {
             window,
             toast_overlay,
             filter_entry,
+            preview_btn,
             stack,
+            empty_page,
             list_box,
             scrolled,
+            footer,
+            paste_lbl,
             preview_box,
             preview_title,
             preview_meta,
@@ -216,6 +243,11 @@ impl ClipboardWindow {
     pub fn show(&self) {
         self.close_popover();
         self.loaded_limit.set(CLIP_PAGE_SIZE);
+        self.paste_lbl.set_text(if self.ctx.clipboard.can_auto_paste() {
+            "Paste"
+        } else {
+            "Copy"
+        });
         self.ctx.capture_clipboard_now();
         self.refresh();
         self.window.present();
@@ -232,7 +264,11 @@ impl ClipboardWindow {
 
     pub fn show_toast(&self, title: &str, undo_action: Option<Box<dyn Fn()>>) {
         let toast = adw::Toast::new(title);
-        toast.set_timeout(TOAST_TIMEOUT_SECONDS);
+        toast.set_timeout(if undo_action.is_some() {
+            UNDO_TOAST_TIMEOUT_SECONDS
+        } else {
+            TOAST_TIMEOUT_SECONDS
+        });
         if let Some(cb) = undo_action {
             toast.set_button_label(Some("Undo"));
             toast.connect_button_clicked(move |_| cb());
@@ -241,8 +277,13 @@ impl ClipboardWindow {
     }
 
     pub fn refresh(&self) {
+        self.refresh_with_selection(None);
+    }
+
+    fn refresh_with_selection(&self, preserve_row_index: Option<i32>) {
         self.close_popover();
         let raw_filter = self.filter_entry.text().to_string();
+        let trimmed_filter = raw_filter.trim();
         let limit = self.loaded_limit.get().max(CLIP_PAGE_SIZE);
         let (filtered, has_more) = self
             .ctx
@@ -257,7 +298,19 @@ impl ClipboardWindow {
         }
 
         if filtered.is_empty() {
+            if trimmed_filter.is_empty() {
+                self.empty_page.set_icon_name(Some("edit-paste-symbolic"));
+                self.empty_page.set_title("No clips yet");
+                self.empty_page
+                    .set_description(Some("Copy anything to see it here."));
+            } else {
+                self.empty_page.set_icon_name(Some("system-search-symbolic"));
+                self.empty_page.set_title("No matching clips");
+                self.empty_page
+                    .set_description(Some(&format!("No clips match “{trimmed_filter}”.")));
+            }
             self.stack.set_visible_child_name("empty");
+            self.footer.set_visible(false);
             *self.visible_clips.borrow_mut() = Vec::new();
             *self.row_targets.borrow_mut() = Vec::new();
             self.preview_box.set_visible(false);
@@ -265,11 +318,11 @@ impl ClipboardWindow {
         }
 
         self.stack.set_visible_child_name("list");
+        self.footer.set_visible(true);
 
         let mut targets: Vec<RowTarget> = Vec::new();
         let mut saw_pinned = false;
         let mut inserted_divider = false;
-        let mut number_slot = 0usize;
         let mut first_selectable: Option<gtk4::ListBoxRow> = None;
 
         for (idx, clip) in filtered.iter().enumerate() {
@@ -287,12 +340,7 @@ impl ClipboardWindow {
                 inserted_divider = true;
             }
 
-            let shortcut_num = if !clip.pinned && number_slot < 9 {
-                number_slot += 1;
-                Some(number_slot)
-            } else {
-                None
-            };
+            let shortcut_num = (idx < 9).then_some(idx + 1);
             let row = build_clip_row(clip, shortcut_num);
             if first_selectable.is_none() {
                 first_selectable = Some(row.clone());
@@ -317,8 +365,11 @@ impl ClipboardWindow {
         *self.visible_clips.borrow_mut() = filtered;
         *self.row_targets.borrow_mut() = targets;
 
-        if let Some(first) = first_selectable {
-            self.list_box.select_row(Some(&first));
+        let restored = preserve_row_index
+            .and_then(|idx| self.list_box.row_at_index(idx))
+            .filter(|row| row.is_selectable());
+        if let Some(row) = restored.or(first_selectable) {
+            self.list_box.select_row(Some(&row));
         }
         self.update_preview();
     }
@@ -327,9 +378,10 @@ impl ClipboardWindow {
         if !self.has_more.get() {
             return;
         }
+        let prev_row = self.list_box.selected_row().map(|r| r.index());
         let next_limit = self.loaded_limit.get().saturating_add(CLIP_PAGE_SIZE);
         self.loaded_limit.set(next_limit);
-        self.refresh();
+        self.refresh_with_selection(prev_row);
     }
 
     fn wire_events(&self) {
@@ -338,6 +390,14 @@ impl ClipboardWindow {
             if w.is_active() {
                 this.ctx.capture_clipboard_now();
                 this.refresh();
+            }
+        });
+
+        let this = self.clone();
+        self.preview_btn.connect_toggled(move |btn| {
+            let open = btn.is_active();
+            if this.preview_open.get() != open {
+                this.set_preview_open(open);
             }
         });
 
@@ -510,6 +570,9 @@ impl ClipboardWindow {
 
     fn set_preview_open(&self, open: bool) {
         self.preview_open.set(open);
+        if self.preview_btn.is_active() != open {
+            self.preview_btn.set_active(open);
+        }
         self.preview_box.set_visible(open);
         self.update_preview();
     }
@@ -570,17 +633,8 @@ impl ClipboardWindow {
     }
 
     fn clip_index_for_number(&self, number: usize) -> Option<usize> {
-        let clips = self.visible_clips.borrow();
-        let mut count = 0usize;
-        for (idx, clip) in clips.iter().enumerate() {
-            if !clip.pinned {
-                count += 1;
-                if count == number {
-                    return Some(idx);
-                }
-            }
-        }
-        None
+        let len = self.visible_clips.borrow().len();
+        (number >= 1 && number <= len).then_some(number - 1)
     }
 
     fn move_selection(&self, delta: i32) {
@@ -637,11 +691,25 @@ impl ClipboardWindow {
             return;
         };
         let plain = plain_override || self.ctx.settings.borrow().paste_plain_by_default;
-        if self.ctx.clipboard.copy_clip(&clip, plain) {
+        if !self.ctx.clipboard.copy_clip(&clip, plain) {
+            self.show_toast("Could not copy clip", None);
+            return;
+        }
+        if self.ctx.clipboard.can_auto_paste() {
+            self.window.set_visible(false);
+            let ctx = self.ctx.clone();
+            glib::timeout_add_local_once(Duration::from_millis(PASTE_DELAY_MS), move || {
+                if !ctx.clipboard.send_paste_keystroke() {
+                    let note = gtk4::gio::Notification::new("Yank");
+                    note.set_body(Some("Copied — press Ctrl+V"));
+                    ctx.app.send_notification(Some("paste-fallback"), &note);
+                }
+            });
+        } else {
             let msg = if plain {
-                "Copied as plain text"
+                "Copied as plain text — press Ctrl+V"
             } else {
-                "Copied"
+                "Copied — press Ctrl+V"
             };
             self.show_toast(msg, None);
         }
@@ -730,9 +798,14 @@ impl ClipboardWindow {
 
         {
             let this = self.clone();
+            let primary_label = if self.ctx.clipboard.can_auto_paste() {
+                "Paste"
+            } else {
+                "Copy"
+            };
             actions.push((
                 "edit-copy-symbolic",
-                "Copy".to_string(),
+                primary_label.to_string(),
                 &["Enter"],
                 false,
                 Box::new(move || {
@@ -938,15 +1011,15 @@ fn build_clip_row(clip: &ClipItem, shortcut_num: Option<usize>) -> gtk4::ListBox
         pin.set_pixel_size(14);
         pin.add_css_class("yank-row-secondary");
         bx.append(&pin);
-    } else {
-        let age = gtk4::Label::new(Some(&format_compact_age(clip.timestamp_ms)));
-        age.add_css_class("yank-row-secondary");
-        bx.append(&age);
+    }
 
-        if let Some(num) = shortcut_num {
-            let d = num.to_string();
-            bx.append(&key_cap_group(&["Ctrl", d.as_str()]));
-        }
+    let age = gtk4::Label::new(Some(&format_compact_age(clip.timestamp_ms)));
+    age.add_css_class("yank-row-secondary");
+    bx.append(&age);
+
+    if let Some(num) = shortcut_num {
+        let d = num.to_string();
+        bx.append(&key_cap_group(&["Ctrl", d.as_str()]));
     }
 
     row.set_child(Some(&bx));
