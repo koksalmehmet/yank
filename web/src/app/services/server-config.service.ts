@@ -5,7 +5,7 @@ import { Injectable, computed, signal } from '@angular/core';
 
 const SERVER_ORIGIN_STORAGE_KEY = 'yank.syncServerOrigin';
 const SEPARATE_HOST_ERROR =
-  'This sync server is on the same site as this page, or on a subdomain of it. Enter a sync server on a different hostname. For example, if this page is web.example.com, the server can be sync.example.com, and not web.example.com or api.web.example.com.';
+  'Use a sync server address outside this web app’s domain, such as sync.example.com for web.example.com.';
 
 export type ParsedServerOrigin =
   | { readonly ok: true; readonly origin: string; readonly displayHost: string }

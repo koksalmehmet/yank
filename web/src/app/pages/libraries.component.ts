@@ -32,6 +32,7 @@ const millisecondsPerSecond = 1000;
         [mobileBackLabel]="mobilePreviewOpen() ? 'Libraries' : null"
         (mobileBack)="closeMobilePreview()" />
 
+      <h1 class="sr-only">Libraries</h1>
       <div class="split" [class.mobile-preview-open]="mobilePreviewOpen()">
         <aside class="list-pane" aria-label="Shared snippet libraries">
           <div class="search-wrap">
@@ -48,23 +49,21 @@ const millisecondsPerSecond = 1000;
                 aria-label="Search snippets"
                 [value]="query()"
                 (input)="onSearchInput($event)" />
-              <span class="kbd">/</span>
+              @if (!query()) {
+                <span class="kbd">/</span>
+              }
             </div>
           </div>
 
           <div class="clip-scroll" role="listbox" aria-label="Library snippets">
             @if (store.loading() && store.libraries().length === 0) {
-              <div class="empty-state">
-                <p>Loading…</p>
-              </div>
+              <div class="empty-row">Loading…</div>
             } @else if (store.error(); as err) {
-              <div class="empty-state">
+              <div class="empty-row">
                 <p class="error-text" role="alert">{{ err }}</p>
               </div>
             } @else if (filteredLibraries().length === 0) {
-              <div class="empty-state">
-                <p>{{ query().trim() ? 'No matching snippets' : 'No shared snippet libraries' }}</p>
-              </div>
+              <div class="empty-row">{{ query().trim() ? 'No matching snippets' : 'No shared snippet libraries' }}</div>
             } @else {
               @for (library of filteredLibraries(); track library.id; let idx = $index) {
                 @if (idx > 0) {
@@ -90,14 +89,11 @@ const millisecondsPerSecond = 1000;
                       [class.selected]="selectedKey() === snippetKey(snippet)"
                       [attr.aria-selected]="selectedKey() === snippetKey(snippet)"
                       (click)="selectSnippet(snippet, true)">
-                      <span class="clip-glyph" aria-hidden="true">
-                        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                          <path d="M3 4.5h10M3 8h8M3 11.5h6" />
-                        </svg>
-                      </span>
                       <span class="clip-body">
                         <span class="clip-title">{{ snippet.name }}</span>
-                        <span class="clip-sub">{{ snippet.keyword ?? library.name }}</span>
+                        @if (snippet.keyword) {
+                          <span class="clip-sub">{{ snippet.keyword }}</span>
+                        }
                       </span>
                       @if (snippet.keyword) {
                         <span class="clip-meta">{{ snippet.keyword }}</span>
@@ -130,7 +126,7 @@ const millisecondsPerSecond = 1000;
             </div>
 
             <div class="preview-content">
-              <p class="share-text">{{ snippet.text }}</p>
+              <p class="preview-text">{{ snippet.text }}</p>
             </div>
 
             <div class="mobile-actions">
@@ -139,8 +135,8 @@ const millisecondsPerSecond = 1000;
               </button>
             </div>
           } @else {
-            <div class="empty-state">
-              <p>{{ store.libraries().length === 0 ? 'No shared snippet libraries' : 'Select a snippet' }}</p>
+            <div class="empty-pane">
+              <p class="empty-title">{{ store.libraries().length === 0 ? 'No shared snippet libraries' : 'Select a snippet' }}</p>
             </div>
           }
         </main>
@@ -252,7 +248,7 @@ export class LibrariesComponent implements OnInit {
 
   selectSnippet(snippet: LibrarySnippetItem, openMobile = false): void {
     this.selectedKey.set(this.snippetKey(snippet));
-    if (openMobile) {
+    if (openMobile && window.innerWidth < 768) {
       this.mobilePreviewOpen.set(true);
     }
   }
@@ -278,6 +274,9 @@ export class LibrariesComponent implements OnInit {
 
   @HostListener('document:keydown', ['$event'])
   onKeyDown(event: KeyboardEvent): void {
+    if (event.defaultPrevented) {
+      return;
+    }
     const target = event.target as HTMLElement | null;
     const isInput = target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA';
 
@@ -302,7 +301,7 @@ export class LibrariesComponent implements OnInit {
       event.preventDefault();
       const prev = list[Math.max(0, currentIdx - 1)];
       this.selectSnippet(prev);
-    } else if (event.key === 'Enter' && this.selectedSnippet()) {
+    } else if (event.key === 'Enter' && !target?.closest('button, a') && this.selectedSnippet()) {
       event.preventDefault();
       void this.copySnippet(this.selectedSnippet()!);
     }

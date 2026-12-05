@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { Component, HostListener, OnInit, ViewEncapsulation, computed, inject, signal } from '@angular/core';
+import { Component, OnInit, ViewEncapsulation, computed, inject, signal } from '@angular/core';
 import { Router } from '@angular/router';
+import { ModalDialogDirective } from '../components/modal-dialog.directive';
 import { TopbarComponent } from '../components/topbar.component';
 import { base64UrlEncode, utf8Encode } from '../crypto/bytes';
 import { x25519PublicFromPrivate } from '../crypto/primitives';
@@ -35,23 +36,28 @@ interface CreatedTokenDisplay {
 @Component({
   selector: 'yank-devices',
   standalone: true,
-  imports: [TopbarComponent],
+  imports: [ModalDialogDirective, TopbarComponent],
   encapsulation: ViewEncapsulation.None,
   template: `
     <div class="app-screen">
-      <yank-topbar [showHistoryBack]="true" />
+      <yank-topbar />
 
       <main class="page-body">
         <div class="settings-col">
+          @if (loadError(); as error) {
+            <p class="error-text" role="alert">{{ error }}</p>
+          }
           <section class="section-block" aria-labelledby="h-devices">
             <div class="section-head">
               <h1 id="h-devices">Devices</h1>
             </div>
-            <div class="group">
+            <div [class.group]="!loading() && sortedGrants().length > 1">
               @if (loading()) {
                 <div class="empty-row">Loading…</div>
               } @else if (sortedGrants().length === 0) {
-                <div class="empty-row">No signed-in devices</div>
+                @if (!loadError()) {
+                  <div class="empty-row">No signed-in devices</div>
+                }
               } @else {
                 @for (item of sortedGrants(); track item.id) {
                   <div class="item-row">
@@ -59,7 +65,7 @@ interface CreatedTokenDisplay {
                       <div class="item-title-line">
                         <span class="item-name">{{ item.name }}</span>
                         @if (item.id === currentGrantId()) {
-                          <span class="this-badge">This browser</span>
+                          <span class="muted-badge">This browser</span>
                         }
                       </div>
                       <p class="item-meta">{{ grantMeta(item) }}</p>
@@ -86,7 +92,6 @@ interface CreatedTokenDisplay {
                 <button
                   type="button"
                   class="btn"
-                  [class.primary]="!anyDialogOpen()"
                   (click)="openPasskeyModal()">
                   Add passkey
                 </button>
@@ -95,13 +100,15 @@ interface CreatedTokenDisplay {
             @if (passkeyNotice()) {
               <p class="status-notice" role="status">{{ passkeyNotice() }}</p>
             }
-            <div class="group">
+            <div [class.group]="!loading() && passkeys().length > 1">
               @if (loading()) {
                 <div class="empty-row">Loading…</div>
               } @else if (passkeys().length === 0) {
-                <div class="empty-row">
-                  {{ passkeySupported() ? 'No passkeys' : 'Passkeys are not supported in this browser' }}
-                </div>
+                @if (!loadError()) {
+                  <div class="empty-row">
+                    {{ passkeySupported() ? 'No passkeys' : 'Passkeys are not supported in this browser' }}
+                  </div>
+                }
               } @else {
                 @for (pk of passkeys(); track pk.id) {
                   <div class="item-row">
@@ -135,16 +142,17 @@ interface CreatedTokenDisplay {
               <button
                 type="button"
                 class="btn"
-                [class.primary]="!passkeySupported() && !anyDialogOpen()"
                 (click)="openCreateModal()">
                 New token
               </button>
             </div>
-            <div class="group">
+            <div [class.group]="!loading() && tokens().length > 1">
               @if (loading()) {
                 <div class="empty-row">Loading…</div>
               } @else if (tokens().length === 0) {
-                <div class="empty-row">No inbox tokens</div>
+                @if (!loadError()) {
+                  <div class="empty-row">No inbox tokens</div>
+                }
               } @else {
                 @for (token of tokens(); track token.id) {
                   <div class="item-row">
@@ -158,7 +166,7 @@ interface CreatedTokenDisplay {
                       type="button"
                       class="btn"
                       [disabled]="busyId() === token.id"
-                      (click)="revokeTarget.set(token)">
+                      (click)="openRevokeToken(token)">
                       Revoke
                     </button>
                   </div>
@@ -170,14 +178,15 @@ interface CreatedTokenDisplay {
       </main>
 
       @if (passkeyModalOpen()) {
-        <div class="scrim" (click)="closePasskeyModal()">
-          <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="dlg-title-passkey" (click)="$event.stopPropagation()">
+        <dialog class="scrim" yankDialog="dlg-title-passkey" (click)="closePasskeyModal()" (cancel)="closePasskeyModal()">
+          <section class="sheet" (click)="$event.stopPropagation()">
             <h2 id="dlg-title-passkey">Add passkey</h2>
             <form (submit)="submitPasskey($event)">
               <div class="field-group">
                 <label class="field-label" for="passkey-name-input">Name</label>
                 <input
                   id="passkey-name-input"
+                  autofocus
                   type="text"
                   class="text-input"
                   [class.invalid]="passkeyError() !== null"
@@ -200,14 +209,14 @@ interface CreatedTokenDisplay {
               </div>
             </form>
           </section>
-        </div>
+        </dialog>
       }
 
       @if (revokePasskeyTarget(); as target) {
-        <div class="scrim" (click)="revokePasskeyTarget.set(null)">
-          <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="dlg-title-revoke-passkey" (click)="$event.stopPropagation()">
+        <dialog class="scrim" yankDialog="dlg-title-revoke-passkey" (click)="revokePasskeyTarget.set(null)" (cancel)="revokePasskeyTarget.set(null)">
+          <section class="sheet" (click)="$event.stopPropagation()">
             <h2 id="dlg-title-revoke-passkey">Revoke passkey</h2>
-            <p class="sheet-note">{{ target.name }} and the browsers signed in with it will stop working immediately. To cut off a browser that kept your key, change the account key in a Yank app.</p>
+            <p class="sheet-note">Revoking {{ target.name }} signs out its browsers immediately. Change your account key in a Yank app if a browser saved a copy.</p>
             @if (revokePasskeyError()) {
               <p class="error-text sheet-error" role="alert">{{ revokePasskeyError() }}</p>
             }
@@ -218,108 +227,106 @@ interface CreatedTokenDisplay {
               </button>
             </div>
           </section>
-        </div>
+        </dialog>
       }
 
-      @if (createOpen()) {
-        <div class="scrim" (click)="closeCreateModal()">
-          <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="dlg-title-create" (click)="$event.stopPropagation()">
-            <h2 id="dlg-title-create">New token</h2>
-            <form (submit)="submitCreate($event)">
-              <div class="field-group">
-                <label class="field-label" for="token-name-input">Name</label>
-                <input
-                  id="token-name-input"
-                  type="text"
-                  class="text-input"
-                  [class.invalid]="createError() !== null"
-                  maxlength="64"
-                  autocomplete="off"
-                  [value]="newName()"
-                  (input)="onNameInput($event)" />
-              </div>
+      @if (createOpen() || createdToken()) {
+        <dialog class="scrim" [yankDialog]="createdToken() ? 'dlg-title-created' : 'dlg-title-create'"
+          (click)="!createdToken() && closeCreateModal()" (cancel)="createdToken() ? dismissCreatedToken() : closeCreateModal()">
+          <section class="sheet" (click)="$event.stopPropagation()">
+            @if (!createdToken()) {
+              <h2 id="dlg-title-create">New token</h2>
+              <form (submit)="submitCreate($event)">
+                <div class="field-group">
+                  <label class="field-label" for="token-name-input">Name</label>
+                  <input
+                    id="token-name-input"
+                    autofocus
+                    type="text"
+                    class="text-input"
+                    [class.invalid]="createError() !== null"
+                    maxlength="64"
+                    autocomplete="off"
+                    [value]="newName()"
+                    (input)="onNameInput($event)" />
+                </div>
 
-              <div class="field-group">
-                <span class="field-label" id="token-type-label">Type</span>
-                <div class="segmented three" role="radiogroup" aria-labelledby="token-type-label">
-                  <button
-                    type="button"
-                    role="radio"
-                    [attr.aria-checked]="newKind() === 'webhook'"
-                    (click)="newKind.set('webhook')">
-                    Webhook
-                  </button>
-                  <button
-                    type="button"
-                    role="radio"
-                    [attr.aria-checked]="newKind() === 'agent'"
-                    (click)="newKind.set('agent')">
-                    Agent
-                  </button>
-                  <button
-                    type="button"
-                    role="radio"
-                    [attr.aria-checked]="newKind() === 'email'"
-                    (click)="newKind.set('email')">
-                    Email
+                <div class="field-group">
+                  <span class="field-label" id="token-type-label">Type</span>
+                  <div class="segmented three" role="radiogroup" aria-labelledby="token-type-label">
+                    <button
+                      type="button"
+                      role="radio"
+                      [attr.aria-checked]="newKind() === 'webhook'"
+                      (click)="newKind.set('webhook')">
+                      Webhook
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      [attr.aria-checked]="newKind() === 'agent'"
+                      (click)="newKind.set('agent')">
+                      Agent
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      [attr.aria-checked]="newKind() === 'email'"
+                      (click)="newKind.set('email')">
+                      Email
+                    </button>
+                  </div>
+                </div>
+
+                @if (createError()) {
+                  <p class="error-text sheet-error" role="alert">{{ createError() }}</p>
+                }
+
+                <div class="sheet-actions">
+                  <button type="button" class="btn" (click)="closeCreateModal()">Cancel</button>
+                  <button type="submit" class="btn primary" [disabled]="creating()">
+                    {{ creating() ? 'Creating…' : 'Create' }}
                   </button>
                 </div>
+              </form>
+            } @else if (createdToken(); as created) {
+              <h2 id="dlg-title-created">Token created</h2>
+              <p class="sheet-note">Shown once. Save it before closing.</p>
+              <div class="token-name-row">
+                <span>Name</span>
+                <strong>{{ created.name }} · {{ kindLabel(created.kind) }}</strong>
               </div>
-
-              @if (createError()) {
-                <p class="error-text sheet-error" role="alert">{{ createError() }}</p>
-              }
-
-              <div class="sheet-actions">
-                <button type="button" class="btn" (click)="closeCreateModal()">Cancel</button>
-                <button type="submit" class="btn primary" [disabled]="creating()">
-                  {{ creating() ? 'Creating…' : 'Create' }}
-                </button>
-              </div>
-            </form>
-          </section>
-        </div>
-      }
-
-      @if (createdToken(); as created) {
-        <div class="scrim">
-          <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="dlg-title-created">
-            <h2 id="dlg-title-created">Token created</h2>
-            <p class="sheet-note">Shown once. Save it before closing.</p>
-            <div class="token-name-row">
-              <span>Name</span>
-              <strong>{{ created.name }} · {{ kindLabel(created.kind) }}</strong>
-            </div>
-            <div class="copy-field">
-              <span class="copy-label">{{ created.secretLabel }}</span>
-              <div class="copy-row">
-                <div class="copy-box" tabindex="0">{{ created.token }}</div>
-                <button type="button" class="btn primary" [attr.aria-label]="'Copy ' + created.secretLabel.toLowerCase()" (click)="copyValue('token', created.token)">
-                  {{ copiedField() === 'token' ? 'Copied' : 'Copy' }}
-                </button>
-              </div>
-            </div>
-            @if (created.addressUrl && created.addressLabel) {
               <div class="copy-field">
-                <span class="copy-label">{{ created.addressLabel }}</span>
+                <span class="copy-label">{{ created.secretLabel }}</span>
                 <div class="copy-row">
-                  <div class="copy-box" tabindex="0">{{ created.addressUrl }}</div>
-                  <button type="button" class="btn" [attr.aria-label]="'Copy ' + created.addressLabel.toLowerCase()" (click)="copyValue('address', created.addressUrl)">
-                    {{ copiedField() === 'address' ? 'Copied' : 'Copy' }}
+                  <div class="copy-box" tabindex="0" autofocus>{{ created.token }}</div>
+                  <button type="button" class="btn primary" [attr.aria-label]="'Copy ' + created.secretLabel.toLowerCase()" (click)="copyValue('token', created.token)">
+                    {{ copiedField() === 'token' ? 'Copied' : 'Copy' }}
                   </button>
                 </div>
+              </div>
+              @if (created.addressUrl && created.addressLabel) {
+                <div class="copy-field">
+                  <span class="copy-label">{{ created.addressLabel }}</span>
+                  <div class="copy-row">
+                    <div class="copy-box" tabindex="0">{{ created.addressUrl }}</div>
+                    <button type="button" class="btn" [attr.aria-label]="'Copy ' + created.addressLabel.toLowerCase()" (click)="copyValue('address', created.addressUrl)">
+                      {{ copiedField() === 'address' ? 'Copied' : 'Copy' }}
+                    </button>
+                  </div>
+                </div>
+              }
+              <div class="sheet-actions">
+                <button type="button" class="btn" (click)="dismissCreatedToken()">Done</button>
               </div>
             }
-            <div class="sheet-actions">
-              <button type="button" class="btn" (click)="dismissCreatedToken()">Done</button>
-            </div>
           </section>
-        </div>
+        </dialog>
       }
 
       @if (revokeTarget(); as target) {
-        <div class="scrim" (click)="revokeTarget.set(null)">
-          <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="dlg-title-revoke" (click)="$event.stopPropagation()">
+        <dialog class="scrim" yankDialog="dlg-title-revoke" (click)="revokeTarget.set(null)" (cancel)="revokeTarget.set(null)">
+          <section class="sheet" (click)="$event.stopPropagation()">
             <h2 id="dlg-title-revoke">Revoke token</h2>
             <p class="sheet-note">{{ target.name }} will stop working immediately.</p>
             @if (revokeError()) {
@@ -332,7 +339,7 @@ interface CreatedTokenDisplay {
               </button>
             </div>
           </section>
-        </div>
+        </dialog>
       }
     </div>
   `,
@@ -345,6 +352,7 @@ export class DevicesComponent implements OnInit {
   private readonly router = inject(Router);
 
   readonly loading = signal(true);
+  readonly loadError = signal<string | null>(null);
   readonly grants = signal<readonly ClientGrant[]>([]);
   readonly passkeys = signal<readonly PasskeySummary[]>([]);
   readonly tokens = signal<readonly InboxToken[]>([]);
@@ -372,15 +380,6 @@ export class DevicesComponent implements OnInit {
 
   private passkeyUserId = '';
 
-  readonly anyDialogOpen = computed(
-    () =>
-      this.passkeyModalOpen() ||
-      this.revokePasskeyTarget() !== null ||
-      this.createOpen() ||
-      this.createdToken() !== null ||
-      this.revokeTarget() !== null
-  );
-
   readonly currentGrantId = computed(() => this.auth.session()?.grantId ?? '');
 
   readonly sortedGrants = computed<readonly ClientGrant[]>(() => {
@@ -406,31 +405,13 @@ export class DevicesComponent implements OnInit {
     await this.refresh();
   }
 
-  @HostListener('document:keydown.escape')
-  onEscape(): void {
-    if (this.revokePasskeyTarget()) {
-      this.revokePasskeyTarget.set(null);
-      return;
-    }
-    if (this.passkeyModalOpen()) {
-      this.closePasskeyModal();
-      return;
-    }
-    if (this.revokeTarget()) {
-      this.revokeTarget.set(null);
-      return;
-    }
-    if (this.createOpen()) {
-      this.closeCreateModal();
-    }
-  }
-
   async refresh(): Promise<void> {
     const headers = this.auth.authHeaders;
     if (!headers) {
       return;
     }
     this.loading.set(true);
+    this.loadError.set(null);
     try {
       const [grants, passkeyList, tokens] = await Promise.all([
         this.api.listGrants(headers),
@@ -443,6 +424,9 @@ export class DevicesComponent implements OnInit {
       this.passkeys.set(sortedPasskeys);
       this.tokens.set([...tokens].sort((a, b) => b.created - a.created));
       void this.syncPasskeysWithManager(sortedPasskeys);
+    } catch (error) {
+      console.warn('Could not load device settings.', error);
+      this.loadError.set('Could not load device settings. Refresh the page to try again.');
     } finally {
       this.loading.set(false);
     }
@@ -564,11 +548,11 @@ export class DevicesComponent implements OnInit {
       this.passkeyModalOpen.set(false);
       if (!result.passkey.hasPrf) {
         this.passkeyNotice.set(
-          `${result.passkey.name} was added, but this authenticator cannot unlock keys on its own. Signing in with it will also ask for a pairing code.`
+          `${result.passkey.name} was added and will need a pairing code each time you sign in.`
         );
       } else if (!result.prfWrapped) {
         this.passkeyNotice.set(
-          `${result.passkey.name} was added. Next sign-in will ask for a pairing code once to wrap your keys.`
+          `${result.passkey.name} was added and needs a pairing code the next time you sign in.`
         );
       } else {
         this.passkeyNotice.set(null);
@@ -772,6 +756,11 @@ export class DevicesComponent implements OnInit {
     } catch (err) {
       console.warn('Could not copy to the clipboard.', err);
     }
+  }
+
+  openRevokeToken(token: InboxToken): void {
+    this.revokeError.set(null);
+    this.revokeTarget.set(token);
   }
 
   async confirmRevoke(target: InboxToken): Promise<void> {
