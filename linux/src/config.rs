@@ -151,14 +151,20 @@ pub enum HistoryLimit {
     OneHundred,
     FiveHundred,
     OneThousand,
+    NoLimit,
 }
 
 impl HistoryLimit {
+    pub fn upgraded_default() -> Self {
+        Self::NoLimit
+    }
+
     pub fn from_index(idx: u32) -> Self {
         match idx {
             0 => Self::OneHundred,
             1 => Self::FiveHundred,
-            _ => Self::OneThousand,
+            2 => Self::OneThousand,
+            _ => Self::NoLimit,
         }
     }
 
@@ -167,14 +173,16 @@ impl HistoryLimit {
             Self::OneHundred => 0,
             Self::FiveHundred => 1,
             Self::OneThousand => 2,
+            Self::NoLimit => 3,
         }
     }
 
-    pub fn max_clips(self) -> usize {
+    pub fn max_clips(self) -> Option<usize> {
         match self {
-            Self::OneHundred => 100,
-            Self::FiveHundred => 500,
-            Self::OneThousand => 1000,
+            Self::OneHundred => Some(100),
+            Self::FiveHundred => Some(500),
+            Self::OneThousand => Some(1000),
+            Self::NoLimit => None,
         }
     }
 }
@@ -262,6 +270,7 @@ pub struct Settings {
     pub appearance: AppearanceMode,
     pub accent: AccentChoice,
     pub capture_paused: bool,
+    #[serde(default = "HistoryLimit::upgraded_default")]
     pub history_limit: HistoryLimit,
     pub retention: RetentionDays,
     pub excluded_apps: Vec<String>,
@@ -344,6 +353,7 @@ impl Default for Settings {
 impl Settings {
     fn blocked_default() -> Self {
         Self {
+            history_limit: HistoryLimit::NoLimit,
             persist_blocked: true,
             ..Self::default()
         }
@@ -429,7 +439,13 @@ pub fn load_settings() -> Settings {
                 Settings::blocked_default()
             }
         },
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Settings::default(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            let mut settings = Settings::default();
+            if database_path().exists() {
+                settings.history_limit = HistoryLimit::NoLimit;
+            }
+            settings
+        }
         Err(err) => {
             eprintln!("yank: could not read settings.json ({err}); leaving the file unchanged");
             Settings::blocked_default()

@@ -250,7 +250,7 @@ impl AppContext {
     pub fn confirm_clear_clipboard_history(
         &self,
         parent: Option<&gtk4::Widget>,
-        on_cleared: Option<Rc<dyn Fn(bool)>>,
+        on_result: Option<Rc<dyn Fn(Result<bool, String>)>>,
     ) {
         let synced = self.has_active_sync();
         let body = if synced {
@@ -267,16 +267,16 @@ impl AppContext {
         let this = self.clone();
         alert.connect_response(None, move |_dlg, response| {
             if response == "confirm" {
-                let cleared_synced = this.clear_clipboard_history_now();
-                if let Some(ref cb) = on_cleared {
-                    cb(cleared_synced);
+                let outcome = this.clear_clipboard_history_now(on_result.is_none());
+                if let Some(ref cb) = on_result {
+                    cb(outcome);
                 }
             }
         });
         alert.present(parent);
     }
 
-    fn clear_clipboard_history_now(&self) -> bool {
+    fn clear_clipboard_history_now(&self, show_window_toast: bool) -> Result<bool, String> {
         let active_scope = self
             .sync_session
             .borrow()
@@ -284,22 +284,29 @@ impl AppContext {
             .map(SyncSession::account_scope);
         let synced = active_scope.is_some();
         if let Err(err) = self.storage.borrow().clear_all_clips(active_scope.as_deref()) {
-            self.toast_active_window(&format!("Could not clear history: {err}"));
-        } else {
-            self.wake_sync();
-            if let Some(cb) = self.clipboard_win.borrow().as_ref() {
-                cb.refresh();
+            eprintln!("yank: could not clear clipboard history: {err}");
+            let msg = format!("Could not clear history: {err}");
+            if show_window_toast {
+                self.toast_active_window(&msg);
             }
-            if let Some(l) = self.launcher.borrow().as_ref() {
-                l.refresh_if_visible();
-            }
+            return Err(msg);
+        }
+        if let Some(cb) = self.clipboard_win.borrow().as_ref() {
+            cb.invalidate_pending_undo();
+            cb.refresh();
+        }
+        self.wake_sync();
+        if let Some(l) = self.launcher.borrow().as_ref() {
+            l.refresh_if_visible();
+        }
+        if show_window_toast {
             self.toast_active_window(if synced {
                 "Clipboard history cleared on all devices"
             } else {
                 "Clipboard history cleared"
             });
         }
-        synced
+        Ok(synced)
     }
 
     fn active_parent_widget(&self) -> Option<gtk4::Widget> {
@@ -357,6 +364,9 @@ impl AppContext {
                 self.confirm_clear_clipboard_history(parent.as_ref(), None);
             }
             CommandId::Quit => {
+                if let Some(cb) = self.clipboard_win.borrow().as_ref() {
+                    cb.commit_pending_undo();
+                }
                 self.stop_sync_worker();
                 let _ = self.bg_hold.borrow_mut().take();
                 self.app.quit();
@@ -364,16 +374,33 @@ impl AppContext {
         }
     }
 
-    pub fn prune_expired_clips(&self) {
-        let mut pruned_total = 0usize;
-        let max_clips = self.settings.borrow().history_limit.max_clips();
+    pub fn apply_history_limit(&self) {
+        let Some(max_clips) = self.settings.borrow().history_limit.max_clips() else {
+            return;
+        };
         match self.storage.borrow().prune_excess_clips(max_clips) {
-            Ok(pruned) => pruned_total += pruned,
+            Ok(pruned) => {
+                if pruned > 0 {
+                    self.wake_sync();
+                    if let Some(cb) = self.clipboard_win.borrow().as_ref() {
+                        cb.refresh();
+                    }
+                    if let Some(l) = self.launcher.borrow().as_ref() {
+                        l.refresh_if_visible();
+                    }
+                }
+                self.schedule_next_prune();
+            }
             Err(err) => {
                 eprintln!("yank: could not trim clips over limit: {err}");
             }
         }
-        if let Some(max_age) = self.settings.borrow().retention.max_age_millis() {
+    }
+
+    pub fn prune_expired_clips(&self) {
+        let mut pruned_total = 0usize;
+        let max_age = self.settings.borrow().retention.max_age_millis();
+        if let Some(max_age) = max_age {
             let cutoff = now_millis().saturating_sub(max_age);
             match self.storage.borrow().prune_older_than(cutoff) {
                 Ok(pruned) => pruned_total += pruned,
@@ -1324,6 +1351,10 @@ impl AppContext {
             l.show_toast(msg, None);
             return;
         }
+        if let Some(dlg) = self.preferences_dialog.borrow().as_ref() {
+            dlg.add_toast(adw::Toast::new(msg));
+            return;
+        }
         if let Some(fr) = self.first_run.borrow().as_ref() {
             fr.show_toast(msg);
         }
@@ -2006,7 +2037,9 @@ pub fn run_application() -> glib::ExitCode {
             let ctx_cap = ctx.clone();
             clipboard.on_clip_captured(move |_clip| {
                 let max_clips = ctx_cap.settings.borrow().history_limit.max_clips();
-                if let Err(err) = ctx_cap.storage.borrow().prune_excess_clips(max_clips) {
+                if let Some(max_clips) = max_clips
+                    && let Err(err) = ctx_cap.storage.borrow().prune_excess_clips(max_clips)
+                {
                     eprintln!("yank: could not apply the history limit: {err}");
                 }
                 ctx_cap.wake_sync();

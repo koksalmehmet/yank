@@ -51,6 +51,8 @@ internal sealed class YankWindow
     private string _webClientError = "";
     private string _syncSecret = "";
     private string _pairingConfirmDraft = "";
+    private bool _offerRenderedExpired;
+    private Action? _copyRecoveryKeyAction;
 
     public YankWindow(Host host)
     {
@@ -74,6 +76,8 @@ internal sealed class YankWindow
     {
         _place = "";
         _lastStructureKey = "";
+        _offerRenderedExpired = false;
+        _copyRecoveryKeyAction = null;
         _countdownTimer.Stop();
         _window.Content = Welcome();
         Chrome.PlaceCentered(_window, Metrics.WelcomeWidth, Metrics.WelcomeHeight, 0.5);
@@ -240,6 +244,8 @@ internal sealed class YankWindow
         _countdownBlock = null;
         _deviceList = null;
         _deviceKey = "";
+        _offerRenderedExpired = false;
+        _copyRecoveryKeyAction = null;
         _lastStructureKey = SettingsStructureKey();
         if (_settingsFrame is not null)
         {
@@ -278,6 +284,8 @@ internal sealed class YankWindow
         }
 
         _settingsContent.Children.Clear();
+        _offerRenderedExpired = false;
+        _copyRecoveryKeyAction = null;
         var query = _searchQuery.Trim();
         var blocks = Blocks().Where(block => query.Length == 0 ? block.Place == _place : Matches(block, query)).ToList();
         if (blocks.Count == 0 && query.Length > 0)
@@ -315,17 +323,39 @@ internal sealed class YankWindow
 
     private void UpdateCountdownTimer()
     {
-        if (_countdownBlock is not null && (_host.OfferExpiresAt > 0 || _host.JoinExpiresAt > 0))
-        {
-            UpdateCountdown();
-            if (!_countdownTimer.IsEnabled)
-            {
-                _countdownTimer.Start();
-            }
-        }
-        else
+        var expiresAt = _host.OfferCode.Length > 0 && _host.OfferExpiresAt > 0
+            ? _host.OfferExpiresAt
+            : _host.JoinConfirmation.Length > 0 && _host.JoinExpiresAt > 0
+                ? _host.JoinExpiresAt
+                : 0;
+        if (_countdownBlock is null || expiresAt <= 0)
         {
             _countdownTimer.Stop();
+            return;
+        }
+
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var (remaining, _) = Widgets.FormatCountdown(expiresAt, now);
+        if (remaining == 0)
+        {
+            _countdownTimer.Stop();
+            if (_host.OfferCode.Length > 0 && !_offerRenderedExpired && !_host.OfferWaitingForDevice)
+            {
+                _offerRenderedExpired = true;
+                RefreshSettingsContent(activate: false);
+            }
+            else
+            {
+                _countdownBlock.Text = "Expired";
+            }
+
+            return;
+        }
+
+        UpdateCountdown();
+        if (Widgets.FormatCountdown(expiresAt, DateTimeOffset.UtcNow.ToUnixTimeSeconds()).Remaining > 0 && !_countdownTimer.IsEnabled)
+        {
+            _countdownTimer.Start();
         }
     }
 
@@ -345,7 +375,11 @@ internal sealed class YankWindow
             if (remaining == 0)
             {
                 _countdownTimer.Stop();
-                RefreshSettingsContent(activate: false);
+                if (!_offerRenderedExpired && !_host.OfferWaitingForDevice)
+                {
+                    _offerRenderedExpired = true;
+                    RefreshSettingsContent(activate: false);
+                }
             }
         }
         else if (_host.JoinConfirmation.Length > 0 && _host.JoinExpiresAt > 0)
@@ -925,7 +959,7 @@ internal sealed class YankWindow
             var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Space.Lg };
             var copy = Widgets.Quiet("Copy");
             copy.VerticalAlignment = VerticalAlignment.Top;
-            copy.Click += (_, _) =>
+            void CopyRecoveryWithFeedback()
             {
                 if (_host.CopyRecoveryKey())
                 {
@@ -937,7 +971,10 @@ internal sealed class YankWindow
                     copyErr.Text = "Could not copy recovery key.";
                     copyErr.Visibility = Visibility.Visible;
                 }
-            };
+            }
+
+            _copyRecoveryKeyAction = CopyRecoveryWithFeedback;
+            copy.Click += (_, _) => CopyRecoveryWithFeedback();
             actions.Children.Add(copy);
             actions.Children.Add(Widgets.HoldConfirm("I saved it", () => _host.RecoverySaved()));
             stack.Children.Add(actions);
@@ -1004,6 +1041,7 @@ internal sealed class YankWindow
                 var nowUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                 var (remaining, formatted) = Widgets.FormatCountdown(_host.OfferExpiresAt, nowUnix);
                 var expired = remaining == 0 && !_host.OfferWaitingForDevice;
+                _offerRenderedExpired = expired;
 
                 if (!expired && !_host.OfferWaitingForDevice)
                 {
@@ -1153,8 +1191,8 @@ internal sealed class YankWindow
             confRow.Children.Add(copyConf);
             stack.Children.Add(confRow);
 
-            var (_, formatted) = Widgets.FormatCountdown(_host.JoinExpiresAt, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-            _countdownBlock = Widgets.Text($"Waiting · expires in {formatted}", TypeScale.Control, secondary: true);
+            var (joinRemaining, formatted) = Widgets.FormatCountdown(_host.JoinExpiresAt, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            _countdownBlock = Widgets.Text(joinRemaining == 0 ? "Expired" : $"Waiting · expires in {formatted}", TypeScale.Control, secondary: true);
             stack.Children.Add(_countdownBlock);
 
             var cancel = Widgets.Quiet("Cancel");
@@ -1498,7 +1536,8 @@ internal sealed class YankWindow
 
     private static void FlashCopied(Button button)
     {
-        var original = button.Content is TextBlock tb ? tb.Text : "Copy";
+        var original = button.Tag as string ?? (button.Content is TextBlock tb && tb.Text != "Copied" ? tb.Text : "Copy");
+        button.Tag = original;
         button.Content = Widgets.Text("Copied", TypeScale.Input);
         var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
         timer.Tick += (_, _) =>
@@ -1580,11 +1619,17 @@ internal sealed class YankWindow
 
     private void OnKey(KeyRoutedEventArgs args)
     {
-        if (args.Key == VirtualKey.C && KeyState.Control() && _place == "Sync" && _host.RecoveryKey is not null)
+        if (args.Key == VirtualKey.C && KeyState.Control() && _copyRecoveryKeyAction is Action copyRecovery)
         {
-            args.Handled = true;
-            _host.CopyRecoveryKey();
-            return;
+            var focused = _window.Content?.XamlRoot is XamlRoot xamlRoot
+                ? FocusManager.GetFocusedElement(xamlRoot)
+                : null;
+            if (focused is not TextBox { SelectionLength: > 0 })
+            {
+                args.Handled = true;
+                copyRecovery();
+                return;
+            }
         }
 
         if (args.Key == VirtualKey.Z && KeyState.Control() && _host.HasPendingUndo)
