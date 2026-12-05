@@ -166,7 +166,7 @@ struct SyncJoinSheet: View {
                     .foregroundStyle(.secondary)
                 if !noAnswer {
                     SyncPairingCopyButton(code: confirmation)
-                    Text("Paste or enter this confirmation on the device that showed the pairing code.")
+                    Text("Enter this confirmation on the device that showed the pairing code.")
                         .foregroundStyle(.secondary)
                 }
                 Button(noAnswer ? "Close" : "Cancel", action: cancel)
@@ -237,7 +237,7 @@ struct SyncRecoveryKeySheet: View {
                     SyncCodeText(label: "Recovery key", code: key, groupsPerLine: 6, pointSize: 22, lineHeight: 32)
                         .padding(Space.sm)
                         .background(.background, in: RoundedRectangle(cornerRadius: Radius.sm))
-                    Text("Yank shows this key once. Anyone with the key can read your synced clips.")
+                    Text("You can open this key again until you confirm you saved it. Anyone with the key can read your synced clips.")
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     if afterKeyChange {

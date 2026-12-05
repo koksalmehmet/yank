@@ -472,13 +472,13 @@ extension ClipboardPanelController {
             guard let self, store.pendingDeletion?.id == pending.id else { return }
             store.commitPendingDeleteIfNeeded()
         }
-        hud.show(.init(message: PendingDeletePolicy.deletedMessage(count: items.count), undo: { [weak self] () -> Bool in
-            guard let self, store.pendingDeletion?.id == pending.id else { return false }
+        hud.show(.init(message: PendingDeletePolicy.deletedMessage(count: pending.items.count), undo: { [weak self] () -> Bool in
+            guard let self, let current = store.pendingDeletion else { return false }
+            let originalIDs = Set(pending.items.map(\.id))
+            guard current.items.contains(where: { originalIDs.contains($0.id) }) else { return false }
             deleteCommit?.cancel()
             deleteCommit = nil
-            let hasClipToRestore = pending.items.contains { $0.expiration?.hasExpired(at: .now) != true }
-            store.undoPendingDelete()
-            return hasClipToRestore
+            return store.undoPendingDelete()
         }), on: window?.screen, holdTime: undoWindow)
     }
 

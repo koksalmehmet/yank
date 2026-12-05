@@ -211,10 +211,11 @@ final class ClipboardPanelModel {
         let phrase = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !phrase.isEmpty else { return }
         smartSearch.interpret(phrase) { [store] phrase in
-            let interpretation = await FoundationModelQueryParser().parse(phrase)
-            let query = interpretation ?? SmartQuery(keywords: phrase)
-            let results = query.apply(to: store.filteredItems(search: "", activeTag: nil))
-            return .init(items: results, usedLiteralFallback: interpretation == nil)
+            if let interpretation = await FoundationModelQueryParser().parse(phrase) {
+                let results = interpretation.apply(to: store.filteredItems(search: "", activeTag: nil))
+                return .init(items: results, usedLiteralFallback: false)
+            }
+            return .init(items: store.filteredItems(search: phrase, activeTag: nil), usedLiteralFallback: true)
         }
     }
 

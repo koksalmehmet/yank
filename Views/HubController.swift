@@ -168,6 +168,10 @@ final class HubController: NSObject {
 
     @objc private func shelfItemsChanged() { shelf.reload() }
 
+    func commitPendingShelfRemovals() {
+        shelf.commitPendingRemovals()
+    }
+
     @objc private func shelfSettingChanged(_ notification: Notification) {
         guard notification.object as? YankTool.ID == .shelf else { return }
         updateShelfDropView()

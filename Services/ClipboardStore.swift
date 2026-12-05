@@ -525,20 +525,29 @@ final class ClipboardStore {
         blobStore.blobURL(for: item)
     }
 
+    private func itemsSubjectToHistoryLimits() -> [ClipboardItem] {
+        guard let pending = pendingDeletion else { return items }
+        let hidden = Set(pending.items.map(\.id))
+        guard !hidden.isEmpty else { return items }
+        return items.filter { !hidden.contains($0.id) }
+    }
+
     @discardableResult
     private func applyHistoryLimit() -> Bool {
-        guard maxItems > 0, items.count > maxItems else { return false }
-        let result = ClipboardRetention.cap(items, limit: maxItems)
-        guard result.items != items else { return false }
-        blobDeletionsAwaitingSnapshot.formUnion(result.blobReferencesToDelete)
-        items = result.items
+        let counted = itemsSubjectToHistoryLimits()
+        guard maxItems > 0, counted.count > maxItems else { return false }
+        let result = ClipboardRetention.cap(counted, limit: maxItems)
+        let next = retainingPendingUndo(result.items, from: items)
+        guard next != items else { return false }
+        blobDeletionsAwaitingSnapshot.formUnion(blobReferencesNotHeldForPendingUndo(result.blobReferencesToDelete))
+        items = next
         return true
     }
 
     @discardableResult
     private func applyRetentionAndLimit(now: Date) -> Bool {
         let result = ClipboardRetention.enforce(
-            items: items,
+            items: itemsSubjectToHistoryLimits(),
             tombstones: tombstones,
             historyLimit: maxItems,
             retentionMinutes: isRetentionHeldForSettings ? 0 : captureSettings.retentionMinutes,
@@ -547,10 +556,19 @@ final class ClipboardStore {
         )
         defer { scheduleExpirySweep(at: nextExpiry()) }
         guard result.didChange else { return false }
-        blobDeletionsAwaitingSnapshot.formUnion(result.blobReferencesToDelete)
-        items = result.items
+        blobDeletionsAwaitingSnapshot.formUnion(blobReferencesNotHeldForPendingUndo(result.blobReferencesToDelete))
+        items = retainingPendingUndo(result.items, from: items)
         tombstones = result.tombstones
         return true
+    }
+
+    private func blobReferencesNotHeldForPendingUndo(
+        _ references: [ClipboardBlobReference]
+    ) -> [ClipboardBlobReference] {
+        guard let pending = pendingDeletion, !references.isEmpty else { return references }
+        let held = Set(pending.items.flatMap { ClipboardBlobCleanup.references(in: $0) })
+        guard !held.isEmpty else { return references }
+        return references.filter { !held.contains($0) }
     }
 
     private func nextExpiry() -> Date? {

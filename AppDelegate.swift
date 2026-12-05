@@ -199,6 +199,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        hub?.commitPendingShelfRemovals()
         SyncRecoveryKeyPasteboard.clearIfCurrent()
         Self.terminate(store: clipboardStore, controller: clipboardController)
     }

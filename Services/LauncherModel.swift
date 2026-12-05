@@ -4086,6 +4086,10 @@ extension LauncherModel {
                 return nil
             }
         }
+        if self.doPlan?.cancellationRequested == true {
+            self.doPlan?.phase = .cancelled(doPlan.steps.indices.last ?? start)
+            return nil
+        }
         self.doPlan?.phase = .running(doPlan.steps.count)
         return YankPlanReceipt(count: doPlan.steps.count, copiedText: copiedText, undo: undo)
     }
