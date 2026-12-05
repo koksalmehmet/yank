@@ -371,12 +371,31 @@ export class LibrariesComponent implements OnInit {
     if (event.defaultPrevented) {
       return;
     }
-    const target = event.target as HTMLElement | null;
+    if (typeof document !== 'undefined' && document.querySelector('dialog[open]')) {
+      return;
+    }
+    const target = event.target instanceof HTMLElement ? event.target : null;
     const isInput = target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA' || target?.isContentEditable;
 
     if (event.key === '/' && !isInput && !event.metaKey && !event.ctrlKey && !event.altKey) {
       event.preventDefault();
       this.searchInput?.nativeElement.focus();
+      return;
+    }
+    if (
+      event.key === 'Enter' &&
+      !isInput &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.shiftKey &&
+      !target?.closest('button, a, [role="button"], [role="menuitem"], summary')
+    ) {
+      const snippet = this.selectedSnippet();
+      if (snippet) {
+        event.preventDefault();
+        void this.copySnippet(snippet);
+      }
     }
   }
 

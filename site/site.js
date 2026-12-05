@@ -53,12 +53,19 @@ function positionMenu() {
 }
 
 let closeTimer = 0;
+let openFrame = 0;
+let closing = false;
+
 function openMenu(focusFirst) {
   window.clearTimeout(closeTimer);
+  window.cancelAnimationFrame(openFrame);
+  closeTimer = 0;
+  closing = false;
   disclosure.open = true;
   menu.inert = false;
   positionMenu();
-  requestAnimationFrame(() => {
+  openFrame = requestAnimationFrame(() => {
+    openFrame = 0;
     menu.classList.add("open");
     menuList.classList.add("ready");
   });
@@ -66,12 +73,17 @@ function openMenu(focusFirst) {
 }
 
 function closeMenu(returnFocus) {
-  if (!disclosure.open) return;
+  if (!disclosure.open || closing) return;
+  closing = true;
+  window.cancelAnimationFrame(openFrame);
+  openFrame = 0;
   window.clearTimeout(closeTimer);
   menu.inert = true;
   menu.classList.remove("open");
   highlight(null);
   closeTimer = window.setTimeout(() => {
+    closeTimer = 0;
+    closing = false;
     disclosure.open = false;
     menuList.classList.remove("ready");
   }, MENU_CLOSE_MS);
@@ -79,12 +91,12 @@ function closeMenu(returnFocus) {
 }
 
 window.addEventListener("resize", () => {
-  if (disclosure.open) positionMenu();
+  if (disclosure.open && !closing) positionMenu();
 });
 
 toggle.addEventListener("click", (event) => {
   event.preventDefault();
-  if (disclosure.open) closeMenu(false);
+  if (disclosure.open && !closing) closeMenu(false);
   else openMenu(event.detail === 0);
 });
 toggle.addEventListener("keydown", (event) => {
@@ -99,7 +111,7 @@ menu.addEventListener("focusout", (event) => {
   if (!menu.contains(event.relatedTarget)) highlight(null);
 });
 document.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape" || !disclosure.open) return;
+  if (event.key !== "Escape" || !disclosure.open || closing) return;
   event.preventDefault();
   closeMenu(true);
 });

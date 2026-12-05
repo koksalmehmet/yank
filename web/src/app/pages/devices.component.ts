@@ -365,20 +365,15 @@ interface CreatedTokenDisplay {
               </div>
               <div class="copy-field">
                 <span class="copy-label">{{ created.secretLabel }}</span>
-                <div class="copy-row">
-                  <div class="copy-box" tabindex="0" autofocus>{{ created.token }}</div>
-                  <button type="button" class="btn primary" [attr.aria-label]="'Copy ' + created.secretLabel" (click)="copyValue('token', created.token)">
-                    {{ copiedField() === 'token' ? 'Copied' : 'Copy' }}
-                  </button>
-                </div>
+                <div class="copy-box" tabindex="0" autofocus>{{ created.token }}</div>
               </div>
               @if (created.addressUrl && created.addressLabel) {
                 <div class="copy-field">
                   <span class="copy-label">{{ created.addressLabel }}</span>
                   <div class="copy-row">
                     <div class="copy-box" tabindex="0">{{ created.addressUrl }}</div>
-                    <button type="button" class="btn" [attr.aria-label]="'Copy ' + created.addressLabel" (click)="copyValue('address', created.addressUrl)">
-                      {{ copiedField() === 'address' ? 'Copied' : 'Copy' }}
+                    <button type="button" class="btn" [attr.aria-label]="'Copy ' + created.addressLabel" (click)="copyAddress(created.addressUrl)">
+                      {{ addressCopied() ? 'Copied' : 'Copy' }}
                     </button>
                   </div>
                 </div>
@@ -387,7 +382,7 @@ interface CreatedTokenDisplay {
                 <p class="error-text sheet-error" role="alert">{{ err }}</p>
               }
               <div class="sheet-actions">
-                <button type="button" class="btn" (click)="dismissCreatedToken()">Done</button>
+                <button type="button" class="btn primary" (click)="dismissCreatedToken()">Done</button>
               </div>
             }
           </section>
@@ -457,7 +452,7 @@ export class DevicesComponent implements OnInit {
   readonly createError = signal<string | null>(null);
 
   readonly createdToken = signal<CreatedTokenDisplay | null>(null);
-  readonly copiedField = signal<'token' | 'address' | null>(null);
+  readonly addressCopied = signal(false);
   readonly copyError = signal<string | null>(null);
   readonly revokeTarget = signal<InboxToken | null>(null);
   readonly revokeError = signal<string | null>(null);
@@ -718,12 +713,12 @@ export class DevicesComponent implements OnInit {
       return;
     }
     if (item.id === this.currentGrantId()) {
-      await this.clips.flushPendingDeletes();
+      const pendingWrites = this.clips.detachDeletesForSignOut();
       this.clips.stopSync();
       this.libraries.clear();
       this.auth.clearReturnUrl();
       this.auth.setSessionNotice(null);
-      await this.auth.signOut(true, true);
+      await this.auth.signOut(true, true, true, true, undefined, pendingWrites);
       await this.router.navigateByUrl('/signin');
       return;
     }
@@ -882,12 +877,12 @@ export class DevicesComponent implements OnInit {
     if (revokingCurrentPasskey) {
       this.busyId.set(null);
       this.revokePasskeyTarget.set(null);
-      await this.clips.flushPendingDeletes();
+      const pendingWrites = this.clips.detachDeletesForSignOut();
       this.clips.stopSync();
       this.libraries.clear();
       this.auth.clearReturnUrl();
       this.auth.setSessionNotice(null);
-      await this.auth.signOut(false, true);
+      await this.auth.signOut(false, true, true, true, undefined, pendingWrites);
       await this.router.navigateByUrl('/signin');
       return;
     }
@@ -986,7 +981,7 @@ export class DevicesComponent implements OnInit {
         inboxPublic
       );
       this.createOpen.set(false);
-      this.copiedField.set(null);
+      this.addressCopied.set(false);
       this.copyError.set(null);
       this.createdToken.set(display);
       try {
@@ -1056,23 +1051,21 @@ export class DevicesComponent implements OnInit {
 
   dismissCreatedToken(): void {
     this.createdToken.set(null);
-    this.copiedField.set(null);
+    this.addressCopied.set(false);
     this.copyError.set(null);
   }
 
-  async copyValue(field: 'token' | 'address', value: string): Promise<void> {
+  async copyAddress(value: string): Promise<void> {
     this.copyError.set(null);
     const result = await this.clipboard.copyText(value);
     if (result.ok) {
-      this.copiedField.set(field);
+      this.addressCopied.set(true);
       this.announcement.set('Copied');
       setTimeout(() => {
-        if (this.copiedField() === field) {
-          this.copiedField.set(null);
-        }
+        this.addressCopied.set(false);
       }, 1500);
     } else {
-      this.copiedField.set(null);
+      this.addressCopied.set(false);
       this.copyError.set(result.message);
     }
   }

@@ -88,6 +88,14 @@ export class GrantService {
     return loadGrant(normalizeServerAddress(origin));
   }
 
+  seenAccessToken(origin: string, grantId: string): string | null {
+    const seen = this.seen.get(normalizeServerAddress(origin));
+    if (!seen || seen.grantId !== grantId) {
+      return null;
+    }
+    return seen.accessToken;
+  }
+
   async discard(origin: string, grantId: string): Promise<void> {
     const address = normalizeServerAddress(origin);
     await withLock(grantLock(address), async () => {

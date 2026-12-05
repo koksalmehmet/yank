@@ -161,8 +161,10 @@ export class AuthService {
         void this.signOut(false, false, false, false, 'Your single sign-on session expired. Sign in again to continue.');
       }
     });
-    this.serverConfig.onOriginChange(() => {
-      this.clearReturnUrl();
+    this.serverConfig.onOriginChange((_next, previous) => {
+      if (previous !== null) {
+        this.clearReturnUrl();
+      }
       this.sessionNoticeState.set(null);
       void this.signOut(false, false, false, false);
     });
@@ -608,7 +610,8 @@ export class AuthService {
     clearOidc = false,
     discardStored = true,
     notifyTabs = true,
-    notice?: string
+    notice?: string,
+    afterPendingWrites?: Promise<unknown>
   ): Promise<void> {
     this.signOutGeneration += 1;
     this.clearPendingPasskey();
@@ -617,25 +620,28 @@ export class AuthService {
       this.sessionNoticeState.set(notice);
     }
     const active = this.sessionState();
+    const oidcToken = active ? this.oidc.currentToken(active.serverOrigin) : null;
+    const detached =
+      active && revokeOnServer ? this.api.snapshotDetachedAuth(active.serverOrigin, active.grantId) : null;
     this.sessionState.set(null);
     if (active) {
       wipeKeys(active.keys);
     }
+    if (clearOidc) {
+      this.oidc.clearToken();
+    }
     if (active && notifyTabs) {
       this.announceSignOut(active.serverOrigin, active.grantId, clearOidc);
     }
-    if (active && revokeOnServer && active.serverOrigin === this.serverConfig.origin()) {
+    let fallbackToken: string | null = null;
+    if (active && revokeOnServer && !detached) {
       try {
         const stored = await this.grants.current(active.serverOrigin);
         if (stored && stored.grantId === active.grantId) {
-          await this.api.deleteGrant(
-            { serverOrigin: active.serverOrigin, accountId: active.keys.accountHeader },
-            stored.grantId,
-            'refresh-only'
-          );
+          fallbackToken = stored.accessToken;
         }
       } catch (err) {
-        console.warn('Could not end the web session on the server.', err);
+        console.warn('Could not read the stored sign-in before revoking.', err);
       }
     }
     if (active && discardStored) {
@@ -645,8 +651,28 @@ export class AuthService {
         console.warn('Could not clear the stored sign-in.', err);
       }
     }
-    if (clearOidc) {
-      this.oidc.clearToken();
+    if (active && revokeOnServer) {
+      const origin = active.serverOrigin;
+      const grantId = active.grantId;
+      const revokeAuth =
+        detached ?? (fallbackToken ? { serverOrigin: origin, accessToken: fallbackToken, oidcToken } : null);
+      void (async () => {
+        if (afterPendingWrites) {
+          try {
+            await afterPendingWrites;
+          } catch (err) {
+            console.warn('Could not finish pending writes before revoking session.', err);
+          }
+        }
+        if (!revokeAuth) {
+          return;
+        }
+        try {
+          await this.api.revokeGrantDetached(revokeAuth, grantId);
+        } catch (err) {
+          console.warn('Could not end the web session on the server.', err);
+        }
+      })();
     }
   }
 
