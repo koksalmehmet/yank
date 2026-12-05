@@ -56,10 +56,15 @@ import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
-enum class ShareExpiryOption(val label: String, val oneView: Boolean, val durationSeconds: Long) {
-    ONE_VIEW("One view", true, 7L * 86_400L),
-    ONE_DAY("1 day", false, 86_400L),
-    SEVEN_DAYS("7 days", false, 7L * 86_400L),
+enum class ShareExpiryOption(
+    val label: String,
+    val limitsDescription: String,
+    val oneView: Boolean,
+    val durationSeconds: Long,
+) {
+    ONE_VIEW("One view", "Opens once · expires in 7 days", true, 7L * 86_400L),
+    ONE_DAY("1 day", "Multiple views · expires in 1 day", false, 86_400L),
+    SEVEN_DAYS("7 days", "Multiple views · expires in 7 days", false, 7L * 86_400L),
 }
 
 sealed interface PairingApprovalResult {
@@ -509,11 +514,6 @@ class SyncEngine(
     fun confirmRecoveryKeySaved() {
         vault.markRecoveryConfirmed()
         _state.value = _state.value.copy(pendingRecoveryKey = null)
-    }
-
-    fun currentRecoveryKey(): String? {
-        val config = vault.loadConfig() ?: return null
-        return SyncCrypto.encodeRecoveryKey(config.accountKeys.seed)
     }
 
     suspend fun importLocalClipsToCurrentAccount(): Int = syncMutex.withLock {

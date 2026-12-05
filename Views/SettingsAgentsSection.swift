@@ -86,7 +86,6 @@ struct SettingsAgentsSection: View {
             }
             .accessibilityLabel("Remove \(agent.name)")
         }
-        .frame(minHeight: 40)
         .listRowInsets(EdgeInsets(top: Space.xs, leading: Space.lg, bottom: Space.xs, trailing: Space.lg))
         .id("mcp.agent.\(agent.id.uuidString)")
     }

@@ -6,28 +6,29 @@ import Foundation
 import FoundationModels
 #endif
 
-/// Parses a natural-language search phrase into a structured `SmartQuery` on-device
-/// (macOS 26+). Falls back to treating the whole phrase as literal keywords when the model
-/// is unavailable or fails, so search always returns something sensible.
-struct FoundationModelQueryParser: QueryParser {
-    func parse(_ phrase: String) async -> SmartQuery {
+struct FoundationModelQueryParser {
+    func parse(_ phrase: String) async -> SmartQuery? {
         #if canImport(FoundationModels)
         if #available(macOS 26.0, *), case .available = SystemLanguageModel.default.availability {
             do {
                 let session = LanguageModelSession(instructions: Self.instructions)
                 let plan = try await session.respond(to: phrase, generating: SmartQueryPlan.self).content
-                return SmartQuery(
+                let query = SmartQuery(
                     keywords: plan.keywords.trimmingCharacters(in: .whitespacesAndNewlines),
                     app: plan.app.isEmpty ? nil : plan.app,
                     sinceDays: plan.days > 0 ? plan.days : nil,
                     type: Self.type(from: plan.kind)
                 )
+                return query == SmartQuery() ? nil : query
+            } catch is CancellationError {
+                return nil
             } catch {
-                return SmartQuery(keywords: phrase)
+                Log.app.warning("Could not interpret the clipboard search: \(error.localizedDescription, privacy: .private)")
+                return nil
             }
         }
         #endif
-        return SmartQuery(keywords: phrase)
+        return nil
     }
 
     /// Treat an unrecognised model-generated kind as no type filter.

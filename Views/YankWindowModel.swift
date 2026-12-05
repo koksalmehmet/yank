@@ -12,7 +12,7 @@ enum YankSetupShortcut: CaseIterable {
     static let defaultLauncher = ShortcutCandidate(keyCode: UInt16(kVK_Space), modifiers: .init(command: true))
     static let alternateLauncher = ShortcutCandidate(keyCode: UInt16(kVK_Space), modifiers: .init(option: true))
 
-    var title: String { self == .launcher ? "Yank key" : "Clipboard key" }
+    var title: String { (self == .launcher ? LauncherSetting.launcher : .shortcut).name }
     var other: Self { self == .launcher ? .clipboard : .launcher }
 }
 
@@ -57,11 +57,11 @@ final class YankWindowModel {
     let clearHistory: () -> Void
 
     private let hud = YankActionHUD()
-    private let installShortcuts: (ShortcutCandidate, ShortcutCandidate) -> Bool
+    private let installShortcuts: (ShortcutCandidate?, ShortcutCandidate) -> Bool
     private(set) var setup: SettingsManager.SetupKind?
-    private(set) var isPracticing = false
     private var previewingSetup = false
-    private var yankKey = YankSetupShortcut.defaultLauncher
+    private var yankKey: ShortcutCandidate?
+    var enableICloud = false
     private var clipboardKey: ShortcutCandidate
     private var registration: [YankSetupShortcut: ShortcutState] = [:]
     private(set) var recording: YankSetupShortcut?
@@ -74,7 +74,7 @@ final class YankWindowModel {
 
     init(settings: SettingsManager, store: ClipboardStore, status: AppStatus, permissions: YankPermissions,
          launcher: LauncherModel, clearHistory: @escaping () -> Void,
-         installShortcuts: @escaping (ShortcutCandidate, ShortcutCandidate) -> Bool) {
+         installShortcuts: @escaping (ShortcutCandidate?, ShortcutCandidate) -> Bool) {
         self.settings = settings
         self.store = store
         self.status = status
@@ -86,21 +86,22 @@ final class YankWindowModel {
     }
 
     var canStart: Bool {
-        recording == nil && YankSetupShortcut.allCases.allSatisfy { registration[$0] == .ready }
+        recording == nil && state(.clipboard) == .ready
     }
 
     func openSetup(_ kind: SettingsManager.SetupKind, preview: Bool = false) {
         guard setup == nil else { return }
         previewingSetup = preview
-        yankKey = settings.launcherShortcut ?? YankSetupShortcut.defaultLauncher
+        yankKey = settings.launcherShortcut
+        enableICloud = settings.syncRoute == .icloud
         clipboardKey = settings.clipboardShortcut
         setup = kind
         refresh()
     }
 
     var shortcutRegistrationWarning: String? {
-        if status.hotkeyRegistrationFailed { return "The Clipboard key could not register." }
-        if status.launcherHotkeyRegistrationFailed { return "The Yank key could not register." }
+        if status.hotkeyRegistrationFailed { return "The clipboard history shortcut could not register." }
+        if status.launcherHotkeyRegistrationFailed { return "The launcher shortcut could not register." }
         return nil
     }
 
@@ -116,7 +117,6 @@ final class YankWindowModel {
         stopRecording()
         launcher.cancelRecordingKey()
         setup = nil
-        isPracticing = false
         registration = [:]
         error = nil
         settingsError = nil
@@ -136,32 +136,29 @@ final class YankWindowModel {
 
     func refresh() {
         permissions.accessibility.refresh()
-        guard setup != nil, !isPracticing else { return }
+        guard setup != nil else { return }
         let spotlight = SpotlightShortcut.current()
-        for slot in YankSetupShortcut.allCases {
-            registration[slot] = validate(shortcut(slot), against: shortcut(slot.other), spotlight: spotlight)
-        }
+        registration[.clipboard] = validate(clipboardKey, against: nil, spotlight: spotlight)
+        registration[.launcher] = validate(yankKey, against: clipboardKey, spotlight: spotlight)
     }
 
-    func start() {
+    var canEnableICloud: Bool {
+        settings.syncRoute == .off && CloudContainerProvisioning.isProvisioned(for: ClipboardController.cloudContainerID)
+    }
+
+    func start() -> Bool {
         refresh()
-        guard canStart else { return }
-        if !previewingSetup {
-            guard installShortcuts(yankKey, clipboardKey) else {
-                refresh()
-                error = "A shortcut could not register. Choose another key and try again."
-                return
-            }
-            settings.finishYankSetup(launcher: yankKey, clipboard: clipboardKey)
+        guard canStart else { return false }
+        guard !previewingSetup else { return true }
+        let launcher = state(.launcher) == .ready ? yankKey : nil
+        guard installShortcuts(launcher, clipboardKey) else {
+            refresh()
+            error = "The clipboard shortcut could not register. Choose another key and try again."
+            return false
         }
-        error = nil
-        isPracticing = true
-    }
-
-    func finishPractice() -> Bool {
-        guard isPracticing else { return false }
-        isPracticing = false
-        return !previewingSetup
+        settings.finishYankSetup(launcher: status.launcherHotkeyRegistrationFailed ? nil : launcher, clipboard: clipboardKey)
+        if enableICloud, canEnableICloud { settings.setSyncEnabled(true) }
+        return true
     }
 
     func toggleRecording(_ slot: YankSetupShortcut) {
@@ -242,7 +239,8 @@ final class YankWindowModel {
 
     private func save(_ candidate: ShortcutCandidate, for slot: YankSetupShortcut) {
         stopRecording()
-        let result = validate(candidate, against: shortcut(slot.other), spotlight: SpotlightShortcut.current())
+        let result = validate(candidate, against: setup != nil && slot == .clipboard ? nil : shortcut(slot.other),
+                              spotlight: SpotlightShortcut.current())
         if setup != nil {
             switch slot {
             case .launcher: yankKey = candidate

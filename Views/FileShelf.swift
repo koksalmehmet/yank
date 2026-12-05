@@ -104,7 +104,10 @@ struct FileShelfStorage: Sendable {
 @MainActor
 @Observable
 final class FileShelf {
-    private(set) var items: [FileShelfItem] = []
+    private var savedItems: [FileShelfItem] = []
+    private var pendingRemoval = Set<UUID>()
+    private var removalTask: Task<Void, Never>?
+    var items: [FileShelfItem] { savedItems.filter { !pendingRemoval.contains($0.id) } }
     private(set) var newestDropID: UUID?
     @ObservationIgnored private var pendingDropAnimations: Set<UUID> = []
     let storage: FileShelfStorage?
@@ -112,7 +115,7 @@ final class FileShelf {
     init() {
         do {
             let storage = try FileShelfStorage()
-            items = try storage.load()
+            savedItems = try storage.load()
             self.storage = storage
         } catch {
             storage = nil
@@ -122,12 +125,19 @@ final class FileShelf {
 
     @discardableResult
     func insert(_ additions: [FileShelfItem]) -> Bool {
-        var urls = Set(items.map { $0.url.standardizedFileURL })
+        guard !additions.isEmpty else { return false }
+        let droppedURLs = Set(additions.map { $0.url.standardizedFileURL })
+        let restoredIDs = savedItems.filter { droppedURLs.contains($0.url.standardizedFileURL) }.map(\.id)
+        var urls = Set(savedItems.map { $0.url.standardizedFileURL })
         let unique = additions.filter { urls.insert($0.url.standardizedFileURL).inserted }
-        if unique.isEmpty { return !additions.isEmpty }
-        guard save(unique + items) else {
+        guard unique.isEmpty || save(unique + savedItems) else {
             storage?.removeOwned(unique)
             return false
+        }
+        pendingRemoval.subtract(restoredIDs)
+        if pendingRemoval.isEmpty {
+            removalTask?.cancel()
+            removalTask = nil
         }
         pendingDropAnimations.formUnion(unique.map(\.id))
         newestDropID = unique.first?.id
@@ -137,7 +147,7 @@ final class FileShelf {
     func reload() {
         guard let storage else { return }
         do {
-            items = try storage.load()
+            savedItems = try storage.load()
         } catch {
             Log.app.error("Could not read the shelf.")
         }
@@ -147,14 +157,48 @@ final class FileShelf {
         pendingDropAnimations.remove(id) != nil
     }
 
-    @discardableResult
-    func remove(_ id: UUID? = nil) -> Bool {
-        let remaining = items.filter { id != nil && $0.id != id }
-        guard remaining.count != items.count else { return true }
+    func remove(_ id: UUID? = nil, onFailure: @escaping @MainActor () -> Void) -> Int {
         let removed = items.filter { id == nil || $0.id == id }
-        guard save(remaining) else { return false }
-        pendingDropAnimations.subtract(removed.map(\.id))
-        storage?.removeOwned(removed)
+        guard !removed.isEmpty else { return 0 }
+        let ids = removed.map(\.id)
+        pendingDropAnimations.subtract(ids)
+        pendingRemoval.formUnion(ids)
+        removalTask?.cancel()
+        removalTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(PendingDeletePolicy.undoWindowSeconds))
+            } catch is CancellationError {
+                return
+            } catch {
+                Log.app.error("Could not wait to remove shelf items.")
+            }
+            guard let self else { return }
+            self.writePendingRemovals(onFailure: onFailure)
+            self.removalTask = nil
+        }
+        return pendingRemoval.count
+    }
+
+    func commitPendingRemovals() {
+        removalTask?.cancel()
+        removalTask = nil
+        writePendingRemovals(onFailure: {})
+    }
+
+    private func writePendingRemovals(onFailure: @escaping @MainActor () -> Void) {
+        guard !pendingRemoval.isEmpty else { return }
+        let removed = savedItems.filter { pendingRemoval.contains($0.id) }
+        let saved = save(items)
+        pendingRemoval.removeAll()
+        if saved { storage?.removeOwned(removed) }
+        else { onFailure() }
+    }
+
+    func undoRemoval() -> Bool {
+        guard !pendingRemoval.isEmpty else { return false }
+        removalTask?.cancel()
+        removalTask = nil
+        pendingRemoval.removeAll()
         return true
     }
 
@@ -162,7 +206,7 @@ final class FileShelf {
         guard let storage else { return false }
         do {
             try storage.save(items)
-            self.items = items
+            savedItems = items
             return true
         } catch {
             Log.app.error("Could not save the shelf.")

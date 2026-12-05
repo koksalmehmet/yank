@@ -15,9 +15,9 @@ pub enum ShareExpiryChoice {
 impl ShareExpiryChoice {
     pub fn label(self) -> &'static str {
         match self {
-            Self::OneView => "One view",
-            Self::OneDay => "1 day",
-            Self::SevenDays => "7 days",
+            Self::OneView => "Opens once · expires in 7 days",
+            Self::OneDay => "Expires in 1 day",
+            Self::SevenDays => "Expires in 7 days",
         }
     }
 

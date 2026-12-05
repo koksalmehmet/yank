@@ -11,7 +11,7 @@ actor LauncherScripts {
 
     func scan() -> [LauncherIntegration.Result] {
         let openFolder = LauncherIntegration.scripts.result(
-            id: "openFolder", title: "Open Scripts Folder", symbol: "folder", action: .open
+            id: "openFolder", title: "Open scripts folder", symbol: "folder", action: .open
         ) { await self.openFolder() }
         var results = [openFolder]
         do {

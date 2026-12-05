@@ -27,6 +27,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
+enum class AppLockAvailability {
+    AVAILABLE,
+    NONE_ENROLLED,
+    HARDWARE_UNAVAILABLE,
+    UNAVAILABLE,
+}
+
 class AppLockManager(
     context: Context,
     private val settingsStore: SettingsStore,
@@ -150,6 +157,21 @@ class AppLockManager(
         return true
     }
 
+    fun checkAvailability(): Pair<AppLockAvailability, String?> {
+        val availability = BiometricManager.from(appContext).canAuthenticate(allowedAuthenticators())
+        return when (availability) {
+            BiometricManager.BIOMETRIC_SUCCESS -> AppLockAvailability.AVAILABLE to null
+            BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED ->
+                AppLockAvailability.NONE_ENROLLED to
+                    "Set up a screen lock or biometric in Android Settings before turning on Lock Yank."
+            BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE,
+            BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE,
+            -> AppLockAvailability.HARDWARE_UNAVAILABLE to
+                "Screen lock verification is unavailable on this device."
+            else -> AppLockAvailability.UNAVAILABLE to "Could not verify screen lock availability."
+        }
+    }
+
     fun authenticateToDisable(
         activity: FragmentActivity,
         onResult: (disabled: Boolean, errorMessage: String?) -> Unit,
@@ -158,20 +180,78 @@ class AppLockManager(
             onResult(true, null)
             return
         }
-        refreshLockState()
-        if (!_isLocked.value) {
-            val applied = applySettings(false, settingsStore.settings.value.appLockTimeout)
-            onResult(applied, if (applied) null else "Unlock Yank first.")
+        if (!activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) || isDeviceLocked()) {
+            onResult(false, "Unlock your phone first.")
             return
         }
-        promptUnlock(activity = activity, subtitle = "Turn off Lock Yank") { unlocked, error ->
-            if (!unlocked) {
-                onResult(false, error)
-                return@promptUnlock
-            }
-            val applied = applySettings(false, settingsStore.settings.value.appLockTimeout)
-            onResult(applied, if (applied) null else "Could not turn off Lock Yank.")
+        if (authenticating) return
+
+        val (availability, availabilityMessage) = checkAvailability()
+        if (availability != AppLockAvailability.AVAILABLE) {
+            onResult(false, availabilityMessage)
+            return
         }
+
+        val startGeneration = lockGeneration
+        authenticating = true
+        activeAuthGeneration = startGeneration
+        val executor = ContextCompat.getMainExecutor(activity)
+        val prompt = BiometricPrompt(
+            activity,
+            executor,
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    val isCurrent = activeAuthGeneration == startGeneration
+                    if (isCurrent) {
+                        authenticating = false
+                        activeAuthGeneration = NO_GENERATION
+                        activePrompt = null
+                    }
+                    val validSession = isCurrent &&
+                        lockGeneration == startGeneration &&
+                        activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                        !isDeviceLocked()
+                    if (!validSession) {
+                        onResult(false, null)
+                        return
+                    }
+                    markUnlockedNow()
+                    val applied = applySettings(false, settingsStore.settings.value.appLockTimeout)
+                    onResult(applied, if (applied) null else "Could not turn off Lock Yank.")
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    val isCurrent = activeAuthGeneration == startGeneration
+                    if (isCurrent) {
+                        authenticating = false
+                        activeAuthGeneration = NO_GENERATION
+                        activePrompt = null
+                    }
+                    if (!isCurrent || lockGeneration != startGeneration) {
+                        onResult(false, null)
+                        return
+                    }
+                    val isCancelled = errorCode == BiometricPrompt.ERROR_USER_CANCELED ||
+                        errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON ||
+                        errorCode == BiometricPrompt.ERROR_CANCELED
+                    if (isCancelled) {
+                        onResult(false, null)
+                    } else {
+                        Log.w(TAG, "Disable verification error code=$errorCode")
+                        onResult(false, "Could not verify your identity.")
+                    }
+                }
+
+                override fun onAuthenticationFailed() = Unit
+            },
+        )
+        activePrompt = prompt
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle("Turn off Lock Yank")
+            .setSubtitle("Verify your identity to turn off Lock Yank")
+            .setAllowedAuthenticators(allowedAuthenticators())
+            .build()
+        prompt.authenticate(info)
     }
 
     fun refreshLockState(): Boolean {

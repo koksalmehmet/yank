@@ -53,7 +53,8 @@ extension ClipboardStore {
     }
 
     func expiringClip(for item: ClipboardItem) -> ExpiringClipboardClip? {
-        guard let expiration = item.expiration, !expiration.hasExpired(at: .now) else { return nil }
+        guard let expiration = item.expiration, !expiration.hasExpired(at: .now),
+              pendingDeletion?.items.contains(where: { $0.id == item.id }) != true else { return nil }
         return expiringClips.first { $0.item.id == item.id }
     }
 

@@ -14,7 +14,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -26,8 +25,8 @@ import com.thepatientzero.yank.ui.theme.LocalYankColors
 @Composable
 fun YankWordmark(
     modifier: Modifier = Modifier,
-    fontSize: TextUnit = 32.sp,
-    pulseKey: Any? = null,
+    fontSize: TextUnit = 24.sp,
+    pulseKey: Int? = null,
 ) {
     val yankColors = LocalYankColors.current
     val reduceMotion = LocalReduceMotion.current
@@ -46,11 +45,7 @@ fun YankWordmark(
         }
     }
 
-    val dotColor = if (yankColors.accentFill == Color(0xFFFBBF24)) {
-        Color(0xFFE0A100)
-    } else {
-        yankColors.accentFill
-    }
+    val dotColor = yankColors.accentForeground
 
     Row(
         modifier = modifier,

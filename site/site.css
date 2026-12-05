@@ -7,8 +7,8 @@
   --secondary: #6E665A;
   --rule: #E7E0D5;
   --amber: #FBBF24;
-  --brand-arrow: #E0A100;
-  --wordmark-dot: #E0A100;
+  --brand-arrow: var(--focus);
+  --wordmark-dot: var(--focus);
   --selection: rgba(251, 191, 36, 0.24);
   --amber-pill: rgba(251, 191, 36, 0.22);
   --amber-hover: #F5B416;
@@ -17,16 +17,26 @@
   --raised: #FCF9F4;
   --popover-shadow: 0 10px 28px rgba(26, 25, 22, 0.14);
   --ease: cubic-bezier(0.23, 1, 0.32, 1);
-  --focus: #826312;
+  --amber-ink-light: #826312;
+  --focus: var(--amber-ink-light);
   --focus-ring: 0 0 0 2px var(--surface), 0 0 0 4px var(--focus);
   --secondary-selected: #5C554B;
   --edge: max(24px, calc((100vw - 1200px) / 2));
   --row: 44px;
+  --compact-target: 24px;
+  --space-sm: 6px;
   --s2: 8px;
+  --space-lg: 12px;
   --s3: 16px;
   --s4: 24px;
   --s5: 40px;
   --s6: 64px;
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 9px;
+  --radius-lg: 13px;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  --font-serif: ui-serif, "New York", Georgia, serif;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -35,8 +45,6 @@
     --ink: #F6F2EC;
     --secondary: #9C948A;
     --rule: #33302B;
-    --brand-arrow: #FBBF24;
-    --wordmark-dot: #FBBF24;
     --selection: rgba(251, 191, 36, 0.20);
     --focus: #FBBF24;
     --secondary-selected: #BDB5AB;
@@ -53,7 +61,7 @@ body {
   min-height: 100vh;
   display: flex;
   flex-direction: column;
-  font: 400 15px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  font: 400 16px/1.45 var(--font-sans);
   -webkit-font-smoothing: antialiased;
   overflow-x: clip;
 }
@@ -61,7 +69,7 @@ body {
 
 a { color: inherit; text-decoration: none; }
 a:hover { text-decoration: underline; text-underline-offset: 3px; }
-a:focus-visible { outline: 2px solid transparent; box-shadow: var(--focus-ring); border-radius: 4px; }
+a:focus-visible { outline: 2px solid transparent; box-shadow: var(--focus-ring); border-radius: var(--radius-xs); }
 
 .top {
   display: flex;
@@ -70,17 +78,18 @@ a:focus-visible { outline: 2px solid transparent; box-shadow: var(--focus-ring);
   height: var(--s6);
   padding: 0 var(--edge);
 }
-.brand { display: inline-flex; align-items: center; gap: var(--s2); }
+.brand, .gh, .bottom a { display: inline-flex; align-items: center; min-height: var(--compact-target); }
+.brand, .gh { gap: var(--s2); }
 .brand:hover { text-decoration: none; }
 .wordmark {
-  font: 600 22px/1 ui-serif, "New York", Georgia, serif;
+  font: 600 24px/1 var(--font-serif);
   letter-spacing: -0.01em;
 }
-.wordmark .dot, .toast .dot { color: var(--wordmark-dot); }
+.wordmark .dot { color: var(--wordmark-dot); }
+.toast .dot { color: light-dark(var(--amber), var(--amber-ink-light)); }
 .brand .arrow { transform-box: fill-box; transition: transform 160ms var(--ease); }
 .brand:hover .arrow { transform: translate(-1.5px, -1.5px); }
 
-.gh { display: inline-flex; align-items: center; gap: var(--s2); }
 .gh:hover { text-decoration: none; }
 .gh:hover > span:first-of-type { text-decoration: underline; text-underline-offset: 3px; }
 .stars {
@@ -95,15 +104,15 @@ a:focus-visible { outline: 2px solid transparent; box-shadow: var(--focus-ring);
   animation: fade 240ms var(--ease) both;
 }
 .stars svg { transition: transform 200ms var(--ease), color 200ms var(--ease); }
-.gh:hover .stars svg { color: var(--amber); transform: rotate(-12deg) scale(1.2); }
+.gh:hover .stars svg { color: var(--focus); transform: rotate(-12deg) scale(1.2); }
 
 .hero {
   flex: 1;
   display: grid;
-  grid-template-columns: 420px 1fr;
+  grid-template-columns: 420px minmax(0, 1fr);
   gap: var(--s6);
   align-items: center;
-  padding: var(--s6) 0 var(--s6) var(--edge);
+  padding: var(--s4) 0 var(--s4) var(--edge);
 }
 
 h1 {
@@ -117,8 +126,9 @@ h1 {
 .line { margin: var(--s3) 0 var(--s5); color: var(--secondary); max-width: 36ch; }
 
 .get { position: relative; }
-.split { display: inline-flex; animation: rise 320ms var(--ease) 60ms both; }
-.split > * {
+.split { display: inline-flex; animation: rise 240ms var(--ease) 40ms both; }
+.platforms { display: contents; }
+.primary, .more {
   display: inline-flex;
   align-items: center;
   height: var(--row);
@@ -127,17 +137,18 @@ h1 {
   color: var(--on-amber);
   font: inherit;
   cursor: pointer;
-  transition: transform 80ms var(--ease), background-color 120ms var(--ease);
+  transition: transform 100ms var(--ease), background-color 120ms var(--ease);
 }
-.split > *:hover { background: var(--amber-hover); text-decoration: none; }
-.split > *:active { transform: translateY(1px); }
-.split > *:focus-visible { outline: 2px solid transparent; box-shadow: var(--focus-ring); position: relative; z-index: 1; }
-.primary { gap: var(--s2); padding: 0 18px 0 var(--s3); border-radius: 8px 0 0 8px; font-weight: 600; }
-.more { justify-content: center; width: 40px; padding: 0; border-left: 1px solid var(--amber-split) !important; border-radius: 0 8px 8px 0; }
+.primary:hover, .more:hover { background: var(--amber-hover); text-decoration: none; }
+.primary:active, .more:active { transform: translateY(1px); }
+.primary:focus-visible, .more:focus-visible { outline: 2px solid transparent; box-shadow: var(--focus-ring); position: relative; z-index: 1; }
+.primary { gap: var(--s2); padding: 0 var(--s3); border-radius: var(--radius-md) 0 0 var(--radius-md); font-weight: 600; }
+.more { justify-content: center; width: var(--row); padding: 0; border-left: 1px solid var(--amber-split) !important; border-radius: 0 var(--radius-md) var(--radius-md) 0; list-style: none; }
+.more::-webkit-details-marker { display: none; }
 .more svg { transition: transform 160ms var(--ease); }
-.more[aria-expanded="true"] svg { transform: rotate(180deg); }
+.platforms[open] .more svg { transform: rotate(180deg); }
 .req { font-size: 13px; color: var(--secondary); }
-.under { margin: var(--s2) 0 0; animation: fade 320ms var(--ease) 120ms both; }
+.under { margin: var(--s2) 0 0; animation: fade 240ms var(--ease) 80ms both; }
 
 .menu {
   position: absolute;
@@ -145,17 +156,21 @@ h1 {
   left: 0;
   z-index: 10;
   width: 440px;
-  padding: 6px;
+  padding: var(--space-sm);
   border: 1px solid var(--rule);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
+  max-height: var(--menu-space, none);
+  overflow-y: auto;
   background: var(--raised);
   box-shadow: var(--popover-shadow);
-  opacity: 0;
-  transform: translateY(-4px) scale(0.98);
+  opacity: 1;
+  transform: none;
   transform-origin: 20px 0;
   transition: opacity 140ms var(--ease), transform 140ms var(--ease);
 }
-.menu.open { opacity: 1; transform: none; }
+.platforms.enhanced .menu { opacity: 0; transform: translateY(-4px) scale(0.98); }
+.platforms.enhanced .menu.open { opacity: 1; transform: none; }
+.menu.above { top: auto; bottom: calc(100% + var(--s2)); transform-origin: 20px 100%; }
 .menu ul { position: relative; list-style: none; margin: 0; padding: 0; }
 .menu ul::before {
   content: "";
@@ -164,7 +179,7 @@ h1 {
   height: var(--h, 0);
   transform: translateY(var(--y, 0));
   opacity: var(--o, 0);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--amber-pill);
   transition: opacity 100ms var(--ease);
 }
@@ -172,18 +187,18 @@ h1 {
 .menu a {
   position: relative;
   display: grid;
-  grid-template-columns: 18px 112px 1fr auto;
+  grid-template-columns: 18px minmax(128px, auto) 1fr auto;
   grid-template-areas: "icon name req act";
   align-items: center;
-  column-gap: 12px;
+  column-gap: var(--space-lg);
   min-height: 40px;
-  padding: 0 10px;
-  border-radius: 6px;
+  padding: 0 var(--s2);
+  border-radius: var(--radius-sm);
 }
 .menu a:hover { text-decoration: none; }
 .menu a:focus-visible { box-shadow: inset 0 0 0 2px var(--focus); }
 .menu a.on .req, .menu a.on .act, .menu a.on svg { color: var(--secondary-selected); }
-.menu svg { grid-area: icon; color: var(--secondary); }
+.menu svg { grid-area: icon; justify-self: center; color: var(--secondary); }
 .menu .name { grid-area: name; }
 .menu .req { grid-area: req; }
 .menu .act { grid-area: act; font-size: 13px; color: var(--secondary); }
@@ -197,9 +212,8 @@ h1 {
   object-position: left top;
   border: 1px solid var(--rule);
   border-right: 0;
-  border-radius: 10px 0 0 10px;
-  box-shadow: 0 1px 2px rgba(26, 25, 22, 0.06);
-  animation: slide 520ms var(--ease) 80ms both;
+  border-radius: var(--radius-md) 0 0 var(--radius-md);
+  animation: slide 280ms var(--ease) 60ms both;
 }
 
 .toast {
@@ -207,11 +221,11 @@ h1 {
   left: 50%;
   bottom: var(--s4);
   margin: 0;
-  padding: var(--s2) 14px;
-  border-radius: 8px;
+  padding: var(--s2) var(--s3);
+  border-radius: var(--radius-md);
   background: var(--ink);
   color: var(--surface);
-  font: 600 15px/1 ui-serif, "New York", Georgia, serif;
+  font: 600 16px/1 var(--font-serif);
   opacity: 0;
   transform: translate(-50%, 8px) scale(0.96);
   visibility: hidden;
@@ -231,14 +245,14 @@ h1 {
 .bottom {
   display: flex;
   gap: var(--s4);
-  padding: var(--s4) var(--edge) var(--s5);
+  padding: var(--s3) var(--edge) var(--s4);
   font-size: 13px;
   color: var(--secondary);
 }
 
 @media (max-width: 960px) {
-  .hero { grid-template-columns: 1fr; padding-right: var(--edge); }
-  .shot img { width: 100%; border-right: 1px solid var(--rule); border-radius: 10px; }
+  .hero { grid-template-columns: minmax(0, 1fr); padding-right: var(--edge); }
+  .shot img { width: 100%; border-right: 1px solid var(--rule); border-radius: var(--radius-md); }
 }
 
 @media (max-width: 720px) {
@@ -247,7 +261,11 @@ h1 {
   .split { display: flex; }
   .primary { flex: 1; justify-content: center; }
   .menu { width: 100%; }
-  .menu a { grid-template-columns: 18px 1fr auto; grid-template-areas: "icon name act" "icon req act"; padding: 6px 10px; }
+  .menu a { grid-template-columns: 18px 1fr auto; grid-template-areas: "icon name act" "icon req act"; padding: var(--space-sm) var(--s2); }
   .shot img { width: 100%; aspect-ratio: 438 / 800; object-fit: cover; object-position: left top; }
   .bottom { flex-wrap: wrap; row-gap: var(--s2); }
+}
+
+@media (max-width: 767px), (pointer: coarse) {
+  .brand, .gh, .bottom a, .menu a { min-width: var(--row); min-height: var(--row); }
 }

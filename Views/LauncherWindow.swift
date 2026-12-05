@@ -11,7 +11,7 @@ enum LauncherLayout {
     static let topFraction: CGFloat = 0.22
     static let searchHeight: CGFloat = 52
     static let fieldType: CGFloat = 22
-    static let resultsHeight: CGFloat = 448
+    static let resultsHeight: CGFloat = 430
     static let footerHeight: CGFloat = 36
     static let rowHeight: CGFloat = 40
     static let headingHeight: CGFloat = 18
@@ -192,7 +192,6 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
     private let store: ClipboardStore
     private let model: LauncherModel
     private let hub: HubController
-    private let didPresent: (LauncherWindowController) -> Void
     private let eventMonitor = PanelEventMonitor()
     private static let appearanceAnimationKey = "launcherAppearance"
     private static let swipeDistance: CGFloat = 32
@@ -220,7 +219,6 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
     private var afterDismissal: (@MainActor () -> Void)?
     private var selectionShortcut = LauncherSelectionShortcut()
     private var presentation = 0
-    private var activationPolicyPresentation: Int?
     private var previousApp: NSRunningApplication?
     private var note: FloatingNoteController?
     private var activeAgentApproval: PendingAgentApproval?
@@ -232,12 +230,10 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
         return nil
     }
 
-    init(store: ClipboardStore, model: LauncherModel, hub: HubController,
-         didPresent: @escaping (LauncherWindowController) -> Void) {
+    init(store: ClipboardStore, model: LauncherModel, hub: HubController) {
         self.store = store
         self.model = model
         self.hub = hub
-        self.didPresent = didPresent
         let panel = LauncherPanel(
             contentRect: NSRect(x: 0, y: 0, width: LauncherLayout.width, height: LauncherLayout.searchHeight),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -391,29 +387,6 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
         if animatesOpen { animateAppearance(of: window, opening: true) }
     }
 
-    func windowDidBecomeKey(_ notification: Notification) {
-        guard isPresented, notification.object as? NSWindow === window else { return }
-        didPresent(self)
-    }
-
-    func switchToAccessoryAfterPractice() {
-        let request = presentation
-        let restoreKey = isPresented && ownedKeyWindow != nil
-        if restoreKey { activationPolicyPresentation = request }
-        guard NSApp.setActivationPolicy(.accessory) else {
-            activationPolicyPresentation = nil
-            Log.app.warning("Could not restore Yank’s menu bar activation policy after setup.")
-            return
-        }
-        guard restoreKey else { return }
-        DispatchQueue.main.async { [weak self] in
-            guard let self, activationPolicyPresentation == request else { return }
-            defer { activationPolicyPresentation = nil }
-            guard isPresented, presentation == request, !hidesForAction, ownedKeyWindow == nil else { return }
-            (actionsPanel ?? window)?.makeKeyAndOrderFront(nil)
-        }
-    }
-
     func recordRegisteredShortcut(_ candidate: ShortcutCandidate) -> Bool {
         guard isPresented, window?.isKeyWindow == true, model.recordingKeyFor != nil else { return false }
         model.recordKey(candidate)
@@ -430,15 +403,14 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        guard isPresented, !hidesForAction, !AppLockController.shared.isAuthenticating,
-              activationPolicyPresentation != presentation else { return }
+        guard isPresented, !hidesForAction, !AppLockController.shared.isAuthenticating else { return }
         #if DEBUG
         if DebugLauncherSimulation.opensAtLaunchAndStaysOpen { return }
         #endif
         let request = presentation
         Task { @MainActor [weak self] in
             await Task.yield()
-            guard let self, isPresented, presentation == request, !hidesForAction, activationPolicyPresentation != request,
+            guard let self, isPresented, presentation == request, !hidesForAction,
                   !AppLockController.shared.isAuthenticating,
                   ownedKeyWindow == nil, window?.attachedSheet == nil,
                   model.translationRequest == nil else { return }
@@ -658,7 +630,8 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
             }
             return handle(event, keyWindow: keyWindow)
         } dismiss: { [weak self] in
-            guard let self, model.translationRequest == nil, !AppLockController.shared.isAuthenticating else { return }
+            guard let self, self.window?.attachedSheet == nil, model.translationRequest == nil,
+                  !AppLockController.shared.isAuthenticating else { return }
             dismiss()
         }
     }
@@ -793,7 +766,7 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
         }
         if model.draft != nil {
             if modifiers == .command, isReturn {
-                model.saveDraft()
+                saveDraft()
             } else if key == kVK_Tab, modifiers.isEmpty || modifiers == .shift {
                 model.moveEditorFocus(backward: modifiers == .shift)
             } else {
@@ -906,7 +879,7 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
 
     private func runSelectedAction(pressesRow: Bool = false) {
         if model.draft != nil {
-            model.saveDraft()
+            saveDraft()
             return
         }
         if let item = model.selectedItem, case .doRequest = item.content {
@@ -1035,6 +1008,10 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
             return
         }
         cancelAction()
+        if model.needsWritingAISetup, needsWritingAI(action, for: item) {
+            chooseWritingAI { [weak self] in self?.run(action, for: item) }
+            return
+        }
         if case let .selectionCommand(command) = item.content {
             switch model.performSelectionCommand(command, item: item) {
             case let .open(url, id)?:
@@ -1275,6 +1252,56 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
         return true
     }
 
+    private func needsWritingAI(_ action: LauncherCommand.Action, for item: LauncherItem) -> Bool {
+        if case let .selectionCommand(command) = item.content { return command == .fix || command == .changeTone }
+        guard action == .run, case let .builtIn(command, _) = item.content else {
+            return false
+        }
+        return command == .fixWriting || command == .changeTone
+    }
+
+    private func chooseWritingAI(onReady: @escaping @MainActor () -> Void) {
+        guard let window, window.attachedSheet == nil else { return }
+        let alert = NSAlert()
+        alert.messageText = "Choose AI for writing"
+        if let unavailable = MacLauncherAI.unavailableReason { alert.informativeText = unavailable }
+        let local = alert.addButton(withTitle: LauncherAISettings.Provider.onDevice.title)
+        local.isEnabled = MacLauncherAI.unavailableReason == nil
+        alert.addButton(withTitle: LauncherAISettings.Provider.ownService.title)
+        alert.addButton(withTitle: "Not now").keyEquivalent = "\u{1b}"
+        let request = presentation
+        alert.beginSheetModal(for: window) { [weak self] choice in
+            guard let self, isPresented, presentation == request else { return }
+            switch choice {
+            case .alertFirstButtonReturn:
+                model.setWritingAIProvider(.onDevice)
+                onReady()
+            case .alertSecondButtonReturn:
+                model.setWritingAIProvider(.ownService)
+                if model.canUseWritingAIService {
+                    onReady()
+                } else {
+                    dismiss()
+                    model.openAIServiceSettings()
+                }
+            default:
+                window.makeKeyAndOrderFront(nil)
+            }
+        }
+    }
+
+    private func saveDraft() {
+        guard let draft = model.draft else { return }
+        model.saveDraft()
+        guard draft.kind == .snippet, model.draft == nil, model.canOfferInlineSnippets else { return }
+        let keyword = draft.keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        let example = keyword.isEmpty ? ";keyword" : keyword.hasPrefix(";") ? keyword : ";" + keyword
+        showFeedback(.init(message: "Use \(example) to find snippets as you type.", action: .init(
+            title: AXIsProcessTrusted() ? "Turn on" : "Allow",
+            run: { [weak model] in model?.enableInlineSnippets() }
+        )))
+    }
+
     private func runFixSelection(_ selection: LauncherSourceSelection, for item: LauncherItem) {
         let targetApp = previousApp
         model.failedAction = nil
@@ -1306,7 +1333,7 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
                             return
                         }
                         let summary = hiddenCount > 0
-                            ? WritingFixDiff.summary(count: fixCount) + " · \(hiddenCount) hidden"
+                            ? WritingFixDiff.summary(count: fixCount) + " · \(hiddenCount) kept on this Mac"
                             : WritingFixDiff.summary(count: fixCount)
                         controller.showFeedback(.init(
                             message: summary,
@@ -1965,7 +1992,7 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
             }
             return .init(message: "Copied \(detail)", undo: undo?.afterCopy())
         }
-        if action.shareChoice != nil { return .init(message: "Link copied") }
+        if let choice = action.shareChoice { return .init(message: "Copied · \(choice.linkLimits)") }
         return nil
     }
 

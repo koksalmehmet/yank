@@ -598,7 +598,7 @@ struct YankPlan: Sendable {
 }
 
 enum YankPlanPhase {
-    case planning, invalid(String, offerTool: Bool), review, running(Int), failed(Int, String)
+    case planning, invalid(String, offerTool: Bool), review, running(Int), cancelled(Int), failed(Int, String)
 }
 
 struct YankPlanPresentation {
@@ -607,6 +607,7 @@ struct YankPlanPresentation {
     var steps: [YankPlanStep] = []
     var isAgentApproval = false
     var wasUndone = false
+    var cancellationRequested = false
 }
 
 struct YankPlanReceipt {

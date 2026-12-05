@@ -21,6 +21,17 @@ enum YankPermission: String, CaseIterable, Identifiable, Sendable {
         case .notifications: "Notifications"
         }
     }
+
+    var settingsName: String {
+        switch self {
+        case .accessibility: "Accessibility for pasting"
+        case .automation: "Automation for shortcuts and tabs"
+        case .fullDiskAccess: "Full Disk Access for Safari bookmarks"
+        case .calendar: "Calendar for meetings"
+        case .reminders: "Reminders for new tasks"
+        case .notifications: "Notifications for timers"
+        }
+    }
 }
 
 @MainActor
@@ -100,6 +111,12 @@ final class YankPermissions {
         case .notifications: allowed = notificationsAllowed
         }
         return allowed ? .allowed : .needed
+    }
+
+    func waitingMessage(for permission: YankPermission) -> String {
+        if settingsRequests.contains(permission) { return "Finish in System Settings." }
+        if permission == .accessibility { return "Allow access in System Settings." }
+        return "Respond to the macOS prompt."
     }
 
     func applicationDidBecomeActive() {

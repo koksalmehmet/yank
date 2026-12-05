@@ -34,26 +34,26 @@
 - **Pins, bookmarks, and tags.** Use `#` to filter by tag.
 - **Multi-paste.** Select several items and paste them together.
 - **Large text clips.** Yank stores large clips in files and loads previews in chunks.
-- **Menu bar.** Click Yank for the launcher, Clipboard History, and capture controls. **⇧⌘V** opens the clipboard picker.
+- **Menu bar.** Click Yank for the launcher, clipboard history, and capture controls. **⇧⌘V** opens the clipboard picker.
 
 Read the [Privacy Policy](PRIVACY.md) for details about what Yank stores and shares.
 For help or to report a problem, see [Yank Support](SUPPORT.md).
 
 ## Yank home on Mac
 
-Choose **Settings** from the Yank menu or the gear in Clipboard History. You can also
-reopen Yank from Finder, press **⌘,** in Clipboard History, or run **Settings** in the
+Choose **Settings** from the Yank menu or the gear in clipboard history. You can also
+reopen Yank from Finder, press **⌘,** in clipboard history, or run **Settings** in the
 launcher. The Dock icon is visible while the home window is open.
 
-**Tools** has one switch per tool and lists its settings. Turning off Clipboard history
-pauses new copies while keeping saved clips and sync available. **Assistant** configures AI,
-**Devices** manages sync, **Access** shows permissions, and **Yank** holds app-wide settings,
-the version, and updates. Use **⌘F** to search tools and settings.
+**General** holds app-wide preferences and shortcuts. **Clipboard** holds capture, history and paste controls.
+Use **Pause capture** to stop recording new clips while keeping saved clips and sync available.
+**Launcher** holds commands, AI and permissions. Use **Sync** to manage your account and devices,
+**Tools** to make or manage tools, and **About** for the version and updates. Use **⌘F** to search settings.
 
 ## Mac launcher
 
 Choose **Open Yank** from the Yank menu bar menu. To open it with a key combination, go
-to **Tools → Launcher → Shortcut** and choose **Record**. The launcher
+to **Settings → General → Open launcher** and choose **Record**. The launcher
 starts without a shortcut. The clipboard shortcut still defaults to **⇧⌘V**.
 
 - Find and open apps and Spotlight-indexed files. Search clipboard history, paste reusable
@@ -68,18 +68,18 @@ starts without a shortcut. The clipboard shortcut still defaults to **⇧⌘V**.
   model you configure.
 
 See the [launcher reference](docs/LAUNCHER.md) for commands, keys, layouts, and permissions.
-The optional **Open snippets with ;** toggle in **Settings → Clipboard → Paste** is off by default.
+Yank offers to turn on **Open snippets with ;** when you save a snippet. You can also turn it on under **Settings → Clipboard → Paste**.
 In a supported text field, type `;` at the start of a word to find a snippet, text clip, date,
 time, or calculation without opening the launcher window.
 
-In the launcher or Clipboard History, choose **Open Source** to reopen a clip’s saved page
+In the launcher or clipboard history, choose **Open Source** to reopen a clip’s saved page
 or document or reveal an executable file in Finder. Yank can save a source only when it
 already has Accessibility access and the app supplies the location. Turn off **Remember where
 clips come from** in **Settings → Clipboard → History** to clear saved locations on this Mac.
 
 ## Sync
 
-Sync is off by default. Choose one route under **Devices** on Mac or **Settings → Sync** on iPhone and iPad. **iCloud** syncs history between Apple
+Sync is off by default. Choose a route under **Settings → Sync** on Mac, iPhone and iPad. **iCloud** syncs history between Apple
 devices on the same Apple Account. **Your server** encrypts content on the device before it is
 stored. Server sync is unreleased. The table lists server sync features by app.
 See the [self-hosting guide](server/README.md) to set up a server, and the [Privacy Policy](PRIVACY.md)
@@ -108,7 +108,7 @@ signing capabilities without a separate prompt for each one.
 
 | macOS access or capability | What uses it |
 | --- | --- |
-| Accessibility | Automatic paste, Paste Sequence, placement near a focused field, the caret list, clip sources, window commands, other apps' menus and selected text, and Firefox and Zen tabs. Grant it from **Access** in the Yank home. |
+| Accessibility | Automatic paste, Paste Sequence, placement near a focused field, the caret list, clip sources, window commands, other apps' menus and selected text, and Firefox and Zen tabs. Grant it from **Settings → Clipboard → Paste**. |
 | Automation (Apple Events) | Apple Shortcuts, Safari and supported Chromium-based browser tabs, and system commands that use Finder or System Events. Yank declares the Apple Events entitlement, and macOS asks once for each app it controls. |
 | Full Disk Access | Safari bookmarks. Yank opens the Full Disk Access page in System Settings when you choose the access result. |
 | Browser bookmark files | For **Browser bookmarks**, Yank opens the bookmark files of supported Chromium-based browsers and Safari, and the bookmark database in Firefox and Zen profile folders. The Mac app is not sandboxed, so this limit is kept by Yank's code, not enforced by macOS. |
@@ -129,7 +129,7 @@ does not request Full Access.
 
 | Shortcut | Action |
 |----------|--------|
-| `⇧⌘V` | Open the Quick Picker. To change the shortcut, use **Clipboard key** in **Settings → General → Keys**. To expand the picker, choose **Show all** when available or press `⌘O`. |
+| `⇧⌘V` | Open the Quick Picker. To change the shortcut, use **Open clipboard history** in **Settings → General**. To expand the picker, choose **Show all** when available or press `⌘O`. |
 | `↑` / `↓` | Navigate items |
 | `⇧↑` / `⇧↓` | Expand selection (multi‑select) |
 | `↵` Enter | Paste selected item |
@@ -140,8 +140,8 @@ does not request Full Access.
 | `⌘S` | Save image to disk (image items) |
 | `⌘⌫` | Delete selected item |
 | `⌘,` | Open the Yank home from any Yank window |
-| `⌘O` | Open the selected clip's saved source, when available |
-| `⌥⌘1`–`⌥⌘5` | Switch layout: List, Grid, Masonry, Gallery, Split |
+| `⌘O` | Expand the Mac clipboard history window |
+| `⌥⌘1` / `⌥⌘2` | Switch the Mac clipboard history layout to List or Images |
 | `⎋` Esc | Clear the search text; press again to close the history window |
 | `⌘Z` | Undo a delete within 10 seconds (otherwise undoes typing in the search field) |
 | `⌘F` | Focus the search field |
@@ -150,10 +150,10 @@ does not request Full Access.
 | `⇧↵` | Paste the other text version: cleaned when cleaning is off for the clip, original when it is on |
 | `Space` | Peek at the selected clip (when the search field is empty) |
 | `Tab` | Complete a tag (in the tag field or a `#tag` search) |
-| `←` / `→` | Move between tiles in Grid, Masonry and Gallery |
+| `←` / `→` | Move between tiles in Images |
 | `⌫` | In an empty search field, remove the active tag filter |
 
-Except for the first row, these keys work in the Full history window. The Quick Picker has its own keys.
+These keys work in the expanded Mac clipboard history window. The Quick Picker shows the most common shortcuts in its footer.
 
 ### Quick Picker
 
@@ -168,15 +168,17 @@ The Quick Picker is the compact chooser the shortcut opens. Its footer lists the
 | `⌘↵` | Copy the selected clip without pasting; a "Copied." note confirms it |
 | `⌘1`–`⌘9` | Paste the first nine clips directly |
 | `⌘F` | Focus the search field |
-| `⌘O` | Open Full history |
-| `⎋` Esc | Close the picker |
+| `⌘O` | Expand the clipboard history window |
+| `⎋` Esc | Close the preview or clear the filter first, then close the picker |
 
 Right-click a clip for Paste, Copy, Pin to top (or Unpin) and, where available, Smart Paste.
+
+The iPhone layout picker offers **List**, **Grid**, **Masonry** and **Gallery**. **Split** is unavailable on iPhone.
 
 ### Paste Sequence
 
 A Paste Sequence collects text as you copy it and pastes it back one item at a time. Start one with
-the "Paste Sequence" button in the Quick Picker or "Start Paste Sequence" in the menu-bar menu.
+**Start Paste Sequence** in the clipboard picker’s Actions or in the Yank menu bar menu.
 While it runs, the shortcut (`⇧⌘V` by default) pastes the next item instead of opening the picker,
 and a small panel at the top of the screen shows the status. To cancel, click "Cancel" on that
 panel, choose "Cancel paste sequence" in the Yank menu bar menu,

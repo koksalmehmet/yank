@@ -51,6 +51,9 @@ export class AppComponent {
           this.libraries.clear();
           const url = this.router.url;
           if (!url.startsWith('/signin') && !url.startsWith('/s')) {
+            if (this.auth.sessionNotice()) {
+              this.auth.rememberReturnUrl(url);
+            }
             void this.router.navigateByUrl('/signin');
           }
         });

@@ -29,14 +29,14 @@ enum LauncherSystemCommand: String, CaseIterable {
         case .sleep: (title, keywords) = ("Sleep", ["power"])
         case .mute: (title, keywords) = ("Mute", ["audio", "sound", "volume off"])
         case .unmute: (title, keywords) = ("Unmute", ["audio", "sound", "volume on"])
-        case .sleepDisplays: (title, keywords) = ("Sleep Displays", ["display off", "screen off"])
+        case .sleepDisplays: (title, keywords) = ("Sleep displays", ["display off", "screen off"])
         case .restart: (title, keywords) = ("Restart", ["reboot", "power"])
-        case .shutDown: (title, keywords) = ("Shut Down", ["shutdown", "power off"])
-        case .logOut: (title, keywords) = ("Log Out", ["sign out"])
+        case .shutDown: (title, keywords) = ("Shut down", ["shutdown", "power off"])
+        case .logOut: (title, keywords) = ("Log out", ["sign out"])
         case .emptyTrash: (title, keywords) = ("Empty Trash", ["empty the trash"])
-        case .ejectAll: (title, keywords) = ("Eject All Disks", ["eject all ejectable disks", "unmount"])
-        case .volumeUp: (title, keywords) = ("Volume Up", ["raise volume", "louder"])
-        case .volumeDown: (title, keywords) = ("Volume Down", ["lower volume", "quieter"])
+        case .ejectAll: (title, keywords) = ("Eject all disks", ["eject all ejectable disks", "unmount"])
+        case .volumeUp: (title, keywords) = ("Volume up", ["raise volume", "louder"])
+        case .volumeDown: (title, keywords) = ("Volume down", ["lower volume", "quieter"])
         }
         return LauncherCommand(
             id: .init(provider: Self.provider, name: rawValue), title: title, subtitle: nil,

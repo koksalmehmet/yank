@@ -245,6 +245,8 @@ final class YankActionHUD {
 
     private var panel: NSPanel?
     private var timeout: Task<Void, Never>?
+    private var noticePanel: NSPanel?
+    private var noticeTimeout: Task<Void, Never>?
     private var undoMonitor: Any?
     private var undo: (@MainActor () -> Bool)?
     private var asyncUndo: (@MainActor () async -> Bool)?
@@ -253,8 +255,17 @@ final class YankActionHUD {
 
     static func dismissActive() { active?.dismiss() }
 
+    func contains(_ window: NSWindow?) -> Bool {
+        window != nil && (window === panel || window === noticePanel)
+    }
+
     func show(_ feedback: Feedback, on screen: NSScreen?, holdTime: Duration? = nil) {
         guard let screen = screen ?? NSScreen.main else { return }
+        if feedback.undo == nil, feedback.asyncUndo == nil, let owner = pendingUndoOwner() {
+            owner.presentNotice(feedback, on: screen, holdTime: holdTime)
+            return
+        }
+        dismissNotice()
         Self.dismissActive()
         Self.active = self
         undo = feedback.undo
@@ -270,15 +281,93 @@ final class YankActionHUD {
                 return nil
             }
         }
-        let hasControls = hasUndo || feedback.action != nil
+        panel = installPanel(feedback, on: screen, offersUndo: hasUndo, y: screen.frame.minY + Self.bottomInset)
+        let announcement = !hasUndo ? feedback.message
+            : "\(feedback.message). Use the Undo button, or press Command Z to undo in a Yank window."
+        AccessibilityNotification.Announcement(announcement).post()
+        let visibleFor = holdTime ?? (feedback.action == nil ? Self.holdTime : Self.holdTime * 2)
+        timeout = Task { [weak self] in
+            do {
+                try await Task.sleep(for: visibleFor)
+                self?.dismiss()
+            } catch is CancellationError {
+                return
+            } catch {
+                Log.app.warning("Could not wait to dismiss the action HUD.")
+                self?.dismiss()
+            }
+        }
+    }
+
+    func dismiss() {
+        dismissNotice()
+        if Self.active === self { Self.active = nil }
+        timeout?.cancel()
+        timeout = nil
+        if let undoMonitor { NSEvent.removeMonitor(undoMonitor) }
+        undoMonitor = nil
+        undo = nil
+        asyncUndo = nil
+        guard let panel else { return }
+        self.panel = nil
+        panel.ignoresMouseEvents = true
+        let reducesMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let duration = reducesMotion ? MotionDuration.instant : MotionDuration.quick
+        let frame = reducesMotion ? nil : panel.frame.offsetBy(dx: 0, dy: -Self.dismissalDistance)
+        YankPanelMotion.fade(panel, to: 0, duration: duration, frame: frame) { panel.orderOut(nil) }
+    }
+
+    private var hasPendingUndo: Bool { panel != nil && (undo != nil || asyncUndo != nil) }
+
+    private func pendingUndoOwner() -> YankActionHUD? {
+        if hasPendingUndo { return self }
+        if let active = Self.active, active !== self, active.hasPendingUndo { return active }
+        return nil
+    }
+
+    private func presentNotice(_ feedback: Feedback, on screen: NSScreen, holdTime: Duration?) {
+        dismissNotice()
+        let y = screen.frame.minY + Self.bottomInset + (panel?.frame.height ?? 0) + Space.md
+        noticePanel = installPanel(feedback, on: screen, offersUndo: false, y: y)
+        AccessibilityNotification.Announcement(feedback.message).post()
+        let visibleFor = holdTime ?? (feedback.action == nil ? Self.holdTime : Self.holdTime * 2)
+        noticeTimeout = Task { [weak self] in
+            do {
+                try await Task.sleep(for: visibleFor)
+                self?.dismissNotice()
+            } catch is CancellationError {
+                return
+            } catch {
+                Log.app.warning("Could not wait to dismiss the action HUD.")
+                self?.dismissNotice()
+            }
+        }
+    }
+
+    private func dismissNotice() {
+        noticeTimeout?.cancel()
+        noticeTimeout = nil
+        guard let noticePanel else { return }
+        self.noticePanel = nil
+        noticePanel.ignoresMouseEvents = true
+        let reducesMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let duration = reducesMotion ? MotionDuration.instant : MotionDuration.quick
+        let frame = reducesMotion ? nil : noticePanel.frame.offsetBy(dx: 0, dy: -Self.dismissalDistance)
+        YankPanelMotion.fade(noticePanel, to: 0, duration: duration, frame: frame) { noticePanel.orderOut(nil) }
+    }
+
+    private func installPanel(_ feedback: Feedback, on screen: NSScreen, offersUndo: Bool, y: CGFloat) -> NSPanel {
+        let hasControls = offersUndo || feedback.action != nil
         let runUndo: @MainActor () -> Void = { [weak self] in self?.performUndo() }
         let host = YankActionHUDHost(rootView: YankActionHUDContent(
             message: feedback.message, swatch: feedback.swatch,
             countUp: feedback.countUp,
-            undo: hasUndo ? runUndo : nil,
+            undo: offersUndo ? runUndo : nil,
             action: feedback.action.map { action in
-                .init(title: action.title, run: { [weak self] in
-                    self?.dismiss()
+                Feedback.Action(title: action.title, run: { [weak self] in
+                    guard let self else { return }
+                    if offersUndo || !self.hasPendingUndo { self.dismiss() }
+                    else { self.dismissNotice() }
                     action.run()
                 })
             }
@@ -300,8 +389,8 @@ final class YankActionHUD {
         host.wantsLayer = true
         panel.contentView = host
         let size = host.fittingSize
-        panel.setFrame(CGRect(x: screen.frame.midX - size.width / 2, y: screen.frame.minY + Self.bottomInset,
-                              width: size.width, height: size.height), display: false)
+        panel.setFrame(CGRect(x: screen.frame.midX - size.width / 2, y: y, width: size.width, height: size.height),
+                       display: false)
         panel.alphaValue = 0
         panel.orderFrontRegardless()
         let reducesMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -316,39 +405,7 @@ final class YankActionHUD {
             layer.add(spring, forKey: Self.openingAnimationKey)
         }
         YankPanelMotion.fade(panel, to: 1, duration: duration)
-        self.panel = panel
-        let announcement = !hasUndo ? feedback.message
-            : "\(feedback.message). Use the Undo button, or press Command Z to undo in a Yank window."
-        AccessibilityNotification.Announcement(announcement).post()
-        let holdTime = holdTime ?? (feedback.action == nil ? Self.holdTime : Self.holdTime * 2)
-        timeout = Task { [weak self] in
-            do {
-                try await Task.sleep(for: holdTime)
-                self?.dismiss()
-            } catch is CancellationError {
-                return
-            } catch {
-                Log.app.warning("Could not wait to dismiss the action HUD.")
-                self?.dismiss()
-            }
-        }
-    }
-
-    func dismiss() {
-        if Self.active === self { Self.active = nil }
-        timeout?.cancel()
-        timeout = nil
-        if let undoMonitor { NSEvent.removeMonitor(undoMonitor) }
-        undoMonitor = nil
-        undo = nil
-        asyncUndo = nil
-        guard let panel else { return }
-        self.panel = nil
-        panel.ignoresMouseEvents = true
-        let reducesMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        let duration = reducesMotion ? MotionDuration.instant : MotionDuration.quick
-        let frame = reducesMotion ? nil : panel.frame.offsetBy(dx: 0, dy: -Self.dismissalDistance)
-        YankPanelMotion.fade(panel, to: 0, duration: duration, frame: frame) { panel.orderOut(nil) }
+        return panel
     }
 
     private func performUndo() {
@@ -418,7 +475,7 @@ private struct YankActionHUDContent: View {
 
     @ViewBuilder
     private var messageLabel: some View {
-        if let countUp, !reduceMotion, countUp.target > 0 {
+        if let countUp, undo == nil, action == nil, !reduceMotion, countUp.target > 0 {
             let suffix = displayedCount == 1 ? countUp.singularSuffix : countUp.pluralSuffix
             ZStack(alignment: .leading) {
                 Text(message)
@@ -456,8 +513,8 @@ private struct YankActionHUDContent: View {
         } else {
             Text(message)
                 .font(.system(size: TypeScale.body))
-                .lineLimit(1)
-                .truncationMode(.middle)
+                .lineLimit(undo != nil || action != nil ? 2 : 1)
+                .truncationMode(undo != nil || action != nil ? .tail : .middle)
                 .frame(maxWidth: Self.textWidth)
         }
     }
@@ -488,7 +545,8 @@ private struct YankActionHUDContent: View {
         .fixedSize()
         .padding(.leading, Space.xl)
         .padding(.trailing, Space.lg)
-        .frame(height: Self.height)
+        .padding(.vertical, Space.xs)
+        .frame(minHeight: Self.height)
         .foregroundStyle(reduceTransparency ? Color.primary : Color.white)
         .modifier(YankPanelMaterial(radius: Self.height / 2))
     }

@@ -3,13 +3,17 @@
 
 import { Component, OnDestroy, OnInit, ViewEncapsulation, inject, signal } from '@angular/core';
 import { ActivatedRoute } from '@angular/router';
+import { Subscription } from 'rxjs';
 import { base64UrlDecode, base64UrlEncode, hexDecode, utf8Encode } from '../crypto/bytes';
 import { ShareKind, SharePayload, openShare } from '../crypto/protocol';
 import { formatByteSize } from '../models/sync.models';
+import { ClipboardService } from '../services/clipboard.service';
 import { ServerConfigService, parseServerOrigin } from '../services/server-config.service';
-import { SyncApiService } from '../services/sync-api.service';
+import { ApiError, SyncApiService } from '../services/sync-api.service';
 
-type ShareViewState = 'loading' | 'gate' | 'content' | 'expired';
+type ShareViewState = 'loading' | 'gate' | 'content' | 'invalid' | 'expired' | 'error' | 'open-uncertain';
+
+const millisecondsPerSecond = 1000;
 
 interface ParsedShareTarget {
   readonly serverOrigin: string;
@@ -75,7 +79,7 @@ function parseShareFragment(rawHash: string, fallbackServerOrigin: string | null
     <div class="share-page">
       @if (state() === 'loading') {
         <main class="share-main centered" aria-label="Loading share">
-          <p class="expired-note">Loading…</p>
+          <p class="expired-note">Loading shared clip…</p>
         </main>
       } @else if (state() === 'gate') {
         <main class="share-main centered" aria-label="One-time share">
@@ -85,7 +89,8 @@ function parseShareFragment(rawHash: string, fallbackServerOrigin: string | null
               <circle cx="8" cy="8" r="1.8" />
             </svg>
           </span>
-          <h1 class="expired-title">This link works once.</h1>
+          <h1 class="expired-title">This link works once</h1>
+          <p class="expired-note">{{ oneTimeGateNote() }}</p>
           <div class="gate-action">
             <button type="button" class="btn primary" [disabled]="opening()" (click)="openOneTime()">
               {{ opening() ? 'Opening…' : 'Open' }}
@@ -107,7 +112,7 @@ function parseShareFragment(rawHash: string, fallbackServerOrigin: string | null
                   <circle cx="8" cy="8" r="5.5" />
                   <path d="M8 5v3.2l2 1.3" />
                 </svg>
-                <span>{{ expiryText() }}</span>
+                <span>{{ expiryDisplay() }}</span>
               }
             </span>
             @if (item.kind === 'image') {
@@ -121,6 +126,10 @@ function parseShareFragment(rawHash: string, fallbackServerOrigin: string | null
             }
           </div>
 
+          @if (copyError(); as err) {
+            <p class="error-text auth-error" role="alert">{{ err }}</p>
+          }
+
           @if (item.kind === 'image' && imageUrl()) {
             <div class="share-image-card">
               <img [src]="imageUrl()!" [alt]="item.name ?? 'Shared image'" (load)="onImageLoad($event)" />
@@ -131,13 +140,52 @@ function parseShareFragment(rawHash: string, fallbackServerOrigin: string | null
             </div>
           } @else if (item.kind === 'tool') {
             <h1 class="share-tool-title">{{ item.name }}</h1>
-            <p class="share-tool-meta">Touches · {{ touchText(item.touches) }}</p>
+            <p class="share-tool-meta">Uses · {{ touchText(item.touches) }}</p>
             <pre class="share-tool-code">{{ item.entry }}</pre>
           } @else {
             <div class="share-card">
               <p class="share-text">{{ item.text ?? '' }}</p>
             </div>
           }
+        </main>
+      } @else if (state() === 'invalid') {
+        <main class="share-main centered" aria-label="Invalid share link">
+          <span class="expired-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="8" cy="8" r="6" />
+              <path d="M8 5v3.5m0 2.5h.01" />
+            </svg>
+          </span>
+          <h1 class="expired-title">This share link is invalid</h1>
+          <p class="expired-note">Check that you copied the full link, or ask the sender for a new one.</p>
+        </main>
+      } @else if (state() === 'error') {
+        <main class="share-main centered" aria-label="Share load failed">
+          <span class="expired-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="8" cy="8" r="6" />
+              <path d="M8 5v3.5m0 2.5h.01" />
+            </svg>
+          </span>
+          <h1 class="expired-title">Could not load this share</h1>
+          <p class="expired-note">Could not reach the sync server. Check your connection and try again.</p>
+          <div class="gate-action">
+            <button type="button" class="btn primary" (click)="retryLoad()">Try again</button>
+          </div>
+        </main>
+      } @else if (state() === 'open-uncertain') {
+        <main class="share-main centered" aria-label="Share status uncertain">
+          <span class="expired-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="8" cy="8" r="6" />
+              <path d="M8 5v3.5m0 2.5h.01" />
+            </svg>
+          </span>
+          <h1 class="expired-title">Could not confirm if this link opened</h1>
+          <p class="expired-note">The connection was interrupted while opening this one-time link. It may already be used.</p>
+          <div class="gate-action">
+            <button type="button" class="btn primary" (click)="retryLoad()">Check link status</button>
+          </div>
         </main>
       } @else {
         <main class="share-main centered" aria-label="Share unavailable">
@@ -160,12 +208,14 @@ function parseShareFragment(rawHash: string, fallbackServerOrigin: string | null
         </svg>
         <span>Shared with <span class="wordmark-inline">Yank<span class="dot">.</span></span></span>
       </footer>
+      <span class="sr-only" role="status" aria-live="polite">{{ announcement() }}</span>
     </div>
   `,
 })
 export class ShareComponent implements OnInit, OnDestroy {
   private readonly route = inject(ActivatedRoute);
   private readonly api = inject(SyncApiService);
+  private readonly clipboard = inject(ClipboardService);
   private readonly serverConfig = inject(ServerConfigService);
 
   readonly state = signal<ShareViewState>('loading');
@@ -177,36 +227,71 @@ export class ShareComponent implements OnInit, OnDestroy {
   readonly imageDimensions = signal<{ readonly width: number; readonly height: number } | null>(null);
   readonly imageSizeBytes = signal(0);
   readonly copied = signal(false);
+  readonly copyError = signal<string | null>(null);
+  readonly announcement = signal('');
 
   private shareServerOrigin = '';
   private shareIdHex = '';
   private shareIdBytes: Uint8Array<ArrayBuffer> | null = null;
   private shareKeyBytes: Uint8Array<ArrayBuffer> | null = null;
+  private loadGeneration = 0;
+  private lastLoadedLocation = '';
+  private urlSub: Subscription | null = null;
+  private readonly hashListener = () => {
+    this.reloadIfLocationChanged();
+  };
 
   ngOnInit(): void {
-    void this.loadShare();
+    this.urlSub = this.route.url.subscribe(() => {
+      this.reloadIfLocationChanged();
+    });
+    window.addEventListener('hashchange', this.hashListener);
   }
 
   ngOnDestroy(): void {
-    const url = this.imageUrl();
-    if (url) {
-      URL.revokeObjectURL(url);
-    }
-    this.shareKeyBytes?.fill(0);
+    this.loadGeneration += 1;
+    this.urlSub?.unsubscribe();
+    window.removeEventListener('hashchange', this.hashListener);
+    this.clearLoadedState();
   }
 
-  expiryText(): string {
-    const remainingSec = Math.max(0, this.expiresAt() - Math.floor(Date.now() / 1000));
+  retryLoad(): void {
+    this.lastLoadedLocation = '';
+    void this.loadShare();
+  }
+
+  oneTimeGateNote(): string {
+    const expiry = this.expiryDisplay();
+    if (!expiry) {
+      return 'Opens once.';
+    }
+    const lower = expiry.charAt(0).toLowerCase() + expiry.slice(1);
+    return `Opens once · ${lower}`;
+  }
+
+  expiryDisplay(): string {
+    const exp = this.expiresAt();
+    if (!Number.isFinite(exp) || exp <= 0) {
+      return '';
+    }
+    const remainingSec = Math.max(0, exp - Math.floor(Date.now() / millisecondsPerSecond));
+    let relative: string;
     if (remainingSec < 3600) {
       const mins = Math.max(1, Math.ceil(remainingSec / 60));
-      return mins === 1 ? 'Expires in 1 minute' : `Expires in ${mins} minutes`;
-    }
-    if (remainingSec < 48 * 3600) {
+      relative = mins === 1 ? 'Expires in 1 minute' : `Expires in ${mins} minutes`;
+    } else if (remainingSec < 48 * 3600) {
       const hours = Math.max(1, Math.round(remainingSec / 3600));
-      return hours === 1 ? 'Expires in 1 hour' : `Expires in ${hours} hours`;
+      relative = hours === 1 ? 'Expires in 1 hour' : `Expires in ${hours} hours`;
+    } else {
+      const days = Math.max(1, Math.round(remainingSec / 86400));
+      relative = days === 1 ? 'Expires in 1 day' : `Expires in ${days} days`;
     }
-    const days = Math.max(1, Math.round(remainingSec / 86400));
-    return days === 1 ? 'Expires in 1 day' : `Expires in ${days} days`;
+    const date = new Date(exp * millisecondsPerSecond);
+    if (Number.isNaN(date.getTime())) {
+      return relative;
+    }
+    const exact = date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+    return `${relative} (${exact})`;
   }
 
   shareLabel(kind: ShareKind): string {
@@ -248,14 +333,27 @@ export class ShareComponent implements OnInit, OnDestroy {
     if (this.opening() || !this.shareServerOrigin || !this.shareIdBytes || !this.shareKeyBytes) {
       return;
     }
+    const gen = this.loadGeneration;
     this.opening.set(true);
     try {
       const ciphertextB64 = await this.api.openPublicShare(this.shareServerOrigin, this.shareIdHex);
-      await this.revealCiphertext(ciphertextB64);
-    } catch {
-      this.state.set('expired');
+      if (gen !== this.loadGeneration) {
+        return;
+      }
+      await this.revealCiphertext(ciphertextB64, gen);
+    } catch (err) {
+      if (gen !== this.loadGeneration) {
+        return;
+      }
+      if (err instanceof ApiError && (err.status === 404 || err.status === 410)) {
+        this.state.set('expired');
+      } else {
+        this.state.set('open-uncertain');
+      }
     } finally {
-      this.opening.set(false);
+      if (gen === this.loadGeneration) {
+        this.opening.set(false);
+      }
     }
   }
 
@@ -264,12 +362,15 @@ export class ShareComponent implements OnInit, OnDestroy {
     if (text === undefined) {
       return;
     }
-    try {
-      await navigator.clipboard.writeText(text);
+    this.copyError.set(null);
+    const result = await this.clipboard.copyText(text);
+    if (result.ok) {
       this.copied.set(true);
+      this.announcement.set('Copied');
       setTimeout(() => this.copied.set(false), 1500);
-    } catch (err) {
-      console.warn('Could not copy the shared text.', err);
+    } else {
+      this.copied.set(false);
+      this.copyError.set(result.message);
     }
   }
 
@@ -283,6 +384,39 @@ export class ShareComponent implements OnInit, OnDestroy {
     anchor.href = url;
     anchor.download = item.name ?? 'shared-image.png';
     anchor.click();
+  }
+
+  private reloadIfLocationChanged(): void {
+    const target = this.resolveTarget();
+    const current = target
+      ? `${target.serverOrigin}|${target.idHex}|${target.keyFragment}`
+      : `invalid:${window.location.pathname}${window.location.hash}`;
+    if (current === this.lastLoadedLocation) {
+      return;
+    }
+    this.lastLoadedLocation = current;
+    void this.loadShare();
+  }
+
+  private clearLoadedState(): void {
+    const url = this.imageUrl();
+    if (url) {
+      URL.revokeObjectURL(url);
+    }
+    this.shareKeyBytes?.fill(0);
+    this.shareKeyBytes = null;
+    this.shareIdBytes = null;
+    this.shareServerOrigin = '';
+    this.shareIdHex = '';
+    this.payload.set(null);
+    this.imageUrl.set(null);
+    this.imageDimensions.set(null);
+    this.imageSizeBytes.set(0);
+    this.oneView.set(false);
+    this.expiresAt.set(0);
+    this.opening.set(false);
+    this.copied.set(false);
+    this.copyError.set(null);
   }
 
   private toolPayload(item: SharePayload): string {
@@ -307,9 +441,13 @@ export class ShareComponent implements OnInit, OnDestroy {
   }
 
   private async loadShare(): Promise<void> {
+    const gen = ++this.loadGeneration;
+    this.clearLoadedState();
+    this.state.set('loading');
+
     const target = this.resolveTarget();
     if (!target) {
-      this.state.set('expired');
+      this.state.set('invalid');
       return;
     }
     try {
@@ -318,17 +456,20 @@ export class ShareComponent implements OnInit, OnDestroy {
       this.shareIdBytes = hexDecode(target.idHex);
       const key = base64UrlDecode(target.keyFragment);
       if (key.byteLength !== 32) {
-        this.state.set('expired');
+        this.state.set('invalid');
         return;
       }
       this.shareKeyBytes = key;
     } catch {
-      this.state.set('expired');
+      this.state.set('invalid');
       return;
     }
 
     try {
       const info = await this.api.getPublicShare(this.shareServerOrigin, this.shareIdHex);
+      if (gen !== this.loadGeneration) {
+        return;
+      }
       this.oneView.set(info.oneView);
       this.expiresAt.set(info.expiresAt);
       if (info.oneView) {
@@ -339,9 +480,16 @@ export class ShareComponent implements OnInit, OnDestroy {
         this.state.set('expired');
         return;
       }
-      await this.revealCiphertext(info.ciphertext);
-    } catch {
-      this.state.set('expired');
+      await this.revealCiphertext(info.ciphertext, gen);
+    } catch (err) {
+      if (gen !== this.loadGeneration) {
+        return;
+      }
+      if (err instanceof ApiError && (err.status === 404 || err.status === 410)) {
+        this.state.set('expired');
+      } else {
+        this.state.set('error');
+      }
     }
   }
 
@@ -359,16 +507,27 @@ export class ShareComponent implements OnInit, OnDestroy {
     return null;
   }
 
-  private async revealCiphertext(ciphertextB64: string): Promise<void> {
+  private async revealCiphertext(ciphertextB64: string, gen: number): Promise<void> {
     if (!this.shareIdBytes || !this.shareKeyBytes) {
-      this.state.set('expired');
+      this.state.set('invalid');
       return;
     }
-    const ct = base64UrlDecode(ciphertextB64);
-    const opened = await openShare(ct, this.shareIdBytes, this.shareKeyBytes);
+    let opened: SharePayload;
+    try {
+      const ct = base64UrlDecode(ciphertextB64);
+      opened = await openShare(ct, this.shareIdBytes, this.shareKeyBytes);
+    } catch {
+      if (gen === this.loadGeneration) {
+        this.state.set('invalid');
+      }
+      return;
+    }
+    if (gen !== this.loadGeneration) {
+      return;
+    }
     if (opened.kind === 'image') {
       if (!opened.data) {
-        this.state.set('expired');
+        this.state.set('invalid');
         return;
       }
       const bytes = base64UrlDecode(opened.data);

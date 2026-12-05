@@ -98,6 +98,47 @@ export class SyncApiService {
     return res.position;
   }
 
+  async prepareKeepalivePutRecord(
+    auth: AccountAuth,
+    collection: string,
+    id: string,
+    writeSalt: Uint8Array,
+    ciphertext: Uint8Array,
+    basedOnPosition: number
+  ): Promise<() => void> {
+    const origin = this.assertBoundOrigin(auth.serverOrigin);
+    const path = `/v1/records/${collection}/${id}`;
+    const token = await this.tokenOrMoved(origin, auth.accountId, null, 'use');
+    const proof = await this.grants.proofFor(origin, 'PUT', path, token);
+    const headers: Record<string, string> = {
+      'Authorization': `DPoP ${token}`,
+      'DPoP': proof,
+      'Yank-Salt': base64UrlEncode(writeSalt),
+      'Content-Type': 'application/octet-stream',
+      'If-Match': `"${basedOnPosition}"`,
+    };
+    const oidcToken = this.oidc.currentToken(origin);
+    if (oidcToken) {
+      headers['Yank-OIDC'] = oidcToken;
+    }
+    const body = toBuffer(ciphertext);
+    const url = `${origin}${path}`;
+    return () => {
+      void fetch(url, {
+        method: 'PUT',
+        headers,
+        body,
+        keepalive: true,
+        credentials: 'omit',
+        cache: 'no-store',
+        referrerPolicy: 'no-referrer',
+        redirect: 'error',
+      }).catch((err) => {
+        console.warn('Could not flush pending clip deletion on tab close.', err);
+      });
+    };
+  }
+
   async getChanges(auth: AccountAuth, after: number, waitSeconds: number, signal?: AbortSignal): Promise<ChangePage> {
     const params = new URLSearchParams({
       after: String(after),

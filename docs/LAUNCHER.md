@@ -1,14 +1,14 @@
 # Yank launcher for Mac
 
 Choose **Open Yank** from the Yank menu bar menu. To use a global shortcut, open
-**Tools → Launcher → Shortcut**, then choose **Record** and press your
+**Settings → General → Open launcher**, then choose **Record** and press your
 chosen keys. The launcher starts without a shortcut. **⇧⌘V** opens the clipboard picker
 by default.
 
 ## Search and commands
 
 With an empty search, Yank shows recent suggestions, pinned items, commands, and installed apps.
-Open Shelf to get back to dropped items, press the Yank key twice to act on selected text, and use Clipboard settings to control Smart paste and how long private clips stay available.
+Open Shelf to get back to dropped items, press the launcher shortcut twice to act on selected text, and use Clipboard settings to control Smart paste and how long private clips stay available.
 
 Start in **All** to open an app or a Spotlight-indexed file, or to find a command by name.
 Yank searches installed apps in standard Applications folders and includes Finder. File
@@ -29,7 +29,7 @@ regular quicklink. A quicklink containing `{query}` asks what to search for firs
 | `timer` | Cancels the selected running timer. Timers end when Yank quits. Allow notifications to see an alert when a timer finishes. |
 | `meeting`, `next meeting`, or `calendar` | Joins a meeting if Yank finds a meeting link, or opens the event in Calendar. On first use, choose **Allow Calendar access**. |
 | `remind title` | Adds a reminder to your default list. Include a date or time if you want Yank to try to set a due date. |
-| `ask question` | Sends the question to the AI provider selected in **Assistant**. When the answer is ready, Return pastes it and **Copy** in the actions list copies it. |
+| `ask question` | Sends the question to the AI provider selected in **Settings → Launcher → AI**. When the answer is ready, Return pastes it and **Copy** in the actions list copies it. |
 | `tr text` or `translate text` | Translates on your Mac using the language in **Settings › Launcher › Translate to**. Return pastes the result and **⌘↵** copies it. Requires macOS 15 or later. |
 | `uuid` or `uuid 3` | Copies one UUID or the requested number, up to 100. |
 | `base64 text` or `base64d value` | Copies Base64-encoded text or the decoded UTF-8 text. |
@@ -50,20 +50,20 @@ You can also search by these command names.
 
 | Command | What Return does |
 | --- | --- |
-| **Clipboard History**, **Quick Picker**, **Settings** | Opens Clipboard History, Quick Picker, or the Yank home. |
+| **Clipboard history**, **Settings** | Opens clipboard history or Settings. |
 | **Paste Stack** | Pastes the first clip you queued with **Add to Paste Stack**. Use your Paste Sequence shortcut for the rest. |
 | **Quit** followed by an app name | Quits the selected app. **Force Quit** is available in its actions and requires a second Return. |
 | **Switch to** followed by a window title | Switches to the selected window. Requires Accessibility. |
-| **Left Half**, **Right Half**, **Top Half**, **Bottom Half**, **Top Left**, **Top Right**, **Bottom Left**, **Bottom Right**, **Maximize**, **Center**, **Next Display** | Moves or resizes the front window of the app you were using. Requires Accessibility. |
-| **Grab Text** | Drag around text on the screen under the pointer to copy it into Clipboard History. Escape cancels. Allow Screen Recording when macOS asks. |
-| **Pick Colour** | Opens the macOS eyedropper. The picked hex colour is copied and saved in Clipboard History. Use **⌘K** for RGB, HSL, SwiftUI or CSS formats on the command or a saved colour. |
+| **Left half**, **Right half**, **Top half**, **Bottom half**, **Top left**, **Top right**, **Bottom left**, **Bottom right**, **Maximize**, **Center**, **Next display** | Moves or resizes the front window of the app you were using. Requires Accessibility. |
+| **Grab text** | Drag around text on the screen under the pointer to copy it into Clipboard History. Escape cancels. Allow Screen Recording when macOS asks. |
+| **Pick colour** | Opens the macOS eyedropper. The picked hex colour is copied and saved in Clipboard History. Use **⌘K** for RGB, HSL, SwiftUI or CSS formats on the command or a saved colour. |
 | **Translate** | Translates the selected text in the previous app. On a clip, choose **⌘K › Translate**. The target defaults to your system language, and macOS prompts for missing language packs. Reading the previous app’s selection requires Accessibility. |
 | **Fix**, **Change tone…**, **Draft replies** | Fixes spelling and grammar in place with Undo, rewrites the selection in a chosen tone, or drafts three replies in your voice from recent message clips; also available in selection mode, and translating to Dutch or languages marked under **Settings › Launcher › I’m learning** underlines words above B1 with meanings on hover or arrow keys. |
-| **Keep Awake for 1 hour**, **Keep Awake for 3 hours**, **Keep Awake until turned off** | Keeps the display awake and shows the time remaining beside the menu bar icon. Choose **Allow Sleep** in Yank or the menu bar menu to end it early. |
+| **Keep awake for 1 hour**, **Keep awake for 3 hours**, **Keep awake until turned off** | Keeps the display awake and shows the time remaining beside the menu bar icon. Choose **Allow sleep** in Yank or the menu bar menu to end it early. |
 | **Sleep**, **Sleep Displays**, **Mute**, **Unmute**, **Volume Up**, **Volume Down**, **Eject All Disks** | Runs the selected system command. Audio support depends on your output device. |
 | **Restart**, **Shut Down**, **Log Out**, **Empty Trash** | Asks for a second Return to confirm. macOS may ask for Automation access for Finder or System Events. |
 
-The four tools are on by default under **Settings › Launcher**. To assign a key that runs a command from the launcher, select the command and choose **⌘K › Give it a key…**.
+The four tools are on by default under **Settings › Launcher**. To assign a key that runs a command from the launcher, select the command and choose **⌘K → Set shortcut…**.
 
 ## Do things
 
@@ -76,7 +76,7 @@ provider. Use `{clipboard}` to include your latest saved text clip if it can be
 sent off this Mac.
 
 Review each step and choose **Run**. Steps marked **Needs OK** require
-**Allow and Run**. The card shows which files, folders, apps or earlier results
+**Allow and run**. The card shows which files, folders, apps or earlier results
 each step uses. Yank can open apps, search and move files, move files to Trash,
 copy text, read text from images, add reminders, translate, run Shortcuts and
 search the web.
@@ -112,7 +112,7 @@ The note is plain text, with the first line set in medium weight. It is saved in
 | **↑** or **↓** | Moves through results or the open action list. |
 | **←** or **→** | Moves across tiles when the search caret is at the corresponding end of the field, or directly through emoji tiles. |
 | **Return** | Runs the selected result's main action or the selected action in its action list. |
-| **⌘1**, **⌘2**, **⌘3**, **⌘4** | Switches to **All**, **Clips**, **Snippets**, or **Quicklinks**, respectively. |
+| **⌘1**–**⌘9** | Runs the numbered result when its shortcut is shown. Use the search scope picker for **All**, **Clips**, **Snippets**, or **Quicklinks**. |
 | **⌘K** | Shows actions for the selected result. |
 | **⌘Return**, **⌘C**, **⌥⌘C** | Runs **Show in Finder**, **Copy**, or **Copy Path**, respectively, when the action list is open and the action is available. |
 | **Tab** | Starts a query for the selected quicklink if its address contains `{query}`. Return also starts the query. Press Return again with a query to open the resulting address. |
@@ -124,19 +124,17 @@ The note is plain text, with the first line set in medium weight. It is saved in
 | **⌘Return** in the editor | Saves. **Tab** and **⇧Tab** move between fields. |
 | **Escape** | Cancels a confirmation, closes actions, cancels editing, or leaves the AI result, quicklink query, or current view. In **All**, it closes the launcher. |
 
-In **Tools → Launcher → Layout**, choose **Rows** for a list, **Split** for a
-list beside a preview, or **Tiles** for a grid. This applies to **Clips**, **Snippets**, and
-**Quicklinks**. **All** normally uses rows and emoji search uses its own grid.
+The Mac clipboard history window has **List** (**⌥⌘1**) and **Images** (**⌥⌘2**) layouts. Use **Show all** (**⌘O**) to expand the same window.
 
 ## Clip actions, aliases, and snippets
 
-Open a clip's actions with **⌘K**. Use **Open Source** if Yank saved the location. You can
-also press **⌘O** in Clipboard History. Yank opens saved pages and documents and reveals
+Open a clip's actions with **⌘K**. Use **Open Source** if Yank saved the location.
+Yank opens saved pages and documents and reveals
 executable files in Finder. **Save as Snippet** keeps the clip's text for reuse. Eligible clips
 and snippets offer paste actions for letter case, trimming, one line, URL encoding or
 decoding, and JSON. Clips with formatting can also offer **Paste as Plain Text**.
 
-Choose **Set Alias** in the action list of a supported result. Use one word and choose an
+Choose **Set alias…** in the action list of a supported result. Use one word and choose an
 alias that no other available command uses. Type it to find that result directly. Clearing
 the alias removes it. Aliases stay on this Mac. A snippet has its own **Keyword** field.
 
@@ -168,7 +166,7 @@ launcher commands need the main window.
 
 ## Optional integrations
 
-The following tools are on by default. Open each from **Tools** in the Yank home to find its switch.
+Find integration switches under **Settings → Launcher**.
 Apple Shortcuts and browser tabs can ask for Automation access when you open the launcher
 with the switch on. Calendar and Reminders ask when you choose the relevant result.
 
@@ -186,7 +184,8 @@ Opera, and Helium. For bookmarks, Yank looks for the Default profile and Profile
 Profile 9. Switching tabs requires a browser version that exposes the controls Yank uses.
 The full set of browser integrations has yet to be verified on real Macs.
 
-In **Assistant** in the Yank home, choose **Off** (the default), **On this Mac**, or **Your own service**.
+In **Settings → Launcher → AI**, choose **Off** (the default), **On this Mac**, or **Your own service**.
+Choose **Fix** or **Change tone…** to set up an AI provider the first time you use a writing command.
 The Mac model needs Apple Intelligence enabled and ready on a supported Mac with macOS 26 or
 later. For your own service, enter the **Base address** and **Model name** for a Chat
 Completions API. For a remote address, use HTTPS and enter an **API key**. A local loopback
@@ -194,7 +193,7 @@ address can use HTTP with no key.
 The key is kept in the Keychain on this Mac. **Remove Saved API Keys** deletes every key Yank has saved.
 
 With an AI provider enabled, select text in another app before opening the launcher to see
-**Selected Text**, or choose a rewrite action from an eligible clip's actions. The actions
+**Selected text**, or choose a rewrite action from an eligible clip's actions. The actions
 are **Fix Spelling and Grammar**, **Rewrite Shorter**, **Summarise**, and
 **Translate to English**. Yank needs Accessibility to read selected text and respects your
 app exclusions. See the [Privacy Policy](../PRIVACY.md#on-device-intelligence-and-ocr) for

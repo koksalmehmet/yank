@@ -15,6 +15,8 @@ struct SettingsView: View {
     @State private var historyLimitConfirmation = HistoryLimitConfirmation()
     @State private var retentionConfirmation = RetentionConfirmation()
     @State private var wordmarkPulse = 0
+    @State private var settingsSearch = ""
+    @State private var showLockUnavailable = false
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -29,16 +31,21 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                generalSection
-                privacySection
-                syncSection
-                if let syncRuntime {
-                    librarySection(syncRuntime)
+                if showsAnySettings {
+                    if shows(Self.generalKeywords) { generalSection }
+                    if shows(Self.privacyKeywords) { privacySection }
+                    if shows(Self.syncKeywords) { syncSection }
+                    if let syncRuntime, shows(Self.libraryKeywords) {
+                        librarySection(syncRuntime)
+                    }
+                    if shows(Self.historyKeywords) { historySection }
+                    if shows(Self.dataKeywords) { dataSection }
+                    if shows(Self.aboutKeywords) { aboutSection }
+                } else {
+                    ContentUnavailableView.search(text: settingsSearch)
                 }
-                historySection
-                dataSection
-                aboutSection
             }
+            .searchable(text: $settingsSearch, prompt: "Search settings")
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(isPresented: $showSync) {
@@ -71,6 +78,35 @@ struct SettingsView: View {
             syncRuntime?.serverSync?.recoveryKey != nil
                 || syncRuntime?.serverSync?.keyChange != nil
         )
+        .alert("Lock Yank", isPresented: $showLockUnavailable) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Set a passcode in Settings to unlock Yank.")
+        }
+    }
+
+    private static let generalKeywords = "General Accent colour Haptics Clipboard access Ask Next Time Check When Yank Opens Only When I Ask Pause capture Set up keyboard & capture"
+    private static let privacyKeywords = "Privacy Lock Yank Require after"
+    private static let syncKeywords = "Sync Off iCloud Your server"
+    private static let libraryKeywords = "Snippets & Quicklinks Snippets Quicklinks Launcher library"
+    private static let historyKeywords = "History Clipboard Keep limit Auto-delete Spotlight Indexing"
+    private static let dataKeywords = "Data Include History in Device Backups Clear History backup"
+    private static let aboutKeywords = "About version GitHub Privacy Policy Report an Issue"
+
+    private func shows(_ keywords: String) -> Bool {
+        let query = settingsSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return true }
+        return keywords.localizedStandardContains(query)
+    }
+
+    private var showsAnySettings: Bool {
+        shows(Self.generalKeywords)
+            || shows(Self.privacyKeywords)
+            || shows(Self.syncKeywords)
+            || (syncRuntime != nil && shows(Self.libraryKeywords))
+            || shows(Self.historyKeywords)
+            || shows(Self.dataKeywords)
+            || shows(Self.aboutKeywords)
     }
 
     // MARK: - General
@@ -82,7 +118,10 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: Space.sm) {
                 Text("Accent")
                     .font(.yank(.body))
-                HStack(spacing: 0) {
+                LazyVGrid(
+                    columns: [GridItem(.adaptive(minimum: ControlTarget.touch), spacing: Space.xs)],
+                    spacing: Space.xs
+                ) {
                     ForEach(AppTheme.allCases) { theme in
                         accentSwatch(theme)
                     }
@@ -113,6 +152,14 @@ struct SettingsView: View {
             }
             .disabled(settings.storageUnavailable)
 
+            Toggle("Pause capture", isOn: Binding(
+                get: { settings.foregroundCaptureMode == .explicitOnly },
+                set: { enabled in
+                    settings.setForegroundCaptureMode(enabled ? .explicitOnly : .automatic)
+                }
+            ))
+            .disabled(settings.storageUnavailable)
+
             if let onReviewSetup {
                 Button("Set up keyboard & capture") {
                     dismiss()
@@ -138,7 +185,7 @@ struct SettingsView: View {
                         .opacity(selected ? 1 : 0)
                 )
                 .scaleEffect(selected && !reduceMotion ? 1.10 : 1)
-                .frame(maxWidth: .infinity, minHeight: ControlTarget.touch)
+                .frame(minWidth: ControlTarget.touch, maxWidth: .infinity, minHeight: ControlTarget.touch)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -155,6 +202,10 @@ struct SettingsView: View {
                 get: { settings.appLockEnabled },
                 set: { enabled in
                     if enabled {
+                        guard IOSAppLock.shared.deviceAuthenticationIsAvailable() else {
+                            showLockUnavailable = true
+                            return
+                        }
                         settings.appLockEnabled = true
                         if settings.spotlightIndexing {
                             settings.spotlightIndexing = false
@@ -222,13 +273,14 @@ struct SettingsView: View {
     // MARK: - History
 
     private var historySection: some View {
+        Group {
         Section {
             Picker("Keep", selection: Binding(
                 get: { settings.historyLimit },
                 set: { selectHistoryLimit($0) }
             )) {
                 ForEach(HistoryLimit.allCases, id: \.self) { tier in
-                    Text(tier.label).tag(tier)
+                    Text("\(tier.label) · \(tier.subtitle)").tag(tier)
                 }
             }
             .confirmationDialog(
@@ -248,7 +300,13 @@ struct SettingsView: View {
             } message: {
                 Text(SyncCopy.historyLimitReduction(syncEnabled: settings.syncEnabled, serverSync: usesServerSync))
             }
+        } header: {
+            Text("History")
+        } footer: {
+            Text("\(SyncCopy.protectedClips) \(SyncCopy.historyLimitScope(syncEnabled: settings.syncEnabled, serverSync: usesServerSync))")
+        }
 
+        Section {
             Picker("Auto-delete", selection: Binding(
                 get: { settings.retentionMinutes },
                 set: { selectRetentionMinutes($0) }
@@ -281,7 +339,11 @@ struct SettingsView: View {
                     ))
                 }
             }
+        } footer: {
+            Text(SyncCopy.retentionCaption(syncEnabled: settings.syncEnabled, serverSync: usesServerSync))
+        }
 
+        Section {
             Toggle("Spotlight Indexing", isOn: Binding(
                 get: { settings.spotlightIndexing && !settings.appLockEnabled },
                 set: { newValue in
@@ -299,11 +361,11 @@ struct SettingsView: View {
                 }
             ))
             .disabled(settings.appLockEnabled)
-        } header: {
-            Text("History")
         } footer: {
-            let spotlightNote = settings.appLockEnabled ? " Spotlight indexing is off while Lock Yank is on." : ""
-            Text("Keeps up to \(settings.historyLimit.subtitle). \(SyncCopy.historyLimitScope(syncEnabled: settings.syncEnabled, serverSync: usesServerSync)) \(SyncCopy.retentionCaption(syncEnabled: settings.syncEnabled, serverSync: usesServerSync))\(spotlightNote)")
+            if settings.appLockEnabled {
+                Text("Spotlight indexing is off while Lock Yank is on.")
+            }
+        }
         }
         .onChange(of: settings.historyLimit) { _, _ in store.enforceRetentionAndLimit() }
         .onChange(of: settings.retentionMinutes) { _, _ in
@@ -331,7 +393,7 @@ struct SettingsView: View {
                 } message: {
                     Text([
                         usesServerSync
-                            ? "This permanently deletes every clip on this iPhone. Clips this iPhone knows about will also be deleted from other devices as they sync."
+                            ? "This permanently deletes every clip on \(IOSDeviceWords.onThisDevice). Clips \(IOSDeviceWords.onThisDevice) knows about will also be deleted from other devices as they sync."
                             : SyncCopy.clearHistoryMessage(syncEnabled: settings.syncEnabled),
                         HeldClipsNotice.clearWarning(count: store.heldClipCount)
                     ].compactMap { $0 }.joined(separator: " "))

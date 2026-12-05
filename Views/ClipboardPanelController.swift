@@ -149,7 +149,8 @@ final class ClipboardPanelController: NSWindowController, NSWindowDelegate {
         eventMonitor.start(for: window, additionalEvents: .scrollWheel) { [weak self] event in
             self?.handle(event) == true
         } dismiss: { [weak self] in
-            guard let self, !AppLockController.shared.isAuthenticating, shouldDismissOnOutsideClick else { return }
+            guard let self, !hud.contains(NSApp.currentEvent?.window),
+                  !AppLockController.shared.isAuthenticating, shouldDismissOnOutsideClick else { return }
             dismiss()
         }
         DispatchQueue.main.async { [weak self, weak window] in
@@ -634,7 +635,10 @@ final class ClipboardPanelController: NSWindowController, NSWindowDelegate {
         if event.keyCode == kVK_Escape {
             if closeSwipe() { return true }
             if model.showsPreview { dismissPreview() }
-            else { close() }
+            else if !model.query.isEmpty {
+                model.search("")
+                focusFilter()
+            } else { close() }
             return true
         }
         if model.editor != nil || model.isEditingTag { return false }

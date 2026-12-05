@@ -741,6 +741,7 @@ impl Storage {
                 remote_extras_json TEXT,
                 remote_position INTEGER,
                 deleted_at_ms INTEGER,
+                undo_until_ms INTEGER,
                 needs_sync INTEGER NOT NULL DEFAULT 0,
                 account_scope TEXT
             );
@@ -952,29 +953,170 @@ impl Storage {
         Ok(())
     }
 
-    pub fn mark_clip_deleted(&self, id: &str, deleted_at_ms: i64) -> Result<(), rusqlite::Error> {
+    pub fn mark_clip_deleted(
+        &self,
+        id: &str,
+        deleted_at_ms: i64,
+        undo_until_ms: i64,
+    ) -> Result<(), rusqlite::Error> {
         self.conn.execute(
             "UPDATE clips
              SET deleted_at_ms = MAX(?2, modified_at_ms + 1),
                  modified_at_ms = MAX(?2, modified_at_ms + 1),
+                 undo_until_ms = ?3,
                  needs_sync = 1
              WHERE id = ?1",
-            params![id, deleted_at_ms],
+            params![id, deleted_at_ms, undo_until_ms],
         )?;
         Ok(())
     }
 
-    pub fn restore_clip(&self, id: &str) -> Result<(), rusqlite::Error> {
-        let now = now_millis();
-        self.conn.execute(
-            "UPDATE clips
-             SET deleted_at_ms = NULL,
-                 timestamp_ms = MAX(?2, timestamp_ms + 1, COALESCE(deleted_at_ms, 0) + 1),
-                 modified_at_ms = MAX(?2, modified_at_ms + 1, COALESCE(deleted_at_ms, 0) + 1),
-                 needs_sync = 1
-             WHERE id = ?1",
-            params![id, now],
-        )?;
+    pub fn extend_clip_undo_window(
+        &self,
+        ids: &[String],
+        undo_until_ms: i64,
+    ) -> Result<(), rusqlite::Error> {
+        let tx = self.conn.unchecked_transaction()?;
+        for id in ids {
+            tx.execute(
+                "UPDATE clips
+                 SET undo_until_ms = ?2
+                 WHERE id = ?1 AND deleted_at_ms IS NOT NULL",
+                params![id, undo_until_ms],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn restore_clips(&self, snapshots: &[ClipItem]) -> Result<usize, rusqlite::Error> {
+        if snapshots.is_empty() {
+            return Ok(0);
+        }
+        let base_now = now_millis();
+        let mut ordered: Vec<&ClipItem> = snapshots.iter().collect();
+        ordered.sort_by_key(|c| c.timestamp_ms);
+        let tx = self.conn.unchecked_transaction()?;
+        let mut restored = 0usize;
+        for (offset, clip) in ordered.into_iter().enumerate() {
+            let now = base_now.saturating_add(offset as i64);
+            let tags_json = serde_json::to_string(&clip.tags).unwrap_or_else(|_| "[]".to_string());
+            let ai_tags_json =
+                serde_json::to_string(&clip.ai_tags).unwrap_or_else(|_| "[]".to_string());
+            let remote_extras_json = clip
+                .remote_extras
+                .as_ref()
+                .filter(|m| !m.is_empty())
+                .and_then(|m| serde_json::to_string(m).ok());
+            let source_extras_json = clip
+                .source_extras
+                .as_ref()
+                .filter(|m| !m.is_empty())
+                .and_then(|m| serde_json::to_string(m).ok());
+            let image_thumb = thumbnail_for_clip(clip);
+            let changed = tx.execute(
+                "UPDATE clips
+                 SET kind = ?2,
+                     text_content = ?3,
+                     image_bytes = ?4,
+                     image_thumb = ?5,
+                     source_app = ?6,
+                     source_address = ?7,
+                     source_changed_at_ms = ?8,
+                     source_extras_json = ?9,
+                     pinned = ?10,
+                     pinned_at_ms = CASE WHEN ?10 != 0 THEN MAX(?18, ?11) ELSE ?11 END,
+                     bookmarked = ?12,
+                     bookmarked_at_ms = CASE WHEN ?12 != 0 THEN MAX(?18, ?13) ELSE ?13 END,
+                     tags_json = ?14,
+                     tags_at_ms = CASE WHEN ?14 != '[]' THEN MAX(?18, ?15) ELSE ?15 END,
+                     ocr_text = ?16,
+                     search_index = ?17,
+                     ai_tags_json = ?19,
+                     ai_title = ?20,
+                     ai_enriched_at_ms = ?21,
+                     is_truncated = ?22,
+                     original_size_bytes = ?23,
+                     has_rich_content = ?24,
+                     has_rich_file = CASE WHEN remote_files_json IS NOT NULL AND ?25 != 0 THEN 1 ELSE 0 END,
+                     device_origin = ?26,
+                     remote_extras_json = ?27,
+                     deleted_at_ms = NULL,
+                     undo_until_ms = NULL,
+                     timestamp_ms = MAX(?18, timestamp_ms + 1, COALESCE(deleted_at_ms, 0) + 1),
+                     modified_at_ms = MAX(?18, modified_at_ms + 1, COALESCE(deleted_at_ms, 0) + 1),
+                     needs_sync = 1
+                 WHERE id = ?1 AND deleted_at_ms IS NOT NULL",
+                params![
+                    clip.id,
+                    clip.kind.as_str(),
+                    clip.text_content,
+                    clip.image_bytes,
+                    image_thumb,
+                    clip.source_app,
+                    clip.source_address,
+                    clip.source_changed_at_ms,
+                    source_extras_json,
+                    i32::from(clip.pinned),
+                    clip.pinned_at_ms,
+                    i32::from(clip.bookmarked),
+                    clip.bookmarked_at_ms,
+                    tags_json,
+                    clip.tags_at_ms,
+                    clip.ocr_text,
+                    clip.search_index,
+                    now,
+                    ai_tags_json,
+                    clip.ai_title,
+                    clip.ai_enriched_at_ms,
+                    i32::from(clip.is_truncated),
+                    clip.original_size_bytes,
+                    i32::from(clip.has_rich_content),
+                    i32::from(clip.has_rich_file),
+                    clip.device_origin,
+                    remote_extras_json,
+                ],
+            )?;
+            restored += changed;
+        }
+        tx.commit()?;
+        Ok(restored)
+    }
+
+    pub fn commit_deleted_clips(&self, ids: &[String]) -> Result<(), rusqlite::Error> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        for id in ids {
+            tx.execute(
+                "DELETE FROM clips
+                 WHERE id = ?1
+                   AND deleted_at_ms IS NOT NULL
+                   AND remote_position IS NULL
+                   AND (account_scope IS NULL OR account_scope = '')",
+                params![id],
+            )?;
+            tx.execute(
+                "UPDATE clips
+                 SET text_content = NULL,
+                     image_bytes = NULL,
+                     image_thumb = NULL,
+                     source_app = NULL,
+                     source_address = NULL,
+                     ocr_text = NULL,
+                     search_index = NULL,
+                     ai_tags_json = '[]',
+                     ai_title = NULL,
+                     ai_enriched_at_ms = NULL,
+                     has_rich_content = 0,
+                     has_rich_file = 0,
+                     undo_until_ms = NULL
+                 WHERE id = ?1 AND deleted_at_ms IS NOT NULL",
+                params![id],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -1011,6 +1153,7 @@ impl Storage {
                  tags_json = '[]',
                  has_rich_content = 0,
                  has_rich_file = 0,
+                 undo_until_ms = NULL,
                  needs_sync = CASE WHEN ?2 IS NOT NULL OR remote_position IS NOT NULL THEN 1 ELSE 0 END
              WHERE deleted_at_ms IS NULL",
             params![now, active_scope],
@@ -1028,13 +1171,101 @@ impl Storage {
                  search_index = NULL,
                  ai_tags_json = '[]',
                  ai_title = NULL,
-                 ai_enriched_at_ms = NULL
+                 ai_enriched_at_ms = NULL,
+                 undo_until_ms = NULL
              WHERE deleted_at_ms IS NOT NULL",
             [],
         )?;
         tx.commit()?;
         let _ = self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
         Ok(tombstoned)
+    }
+
+    pub fn count_clips_older_than(&self, cutoff_ms: i64) -> Result<usize, rusqlite::Error> {
+        self.conn.query_row(
+            "SELECT COUNT(*)
+             FROM clips
+             WHERE pinned = 0
+               AND bookmarked = 0
+               AND (tags_json IS NULL OR tags_json = '[]' OR tags_json = '')
+               AND deleted_at_ms IS NULL
+               AND timestamp_ms < ?1",
+            params![cutoff_ms],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|n| n.max(0) as usize)
+    }
+
+    pub fn count_clips_exceeding_limit(&self, limit: usize) -> Result<usize, rusqlite::Error> {
+        let total: i64 = self.conn.query_row(
+            "SELECT COUNT(*)
+             FROM clips
+             WHERE pinned = 0
+               AND bookmarked = 0
+               AND (tags_json IS NULL OR tags_json = '[]' OR tags_json = '')
+               AND deleted_at_ms IS NULL",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok((total.max(0) as usize).saturating_sub(limit))
+    }
+
+    pub fn prune_excess_clips(&self, limit: usize) -> Result<usize, rusqlite::Error> {
+        let tx = self.conn.unchecked_transaction()?;
+        let deleted_local = tx.execute(
+            "DELETE FROM clips
+             WHERE pinned = 0
+               AND bookmarked = 0
+               AND (tags_json IS NULL OR tags_json = '[]' OR tags_json = '')
+               AND deleted_at_ms IS NULL
+               AND remote_position IS NULL
+               AND (account_scope IS NULL OR account_scope = '')
+               AND id NOT IN (
+                   SELECT id FROM clips
+                   WHERE pinned = 0
+                     AND bookmarked = 0
+                     AND (tags_json IS NULL OR tags_json = '[]' OR tags_json = '')
+                     AND deleted_at_ms IS NULL
+                   ORDER BY timestamp_ms DESC
+                   LIMIT ?1
+               )",
+            params![limit as i64],
+        )?;
+        let tombstoned_synced = tx.execute(
+            "UPDATE clips
+             SET deleted_at_ms = timestamp_ms,
+                 modified_at_ms = MAX(modified_at_ms, timestamp_ms) + 1,
+                 text_content = NULL,
+                 image_bytes = NULL,
+                 image_thumb = NULL,
+                 source_app = NULL,
+                 source_address = NULL,
+                 ocr_text = NULL,
+                 search_index = NULL,
+                 ai_tags_json = '[]',
+                 ai_title = NULL,
+                 ai_enriched_at_ms = NULL,
+                 has_rich_content = 0,
+                 has_rich_file = 0,
+                 needs_sync = 1
+             WHERE pinned = 0
+               AND bookmarked = 0
+               AND (tags_json IS NULL OR tags_json = '[]' OR tags_json = '')
+               AND deleted_at_ms IS NULL
+               AND (remote_position IS NOT NULL OR (account_scope IS NOT NULL AND account_scope != ''))
+               AND id NOT IN (
+                   SELECT id FROM clips
+                   WHERE pinned = 0
+                     AND bookmarked = 0
+                     AND (tags_json IS NULL OR tags_json = '[]' OR tags_json = '')
+                     AND deleted_at_ms IS NULL
+                   ORDER BY timestamp_ms DESC
+                   LIMIT ?1
+               )",
+            params![limit as i64],
+        )?;
+        tx.commit()?;
+        Ok(deleted_local + tombstoned_synced)
     }
 
     pub fn prune_older_than(&self, cutoff_ms: i64) -> Result<usize, rusqlite::Error> {
@@ -1054,7 +1285,7 @@ impl Storage {
         let tombstoned_synced = tx.execute(
             "UPDATE clips
              SET deleted_at_ms = timestamp_ms,
-                 modified_at_ms = MAX(modified_at_ms, timestamp_ms),
+                 modified_at_ms = MAX(modified_at_ms, timestamp_ms) + 1,
                  text_content = NULL,
                  image_bytes = NULL,
                  image_thumb = NULL,
@@ -1124,17 +1355,19 @@ impl Storage {
             serde_json::to_string(remote_files).ok()
         };
         if was_tombstone {
+            let now = now_millis();
             self.conn.execute(
                 "UPDATE clips
                  SET remote_position = ?2,
                      remote_files_json = NULL,
+                     has_rich_file = 0,
                      account_scope = ?3,
-                     text_content = CASE WHEN deleted_at_ms IS NOT NULL THEN NULL ELSE text_content END,
-                     image_bytes = CASE WHEN deleted_at_ms IS NOT NULL THEN NULL ELSE image_bytes END,
-                     image_thumb = CASE WHEN deleted_at_ms IS NOT NULL THEN NULL ELSE image_thumb END,
+                     text_content = CASE WHEN deleted_at_ms IS NOT NULL AND (undo_until_ms IS NULL OR undo_until_ms <= ?5) THEN NULL ELSE text_content END,
+                     image_bytes = CASE WHEN deleted_at_ms IS NOT NULL AND (undo_until_ms IS NULL OR undo_until_ms <= ?5) THEN NULL ELSE image_bytes END,
+                     image_thumb = CASE WHEN deleted_at_ms IS NOT NULL AND (undo_until_ms IS NULL OR undo_until_ms <= ?5) THEN NULL ELSE image_thumb END,
                      needs_sync = CASE WHEN modified_at_ms = ?4 THEN 0 ELSE needs_sync END
                  WHERE id = ?1",
-                params![clip_id, remote_position as i64, account_scope, uploaded_modified_at_ms],
+                params![clip_id, remote_position as i64, account_scope, uploaded_modified_at_ms, now],
             )?;
         } else {
             self.conn.execute(
@@ -1583,6 +1816,7 @@ fn migrate_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
         ("account_scope", "ALTER TABLE clips ADD COLUMN account_scope TEXT"),
         ("source_extras_json", "ALTER TABLE clips ADD COLUMN source_extras_json TEXT"),
         ("image_thumb", "ALTER TABLE clips ADD COLUMN image_thumb BLOB"),
+        ("undo_until_ms", "ALTER TABLE clips ADD COLUMN undo_until_ms INTEGER"),
     ];
     let mut added_clocks = false;
     for (col, sql) in clip_migrations {
@@ -1744,9 +1978,21 @@ fn upsert_clip_exec(conn: &Connection, clip: &ClipItem) -> Result<(), rusqlite::
          )
          ON CONFLICT(id) DO UPDATE SET
             kind = excluded.kind,
-            text_content = excluded.text_content,
-            image_bytes = excluded.image_bytes,
-            image_thumb = excluded.image_thumb,
+            text_content = CASE
+                WHEN excluded.deleted_at_ms IS NOT NULL AND clips.undo_until_ms IS NOT NULL AND clips.undo_until_ms > ?34
+                THEN COALESCE(excluded.text_content, clips.text_content)
+                ELSE excluded.text_content
+            END,
+            image_bytes = CASE
+                WHEN excluded.deleted_at_ms IS NOT NULL AND clips.undo_until_ms IS NOT NULL AND clips.undo_until_ms > ?34
+                THEN COALESCE(excluded.image_bytes, clips.image_bytes)
+                ELSE excluded.image_bytes
+            END,
+            image_thumb = CASE
+                WHEN excluded.deleted_at_ms IS NOT NULL AND clips.undo_until_ms IS NOT NULL AND clips.undo_until_ms > ?34
+                THEN COALESCE(excluded.image_thumb, clips.image_thumb)
+                ELSE excluded.image_thumb
+            END,
             source_app = excluded.source_app,
             source_address = excluded.source_address,
             source_changed_at_ms = excluded.source_changed_at_ms,
@@ -1773,6 +2019,7 @@ fn upsert_clip_exec(conn: &Connection, clip: &ClipItem) -> Result<(), rusqlite::
             source_extras_json = excluded.source_extras_json,
             remote_position = COALESCE(excluded.remote_position, clips.remote_position),
             deleted_at_ms = excluded.deleted_at_ms,
+            undo_until_ms = CASE WHEN excluded.deleted_at_ms IS NULL THEN NULL ELSE clips.undo_until_ms END,
             needs_sync = excluded.needs_sync,
             account_scope = COALESCE(excluded.account_scope, clips.account_scope)",
         params![
@@ -1809,6 +2056,7 @@ fn upsert_clip_exec(conn: &Connection, clip: &ClipItem) -> Result<(), rusqlite::
             clip.account_scope,
             source_extras_json,
             image_thumb,
+            now_millis(),
         ],
     )?;
     Ok(())

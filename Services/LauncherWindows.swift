@@ -13,7 +13,7 @@ enum LauncherWindows {
         let commands = LauncherWindowPlacement.allCases
         guard AXIsProcessTrusted() else {
             return [item(
-                name: permissionCommand, title: "Window Commands Need Accessibility",
+                name: permissionCommand, title: "Window commands need Accessibility",
                 symbol: "accessibility", action: .open, keywords: commands.map { title(for: $0) }
             )]
         }
@@ -164,17 +164,17 @@ enum LauncherWindows {
 
     private static func title(for command: LauncherWindowPlacement) -> String {
         switch command {
-        case .leftHalf: "Left Half"
-        case .rightHalf: "Right Half"
-        case .topHalf: "Top Half"
-        case .bottomHalf: "Bottom Half"
-        case .topLeft: "Top Left"
-        case .topRight: "Top Right"
-        case .bottomLeft: "Bottom Left"
-        case .bottomRight: "Bottom Right"
+        case .leftHalf: "Left half"
+        case .rightHalf: "Right half"
+        case .topHalf: "Top half"
+        case .bottomHalf: "Bottom half"
+        case .topLeft: "Top left"
+        case .topRight: "Top right"
+        case .bottomLeft: "Bottom left"
+        case .bottomRight: "Bottom right"
         case .maximize: "Maximize"
         case .center: "Center"
-        case .nextDisplay: "Next Display"
+        case .nextDisplay: "Next display"
         }
     }
 

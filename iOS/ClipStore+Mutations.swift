@@ -271,23 +271,6 @@ extension ClipStore {
     }
 
     @discardableResult
-    func copyPlainTextToPasteboard(_ item: ClipboardItem) async -> ClipCopyResult {
-        IOSAppLock.shared.checkExpiry()
-        guard !IOSAppLock.shared.isLocked else { return .pasteboardFailed }
-        let generation = IOSAppLock.shared.lockGeneration
-        guard item.type == .text, let text = await fullText(for: item), !text.isEmpty else {
-            return .payloadUnavailable
-        }
-        IOSAppLock.shared.checkExpiry()
-        guard !IOSAppLock.shared.isLocked, IOSAppLock.shared.lockGeneration == generation else {
-            return .pasteboardFailed
-        }
-        guard copyStringToPasteboard(text) else { return .pasteboardFailed }
-        touch(item)
-        return item.isTruncated ? .copiedPreviewOnly : .copied
-    }
-
-    @discardableResult
     func copyStringToPasteboard(_ text: String) -> Bool {
         guard let marker = pasteboardOriginMarkerForWrite(bundleIdentifier: Bundle.main.bundleIdentifier) else {
             clipStoreLog.error("Cannot mark an iOS pasteboard write for this installation.")

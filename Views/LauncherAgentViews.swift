@@ -41,7 +41,7 @@ struct LauncherHiddenLabel: View {
 
     var body: some View {
         if count > 0 {
-            Text("\(count) hidden")
+            Text("\(count) kept on this Mac")
                 .font(.system(size: TypeScale.control))
                 .foregroundStyle(Color.yankTextTertiarySelected)
                 .lineLimit(1)

@@ -46,9 +46,8 @@ final class FileShelfPanel {
 
     @discardableResult
     func show(at anchor: NSRect?, takeFocus: Bool) -> Bool {
-        guard let first = shelf.items.first else { return false }
         self.anchor = anchor
-        if selectedID == nil { selectedID = first.id }
+        if selectedID == nil { selectedID = shelf.items.first?.id }
         let opening = !panel.isVisible
         if opening || takeFocus {
             YankActionHUD.dismissActive()
@@ -62,7 +61,8 @@ final class FileShelfPanel {
             eventMonitor.start(for: panel) { [weak self] event in
                 self?.handle(event) == true
             } dismiss: { [weak self] in
-                self?.dismiss()
+                guard let self, !hud.contains(NSApp.currentEvent?.window) else { return }
+                dismiss()
             }
         }
         if takeFocus { panel.makeKeyAndOrderFront(nil) }
@@ -88,19 +88,28 @@ final class FileShelfPanel {
 
     func remove(_ id: UUID? = nil) {
         let index = shelf.items.firstIndex { $0.id == id }
-        guard shelf.remove(id) else {
-            hud.show(.init(message: "Could not update the Shelf"), on: panel.screen)
-            return
+        let count = shelf.remove(id) { [weak self] in
+            guard let self, panel.isVisible else { return }
+            if selectedID == nil { selectedID = shelf.items.first?.id }
+            reposition()
+            hud.show(.init(message: "Could not update the shelf"), on: panel.screen)
         }
-        guard !shelf.items.isEmpty else {
-            selectedID = nil
-            dismiss()
-            return
-        }
-        if selectedID == id, let index {
-            select(shelf.items[min(index, shelf.items.count - 1)])
+        guard count > 0 else { return }
+        if id == nil || selectedID == id {
+            closePreview()
+            if shelf.items.isEmpty {
+                selectedID = nil
+            } else {
+                select(shelf.items[min(index ?? 0, shelf.items.count - 1)])
+            }
         }
         if panel.isVisible { reposition() }
+        hud.show(.init(message: count == 1 ? "Removed 1 item" : "Removed \(count) items", undo: { [weak self] in
+            guard let self, shelf.undoRemoval() else { return false }
+            if selectedID == nil { selectedID = shelf.items.first?.id }
+            if panel.isVisible { reposition() }
+            return true
+        }), on: panel.screen, holdTime: .seconds(PendingDeletePolicy.undoWindowSeconds))
     }
 
     func reveal(_ item: FileShelfItem) {
@@ -162,7 +171,7 @@ final class FileShelfPanel {
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) ?? NSScreen.main else { return }
         let visible = screen.visibleFrame
         let width = FileShelfLayout.width
-        let rows = min(shelf.items.count, FileShelfLayout.visibleRows)
+        let rows = max(1, min(shelf.items.count, FileShelfLayout.visibleRows))
         let height = min(visible.height,
                          CGFloat(rows) * FileShelfLayout.rowHeight + ClipboardPanelLayout.footerHeight + Hairline.width)
         let x = min(max(visible.minX, (anchor?.midX ?? visible.midX) - width / 2), visible.maxX - width)
@@ -227,30 +236,43 @@ private struct FileShelfView: View {
                     .buttonStyle(.plain)
                     .font(.system(size: TypeScale.control))
                     .frame(minHeight: ControlTarget.compact)
+                    .disabled(controller?.shelf.items.isEmpty != false)
             }
             .padding(.horizontal, Space.lg)
             .frame(height: ClipboardPanelLayout.footerHeight)
             LauncherRule()
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(controller?.shelf.items ?? []) { item in
-                            FileShelfRow(item: item, controller: controller)
-                                .id(item.id)
-                        }
-                    }
-                    .padding(.horizontal, Space.sm)
-                }
-                .onChange(of: controller?.selectedID) { _, id in
-                    if let id { proxy.scrollTo(id) }
-                }
-                .onChange(of: controller?.shelf.newestDropID) { _, id in
-                    if let id { proxy.scrollTo(id, anchor: .top) }
-                }
+            if controller?.shelf.items.isEmpty != false {
+                Text("Drop files on the Yank menu bar icon to keep them here.")
+                    .font(.system(size: TypeScale.body))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                    .padding(.horizontal, Space.lg)
+            } else {
+                items
             }
         }
         .modifier(YankPanelMaterial(radius: Radius.lg, material: .popover))
         .tint(AppTheme.active.foreground)
+    }
+
+    private var items: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(controller?.shelf.items ?? []) { item in
+                        FileShelfRow(item: item, controller: controller)
+                            .id(item.id)
+                    }
+                }
+                .padding(.horizontal, Space.sm)
+            }
+            .onChange(of: controller?.selectedID) { _, id in
+                if let id { proxy.scrollTo(id) }
+            }
+            .onChange(of: controller?.shelf.newestDropID) { _, id in
+                if let id { proxy.scrollTo(id, anchor: .top) }
+            }
+        }
     }
 }
 

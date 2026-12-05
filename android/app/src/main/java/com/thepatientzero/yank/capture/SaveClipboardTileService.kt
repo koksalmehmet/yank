@@ -8,10 +8,22 @@ import android.content.Intent
 import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
+import com.thepatientzero.yank.YankApplication
 
 class SaveClipboardTileService : TileService() {
+    override fun onTileAdded() {
+        super.onTileAdded()
+        (application as? YankApplication)?.settingsStore?.setTileAdded(true)
+    }
+
+    override fun onTileRemoved() {
+        super.onTileRemoved()
+        (application as? YankApplication)?.settingsStore?.setTileAdded(false)
+    }
+
     override fun onStartListening() {
         super.onStartListening()
+        (application as? YankApplication)?.settingsStore?.setTileAdded(true)
         qsTile?.apply {
             state = Tile.STATE_INACTIVE
             updateTile()

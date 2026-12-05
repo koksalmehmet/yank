@@ -85,9 +85,9 @@ struct LauncherLibraryDraft {
 
     var title: String {
         switch kind {
-        case .snippet: isNew ? "New Snippet" : "Edit Snippet"
-        case .quicklink: isNew ? "New Quicklink" : "Edit Quicklink"
-        case .alias: "Set Alias"
+        case .snippet: isNew ? "New snippet" : "Edit snippet"
+        case .quicklink: isNew ? "New quicklink" : "Edit quicklink"
+        case .alias: "Set alias"
         }
     }
 

@@ -168,10 +168,8 @@ struct YankSettingsClipboard: View {
 
     private var capture: some View {
         YankSettingsGroup("Capture") {
-            YankSettingsToggle(.capture, isOn: Binding(get: { !settings.capturePaused }, set: { active in
-                settings.setCapturePaused(!active)
-            }))
-            YankSettingsRow(.apps, title: "Never keep copies from") {
+            YankSettingsToggle(.capture, isOn: Binding(get: { settings.capturePaused }, set: { settings.setCapturePaused($0) }))
+            YankSettingsRow(.apps) {
                 Text("\(settings.excludedBundleIDs.count) apps")
                     .foregroundStyle(.secondary)
                 Button("Edit…") { editor = .excluded }
@@ -183,12 +181,13 @@ struct YankSettingsClipboard: View {
                 let step = 10
                 let value = settings.minCaptureLength
                 let label = value == minimum ? "Off" : "\(value.formatted()) characters"
-                Stepper(value: saved(\.minCaptureLength, in: settings), in: minimum...maximum, step: step) {
-                    Text(label)
-                }
-                .fixedSize()
-                .accessibilityLabel(LauncherSetting.short.name)
-                .accessibilityValue(label)
+                Text(label)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                Stepper(LauncherSetting.short.name, value: saved(\.minCaptureLength, in: settings),
+                        in: minimum...maximum, step: step)
+                    .labelsHidden()
+                    .accessibilityValue(label)
             }
             YankSettingsToggle(.forgetPrivateClips, isOn: saved(\.forgetPrivateClips, in: settings))
                 .help("Keep one-time codes and private copies briefly on this Mac.")
@@ -207,7 +206,7 @@ struct YankSettingsClipboard: View {
 
     private var paste: some View {
         YankSettingsGroup("Paste") {
-            YankSettingsRow(.paste, title: "Paste automatically") {
+            YankSettingsRow(.paste) {
                 YankSettingsPermission(permission: .accessibility, permissions: model.permissions,
                                        request: model.permissions.requestClipboardPaste)
             }
@@ -215,7 +214,7 @@ struct YankSettingsClipboard: View {
             YankSettingsToggle(.smartPaste, isOn: saved(\.smartPaste, in: settings))
                 .help("Adapt links, tables, images and rich text to the app you paste into.")
             YankSettingsToggle(.click, isOn: saved(\.clickToPasteInQuickViews, in: settings))
-            YankSettingsToggle(.caret, title: "Open snippets with ;", isOn: toggle(.caret))
+            YankSettingsToggle(.caret, isOn: toggle(.caret))
             YankSettingsRow(.clean) {
                 if settings.cleanPasteMode == .chosenApps {
                     Button("Edit Apps…") { editor = .cleanPaste }
@@ -304,7 +303,8 @@ struct YankSettingsClipboard: View {
     }
 
     private func selectLimit(_ value: HistoryLimit) {
-        switch HistoryLimitChange.requested(value, current: settings.historyLimit, items: store.items) {
+        let items = settings.syncEnabled || serverSync ? nil : store.items
+        switch HistoryLimitChange.requested(value, current: settings.historyLimit, items: items) {
         case .unchanged: break
         case .apply(let limit): settings.setHistoryLimit(limit)
         case .confirm(let limit):
@@ -347,7 +347,7 @@ struct YankSettingsClipboard: View {
 
         var title: String {
             switch change {
-            case .limit: "Reduce History Limit?"
+            case .limit: "Reduce history limit?"
             case .retention(let minutes, _): SyncCopy.retentionReductionTitle(minutes: minutes)
             }
         }
@@ -355,7 +355,7 @@ struct YankSettingsClipboard: View {
         var button: String {
             switch change {
             case .limit: "Reduce & Delete"
-            case .retention: "Delete Clips"
+            case .retention: "Delete clips"
             }
         }
     }
@@ -486,9 +486,9 @@ struct YankSettingsPermission: View {
             Label("Allowed", systemImage: "checkmark")
                 .foregroundStyle(Color.yankSuccess)
         case .waiting:
-            Text("Waiting").foregroundStyle(.secondary)
+            Text(permissions.waitingMessage(for: permission)).foregroundStyle(.secondary)
         case .askedOnFirstUse:
-            Text("Asked on first use").foregroundStyle(.secondary)
+            Text("Run Apple Shortcuts or open browser tabs to allow access.").foregroundStyle(.secondary)
         case .needed:
             Button("Allow…") {
                 if let request {

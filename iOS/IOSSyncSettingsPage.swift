@@ -17,6 +17,7 @@ struct IOSSyncSettingsPage: View {
     @State private var way = SyncWay.newAccount
     @State private var address = ""
     @State private var webClientAddress = ""
+    @State private var savedWebClientAddress = ""
     @State private var webClientError: String?
     @State private var credential = ""
     @State private var issue: ServerSyncSetupIssue?
@@ -79,7 +80,7 @@ struct IOSSyncSettingsPage: View {
         if let fixtureState = dialog.fixtureState { return fixtureState.flow }
         #endif
         guard let server, route == .yourServer || dialog.pendingRoute != nil else {
-            return dialog.pendingRoute.map { _ in .switchRoute(route) }
+            return dialog.pendingRoute.map { .switchRoute(from: route, to: $0) }
         }
         if let key = server.recoveryKey {
             return .recovery(address: server.serverAddress, key: key.text, afterKeyChange: server.recoveryKeyFromKeyChange)
@@ -94,7 +95,7 @@ struct IOSSyncSettingsPage: View {
         if let pairing = server.pairingConfirmation {
             return .join(code: pairing.text, expires: Date(timeIntervalSince1970: Double(pairing.expires)), now: nil)
         }
-        return dialog.pendingRoute.map { _ in .switchRoute(route) }
+        return dialog.pendingRoute.map { .switchRoute(from: route, to: $0) }
     }
 
     var body: some View {
@@ -236,13 +237,21 @@ struct IOSSyncSettingsPage: View {
         Section {
             switch iCloudStatus {
             case .localOnly(.notAuthenticated):
-                Button(SyncCopy.openSettingsTitle, action: openSystemSettings)
+                Text(IOSDeviceWords.iCloudSignInPath)
+                    .font(.yank(.footnote))
+                    .foregroundStyle(.secondary)
             case .failed:
                 ForEach(SyncCopy.actions(for: store.syncFailureKind), id: \.self) { action in
-                    Button(SyncCopy.title(for: action)) {
-                        switch action {
-                        case .openSettings: openSystemSettings()
-                        case .tryAgain: Task { await runtime?.retrySync() }
+                    switch action {
+                    case .openSettings:
+                        if SyncCopy.pathHint(for: store.syncFailureKind) == nil {
+                            Text(IOSDeviceWords.iCloudSignInPath)
+                                .font(.yank(.footnote))
+                                .foregroundStyle(.secondary)
+                        }
+                    case .tryAgain:
+                        Button(SyncCopy.title(for: action)) {
+                            Task { await runtime?.retrySync() }
                         }
                     }
                 }
@@ -305,6 +314,8 @@ struct IOSSyncSettingsPage: View {
                     Button { openScanner() } label: {
                         Image(systemName: "qrcode.viewfinder")
                             .font(.yank(.title3))
+                            .frame(minWidth: ControlTarget.touch, minHeight: ControlTarget.touch)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(.tint)
@@ -383,28 +394,16 @@ struct IOSSyncSettingsPage: View {
             }
             if !isRemoved {
                 headersRow(for: displayedAddress)
-                TextField("Web client address", text: Binding(
-                    get: { webClientAddress },
-                    set: { newValue in
-                        webClientAddress = newValue
-                        webClientError = nil
-                        let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if trimmed.isEmpty {
-                            _ = server?.setWebClientAddress("")
-                        } else if server?.setWebClientAddress(trimmed) == nil {
-                            webClientError = nil
-                        }
-                    }
-                ), prompt: Text("https://"))
+                TextField("Web client address", text: $webClientAddress, prompt: Text("https://"))
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .keyboardType(.URL)
                 .submitLabel(.done)
-                .onSubmit {
-                    webClientError = server?.setWebClientAddress(webClientAddress)
-                    if webClientError == nil, let saved = server?.webClientAddress {
-                        webClientAddress = saved
-                    }
+                .onSubmit(commitWebClientAddress)
+                if webClientAddress.trimmingCharacters(in: .whitespacesAndNewlines) != savedWebClientAddress {
+                    Text(savedWebClientAddress.isEmpty ? "No address is saved yet." : "Saved address: \(savedWebClientAddress)")
+                        .font(.yank(.footnote))
+                        .foregroundStyle(.secondary)
                 }
                 if let webClientError {
                     errorText(webClientError)
@@ -430,13 +429,13 @@ struct IOSSyncSettingsPage: View {
             }
         } footer: {
             if isRemoved {
-                Text("Your clips are still on this iPhone.")
+                Text("Your clips are still on \(IOSDeviceWords.onThisDevice).")
             }
         }
 
         if isRemoved {
             Section {
-                Button("Add This iPhone Again", action: rejoin)
+                Button("Add \(IOSDeviceWords.thisDevice) Again", action: rejoin)
                     .disabled(busy)
                 Button("Turn Off Sync", role: .destructive, action: turnOff)
                     .disabled(busy)
@@ -457,6 +456,7 @@ struct IOSSyncSettingsPage: View {
                         set: { enabled in Task { await push.setReceivesClips(enabled) } }
                     ))
                     .disabled(accountBusy || push.updatingPreference || !push.canReceiveClips)
+                    sentClipDelivery(push)
                 }
             }
 
@@ -479,7 +479,7 @@ struct IOSSyncSettingsPage: View {
                     .disabled(accountBusy)
                 Button("Add a Device", action: startPairing)
                     .disabled(accountBusy)
-                Button("Remove a Device", role: .destructive, action: removeDevice)
+                Button("Change Account Key…", role: .destructive, action: removeDevice)
                     .disabled(accountBusy)
             }
         }
@@ -611,38 +611,32 @@ struct IOSSyncSettingsPage: View {
     private struct Device: Identifiable {
         let id: Data
         let name: String
-        let platform: SyncDevicePlatform
-
-        var kind: String {
-            switch platform {
-            case .macOS: "Mac"
-            case .iOS: "iPhone"
-            case .windows: "Windows"
-            case .android: "Android"
-            case .linux: "Linux"
-            case .web: "Browser"
-            case .other(let raw): raw.isEmpty ? "Device" : raw
-            }
-        }
+        let kind: String
     }
 
     private var devices: [Device] {
         #if DEBUG
         if let fixtureState = dialog.fixtureState {
             return [
-                Device(id: Data([0]), name: "This Mac", platform: .macOS),
-                Device(id: Data([1]), name: "Deniz’s iPhone", platform: .iOS),
-                Device(id: Data([2]), name: fixtureState.otherDeviceName, platform: .windows)
+                Device(id: Data([0]), name: "This Mac", kind: IOSDeviceWords.familyLabel(.macOS)),
+                Device(id: Data([1]), name: "Deniz’s iPhone", kind: IOSDeviceWords.familyLabel(.iOS)),
+                Device(id: Data([2]), name: fixtureState.otherDeviceName, kind: IOSDeviceWords.familyLabel(.windows))
             ]
         }
         #endif
         guard let server else { return [] }
+        let deviceName = IOSDeviceWords.name
         return server.devices.sorted {
             if $0.id == server.deviceID { return $1.id != server.deviceID }
             if $1.id == server.deviceID { return false }
             return $0.name.value.localizedStandardCompare($1.name.value) == .orderedAscending
         }.map {
-            Device(id: $0.id, name: $0.id == server.deviceID ? "This iPhone" : $0.name.value, platform: $0.platform.value)
+            let isCurrent = $0.id == server.deviceID
+            return Device(
+                id: $0.id,
+                name: isCurrent ? IOSDeviceWords.thisDevice(named: deviceName) : $0.name.value,
+                kind: isCurrent ? deviceName : IOSDeviceWords.familyLabel($0.platform.value)
+            )
         }
     }
 
@@ -722,6 +716,7 @@ struct IOSSyncSettingsPage: View {
         address = settings.serverAddressDraft
         if address.isEmpty { address = server?.serverAddress ?? "" }
         webClientAddress = server?.webClientAddress ?? ""
+        savedWebClientAddress = webClientAddress
         if let issue = server?.setupIssue { server?.clearSetupIssue(for: issue.field) }
         if isActive {
             Task { await server?.refreshInboxTokens() }
@@ -872,8 +867,8 @@ struct IOSSyncSettingsPage: View {
         }
         #endif
         switch flow {
-        case .switchRoute:
-            if let pendingRoute = dialog.pendingRoute { applyRoute(pendingRoute) }
+        case .switchRoute(_, let destination):
+            applyRoute(destination)
         case .addDevice:
             let confirmation = dialog.confirmation
             Task { await server?.confirmAddingDevice(confirmation) }
@@ -882,8 +877,12 @@ struct IOSSyncSettingsPage: View {
                 if await server?.changeKey() == true { dialog.removing = false }
             }
         case .recovery:
-            IOSMotion.successFeedback(enabled: settings.hapticsEnabled)
-            Task { await server?.confirmRecoveryKey() }
+            Task {
+                if await server?.confirmRecoveryKey() == true {
+                    IOSMotion.successFeedback(enabled: settings.hapticsEnabled)
+                    AccessibilityNotification.Announcement("Recovery key saved").post()
+                }
+            }
         case .join, .changeKey:
             break
         }
@@ -1042,10 +1041,45 @@ struct IOSSyncSettingsPage: View {
     }
     #endif
 
-    private func openSystemSettings() {
-        guard !DebugSyncSettings.usesFixture,
-              let url = URL(string: UIApplication.openSettingsURLString) else { return }
-        UIApplication.shared.open(url)
+    private func commitWebClientAddress() {
+        let trimmed = webClientAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        webClientError = server?.setWebClientAddress(trimmed)
+        guard webClientError == nil else { return }
+        let saved = server?.webClientAddress ?? ""
+        savedWebClientAddress = saved
+        webClientAddress = saved
+    }
+
+    @ViewBuilder private func sentClipDelivery(_ push: IOSServerPush) -> some View {
+        if push.storageUnavailable {
+            Text("Secure storage is unavailable, so sent clips can’t be received.")
+                .font(.yank(.footnote))
+                .foregroundStyle(.secondary)
+            Button("Try Again", action: push.retryDelivery)
+        } else {
+            sentClipDeliveryMessage(push)
+        }
+    }
+
+    @ViewBuilder private func sentClipDeliveryMessage(_ push: IOSServerPush) -> some View {
+        switch push.delivery {
+        case .ready, .storageUnavailable:
+            EmptyView()
+        case .notificationsOff:
+            Text("Notifications are off, so sent clips can’t arrive.")
+                .font(.yank(.footnote))
+                .foregroundStyle(.secondary)
+            Button("Open Settings", action: AppSettingsLink.openNotificationSettings)
+        case .waitingForRegistration:
+            Text("Waiting for notification registration.")
+                .font(.yank(.footnote))
+                .foregroundStyle(.secondary)
+        case .registrationFailed:
+            Text("Notification registration failed, so sent clips can’t arrive.")
+                .font(.yank(.footnote))
+                .foregroundStyle(.secondary)
+            Button("Try Again", action: push.retryDelivery)
+        }
     }
 }
 

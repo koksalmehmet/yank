@@ -27,7 +27,9 @@ struct SettingsUpdatesRow: View {
                 detail(state.statusText)
             }
             if let url = notes.url ?? releases {
-                YankSettingsRow(.releaseNotes) { Link("Open", destination: url) }
+                YankSettingsRow(.releaseNotes) {
+                    Link("Open", destination: url).accessibilityLabel("Open Release Notes")
+                }
             }
             if let text = notes.text { detail(text) }
         }

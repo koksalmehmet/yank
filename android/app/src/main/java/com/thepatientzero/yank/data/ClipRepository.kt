@@ -14,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -65,9 +66,6 @@ class ClipRepository(
 
     fun observeLiveClipCountOutsideAccount(accountId: String): Flow<Int> =
         clipDao.observeLiveClipCountOutsideAccount(accountId)
-
-    suspend fun getRecentLiveClips(limit: Int = 50): List<ClipEntity> =
-        withContext(Dispatchers.IO) { clipDao.getRecentLiveClips(limit) }
 
     suspend fun getClipById(id: String): ClipEntity? =
         withContext(Dispatchers.IO) { clipDao.getById(id) }
@@ -314,38 +312,59 @@ class ClipRepository(
         }
     }
 
-    suspend fun markPendingDelete(id: String): ClipEntity? = withContext(Dispatchers.IO) {
+    suspend fun markPendingDeleteMany(ids: Set<String>): Set<String> = withContext(Dispatchers.IO) {
+        if (ids.isEmpty()) return@withContext emptySet()
         database.withTransaction {
-            val clip = clipDao.getById(id) ?: return@withTransaction null
-            if (clip.deletedAtMs != null) return@withTransaction null
-            val updated = clip.copy(
-                pendingDeleteAtMs = System.currentTimeMillis(),
-                localRevision = clip.localRevision + 1L,
-            )
-            clipDao.upsert(updated)
-            updated
+            val now = System.currentTimeMillis()
+            buildSet {
+                for (id in ids) {
+                    val clip = clipDao.getById(id) ?: continue
+                    if (clip.deletedAtMs != null) continue
+                    clipDao.upsert(
+                        clip.copy(
+                            pendingDeleteAtMs = now,
+                            localRevision = clip.localRevision + 1L,
+                        ),
+                    )
+                    add(id)
+                }
+            }
         }
     }
 
-    suspend fun cancelPendingDelete(id: String): ClipEntity? = withContext(Dispatchers.IO) {
+    suspend fun cancelPendingDeleteMany(ids: Set<String>): Int = withContext(Dispatchers.IO) {
+        if (ids.isEmpty()) return@withContext 0
         database.withTransaction {
-            val clip = clipDao.getById(id) ?: return@withTransaction null
-            if (clip.deletedAtMs != null || clip.pendingDeleteAtMs == null) return@withTransaction null
-            val updated = clip.copy(
-                pendingDeleteAtMs = null,
-                localRevision = clip.localRevision + 1L,
-            )
-            clipDao.upsert(updated)
-            updated
+            var restored = 0
+            for (id in ids) {
+                val clip = clipDao.getById(id) ?: continue
+                if (clip.deletedAtMs != null || clip.pendingDeleteAtMs == null) continue
+                clipDao.upsert(
+                    clip.copy(
+                        pendingDeleteAtMs = null,
+                        localRevision = clip.localRevision + 1L,
+                    ),
+                )
+                restored += 1
+            }
+            restored
         }
     }
 
-    suspend fun commitPendingDelete(id: String): Boolean = withContext(Dispatchers.IO) {
+    suspend fun commitPendingDeleteMany(ids: Set<String>): Boolean = withContext(Dispatchers.IO) {
+        if (ids.isEmpty()) return@withContext false
         val activeAccount = activeAccountProvider()
         database.withTransaction {
-            val clip = clipDao.getById(id) ?: return@withTransaction false
-            if (clip.pendingDeleteAtMs == null || clip.deletedAtMs != null) return@withTransaction false
-            finalizeDeleteUnlocked(clip, activeAccount, System.currentTimeMillis())
+            val now = System.currentTimeMillis()
+            var anySyncedDelete = false
+            for (id in ids) {
+                val clip = clipDao.getById(id) ?: continue
+                if (clip.pendingDeleteAtMs == null || clip.deletedAtMs != null) continue
+                if (finalizeDeleteUnlocked(clip, activeAccount, now)) {
+                    anySyncedDelete = true
+                }
+            }
+            anySyncedDelete
         }
     }
 
@@ -356,22 +375,6 @@ class ClipRepository(
             var anySyncedDelete = false
             val now = System.currentTimeMillis()
             for (clip in pending) {
-                if (finalizeDeleteUnlocked(clip, activeAccount, now)) {
-                    anySyncedDelete = true
-                }
-            }
-            anySyncedDelete
-        }
-    }
-
-    suspend fun softDeleteMany(ids: Set<String>): Boolean = withContext(Dispatchers.IO) {
-        val activeAccount = activeAccountProvider()
-        database.withTransaction {
-            val now = System.currentTimeMillis()
-            var anySyncedDelete = false
-            for (id in ids) {
-                val clip = clipDao.getById(id) ?: continue
-                if (clip.deletedAtMs != null) continue
                 if (finalizeDeleteUnlocked(clip, activeAccount, now)) {
                     anySyncedDelete = true
                 }
@@ -448,15 +451,56 @@ class ClipRepository(
         }
     }
 
-    suspend fun pruneByRetention(retention: RetentionPeriod) = withContext(Dispatchers.IO) {
-        if (retention.days <= 0) return@withContext
+    private fun hasTags(clip: ClipEntity): Boolean {
+        val raw = clip.remoteClipJson ?: return false
+        return try {
+            val tags = json.parseToJsonElement(raw).jsonObject["tags"] as? JsonArray ?: return false
+            tags.any { (it as? JsonPrimitive)?.contentOrNull?.isNotBlank() == true }
+        } catch (error: Exception) {
+            Log.w(TAG, "Unable to read tags for ${clip.id}: ${error.message}")
+            false
+        }
+    }
+
+    private fun isProtected(clip: ClipEntity): Boolean =
+        clip.isPinned || clip.isBookmarked || hasTags(clip)
+
+    private suspend fun unprotectedLiveClipsNewestFirst(): List<ClipEntity> =
+        clipDao.getUnprotectedLiveClipsNewestFirst().filterNot(::isProtected)
+
+    suspend fun countClipsOlderThan(retention: RetentionPeriod): Int = withContext(Dispatchers.IO) {
+        if (retention.days <= 0) return@withContext 0
         val cutoffMs = System.currentTimeMillis() - retention.days.toLong() * MILLIS_PER_DAY
+        clipDao.getClipsOlderThan(cutoffMs).count { !isProtected(it) }
+    }
+
+    suspend fun countClipsExceedingLimit(limit: HistoryClipLimit): Int = withContext(Dispatchers.IO) {
+        if (limit.count <= 0) return@withContext 0
+        val unprotectedCount = unprotectedLiveClipsNewestFirst().size
+        (unprotectedCount - limit.count).coerceAtLeast(0)
+    }
+
+    suspend fun pruneHistory(
+        retention: RetentionPeriod,
+        historyLimit: HistoryClipLimit? = null,
+    ) = withContext(Dispatchers.IO) {
         database.withTransaction {
-            val expired = clipDao.getClipsOlderThan(cutoffMs)
-            clipDao.pruneOlderThan(cutoffMs)
-            for (clip in expired) {
-                clip.imageFilename?.let { removeUnreferencedImageFile(it, clip.id) }
-                clip.textFilename?.let { removeUnreferencedTextFile(it, clip.id) }
+            if (retention.days > 0) {
+                val cutoffMs = System.currentTimeMillis() - retention.days.toLong() * MILLIS_PER_DAY
+                val expired = clipDao.getClipsOlderThan(cutoffMs).filterNot(::isProtected)
+                for (clip in expired) {
+                    clipDao.deleteById(clip.id)
+                    clip.imageFilename?.let { removeUnreferencedImageFile(it, clip.id) }
+                    clip.textFilename?.let { removeUnreferencedTextFile(it, clip.id) }
+                }
+            }
+            if (historyLimit != null && historyLimit.count > 0) {
+                val overflow = unprotectedLiveClipsNewestFirst().drop(historyLimit.count)
+                for (clip in overflow) {
+                    clipDao.deleteById(clip.id)
+                    clip.imageFilename?.let { removeUnreferencedImageFile(it, clip.id) }
+                    clip.textFilename?.let { removeUnreferencedTextFile(it, clip.id) }
+                }
             }
         }
     }

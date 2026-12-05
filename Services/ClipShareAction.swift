@@ -32,7 +32,7 @@ enum ClipShareAction {
                 return (false, ClipShareSealer.lockedFailureMessage)
             }
             guard PasteController.copyTextToClipboard(created.url) != nil else { return (false, "Could not copy the link") }
-            return (true, "Link copied")
+            return (true, "Copied · \(choice.linkLimits)")
         case .failure(let error):
             return (false, error.message)
         }

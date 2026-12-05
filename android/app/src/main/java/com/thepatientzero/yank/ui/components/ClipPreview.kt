@@ -42,6 +42,7 @@ import com.thepatientzero.yank.data.ClipEntity
 import com.thepatientzero.yank.data.ClipKind
 import com.thepatientzero.yank.data.ClipRepository
 import com.thepatientzero.yank.ui.theme.LocalYankColors
+import com.thepatientzero.yank.ui.theme.YankRadius
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -58,7 +59,7 @@ fun ClipPreview(
     val yankColors = LocalYankColors.current
     val context = LocalContext.current
 
-    val cornerRadius = if (size >= 32.dp) 9.dp else 5.dp
+    val cornerRadius = if (size >= 32.dp) YankRadius.md else YankRadius.xs
 
     when (classification.kind) {
         ClipKind.IMAGE -> {
@@ -133,7 +134,7 @@ fun ClipPreview(
                     text = "\$_",
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Medium,
-                    fontSize = if (size >= 36.dp) 17.sp else 12.sp,
+                    fontSize = if (size >= 36.dp) 16.sp else 12.sp,
                     color = yankColors.secondaryInk,
                 )
             }
@@ -159,7 +160,7 @@ fun ClipPreview(
                     contentDescription = null,
                     modifier = modifier
                         .size(size)
-                        .clip(RoundedCornerShape(9.dp)),
+                        .clip(RoundedCornerShape(YankRadius.md)),
                 )
             } else {
                 Box(
@@ -178,7 +179,7 @@ fun ClipPreview(
     }
 }
 
-private fun decodeSampledBitmap(path: String, reqSize: Int): Bitmap? {
+internal fun decodeSampledBitmap(path: String, reqSize: Int): Bitmap? {
     return try {
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(path, opts)

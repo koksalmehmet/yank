@@ -5,10 +5,10 @@ import SwiftUI
 
 extension YankSyncState {
     var sheetTitle: String? {
-        if pendingSyncRoute != nil {
-            return route == .icloud ? "Turn Off iCloud Sync?" : "Turn Off Server Sync?"
+        if let pendingSyncRoute {
+            return SyncSwitchRouteSheet.title(from: route, to: pendingSyncRoute)
         }
-        if showRemoveDevice { return "Remove device" }
+        if showChangeAccountKey { return SyncChangeAccountKeySheet.title }
         if headersAddress != nil { return "Headers" }
         if showNewToken { return "New token" }
         if showNewLibrary { return "New library" }
@@ -20,9 +20,9 @@ extension YankSyncState {
         if !fixtureSheetDismissed, let title = DebugSyncSettings.fixture?.sheetTitle { return title }
         #endif
         guard route == .yourServer, let controller else { return nil }
-        if controller.recoveryKey != nil { return "Save your recovery key" }
+        if recoveryKeyToShow != nil { return "Save your recovery key" }
         if startingKeyChange || controller.keyChange != nil { return "Changing the Account Key" }
-        if controller.pairingConfirmation != nil { return "Add This Mac" }
+        if controller.pairingConfirmation != nil { return "Add this Mac" }
         if controller.pairingOffer != nil { return "Add device" }
         return nil
     }
@@ -33,12 +33,12 @@ extension YankSyncSettings {
     var syncSheet: some View {
         if let pendingSyncRoute = state.pendingSyncRoute {
             SyncSwitchRouteSheet(
-                leavingICloud: syncRoute == .icloud,
+                source: syncRoute, destination: pendingSyncRoute,
                 cancel: { if !state.syncRouteChanging { state.pendingSyncRoute = nil } },
                 confirm: { applySyncRoute(pendingSyncRoute) }
             )
-        } else if state.showRemoveDevice {
-            SyncRemoveDeviceSheet(cancel: { state.showRemoveDevice = false }, confirm: beginKeyChange)
+        } else if state.showChangeAccountKey {
+            SyncChangeAccountKeySheet(cancel: { state.showChangeAccountKey = false }, confirm: beginKeyChange)
         } else if let address = state.headersAddress, let controller = syncController {
             SyncHeadersEditor(controller: controller, address: address, close: { state.headersAddress = nil })
         } else if state.showNewToken, let controller = syncController {
@@ -124,8 +124,9 @@ extension YankSyncSettings {
     }
 
     func beginKeyChange() {
-        state.showRemoveDevice = false
+        state.showChangeAccountKey = false
         guard let controller = syncController else { return }
+        guard case .active(_, false) = controller.accountStatus else { return }
         state.startingKeyChange = true
         Task {
             await controller.changeKey()
@@ -136,10 +137,11 @@ extension YankSyncSettings {
     @ViewBuilder
     private var liveServerSheet: some View {
         if syncRoute == .yourServer, let controller = syncController {
-            if let key = controller.recoveryKey {
+            if let key = state.recoveryKeyToShow {
                 SyncRecoveryKeySheet(address: displayAddress(controller.serverAddress), key: key.text,
                                      busy: controller.isBusy,
                                      afterKeyChange: controller.recoveryKeyFromKeyChange,
+                                     cancel: { state.deferredRecoveryKeyAccount = key.accountID },
                                      confirm: { Task { await controller.confirmRecoveryKey() } })
             } else if let change = controller.keyChange {
                 switch change {
@@ -302,7 +304,7 @@ extension YankSyncSettings {
             let now = DebugSyncFixture.now
             switch fixture {
             case .switchICloud, .switchServer:
-                SyncSwitchRouteSheet(leavingICloud: fixture == .switchICloud,
+                SyncSwitchRouteSheet(source: fixture == .switchICloud ? .icloud : .yourServer, destination: .off,
                                      cancel: dismissFixtureSheet, confirm: { applySyncRoute(.off) })
             case .addDevice, .addDeviceExpired, .addDeviceExpiring, .addDeviceMismatch:
                 let clock = fixture == .addDeviceExpiring || state.fixturePairingExpiry != nil ? nil : now
@@ -335,9 +337,10 @@ extension YankSyncSettings {
                               expires: now.addingTimeInterval(fixture == .joinNoAnswer ? 0 : 552), now: now,
                               cancel: dismissFixtureSheet)
             case .recoveryKey, .recoveryReopened, .recoveryNarrow:
-                SyncRecoveryKeySheet(address: DebugSyncFixture.server, key: codes.recovery, confirm: dismissFixtureSheet)
+                SyncRecoveryKeySheet(address: DebugSyncFixture.server, key: codes.recovery,
+                                     cancel: dismissFixtureSheet, confirm: dismissFixtureSheet)
             case .removeDevice:
-                SyncRemoveDeviceSheet(cancel: dismissFixtureSheet, confirm: dismissFixtureSheet)
+                SyncChangeAccountKeySheet(cancel: dismissFixtureSheet, confirm: dismissFixtureSheet)
             case .keyProgress:
                 SyncKeyChangeSheet(status: "Encrypting 1,204 of 3,870 items", progress: 1204.0 / 3870,
                                    action: .init(title: "Cancel", perform: dismissFixtureSheet))
@@ -355,12 +358,12 @@ extension YankSyncSettings {
 private extension DebugSyncFixture {
     var sheetTitle: String? {
         switch self {
-        case .switchICloud: "Turn Off iCloud Sync?"
-        case .switchServer: "Turn Off Server Sync?"
+        case .switchICloud: SyncSwitchRouteSheet.title(from: .icloud, to: .off)
+        case .switchServer: SyncSwitchRouteSheet.title(from: .yourServer, to: .off)
         case .addDevice, .addDeviceExpired, .addDeviceExpiring, .addDeviceMismatch: "Add device"
-        case .join, .joinNarrow, .joinNoAnswer: "Add This Mac"
+        case .join, .joinNarrow, .joinNoAnswer: "Add this Mac"
         case .recoveryKey, .recoveryReopened, .recoveryNarrow: "Save your recovery key"
-        case .removeDevice: "Remove device"
+        case .removeDevice: SyncChangeAccountKeySheet.title
         case .keyProgress, .keyRetired, .keyFailed: "Changing the Account Key"
         default: nil
         }
@@ -467,7 +470,7 @@ extension YankSyncSettings {
     private func debugSyncAction(for press: YankDebugSyncActions.Press) -> (() -> Void)? {
         if state.sheetTitle != nil {
             if press == .turnOff, let route = state.pendingSyncRoute { return { applySyncRoute(route) } }
-            if press == .changeKey, state.showRemoveDevice { return beginKeyChange }
+            if press == .changeKey, state.showChangeAccountKey { return beginKeyChange }
             if press == .savedIt, let controller = syncController, controller.recoveryKey != nil {
                 return { Task { await controller.confirmRecoveryKey() } }
             }
@@ -481,7 +484,7 @@ extension YankSyncSettings {
         switch (press, controller.accountStatus) {
         case (.syncNow, .active): return controller.syncNow
         case (.addDevice, .active): return { Task { await controller.startAddingDevice() } }
-        case (.removeDevice, .active): return { state.showRemoveDevice = true }
+        case (.removeDevice, .active): return { state.showChangeAccountKey = true }
         case (.rejoin, .needsPairingAgain): return { rejoinServer(address: controller.serverAddress) }
         case (.turnOff, .needsPairingAgain): return { applySyncRoute(.off) }
         default: return nil

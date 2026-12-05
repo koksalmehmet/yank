@@ -97,12 +97,12 @@ enum IOSMotion {
         reduceMotion ? nil : expoOut(duration: MotionDuration.present)
     }
 
-    static func spring(_ reduceMotion: Bool) -> Animation {
-        reduceMotion ? .easeOut(duration: MotionDuration.quick) : .spring(response: 0.30, dampingFraction: 0.84)
+    static func spring(_ reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.84)
     }
 
-    static func snappy(_ reduceMotion: Bool) -> Animation {
-        reduceMotion ? .easeOut(duration: MotionDuration.instant) : .spring(response: 0.24, dampingFraction: 0.82)
+    static func snappy(_ reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.82)
     }
 
     @MainActor

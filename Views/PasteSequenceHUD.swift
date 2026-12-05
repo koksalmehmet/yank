@@ -66,7 +66,7 @@ final class PasteSequenceHUDState {
             case .capacityReached: return "The 50-item or 16 MiB limit was reached"
             }
         case .completed:
-            return "The normal Yank shortcut is restored"
+            return "\(shortcut) opens clipboard history"
         case .expired:
             return "No queue data was saved"
         case .cancelled:

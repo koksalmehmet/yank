@@ -36,7 +36,6 @@ struct LauncherView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var selectionHighlight
     @State private var revealedRequest: Int?
-    @State private var typedRequest: Int?
 
     var body: some View {
         observingRefreshes(observingSelection(observingFocus(
@@ -117,7 +116,7 @@ struct LauncherView: View {
                              }
                          },
                          onUndo: { await model.undoFailedDoPlan() }, onClose: onCloseDoPlan,
-                         onMakeTool: onMakeTool,
+                         onMakeTool: onMakeTool, onCancel: model.cancelRunningDoPlan,
                          onResume: onResumeDoPlan, onSkip: onSkipDoPlan,
                          onApplyEdits: { model.applyFailedStepEdits($0) })
             .onGeometryChange(for: CGRect.self, of: {
@@ -211,9 +210,6 @@ struct LauncherView: View {
         .onChange(of: model.agentCard) { _, card in
             if card { focusedSearchRequest = nil } else { focusSearch() }
         }
-        .onChange(of: model.query, initial: true) { _, query in
-            if !query.isEmpty { typedRequest = model.openRequest }
-        }
         .onChange(of: model.draft != nil) { _, hasDraft in
             if !hasDraft { focusSearch() }
         }
@@ -272,8 +268,6 @@ struct LauncherView: View {
     private var searchField: some View {
         let prefix = model.prefixPill?.kind
         let sourceSelection = model.sourceSelectionPreview
-        let showsTips = model.isOpen && !model.foldState.isUnfolded && model.scope == .all
-            && sourceSelection == nil && model.queryLink == nil && model.query.isEmpty && typedRequest != model.openRequest
         let placeholder = if sourceSelection != nil {
             "Filter actions"
         } else if model.pickingForgetMemoryApp {
@@ -282,7 +276,7 @@ struct LauncherView: View {
             "Query"
         } else {
             switch model.scope {
-            case .all: "Search"
+            case .all: model.aiEnabled ? "Search or ask" : "Search apps, files and commands"
             case .clips: "Search clips"
             case .snippets: "Search snippets"
             case .quicklinks: "Search quicklinks"
@@ -313,20 +307,22 @@ struct LauncherView: View {
                         .combined(with: .offset(x: -Space.md)).combined(with: .opacity))
             }
             TextField(placeholder, text: model.queryLink == nil ? searchText : $model.linkQuery,
-                      prompt: Text(showsTips ? "" : placeholder).foregroundStyle(Color.yankTextTertiarySelected))
+                      prompt: Text(placeholder).foregroundStyle(Color.yankTextTertiarySelected))
                 .textFieldStyle(.plain)
                 .font(.system(size: LauncherLayout.fieldType))
                 .focused($focusedSearchRequest, equals: model.openRequest)
                 .accessibilityAddTraits(.isSearchField)
-                .overlay(alignment: .leading) {
-                    if showsTips {
-                        LauncherSearchTips(aiEnabled: model.aiEnabled)
-                            .id(model.openRequest)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                            .transition(.identity)
+            if sourceSelection == nil, model.queryLink == nil, !model.pickingForgetMemoryApp,
+               model.availableScopes.count > 1 {
+                Picker("Search scope", selection: Binding(get: { model.scope }, set: { model.selectScope($0) })) {
+                    ForEach(model.availableScopes, id: \.self) { scope in
+                        Text(scope.rawValue.capitalized).tag(scope)
                     }
                 }
+                .labelsHidden()
+                .fixedSize()
+                .controlSize(.small)
+            }
         }
         .padding(.horizontal, Space.xl)
         .frame(height: LauncherLayout.searchHeight)
@@ -363,7 +359,7 @@ struct LauncherView: View {
                             model.maxContentHeight - (hasPreview ? LauncherLayout.previewHeight : 0))
         return VStack(spacing: 0) {
             if model.results.isEmpty {
-                Text(model.isLoadingEmoji ? "Loading…" : "No matches")
+                Text(model.isLoadingEmoji ? "Loading…" : model.query.isEmpty ? "Type to search." : "No matches for “\(model.query)”")
                     .font(.system(size: TypeScale.body))
                     .foregroundStyle(Color.yankTextTertiarySelected)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -460,7 +456,7 @@ struct LauncherView: View {
 
     private func historyHiddenNote(for item: LauncherItem) -> String? {
         guard case .historyAnswer = item.content, model.historyHiddenCount > 0 else { return nil }
-        return "\(model.historyHiddenCount) hidden"
+        return "\(model.historyHiddenCount) kept on this Mac"
     }
 
     private func row(_ item: LauncherItem, index: Int) -> some View {
@@ -685,45 +681,6 @@ extension LauncherModel {
         guard let prefixPill, prefixPill.end == query.endIndex else { return false }
         query = ""
         return true
-    }
-}
-
-private struct LauncherSearchTips: View {
-    let aiEnabled: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var index = 0
-
-    private static let interval: Duration = .seconds(4)
-    private static let searchTips = ["Search", "Ask: what did I copy about…?", "Do: move my screenshots to…", "; for snippets", "= to calculate", "> for commands"]
-
-    var body: some View {
-        let tips = Self.searchTips + (aiEnabled ? ["? to ask"] : [])
-        let tip = tips[index % tips.count]
-        ZStack(alignment: .leading) {
-            Text(tip)
-                .font(.system(size: LauncherLayout.fieldType))
-                .foregroundStyle(Color.yankTextTertiarySelected)
-                .lineLimit(1)
-                .id(tip)
-                .transition(reduceMotion ? .opacity : .asymmetric(
-                    insertion: .offset(y: Space.xs).combined(with: .opacity),
-                    removal: .offset(y: -Space.xs).combined(with: .opacity)
-                ))
-        }
-        .animation(YankMotion.quick(reduceMotion), value: tip)
-        .task(id: aiEnabled) {
-            index = 0
-            do {
-                while !Task.isCancelled {
-                    try await Task.sleep(for: Self.interval)
-                    if !Task.isCancelled { index = (index + 1) % tips.count }
-                }
-            } catch is CancellationError {
-                return
-            } catch {
-                Log.app.warning("Could not wait for the next launcher search tip.")
-            }
-        }
     }
 }
 

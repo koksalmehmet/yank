@@ -78,6 +78,14 @@ struct ClipboardPanelView: View {
                 VStack(spacing: 0) {
                     filter
                     LauncherRule()
+                    if model.smartSearch.usedLiteralFallback {
+                        Text("Couldn’t interpret the search. Showing literal matches.")
+                            .font(.system(size: TypeScale.control))
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, Space.lg)
+                            .padding(.vertical, Space.xs)
+                    }
                     if model.settings.capturePaused {
                         HStack {
                             Text("Capture paused").foregroundStyle(.secondary)
@@ -155,23 +163,23 @@ struct ClipboardPanelView: View {
         HStack(spacing: Space.md) {
             YankBrandGlyph(size: ClipboardPanelLayout.fieldGlyph)
                 .accessibilityHidden(true)
-            TextField("Filter", text: Binding(get: { model.query }, set: { model.search($0) }))
+            TextField("Filter, or #tag", text: Binding(get: { model.query }, set: { model.search($0) }))
                 .textFieldStyle(.plain)
                 .font(.system(size: TypeScale.body))
                 .focused($focus, equals: .filter)
                 .accessibilityAddTraits(.isSearchField)
-                .accessibilityHint("Use @app or #tag to filter. Control Return interprets a search.")
+                .accessibilityHint(FoundationModelEnricher.isAvailable
+                    ? "Use @app or #tag to filter. Press Control Return to interpret a search."
+                    : "Use @app or #tag to filter.")
             if model.smartSearch.isInterpreting {
                 ProgressView().controlSize(.small).accessibilityLabel("Interpreting search")
             } else if FoundationModelEnricher.isAvailable && !model.query.isEmpty {
-                Button(action: model.interpret) {
-                    Image(systemName: "text.magnifyingglass")
-                }
-                .buttonStyle(.plain)
+                Button("Interpret search", action: model.interpret)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
                 .focused($focus, equals: .interpret)
                 .foregroundStyle(.secondary)
-                .help("Interpret Search (⌃↵)")
-                .accessibilityLabel("Interpret Search")
+                .help("Interpret search (⌃↵)")
             }
         }
         .padding(.horizontal, Space.lg)
@@ -225,10 +233,17 @@ struct ClipboardPanelView: View {
     }
 
     private var emptyResults: some View {
-        Text(model.query.isEmpty ? (model.grid ? "No images" : "Clipboard is empty") : "No matches")
+        Text(emptyResultsMessage)
             .font(.system(size: TypeScale.body))
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, minHeight: ClipboardPanelLayout.rowHeight)
+    }
+
+    private var emptyResultsMessage: String {
+        if model.smartSearch.isInterpreting { return "Interpreting search…" }
+        if model.smartSearch.results?.isEmpty == true, !model.smartSearch.usedLiteralFallback { return "No clips found for “\(model.query)” using Smart Search." }
+        if !model.query.isEmpty { return "No matches for “\(model.query)”" }
+        return model.grid ? "Copy an image to see it here." : "Copy something to see it here."
     }
 
     private func captureTransition(for row: ClipboardPanelRow, newestCapture: UUID?, tiled: Bool = false) -> AnyTransition {
@@ -292,6 +307,7 @@ struct ClipboardPanelView: View {
             if focused {
                 RoundedRectangle(cornerRadius: ClipboardPanelLayout.rowRadius)
                     .fill(AppTheme.active.color.opacity(LauncherLayout.selectionOpacity))
+                    .strokeBorder(AppTheme.active.foreground, lineWidth: Stroke.focusRing)
                     .matchedGeometryEffect(id: "focusedClip", in: selectionHighlight)
                     .transition(.identity)
             } else if selected {
@@ -371,7 +387,12 @@ struct ClipboardPanelView: View {
                         .padding(Space.xs)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
-                if let number { LauncherKeycaps(keys: ["⌘", "\(number)"]).padding(Space.xs) }
+                if let number {
+                    LauncherKeycaps(keys: ["⌘", "\(number)"])
+                        .padding(Space.xxs)
+                        .background(Color.yankRaised, in: RoundedRectangle(cornerRadius: Radius.sm))
+                        .padding(Space.xs)
+                }
             }
         } else {
             rowLabel(row, number: number)
@@ -507,9 +528,11 @@ struct ClipboardPanelView: View {
         let privateClip = model.focused?.clip.flatMap { $0.expiration == nil ? nil : $0 }
         return HStack(spacing: Space.xl) {
             if !model.tall && model.rows.count > ClipboardPanelLayout.compactRowLimit {
-                Button("Show all") { controller?.expand() }
-                    .buttonStyle(.plain)
-                    .focused($focus, equals: .showAll)
+                Button { controller?.expand() } label: {
+                    hint("Show all", ["⌘", "O"])
+                }
+                .buttonStyle(.plain)
+                .focused($focus, equals: .showAll)
             }
             Spacer()
             Button { controller?.pasteSelection() } label: {
