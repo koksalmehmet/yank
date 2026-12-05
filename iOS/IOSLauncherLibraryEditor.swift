@@ -41,8 +41,8 @@ struct IOSLauncherLibraryEditor: View {
                 sectionLabel("Name")
             }
             if draft.kind == .snippet {
-                validatedField("Keyword") {
-                    TextField("Keyword", text: $draft.keyword)
+                validatedField("Optional shortcut keyword") {
+                    TextField("Optional shortcut keyword", text: $draft.keyword)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                 }
@@ -53,7 +53,7 @@ struct IOSLauncherLibraryEditor: View {
                     sectionLabel("Text")
                 }
             } else {
-                validatedField("Link", help: "Use {query} to ask for text before opening.") {
+                validatedField("Link", help: "Add {query} where the search term should go.") {
                     TextField("Link", text: $draft.content, axis: .vertical)
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)

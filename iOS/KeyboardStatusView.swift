@@ -41,13 +41,13 @@ struct KeyboardStatusView: View {
                     .multilineTextAlignment(.center)
             }
 
-            if mode == .locked, let onOpenYank {
+            if let onOpenYank, mode == .locked || mode == .noSnippets {
                 Button(action: onOpenYank) {
-                    Text("Open Yank")
+                    Text(mode == .noSnippets ? "New Snippet" : "Open Yank")
                         .font(.yank(.footnote, weight: .semibold))
                         .foregroundStyle(AppTheme.amber.onAccent)
                         .padding(.horizontal, Space.xl)
-                        .frame(minHeight: 36)
+                        .frame(minHeight: ControlTarget.touch)
                         .background(AppTheme.amber.color, in: Capsule())
                 }
                 .buttonStyle(.plain)
@@ -56,9 +56,15 @@ struct KeyboardStatusView: View {
         .frame(maxWidth: .infinity, minHeight: 120)
         .padding(.horizontal, Space.xl)
         .padding(.vertical, Space.md)
-        .opacity(appeared ? 1 : 0)
-        .accessibilityElement(children: mode == .locked ? .contain : .combine)
-        .onAppear { withAnimation(IOSMotion.quick(reduceMotion)) { appeared = true } }
+        .opacity(appeared || reduceMotion ? 1 : 0)
+        .accessibilityElement(children: onOpenYank == nil ? .combine : .contain)
+        .onAppear {
+            if reduceMotion {
+                appeared = true
+            } else {
+                withAnimation(IOSMotion.quick(reduceMotion)) { appeared = true }
+            }
+        }
     }
 
     private var title: String {
@@ -79,7 +85,7 @@ struct KeyboardStatusView: View {
         case .noPinned:     "Swipe right on a clip in Yank to pin it."
         case .noBookmarked: "Bookmark a clip in Yank to keep it here."
         case .noLinks:      "Links you save in Yank appear here."
-        case .noSnippets:   "Snippets you add in Yank appear here."
+        case .noSnippets:   "Add a snippet to insert it from here."
         case .storageError: "Open Yank to restore shared storage."
         case .locked:       nil
         }

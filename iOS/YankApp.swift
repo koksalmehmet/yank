@@ -385,10 +385,8 @@ struct IOSForegroundCaptureDisclosureSession: Equatable {
         var sections: FirstRunSections = .clipboard
         if !captureSetupCompleted {
             sections.insert(.methods)
-            if !syncEnabled && syncAvailable {
-                sections.insert(.sync)
-            }
         }
+        _ = (syncEnabled, syncAvailable)
         activeSections = sections
     }
 
@@ -1021,15 +1019,18 @@ struct YankApp: App {
 private struct YankMainView: View {
     let appDelegate: YankAppDelegate
     let scenePhase: ScenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let runtime = IOSAppRuntime.shared
     @State private var store: ClipStore
     @State private var settings: IOSSettings
     @State private var syncController: IOSCloudSyncController
     @State private var foregroundCaptureDisclosureSession: IOSForegroundCaptureDisclosureSession
     @State private var pasteAccess: PasteAccessMonitor
-    @State private var historyOpenRequest = 0
     /// Defer a requested clip until the app unlocks.
     @State private var requestedClipID: UUID?
+    @State private var libraryRequest = 0
+    @State private var libraryMakesSnippet = false
+    @State private var queuedSnippetWhileLocked = false
     @State private var queuedClipIDWhileLocked: UUID?
     /// Remember the background visit because SwiftUI passes through `.inactive` before `.active`.
     @State private var wasInBackground = false
@@ -1059,7 +1060,7 @@ private struct YankMainView: View {
                 ) {
                     Task { await appLock.unlock() }
                 }
-                .transition(.opacity)
+                .transition(reduceMotion ? .identity : .opacity)
             } else {
                 HistoryView(
                     store: store,
@@ -1072,7 +1073,8 @@ private struct YankMainView: View {
                         foregroundCaptureDisclosureSession.beginReview(mode: settings.foregroundCaptureMode)
                     },
                     pasteAccess: pasteAccess,
-                    openRequest: historyOpenRequest,
+                    libraryRequest: libraryRequest,
+                    libraryMakesSnippet: libraryMakesSnippet,
                     requestedClipID: $requestedClipID
                 )
                 .iosAppLockReveal(sequence: appLock.unlockSequence)
@@ -1157,9 +1159,6 @@ private struct YankMainView: View {
                         guard !appLock.isLocked else { return }
                         await refreshForeground()
                         await refreshSpotlightIndex()
-                        if returnedFromBackground {
-                            historyOpenRequest &+= 1
-                        }
                     }
                 }
             }
@@ -1174,6 +1173,11 @@ private struct YankMainView: View {
                     if let queued = queuedClipIDWhileLocked {
                         queuedClipIDWhileLocked = nil
                         routeRequestedClip(queued)
+                    }
+                    if queuedSnippetWhileLocked {
+                        queuedSnippetWhileLocked = false
+                        libraryMakesSnippet = true
+                        libraryRequest &+= 1
                     }
                     Task {
                         await refreshForeground()
@@ -1246,6 +1250,15 @@ private struct YankMainView: View {
             let rawID = url.pathComponents.dropFirst().first ?? ""
             if let clipID = UUID(uuidString: rawID) {
                 routeRequestedClip(clipID)
+            }
+        case "snippet":
+            guard url.pathComponents.dropFirst().first?.lowercased() == "new" else { return }
+            libraryMakesSnippet = true
+            if appLock.isLocked {
+                queuedSnippetWhileLocked = true
+            } else {
+                if foregroundCaptureDisclosureSession.activeSections != nil { closeFirstRunScreen() }
+                libraryRequest &+= 1
             }
         default:
             break

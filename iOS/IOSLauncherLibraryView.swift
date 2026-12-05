@@ -61,6 +61,13 @@ struct IOSLauncherLibraryView: View {
             }
         }
 
+        var name: String {
+            switch self {
+            case .snippet(let snippet): snippet.name
+            case .quicklink(let link): link.name
+            }
+        }
+
         var scope: IOSLibraryScope {
             switch self {
             case .snippet: .snippets
@@ -76,13 +83,25 @@ struct IOSLauncherLibraryView: View {
         }
     }
 
-    private var latestTextClip: ClipboardItem? {
-        guard let history else { return nil }
-        return PendingDeletePolicy.visibleItems(history.items, pending: history.pendingDeletion)
-            .filter { $0.type == .text }.max { $0.timestamp < $1.timestamp }
+    private enum NewestClipText {
+        case ready(ClipboardItem)
+        case unavailable
+        case none
     }
 
-    private var clipboardPreview: String? { fixtureClipboard ?? latestTextClip?.excerpt }
+    private var newestClipText: NewestClipText {
+        guard let history else { return .none }
+        let visible = PendingDeletePolicy.visibleItems(history.items, pending: history.pendingDeletion)
+        guard let newest = visible.max(by: { $0.timestamp < $1.timestamp }) else { return .none }
+        if newest.type == .text, !newest.isTruncated { return .ready(newest) }
+        return .unavailable
+    }
+
+    private var clipboardPreview: String? {
+        if let fixtureClipboard { return fixtureClipboard }
+        if case .ready(let clip) = newestClipText { return clip.excerpt }
+        return nil
+    }
 
     var body: some View {
         let all = entries
@@ -204,7 +223,7 @@ struct IOSLauncherLibraryView: View {
                 if preview != nil {
                     Task {
                         guard let text = await clipboardText() else {
-                            errorMessage = "Yank couldn’t read the latest text clip."
+                            errorMessage = "The newest clip isn't available. Open it from History to copy it."
                             return
                         }
                         editor = LauncherLibraryDraft(kind: .snippet, content: text)
@@ -276,7 +295,7 @@ struct IOSLauncherLibraryView: View {
 
     private func addressPreview(_ address: String) -> AttributedString {
         let parts = address.components(separatedBy: LauncherQuicklink.queryPlaceholder)
-        var slot = AttributedString(LauncherQuicklink.queryPlaceholder)
+        var slot = AttributedString("Search term")
         slot.backgroundColor = Color.yankSubtleFill
         var preview = AttributedString(parts[0])
         for part in parts.dropFirst() {
@@ -296,7 +315,11 @@ struct IOSLauncherLibraryView: View {
                     .frame(width: ControlTarget.touch, height: ControlTarget.touch)
             }
             .accessibilityLabel("\(entry.scope.itemName) actions")
-            Spacer()
+            Text(entry.name)
+                .font(.yank(.footnote))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Spacer(minLength: Space.sm)
             Button {
                 switch entry {
                 case .snippet(let snippet):
@@ -319,6 +342,7 @@ struct IOSLauncherLibraryView: View {
                     .background(theme.color, in: Capsule())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(entry.scope == .snippets ? "Copy \(entry.name)" : "Open \(entry.name)")
         }
         .padding(.horizontal, Space.lg)
         .padding(.vertical, Space.sm)
@@ -356,16 +380,27 @@ struct IOSLauncherLibraryView: View {
 
     private func clipboardText() async -> String? {
         if let fixtureClipboard { return fixtureClipboard }
-        guard let history, let latestTextClip else { return nil }
-        return await history.fullText(for: latestTextClip)
+        guard let history else { return nil }
+        switch newestClipText {
+        case .ready(let clip):
+            return await history.fullText(for: clip)
+        case .unavailable:
+            return nil
+        case .none:
+            return ""
+        }
     }
 
     private func copy(_ snippet: LauncherSnippet) async {
         let template = LauncherSnippetTemplate(snippet.text)
         let clipboard: String
-        if template.usesClipboard, clipboardPreview != nil {
+        if template.usesClipboard {
+            if case .unavailable = newestClipText {
+                errorMessage = "The newest clip isn't available. Open it from History to copy it."
+                return
+            }
             guard let text = await clipboardText() else {
-                errorMessage = "Yank couldn’t read the latest text clip."
+                errorMessage = "The newest clip isn't available. Open it from History to copy it."
                 return
             }
             clipboard = text
@@ -378,7 +413,7 @@ struct IOSLauncherLibraryView: View {
             return
         }
         if selectedID == nil || selectedID == snippet.id { copied = true }
-        UIAccessibility.post(notification: .announcement, argument: "Copied to clipboard")
+        UIAccessibility.post(notification: .announcement, argument: "Copied")
     }
 
     private func open(_ url: URL) {

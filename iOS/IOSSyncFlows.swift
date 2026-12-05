@@ -6,7 +6,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum IOSSyncFlow: Equatable {
-    case switchRoute(SyncRoute)
+    case switchRoute(from: SyncRoute, to: SyncRoute)
     case addDevice(address: String, code: String, expires: Date, now: Date?, approved: Bool)
     case join(code: String, expires: Date, now: Date?)
     case removeDevice
@@ -15,11 +15,15 @@ enum IOSSyncFlow: Equatable {
 
     var title: String {
         switch self {
-        case .switchRoute(let route):
-            route == .icloud ? "Turn Off iCloud Sync?" : "Turn Off Server Sync?"
+        case .switchRoute(_, let destination):
+            switch destination {
+            case .icloud: "Switch to iCloud?"
+            case .yourServer: "Continue to server setup?"
+            case .off: "Turn off sync?"
+            }
         case .addDevice: "Add a Device"
-        case .join: "Add This iPhone"
-        case .removeDevice: "Remove a Device"
+        case .join: "Add \(IOSDeviceWords.thisDevice)"
+        case .removeDevice: "Change the account key for every device?"
         case .changeKey: "Changing the Account Key"
         case .recovery: "Recovery Key"
         }
@@ -68,17 +72,15 @@ struct IOSSyncFlowPage: View {
     @ViewBuilder
     private var content: some View {
         switch flow {
-        case .switchRoute(let leaving):
+        case .switchRoute(let leaving, let destination):
             IOSSyncPageLayout(centered: true) {
-                note(leaving == .icloud
-                     ? "This iPhone stops syncing through iCloud, and its clips stay on this iPhone."
-                     : "This iPhone leaves the account. Your clips stay on this iPhone. To sync again, add it with a pairing code or your recovery key.")
+                note(Self.switchNote(from: leaving, to: destination))
                 errorLine
             } bar: {
                 HStack(spacing: Space.sm) {
                     cancelButton
-                    Button("Turn Off", action: primary)
-                        .buttonStyle(IOSSyncButtonStyle(kind: .primary, theme: theme))
+                    Button(Self.switchButton(destination), action: primary)
+                        .buttonStyle(IOSSyncButtonStyle(kind: destination == .off ? .destructive : .primary, theme: theme))
                         .keyboardShortcut(.defaultAction)
                         .disabled(busy)
                 }
@@ -191,7 +193,9 @@ struct IOSSyncFlowPage: View {
             IOSSyncPageLayout(centered: true) {
                 codeText("Recovery key", code: key, groupsPerLine: 3, size: largeCodeSize)
                 note("Save it now: it is not shown again. Anyone who has it can read everything you sync, and a new device can join with it alone.")
-                if afterKeyChange { note(SyncCopy.keyChangeLibraries) }
+                if afterKeyChange {
+                    note("Save this key. On a Mac signed in to this account, shared libraries need a new invite and passkeys need to be added again.")
+                }
                 errorLine
             } bar: {
                 HStack(spacing: Space.sm) {
@@ -202,7 +206,7 @@ struct IOSSyncFlowPage: View {
                             ConcealedPasteboardType.transient: ""
                         ]], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(Self.recoveryKeyPasteboardExpiry)])
                         copiedUntil = Date().addingTimeInterval(SyncCopy.recoveryKeyCopiedDuration)
-                        AccessibilityNotification.Announcement("Recovery key copied").post()
+                        AccessibilityNotification.Announcement("Copied").post()
                     }
                     .buttonStyle(IOSSyncButtonStyle())
                     .task(id: copiedUntil) {
@@ -216,7 +220,7 @@ struct IOSSyncFlowPage: View {
                             copiedUntil = nil
                         }
                     }
-                    IOSHoldConfirmButton(title: "I Saved It", theme: theme, hapticsEnabled: hapticsEnabled, action: primary)
+                    IOSHoldConfirmButton(title: "Hold to Confirm", theme: theme, hapticsEnabled: hapticsEnabled, action: primary)
                         .disabled(busy)
                 }
             }
@@ -321,6 +325,30 @@ struct IOSSyncFlowPage: View {
 
     private var secondary: Color { contrast == .increased ? IOSSyncColors.ink : IOSSyncColors.secondary }
 
+    private static func switchButton(_ destination: SyncRoute) -> String {
+        switch destination {
+        case .icloud: "Switch to iCloud"
+        case .yourServer: "Continue to Server Setup"
+        case .off: "Turn Off Sync"
+        }
+    }
+
+    private static func switchNote(from leaving: SyncRoute, to destination: SyncRoute) -> String {
+        let device = IOSDeviceWords.onThisDevice
+        switch (leaving, destination) {
+        case (.icloud, .off):
+            return "Sync turns off. Clips stay on \(device). They stop updating on your other devices."
+        case (.icloud, .yourServer):
+            return "Sync moves from iCloud to your server. Clips stay on \(device) until the server account is set up."
+        case (.yourServer, .off):
+            return "This \(IOSDeviceWords.name) leaves the server account. Clips stay on \(device). Other devices keep syncing until you change the account key."
+        case (.yourServer, .icloud):
+            return "Sync moves from your server to iCloud. This \(IOSDeviceWords.name) leaves the server account. Clips stay on \(device)."
+        default:
+            return "Sync changes from \(leaving.label) to \(destination.label). Clips stay on \(device)."
+        }
+    }
+
     private var cancelButton: some View {
         Button("Cancel", action: cancel)
             .buttonStyle(IOSSyncButtonStyle())
@@ -416,7 +444,6 @@ private struct IOSHoldConfirmButton: View {
     private func confirmNow() {
         guard isEnabled else { return }
         reset()
-        IOSMotion.successFeedback(enabled: hapticsEnabled)
         action()
     }
 

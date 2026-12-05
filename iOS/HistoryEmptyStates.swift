@@ -27,7 +27,6 @@ struct FirstRunSetupView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var keyboardAdded = false
-    @State private var openedKeyboardSettings = false
     @State private var contentHeight: CGFloat = 0
 
     private static let appIconSize: CGFloat = 68
@@ -118,7 +117,7 @@ struct FirstRunSetupView: View {
 
     private var keyboardRow: some View {
         VStack(alignment: .leading, spacing: Space.sm) {
-            HStack(spacing: Space.md) {
+            HStack(alignment: .top, spacing: Space.md) {
                 Image(systemName: "keyboard")
                     .font(.yank(.title3))
                     .foregroundStyle(.tint)
@@ -128,71 +127,44 @@ struct FirstRunSetupView: View {
                 VStack(alignment: .leading, spacing: Space.xxs) {
                     Text("Add the keyboard")
                         .font(.yank(.body))
-                    Text(openedKeyboardSettings && !keyboardAdded ? "Settings → Keyboards → Yank" : "Paste saved clips in any app")
+                    Text("Open Settings, choose Keyboards and turn on Yank.")
                         .font(.yank(.footnote))
                         .foregroundStyle(Color.yankTextTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("In a text field, hold the globe key and choose Yank.")
+                        .font(.yank(.footnote))
+                        .foregroundStyle(Color.yankTextTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if keyboardAdded {
+                        Text("Marked as added")
+                            .font(.yank(.footnote))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-
-                if keyboardAdded {
-                    Menu {
-                        Button("Open Settings") {
-                            AppSettingsLink.open()
-                        }
-                        Button("Mark as Not Added", role: .destructive) {
-                            IOSMotion.lightImpact(enabled: settings.hapticsEnabled)
-                            settings.setCaptureMethod(.keyboard, confirmed: false)
-                            withAnimation(IOSMotion.snappy(reduceMotion)) {
-                                keyboardAdded = false
-                                openedKeyboardSettings = false
-                            }
-                        }
-                    } label: {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.yank(.title3))
-                            .foregroundStyle(Color.yankSuccess)
-                            .frame(minWidth: ControlTarget.touch, minHeight: ControlTarget.touch)
-                    }
-                    .transition(reduceMotion ? .opacity : .scale(scale: 0.7).combined(with: .opacity))
-                    .accessibilityLabel("Added")
-                    .accessibilityHint("Open Settings or change keyboard status")
-                } else if !openedKeyboardSettings {
-                    Button {
-                        IOSMotion.lightImpact(enabled: settings.hapticsEnabled)
-                        withAnimation(IOSMotion.snappy(reduceMotion)) {
-                            openedKeyboardSettings = true
-                        }
-                        AppSettingsLink.open()
-                    } label: {
-                        Text("Add")
-                            .font(.yank(.footnote, weight: .semibold))
-                            .foregroundStyle(settings.theme.foreground)
-                            .padding(.horizontal, Space.lg)
-                            .padding(.vertical, Space.sm)
-                            .background(Color.yankRaised, in: Capsule())
-                            .overlay {
-                                Capsule().strokeBorder(Color.yankHairline, lineWidth: Hairline.width)
-                            }
-                            .frame(minWidth: ControlTarget.touch, minHeight: ControlTarget.touch)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
             }
 
-            if openedKeyboardSettings && !keyboardAdded {
-                let layout = typeSize.isAccessibilitySize
-                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.sm))
-                    : AnyLayout(HStackLayout(spacing: Space.sm))
-                layout {
-                    Button("Open Settings") {
-                        AppSettingsLink.open()
+            HStack(spacing: Space.sm) {
+                Button("Open Settings") {
+                    IOSMotion.lightImpact(enabled: settings.hapticsEnabled)
+                    AppSettingsLink.openAppSettings()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                if keyboardAdded {
+                    Button("Not added", role: .destructive) {
+                        IOSMotion.lightImpact(enabled: settings.hapticsEnabled)
+                        settings.setCaptureMethod(.keyboard, confirmed: false)
+                        withAnimation(IOSMotion.snappy(reduceMotion)) {
+                            keyboardAdded = false
+                        }
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-
-                    Button("I Added It") {
+                } else {
+                    Button("I added it") {
                         IOSMotion.lightImpact(enabled: settings.hapticsEnabled)
                         settings.setCaptureMethod(.keyboard, confirmed: true)
                         withAnimation(IOSMotion.snappy(reduceMotion)) {
@@ -201,13 +173,13 @@ struct FirstRunSetupView: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .accessibilityHint("Confirms you added it. Yank cannot check the keyboard list.")
                 }
-                .padding(.leading, Self.rowIconWidth + Space.md)
             }
+            .padding(.leading, Self.rowIconWidth + Space.md)
         }
         .padding(.vertical, Space.xs)
         .animation(IOSMotion.snappy(reduceMotion), value: keyboardAdded)
-        .animation(IOSMotion.snappy(reduceMotion), value: openedKeyboardSettings)
     }
 
     private var pasteRow: some View {
@@ -354,10 +326,11 @@ extension HistoryView {
         EmptyStateView(glyphOpacity: 0.85) {
             Text("No clips yet")
                 .font(.yank(.headline))
-            Text("Copy something or share to Yank.")
+            Text(emptyNextStep)
                 .font(.yank(.subheadline))
                 .foregroundStyle(.secondary)
-            if let onReviewCaptureMethods {
+                .multilineTextAlignment(.center)
+            if let onReviewCaptureMethods, settings.foregroundCaptureMode == .undecided {
                 Button("Set Up", action: onReviewCaptureMethods)
                     .buttonStyle(.bordered)
                     .padding(.top, Space.xs)
@@ -365,8 +338,36 @@ extension HistoryView {
         }
     }
 
+    private var emptyNextStep: String {
+        switch settings.foregroundCaptureMode {
+        case .automatic:
+            "Copy something, then open Yank."
+        case .explicitOnly:
+            "Use Save to Yank in Share, or Save Clipboard."
+        case .undecided:
+            "Set up how Yank saves clips."
+        }
+    }
+
     var noMatchesState: some View {
-        ContentUnavailableView.search(text: query)
+        let name = activeFilterName
+        return ContentUnavailableView {
+            Text("No results")
+        } description: {
+            Text("Nothing matches \(name).")
+        } actions: {
+            Button("Clear") {
+                query = ""
+                appliedQuery = ""
+                activeTag = nil
+            }
+        }
+    }
+
+    private var activeFilterName: String {
+        if let activeTag, !query.isEmpty { return "\(query) and #\(activeTag)" }
+        if let activeTag { return "#\(activeTag)" }
+        return query
     }
 
     var pendingDeleteState: some View {

@@ -56,10 +56,41 @@ extension View {
     }
 }
 
+enum IOSDeviceWords {
+    static var name: String {
+        UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
+    }
+
+    static var thisDevice: String { "This \(name)" }
+
+    static var onThisDevice: String { "this \(name)" }
+
+    static let iCloudSignInPath = "Settings, then your name, then iCloud."
+
+    static func familyLabel(_ platform: SyncDevicePlatform) -> String {
+        switch platform {
+        case .macOS: "Mac"
+        case .iOS: "iPhone or iPad"
+        case .windows: "Windows"
+        case .android: "Android"
+        case .linux: "Linux"
+        case .web: "Browser"
+        case .other(let raw): raw.isEmpty ? "Device" : raw
+        }
+    }
+}
+
 @MainActor
 enum AppSettingsLink {
-    static func open() {
+    /// Opens this app’s page in Settings. Use it only for a setting that lives on that page.
+    static func openAppSettings() {
         if let url = URL(string: UIApplication.openSettingsURLString) {
+            UIApplication.shared.open(url)
+        }
+    }
+
+    static func openNotificationSettings() {
+        if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
             UIApplication.shared.open(url)
         }
     }
@@ -69,7 +100,7 @@ struct ICloudSignedOutBanner: View {
     let isRestricted: Bool
     let onUseWithoutICloud: () -> Void
 
-    private static let signedOutMessage = "Yank works without iCloud. Sign in to iCloud in Settings to sync."
+    private static let signedOutMessage = "Yank works without iCloud. \(IOSDeviceWords.iCloudSignInPath)"
 
     private var message: String {
         isRestricted ? SyncFailure(kind: .accountRestricted).message : Self.signedOutMessage
@@ -88,12 +119,7 @@ struct ICloudSignedOutBanner: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
-            HStack(spacing: Space.md) {
-                if !isRestricted {
-                    Button(SyncCopy.openSettingsTitle, action: AppSettingsLink.open)
-                }
-                Button("Use Without iCloud", action: onUseWithoutICloud)
-            }
+            Button("Use Without iCloud", action: onUseWithoutICloud)
             .buttonStyle(.bordered)
             .font(.yank(.footnote, weight: .semibold))
             .frame(minHeight: ControlTarget.touch)
@@ -152,7 +178,7 @@ struct PasteDeniedBanner: View {
                 .foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
-            Button(SyncCopy.openSettingsTitle, action: AppSettingsLink.open)
+            Button(SyncCopy.openSettingsTitle, action: AppSettingsLink.openAppSettings)
                 .buttonStyle(.bordered)
                 .controlSize(.small)
         }

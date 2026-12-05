@@ -112,8 +112,12 @@ private struct PinnedClipsWidgetView: View {
     @Environment(\.widgetFamily) private var family
     @Environment(\.redactionReasons) private var redactionReasons
 
-    private var isPrivacyRedacted: Bool {
-        redactionReasons.contains(.privacy) || entry.isAppLocked
+    private var isTemporaryPrivacy: Bool {
+        redactionReasons.contains(.privacy) && !entry.isAppLocked
+    }
+
+    private var hiddenNote: String {
+        entry.isAppLocked ? "Clips hidden while Lock Yank is on" : "Hidden until you unlock"
     }
 
     private var maxRows: Int {
@@ -130,33 +134,21 @@ private struct PinnedClipsWidgetView: View {
             HStack(alignment: .firstTextBaseline) {
                 YankWordmark(size: 16, dotColor: AppTheme.amber.color)
                 Spacer(minLength: Space.xs)
-                Text(entry.isAppLocked ? "Locked" : "Pinned")
-                    .font(.yank(.caption2, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                if !entry.isAppLocked && !isTemporaryPrivacy {
+                    Text("Pinned")
+                        .font(.yank(.caption2, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
             }
 
-            if entry.isAppLocked {
-                VStack(alignment: .leading, spacing: Space.sm) {
-                    ForEach(0..<maxRows, id: \.self) { _ in
-                        redactedRow
-                    }
-                }
-                Spacer(minLength: 0)
+            if entry.isAppLocked || isTemporaryPrivacy {
+                hiddenClips
             } else if entry.clips.isEmpty {
                 Spacer(minLength: 0)
-                Text(isPrivacyRedacted ? "Locked" : "No pinned clips")
+                Text("No pinned clips")
                     .font(.yank(.footnote))
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .center)
-                    .privacySensitive()
-                Spacer(minLength: 0)
-            } else if isPrivacyRedacted {
-                VStack(alignment: .leading, spacing: Space.sm) {
-                    ForEach(Array(entry.clips.prefix(maxRows))) { item in
-                        redactedRow
-                    }
-                }
-                .privacySensitive()
                 Spacer(minLength: 0)
             } else {
                 ViewThatFits(in: .vertical) {
@@ -181,32 +173,24 @@ private struct PinnedClipsWidgetView: View {
         .containerBackground(.background, for: .widget)
     }
 
-    private var redactedRow: some View {
-        HStack(spacing: Space.sm) {
-            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .fill(Color.secondary.opacity(0.2))
-                .frame(width: 22, height: 22)
-                .overlay {
-                    Image(systemName: "lock.fill")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                }
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Pinned clip")
-                    .font(.yank(.footnote, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .redacted(reason: .placeholder)
-                if family != .systemSmall {
-                    Text("Locked")
-                        .font(.yank(.caption2))
-                        .foregroundStyle(.secondary)
-                        .redacted(reason: .placeholder)
-                }
+    private var hiddenClips: some View {
+        ViewThatFits(in: .vertical) {
+            VStack(alignment: .leading, spacing: Space.sm) {
+                Text(hiddenNote)
+                    .font(.yank(.footnote))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("Open Yank")
+                    .font(.yank(.footnote, weight: .semibold))
+                    .foregroundStyle(AppTheme.amber.foreground)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            Text("Open Yank")
+                .font(.yank(.footnote, weight: .semibold))
+                .foregroundStyle(AppTheme.amber.foreground)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Pinned clip hidden while locked")
+        .accessibilityLabel("\(hiddenNote). Open Yank.")
     }
 
     private func widgetRow(_ item: ClipboardItem) -> some View {
@@ -238,7 +222,7 @@ private struct PinnedClipsWidgetView: View {
     }
 
     private func rowAccessibilityLabel(item: ClipboardItem, title: String, source: String?) -> String {
-        if isPrivacyRedacted { return "Pinned clip hidden while locked" }
+        if entry.isAppLocked || isTemporaryPrivacy { return hiddenNote }
         var parts = [item.type == .image ? "Pinned image" : title]
         if let source { parts.append(source) }
         return parts.joined(separator: ", ")
