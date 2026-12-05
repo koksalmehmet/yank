@@ -18,10 +18,10 @@ struct EmptyStateView<Content: View>: View {
         .multilineTextAlignment(.center)
         .padding(.horizontal, Space.xxxl)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .opacity(appeared ? 1 : (animatesIn ? 0 : 1))
-        .scaleEffect(appeared ? 1 : (animatesIn && !reduceMotion ? MotionScale.summon : 1))
+        .opacity(appeared || reduceMotion || !animatesIn ? 1 : 0)
+        .scaleEffect(appeared || reduceMotion || !animatesIn ? 1 : MotionScale.summon)
         .onAppear {
-            if animatesIn {
+            if animatesIn && !reduceMotion {
                 withAnimation(IOSMotion.present(reduceMotion)) { appeared = true }
             } else {
                 appeared = true

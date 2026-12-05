@@ -40,8 +40,6 @@ private enum KeyboardMetrics {
     static let returnKeyMinWidth: CGFloat = 66
     static let keySpacing: CGFloat = 8
     static let pressDuration: TimeInterval = 0.10
-    static let maxVisibleAll = 24
-    static let maxVisibleSnippets = 24
     static let deleteRepeatDelay: TimeInterval = 0.36
     static let deleteRepeatInterval: TimeInterval = 0.09
 }
@@ -420,8 +418,8 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
-    private func openYankToUnlock() {
-        guard let url = URL(string: "yank://unlock") else { return }
+    private func openYank(urlString: String) {
+        guard let url = URL(string: urlString) else { return }
         var responder: UIResponder? = self
         while let current = responder {
             if let application = current as? UIApplication {
@@ -473,7 +471,7 @@ final class KeyboardViewController: UIInputViewController {
                 presentStatusCard(snippetsReadable ? .noSnippets : .storageError)
                 return 0
             }
-            let tiles = snippets.prefix(KeyboardMetrics.maxVisibleSnippets).map { snippetTile(for: $0) }
+            let tiles = snippets.map { snippetTile(for: $0) }
             addGrid(tiles)
             return tiles.count
         }
@@ -503,7 +501,7 @@ final class KeyboardViewController: UIInputViewController {
     private func filteredClips() -> [ClipboardItem] {
         switch selectedFilter {
         case .all:
-            Array(listableItems.prefix(KeyboardMetrics.maxVisibleAll))
+            listableItems
         case .pinned:
             listableItems.filter(\.isPinned)
         case .bookmarked:
@@ -585,7 +583,11 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func presentStatusCard(_ mode: KeyboardStatusView.Mode) {
-        let onOpen: (() -> Void)? = mode == .locked ? { [weak self] in self?.openYankToUnlock() } : nil
+        let onOpen: (() -> Void)? = switch mode {
+        case .locked: { [weak self] in self?.openYank(urlString: "yank://unlock") }
+        case .noSnippets: { [weak self] in self?.openYank(urlString: "yank://snippet/new") }
+        default: nil
+        }
         let host = UIHostingController(rootView: KeyboardStatusView(mode: mode, onOpenYank: onOpen))
         host.view.backgroundColor = .clear
         addChild(host)
@@ -605,15 +607,14 @@ final class KeyboardViewController: UIInputViewController {
     // MARK: - Tiles
 
     private func clipTile(for item: ClipboardItem) -> KeyboardClipTile {
-        let tile = KeyboardClipTile(item: item)
+        let tile = KeyboardClipTile(item: item) { [weak self] in
+            self?.openYank(urlString: "yank://clip/\(item.id.uuidString)")
+        }
+        guard !item.holdsOnlyPreview else { return tile }
         tile.addAction(UIAction { [weak self, weak tile] _ in
             guard let self else { return }
             if self.checkAppLocked() {
                 self.render()
-                return
-            }
-            if item.holdsOnlyPreview {
-                UIAccessibility.post(notification: .announcement, argument: KeyboardClipTile.previewOnlyAnnouncement)
                 return
             }
             guard let text = item.textContent, !text.isEmpty else { return }
@@ -632,7 +633,26 @@ final class KeyboardViewController: UIInputViewController {
                 return
             }
             let template = LauncherSnippetTemplate(snippet.text)
-            let clipboard = template.usesClipboard ? self.latestInsertableText : ""
+            let clipboard: String
+            if template.usesClipboard {
+                switch self.newestClipRead {
+                case .text(let value):
+                    clipboard = value
+                case .unavailable(let id):
+                    let message = "The newest clip isn't available here. Open Yank to copy it."
+                    UIAccessibility.post(notification: .announcement, argument: message)
+                    if let id {
+                        self.openYank(urlString: "yank://clip/\(id.uuidString)")
+                    } else {
+                        self.openYank(urlString: "yank://open")
+                    }
+                    return
+                case .empty:
+                    clipboard = ""
+                }
+            } else {
+                clipboard = ""
+            }
             let result = template.expand(clipboard: clipboard, now: .now, locale: .current, timeZone: .current)
             guard !result.text.isEmpty else { return }
             let document = self.textDocumentProxy
@@ -645,9 +665,18 @@ final class KeyboardViewController: UIInputViewController {
         return tile
     }
 
-    private var latestInsertableText: String {
-        items.lazy.filter { $0.type == .text && !$0.holdsOnlyPreview && $0.textContent != nil }
-            .max { $0.timestamp < $1.timestamp }?.textContent ?? ""
+    private enum NewestClipRead {
+        case text(String)
+        case unavailable(UUID?)
+        case empty
+    }
+
+    private var newestClipRead: NewestClipRead {
+        guard let newest = items.max(by: { $0.timestamp < $1.timestamp }) else { return .empty }
+        if newest.type == .text, !newest.holdsOnlyPreview, let text = newest.textContent, !text.isEmpty {
+            return .text(text)
+        }
+        return .unavailable(newest.id)
     }
 
     // MARK: - Bottom keys
@@ -780,7 +809,7 @@ private final class KeyboardClipTile: UIControl {
     private let titleLabel = UILabel()
     private let stack = UIStackView()
 
-    convenience init(item: ClipboardItem) {
+    convenience init(item: ClipboardItem, onOpen: @escaping () -> Void) {
         let kind = item.kind
         let text: String
         if case let .link(url) = kind {
@@ -792,12 +821,13 @@ private final class KeyboardClipTile: UIControl {
             text: text,
             isCode: kind.isCode,
             previewView: Self.makePreview(kind: kind, sourceApp: item.sourceApp),
-            isPreviewOnly: item.holdsOnlyPreview
+            age: item.relativeAge,
+            isPreviewOnly: item.holdsOnlyPreview,
+            onOpen: item.holdsOnlyPreview ? onOpen : nil
         )
-        accessibilityLabel = item.accessibilityDescription(kindLabel: kind.label, excerpt: item.excerpt)
-        accessibilityHint = item.holdsOnlyPreview ? Self.previewOnlyAnnouncement : "Inserts this clip"
-        if item.holdsOnlyPreview {
-            accessibilityTraits = [.button, .notEnabled]
+        if !item.holdsOnlyPreview {
+            accessibilityLabel = item.accessibilityDescription(kindLabel: kind.label, excerpt: item.excerpt)
+            accessibilityHint = "Inserts this clip"
         }
     }
 
@@ -807,13 +837,15 @@ private final class KeyboardClipTile: UIControl {
             text: snippet.name,
             isCode: kind.isCode,
             previewView: Self.makeSymbolPreview(symbol: "text.quote"),
-            isPreviewOnly: false
+            age: nil,
+            isPreviewOnly: false,
+            onOpen: nil
         )
         accessibilityLabel = [snippet.name, snippet.keyword].compactMap { $0 }.joined(separator: ", ")
         accessibilityHint = "Inserts this snippet"
     }
 
-    private init(text: String, isCode: Bool, previewView: UIView, isPreviewOnly: Bool) {
+    private init(text: String, isCode: Bool, previewView: UIView, age: String?, isPreviewOnly: Bool, onOpen: (() -> Void)?) {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         backgroundColor = KeyboardPalette.tileBackground
@@ -837,23 +869,42 @@ private final class KeyboardClipTile: UIControl {
         stack.axis = .horizontal
         stack.alignment = .center
         stack.spacing = 6
-        stack.isUserInteractionEnabled = false
+        stack.isUserInteractionEnabled = isPreviewOnly
         stack.translatesAutoresizingMaskIntoConstraints = false
         stack.addArrangedSubview(previewView)
+        var labels = [titleLabel]
+        if let age {
+            let ageLabel = UILabel()
+            ageLabel.text = "Copied \(age)"
+            ageLabel.font = .preferredFont(forTextStyle: .caption2)
+            ageLabel.adjustsFontForContentSizeCategory = true
+            ageLabel.textColor = .secondaryLabel
+            ageLabel.numberOfLines = 1
+            labels.append(ageLabel)
+        }
         if isPreviewOnly {
             let caption = UILabel()
-            caption.text = "Open Yank to copy"
-            caption.font = .preferredFont(forTextStyle: .caption1)
+            caption.text = "Preview"
+            caption.font = .preferredFont(forTextStyle: .caption2)
             caption.adjustsFontForContentSizeCategory = true
             caption.textColor = .secondaryLabel
-            caption.numberOfLines = 0
-
-            let labels = UIStackView(arrangedSubviews: [titleLabel, caption])
-            labels.axis = .vertical
-            labels.spacing = Space.xxs
-            stack.addArrangedSubview(labels)
-        } else {
-            stack.addArrangedSubview(titleLabel)
+            labels.append(caption)
+            titleLabel.accessibilityLabel = "Preview. \(text). Copied \(age ?? "")"
+        }
+        let labelStack = UIStackView(arrangedSubviews: labels)
+        labelStack.axis = .vertical
+        labelStack.spacing = Space.xxs
+        labelStack.isUserInteractionEnabled = false
+        stack.addArrangedSubview(labelStack)
+        if isPreviewOnly, let onOpen {
+            let button = UIButton(type: .system)
+            button.setTitle("Open Yank", for: .normal)
+            button.titleLabel?.font = .preferredFont(forTextStyle: .caption1)
+            button.titleLabel?.adjustsFontForContentSizeCategory = true
+            button.addAction(UIAction { _ in onOpen() }, for: .touchUpInside)
+            button.accessibilityHint = Self.previewOnlyAnnouncement
+            button.setContentHuggingPriority(.required, for: .horizontal)
+            stack.addArrangedSubview(button)
         }
         addSubview(stack)
 
@@ -865,8 +916,8 @@ private final class KeyboardClipTile: UIControl {
             stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6)
         ])
 
-        isAccessibilityElement = true
-        accessibilityTraits = .button
+        isAccessibilityElement = !isPreviewOnly
+        if !isPreviewOnly { accessibilityTraits = .button }
     }
 
     @available(*, unavailable)

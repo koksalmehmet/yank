@@ -41,9 +41,17 @@ final class IOSServerPush {
     private var token: Data?
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     @ObservationIgnored private var revocationTask: Task<Void, Never>?
+    enum SentClipDelivery: Equatable {
+        case ready
+        case notificationsOff
+        case waitingForRegistration
+        case storageUnavailable
+    }
+
     private(set) var receivesClips = false
     private(set) var updatingPreference = false
     private(set) var storageUnavailable = false
+    private(set) var delivery: SentClipDelivery = .ready
 
     init() {
         let log = Logger(subsystem: "com.thepatientzero.yank", category: "Push")
@@ -234,9 +242,15 @@ final class IOSServerPush {
                 let center = UNUserNotificationCenter.current()
                 let settings = await center.notificationSettings()
                 if settings.authorizationStatus == .notDetermined {
-                    guard try await center.requestAuthorization(options: [.alert]) else { return }
+                    guard try await center.requestAuthorization(options: [.alert]) else {
+                        delivery = .notificationsOff
+                        return
+                    }
                 } else {
-                    guard Self.allowsAlerts(settings) else { return }
+                    guard Self.allowsAlerts(settings) else {
+                        delivery = .notificationsOff
+                        return
+                    }
                 }
                 guard self.accountID == accountID, !Task.isCancelled else { return }
                 _ = try PushKeychain.shared()
@@ -250,11 +264,20 @@ final class IOSServerPush {
                 }
             }
             receivesClips = enabled
+            if enabled { delivery = .waitingForRegistration }
+            else { delivery = .ready }
             scheduleRefresh()
         } catch {
-            if error is SyncError { storageUnavailable = true }
+            if error is SyncError {
+                storageUnavailable = true
+                delivery = .storageUnavailable
+            }
             log.error("Could not change the sent clip setting.")
         }
+    }
+
+    func retryDelivery() {
+        scheduleRefresh()
     }
 
     func clipID(for messageID: String) -> (account: Data, clip: UUID)? {
@@ -380,6 +403,7 @@ final class IOSServerPush {
             }
         }
         guard let tokenHex else {
+            noteDelivery(optedIn: optedIn, allowsAlerts: Self.allowsAlerts(settings), hasToken: false)
             try await publish(coordinator, own: own, handle: matchingRelay?.handle, receivesClips: enabled)
             return nil
         }
@@ -412,7 +436,20 @@ final class IOSServerPush {
         try await publish(coordinator, own: latest, handle: registration.handle, receivesClips: enabled)
         do { try PushKeychain.shared().pruneClaims() }
         catch { log.error("Could not remove expired notification receipts.") }
+        noteDelivery(optedIn: optedIn, allowsAlerts: Self.allowsAlerts(settings), hasToken: true)
         return .seconds(max(Self.minimumRefreshInterval, registration.expires.timeIntervalSinceNow - Self.renewalLead))
+    }
+
+    private func noteDelivery(optedIn: Bool, allowsAlerts: Bool, hasToken: Bool) {
+        if storageUnavailable {
+            delivery = .storageUnavailable
+        } else if optedIn && !allowsAlerts {
+            delivery = .notificationsOff
+        } else if optedIn && allowsAlerts && !hasToken {
+            delivery = .waitingForRegistration
+        } else {
+            delivery = .ready
+        }
     }
 
     private func publish(_ coordinator: SyncAccountCoordinator, own: SyncDeviceRecord?, handle: Data?,
