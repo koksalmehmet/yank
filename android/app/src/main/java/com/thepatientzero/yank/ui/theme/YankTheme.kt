@@ -10,8 +10,10 @@ import android.util.Log
 import android.view.HapticFeedbackConstants
 import android.view.View
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -19,8 +21,12 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -29,10 +35,14 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.thepatientzero.yank.data.YankAccent
 
 object YankSpace {
     val xxs = 2.dp
+    val hair = 3.dp
     val xs = 4.dp
     val sm = 6.dp
     val md = 8.dp
@@ -48,6 +58,35 @@ object YankRadius {
     val md = 9.dp
     val lg = 13.dp
     val window = 18.dp
+    val launcherWindow = 24.dp
+}
+
+object YankTypeScale {
+    val micro = 10.sp
+    val caption = 11.sp
+    val control = 12.sp
+    val body = 13.sp
+    val input = 14.sp
+    val title = 16.sp
+    val stat = 20.sp
+    val display = 24.sp
+}
+
+object YankControlTarget {
+    val compact = 24.dp
+    val touch = 48.dp
+}
+
+object YankHairline {
+    val width = 0.5.dp
+}
+
+object YankMotion {
+    const val INSTANT_MS = 100
+    const val QUICK_MS = 140
+    const val STATE_MS = 200
+    const val PRESENT_MS = 240
+    const val NAVIGATION_MS = 280
 }
 
 @Immutable
@@ -90,6 +129,7 @@ fun isReduceMotionEnabled(context: Context): Boolean {
 }
 
 private const val THEME_TAG = "YankTheme"
+private const val SELECTION_FILL_ALPHA = 0.22f
 
 fun performYankHaptic(view: View, enabled: Boolean, kind: YankHaptic) {
     if (!enabled) return
@@ -114,7 +154,7 @@ enum class YankHaptic { TAP, CONFIRM, LONG_PRESS, REJECT }
 
 private fun yankLightScheme(accent: YankAccent): ColorScheme {
     val primary = Color(accent.lightForegroundRgb)
-    val container = Color(accent.fillRgb).copy(alpha = 0.22f)
+    val container = Color(accent.fillRgb).copy(alpha = SELECTION_FILL_ALPHA)
     return lightColorScheme(
         primary = primary,
         onPrimary = Color.White,
@@ -124,14 +164,14 @@ private fun yankLightScheme(accent: YankAccent): ColorScheme {
         onSecondary = Color.White,
         secondaryContainer = Color(0xFFEDE7DC),
         onSecondaryContainer = Color(0xFF1A1916),
-        background = Color(0xFFFCF9F4),
+        background = Color(0xFFF6F2EC),
         onBackground = Color(0xFF1A1916),
-        surface = Color(0xFFFCF9F4),
+        surface = Color(0xFFF6F2EC),
         onSurface = Color(0xFF1A1916),
-        surfaceVariant = Color(0xFFF3EFE8),
+        surfaceVariant = Color(0xFFEDE7DC),
         onSurfaceVariant = Color(0xFF6E665A),
         surfaceContainerLowest = Color(0xFFFFFFFF),
-        surfaceContainerLow = Color(0xFFF6F2EC),
+        surfaceContainerLow = Color(0xFFFCF9F4),
         surfaceContainer = Color(0xFFF2ECE2),
         surfaceContainerHigh = Color(0xFFEBE4D8),
         surfaceContainerHighest = Color(0xFFE4DCCE),
@@ -144,7 +184,7 @@ private fun yankLightScheme(accent: YankAccent): ColorScheme {
 
 private fun yankDarkScheme(accent: YankAccent): ColorScheme {
     val primary = Color(accent.darkForegroundRgb)
-    val container = Color(accent.fillRgb).copy(alpha = 0.22f)
+    val container = Color(accent.fillRgb).copy(alpha = SELECTION_FILL_ALPHA)
     return darkColorScheme(
         primary = primary,
         onPrimary = Color(0xFF1A1916),
@@ -161,8 +201,8 @@ private fun yankDarkScheme(accent: YankAccent): ColorScheme {
         surfaceVariant = Color(0xFF232220),
         onSurfaceVariant = Color(0xFF9C948A),
         surfaceContainerLowest = Color(0xFF141311),
-        surfaceContainerLow = Color(0xFF1F1E1B),
-        surfaceContainer = Color(0xFF232220),
+        surfaceContainerLow = Color(0xFF232220),
+        surfaceContainer = Color(0xFF262421),
         surfaceContainerHigh = Color(0xFF2B2926),
         surfaceContainerHighest = Color(0xFF34312D),
         outline = Color(0xFF6E665A),
@@ -172,48 +212,86 @@ private fun yankDarkScheme(accent: YankAccent): ColorScheme {
     )
 }
 
+private val YankShapes = Shapes(
+    extraSmall = RoundedCornerShape(YankRadius.xs),
+    small = RoundedCornerShape(YankRadius.sm),
+    medium = RoundedCornerShape(YankRadius.md),
+    large = RoundedCornerShape(YankRadius.lg),
+    extraLarge = RoundedCornerShape(YankRadius.window),
+)
+
 private val YankTypography = Typography(
+    displaySmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = YankTypeScale.display,
+        lineHeight = 30.sp,
+    ),
     headlineLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 24.sp,
+        fontSize = YankTypeScale.display,
         lineHeight = 30.sp,
+    ),
+    headlineMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = YankTypeScale.stat,
+        lineHeight = 26.sp,
     ),
     titleLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 20.sp,
+        fontSize = YankTypeScale.stat,
         lineHeight = 26.sp,
     ),
     titleMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Medium,
-        fontSize = 16.sp,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = YankTypeScale.title,
         lineHeight = 22.sp,
+    ),
+    titleSmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = YankTypeScale.input,
+        lineHeight = 20.sp,
     ),
     bodyLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
-        fontSize = 16.sp,
+        fontSize = YankTypeScale.title,
         lineHeight = 22.sp,
     ),
     bodyMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
-        fontSize = 14.sp,
+        fontSize = YankTypeScale.input,
         lineHeight = 20.sp,
+    ),
+    bodySmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Normal,
+        fontSize = YankTypeScale.body,
+        lineHeight = 18.sp,
     ),
     labelLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 14.sp,
+        fontSize = YankTypeScale.input,
         lineHeight = 18.sp,
     ),
     labelMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 12.sp,
+        fontSize = YankTypeScale.control,
         lineHeight = 16.sp,
+    ),
+    labelSmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = YankTypeScale.caption,
+        lineHeight = 14.sp,
     ),
 )
 
@@ -226,9 +304,20 @@ fun YankTheme(
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
-    val reduceMotion = remember(context) { isReduceMotionEnabled(context) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var reduceMotion by remember(context) { mutableStateOf(isReduceMotionEnabled(context)) }
 
-    val isDynamic = useDynamicColor && accent == YankAccent.AMBER && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                reduceMotion = isReduceMotionEnabled(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val isDynamic = useDynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val colorScheme = when {
         isDynamic -> {
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
@@ -272,6 +361,7 @@ fun YankTheme(
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
+            shapes = YankShapes,
             typography = YankTypography,
             content = content,
         )

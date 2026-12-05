@@ -31,12 +31,31 @@ enum class YankAccent(
     }
 }
 
+enum class HistoryClipLimit(val count: Int, val label: String) {
+    CLIPS_100(100, "100 clips"),
+    CLIPS_500(500, "500 clips"),
+    CLIPS_1000(1000, "1,000 clips"),
+    ;
+
+    companion object {
+        val DEFAULT: HistoryClipLimit = CLIPS_1000
+
+        fun fromCount(count: Int): HistoryClipLimit = entries.firstOrNull { it.count == count } ?: DEFAULT
+    }
+}
+
 enum class RetentionPeriod(val days: Int, val label: String) {
     DAYS_7(7, "7 days"),
     DAYS_30(30, "30 days"),
     DAYS_90(90, "90 days"),
     FOREVER(0, "Forever"),
     ;
+
+    fun isShorterThan(other: RetentionPeriod): Boolean {
+        if (days <= 0) return false
+        if (other.days <= 0) return true
+        return days < other.days
+    }
 
     companion object {
         fun fromDays(days: Int): RetentionPeriod = entries.firstOrNull { it.days == days } ?: DAYS_30
@@ -61,7 +80,9 @@ data class YankSettings(
     val accent: YankAccent = YankAccent.AMBER,
     val useDynamicColor: Boolean = true,
     val hapticsEnabled: Boolean = true,
+    val historyLimit: HistoryClipLimit = HistoryClipLimit.DEFAULT,
     val retention: RetentionPeriod = RetentionPeriod.DAYS_30,
+    val capturePaused: Boolean = false,
     val captureOnOpen: Boolean = true,
     val firstRunCompleted: Boolean = false,
     val tileAdded: Boolean = false,
@@ -78,7 +99,11 @@ class SettingsStore(context: Context) {
         accent = YankAccent.fromId(prefs.getString(KEY_ACCENT, YankAccent.AMBER.id)),
         useDynamicColor = prefs.getBoolean(KEY_DYNAMIC_COLOR, true),
         hapticsEnabled = prefs.getBoolean(KEY_HAPTICS, true),
+        historyLimit = HistoryClipLimit.fromCount(
+            prefs.getInt(KEY_HISTORY_LIMIT_COUNT, HistoryClipLimit.DEFAULT.count),
+        ),
         retention = RetentionPeriod.fromDays(prefs.getInt(KEY_RETENTION_DAYS, RetentionPeriod.DAYS_30.days)),
+        capturePaused = prefs.getBoolean(KEY_CAPTURE_PAUSED, false),
         captureOnOpen = prefs.getBoolean(KEY_CAPTURE_ON_OPEN, true),
         firstRunCompleted = prefs.getBoolean(KEY_FIRST_RUN_COMPLETED, false),
         tileAdded = prefs.getBoolean(KEY_TILE_ADDED, false),
@@ -103,9 +128,19 @@ class SettingsStore(context: Context) {
         _settings.value = _settings.value.copy(hapticsEnabled = enabled)
     }
 
+    fun setHistoryLimit(limit: HistoryClipLimit) {
+        prefs.edit().putInt(KEY_HISTORY_LIMIT_COUNT, limit.count).apply()
+        _settings.value = _settings.value.copy(historyLimit = limit)
+    }
+
     fun setRetention(retention: RetentionPeriod) {
         prefs.edit().putInt(KEY_RETENTION_DAYS, retention.days).apply()
         _settings.value = _settings.value.copy(retention = retention)
+    }
+
+    fun setCapturePaused(paused: Boolean) {
+        prefs.edit().putBoolean(KEY_CAPTURE_PAUSED, paused).apply()
+        _settings.value = _settings.value.copy(capturePaused = paused)
     }
 
     fun setCaptureOnOpen(enabled: Boolean) {
@@ -138,7 +173,9 @@ class SettingsStore(context: Context) {
         private const val KEY_ACCENT = "accent"
         private const val KEY_DYNAMIC_COLOR = "dynamic_color"
         private const val KEY_HAPTICS = "haptics"
+        private const val KEY_HISTORY_LIMIT_COUNT = "history_limit_count"
         private const val KEY_RETENTION_DAYS = "retention_days"
+        private const val KEY_CAPTURE_PAUSED = "capture_paused"
         private const val KEY_CAPTURE_ON_OPEN = "capture_on_open"
         private const val KEY_FIRST_RUN_COMPLETED = "first_run_completed"
         private const val KEY_TILE_ADDED = "tile_added"

@@ -26,7 +26,7 @@ import com.thepatientzero.yank.ui.theme.LocalYankColors
 fun YankWordmark(
     modifier: Modifier = Modifier,
     fontSize: TextUnit = 24.sp,
-    pulseKey: Any? = null,
+    pulseKey: Int? = null,
 ) {
     val yankColors = LocalYankColors.current
     val reduceMotion = LocalReduceMotion.current

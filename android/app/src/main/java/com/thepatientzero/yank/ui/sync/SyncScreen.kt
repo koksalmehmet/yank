@@ -3,18 +3,19 @@
 
 package com.thepatientzero.yank.ui.sync
 
+import android.os.SystemClock
 import android.util.Log
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -23,13 +24,20 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -55,6 +63,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -65,18 +75,23 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.password
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import com.thepatientzero.yank.capture.ClipboardCapture
@@ -89,21 +104,33 @@ import com.thepatientzero.yank.sync.PairingRequestState
 import com.thepatientzero.yank.sync.SyncEngine
 import com.thepatientzero.yank.sync.SyncRequestHeaders
 import com.thepatientzero.yank.sync.SyncUiState
-import kotlinx.coroutines.flow.flowOf
+import com.thepatientzero.yank.ui.components.CopiedCapsule
 import com.thepatientzero.yank.ui.theme.LocalHapticsEnabled
 import com.thepatientzero.yank.ui.theme.LocalReduceMotion
 import com.thepatientzero.yank.ui.theme.LocalYankColors
+import com.thepatientzero.yank.ui.theme.YankControlTarget
+import com.thepatientzero.yank.ui.theme.YankHairline
 import com.thepatientzero.yank.ui.theme.YankHaptic
 import com.thepatientzero.yank.ui.theme.YankRadius
 import com.thepatientzero.yank.ui.theme.YankSpace
+import com.thepatientzero.yank.ui.theme.YankTypeScale
 import com.thepatientzero.yank.ui.theme.performYankHaptic
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.net.SocketTimeoutException
+import java.util.Locale
 
 private const val SYNC_SCREEN_TAG = "YankSyncScreen"
+private const val HOLD_CONFIRM_DURATION_MS = 900L
+private const val HOLD_TICK_MS = 16L
+private const val COPY_FEEDBACK_MS = 2000L
+private const val CAPSULE_DURATION_MS = 1500L
+private const val COUNTDOWN_TICK_MS = 1000L
+private const val PAIRING_POLL_MS = 1500L
+private const val RECOVERY_PASTE_PREFIX = "Yank recovery key for "
 
 private enum class JoinMode(val label: String) {
     PAIR("Code"),
@@ -121,6 +148,7 @@ fun SyncScreen(
 ) {
     val context = LocalContext.current
     val view = LocalView.current
+    val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     val yankColors = LocalYankColors.current
     val hapticsEnabled = LocalHapticsEnabled.current
@@ -130,19 +158,31 @@ fun SyncScreen(
     var webClientAddress by remember(syncState.webClientAddress) { mutableStateOf(syncState.webClientAddress) }
     var webClientError by remember { mutableStateOf<String?>(null) }
     var enrolToken by remember { mutableStateOf("") }
+    var showEnrolToken by remember { mutableStateOf(false) }
     var pairingCode by remember { mutableStateOf("") }
     var recoveryKeyInput by remember { mutableStateOf("") }
+    var showRecoveryInput by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
     var showScanner by remember { mutableStateOf(false) }
     var pendingRequest by remember { mutableStateOf<PairingRequestState?>(null) }
+    var confirmationCopiedNonce by remember { mutableIntStateOf(0) }
+    var confirmationCopied by remember { mutableStateOf(false) }
+    var confirmationCopyError by remember { mutableStateOf<String?>(null) }
+
+    var startingOffer by remember { mutableStateOf(false) }
+    var offerStartError by remember { mutableStateOf<String?>(null) }
     var activeOffer by remember { mutableStateOf<PairingOffer?>(null) }
     var offerConfirmationInput by remember { mutableStateOf("") }
     var offerStatus by remember { mutableStateOf<String?>(null) }
     var offerWaitingForDevice by remember { mutableStateOf(false) }
     var offerExpired by remember { mutableStateOf(false) }
-    var showRecoverySheet by remember { mutableStateOf(false) }
+    var offerCodeCopied by remember { mutableStateOf(false) }
+    var offerCodeCopyNonce by remember { mutableIntStateOf(0) }
+
+    var nowEpochSec by remember { mutableLongStateOf(System.currentTimeMillis() / 1000L) }
+
     var showDisconnectConfirm by remember { mutableStateOf(false) }
     val headerAddress = if (syncState.connected) syncState.serverAddress else serverAddress
     var headerNames by remember { mutableStateOf(syncEngine.requestHeaderNames(headerAddress)) }
@@ -159,7 +199,52 @@ fun SyncScreen(
     var inboxTokens by remember { mutableStateOf<List<InboxTokenInfo>>(emptyList()) }
     var inboxError by remember { mutableStateOf<String?>(null) }
     var showNewTokenDialog by remember { mutableStateOf(false) }
+    var creatingToken by remember { mutableStateOf(false) }
     var createdTokenValue by remember { mutableStateOf<String?>(null) }
+    var tokenToRevoke by remember { mutableStateOf<InboxTokenInfo?>(null) }
+
+    var capsuleVisible by remember { mutableStateOf(false) }
+    var capsuleLabel by remember { mutableStateOf("Saved") }
+    var capsuleIsError by remember { mutableStateOf(false) }
+    var capsuleNonce by remember { mutableIntStateOf(0) }
+
+    fun showCapsule(label: String, isError: Boolean = false) {
+        capsuleLabel = label
+        capsuleIsError = isError
+        capsuleNonce += 1
+    }
+
+    LaunchedEffect(capsuleNonce) {
+        if (capsuleNonce > 0) {
+            capsuleVisible = true
+            delay(CAPSULE_DURATION_MS)
+            capsuleVisible = false
+        }
+    }
+
+    LaunchedEffect(confirmationCopiedNonce) {
+        if (confirmationCopiedNonce > 0) {
+            confirmationCopied = true
+            delay(COPY_FEEDBACK_MS)
+            confirmationCopied = false
+        }
+    }
+
+    LaunchedEffect(offerCodeCopyNonce) {
+        if (offerCodeCopyNonce > 0) {
+            offerCodeCopied = true
+            delay(COPY_FEEDBACK_MS)
+            offerCodeCopied = false
+        }
+    }
+
+    LaunchedEffect(pendingRequest != null, activeOffer != null) {
+        if (pendingRequest == null && activeOffer == null) return@LaunchedEffect
+        while (isActive) {
+            nowEpochSec = System.currentTimeMillis() / 1000L
+            delay(COUNTDOWN_TICK_MS)
+        }
+    }
 
     LaunchedEffect(headerAddress) {
         headerNames = syncEngine.requestHeaderNames(headerAddress)
@@ -167,6 +252,8 @@ fun SyncScreen(
 
     LaunchedEffect(syncState.connected) {
         headerDialog = null
+        offerStartError = null
+        errorText = null
         headerNames = syncEngine.requestHeaderNames(headerAddress)
         if (syncState.connected) {
             syncEngine.loadPersistedDevices()
@@ -182,6 +269,63 @@ fun SyncScreen(
         }
     }
 
+    fun submitPairingJoin(targetAddress: String, targetCode: String) {
+        if (busy || targetAddress.isBlank() || targetCode.isBlank()) return
+        busy = true
+        errorText = null
+        confirmationCopyError = null
+        scope.launch {
+            runCatching { syncEngine.startPairingJoin(targetAddress, targetCode) }
+                .onSuccess {
+                    pendingRequest = it
+                    nowEpochSec = System.currentTimeMillis() / 1000L
+                    busy = false
+                }
+                .onFailure {
+                    errorText = it.message ?: "Invalid pairing code"
+                    busy = false
+                }
+        }
+    }
+
+    fun requestNewPairingOffer() {
+        if (startingOffer) return
+        startingOffer = true
+        offerStartError = null
+        scope.launch {
+            runCatching { syncEngine.startPairingOffer() }
+                .onSuccess { offer ->
+                    startingOffer = false
+                    offerStartError = null
+                    activeOffer = offer
+                    nowEpochSec = System.currentTimeMillis() / 1000L
+                    offerConfirmationInput = ""
+                    offerStatus = null
+                    offerWaitingForDevice = false
+                    offerExpired = false
+                    offerCodeCopied = false
+                }
+                .onFailure { error ->
+                    startingOffer = false
+                    if (activeOffer != null) {
+                        offerStatus = error.message ?: "Could not generate a new code"
+                    } else {
+                        offerStartError = error.message ?: "Could not start pairing"
+                    }
+                }
+        }
+    }
+
+    fun saveWebClientAddress() {
+        focusManager.clearFocus()
+        val err = syncEngine.updateWebClientAddress(webClientAddress)
+        webClientError = err
+        if (err == null) {
+            performYankHaptic(view, hapticsEnabled, YankHaptic.CONFIRM)
+            showCapsule("Saved")
+        }
+    }
+
     LaunchedEffect(pendingRequest) {
         val req = pendingRequest ?: return@LaunchedEffect
         while (isActive) {
@@ -190,7 +334,7 @@ fun SyncScreen(
                 pendingRequest = null
                 break
             }
-            delay(1500L)
+            delay(PAIRING_POLL_MS)
             if (System.currentTimeMillis() / 1000L >= req.expiresAt) {
                 errorText = "Pairing code expired. Ask for a new code."
                 pendingRequest = null
@@ -224,15 +368,15 @@ fun SyncScreen(
     LaunchedEffect(activeOffer, offerWaitingForDevice) {
         val offer = activeOffer ?: return@LaunchedEffect
         while (isActive) {
-            val nowSec = System.currentTimeMillis() / 1000L
-            if (nowSec >= offer.expiresAt) {
+            val currentSec = System.currentTimeMillis() / 1000L
+            if (currentSec >= offer.expiresAt) {
                 offerExpired = true
                 offerWaitingForDevice = false
-                offerStatus = "Pairing code expired. Close and try again."
+                offerStatus = "Pairing code expired."
                 syncEngine.cancelPairingOffer()
                 break
             }
-            delay(1500L)
+            delay(PAIRING_POLL_MS)
             if (!offerWaitingForDevice) continue
             try {
                 when (syncEngine.pollPairingOfferCompletion(offer)) {
@@ -250,7 +394,7 @@ fun SyncScreen(
             } catch (expired: PairingExpiredException) {
                 offerExpired = true
                 offerWaitingForDevice = false
-                offerStatus = expired.message ?: "Pairing code expired. Close and try again."
+                offerStatus = expired.message ?: "Pairing code expired."
                 break
             } catch (timeout: SocketTimeoutException) {
                 Log.w(SYNC_SCREEN_TAG, "Outgoing pairing poll timed out, retrying: ${timeout.message}")
@@ -269,6 +413,7 @@ fun SyncScreen(
                 pairingCode = scanned.pairingCode
                 mode = JoinMode.PAIR
                 performYankHaptic(view, hapticsEnabled, YankHaptic.CONFIRM)
+                submitPairingJoin(scanned.serverAddress, scanned.pairingCode)
             },
             onClose = { showScanner = false },
         )
@@ -291,483 +436,642 @@ fun SyncScreen(
             )
         },
     ) { innerPadding ->
-        LazyColumn(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .navigationBarsPadding(),
+                .padding(innerPadding),
         ) {
-            if (!syncState.connected) {
-                item {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(YankSpace.xl),
-                        verticalArrangement = Arrangement.spacedBy(YankSpace.lg),
-                    ) {
-                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                            JoinMode.entries.forEachIndexed { index, item ->
-                                SegmentedButton(
-                                    selected = mode == item,
-                                    onClick = {
-                                        mode = item
-                                        errorText = null
-                                    },
-                                    shape = SegmentedButtonDefaults.itemShape(index, JoinMode.entries.size),
-                                ) {
-                                    Text(item.label)
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .navigationBarsPadding(),
+            ) {
+                if (!syncState.connected) {
+                    item {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(YankSpace.xl),
+                            verticalArrangement = Arrangement.spacedBy(YankSpace.lg),
+                        ) {
+                            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                JoinMode.entries.forEachIndexed { index, item ->
+                                    SegmentedButton(
+                                        selected = mode == item,
+                                        onClick = {
+                                            mode = item
+                                            errorText = null
+                                        },
+                                        shape = SegmentedButtonDefaults.itemShape(index, JoinMode.entries.size),
+                                    ) {
+                                        Text(item.label)
+                                    }
                                 }
                             }
+
+                            OutlinedTextField(
+                                value = serverAddress,
+                                onValueChange = { next ->
+                                    val parsedRecovery = extractPastedRecoveryNote(next)
+                                    if (parsedRecovery != null) {
+                                        serverAddress = parsedRecovery.first
+                                        recoveryKeyInput = parsedRecovery.second
+                                        mode = JoinMode.RECOVER
+                                    } else {
+                                        serverAddress = next
+                                    }
+                                    errorText = null
+                                },
+                                label = { Text("Server address") },
+                                placeholder = { Text("https://sync.example.com") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Uri,
+                                    autoCorrectEnabled = false,
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+
+                            RequestHeadersSection(
+                                names = headerNames,
+                                address = headerAddress,
+                                syncEngine = syncEngine,
+                                horizontalPadding = 0.dp,
+                                onChanged = { headerNames = it },
+                                onOpenDialog = { headerDialog = HeaderDialog(it) },
+                            )
+
+                            when (mode) {
+                                JoinMode.PAIR -> {
+                                    OutlinedTextField(
+                                        value = pairingCode,
+                                        onValueChange = {
+                                            pairingCode = it
+                                            errorText = null
+                                        },
+                                        label = { Text("Pairing code") },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+                                        trailingIcon = {
+                                            IconButton(onClick = { showScanner = true }) {
+                                                Icon(Icons.Outlined.QrCodeScanner, contentDescription = "Scan QR code")
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+
+                                    val req = pendingRequest
+                                    if (req != null) {
+                                        val remainingSec = (req.expiresAt - nowEpochSec).coerceAtLeast(0L)
+                                        Surface(
+                                            shape = RoundedCornerShape(YankRadius.lg),
+                                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(YankSpace.xl),
+                                                verticalArrangement = Arrangement.spacedBy(YankSpace.sm),
+                                            ) {
+                                                Text(
+                                                    text = "Confirm on your other device",
+                                                    fontSize = YankTypeScale.body,
+                                                    color = yankColors.secondaryInk,
+                                                )
+                                                Text(
+                                                    text = req.confirmationSpaced,
+                                                    fontSize = YankTypeScale.stat,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontFamily = FontFamily.Monospace,
+                                                )
+                                                Text(
+                                                    text = if (remainingSec > 0L) {
+                                                        "Waiting · expires in ${formatCountdown(remainingSec)}"
+                                                    } else {
+                                                        "Pairing code expired"
+                                                    },
+                                                    fontSize = YankTypeScale.body,
+                                                    color = yankColors.secondaryInk,
+                                                )
+                                                Row(
+                                                    horizontalArrangement = Arrangement.spacedBy(YankSpace.md),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            if (
+                                                                ClipboardCapture.copyPlainText(
+                                                                    context,
+                                                                    repository,
+                                                                    req.confirmation,
+                                                                    sensitive = true,
+                                                                )
+                                                            ) {
+                                                                confirmationCopyError = null
+                                                                confirmationCopiedNonce += 1
+                                                                performYankHaptic(view, hapticsEnabled, YankHaptic.CONFIRM)
+                                                            } else {
+                                                                confirmationCopyError = "Could not copy confirmation code."
+                                                                performYankHaptic(view, hapticsEnabled, YankHaptic.REJECT)
+                                                            }
+                                                        },
+                                                        shape = RoundedCornerShape(YankRadius.md),
+                                                        modifier = Modifier.heightIn(min = YankControlTarget.touch),
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = if (confirmationCopied) {
+                                                                Icons.Outlined.Check
+                                                            } else {
+                                                                Icons.Outlined.ContentCopy
+                                                            },
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(16.dp),
+                                                        )
+                                                        Spacer(modifier = Modifier.size(YankSpace.sm))
+                                                        Text(if (confirmationCopied) "Copied" else "Copy")
+                                                    }
+                                                    TextButton(
+                                                        onClick = { pendingRequest = null },
+                                                        modifier = Modifier.heightIn(min = YankControlTarget.touch),
+                                                    ) {
+                                                        Text("Cancel")
+                                                    }
+                                                }
+                                                if (confirmationCopyError != null) {
+                                                    Text(
+                                                        text = confirmationCopyError.orEmpty(),
+                                                        fontSize = YankTypeScale.body,
+                                                        color = yankColors.danger,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Button(
+                                        enabled = !busy && pendingRequest == null && serverAddress.isNotBlank() && pairingCode.isNotBlank(),
+                                        onClick = { submitPairingJoin(serverAddress, pairingCode) },
+                                        shape = RoundedCornerShape(YankRadius.md),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = yankColors.accentFill,
+                                            contentColor = yankColors.onAccentFill,
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = YankControlTarget.touch),
+                                    ) {
+                                        Text(
+                                            when {
+                                                pendingRequest != null -> "Waiting for approval…"
+                                                busy -> "Joining…"
+                                                else -> "Join account"
+                                            },
+                                        )
+                                    }
+                                }
+
+                                JoinMode.NEW -> {
+                                    OutlinedTextField(
+                                        value = enrolToken,
+                                        onValueChange = {
+                                            enrolToken = it
+                                            errorText = null
+                                        },
+                                        label = { Text("Enrolment token") },
+                                        singleLine = true,
+                                        visualTransformation = if (showEnrolToken) {
+                                            VisualTransformation.None
+                                        } else {
+                                            PasswordVisualTransformation()
+                                        },
+                                        keyboardOptions = KeyboardOptions(
+                                            keyboardType = KeyboardType.Password,
+                                            autoCorrectEnabled = false,
+                                        ),
+                                        trailingIcon = {
+                                            IconButton(onClick = { showEnrolToken = !showEnrolToken }) {
+                                                Icon(
+                                                    imageVector = if (showEnrolToken) {
+                                                        Icons.Outlined.VisibilityOff
+                                                    } else {
+                                                        Icons.Outlined.Visibility
+                                                    },
+                                                    contentDescription = if (showEnrolToken) "Hide token" else "Show token",
+                                                )
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .semantics { if (!showEnrolToken) password() },
+                                    )
+                                    Button(
+                                        enabled = !busy && serverAddress.isNotBlank() && enrolToken.isNotBlank(),
+                                        onClick = {
+                                            busy = true
+                                            errorText = null
+                                            scope.launch {
+                                                runCatching { syncEngine.createAccount(serverAddress, enrolToken) }
+                                                    .onSuccess {
+                                                        busy = false
+                                                        performYankHaptic(view, hapticsEnabled, YankHaptic.CONFIRM)
+                                                    }
+                                                    .onFailure {
+                                                        errorText = it.message ?: "Could not create account"
+                                                        busy = false
+                                                    }
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(YankRadius.md),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = yankColors.accentFill,
+                                            contentColor = yankColors.onAccentFill,
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = YankControlTarget.touch),
+                                    ) {
+                                        Text(if (busy) "Creating…" else "Create account")
+                                    }
+                                }
+
+                                JoinMode.RECOVER -> {
+                                    OutlinedTextField(
+                                        value = recoveryKeyInput,
+                                        onValueChange = { next ->
+                                            val parsed = extractPastedRecoveryNote(next)
+                                            if (parsed != null) {
+                                                serverAddress = parsed.first
+                                                recoveryKeyInput = parsed.second
+                                            } else {
+                                                recoveryKeyInput = next.replace('\n', ' ')
+                                            }
+                                            errorText = null
+                                        },
+                                        label = { Text("Recovery key") },
+                                        singleLine = !showRecoveryInput,
+                                        minLines = if (showRecoveryInput) 2 else 1,
+                                        visualTransformation = if (showRecoveryInput) {
+                                            VisualTransformation.None
+                                        } else {
+                                            PasswordVisualTransformation()
+                                        },
+                                        keyboardOptions = KeyboardOptions(
+                                            keyboardType = KeyboardType.Password,
+                                            autoCorrectEnabled = false,
+                                        ),
+                                        trailingIcon = {
+                                            IconButton(onClick = { showRecoveryInput = !showRecoveryInput }) {
+                                                Icon(
+                                                    imageVector = if (showRecoveryInput) {
+                                                        Icons.Outlined.VisibilityOff
+                                                    } else {
+                                                        Icons.Outlined.Visibility
+                                                    },
+                                                    contentDescription = if (showRecoveryInput) {
+                                                        "Hide recovery key"
+                                                    } else {
+                                                        "Show recovery key"
+                                                    },
+                                                )
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .semantics { if (!showRecoveryInput) password() },
+                                    )
+                                    Button(
+                                        enabled = !busy && serverAddress.isNotBlank() && recoveryKeyInput.isNotBlank(),
+                                        onClick = {
+                                            busy = true
+                                            errorText = null
+                                            scope.launch {
+                                                runCatching { syncEngine.recoverAccount(serverAddress, recoveryKeyInput) }
+                                                    .onSuccess {
+                                                        busy = false
+                                                        performYankHaptic(view, hapticsEnabled, YankHaptic.CONFIRM)
+                                                    }
+                                                    .onFailure {
+                                                        errorText = it.message ?: "Recovery failed"
+                                                        busy = false
+                                                    }
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(YankRadius.md),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = yankColors.accentFill,
+                                            contentColor = yankColors.onAccentFill,
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = YankControlTarget.touch),
+                                    ) {
+                                        Text(if (busy) "Connecting…" else "Recover account")
+                                    }
+                                }
+                            }
+
+                            if (errorText != null) {
+                                Text(
+                                    text = errorText.orEmpty(),
+                                    color = yankColors.danger,
+                                    fontSize = YankTypeScale.input,
+                                )
+                            }
                         }
-
-                        OutlinedTextField(
-                            value = serverAddress,
-                            onValueChange = { serverAddress = it },
-                            label = { Text("Server address") },
-                            placeholder = { Text("https://sync.example.com") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
+                    }
+                } else {
+                    item {
+                        ListItem(
+                            headlineContent = { Text(syncState.statusText) },
+                            supportingContent = {
+                                Text(syncState.errorMessage ?: syncState.serverAddress)
+                            },
+                            trailingContent = {
+                                OutlinedButton(
+                                    enabled = !syncState.isSyncing,
+                                    onClick = {
+                                        scope.launch {
+                                            syncEngine.syncNow()
+                                            try {
+                                                inboxTokens = syncEngine.listInboxTokens()
+                                                inboxError = null
+                                            } catch (cancelled: CancellationException) {
+                                                throw cancelled
+                                            } catch (error: Exception) {
+                                                Log.w(SYNC_SCREEN_TAG, "Failed to refresh inbox tokens: ${error.message}", error)
+                                                inboxError = error.message ?: "Could not load inbox tokens"
+                                            }
+                                        }
+                                    },
+                                ) {
+                                    Text(if (syncState.isSyncing) "Syncing…" else "Sync now")
+                                }
+                            },
                         )
+                    }
 
+                    item { HorizontalDivider(thickness = YankHairline.width, color = yankColors.hairline) }
+
+                    item {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = YankSpace.xl, vertical = YankSpace.lg),
+                            verticalArrangement = Arrangement.spacedBy(YankSpace.md),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(YankSpace.md),
+                            ) {
+                                OutlinedTextField(
+                                    value = webClientAddress,
+                                    onValueChange = { next ->
+                                        webClientAddress = next
+                                        webClientError = null
+                                    },
+                                    label = { Text("Web client address") },
+                                    placeholder = { Text("https://yank.example.com") },
+                                    singleLine = true,
+                                    isError = webClientError != null,
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Uri,
+                                        autoCorrectEnabled = false,
+                                        imeAction = ImeAction.Done,
+                                    ),
+                                    keyboardActions = KeyboardActions(
+                                        onDone = { saveWebClientAddress() },
+                                    ),
+                                    modifier = Modifier.weight(1f),
+                                )
+                                OutlinedButton(
+                                    enabled = webClientAddress.trim() != syncState.webClientAddress,
+                                    onClick = { saveWebClientAddress() },
+                                    shape = RoundedCornerShape(YankRadius.md),
+                                    modifier = Modifier.heightIn(min = YankControlTarget.touch),
+                                ) {
+                                    Text("Save")
+                                }
+                            }
+                            if (webClientError != null) {
+                                Text(
+                                    text = webClientError.orEmpty(),
+                                    color = yankColors.danger,
+                                    fontSize = YankTypeScale.body,
+                                )
+                            }
+                        }
+                    }
+
+                    item { HorizontalDivider(thickness = YankHairline.width, color = yankColors.hairline) }
+
+                    item {
                         RequestHeadersSection(
                             names = headerNames,
                             address = headerAddress,
                             syncEngine = syncEngine,
-                            horizontalPadding = 0.dp,
+                            horizontalPadding = YankSpace.xl,
                             onChanged = { headerNames = it },
                             onOpenDialog = { headerDialog = HeaderDialog(it) },
                         )
+                    }
 
-                        when (mode) {
-                            JoinMode.PAIR -> {
-                                OutlinedTextField(
-                                    value = pairingCode,
-                                    onValueChange = { pairingCode = it },
-                                    label = { Text("Pairing code") },
-                                    singleLine = true,
-                                    trailingIcon = {
-                                        IconButton(onClick = { showScanner = true }) {
-                                            Icon(Icons.Outlined.QrCodeScanner, contentDescription = "Scan QR code")
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
+                    item { HorizontalDivider(thickness = YankHairline.width, color = yankColors.hairline) }
 
-                                val req = pendingRequest
-                                if (req != null) {
-                                    Surface(
-                                        shape = RoundedCornerShape(YankRadius.lg),
-                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                        modifier = Modifier.fillMaxWidth(),
+                    item {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            ListItem(
+                                headlineContent = { Text("Add a device") },
+                                supportingContent = { Text("Show QR and pairing code") },
+                                trailingContent = {
+                                    TextButton(
+                                        enabled = !startingOffer,
+                                        onClick = { requestNewPairingOffer() },
                                     ) {
-                                        Column(
-                                            modifier = Modifier.padding(YankSpace.xl),
-                                            verticalArrangement = Arrangement.spacedBy(YankSpace.sm),
-                                        ) {
-                                            Text(
-                                                text = "Confirm on your other device",
-                                                fontSize = 13.sp,
-                                                color = yankColors.secondaryInk,
-                                            )
-                                            Text(
-                                                text = req.confirmationSpaced,
-                                                fontSize = 20.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                fontFamily = FontFamily.Monospace,
-                                            )
-                                        }
+                                        Text(if (startingOffer) "Starting…" else "Show code")
                                     }
-                                }
-
-                                Button(
-                                    enabled = !busy && serverAddress.isNotBlank() && pairingCode.isNotBlank(),
-                                    onClick = {
-                                        busy = true
-                                        errorText = null
-                                        scope.launch {
-                                            runCatching { syncEngine.startPairingJoin(serverAddress, pairingCode) }
-                                                .onSuccess {
-                                                    pendingRequest = it
-                                                    busy = false
-                                                }
-                                                .onFailure {
-                                                    errorText = it.message ?: "Invalid pairing code"
-                                                    busy = false
-                                                }
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(YankRadius.md),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = yankColors.accentFill,
-                                        contentColor = yankColors.onAccentFill,
+                                },
+                            )
+                            if (offerStartError != null) {
+                                Text(
+                                    text = offerStartError.orEmpty(),
+                                    color = yankColors.danger,
+                                    fontSize = YankTypeScale.body,
+                                    modifier = Modifier.padding(
+                                        start = YankSpace.xl,
+                                        end = YankSpace.xl,
+                                        bottom = YankSpace.md,
                                     ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 48.dp),
-                                ) {
-                                    Text(if (pendingRequest != null) "Waiting for approval…" else "Join account")
-                                }
-                            }
-
-                            JoinMode.NEW -> {
-                                OutlinedTextField(
-                                    value = enrolToken,
-                                    onValueChange = { enrolToken = it },
-                                    label = { Text("Enrolment token") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth(),
                                 )
-                                Button(
-                                    enabled = !busy && serverAddress.isNotBlank() && enrolToken.isNotBlank(),
-                                    onClick = {
-                                        busy = true
-                                        errorText = null
-                                        scope.launch {
-                                            runCatching { syncEngine.createAccount(serverAddress, enrolToken) }
-                                                .onSuccess {
-                                                    busy = false
-                                                    performYankHaptic(view, hapticsEnabled, YankHaptic.CONFIRM)
-                                                }
-                                                .onFailure {
-                                                    errorText = it.message ?: "Could not create account"
-                                                    busy = false
-                                                }
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(YankRadius.md),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = yankColors.accentFill,
-                                        contentColor = yankColors.onAccentFill,
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 48.dp),
-                                ) {
-                                    Text(if (busy) "Creating…" else "Create account")
-                                }
-                            }
-
-                            JoinMode.RECOVER -> {
-                                OutlinedTextField(
-                                    value = recoveryKeyInput,
-                                    onValueChange = { recoveryKeyInput = it },
-                                    label = { Text("Recovery key") },
-                                    minLines = 2,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                Button(
-                                    enabled = !busy && serverAddress.isNotBlank() && recoveryKeyInput.isNotBlank(),
-                                    onClick = {
-                                        busy = true
-                                        errorText = null
-                                        scope.launch {
-                                            runCatching { syncEngine.recoverAccount(serverAddress, recoveryKeyInput) }
-                                                .onSuccess {
-                                                    busy = false
-                                                    performYankHaptic(view, hapticsEnabled, YankHaptic.CONFIRM)
-                                                }
-                                                .onFailure {
-                                                    errorText = it.message ?: "Recovery failed"
-                                                    busy = false
-                                                }
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(YankRadius.md),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = yankColors.accentFill,
-                                        contentColor = yankColors.onAccentFill,
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 48.dp),
-                                ) {
-                                    Text(if (busy) "Connecting…" else "Recover account")
-                                }
                             }
                         }
+                    }
 
-                        if (errorText != null) {
-                            Text(
-                                text = errorText.orEmpty(),
-                                color = yankColors.danger,
-                                fontSize = 14.sp,
+                    if (unimportedLocalClips > 0) {
+                        item {
+                            ListItem(
+                                headlineContent = { Text("Local clips") },
+                                supportingContent = {
+                                    Text(
+                                        if (unimportedLocalClips == 1) {
+                                            "1 clip on this phone is not in this account"
+                                        } else {
+                                            "$unimportedLocalClips clips on this phone are not in this account"
+                                        },
+                                    )
+                                },
+                                trailingContent = {
+                                    TextButton(
+                                        onClick = {
+                                            scope.launch {
+                                                syncEngine.importLocalClipsToCurrentAccount()
+                                                performYankHaptic(view, hapticsEnabled, YankHaptic.CONFIRM)
+                                            }
+                                        },
+                                    ) {
+                                        Text("Import")
+                                    }
+                                },
                             )
                         }
                     }
-                }
-            } else {
-                item {
-                    ListItem(
-                        headlineContent = { Text(syncState.statusText) },
-                        supportingContent = {
-                            Text(syncState.errorMessage ?: syncState.serverAddress)
-                        },
-                        trailingContent = {
-                            OutlinedButton(
-                                enabled = !syncState.isSyncing,
-                                onClick = {
-                                    scope.launch {
-                                        syncEngine.syncNow()
-                                        try {
-                                            inboxTokens = syncEngine.listInboxTokens()
-                                            inboxError = null
-                                        } catch (cancelled: CancellationException) {
-                                            throw cancelled
-                                        } catch (error: Exception) {
-                                            Log.w(SYNC_SCREEN_TAG, "Failed to refresh inbox tokens: ${error.message}", error)
-                                            inboxError = error.message ?: "Could not load inbox tokens"
-                                        }
-                                    }
-                                },
-                            ) {
-                                Text(if (syncState.isSyncing) "Syncing…" else "Sync now")
-                            }
-                        },
-                    )
-                }
 
-                item { HorizontalDivider(thickness = 0.5.dp, color = yankColors.hairline) }
-
-                item {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = webClientAddress,
-                            onValueChange = { next ->
-                                webClientAddress = next
-                                webClientError = null
-                                if (next.isBlank()) {
-                                    syncEngine.updateWebClientAddress("")
-                                }
-                            },
-                            label = { Text("Web client address") },
-                            placeholder = { Text("https://yank.example.com") },
-                            singleLine = true,
-                            isError = webClientError != null,
-                            trailingIcon = {
-                                TextButton(
-                                    onClick = {
-                                        webClientError = syncEngine.updateWebClientAddress(webClientAddress)
-                                    },
-                                ) {
-                                    Text("Save")
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        if (webClientError != null) {
-                            Text(
-                                text = webClientError.orEmpty(),
-                                color = yankColors.danger,
-                                fontSize = 13.sp,
-                            )
-                        }
-                    }
-                }
-
-                item { HorizontalDivider(thickness = 0.5.dp, color = yankColors.hairline) }
-
-                item {
-                    RequestHeadersSection(
-                        names = headerNames,
-                        address = headerAddress,
-                        syncEngine = syncEngine,
-                        horizontalPadding = 16.dp,
-                        onChanged = { headerNames = it },
-                        onOpenDialog = { headerDialog = HeaderDialog(it) },
-                    )
-                }
-
-                item { HorizontalDivider(thickness = 0.5.dp, color = yankColors.hairline) }
-
-                item {
-                    ListItem(
-                        headlineContent = { Text("Add a device") },
-                        supportingContent = { Text("Show QR and pairing code") },
-                        trailingContent = {
-                            TextButton(
-                                onClick = {
-                                    scope.launch {
-                                        runCatching { syncEngine.startPairingOffer() }
-                                            .onSuccess { offer ->
-                                                activeOffer = offer
-                                                offerConfirmationInput = ""
-                                                offerStatus = null
-                                                offerWaitingForDevice = false
-                                                offerExpired = false
-                                            }
-                                            .onFailure { error ->
-                                                errorText = error.message ?: "Could not start pairing"
-                                            }
-                                    }
-                                },
-                            ) {
-                                Text("Show code")
-                            }
-                        },
-                    )
-                }
-
-                if (unimportedLocalClips > 0) {
                     item {
                         ListItem(
-                            headlineContent = { Text("Local clips") },
+                            headlineContent = { Text("Recovery key") },
                             supportingContent = {
                                 Text(
-                                    if (unimportedLocalClips == 1) {
-                                        "1 clip on this phone is not in this account"
-                                    } else {
-                                        "$unimportedLocalClips clips on this phone are not in this account"
-                                    },
+                                    if (syncState.pendingRecoveryKey != null) "Not saved yet" else "Saved",
                                 )
                             },
+                        )
+                    }
+
+                    if (syncState.devices.isNotEmpty()) {
+                        item { HorizontalDivider(thickness = YankHairline.width, color = yankColors.hairline) }
+                        item {
+                            Text(
+                                text = "Devices",
+                                fontSize = YankTypeScale.body,
+                                fontWeight = FontWeight.SemiBold,
+                                color = yankColors.secondaryInk,
+                                modifier = Modifier.padding(
+                                    start = YankSpace.xl,
+                                    top = YankSpace.xl,
+                                    bottom = YankSpace.xs,
+                                ),
+                            )
+                        }
+                        items(syncState.devices.size) { index ->
+                            val device = syncState.devices[index]
+                            ListItem(
+                                headlineContent = {
+                                    Text(if (device.isCurrentDevice) "${device.name} (this phone)" else device.name)
+                                },
+                                supportingContent = { Text(formatPlatformLabel(device.platform)) },
+                            )
+                        }
+                    }
+
+                    item { HorizontalDivider(thickness = YankHairline.width, color = yankColors.hairline) }
+                    item {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(
+                                        start = YankSpace.xl,
+                                        end = YankSpace.md,
+                                        top = YankSpace.lg,
+                                        bottom = YankSpace.xs,
+                                    ),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "Inbox tokens",
+                                    fontSize = YankTypeScale.body,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = yankColors.secondaryInk,
+                                )
+                                TextButton(onClick = { showNewTokenDialog = true }) {
+                                    Text("Create token")
+                                }
+                            }
+                            if (inboxError != null) {
+                                Text(
+                                    text = inboxError.orEmpty(),
+                                    color = yankColors.danger,
+                                    fontSize = YankTypeScale.body,
+                                    modifier = Modifier.padding(horizontal = YankSpace.xl, vertical = YankSpace.xs),
+                                )
+                            }
+                        }
+                    }
+                    items(inboxTokens.size) { index ->
+                        val token = inboxTokens[index]
+                        ListItem(
+                            headlineContent = { Text(token.name) },
+                            supportingContent = { Text(token.kind) },
                             trailingContent = {
-                                TextButton(
-                                    onClick = {
-                                        scope.launch {
-                                            syncEngine.importLocalClipsToCurrentAccount()
-                                            performYankHaptic(view, hapticsEnabled, YankHaptic.CONFIRM)
-                                        }
-                                    },
+                                IconButton(
+                                    onClick = { tokenToRevoke = token },
                                 ) {
-                                    Text("Import")
+                                    Icon(
+                                        Icons.Outlined.Delete,
+                                        contentDescription = "Revoke ${token.name}",
+                                        tint = yankColors.danger,
+                                    )
                                 }
                             },
                         )
                     }
-                }
 
-                item {
-                    ListItem(
-                        headlineContent = { Text("Recovery key") },
-                        supportingContent = {
-                            Text(
-                                if (syncState.pendingRecoveryKey != null) "Not saved yet" else "Saved",
-                            )
-                        },
-                        trailingContent = {
-                            TextButton(onClick = { showRecoverySheet = true }) {
-                                Text("View")
-                            }
-                        },
-                    )
-                }
-
-                if (syncState.devices.isNotEmpty()) {
-                    item { HorizontalDivider(thickness = 0.5.dp, color = yankColors.hairline) }
+                    item { HorizontalDivider(thickness = YankHairline.width, color = yankColors.hairline) }
                     item {
-                        Text(
-                            text = "Devices",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = yankColors.accentForeground,
-                            modifier = Modifier.padding(start = YankSpace.xl, top = YankSpace.xl, bottom = YankSpace.xs),
-                        )
-                    }
-                    items(syncState.devices.size) { index ->
-                        val device = syncState.devices[index]
                         ListItem(
-                            headlineContent = {
-                                Text(if (device.isCurrentDevice) "${device.name} (this phone)" else device.name)
-                            },
-                            supportingContent = { Text(formatPlatformLabel(device.platform)) },
+                            headlineContent = { Text("Disconnect", color = yankColors.danger) },
+                            supportingContent = { Text("Clips already on this phone stay here") },
+                            modifier = Modifier
+                                .padding(top = YankSpace.xs)
+                                .clickable { showDisconnectConfirm = true },
                         )
                     }
-                }
-
-                item { HorizontalDivider(thickness = 0.5.dp, color = yankColors.hairline) }
-                item {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                text = "Inbox tokens",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = yankColors.accentForeground,
-                            )
-                            TextButton(onClick = { showNewTokenDialog = true }) {
-                                Text("Create token")
-                            }
-                        }
-                        if (inboxError != null) {
-                            Text(
-                                text = inboxError.orEmpty(),
-                                color = yankColors.danger,
-                                fontSize = 13.sp,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                            )
-                        }
-                    }
-                }
-                items(inboxTokens.size) { index ->
-                    val token = inboxTokens[index]
-                    ListItem(
-                        headlineContent = { Text(token.name) },
-                        supportingContent = { Text(token.kind) },
-                        trailingContent = {
-                            IconButton(
-                                onClick = {
-                                    scope.launch {
-                                        try {
-                                            syncEngine.deleteInboxToken(token.id)
-                                            inboxTokens = syncEngine.listInboxTokens()
-                                            inboxError = null
-                                        } catch (cancelled: CancellationException) {
-                                            throw cancelled
-                                        } catch (error: Exception) {
-                                            Log.w(SYNC_SCREEN_TAG, "Failed to revoke inbox token: ${error.message}", error)
-                                            inboxError = error.message ?: "Could not revoke token"
-                                        }
-                                    }
-                                },
-                            ) {
-                                Icon(Icons.Outlined.Delete, contentDescription = "Revoke token", tint = yankColors.danger)
-                            }
-                        },
-                    )
-                }
-
-                item { HorizontalDivider(thickness = 0.5.dp, color = yankColors.hairline) }
-                item {
-                    ListItem(
-                        headlineContent = { Text("Disconnect", color = yankColors.danger) },
-                        supportingContent = { Text("Your local clips stay on this phone") },
-                        modifier = Modifier
-                            .padding(top = YankSpace.xs)
-                            .clickable { showDisconnectConfirm = true },
-                    )
                 }
             }
+
+            CopiedCapsule(
+                visible = capsuleVisible,
+                label = capsuleLabel,
+                nonce = capsuleNonce,
+                isError = capsuleIsError,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = YankSpace.md),
+            )
         }
     }
 
     val unconfirmedKey = syncState.pendingRecoveryKey
-    if (unconfirmedKey != null || showRecoverySheet) {
-        val keyText = unconfirmedKey ?: syncEngine.currentRecoveryKey().orEmpty()
+    if (unconfirmedKey != null) {
         RecoveryKeyDialog(
-            recoveryKey = keyText,
-            requiresHoldConfirm = unconfirmedKey != null,
+            recoveryKey = unconfirmedKey,
             onCopy = {
-                ClipboardCapture.copyPlainText(context, repository, keyText, sensitive = true)
-                performYankHaptic(view, hapticsEnabled, YankHaptic.CONFIRM)
+                val copyPayload = if (syncState.serverAddress.isNotBlank()) {
+                    "$RECOVERY_PASTE_PREFIX${syncState.serverAddress}\n$unconfirmedKey"
+                } else {
+                    unconfirmedKey
+                }
+                val copied = ClipboardCapture.copyPlainText(context, repository, copyPayload, sensitive = true)
+                if (copied) {
+                    performYankHaptic(view, hapticsEnabled, YankHaptic.CONFIRM)
+                } else {
+                    performYankHaptic(view, hapticsEnabled, YankHaptic.REJECT)
+                }
+                copied
             },
             onConfirmed = {
                 syncEngine.confirmRecoveryKeySaved()
-                showRecoverySheet = false
                 performYankHaptic(view, hapticsEnabled, YankHaptic.CONFIRM)
-            },
-            onDismiss = {
-                if (unconfirmedKey == null) showRecoverySheet = false
             },
         )
     }
@@ -777,6 +1081,10 @@ fun SyncScreen(
         val compact = offer.pairingCode.replace("-", "")
         val qrText = "yank-pair:${offer.serverAddress}#$compact"
         val qrBitmap = remember(qrText) { QrCodeBitmap.generate(qrText, 480).asImageBitmap() }
+        val remainingSec = (offer.expiresAt - nowEpochSec).coerceAtLeast(0L)
+        val isExpired = offerExpired || remainingSec == 0L
+        var offerCopyError by remember(offer.pairingCode) { mutableStateOf<String?>(null) }
+
         val closeOffer = {
             activeOffer = null
             offerWaitingForDevice = false
@@ -789,7 +1097,7 @@ fun SyncScreen(
             text = {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(YankSpace.lg),
                 ) {
                     Image(
                         bitmap = qrBitmap,
@@ -802,54 +1110,102 @@ fun SyncScreen(
                         text = offer.pairingCode,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.sp,
+                        fontSize = YankTypeScale.input,
                     )
+                    Text(
+                        text = if (isExpired) "Expired" else "Expires in ${formatCountdown(remainingSec)}",
+                        fontSize = YankTypeScale.body,
+                        color = if (isExpired) yankColors.danger else yankColors.secondaryInk,
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            if (ClipboardCapture.copyPlainText(context, repository, offer.pairingCode, sensitive = true)) {
+                                offerCopyError = null
+                                offerCodeCopyNonce += 1
+                                performYankHaptic(view, hapticsEnabled, YankHaptic.CONFIRM)
+                            } else {
+                                offerCopyError = "Could not copy pairing code."
+                                performYankHaptic(view, hapticsEnabled, YankHaptic.REJECT)
+                            }
+                        },
+                        shape = RoundedCornerShape(YankRadius.md),
+                        modifier = Modifier.heightIn(min = YankControlTarget.touch),
+                    ) {
+                        Icon(
+                            imageVector = if (offerCodeCopied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.size(YankSpace.sm))
+                        Text(if (offerCodeCopied) "Copied" else "Copy code")
+                    }
+                    if (offerCopyError != null) {
+                        Text(
+                            text = offerCopyError.orEmpty(),
+                            fontSize = YankTypeScale.body,
+                            color = yankColors.danger,
+                        )
+                    }
                     OutlinedTextField(
                         value = offerConfirmationInput,
                         onValueChange = { offerConfirmationInput = it },
-                        enabled = !offerWaitingForDevice && !offerExpired,
+                        enabled = !offerWaitingForDevice && !isExpired,
                         label = { Text("Confirmation code") },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     if (offerStatus != null) {
-                        Text(offerStatus.orEmpty(), fontSize = 13.sp, color = yankColors.secondaryInk)
+                        Text(
+                            text = offerStatus.orEmpty(),
+                            fontSize = YankTypeScale.body,
+                            color = yankColors.secondaryInk,
+                        )
                     }
                 }
             },
             confirmButton = {
-                TextButton(
-                    enabled = offerConfirmationInput.isNotBlank() && !offerWaitingForDevice && !offerExpired,
-                    onClick = {
-                        scope.launch {
-                            runCatching { syncEngine.approvePairingOffer(offer, offerConfirmationInput) }
-                                .onSuccess { result ->
-                                    when (result) {
-                                        is PairingApprovalResult.Paired -> {
-                                            performYankHaptic(view, hapticsEnabled, YankHaptic.CONFIRM)
-                                            activeOffer = null
+                if (isExpired) {
+                    TextButton(
+                        enabled = !startingOffer,
+                        onClick = { requestNewPairingOffer() },
+                    ) {
+                        Text(if (startingOffer) "Generating…" else "New code")
+                    }
+                } else {
+                    TextButton(
+                        enabled = offerConfirmationInput.isNotBlank() && !offerWaitingForDevice,
+                        onClick = {
+                            scope.launch {
+                                runCatching { syncEngine.approvePairingOffer(offer, offerConfirmationInput) }
+                                    .onSuccess { result ->
+                                        when (result) {
+                                            is PairingApprovalResult.Paired -> {
+                                                performYankHaptic(view, hapticsEnabled, YankHaptic.CONFIRM)
+                                                activeOffer = null
+                                                offerWaitingForDevice = false
+                                            }
+                                            PairingApprovalResult.WaitingForDevice -> {
+                                                offerWaitingForDevice = true
+                                                offerStatus = "Approved. Waiting for the other device…"
+                                            }
+                                            PairingApprovalResult.NoMatchingRequest -> {
+                                                offerStatus = "No matching request yet. Try again."
+                                            }
+                                        }
+                                    }
+                                    .onFailure { error ->
+                                        if (error is PairingExpiredException) {
+                                            offerExpired = true
                                             offerWaitingForDevice = false
                                         }
-                                        PairingApprovalResult.WaitingForDevice -> {
-                                            offerWaitingForDevice = true
-                                            offerStatus = "Approved. Waiting for the other device to finish…"
-                                        }
-                                        PairingApprovalResult.NoMatchingRequest -> {
-                                            offerStatus = "No matching request yet. Try again."
-                                        }
+                                        offerStatus = error.message ?: "Approval failed"
                                     }
-                                }
-                                .onFailure { error ->
-                                    if (error is PairingExpiredException) {
-                                        offerExpired = true
-                                        offerWaitingForDevice = false
-                                    }
-                                    offerStatus = error.message ?: "Approval failed"
-                                }
-                        }
-                    },
-                ) {
-                    Text(if (offerWaitingForDevice) "Waiting…" else "Approve")
+                            }
+                        },
+                    ) {
+                        Text(if (offerWaitingForDevice) "Waiting…" else "Approve")
+                    }
                 }
             },
             dismissButton = {
@@ -863,8 +1219,9 @@ fun SyncScreen(
     if (showNewTokenDialog) {
         var tokenName by remember { mutableStateOf("") }
         var tokenKind by remember { mutableStateOf("webhook") }
+        val kinds = listOf("webhook" to "Webhook", "agent" to "Agent")
         AlertDialog(
-            onDismissRequest = { showNewTokenDialog = false },
+            onDismissRequest = { if (!creatingToken) showNewTokenDialog = false },
             title = { Text("New inbox token") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(YankSpace.lg)) {
@@ -873,43 +1230,56 @@ fun SyncScreen(
                         onValueChange = { tokenName = it },
                         label = { Text("Name") },
                         singleLine = true,
+                        enabled = !creatingToken,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { tokenKind = "webhook" }) {
-                            Text(if (tokenKind == "webhook") "Webhook ✓" else "Webhook")
-                        }
-                        OutlinedButton(onClick = { tokenKind = "agent" }) {
-                            Text(if (tokenKind == "agent") "Agent ✓" else "Agent")
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        kinds.forEachIndexed { index, (value, label) ->
+                            SegmentedButton(
+                                selected = tokenKind == value,
+                                onClick = { if (!creatingToken) tokenKind = value },
+                                shape = SegmentedButtonDefaults.itemShape(index, kinds.size),
+                                enabled = !creatingToken,
+                            ) {
+                                Text(label)
+                            }
                         }
                     }
                 }
             },
             confirmButton = {
                 TextButton(
-                    enabled = tokenName.isNotBlank(),
+                    enabled = tokenName.isNotBlank() && !creatingToken,
                     onClick = {
-                        showNewTokenDialog = false
+                        creatingToken = true
                         scope.launch {
                             try {
                                 val created = syncEngine.createInboxToken(tokenName.trim(), tokenKind)
+                                creatingToken = false
+                                showNewTokenDialog = false
                                 createdTokenValue = created.token
                                 inboxTokens = syncEngine.listInboxTokens()
                                 inboxError = null
                             } catch (cancelled: CancellationException) {
+                                creatingToken = false
                                 throw cancelled
                             } catch (error: Exception) {
+                                creatingToken = false
+                                showNewTokenDialog = false
                                 Log.w(SYNC_SCREEN_TAG, "Failed to create inbox token: ${error.message}", error)
                                 inboxError = error.message ?: "Could not create token"
                             }
                         }
                     },
                 ) {
-                    Text("Create")
+                    Text(if (creatingToken) "Creating…" else "Create")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showNewTokenDialog = false }) {
+                TextButton(
+                    enabled = !creatingToken,
+                    onClick = { showNewTokenDialog = false },
+                ) {
                     Text("Cancel")
                 }
             },
@@ -918,34 +1288,60 @@ fun SyncScreen(
 
     val tokenToDisplay = createdTokenValue
     if (tokenToDisplay != null) {
+        var sendKeyCopied by remember(tokenToDisplay) { mutableStateOf(false) }
+        var sendKeyCopyNonce by remember(tokenToDisplay) { mutableIntStateOf(0) }
+        var sendKeyCopyError by remember(tokenToDisplay) { mutableStateOf<String?>(null) }
+
+        LaunchedEffect(sendKeyCopyNonce) {
+            if (sendKeyCopyNonce > 0) {
+                sendKeyCopied = true
+                delay(COPY_FEEDBACK_MS)
+                sendKeyCopied = false
+            }
+        }
+
         AlertDialog(
-            onDismissRequest = { createdTokenValue = null },
+            onDismissRequest = {},
+            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
             title = { Text("Send key") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(YankSpace.md)) {
                     Text(
-                        "Shown once. This send key is for the webhook or agent you just created. Copy and store it now.",
-                        fontSize = 13.sp,
+                        "Shown once. Copy and store this send key now.",
+                        fontSize = YankTypeScale.body,
                         color = yankColors.secondaryInk,
                     )
                     Text(
                         tokenToDisplay,
                         fontFamily = FontFamily.Monospace,
-                        fontSize = 13.sp,
+                        fontSize = YankTypeScale.body,
                         modifier = Modifier
                             .heightIn(max = 160.dp)
                             .verticalScroll(rememberScrollState()),
                     )
+                    if (sendKeyCopyError != null) {
+                        Text(
+                            text = sendKeyCopyError.orEmpty(),
+                            fontSize = YankTypeScale.body,
+                            color = yankColors.danger,
+                        )
+                    }
                 }
             },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        ClipboardCapture.copyPlainText(context, repository, tokenToDisplay, sensitive = true)
-                        createdTokenValue = null
+                        if (ClipboardCapture.copyPlainText(context, repository, tokenToDisplay, sensitive = true)) {
+                            sendKeyCopyError = null
+                            sendKeyCopyNonce += 1
+                            performYankHaptic(view, hapticsEnabled, YankHaptic.CONFIRM)
+                        } else {
+                            sendKeyCopyError = "Could not copy send key."
+                            performYankHaptic(view, hapticsEnabled, YankHaptic.REJECT)
+                        }
                     },
                 ) {
-                    Text("Copy")
+                    Text(if (sendKeyCopied) "Copied" else "Copy")
                 }
             },
             dismissButton = {
@@ -956,11 +1352,55 @@ fun SyncScreen(
         )
     }
 
+    val pendingRevoke = tokenToRevoke
+    if (pendingRevoke != null) {
+        AlertDialog(
+            onDismissRequest = { tokenToRevoke = null },
+            title = { Text("Revoke ${pendingRevoke.name}?") },
+            text = {
+                Text("${pendingRevoke.name} will stop being able to send clips to your inbox.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val targetId = pendingRevoke.id
+                        tokenToRevoke = null
+                        scope.launch {
+                            try {
+                                syncEngine.deleteInboxToken(targetId)
+                                inboxTokens = syncEngine.listInboxTokens()
+                                inboxError = null
+                                performYankHaptic(view, hapticsEnabled, YankHaptic.CONFIRM)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                Log.w(SYNC_SCREEN_TAG, "Failed to revoke inbox token: ${error.message}", error)
+                                inboxError = error.message ?: "Could not revoke token"
+                            }
+                        }
+                    },
+                ) {
+                    Text("Revoke", color = yankColors.danger)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { tokenToRevoke = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
     if (showDisconnectConfirm) {
         AlertDialog(
             onDismissRequest = { showDisconnectConfirm = false },
-            title = { Text("Disconnect sync?") },
-            text = { Text("Your local clips stay on this phone.") },
+            title = { Text("Disconnect this phone?") },
+            text = {
+                Text(
+                    "This phone stops syncing with ${syncState.serverAddress}. " +
+                        "Clips already on this phone stay here; synced snippets are removed from this phone.",
+                )
+            },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -1009,7 +1449,7 @@ private fun RequestHeadersSection(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = horizontalPadding),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(YankSpace.xs),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1018,9 +1458,9 @@ private fun RequestHeadersSection(
         ) {
             Text(
                 text = "Headers",
-                fontSize = 13.sp,
+                fontSize = YankTypeScale.body,
                 fontWeight = FontWeight.SemiBold,
-                color = yankColors.accentForeground,
+                color = yankColors.secondaryInk,
             )
             TextButton(
                 enabled = address.isNotBlank() && names.size < SyncRequestHeaders.MAX_COUNT,
@@ -1061,11 +1501,11 @@ private fun RequestHeadersSection(
         }
         Text(
             text = "Sent with every request to this server.",
-            fontSize = 13.sp,
+            fontSize = YankTypeScale.body,
             color = yankColors.secondaryInk,
         )
         removeError?.let {
-            Text(text = it, fontSize = 13.sp, color = yankColors.danger)
+            Text(text = it, fontSize = YankTypeScale.body, color = yankColors.danger)
         }
     }
 }
@@ -1093,7 +1533,7 @@ private fun RequestHeaderDialog(
         properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
         title = { Text(if (index == null) "Add header" else "Edit header") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(YankSpace.md)) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = {
@@ -1113,7 +1553,10 @@ private fun RequestHeaderDialog(
                     label = { Text("Value") },
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false,
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .semantics { password() },
@@ -1122,7 +1565,7 @@ private fun RequestHeaderDialog(
                     Text(
                         text = errorText.orEmpty(),
                         color = yankColors.danger,
-                        fontSize = 13.sp,
+                        fontSize = YankTypeScale.body,
                     )
                 }
             }
@@ -1159,39 +1602,53 @@ private fun RequestHeaderDialog(
 @Composable
 private fun RecoveryKeyDialog(
     recoveryKey: String,
-    requiresHoldConfirm: Boolean,
-    onCopy: () -> Unit,
+    onCopy: () -> Boolean,
     onConfirmed: () -> Unit,
-    onDismiss: () -> Unit,
 ) {
     val yankColors = LocalYankColors.current
     val reduceMotion = LocalReduceMotion.current
     var holdProgress by remember { mutableFloatStateOf(0f) }
     var holding by remember { mutableStateOf(false) }
+    var copied by remember { mutableStateOf(false) }
+    var copyNonce by remember { mutableIntStateOf(0) }
+    var copyFailed by remember { mutableStateOf(false) }
+
+    LaunchedEffect(copyNonce) {
+        if (copyNonce > 0) {
+            copied = true
+            delay(COPY_FEEDBACK_MS)
+            copied = false
+        }
+    }
 
     LaunchedEffect(holding) {
         if (!holding) {
             holdProgress = 0f
             return@LaunchedEffect
         }
-        val steps = 30
-        for (i in 1..steps) {
-            delay(30L)
-            holdProgress = i / steps.toFloat()
+        val startMs = SystemClock.elapsedRealtime()
+        while (isActive) {
+            delay(HOLD_TICK_MS)
+            val elapsed = SystemClock.elapsedRealtime() - startMs
+            val progress = (elapsed.toFloat() / HOLD_CONFIRM_DURATION_MS.toFloat()).coerceIn(0f, 1f)
+            holdProgress = progress
+            if (elapsed >= HOLD_CONFIRM_DURATION_MS) {
+                holding = false
+                onConfirmed()
+                break
+            }
         }
-        holding = false
-        onConfirmed()
     }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {},
         properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
         title = { Text("Recovery key") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(YankSpace.lg)) {
                 Text(
-                    text = "Store this key somewhere safe. The server cannot recover it.",
-                    fontSize = 14.sp,
+                    text = "Save this key now — it is shown once. Anyone with it can read your synced clips.",
+                    fontSize = YankTypeScale.input,
                     color = yankColors.secondaryInk,
                 )
                 val formattedKey = remember(recoveryKey) {
@@ -1206,79 +1663,119 @@ private fun RecoveryKeyDialog(
                         text = formattedKey,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.sp,
-                        lineHeight = 22.sp,
+                        fontSize = YankTypeScale.input,
+                        lineHeight = YankTypeScale.stat,
                         modifier = Modifier.padding(YankSpace.xl),
                     )
                 }
                 OutlinedButton(
-                    onClick = onCopy,
+                    onClick = {
+                        if (onCopy()) {
+                            copyFailed = false
+                            copyNonce += 1
+                        } else {
+                            copyFailed = true
+                        }
+                    },
                     shape = RoundedCornerShape(YankRadius.md),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 48.dp),
+                        .heightIn(min = YankControlTarget.touch),
                 ) {
-                    Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(
+                        imageVector = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
                     Spacer(modifier = Modifier.size(YankSpace.md))
-                    Text("Copy")
+                    Text(if (copied) "Copied" else "Copy")
                 }
-                if (requiresHoldConfirm) {
-                    val holdBg = if (reduceMotion) {
-                        yankColors.accentFill
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerHighest
-                    }
-                    val holdTextColor = if (reduceMotion || holdProgress > 0.5f) {
-                        yankColors.onAccentFill
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .clip(RoundedCornerShape(YankRadius.md))
-                            .background(holdBg)
-                            .pointerInput(reduceMotion) {
-                                detectTapGestures(
-                                    onTap = { if (reduceMotion) onConfirmed() },
-                                    onPress = {
-                                        if (!reduceMotion) {
-                                            holding = true
-                                            tryAwaitRelease()
-                                            holding = false
-                                        }
-                                    },
-                                )
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (!reduceMotion) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(holdProgress)
-                                    .height(48.dp)
-                                    .align(Alignment.CenterStart)
-                                    .background(yankColors.accentFill),
-                            )
+                if (copyFailed) {
+                    Text(
+                        text = "Could not copy recovery key.",
+                        fontSize = YankTypeScale.body,
+                        color = yankColors.danger,
+                    )
+                }
+
+                val holdBg = if (reduceMotion) {
+                    yankColors.accentFill
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHighest
+                }
+                val holdTextColor = if (reduceMotion || holdProgress > 0.5f) {
+                    yankColors.onAccentFill
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min)
+                        .heightIn(min = YankControlTarget.touch)
+                        .clip(RoundedCornerShape(YankRadius.md))
+                        .background(holdBg)
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = "I saved it"
+                            onClick(label = "Confirm you saved the recovery key") {
+                                onConfirmed()
+                                true
+                            }
                         }
-                        Text(
-                            text = if (reduceMotion) "I saved it" else "Hold — I saved it",
-                            fontWeight = FontWeight.SemiBold,
-                            color = holdTextColor,
+                        .pointerInput(reduceMotion) {
+                            detectTapGestures(
+                                onTap = { if (reduceMotion) onConfirmed() },
+                                onPress = {
+                                    if (!reduceMotion) {
+                                        holding = true
+                                        tryAwaitRelease()
+                                        holding = false
+                                    }
+                                },
+                            )
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (!reduceMotion) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(holdProgress)
+                                .fillMaxHeight()
+                                .align(Alignment.CenterStart)
+                                .background(yankColors.accentFill),
                         )
                     }
+                    Text(
+                        text = if (reduceMotion) "I saved it" else "Hold — I saved it",
+                        fontWeight = FontWeight.SemiBold,
+                        color = holdTextColor,
+                        modifier = Modifier.padding(horizontal = YankSpace.xl, vertical = YankSpace.md),
+                    )
                 }
             }
         },
-        confirmButton = {
-            if (!requiresHoldConfirm) {
-                TextButton(onClick = onDismiss) {
-                    Text("Done")
-                }
-            }
-        },
+        confirmButton = {},
     )
+}
+
+private fun extractPastedRecoveryNote(raw: String): Pair<String, String>? {
+    val lines = raw.lineSequence()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .toList()
+    if (lines.size < 2 || !lines[0].startsWith(RECOVERY_PASTE_PREFIX)) return null
+    val address = lines[0].removePrefix(RECOVERY_PASTE_PREFIX).trim()
+    val key = lines.drop(1).joinToString(" ").trim()
+    if (address.isEmpty() || key.isEmpty()) return null
+    return address to key
+}
+
+private fun formatCountdown(seconds: Long): String {
+    val clamped = seconds.coerceAtLeast(0L)
+    val mins = clamped / 60L
+    val secs = clamped % 60L
+    return String.format(Locale.US, "%d:%02d", mins, secs)
 }
 
 private fun formatPlatformLabel(raw: String): String = when (raw) {

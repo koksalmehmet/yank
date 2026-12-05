@@ -4,6 +4,8 @@
 package com.thepatientzero.yank.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -14,7 +16,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
@@ -23,12 +25,17 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.thepatientzero.yank.ui.theme.LocalReduceMotion
 import com.thepatientzero.yank.ui.theme.LocalYankColors
+import com.thepatientzero.yank.ui.theme.YankHairline
+import com.thepatientzero.yank.ui.theme.YankMotion
 import com.thepatientzero.yank.ui.theme.YankSpace
+import com.thepatientzero.yank.ui.theme.YankTypeScale
 
 @Composable
 fun CopiedCapsule(
@@ -36,14 +43,15 @@ fun CopiedCapsule(
     label: String,
     nonce: Int,
     modifier: Modifier = Modifier,
+    isError: Boolean = false,
 ) {
     val reduceMotion = LocalReduceMotion.current
     val yankColors = LocalYankColors.current
 
     val enter = if (reduceMotion) {
-        fadeIn(tween(120))
+        EnterTransition.None
     } else {
-        fadeIn(tween(140)) + scaleIn(
+        fadeIn(tween(YankMotion.QUICK_MS)) + scaleIn(
             initialScale = 0.88f,
             animationSpec = spring(
                 dampingRatio = Spring.DampingRatioMediumBouncy,
@@ -52,10 +60,16 @@ fun CopiedCapsule(
         )
     }
     val exit = if (reduceMotion) {
-        fadeOut(tween(120))
+        ExitTransition.None
     } else {
-        fadeOut(tween(160)) + scaleOut(targetScale = 0.94f, animationSpec = tween(160))
+        fadeOut(tween(YankMotion.STATE_MS)) + scaleOut(
+            targetScale = 0.94f,
+            animationSpec = tween(YankMotion.STATE_MS),
+        )
     }
+
+    val containerColor = if (isError) yankColors.danger else MaterialTheme.colorScheme.inverseSurface
+    val contentColor = if (isError) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.inverseOnSurface
 
     AnimatedVisibility(
         visible = visible,
@@ -65,27 +79,30 @@ fun CopiedCapsule(
     ) {
         Surface(
             shape = CircleShape,
-            color = MaterialTheme.colorScheme.inverseSurface,
-            contentColor = MaterialTheme.colorScheme.inverseOnSurface,
-            border = BorderStroke(0.5.dp, yankColors.hairline.copy(alpha = 0.4f)),
+            color = containerColor,
+            contentColor = contentColor,
+            border = BorderStroke(YankHairline.width, yankColors.hairline.copy(alpha = 0.4f)),
             shadowElevation = 4.dp,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         ) {
             Row(
                 modifier = Modifier
-                    .height(36.dp)
-                    .padding(horizontal = YankSpace.xl),
+                    .heightIn(min = 36.dp)
+                    .padding(horizontal = YankSpace.xl, vertical = YankSpace.sm),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(YankSpace.sm),
             ) {
-                DrawnTick(
-                    color = MaterialTheme.colorScheme.inverseOnSurface,
-                    size = 16.dp,
-                    strokeWidth = 2.dp,
-                    animationKey = nonce,
-                )
+                if (!isError) {
+                    DrawnTick(
+                        color = contentColor,
+                        size = 16.dp,
+                        strokeWidth = 2.dp,
+                        animationKey = nonce,
+                    )
+                }
                 Text(
                     text = label,
-                    fontSize = 14.sp,
+                    fontSize = YankTypeScale.input,
                     fontWeight = FontWeight.SemiBold,
                 )
             }

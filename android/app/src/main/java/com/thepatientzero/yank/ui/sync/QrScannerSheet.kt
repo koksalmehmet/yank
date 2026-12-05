@@ -3,8 +3,14 @@
 
 package com.thepatientzero.yank.ui.sync
 
+import android.app.Activity
 import android.Manifest
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
 import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -20,11 +26,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -32,20 +40,28 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
@@ -54,7 +70,12 @@ import com.google.mlkit.vision.common.InputImage
 import com.thepatientzero.yank.BuildConfig
 import com.thepatientzero.yank.sync.SyncCrypto
 import com.thepatientzero.yank.sync.SyncServerAddress
+import com.thepatientzero.yank.ui.theme.LocalYankColors
+import com.thepatientzero.yank.ui.theme.YankControlTarget
 import com.thepatientzero.yank.ui.theme.YankRadius
+import com.thepatientzero.yank.ui.theme.YankSpace
+import com.thepatientzero.yank.ui.theme.YankTypeScale
+import kotlinx.coroutines.delay
 import java.util.concurrent.Executors
 
 data class ScannedPairingQr(
@@ -82,6 +103,7 @@ fun parsePairingQrPayload(raw: String): ScannedPairingQr? {
 }
 
 private const val QR_SCANNER_TAG = "YankQrScanner"
+private const val INVALID_CODE_CLEAR_MS = 2500L
 
 @OptIn(ExperimentalGetImage::class)
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
@@ -92,13 +114,17 @@ fun QrScannerScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val yankColors = LocalYankColors.current
 
     var hasPermission by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED,
         )
     }
-    var invalidCodeSeen by remember { mutableStateOf(false) }
+    var permissionRequested by rememberSaveable { mutableStateOf(false) }
+    var permanentlyDenied by rememberSaveable { mutableStateOf(false) }
+    var showInvalidCode by remember { mutableStateOf(false) }
+    var invalidCodeNonce by remember { mutableIntStateOf(0) }
     var delivered by remember { mutableStateOf(false) }
     var cameraError by remember { mutableStateOf<String?>(null) }
 
@@ -106,15 +132,49 @@ fun QrScannerScreen(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
         hasPermission = granted
+        if (granted) {
+            permanentlyDenied = false
+        } else if (permissionRequested) {
+            val activity = context.findActivity()
+            val canAskAgain = activity?.let {
+                ActivityCompat.shouldShowRequestPermissionRationale(it, Manifest.permission.CAMERA)
+            } ?: true
+            permanentlyDenied = !canAskAgain
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val nowGranted =
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                hasPermission = nowGranted
+                if (nowGranted) {
+                    permanentlyDenied = false
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     LaunchedEffect(Unit) {
-        if (!hasPermission) {
+        if (!hasPermission && !permissionRequested) {
+            permissionRequested = true
             launcher.launch(Manifest.permission.CAMERA)
         }
     }
 
+    LaunchedEffect(invalidCodeNonce) {
+        if (invalidCodeNonce > 0) {
+            showInvalidCode = true
+            delay(INVALID_CODE_CLEAR_MS)
+            showInvalidCode = false
+        }
+    }
+
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.surface,
         topBar = {
             TopAppBar(
                 title = { Text("Scan QR code") },
@@ -123,6 +183,9 @@ fun QrScannerScreen(
                         Icon(Icons.Outlined.Close, contentDescription = "Close")
                     }
                 },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                ),
             )
         },
     ) { innerPadding ->
@@ -135,15 +198,48 @@ fun QrScannerScreen(
                 Column(
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .padding(24.dp),
+                        .padding(YankSpace.xxxl),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(YankSpace.lg),
                 ) {
-                    Text("Allow camera access to scan, or type the pairing code instead.")
-                    Button(onClick = { launcher.launch(Manifest.permission.CAMERA) }) {
-                        Text("Allow camera")
+                    Text(
+                        text = if (permanentlyDenied) {
+                            "Camera access is turned off for Yank. Allow it in Android Settings, or type the pairing code."
+                        } else {
+                            "Allow camera access to scan, or type the pairing code."
+                        },
+                        fontSize = YankTypeScale.input,
+                        textAlign = TextAlign.Center,
+                    )
+                    Button(
+                        onClick = {
+                            if (permanentlyDenied) {
+                                val settingsIntent = Intent(
+                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.fromParts("package", context.packageName, null),
+                                )
+                                runCatching { context.startActivity(settingsIntent) }
+                                    .onFailure { error ->
+                                        Log.w(QR_SCANNER_TAG, "Unable to open app settings: ${error.message}")
+                                    }
+                            } else {
+                                permissionRequested = true
+                                launcher.launch(Manifest.permission.CAMERA)
+                            }
+                        },
+                        shape = RoundedCornerShape(YankRadius.md),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = yankColors.accentFill,
+                            contentColor = yankColors.onAccentFill,
+                        ),
+                        modifier = Modifier.heightIn(min = YankControlTarget.touch),
+                    ) {
+                        Text(
+                            text = if (permanentlyDenied) "Open settings" else "Allow camera",
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
-                    androidx.compose.material3.TextButton(onClick = onClose) {
+                    TextButton(onClick = onClose) {
                         Text("Type code instead")
                     }
                 }
@@ -151,13 +247,25 @@ fun QrScannerScreen(
                 Column(
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .padding(24.dp),
+                        .padding(YankSpace.xxxl),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(YankSpace.lg),
                 ) {
-                    Text(cameraError.orEmpty())
-                    Button(onClick = onClose) {
-                        Text("Type code instead")
+                    Text(
+                        text = cameraError.orEmpty(),
+                        fontSize = YankTypeScale.input,
+                        textAlign = TextAlign.Center,
+                    )
+                    Button(
+                        onClick = onClose,
+                        shape = RoundedCornerShape(YankRadius.md),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = yankColors.accentFill,
+                            contentColor = yankColors.onAccentFill,
+                        ),
+                        modifier = Modifier.heightIn(min = YankControlTarget.touch),
+                    ) {
+                        Text("Type code instead", fontWeight = FontWeight.SemiBold)
                     }
                 }
             } else {
@@ -238,7 +346,7 @@ fun QrScannerScreen(
                                                         onScanned(parsed)
                                                         break
                                                     } else if (!delivered) {
-                                                        invalidCodeSeen = true
+                                                        invalidCodeNonce += 1
                                                     }
                                                 }
                                             }
@@ -273,22 +381,29 @@ fun QrScannerScreen(
                     },
                 )
 
-                if (invalidCodeSeen) {
+                if (showInvalidCode) {
                     Surface(
                         shape = RoundedCornerShape(YankRadius.lg),
                         color = MaterialTheme.colorScheme.surface,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .padding(20.dp),
+                            .padding(YankSpace.xxl),
                     ) {
                         Text(
                             text = "That is not a Yank pairing code.",
-                            modifier = Modifier.padding(16.dp),
+                            fontSize = YankTypeScale.input,
+                            modifier = Modifier.padding(YankSpace.xl),
                         )
                     }
                 }
             }
         }
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
