@@ -8,7 +8,6 @@ import {
   frame,
   hexDecode,
   hexEncode,
-  normalizeServerAddress,
   randomBytes,
   u64be,
   utf8Decode,
@@ -59,8 +58,6 @@ const inlineTextBytes = 50_000;
 const textPreviewChars = 500;
 const millisPerSecond = 1000;
 const deleteUndoWindowMs = 10_000;
-const closeDeleteCollection = 'local-close-deletes';
-const closeDeleteStoragePrefix = 'yank.pendingCloseDeletes:';
 const inboxTokenNameMaxBytes = 64;
 const inboxCommitAttempts = 3;
 const inboxCommitRetryMs = 250;
@@ -70,25 +67,9 @@ export interface UnreadableInboxItem {
   readonly id: string;
 }
 
-interface StoredCloseDeleteEntry {
-  readonly clipId: string;
-  readonly salt: string;
-  readonly ciphertext: string;
-}
-
-interface CloseDeletePayload {
-  readonly v: 1;
-  readonly clipId: string;
-  readonly clipTitle: string;
-  readonly basedOnPosition: number;
-  readonly deletedAt: number;
-  readonly files: Record<string, FileDescriptor>;
-}
-
 export interface PendingDeleteEntry {
   readonly clip: ClipEntry;
   readonly deletedAt: number;
-  sealedJournal: StoredCloseDeleteEntry | null;
   fireKeepalive: (() => Promise<Response>) | null;
   keepaliveFileDeletes: readonly (() => Promise<Response>)[];
 }
@@ -112,70 +93,6 @@ interface PendingInboxCommit {
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function parseStoredCloseDeleteEntry(value: unknown): StoredCloseDeleteEntry | null {
-  if (!isPlainRecord(value)) {
-    return null;
-  }
-  const clipId = value['clipId'];
-  const salt = value['salt'];
-  const ciphertext = value['ciphertext'];
-  if (typeof clipId !== 'string' || typeof salt !== 'string' || typeof ciphertext !== 'string') {
-    return null;
-  }
-  return { clipId, salt, ciphertext };
-}
-
-function parseFileDescriptorRecord(value: unknown): Record<string, FileDescriptor> | null {
-  if (!isPlainRecord(value)) {
-    return null;
-  }
-  const out: Record<string, FileDescriptor> = {};
-  for (const [key, entry] of Object.entries(value)) {
-    if (!isPlainRecord(entry)) {
-      return null;
-    }
-    const id = entry['id'];
-    const k = entry['key'];
-    const length = entry['length'];
-    const chunks = entry['chunks'];
-    const sha256Hex = entry['sha256'];
-    if (
-      typeof id !== 'string' ||
-      typeof k !== 'string' ||
-      typeof length !== 'number' ||
-      !Number.isFinite(length) ||
-      typeof chunks !== 'number' ||
-      !Number.isFinite(chunks) ||
-      typeof sha256Hex !== 'string'
-    ) {
-      return null;
-    }
-    out[key] = { id, key: k, length, chunks, sha256: sha256Hex };
-  }
-  return out;
-}
-
-function parseCloseDeletePayload(value: unknown, expectedClipId: string): CloseDeletePayload | null {
-  if (!isPlainRecord(value) || value['v'] !== 1 || value['clipId'] !== expectedClipId) {
-    return null;
-  }
-  const clipTitle = value['clipTitle'];
-  const basedOnPosition = value['basedOnPosition'];
-  const deletedAt = value['deletedAt'];
-  const files = parseFileDescriptorRecord(value['files']);
-  if (
-    typeof clipTitle !== 'string' ||
-    typeof basedOnPosition !== 'number' ||
-    !Number.isFinite(basedOnPosition) ||
-    typeof deletedAt !== 'number' ||
-    !Number.isFinite(deletedAt) ||
-    files === null
-  ) {
-    return null;
-  }
-  return { v: 1, clipId: expectedClipId, clipTitle, basedOnPosition, deletedAt, files };
 }
 
 function isInboxTokenKind(kind: string): kind is 'webhook' | 'agent' | 'email' {
@@ -391,7 +308,6 @@ export class ClipStoreService {
     const entry: PendingDeleteEntry = {
       clip,
       deletedAt,
-      sealedJournal: null,
       fireKeepalive: null,
       keepaliveFileDeletes: [],
     };
@@ -435,9 +351,6 @@ export class ClipStoreService {
     this.pendingDeletesState.set(new Map());
 
     const active = this.auth.session();
-    if (active) {
-      this.clearCloseDeleteJournal(active.serverOrigin, active.keys.accountHeader);
-    }
     const existingTasks = [...this.inFlightDeletes];
     const detached =
       active && pendingItems.length > 0
@@ -485,22 +398,13 @@ export class ClipStoreService {
     const items = [...current.values()];
     this.pendingDeletesState.set(new Map());
 
-    if (active) {
-      const journalEntries = items
-        .map((item) => item.sealedJournal)
-        .filter((entry): entry is StoredCloseDeleteEntry => entry !== null);
-      if (journalEntries.length > 0) {
-        this.appendCloseDeleteJournal(active.serverOrigin, active.keys.accountHeader, journalEntries);
-      }
-    }
-
     for (const item of items) {
       const firePut = item.fireKeepalive;
       const fireFiles = item.keepaliveFileDeletes;
       item.fireKeepalive = null;
       item.keepaliveFileDeletes = [];
       if (firePut) {
-        void this.runKeepaliveCloseDelete(item, firePut, fireFiles, active, gen, owner);
+        void this.runKeepaliveCloseDelete(item, firePut, fireFiles, gen, owner);
       } else {
         void this.runFallbackCloseDelete(item, active, gen, owner);
       }
@@ -511,56 +415,48 @@ export class ClipStoreService {
     item: PendingDeleteEntry,
     firePut: () => Promise<Response>,
     fireFiles: readonly (() => Promise<Response>)[],
-    active: ActiveSession | null,
     gen: number,
     owner: string | null
   ): Promise<void> {
     try {
       const response = await firePut();
-      if (response.ok) {
-        let parsedPosition = item.clip.position + 1;
-        try {
-          const body: unknown = await response.json();
-          if (isPlainRecord(body) && typeof body['position'] === 'number' && Number.isFinite(body['position'])) {
-            parsedPosition = body['position'];
-          }
-        } catch (err) {
-          console.warn('Could not read deletion position response on tab close.', err);
-        }
-        if (owner && this.isCurrent(gen, owner)) {
-          this.installDeletedTombstone(item.clip.id, parsedPosition, item.deletedAt);
-        }
-        const headers = this.auth.authHeaders;
-        let allFilesCleaned = true;
-        if (fireFiles.length > 0) {
-          for (const deleteFile of fireFiles) {
-            try {
-              const fileRes = await deleteFile();
-              if (!fileRes.ok && fileRes.status !== 404) {
-                allFilesCleaned = false;
-              }
-            } catch (err) {
-              allFilesCleaned = false;
-              console.warn('Could not delete a file of the removed clip on tab close.', err);
-            }
-          }
-        } else if (headers) {
-          allFilesCleaned = await this.deleteClipFiles(headers, null, item.clip.files);
-        } else if (Object.keys(item.clip.files).length > 0) {
-          allFilesCleaned = false;
-        }
-        if (allFilesCleaned && active) {
-          this.removeCloseDeleteJournalEntry(active.serverOrigin, active.keys.accountHeader, item.clip.id);
-        }
+      if (!response.ok) {
+        console.warn('Could not write the clip deletion on tab close.', response.status);
         return;
       }
+      let parsedPosition = item.clip.position + 1;
+      try {
+        const body: unknown = await response.json();
+        if (isPlainRecord(body) && typeof body['position'] === 'number' && Number.isFinite(body['position'])) {
+          parsedPosition = body['position'];
+        }
+      } catch (err) {
+        console.warn('Could not read deletion position response on tab close.', err);
+      }
       if (owner && this.isCurrent(gen, owner)) {
-        await this.reconcileLiveCloseDeleteFailure(item, active, gen, owner);
+        this.installDeletedTombstone(item.clip.id, parsedPosition, item.deletedAt);
+      }
+      const headers = this.auth.authHeaders;
+      if (fireFiles.length > 0) {
+        for (const deleteFile of fireFiles) {
+          try {
+            const fileRes = await deleteFile();
+            if (!fileRes.ok && fileRes.status !== 404) {
+              console.warn('Could not delete a file of the removed clip on tab close.', fileRes.status);
+            }
+          } catch (err) {
+            console.warn('Could not delete a file of the removed clip on tab close.', err);
+          }
+        }
+      } else if (headers) {
+        await this.deleteClipFiles(headers, null, item.clip.files);
+      } else if (Object.keys(item.clip.files).length > 0) {
+        console.warn('Could not delete files of the removed clip on tab close.');
       }
     } catch (err) {
       console.warn('Could not flush pending clip deletion on tab close.', err);
       if (owner && this.isCurrent(gen, owner)) {
-        await this.reconcileLiveCloseDeleteFailure(item, active, gen, owner);
+        await this.reconcileLiveCloseDeleteFailure(item, gen, owner);
       }
     }
   }
@@ -573,13 +469,9 @@ export class ClipStoreService {
   ): Promise<void> {
     try {
       await this.deleteClip(item.clip, item.deletedAt);
-      if (active) {
-        this.removeCloseDeleteJournalEntry(active.serverOrigin, active.keys.accountHeader, item.clip.id);
-      }
     } catch (err) {
       console.warn('Could not flush clip deletion on tab close.', err);
       if (!this.pageUnloading && active && owner && this.isCurrent(gen, owner)) {
-        this.removeCloseDeleteJournalEntry(active.serverOrigin, active.keys.accountHeader, item.clip.id);
         this.deleteErrorState.set({
           clipId: item.clip.id,
           clipTitle: item.clip.title,
@@ -591,21 +483,14 @@ export class ClipStoreService {
 
   private async reconcileLiveCloseDeleteFailure(
     item: PendingDeleteEntry,
-    active: ActiveSession | null,
     gen: number,
     owner: string
   ): Promise<void> {
     try {
       await this.deleteClip(item.clip, item.deletedAt);
-      if (active) {
-        this.removeCloseDeleteJournalEntry(active.serverOrigin, active.keys.accountHeader, item.clip.id);
-      }
     } catch (err) {
       console.warn('Could not reconcile clip deletion after close conflict.', err);
       if (!this.pageUnloading && this.isCurrent(gen, owner)) {
-        if (active) {
-          this.removeCloseDeleteJournalEntry(active.serverOrigin, active.keys.accountHeader, item.clip.id);
-        }
         this.deleteErrorState.set({
           clipId: item.clip.id,
           clipTitle: item.clip.title,
@@ -623,30 +508,6 @@ export class ClipStoreService {
     }
     try {
       const clipIdBytes = hexDecode(entry.clip.id);
-      const journalPayload: CloseDeletePayload = {
-        v: 1,
-        clipId: entry.clip.id,
-        clipTitle: entry.clip.title,
-        basedOnPosition: entry.clip.position,
-        deletedAt: entry.deletedAt,
-        files: entry.clip.files,
-      };
-      const sealedJournal = await sealRecord(
-        utf8Encode(JSON.stringify(journalPayload)),
-        active.keys.accountId,
-        active.keys.dataKey,
-        closeDeleteCollection,
-        clipIdBytes
-      );
-      if (!this.isCurrent(gen, owner) || !this.pendingDeletesState().has(entry.clip.id)) {
-        return;
-      }
-      entry.sealedJournal = {
-        clipId: entry.clip.id,
-        salt: base64UrlEncode(sealedJournal.writeSalt),
-        ciphertext: base64UrlEncode(sealedJournal.ciphertext),
-      };
-
       const envelope: RecordEnvelope = {
         v: 1,
         files: {},
@@ -1027,197 +888,6 @@ export class ClipStoreService {
     return allCleaned;
   }
 
-  private closeDeleteStorageKey(serverOrigin: string, accountHeader: string): string {
-    return `${closeDeleteStoragePrefix}${normalizeServerAddress(serverOrigin)}:${accountHeader}`;
-  }
-
-  private loadCloseDeleteJournal(serverOrigin: string, accountHeader: string): StoredCloseDeleteEntry[] {
-    try {
-      const raw = window.localStorage.getItem(this.closeDeleteStorageKey(serverOrigin, accountHeader));
-      if (!raw) {
-        return [];
-      }
-      const parsed: unknown = JSON.parse(raw);
-      if (!Array.isArray(parsed)) {
-        return [];
-      }
-      const entries: StoredCloseDeleteEntry[] = [];
-      for (const item of parsed) {
-        const entry = parseStoredCloseDeleteEntry(item);
-        if (entry) {
-          entries.push(entry);
-        }
-      }
-      return entries;
-    } catch (err) {
-      console.warn('Could not read pending close-delete state.', err);
-      return [];
-    }
-  }
-
-  private saveCloseDeleteJournal(
-    serverOrigin: string,
-    accountHeader: string,
-    entries: readonly StoredCloseDeleteEntry[]
-  ): void {
-    const key = this.closeDeleteStorageKey(serverOrigin, accountHeader);
-    try {
-      if (entries.length === 0) {
-        window.localStorage.removeItem(key);
-      } else {
-        window.localStorage.setItem(key, JSON.stringify(entries));
-      }
-    } catch (err) {
-      console.warn('Could not update pending close-delete state.', err);
-    }
-  }
-
-  private appendCloseDeleteJournal(
-    serverOrigin: string,
-    accountHeader: string,
-    added: readonly StoredCloseDeleteEntry[]
-  ): void {
-    const byId = new Map<string, StoredCloseDeleteEntry>();
-    for (const existing of this.loadCloseDeleteJournal(serverOrigin, accountHeader)) {
-      byId.set(existing.clipId, existing);
-    }
-    for (const entry of added) {
-      byId.set(entry.clipId, entry);
-    }
-    this.saveCloseDeleteJournal(serverOrigin, accountHeader, [...byId.values()]);
-  }
-
-  private removeCloseDeleteJournalEntry(serverOrigin: string, accountHeader: string, clipId: string): void {
-    const current = this.loadCloseDeleteJournal(serverOrigin, accountHeader);
-    const filtered = current.filter((entry) => entry.clipId !== clipId);
-    if (filtered.length !== current.length) {
-      this.saveCloseDeleteJournal(serverOrigin, accountHeader, filtered);
-    }
-  }
-
-  private clearCloseDeleteJournal(serverOrigin: string, accountHeader: string): void {
-    this.saveCloseDeleteJournal(serverOrigin, accountHeader, []);
-  }
-
-  private async reconcilePendingCloseDeletes(
-    headers: AccountAuth,
-    active: ActiveSession,
-    gen: number,
-    owner: string
-  ): Promise<void> {
-    const storedEntries = this.loadCloseDeleteJournal(active.serverOrigin, active.keys.accountHeader);
-    if (storedEntries.length === 0) {
-      return;
-    }
-    const failedTitles: { readonly clipId: string; readonly clipTitle: string }[] = [];
-
-    for (const stored of storedEntries) {
-      if (!this.isCurrent(gen, owner)) {
-        return;
-      }
-      let payload: CloseDeletePayload | null = null;
-      try {
-        const plain = await openRecord(
-          base64UrlDecode(stored.salt),
-          base64UrlDecode(stored.ciphertext),
-          active.keys.accountId,
-          active.keys.dataKey,
-          closeDeleteCollection,
-          hexDecode(stored.clipId)
-        );
-        const parsed: unknown = JSON.parse(utf8Decode(plain));
-        payload = parseCloseDeletePayload(parsed, stored.clipId);
-      } catch (err) {
-        console.warn('Discarding unreadable close-delete journal entry.', err);
-      }
-      if (!payload) {
-        this.removeCloseDeleteJournalEntry(active.serverOrigin, active.keys.accountHeader, stored.clipId);
-        continue;
-      }
-
-      let remote: RemoteRecord | 'missing';
-      try {
-        remote = await this.api.getRecord(headers, 'clips', payload.clipId);
-      } catch (err) {
-        if (err instanceof ApiError && err.status === 404) {
-          remote = 'missing';
-        } else {
-          console.warn('Could not verify close-time deletion on return.', err);
-          failedTitles.push({ clipId: payload.clipId, clipTitle: payload.clipTitle });
-          this.removeCloseDeleteJournalEntry(active.serverOrigin, active.keys.accountHeader, stored.clipId);
-          continue;
-        }
-      }
-      if (!this.isCurrent(gen, owner)) {
-        return;
-      }
-
-      if (remote === 'missing') {
-        const cleaned = await this.deleteClipFiles(headers, null, payload.files);
-        if (cleaned) {
-          this.removeCloseDeleteJournalEntry(active.serverOrigin, active.keys.accountHeader, stored.clipId);
-        }
-        continue;
-      }
-
-      const decoded = await this.decodeRemoteRecord(remote, active.keys.accountId, active.keys.dataKey);
-      if (!this.isCurrent(gen, owner)) {
-        return;
-      }
-      if (!decoded) {
-        failedTitles.push({ clipId: payload.clipId, clipTitle: payload.clipTitle });
-        this.removeCloseDeleteJournalEntry(active.serverOrigin, active.keys.accountHeader, stored.clipId);
-        continue;
-      }
-
-      if (decoded.deletedAt !== null) {
-        const next = new Map(this.clipsMap());
-        next.set(decoded.id, decoded);
-        this.clipsMap.set(next);
-        const cleaned = await this.deleteClipFiles(headers, null, payload.files);
-        if (cleaned) {
-          this.removeCloseDeleteJournalEntry(active.serverOrigin, active.keys.accountHeader, stored.clipId);
-        }
-        continue;
-      }
-
-      if (this.liveCopyWins(decoded, payload.deletedAt)) {
-        const next = new Map(this.clipsMap());
-        next.set(decoded.id, decoded);
-        this.clipsMap.set(next);
-        this.removeCloseDeleteJournalEntry(active.serverOrigin, active.keys.accountHeader, stored.clipId);
-        continue;
-      }
-
-      try {
-        await this.deleteClip(decoded, payload.deletedAt);
-        await this.deleteClipFiles(headers, null, payload.files);
-        this.removeCloseDeleteJournalEntry(active.serverOrigin, active.keys.accountHeader, stored.clipId);
-      } catch (err) {
-        console.warn('Could not reconcile pending deletion on return.', err);
-        if (this.isCurrent(gen, owner)) {
-          const next = new Map(this.clipsMap());
-          next.set(decoded.id, decoded);
-          this.clipsMap.set(next);
-        }
-        this.removeCloseDeleteJournalEntry(active.serverOrigin, active.keys.accountHeader, stored.clipId);
-        failedTitles.push({ clipId: payload.clipId, clipTitle: payload.clipTitle });
-      }
-    }
-
-    if (failedTitles.length > 0 && this.isCurrent(gen, owner)) {
-      const first = failedTitles[0];
-      this.deleteErrorState.set({
-        clipId: first.clipId,
-        clipTitle: first.clipTitle,
-        message:
-          failedTitles.length > 1
-            ? `Could not delete ${failedTitles.length} clips. They were restored.`
-            : 'Could not delete clip. It was restored.',
-      });
-    }
-  }
-
   private liveCopyWins(entry: ClipEntry, deletedAt: number): boolean {
     if (entry.deletedAt !== null) {
       return false;
@@ -1316,7 +986,6 @@ export class ClipStoreService {
 
     let waitSeconds = 0;
     let failures = 0;
-    let reconciledCloseDeletes = false;
 
     while (!signal.aborted && this.isCurrent(gen, owner)) {
       const active = this.auth.session();
@@ -1326,13 +995,6 @@ export class ClipStoreService {
       }
       if (waitSeconds === 0) {
         this.syncStatusState.set('syncing');
-      }
-      if (!reconciledCloseDeletes) {
-        await this.reconcilePendingCloseDeletes(headers, active, gen, owner);
-        reconciledCloseDeletes = true;
-        if (!this.isCurrent(gen, owner)) {
-          break;
-        }
       }
       try {
         const page = await this.api.getChanges(headers, this.bookmark, waitSeconds, signal);
