@@ -14,6 +14,7 @@ import {
   signal,
   untracked,
 } from '@angular/core';
+import { ModalDialogDirective } from '../components/modal-dialog.directive';
 import { TopbarComponent } from '../components/topbar.component';
 import {
   ClipEntry,
@@ -29,7 +30,7 @@ const inboxIdPrefixChars = 8;
 @Component({
   selector: 'yank-history',
   standalone: true,
-  imports: [TopbarComponent],
+  imports: [ModalDialogDirective, TopbarComponent],
   encapsulation: ViewEncapsulation.None,
   template: `
     <div class="app-screen">
@@ -37,6 +38,7 @@ const inboxIdPrefixChars = 8;
         [mobileBackLabel]="mobilePreviewOpen() ? 'History' : null"
         (mobileBack)="closeMobilePreview()" />
 
+      <h1 class="sr-only">History</h1>
       <div class="split" [class.mobile-preview-open]="mobilePreviewOpen()">
         <aside class="list-pane" aria-label="Clipboard history">
           <div class="search-wrap">
@@ -53,8 +55,11 @@ const inboxIdPrefixChars = 8;
                 aria-label="Search clips"
                 [value]="query()"
                 (input)="onSearchInput($event)" />
-              <span class="kbd">/</span>
+              @if (!query()) {
+                <span class="kbd">/</span>
+              }
             </div>
+            <button type="button" class="btn" [class.primary]="store.liveClips().length === 0" (click)="openNewClipModal()">New clip</button>
           </div>
 
           @if (store.unreadableInbox().length > 0 || store.inboxWaitingOnAnotherDevice()) {
@@ -130,17 +135,9 @@ const inboxIdPrefixChars = 8;
                   }
                   <span class="clip-body">
                     <span class="clip-title" [class.mono]="clip.displayKind === 'color' || clip.displayKind === 'code'">{{ clip.title }}</span>
-                    <span class="clip-sub">{{ clip.sourceApp ?? 'Clip' }}</span>
+                    <span class="clip-sub">{{ rowMeta(clip) }}</span>
                   </span>
-                  <span class="clip-meta">
-                    {{ clip.sourceApp ?? 'Clip' }}
-                    <svg class="pin-icon" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-label="Pinned">
-                      <path d="m9.5 2 4.5 4.5-2.3.8-1.7 2.1-.2 2.3-5.5-5.5 2.3-.2 2.1-1.7L9.5 2ZM6.9 9.1l-4 4" />
-                    </svg>
-                  </span>
-                  <svg class="pin-icon mobile-only" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-label="Pinned">
-                    <path d="m9.5 2 4.5 4.5-2.3.8-1.7 2.1-.2 2.3-5.5-5.5 2.3-.2 2.1-1.7L9.5 2ZM6.9 9.1l-4 4" />
-                  </svg>
+                  <span class="clip-meta">{{ rowMeta(clip) }}</span>
                   <svg class="clip-chevron" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="m6 4 4 4-4 4" />
                   </svg>
@@ -240,6 +237,10 @@ const inboxIdPrefixChars = 8;
               </div>
             </div>
 
+            @if (deleteErrorClipId() === clip.id) {
+              <p class="error-text" role="alert">Could not delete this clip. Try again.</p>
+            }
+
             @if (clip.type === 'image') {
               <div class="image-stage">
                 <div class="image-frame">
@@ -271,15 +272,19 @@ const inboxIdPrefixChars = 8;
                 </div>
               </div>
             } @else {
-              <div class="preview-content">
-                @if (isLoadingText(clip)) {
-                  <p class="empty-note">Loading clip…</p>
-                } @else if (clip.displayKind === 'link' || clip.displayKind === 'code' || clip.displayKind === 'color') {
-                  <p class="preview-url">{{ selectedText() }}</p>
-                } @else {
-                  <p class="preview-text">{{ selectedText() }}</p>
-                }
-              </div>
+              @if (fileError() || isLoadingText(clip) || selectedText() !== clip.title) {
+                <div class="preview-content">
+                  @if (fileError(); as error) {
+                    <p class="error-text" role="alert">{{ error }}</p>
+                  } @else if (isLoadingText(clip)) {
+                    <p class="empty-note">Loading clip…</p>
+                  } @else if (clip.displayKind === 'link' || clip.displayKind === 'code' || clip.displayKind === 'color') {
+                    <p class="preview-url">{{ selectedText() }}</p>
+                  } @else {
+                    <p class="preview-text">{{ selectedText() }}</p>
+                  }
+                </div>
+              }
               <div class="preview-facts">
                 <div>
                   <span class="fact-label">Kind</span>
@@ -309,10 +314,7 @@ const inboxIdPrefixChars = 8;
             <div class="empty-pane">
               <p class="empty-title">{{ query().trim() ? 'No matching clips' : 'No clips yet' }}</p>
               @if (!query().trim()) {
-                <p class="empty-note">Clips synced from your devices appear here, or add one now.</p>
-                <div class="empty-action">
-                  <button type="button" class="btn primary" (click)="openNewClipModal()">New clip</button>
-                </div>
+                <p class="empty-note">Clips synced from your devices appear here.</p>
               }
             </div>
           }
@@ -320,15 +322,15 @@ const inboxIdPrefixChars = 8;
       </div>
 
       @if (shareModalOpen()) {
-        <div class="scrim" (click)="closeShareModal()">
-          <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="share-dialog-title" (click)="$event.stopPropagation()">
+        <dialog class="scrim" [yankDialog]="createdShareUrl() ? 'share-result-title' : 'share-dialog-title'" (click)="closeShareModal()" (cancel)="closeShareModal()">
+          <section class="sheet" (click)="$event.stopPropagation()">
             @if (createdShareUrl(); as shareUrl) {
-              <h2 id="share-dialog-title">Share link created</h2>
+              <h2 id="share-result-title">Share link created</h2>
               <p class="sheet-note">{{ shareCopied() ? 'Copied to clipboard.' : 'Ready to share.' }}</p>
               <div class="copy-field">
                 <span class="copy-label">Link</span>
                 <div class="copy-row">
-                  <div class="copy-box" tabindex="0">{{ shareUrl }}</div>
+                  <div class="copy-box" tabindex="0" autofocus>{{ shareUrl }}</div>
                   <button type="button" class="btn primary" (click)="copyShareUrl()">
                     {{ shareCopied() ? 'Copied' : 'Copy' }}
                   </button>
@@ -376,18 +378,19 @@ const inboxIdPrefixChars = 8;
               </div>
             }
           </section>
-        </div>
+        </dialog>
       }
 
       @if (newClipModalOpen()) {
-        <div class="scrim" (click)="closeNewClipModal()">
-          <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="new-clip-title" (click)="$event.stopPropagation()">
+        <dialog class="scrim" yankDialog="new-clip-title" (click)="closeNewClipModal()" (cancel)="closeNewClipModal()">
+          <section class="sheet" (click)="$event.stopPropagation()">
             <h2 id="new-clip-title">New clip</h2>
             <form (submit)="submitNewClip($event)">
               <div class="field-group">
                 <label class="field-label" for="new-clip-text">Text</label>
                 <textarea
                   id="new-clip-text"
+                  autofocus
                   class="clip-textarea"
                   placeholder="Paste or type text"
                   [value]="newClipText()"
@@ -404,7 +407,7 @@ const inboxIdPrefixChars = 8;
               </div>
             </form>
           </section>
-        </div>
+        </dialog>
       }
     </div>
   `,
@@ -420,6 +423,7 @@ export class HistoryComponent implements OnInit {
   readonly mobilePreviewOpen = signal(false);
   readonly copiedClipId = signal<string | null>(null);
   readonly deleting = signal(false);
+  readonly deleteErrorClipId = signal<string | null>(null);
   readonly fileError = signal<string | null>(null);
   readonly discardingInboxId = signal<string | null>(null);
   readonly inboxDiscardError = signal<string | null>(null);
@@ -512,7 +516,9 @@ export class HistoryComponent implements OnInit {
         }
         if (clip.type === 'image' && clip.files['image'] && !this.store.images().has(clip.id)) {
           void this.store.ensureImageLoaded(clip).catch(() => {
-            this.fileError.set('Unable to decrypt image file.');
+            if (this.selectedClip()?.id === clip.id) {
+              this.fileError.set('Unable to decrypt image file.');
+            }
           });
         }
         if (clip.type === 'text' && clip.files['text'] && !this.store.fullTexts().has(clip.id)) {
@@ -521,7 +527,9 @@ export class HistoryComponent implements OnInit {
               return;
             }
             console.warn('Could not load clip text.', err);
-            this.fileError.set('Unable to decrypt text file.');
+            if (this.selectedClip()?.id === clip.id) {
+              this.fileError.set('Unable to decrypt text file.');
+            }
           });
         }
       });
@@ -535,10 +543,9 @@ export class HistoryComponent implements OnInit {
   @HostListener('document:keydown', ['$event'])
   onKeydown(event: KeyboardEvent): void {
     if (this.shareModalOpen() || this.newClipModalOpen()) {
-      if (event.key === 'Escape') {
-        this.closeShareModal();
-        this.closeNewClipModal();
-      }
+      return;
+    }
+    if (event.defaultPrevented) {
       return;
     }
     const target = event.target as HTMLElement | null;
@@ -743,10 +750,14 @@ export class HistoryComponent implements OnInit {
     if (!clip || this.deleting()) {
       return;
     }
+    this.deleteErrorClipId.set(null);
     this.deleting.set(true);
     try {
       await this.store.deleteClip(clip);
       this.mobilePreviewOpen.set(false);
+    } catch (error) {
+      console.warn('Could not delete the clip.', error);
+      this.deleteErrorClipId.set(clip.id);
     } finally {
       this.deleting.set(false);
     }

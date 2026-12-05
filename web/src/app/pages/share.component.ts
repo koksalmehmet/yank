@@ -85,7 +85,7 @@ function parseShareFragment(rawHash: string, fallbackServerOrigin: string | null
               <circle cx="8" cy="8" r="1.8" />
             </svg>
           </span>
-          <h1 class="expired-title">This link works once.</h1>
+          <h1 class="expired-title">This link works once</h1>
           <div class="gate-action">
             <button type="button" class="btn primary" [disabled]="opening()" (click)="openOneTime()">
               {{ opening() ? 'Opening…' : 'Open' }}
@@ -131,7 +131,7 @@ function parseShareFragment(rawHash: string, fallbackServerOrigin: string | null
             </div>
           } @else if (item.kind === 'tool') {
             <h1 class="share-tool-title">{{ item.name }}</h1>
-            <p class="share-tool-meta">Touches · {{ touchText(item.touches) }}</p>
+            <p class="share-tool-meta">Uses · {{ touchText(item.touches) }}</p>
             <pre class="share-tool-code">{{ item.entry }}</pre>
           } @else {
             <div class="share-card">

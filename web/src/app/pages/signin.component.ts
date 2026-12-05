@@ -417,7 +417,7 @@ export class SignInComponent implements OnInit, OnDestroy {
       if (err instanceof ApiError && err.status === 403) {
         this.serverWarning.set('This web client address is not allowed by the sync server.');
       } else {
-        this.serverWarning.set('Could not reach the sync server. Check the address and allowed web origins.');
+        this.serverWarning.set('Could not reach the sync server at this address.');
       }
       return false;
     } finally {
@@ -460,7 +460,7 @@ export class SignInComponent implements OnInit, OnDestroy {
       if (err instanceof ApiError && err.status === 403) {
         this.serverError.set('This web client address is not allowed by that sync server.');
       } else {
-        this.serverError.set('Could not reach that sync server. Check the address and allowed web origins.');
+        this.serverError.set('Could not reach the sync server at this address.');
       }
     } finally {
       this.checkingServer.set(false);
@@ -518,7 +518,7 @@ export class SignInComponent implements OnInit, OnDestroy {
       if (err instanceof ApiError && err.status === 403) {
         this.serverError.set('This web client address is not allowed by that sync server.');
       } else {
-        this.serverError.set('Could not reach that sync server. Check the address and allowed web origins.');
+        this.serverError.set('Could not reach the sync server at this address.');
       }
     } finally {
       this.checkingServer.set(false);
@@ -596,7 +596,7 @@ export class SignInComponent implements OnInit, OnDestroy {
     if (pending.reason === 'unwrapped') {
       return 'Passkey verified. Enter a pairing code once to unlock your clips and finish passkey setup.';
     }
-    return 'Passkey verified. This authenticator cannot unlock keys on its own, so enter a pairing code from another device.';
+    return 'Enter a pairing code from another device to unlock your clips.';
   }
 
   cancelPendingUnlock(): void {
