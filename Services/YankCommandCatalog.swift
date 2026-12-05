@@ -329,7 +329,7 @@ enum YankCommandCatalog {
         .init(
             .settings,
             "Settings",
-            "slider.horizontal.3",
+            "gearshape",
             tool: .launcher,
             shortcut: .fixed("⌘,"),
             launcher: YankCommand.Row(
@@ -554,8 +554,7 @@ enum YankCommandCatalog {
             launcher: YankCommand.Row(
                 provider: YankToolLibrary.provider,
                 name: YankToolLibrary.makeCommand,
-                kind: .tool,
-                subtitle: "Describe a tool and Yank writes it"
+                kind: .tool
             )
         ),
         .init(

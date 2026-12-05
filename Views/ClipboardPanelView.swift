@@ -292,6 +292,7 @@ struct ClipboardPanelView: View {
             if focused {
                 RoundedRectangle(cornerRadius: ClipboardPanelLayout.rowRadius)
                     .fill(AppTheme.active.color.opacity(LauncherLayout.selectionOpacity))
+                    .strokeBorder(AppTheme.active.foreground, lineWidth: Stroke.focusRing)
                     .matchedGeometryEffect(id: "focusedClip", in: selectionHighlight)
                     .transition(.identity)
             } else if selected {

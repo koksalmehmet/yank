@@ -56,6 +56,7 @@ struct LauncherRow: View {
                 if selected {
                     let highlight = RoundedRectangle(cornerRadius: Radius.md)
                         .fill(AppTheme.active.color.opacity(LauncherLayout.selectionOpacity))
+                        .strokeBorder(AppTheme.active.foreground, lineWidth: Stroke.focusRing)
                     if let selectionHighlight {
                         highlight.matchedGeometryEffect(id: Self.highlightID, in: selectionHighlight)
                             .transition(.identity)

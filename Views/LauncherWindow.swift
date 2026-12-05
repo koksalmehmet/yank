@@ -11,7 +11,7 @@ enum LauncherLayout {
     static let topFraction: CGFloat = 0.22
     static let searchHeight: CGFloat = 52
     static let fieldType: CGFloat = 22
-    static let resultsHeight: CGFloat = 448
+    static let resultsHeight: CGFloat = 430
     static let footerHeight: CGFloat = 36
     static let rowHeight: CGFloat = 40
     static let headingHeight: CGFloat = 18

@@ -399,7 +399,9 @@ struct YankSettingsView: View {
             .id(LauncherSetting.about.rawValue)
         }
         YankSettingsGroup {
-            YankSettingsRow("privacy", title: "Privacy Policy") { Link("Open", destination: YankLinks.privacyPolicy) }
+            YankSettingsRow("privacy", title: "Privacy Policy") {
+                Link("Open", destination: YankLinks.privacyPolicy).accessibilityLabel("Open Privacy Policy")
+            }
             aboutLink("Report an Issue", "https://github.com/koksalmehmet/yank/issues/new")
             aboutLink("Star on GitHub", "https://github.com/koksalmehmet/yank")
             aboutLink("Sponsor", "https://github.com/sponsors/koksalmehmet")
@@ -409,7 +411,9 @@ struct YankSettingsView: View {
     @ViewBuilder
     private func aboutLink(_ title: String, _ address: String) -> some View {
         if let url = URL(string: address) {
-            YankSettingsRow(title, title: title) { Link("Open", destination: url) }
+            YankSettingsRow(title, title: title) {
+                Link("Open", destination: url).accessibilityLabel("Open \(title)")
+            }
         }
     }
 }

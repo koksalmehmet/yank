@@ -125,14 +125,15 @@ struct YankSetupView: View {
                     .padding(.top, Space.xs)
             }
 
-            Spacer(minLength: Space.md)
             Button("Start", action: model.start)
                 .buttonStyle(.borderedProminent)
-                .foregroundStyle(AppTheme.active.onAccent)
+                .foregroundStyle(model.canStart ? AppTheme.active.onAccent : Color.secondary)
                 .keyboardShortcut(.defaultAction)
                 .disabled(!model.canStart)
                 .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.top, Space.xl)
         }
+        .frame(maxHeight: .infinity)
         .font(.system(size: TypeScale.body))
         .padding(Space.xxxl)
     }
