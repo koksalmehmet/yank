@@ -13,7 +13,7 @@ enum IOSSyncFlow: Equatable {
     case changeKey(ServerSyncKeyChangePresentation)
     case recovery(address: String, key: String, afterKeyChange: Bool)
 
-    var title: String {
+    func title(deviceName: String) -> String {
         switch self {
         case .switchRoute(_, let destination):
             switch destination {
@@ -22,7 +22,7 @@ enum IOSSyncFlow: Equatable {
             case .off: "Turn off sync?"
             }
         case .addDevice: "Add a Device"
-        case .join: "Add \(IOSDeviceWords.thisDevice)"
+        case .join: "Add \(IOSDeviceWords.thisDevice(named: deviceName))"
         case .removeDevice: "Change the account key for every device?"
         case .changeKey: "Changing the Account Key"
         case .recovery: "Recovery Key"
@@ -57,7 +57,7 @@ struct IOSSyncFlowPage: View {
     var body: some View {
         NavigationStack {
             content
-                .navigationTitle(flow.title)
+                .navigationTitle(flow.title(deviceName: IOSDeviceWords.name))
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbarBackground(Color.yankSurface, for: .navigationBar)
                 .toolbarBackground(.visible, for: .navigationBar)
@@ -74,7 +74,7 @@ struct IOSSyncFlowPage: View {
         switch flow {
         case .switchRoute(let leaving, let destination):
             IOSSyncPageLayout(centered: true) {
-                note(Self.switchNote(from: leaving, to: destination))
+                note(Self.switchNote(from: leaving, to: destination, deviceName: IOSDeviceWords.name))
                 errorLine
             } bar: {
                 HStack(spacing: Space.sm) {
@@ -333,17 +333,17 @@ struct IOSSyncFlowPage: View {
         }
     }
 
-    private static func switchNote(from leaving: SyncRoute, to destination: SyncRoute) -> String {
-        let device = IOSDeviceWords.onThisDevice
+    private static func switchNote(from leaving: SyncRoute, to destination: SyncRoute, deviceName: String) -> String {
+        let device = IOSDeviceWords.onThisDevice(named: deviceName)
         switch (leaving, destination) {
         case (.icloud, .off):
             return "Sync turns off. Clips stay on \(device). They stop updating on your other devices."
         case (.icloud, .yourServer):
             return "Sync moves from iCloud to your server. Clips stay on \(device) until the server account is set up."
         case (.yourServer, .off):
-            return "This \(IOSDeviceWords.name) leaves the server account. Clips stay on \(device). Other devices keep syncing until you change the account key."
+            return "This \(deviceName) leaves the server account. Clips stay on \(device). Other devices keep syncing until you change the account key."
         case (.yourServer, .icloud):
-            return "Sync moves from your server to iCloud. This \(IOSDeviceWords.name) leaves the server account. Clips stay on \(device)."
+            return "Sync moves from your server to iCloud. This \(deviceName) leaves the server account. Clips stay on \(device)."
         default:
             return "Sync changes from \(leaving.label) to \(destination.label). Clips stay on \(device)."
         }

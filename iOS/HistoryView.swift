@@ -861,12 +861,11 @@ struct HistoryView: View {
         guard !IOSAppLock.shared.isLocked,
               syncRuntime?.serverSync?.recoveryKey == nil,
               let clipID = requestedClipID, isHistoryReadable else { return }
+        requestedClipID = nil
         guard let item = visibleItems.first(where: { $0.id == clipID }) else {
-            requestedClipID = nil
             return
         }
         leaveBridge.request {
-            requestedClipID = nil
             searchDebounceTask?.cancel()
             query = ""
             appliedQuery = ""

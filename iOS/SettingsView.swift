@@ -85,13 +85,13 @@ struct SettingsView: View {
         }
     }
 
-    private static let generalKeywords = "General Accent Haptics Clipboard access Pause capture Check When Yank Opens"
-    private static let privacyKeywords = "Privacy Lock Yank"
-    private static let syncKeywords = "Sync iCloud server"
-    private static let libraryKeywords = "Snippets Quicklinks Launcher library"
-    private static let historyKeywords = "History Clipboard Keep limit Spotlight"
-    private static let dataKeywords = "Data Clear History backup"
-    private static let aboutKeywords = "About version"
+    private static let generalKeywords = "General Accent colour Haptics Clipboard access Ask Next Time Check When Yank Opens Only When I Ask Pause capture Set up keyboard & capture"
+    private static let privacyKeywords = "Privacy Lock Yank Require after"
+    private static let syncKeywords = "Sync Off iCloud Your server"
+    private static let libraryKeywords = "Snippets & Quicklinks Snippets Quicklinks Launcher library"
+    private static let historyKeywords = "History Clipboard Keep limit Auto-delete Spotlight Indexing"
+    private static let dataKeywords = "Data Include History in Device Backups Clear History backup"
+    private static let aboutKeywords = "About version GitHub Privacy Policy Report an Issue"
 
     private func shows(_ keywords: String) -> Bool {
         let query = settingsSearch.trimmingCharacters(in: .whitespacesAndNewlines)

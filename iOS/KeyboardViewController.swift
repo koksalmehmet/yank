@@ -42,6 +42,7 @@ private enum KeyboardMetrics {
     static let pressDuration: TimeInterval = 0.10
     static let deleteRepeatDelay: TimeInterval = 0.36
     static let deleteRepeatInterval: TimeInterval = 0.09
+    static let openNoticeDuration: TimeInterval = 5.0
 }
 
 private enum KeyboardPalette {
@@ -104,11 +105,13 @@ final class KeyboardViewController: UIInputViewController {
     private let chipStack = UIStackView()
     private let gridScrollView = UIScrollView()
     private let gridStack = UIStackView()
+    private let openNoticeLabel = UILabel()
     private let bottomBar = UIStackView()
     private var heightConstraint: NSLayoutConstraint?
     private var statusHost: UIHostingController<KeyboardStatusView>?
     private var deleteRepeatTimer: Timer?
     private var deleteDelayWorkItem: DispatchWorkItem?
+    private var openNoticeWorkItem: DispatchWorkItem?
     private var lockExpiryTimer: Timer?
     private var lockObservers: [NSObjectProtocol] = []
     private var isObservingDarwinLock = false
@@ -120,6 +123,7 @@ final class KeyboardViewController: UIInputViewController {
 
     isolated deinit {
         stopDeleteRepeat()
+        clearOpenNotice()
         stopLockMonitoring()
     }
 
@@ -160,6 +164,7 @@ final class KeyboardViewController: UIInputViewController {
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         stopDeleteRepeat()
+        clearOpenNotice()
         stopLockMonitoring()
         clearSensitiveContentForLock()
     }
@@ -233,8 +238,16 @@ final class KeyboardViewController: UIInputViewController {
         bottomBar.addArrangedSubview(returnButton)
         updateInputModeSwitchVisibility()
 
+        openNoticeLabel.font = .preferredFont(forTextStyle: .footnote)
+        openNoticeLabel.adjustsFontForContentSizeCategory = true
+        openNoticeLabel.textColor = .secondaryLabel
+        openNoticeLabel.textAlignment = .center
+        openNoticeLabel.numberOfLines = 2
+        openNoticeLabel.isHidden = true
+
         rootStack.addArrangedSubview(chipScrollView)
         rootStack.addArrangedSubview(gridScrollView)
+        rootStack.addArrangedSubview(openNoticeLabel)
         rootStack.addArrangedSubview(bottomBar)
 
         NSLayoutConstraint.activate([
@@ -294,6 +307,7 @@ final class KeyboardViewController: UIInputViewController {
     // MARK: - Data & Render
 
     private func render() {
+        clearOpenNotice()
         let lockState = loadLockState()
         isAppLocked = lockState.isLocked(at: Date())
         if isAppLocked {
@@ -404,6 +418,7 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func clearSensitiveContentForLock() {
+        clearOpenNotice()
         items = []
         listableItems = []
         snippets = []
@@ -418,17 +433,59 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
-    private func openYank(urlString: String) {
-        guard let url = URL(string: urlString) else { return }
+    private func openYank(urlString: String, failureMessage: String = "Open Yank to continue.") {
+        guard let url = URL(string: urlString) else {
+            showOpenNotice(failureMessage)
+            return
+        }
         var responder: UIResponder? = self
         while let current = responder {
             if let application = current as? UIApplication {
-                application.open(url, options: [:], completionHandler: nil)
+                application.open(url, options: [:]) { [weak self] opened in
+                    guard !opened else { return }
+                    Task { @MainActor [weak self] in
+                        self?.openYankViaExtensionContext(url, failureMessage: failureMessage)
+                    }
+                }
                 return
             }
             responder = current.next
         }
-        extensionContext?.open(url)
+        openYankViaExtensionContext(url, failureMessage: failureMessage)
+    }
+
+    private func openYankViaExtensionContext(_ url: URL, failureMessage: String) {
+        guard let extensionContext else {
+            showOpenNotice(failureMessage)
+            return
+        }
+        extensionContext.open(url) { [weak self] opened in
+            guard !opened else { return }
+            Task { @MainActor [weak self] in
+                self?.showOpenNotice(failureMessage)
+            }
+        }
+    }
+
+    private func showOpenNotice(_ message: String) {
+        openNoticeWorkItem?.cancel()
+        openNoticeLabel.text = message
+        openNoticeLabel.isHidden = false
+        UIAccessibility.post(notification: .announcement, argument: message)
+        let workItem = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                self?.clearOpenNotice()
+            }
+        }
+        openNoticeWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + KeyboardMetrics.openNoticeDuration, execute: workItem)
+    }
+
+    private func clearOpenNotice() {
+        openNoticeWorkItem?.cancel()
+        openNoticeWorkItem = nil
+        openNoticeLabel.text = nil
+        openNoticeLabel.isHidden = true
     }
 
     private func updateChipSelection() {
@@ -439,6 +496,7 @@ final class KeyboardViewController: UIInputViewController {
 
     private func select(_ filter: KeyboardFilter) {
         guard filter != selectedFilter else { return }
+        clearOpenNotice()
         selectedFilter = filter
         if filter == .snippets, !isAppLocked, !snippetsLoaded {
             snippetsReadable = reloadSnippets()
@@ -633,26 +691,7 @@ final class KeyboardViewController: UIInputViewController {
                 return
             }
             let template = LauncherSnippetTemplate(snippet.text)
-            let clipboard: String
-            if template.usesClipboard {
-                switch self.newestClipRead {
-                case .text(let value):
-                    clipboard = value
-                case .unavailable(let id):
-                    let message = "The newest clip isn't available here. Open Yank to copy it."
-                    UIAccessibility.post(notification: .announcement, argument: message)
-                    if let id {
-                        self.openYank(urlString: "yank://clip/\(id.uuidString)")
-                    } else {
-                        self.openYank(urlString: "yank://open")
-                    }
-                    return
-                case .empty:
-                    clipboard = ""
-                }
-            } else {
-                clipboard = ""
-            }
+            let clipboard = template.usesClipboard ? self.latestInsertableText : ""
             let result = template.expand(clipboard: clipboard, now: .now, locale: .current, timeZone: .current)
             guard !result.text.isEmpty else { return }
             let document = self.textDocumentProxy
@@ -665,18 +704,9 @@ final class KeyboardViewController: UIInputViewController {
         return tile
     }
 
-    private enum NewestClipRead {
-        case text(String)
-        case unavailable(UUID?)
-        case empty
-    }
-
-    private var newestClipRead: NewestClipRead {
-        guard let newest = items.max(by: { $0.timestamp < $1.timestamp }) else { return .empty }
-        if newest.type == .text, !newest.holdsOnlyPreview, let text = newest.textContent, !text.isEmpty {
-            return .text(text)
-        }
-        return .unavailable(newest.id)
+    private var latestInsertableText: String {
+        items.lazy.filter { $0.type == .text && !$0.holdsOnlyPreview && $0.textContent != nil }
+            .max { $0.timestamp < $1.timestamp }?.textContent ?? ""
     }
 
     // MARK: - Bottom keys

@@ -39,12 +39,14 @@ final class IOSServerPush {
     private var accountID: Data?
     private var coordinator: SyncAccountCoordinator?
     private var token: Data?
+    private var registrationDidFail = false
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     @ObservationIgnored private var revocationTask: Task<Void, Never>?
     enum SentClipDelivery: Equatable {
         case ready
         case notificationsOff
         case waitingForRegistration
+        case registrationFailed
         case storageUnavailable
     }
 
@@ -88,17 +90,22 @@ final class IOSServerPush {
         self.accountID = accountID
         self.coordinator = coordinator
         self.onDeviceChange = onDeviceChange
+        requestDeviceToken()
+        scheduleRefresh()
+    }
+
+    private func requestDeviceToken() {
         #if DEBUG && targetEnvironment(simulator)
         if usesDebugRelay {
-            let id = coordinator.deviceID
-            token = id + id
-        } else {
-            UIApplication.shared.registerForRemoteNotifications()
+            if let coordinator {
+                let id = coordinator.deviceID
+                token = id + id
+            }
+            return
         }
-        #else
-        UIApplication.shared.registerForRemoteNotifications()
         #endif
-        scheduleRefresh()
+        registrationDidFail = false
+        UIApplication.shared.registerForRemoteNotifications()
     }
 
     func clearUnconfiguredDevice(_ coordinator: SyncAccountCoordinator) async throws(SyncAccountError) {
@@ -122,8 +129,24 @@ final class IOSServerPush {
         #if DEBUG && targetEnvironment(simulator)
         guard !usesDebugRelay else { return }
         #endif
-        guard self.token != token else { return }
+        let changed = self.token != token
+        let clearedFailure = registrationDidFail
+        registrationDidFail = false
+        guard changed || clearedFailure else { return }
         self.token = token
+        scheduleRefresh()
+    }
+
+    func registrationFailed(_ error: any Error) {
+        #if DEBUG && targetEnvironment(simulator)
+        guard !usesDebugRelay else { return }
+        #endif
+        log.error("Notification registration failed: \(error.localizedDescription, privacy: .public)")
+        guard token == nil else { return }
+        registrationDidFail = true
+        if receivesClips && !storageUnavailable && delivery != .notificationsOff {
+            delivery = .registrationFailed
+        }
         scheduleRefresh()
     }
 
@@ -148,6 +171,8 @@ final class IOSServerPush {
         pause()
         accountID = nil
         receivesClips = false
+        registrationDidFail = false
+        delivery = .ready
         UserDefaults.standard.removeObject(forKey: Self.preference)
         do {
             try clearNotificationStorage()
@@ -264,8 +289,12 @@ final class IOSServerPush {
                 }
             }
             receivesClips = enabled
-            if enabled { delivery = .waitingForRegistration }
-            else { delivery = .ready }
+            if enabled {
+                if token == nil { requestDeviceToken() }
+                delivery = .waitingForRegistration
+            } else {
+                delivery = .ready
+            }
             scheduleRefresh()
         } catch {
             if error is SyncError {
@@ -277,6 +306,12 @@ final class IOSServerPush {
     }
 
     func retryDelivery() {
+        if token == nil {
+            requestDeviceToken()
+            if receivesClips && !storageUnavailable && delivery == .registrationFailed {
+                delivery = .waitingForRegistration
+            }
+        }
         scheduleRefresh()
     }
 
@@ -446,7 +481,7 @@ final class IOSServerPush {
         } else if optedIn && !allowsAlerts {
             delivery = .notificationsOff
         } else if optedIn && allowsAlerts && !hasToken {
-            delivery = .waitingForRegistration
+            delivery = registrationDidFail ? .registrationFailed : .waitingForRegistration
         } else {
             delivery = .ready
         }

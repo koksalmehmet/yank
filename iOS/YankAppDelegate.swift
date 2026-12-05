@@ -215,6 +215,8 @@ final class YankAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
         didFailToRegisterForRemoteNotificationsWithError error: any Error
     ) {
         clipStoreLog.error("Could not register for remote notifications: \(error.localizedDescription, privacy: .public)")
+        guard !Self.usesFixture else { return }
+        IOSAppRuntime.shared.push.registrationFailed(error)
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
