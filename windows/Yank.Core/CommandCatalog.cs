@@ -40,7 +40,7 @@ public static class CommandCatalog
         new(SettingsId, "Settings", ["settings", "preferences"], CommandPlaces.Launcher | CommandPlaces.Tray, "Ctrl+,", ""),
         new(PauseId, "Pause capture", ["pause", "capture"], CommandPlaces.Launcher | CommandPlaces.Tray, "Alt+Click", ""),
         new(IgnoreId, "Ignore next copy", ["ignore", "skip", "copy"], CommandPlaces.Launcher | CommandPlaces.Tray, "", ""),
-        new(SequenceId, "Paste sequence", ["paste", "sequence", "multiple"], CommandPlaces.Launcher | CommandPlaces.Tray, "", ""),
+        new(SequenceId, "Paste last 5 clips", ["paste", "sequence", "multiple", "last"], CommandPlaces.Launcher | CommandPlaces.Tray, "", ""),
         new("grabText", "Grab Text", ["ocr", "text", "screen", "capture"], CommandPlaces.Launcher, "", "Read the text on the screen"),
         new("pickColour", "Pick Colour", ["color", "colour", "eyedropper", "hex"], CommandPlaces.Launcher, "", ""),
         new("translate", "Translate", ["translate", "language"], CommandPlaces.Launcher, "", ""),
