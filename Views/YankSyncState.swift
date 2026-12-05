@@ -15,7 +15,8 @@ final class YankSyncState {
     var syncForm = SyncSetupForm()
     var pendingSyncRoute: SyncRoute?
     var syncRouteChanging = false
-    var showRemoveDevice = false
+    var showChangeAccountKey = false
+    var deferredRecoveryKeyAccount: Data?
     var headersAddress: SyncServerAddress?
     var showNewToken = false
     var showNewLibrary = false
@@ -45,6 +46,11 @@ final class YankSyncState {
     }
 
     var controller: ServerSyncController? { appStatus.serverSync }
+    var recoveryKeyToShow: SyncRecoveryPresentation? {
+        guard let key = controller?.recoveryKey, key.accountID != deferredRecoveryKeyAccount else { return nil }
+        return key
+    }
+
     var deviceIDs: [Data] { controller?.devices.map(\.id) ?? [] }
 
     func noticeArrival(_ added: Set<Data>, local: Bool = false) {
@@ -75,7 +81,8 @@ final class YankSyncState {
     func closeWindow() {
         didClose()
         if !syncRouteChanging { pendingSyncRoute = nil }
-        showRemoveDevice = false
+        showChangeAccountKey = false
+        deferredRecoveryKeyAccount = nil
         headersAddress = nil
         showNewToken = false
         showNewLibrary = false

@@ -22,8 +22,9 @@ struct YankSyncHoldButton: View {
     let action: () -> Void
 
     var body: some View {
-        Button("I saved it", action: confirm)
+        Button("Hold to confirm") {}
             .buttonStyle(.borderedProminent)
+            .tint(AppTheme.active.color)
             .foregroundStyle(AppTheme.active.onAccent)
             .focused($focused)
             .overlay {
@@ -38,7 +39,7 @@ struct YankSyncHoldButton: View {
                 }
             }
             .overlay { pointerTarget }
-            .accessibilityHint("Confirm that you saved the recovery key.")
+            .accessibilityHint("Hold Space or press and hold for 0.9 seconds to confirm you saved the recovery key.")
             .onKeyPress(.return, phases: .all) { _ in .handled }
             .onKeyPress(.space, phases: .all) { press in
                 if press.phase == .down { start(.keyboard) }
@@ -108,7 +109,7 @@ struct YankSyncHoldButton: View {
     }
 
     private func confirm() {
-        guard isEnabled else { return }
+        guard isEnabled, holdInput != nil else { return }
         cancel()
         Feedback.emit(.pin, allowsSound: false)
         action()

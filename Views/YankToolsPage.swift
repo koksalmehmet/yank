@@ -163,9 +163,12 @@ struct YankToolsPage: View {
 
     private var list: some View {
         VStack(alignment: .leading, spacing: Space.lg) {
+            if library.tools.isEmpty {
+                Text("Tools run your saved tasks from the launcher.")
+                    .foregroundStyle(.secondary)
+            }
             HStack {
                 Button(YankCommandID.makeTool.command.title) { startBuilder("") }
-                    .buttonStyle(.borderedProminent)
                 Spacer(minLength: 0)
             }
             if let notice = library.notice {
@@ -173,10 +176,7 @@ struct YankToolsPage: View {
                     .foregroundStyle(Color.yankDanger)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if library.tools.isEmpty {
-                Text("No tools yet.")
-                    .foregroundStyle(.secondary)
-            } else {
+            if !library.tools.isEmpty {
                 ScrollView {
                     VStack(spacing: Space.sm) {
                         ForEach(library.tools) { tool in

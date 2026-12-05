@@ -7,7 +7,7 @@ import SwiftUI
 
 @MainActor
 final class YankWindowController: NSWindowController, NSWindowDelegate {
-    private static let setupSize = NSSize(width: 520, height: 392)
+    private static let setupSize = NSSize(width: 520, height: 458)
     private static let settingsSize = NSSize(width: 740, height: 480)
 
     private let model: YankWindowModel
@@ -15,7 +15,6 @@ final class YankWindowController: NSWindowController, NSWindowDelegate {
     private let keycapFeedback = KeycapFeedback()
     private let onFirstRunFinished: () -> Void
     private var menuItems: [NSMenuItem] = []
-    private weak var practiceLauncher: LauncherWindowController?
 
     init(model: YankWindowModel, onFirstRunFinished: @escaping () -> Void) {
         self.model = model
@@ -46,9 +45,9 @@ final class YankWindowController: NSWindowController, NSWindowDelegate {
         }
         model.permissions.refresh()
         if window.contentViewController == nil {
-            let host = NSHostingController(rootView: YankWindowRoot(model: model, sync: sync) { [weak window] in
+            let host = NSHostingController(rootView: YankWindowRoot(model: model, sync: sync, close: { [weak window] in
                 window?.performClose(nil)
-            }.environment(\.keycapFeedback, keycapFeedback))
+            }, start: { [weak self] in self?.startSetup() }).environment(\.keycapFeedback, keycapFeedback))
             host.sizingOptions = []
             window.contentViewController = host
         }
@@ -91,12 +90,11 @@ final class YankWindowController: NSWindowController, NSWindowDelegate {
         return true
     }
 
-    func launcherDidPresent(_ launcher: LauncherWindowController) {
-        guard model.isPracticing else { return }
-        let pulse = model.finishPractice()
-        practiceLauncher = launcher
+    private func startSetup() {
+        guard model.start() else { return }
+        let finished = model.settings.pendingYankSetup == nil
         close()
-        if pulse { onFirstRunFinished() }
+        if finished { onFirstRunFinished() }
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -112,12 +110,9 @@ final class YankWindowController: NSWindowController, NSWindowDelegate {
         NSApp.windowsMenu = nil
         for item in menuItems { item.menu?.removeItem(item) }
         menuItems.removeAll()
-        let launcher = practiceLauncher
-        practiceLauncher = nil
-        DispatchQueue.main.async { [weak self, weak launcher] in
+        DispatchQueue.main.async { [weak self] in
             guard self?.window?.isVisible != true, NSApp.activationPolicy() == .regular else { return }
-            if let launcher { launcher.switchToAccessoryAfterPractice() }
-            else if !NSApp.setActivationPolicy(.accessory) {
+            if !NSApp.setActivationPolicy(.accessory) {
                 Log.app.warning("Could not restore Yank’s menu bar activation policy.")
             }
         }
@@ -182,11 +177,12 @@ private struct YankWindowRoot: View {
     let model: YankWindowModel
     let sync: YankSyncState
     let close: () -> Void
+    let start: () -> Void
 
     var body: some View {
         Group {
             if model.setup != nil {
-                YankSetupView(model: model)
+                YankSetupView(model: model, onStart: start)
             } else {
                 YankSettingsView(model: model, sync: sync)
             }

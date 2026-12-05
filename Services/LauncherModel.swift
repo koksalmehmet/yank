@@ -31,8 +31,8 @@ enum LauncherAction: String {
 extension LauncherCommand.Action {
     static let saveSnippet = Self(id: "saveSnippet", title: "Save as Snippet")
     static let openSource = Self(id: "openSource", title: "Open Source")
-    static let setAlias = Self(id: "setAlias", title: "Give it an alias…")
-    static let giveKey = Self(id: "giveKey", title: "Give it a key…")
+    static let setAlias = Self(id: "setAlias", title: "Set alias…")
+    static let giveKey = Self(id: "giveKey", title: "Set shortcut…")
     static let pinResult = Self(id: "pinResult", title: "Pin")
     static let unpinResult = Self(id: "unpinResult", title: "Unpin")
     static let keepTop = Self(id: "keepTop", title: "Keep as top result")
@@ -1943,7 +1943,7 @@ final class LauncherModel {
         if count > 0 {
             let command = LauncherCommand(
                 id: .init(provider: Self.pasteStackProvider, name: "stack"),
-                title: "Paste Stack (\(count))", subtitle: nil, keywords: ["paste stack"],
+                title: "Paste stack (\(count))", subtitle: nil, keywords: ["paste stack"],
                 defaultAction: .pasteStack, otherActions: [.clearPasteStack]
             )
             rows = [LauncherItem(command: command, icon: .symbol("list.clipboard"))]
@@ -2874,7 +2874,7 @@ final class LauncherModel {
             if question.isEmpty, let input = aiSelection, !settings.excludedBundleIDs.contains(input.bundleID) {
                 return saved + [
                     aiRow(name: "ask", title: "Ask", subtitle: "Type a question", action: .askAI, content: .aiQuestion("")),
-                    aiRow(name: "selection", title: "Selected Text", action: .showAIActions, content: .aiSelection)
+                    aiRow(name: "selection", title: "Selected text", action: .showAIActions, content: .aiSelection)
                 ]
             }
             let subtitle = question.isEmpty ? "Type a question after ask." : nil
@@ -3408,6 +3408,25 @@ final class LauncherModel {
                 selection.reset(resultCount: 0)
             }
         }
+    }
+
+    var needsWritingAISetup: Bool { settings.launcherAI.provider == .off }
+
+    func setWritingAIProvider(_ provider: LauncherAISettings.Provider) {
+        settings.launcherAI.provider = provider
+    }
+
+    func openAIServiceSettings() {
+        openYankWindowSetting(.launcher, LauncherSetting.aiAddress.rawValue)
+    }
+
+    var canUseWritingAIService: Bool { settings.launcherAI.hasCloudProvider }
+
+    var canOfferInlineSnippets: Bool { !settings.caretLauncherEnabled && isToolEnabled(.snippets) }
+
+    func enableInlineSnippets() {
+        settings.setCaretLauncherEnabled(true)
+        if !AXIsProcessTrusted() { grantAccessibility() }
     }
 
     func selectionForWritingCommand() -> LauncherSourceSelection? {
@@ -3975,6 +3994,11 @@ extension LauncherModel {
         planHiddenCount = 0
     }
 
+    func cancelRunningDoPlan() {
+        guard let doPlan, case let .running(index) = doPlan.phase, index < doPlan.steps.count else { return }
+        self.doPlan?.cancellationRequested = true
+    }
+
     func runDoPlan() async -> YankPlanReceipt? {
         guard let doPlan, case .review = doPlan.phase else { return nil }
         let undo = YankUndoBatch()
@@ -3987,7 +4011,7 @@ extension LauncherModel {
 
     func resumeDoPlan(skipping: Bool) async -> YankPlanReceipt? {
         guard let doPlan, case let .failed(index, _) = doPlan.phase,
-              !doPlan.wasUndone, doPlanOutputs.count == index else { return nil }
+              !doPlan.wasUndone, !doPlan.cancellationRequested, doPlanOutputs.count == index else { return nil }
         let undo = doPlanUndo ?? YankUndoBatch()
         doPlanUndo = undo
         if skipping {
@@ -4013,6 +4037,7 @@ extension LauncherModel {
 
     private func continueDoPlan(from start: Int, undo: YankUndoBatch) async -> YankPlanReceipt? {
         guard let doPlan else { return nil }
+        self.doPlan?.cancellationRequested = false
         let paths = YankPlanFiles()
         let execution = makeActionExecution()
         var outputs = doPlanOutputs
@@ -4020,6 +4045,11 @@ extension LauncherModel {
         for (index, step) in doPlan.steps.enumerated() where index >= start {
             self.doPlan?.phase = .running(index)
             await Task.yield()
+            guard !Task.isCancelled, self.doPlan != nil else { return nil }
+            if self.doPlan?.cancellationRequested == true {
+                self.doPlan?.phase = .cancelled(index)
+                return nil
+            }
             do {
                 switch step.actor {
                 case let .action(id):
@@ -4089,6 +4119,10 @@ extension LauncherModel {
         let execution = makeActionExecution()
         self.doPlan?.phase = .running(0)
         await Task.yield()
+        if Task.isCancelled || self.doPlan?.cancellationRequested != false {
+            self.doPlan?.phase = .cancelled(0)
+            return (nil, nil, "Action cancelled.")
+        }
         do {
             let values = try step.values(using: [], paths: paths)
             let rawOutput = try await execution.run(step.id, values: values, recordUndo: undo.append)
@@ -4152,7 +4186,11 @@ extension LauncherModel {
     }
 
     func undoFailedDoPlan() async -> [String] {
-        guard let doPlan, case .failed = doPlan.phase, let undo = doPlanUndo, !doPlanUndoing else { return [] }
+        guard let doPlan, let undo = doPlanUndo, !doPlanUndoing else { return [] }
+        switch doPlan.phase {
+        case .failed, .cancelled: break
+        default: return []
+        }
         doPlanUndoing = true
         let before = undo.count
         defer {
@@ -5372,14 +5410,14 @@ extension LauncherModel {
     private func aiResultSubtitle() -> String? {
         var parts: [String] = []
         if let status = aiResult?.value.status { parts.append(status) }
-        if aiHiddenCount > 0 { parts.append("\(aiHiddenCount) hidden") }
+        if aiHiddenCount > 0 { parts.append("\(aiHiddenCount) kept on this Mac") }
         if let omitted = PromptComposer.omittedSummary(aiOmittedVariables) { parts.append(omitted) }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     private func replyStatus(_ base: String) -> String {
         guard replyHiddenCount > 0 else { return base }
-        return "\(base) · \(replyHiddenCount) hidden"
+        return "\(base) · \(replyHiddenCount) kept on this Mac"
     }
 
     private func askPrefixText() -> String? {

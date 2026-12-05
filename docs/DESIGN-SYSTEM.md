@@ -291,6 +291,7 @@ Essential `100` · Deep `500` · Unlimited `1,000`. Protected clips (pinned / bo
 ## Accessibility
 
 - Foreground inks are AA-verified per appearance, with ratios recorded in the source.
+- On Mac, Settings shows the selected accent’s name beside the swatches.
 - Colour never carries meaning alone (tag pills label in `.primary`; status uses glyph + label).
 - Hit targets meet WCAG 2.5.8 (24pt) on macOS and Apple's 44pt on iOS.
 - Reduce Motion disables animation; Reduce Transparency collapses vibrancy to a solid surface.

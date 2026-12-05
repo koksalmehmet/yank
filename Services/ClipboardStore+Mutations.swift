@@ -14,14 +14,15 @@ extension ClipboardStore {
     }
 
     private func softDelete(_ toDelete: [ClipboardItem]) {
-        let expiringIDs = Set(toDelete.filter { $0.expiration != nil }.map(\.id))
-        discardExpiringClips(among: expiringIDs)
-        let durable = toDelete.filter { $0.expiration == nil }
-        guard !durable.isEmpty else { return }
+        guard !toDelete.isEmpty else { return }
         commitPendingDeleteIfNeeded()
+        let expiringIDs = Set(toDelete.filter { $0.expiration != nil }.map(\.id))
+        for clip in expiringClips where expiringIDs.contains(clip.item.id) {
+            clip.pasteboardContents?.clearIfCurrent()
+        }
         // At enqueue, not at commit: a copy made inside the undo window must not be dropped.
-        resetCaptureSuppression()
-        pendingDeletion = PendingDeletion(items: durable)
+        if expiringIDs.count < toDelete.count { resetCaptureSuppression() }
+        pendingDeletion = PendingDeletion(items: toDelete)
         Feedback.emit(.delete)
     }
 
@@ -33,6 +34,8 @@ extension ClipboardStore {
         guard let pending = pendingDeletion else { return }
         pendingDeletion = nil
         let ids = Set(pending.items.map(\.id))
+        discardExpiringClips(among: ids)
+        guard pending.items.contains(where: { $0.expiration == nil }) else { return }
         let result = ClipboardMutations.removeItems(ids: ids, from: items)
         blobDeletionsAwaitingSnapshot.formUnion(result.blobReferencesToDelete)
         recordTombstones(result.tombstones)

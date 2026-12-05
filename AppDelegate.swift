@@ -149,9 +149,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     },
                     recordRegisteredShortcut: { [weak self] (candidate: ShortcutCandidate) in
                         self?.yankWindowController?.recordRegisteredShortcut(candidate) ?? false
-                    },
-                    launcherDidPresent: { [weak self] (launcher: LauncherWindowController) in
-                        self?.yankWindowController?.launcherDidPresent(launcher)
                     }
                 )
             )
@@ -327,7 +324,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let window = self?.yankWindowController?.window else { return }
                 clipboardController?.clearHistory(attachedTo: window)
             },
-            installShortcuts: { [weak clipboardController] (launcher: ShortcutCandidate, clipboard: ShortcutCandidate) in
+            installShortcuts: { [weak clipboardController] (launcher: ShortcutCandidate?, clipboard: ShortcutCandidate) in
                 clipboardController?.installSetupShortcuts(launcher: launcher, clipboard: clipboard) ?? false
             }
         )

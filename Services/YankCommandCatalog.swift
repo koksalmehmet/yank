@@ -313,7 +313,7 @@ enum YankCommandCatalog {
     static let builtin: [YankCommand] = [
         .init(
             .clipboardHistory,
-            "Clipboard History",
+            "Clipboard history",
             "clipboard",
             tool: .launcher,
             shortcut: .clipboard,
@@ -350,7 +350,7 @@ enum YankCommandCatalog {
         ),
         .init(
             .grabText,
-            "Grab Text",
+            "Grab text",
             "text.viewfinder",
             keywords: ["ocr", "text", "screen", "capture", "copy text"],
             tool: .screenText,
@@ -361,7 +361,7 @@ enum YankCommandCatalog {
         ),
         .init(
             .pickColour,
-            "Pick Colour",
+            "Pick colour",
             "eyedropper",
             keywords: ["color", "colour", "eyedropper", "hex", "picker"],
             tool: .colourPicker,
@@ -386,7 +386,7 @@ enum YankCommandCatalog {
         ),
         .init(
             .openShelf,
-            "Open Shelf",
+            "Open shelf",
             "tray",
             keywords: ["shelf", "file shelf", "drop", "staged files"],
             tool: .shelf,
@@ -460,7 +460,7 @@ enum YankCommandCatalog {
         ),
         .init(
             .awakeOneHour,
-            "Keep Awake for 1 hour",
+            "Keep awake for 1 hour",
             "cup.and.saucer",
             keywords: awakeKeywords,
             tool: .keepAwake,
@@ -471,7 +471,7 @@ enum YankCommandCatalog {
         ),
         .init(
             .awakeThreeHours,
-            "Keep Awake for 3 hours",
+            "Keep awake for 3 hours",
             "cup.and.saucer",
             keywords: awakeKeywords,
             tool: .keepAwake,
@@ -486,7 +486,7 @@ enum YankCommandCatalog {
         ),
         .init(
             .awakeIndefinitely,
-            "Keep Awake until turned off",
+            "Keep awake until turned off",
             "cup.and.saucer",
             keywords: awakeKeywords,
             tool: .keepAwake,
@@ -501,7 +501,7 @@ enum YankCommandCatalog {
         ),
         .init(
             .allowSleep,
-            "Allow Sleep",
+            "Allow sleep",
             "moon",
             keywords: awakeKeywords,
             tool: .keepAwake,
@@ -516,7 +516,7 @@ enum YankCommandCatalog {
         ),
         .init(
             .forgetMemoryApp,
-            "Forget Memory from an App…",
+            "Forget memory from an app…",
             "eraser",
             keywords: ["forget", "memory", "history", "app", "privacy", "erase"],
             tool: .launcher,
@@ -524,7 +524,7 @@ enum YankCommandCatalog {
         ),
         .init(
             .forgetMemoryToday,
-            "Forget Today’s Memory",
+            "Forget today’s memory",
             "eraser",
             keywords: ["forget", "memory", "history", "today", "time", "range", "privacy", "erase"],
             tool: .launcher,
@@ -532,7 +532,7 @@ enum YankCommandCatalog {
         ),
         .init(
             .forgetMemoryLastWeek,
-            "Forget Last 7 Days of Memory",
+            "Forget last 7 days of memory",
             "eraser",
             keywords: ["forget", "memory", "history", "week", "7 days", "seven days", "time", "range", "privacy", "erase"],
             tool: .launcher,
@@ -540,7 +540,7 @@ enum YankCommandCatalog {
         ),
         .init(
             .forgetMemoryRange,
-            "Forget Memory for a Time Range…",
+            "Forget memory for a time range…",
             "eraser",
             keywords: ["forget", "memory", "history", "time", "range", "dates", "custom", "privacy", "erase"],
             tool: .launcher,
@@ -548,7 +548,7 @@ enum YankCommandCatalog {
         ),
         .init(
             .makeTool,
-            "Make a Tool…",
+            "Make a tool…",
             "wrench.and.screwdriver",
             keywords: ["tool", "script", "make"],
             launcher: YankCommand.Row(
@@ -559,7 +559,7 @@ enum YankCommandCatalog {
         ),
         .init(
             .openApp,
-            "Open App",
+            "Open app",
             "macwindow",
             tool: .applications,
             detail: "Open an installed Mac app by exact name or bundle identifier.",
@@ -567,7 +567,7 @@ enum YankCommandCatalog {
         ),
         .init(
             .searchFiles,
-            "Search Files",
+            "Search files",
             "magnifyingglass",
             tool: .files,
             detail: "Find files whose names contain the query. A chosen folder is read directly; otherwise Spotlight searches the home folder.",
@@ -580,7 +580,7 @@ enum YankCommandCatalog {
         ),
         .init(
             .moveFiles,
-            "Move Files",
+            "Move files",
             "folder",
             tool: .files,
             detail: "Move files into a folder, creating the folder if needed.",
@@ -593,7 +593,7 @@ enum YankCommandCatalog {
         ),
         .init(
             .trashFiles,
-            "Move Files to Trash",
+            "Move files to Trash",
             "trash",
             tool: .files,
             detail: "Move files to the Trash so they can be put back.",
@@ -602,7 +602,7 @@ enum YankCommandCatalog {
         ),
         .init(
             .copyText,
-            "Copy Text",
+            "Copy text",
             "document.on.document",
             detail: "Replace the text on the clipboard.",
             inputs: [.text: .init(.string)],
@@ -610,7 +610,7 @@ enum YankCommandCatalog {
         ),
         .init(
             .createReminder,
-            "Create Reminder",
+            "Create reminder",
             "checklist",
             tool: .reminders,
             detail: "Add a reminder to the default list, with an optional due date.",
@@ -622,7 +622,7 @@ enum YankCommandCatalog {
         ),
         .init(
             .runShortcut,
-            "Run Shortcut",
+            "Run shortcut",
             "bolt",
             tool: .shortcuts,
             detail: "Run an installed Shortcuts workflow by exact name. Its own actions may make changes.",
@@ -631,7 +631,7 @@ enum YankCommandCatalog {
         ),
         .init(
             .webSearch,
-            "Search the Web",
+            "Search the web",
             "globe",
             detail: "Send the search query to the web in the default browser.",
             inputs: [.query: .init(.string)],
@@ -639,7 +639,7 @@ enum YankCommandCatalog {
         ),
         .init(
             .moveWindow,
-            "Move Window",
+            "Move window",
             "macwindow",
             tool: .windows,
             detail: "Move the front app’s focused window. x and y are whole points from the top left of the main display.",
@@ -648,7 +648,7 @@ enum YankCommandCatalog {
         ),
         .init(
             .resizeWindow,
-            "Resize Window",
+            "Resize window",
             "macwindow",
             tool: .windows,
             detail: "Resize the front app’s focused window. Width and height are positive whole points.",
@@ -657,7 +657,7 @@ enum YankCommandCatalog {
         ),
         .init(
             .snapWindow,
-            "Snap Window",
+            "Snap window",
             "macwindow",
             tool: .windows,
             detail: "Snap the front app’s focused window. Place is leftHalf, rightHalf, topHalf, bottomHalf, topLeft, topRight, bottomLeft, bottomRight, maximize, center, nextDisplay, or a title such as Left Half.",
@@ -666,7 +666,7 @@ enum YankCommandCatalog {
         ),
         .init(
             .runMenuItem,
-            "Run Menu Item",
+            "Run menu item",
             "menubar.rectangle",
             tool: .menus,
             detail: "Run a menu item of the front app. Use the title when it is unique, or the full path such as File › Save.",
@@ -675,7 +675,7 @@ enum YankCommandCatalog {
         ),
         .init(
             .createEvent,
-            "Create Event",
+            "Create event",
             "calendar",
             tool: .calendar,
             detail: "Add an event to the default calendar. End is optional and defaults to one hour after the start.",
@@ -688,7 +688,7 @@ enum YankCommandCatalog {
         ),
         .init(
             .listEvents,
-            "List Events",
+            "List events",
             "calendar",
             tool: .calendar,
             detail: "List upcoming events from the calendars on this Mac. Limit is optional and at most 50.",
@@ -697,7 +697,7 @@ enum YankCommandCatalog {
         ),
         .init(
             .listReminders,
-            "List Reminders",
+            "List reminders",
             "checklist",
             tool: .reminders,
             detail: "List incomplete reminders on this Mac. Limit is optional and at most 50.",
@@ -706,7 +706,7 @@ enum YankCommandCatalog {
         ),
         .init(
             .expandSnippet,
-            "Expand Snippet",
+            "Expand snippet",
             "text.badge.plus",
             tool: .snippets,
             detail: "Expand one snippet by its keyword or name. The clipboard fills {clipboard}.",
@@ -715,7 +715,7 @@ enum YankCommandCatalog {
         ),
         .init(
             .startTimer,
-            "Start Timer",
+            "Start timer",
             "timer",
             tool: .timers,
             detail: "Start a timer. Duration is text such as 5m or 1h 30m, with an optional label.",
@@ -724,7 +724,7 @@ enum YankCommandCatalog {
         ),
         .init(
             .listTimers,
-            "List Timers",
+            "List timers",
             "timer",
             tool: .timers,
             detail: "List the timers Yank is running.",
@@ -732,7 +732,7 @@ enum YankCommandCatalog {
         ),
         .init(
             .addToShelf,
-            "Add to Shelf",
+            "Add to shelf",
             "tray",
             tool: .shelf,
             detail: "Add files from the home folder to the shelf.",
@@ -742,7 +742,7 @@ enum YankCommandCatalog {
         ),
         .init(
             .listShelf,
-            "List Shelf",
+            "List shelf",
             "tray",
             tool: .shelf,
             detail: "List the files on the shelf.",
@@ -758,7 +758,7 @@ enum YankCommandCatalog {
         ),
         .init(
             .openURL,
-            "Open Link",
+            "Open link",
             "link",
             detail: "Open an http or https link in the default browser.",
             inputs: [.url: .init(.string)],

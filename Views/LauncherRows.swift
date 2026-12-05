@@ -33,6 +33,24 @@ struct LauncherRow: View {
     }
 
     var body: some View {
+        VStack(spacing: Space.xxs) {
+            resultButton
+            if isHistoryAnswer, let historyCloud {
+                HStack(spacing: Space.sm) {
+                    if let historyHiddenNote { metadata(historyHiddenNote) }
+                    Toggle("Send to your AI service", isOn: historyCloud)
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+                        .font(.system(size: TypeScale.control))
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.horizontal, Space.md)
+                .padding(.bottom, Space.xs)
+            }
+        }
+    }
+
+    private var resultButton: some View {
         Button(action: onRun) {
             HStack(spacing: Space.md) {
                 LauncherRowIcon(item: item, store: store)
@@ -69,23 +87,6 @@ struct LauncherRow: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .overlay(alignment: .bottomTrailing) {
-            if isHistoryAnswer, let historyCloud {
-                HStack(spacing: Space.sm) {
-                    if let historyHiddenNote { metadata(historyHiddenNote) }
-                    Text("Cloud")
-                        .font(.system(size: TypeScale.control))
-                        .foregroundStyle(Color.yankTextTertiarySelected)
-                    Toggle("Cloud", isOn: historyCloud)
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .controlSize(.mini)
-                        .accessibilityLabel("Use your service for this question")
-                }
-                .padding(.trailing, Space.md)
-                .padding(.bottom, Space.xs)
-            }
-        }
     }
 
     private var isHistoryAnswer: Bool {
@@ -93,18 +94,19 @@ struct LauncherRow: View {
         return false
     }
 
-    @ViewBuilder private var titleLabel: some View {
-        if case let .historyAnswer(text) = item.content, status == nil, !text.isEmpty {
-            HistoryTypingText(text: text, font: titleFont)
+    private var titleLabel: some View {
+        let title = if case let .historyAnswer(text) = item.content, status == nil, !text.isEmpty {
+            text
         } else {
-            Text(status ?? item.command.title)
-                .font(titleFont)
-                .contentTransition(isCalculation && !reduceMotion ? .numericText() : .identity)
-                .animation(isCalculation ? YankMotion.quick(reduceMotion) : nil, value: item.command.title)
-                .lineLimit(isHistoryAnswer ? 3 : 1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .layoutPriority(1)
+            status ?? item.command.title
         }
+        return Text(title)
+            .font(titleFont)
+            .contentTransition(isCalculation && !reduceMotion ? .numericText() : .identity)
+            .animation(isCalculation ? YankMotion.quick(reduceMotion) : nil, value: item.command.title)
+            .lineLimit(isHistoryAnswer ? 3 : 1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .layoutPriority(1)
     }
 
     private static let highlightID = "launcherSelection"
@@ -117,37 +119,6 @@ struct LauncherRow: View {
             .truncationMode(.middle)
             .frame(maxWidth: LauncherLayout.queryTokenMaxWidth, alignment: .trailing)
             .fixedSize(horizontal: true, vertical: false)
-    }
-}
-
-struct HistoryTypingText: View {
-    let text: String
-    let font: Font
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var shown = 0
-
-    var body: some View {
-        Text(reduceMotion ? text : String(text.prefix(shown)))
-            .font(font)
-            .lineLimit(3)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .layoutPriority(1)
-            .accessibilityLabel(text)
-            .task(id: text.count) {
-                if shown > text.count { shown = 0 }
-                guard !reduceMotion else {
-                    shown = text.count
-                    return
-                }
-                while shown < text.count {
-                    do {
-                        try await Task.sleep(for: .milliseconds(16))
-                    } catch {
-                        return
-                    }
-                    shown += 1
-                }
-            }
     }
 }
 
@@ -539,7 +510,7 @@ final class LauncherSiteIcons {
 }
 
 struct LauncherPlanCard: View {
-    private enum Control: Hashable { case back, run, undo, close, makeTool, fix, skip, resume }
+    private enum Control: Hashable { case back, run, undo, close, makeTool, fix, skip, resume, cancel }
     private static let failureAnchor = "planFailure"
 
     let plan: YankPlanPresentation
@@ -553,6 +524,7 @@ struct LauncherPlanCard: View {
     let onUndo: @MainActor () async -> [String]
     let onClose: () -> Void
     let onMakeTool: () -> Void
+    let onCancel: () -> Void
     var onResume: () -> Void = {}
     var onSkip: () -> Void = {}
     var onApplyEdits: ([String: String]) -> String? = { _ in nil }
@@ -573,8 +545,8 @@ struct LauncherPlanCard: View {
     private var backControl: Control? {
         switch plan.phase {
         case .planning, .invalid, .review: .back
-        case .running: nil
-        case .failed: .close
+        case let .running(index): index < plan.steps.count ? .cancel : nil
+        case .failed, .cancelled: .close
         }
     }
 
@@ -650,12 +622,12 @@ struct LauncherPlanCard: View {
                     Text("Couldn’t plan that").fontWeight(.semibold)
                     problem(message)
                 }
-            case .review, .running, .failed:
+            case .review, .running, .failed, .cancelled:
                 ForEach(Array(plan.steps.enumerated()), id: \.offset) { index, step in
                     row(step, at: index)
                         .id(index)
                 }
-                if case .failed = plan.phase {
+                if backControl == .close {
                     VStack(alignment: .leading, spacing: Space.xs) {
                         if undoFinished {
                             Label("Undid reversible steps", systemImage: "checkmark.circle")
@@ -724,7 +696,8 @@ struct LauncherPlanCard: View {
         switch plan.phase {
         case let .running(current) where index < current:
             LauncherPlanTick()
-        case let .failed(current, _) where index < current && !plan.wasUndone:
+        case let .cancelled(current) where index < current && !plan.wasUndone,
+             let .failed(current, _) where index < current && !plan.wasUndone:
             LauncherPlanTick()
         case let .running(current) where index == current:
             ProgressView()
@@ -757,7 +730,7 @@ struct LauncherPlanCard: View {
                 Button(plan.isAgentApproval ? "Decline" : "Back", action: onBack).focused($focus, equals: .back)
                 Spacer(minLength: 0)
                 if case .review = plan.phase {
-                    Button(requiresApproval ? "Allow and Run" : "Run", action: onRun)
+                    Button(requiresApproval ? "Allow and run" : "Run", action: onRun)
                         .buttonStyle(.borderedProminent)
                         .tint(AppTheme.active.color)
                         .foregroundStyle(AppTheme.active.onAccent)
@@ -771,7 +744,7 @@ struct LauncherPlanCard: View {
                         }
                 }
                 if case let .invalid(_, offerTool) = plan.phase, offerTool {
-                    Button("Make a tool for this…", action: onMakeTool)
+                    Button("Make a tool…", action: onMakeTool)
                         .buttonStyle(.borderedProminent)
                         .tint(AppTheme.active.color)
                         .foregroundStyle(AppTheme.active.onAccent)
@@ -782,11 +755,14 @@ struct LauncherPlanCard: View {
                             return .handled
                         }
                 }
-            case let .failed(index, _):
+            case .failed, .cancelled:
                 Button("Close", action: onClose)
                     .focused($focus, equals: .close)
                     .disabled(undoing)
                 Spacer(minLength: 0)
+                if case .cancelled = plan.phase {
+                    Text("Plan stopped").foregroundStyle(.secondary)
+                }
                 if undoing {
                     ProgressView().controlSize(.small).accessibilityLabel("Undoing")
                 }
@@ -801,7 +777,8 @@ struct LauncherPlanCard: View {
                         .focused($focus, equals: .undo)
                         .disabled(undoing)
                 }
-                if !plan.isAgentApproval && !plan.wasUndone {
+                if case let .failed(index, _) = plan.phase,
+                   !plan.isAgentApproval, !plan.wasUndone, !plan.cancellationRequested {
                     Button("Skip", action: onSkip)
                         .focused($focus, equals: .skip)
                         .disabled(undoing)
@@ -829,7 +806,12 @@ struct LauncherPlanCard: View {
                     .disabled(undoing)
                 }
             case .running:
-                EmptyView()
+                Text(plan.cancellationRequested ? "Stopping after this step…" : "The current step will finish.")
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                Button("Cancel", action: onCancel)
+                    .focused($focus, equals: .cancel)
+                    .disabled(plan.cancellationRequested)
             }
         }
         .controlSize(.small)

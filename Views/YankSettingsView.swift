@@ -117,7 +117,7 @@ struct YankSettingsView: View {
                 }
                 .animation(YankMotion.navigation(reduceMotion), value: navigation.place)
             } else if matches.isEmpty {
-                Text("No matching settings")
+                Text("No settings match “\(query)”")
                     .font(.system(size: TypeScale.body))
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, Space.md)
@@ -213,7 +213,8 @@ struct YankSettingsView: View {
     private func searchResults(matching query: String) -> [SearchResult] {
         guard !query.isEmpty else { return [] }
         let settings = LauncherSetting.allCases.filter { setting in
-            setting.isAvailable && (setting != .tags || FoundationModelEnricher.isAvailable) && setting.matches(query)
+            setting.isAvailable && (setting != .tags || FoundationModelEnricher.isAvailable)
+                && (setting.matches(query) || setting.place.title.localizedStandardContains(query))
         }.map { setting in
             SearchResult(row: setting.rawValue, name: setting.name, place: setting.place)
         }
@@ -221,9 +222,9 @@ struct YankSettingsView: View {
             SearchResult(row: "tool.\(tool.id.rawValue)", name: tool.name, place: .launcher)
         }
         let permissions = YankPermission.allCases.filter { permission in
-            permission != .accessibility && permission.name.localizedStandardContains(query)
+            permission != .accessibility && [permission.name, permission.settingsName].contains { $0.localizedStandardContains(query) }
         }.map { permission in
-            SearchResult(row: "permission.\(permission.rawValue)", name: permission.name, place: .launcher)
+            SearchResult(row: "permission.\(permission.rawValue)", name: permission.settingsName, place: .launcher)
         }
         return settings + tools + permissions
     }
@@ -251,7 +252,7 @@ struct YankSettingsView: View {
             YankSettingsToggle(.login, isOn: Binding(get: { settings.launchAtLogin }, set: {
                 loginError = settings.toggleLaunchAtLogin($0)
             }))
-            YankSettingsToggle(.icon, title: "Show in menu bar",
+            YankSettingsToggle(.icon,
                                isOn: Binding(get: { settings.showMenuBarIcon }, set: { settings.setShowMenuBarIcon($0) }))
             menuBarStyle
             if let loginError {
@@ -264,7 +265,7 @@ struct YankSettingsView: View {
             }
         }
         YankSettingsGroup {
-            YankSettingsRow(.darkAppearance, title: "Appearance") {
+            YankSettingsRow(.darkAppearance) {
                 Picker("Appearance", selection: appearance) {
                     Text("System").tag(Bool?.none)
                     Text("Light").tag(Bool?.some(false))
@@ -273,8 +274,10 @@ struct YankSettingsView: View {
                 .labelsHidden()
                 .fixedSize()
             }
-            YankSettingsRow(.accent, title: "Accent") {
+            YankSettingsRow(.accent) {
                 HStack(spacing: Space.xxs) {
+                    Text(AppTheme.active.label)
+                        .foregroundStyle(.secondary)
                     ForEach(AppTheme.allCases) { option in
                         let selected = option.id == settings.themeID
                         Button { settings.setThemeID(option.id) } label: {

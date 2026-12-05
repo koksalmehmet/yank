@@ -550,7 +550,7 @@ final class SettingsManager {
         defaults.set(true, forKey: Self.migratedSettingsKey)
     }
 
-    func finishYankSetup(launcher: ShortcutCandidate, clipboard: ShortcutCandidate) {
+    func finishYankSetup(launcher: ShortcutCandidate?, clipboard: ShortcutCandidate) {
         launcherShortcut = launcher
         writeLauncherShortcut(launcher)
         hotkeyKeyCode = clipboard.keyCode

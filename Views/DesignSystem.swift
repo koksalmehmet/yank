@@ -253,6 +253,8 @@ final class YankActionHUD {
 
     static func dismissActive() { active?.dismiss() }
 
+    func contains(_ window: NSWindow?) -> Bool { window != nil && window === panel }
+
     func show(_ feedback: Feedback, on screen: NSScreen?, holdTime: Duration? = nil) {
         guard let screen = screen ?? NSScreen.main else { return }
         Self.dismissActive()
@@ -418,7 +420,7 @@ private struct YankActionHUDContent: View {
 
     @ViewBuilder
     private var messageLabel: some View {
-        if let countUp, !reduceMotion, countUp.target > 0 {
+        if let countUp, undo == nil, action == nil, !reduceMotion, countUp.target > 0 {
             let suffix = displayedCount == 1 ? countUp.singularSuffix : countUp.pluralSuffix
             ZStack(alignment: .leading) {
                 Text(message)
@@ -456,8 +458,8 @@ private struct YankActionHUDContent: View {
         } else {
             Text(message)
                 .font(.system(size: TypeScale.body))
-                .lineLimit(1)
-                .truncationMode(.middle)
+                .lineLimit(undo != nil || action != nil ? 2 : 1)
+                .truncationMode(undo != nil || action != nil ? .tail : .middle)
                 .frame(maxWidth: Self.textWidth)
         }
     }
@@ -488,7 +490,8 @@ private struct YankActionHUDContent: View {
         .fixedSize()
         .padding(.leading, Space.xl)
         .padding(.trailing, Space.lg)
-        .frame(height: Self.height)
+        .padding(.vertical, Space.xs)
+        .frame(minHeight: Self.height)
         .foregroundStyle(reduceTransparency ? Color.primary : Color.white)
         .modifier(YankPanelMaterial(radius: Self.height / 2))
     }

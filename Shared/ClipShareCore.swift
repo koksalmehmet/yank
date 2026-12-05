@@ -16,9 +16,9 @@ enum ClipShareChoice: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .oneView: "Share Link · One view"
-        case .day: "Share Link · 1 day"
-        case .week: "Share Link · 7 days"
+        case .oneView: "Share once · 7 days"
+        case .day: "Share for 1 day"
+        case .week: "Share for 7 days"
         }
     }
 
@@ -30,13 +30,21 @@ enum ClipShareChoice: String, CaseIterable, Identifiable {
         }
     }
 
+    var linkLimits: String {
+        switch self {
+        case .oneView: "Opens once · expires in 7 days"
+        case .day: "Multiple views · expires in 1 day"
+        case .week: "Multiple views · expires in 7 days"
+        }
+    }
+
     var oneView: Bool { self == .oneView }
 
     func expires(at now: Date) -> UInt64? {
         let seconds = now.timeIntervalSince1970
         guard seconds >= 0, let base = UInt64(exactly: seconds.rounded(.down)) else { return nil }
         let lifetime: UInt64 = switch self {
-        case .oneView: 30 * 24 * 60 * 60 - 60
+        case .oneView: 7 * 24 * 60 * 60
         case .day: 24 * 60 * 60
         case .week: 7 * 24 * 60 * 60
         }

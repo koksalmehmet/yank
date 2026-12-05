@@ -33,20 +33,22 @@ extension YankSyncSettings {
         Section {
             syncRow(.route) {
                 HStack(spacing: Space.lg) {
-                    Text("Sync")
+                    Text(LauncherSetting.sync.name)
                         .accessibilityHidden(true)
                     Spacer(minLength: Space.md)
-                    Picker("Sync", selection: Binding(get: { syncRoute }, set: { chooseSyncRoute($0) })) {
+                    Picker(LauncherSetting.sync.name, selection: Binding(get: { syncRoute }, set: { chooseSyncRoute($0) })) {
                         ForEach(SyncRoute.allCases, id: \.self) { Text($0.label).tag($0) }
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
-                    .accessibilityLabel("Sync")
+                    .accessibilityLabel(LauncherSetting.sync.name)
                     .fixedSize()
                     .focused($syncFocus, equals: .route)
                     .disabled(state.syncRouteChanging || syncController?.isBusy == true)
                 }
             }
+        } footer: {
+            if syncRoute == .off { syncNote(SyncCopy.sectionDescription) }
         }
         switch syncRoute {
         case .off: EmptyView()
@@ -90,7 +92,7 @@ extension YankSyncSettings {
         case "waiting clips":
             return syncRoute == .icloud && (!state.store.visibleWaitingClips.isEmpty || fixtureWaiting) ? .waiting : .route
         case "add device", "add a device": return connected || fixtureConnected ? .addDevice : .route
-        case "remove device", "remove a device": return connected || fixtureConnected ? .removeDevice : .route
+        case "change account key…", "change account key": return connected || fixtureConnected ? .removeDevice : .route
         case "open yank on the web": return connected || fixtureConnected ? .web : .route
         case "inbox tokens", "email tokens": return connected || fixtureConnected ? .inboxTokens : .route
         case "shared snippet libraries", "libraries": return connected || fixtureConnected ? .sharedLibraries : .route
@@ -176,7 +178,7 @@ extension YankSyncSettings {
             switch controller.accountStatus {
             case .needsPairingAgain where !state.syncForm.readdingMac:
                 removedAccount(onServer: controller.serverAddress)
-            case .active where state.syncForm.recoveryOverSetup && controller.recoveryKey != nil:
+            case .active where state.syncForm.recoveryOverSetup && state.recoveryKeyToShow != nil:
                 setupServerForm
             case .active, .changingKey:
                 connectedServer(
@@ -228,7 +230,6 @@ extension YankSyncSettings {
                     setupError(for: .address)
                 }
             }
-            headersRow(for: state.syncForm.address)
             syncRow(.credential) {
                 VStack(alignment: .leading, spacing: Space.xs) {
                     LabeledContent(state.syncForm.way.fieldTitle) {
@@ -246,8 +247,23 @@ extension YankSyncSettings {
                         .focused($syncFocus, equals: .credential)
                         .onSubmit(submitFilledSyncForm)
                     }
+                    if state.syncForm.way == .useRecoveryKey {
+                        Button("Paste key") {
+                            guard let saved = NSPasteboard.general.string(forType: .string), !saved.isEmpty else {
+                                state.syncForm.issue = .init(field: .recoveryKey, message: "Nothing to paste. Copy your saved key first.")
+                                return
+                            }
+                            serverCredential.wrappedValue = saved
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                    syncNote(credentialHint)
                     setupError(for: state.syncForm.way.field)
                 }
+            }
+            if syncController?.canEditRequestHeaders == true {
+                advancedHeaders(for: state.syncForm.address)
             }
             syncRow(.submit) {
                 Button(state.syncForm.way.action, action: submitSyncForm)
@@ -267,20 +283,36 @@ extension YankSyncSettings {
         })
     }
 
-    private func headersRow(for rawAddress: String, busy: Bool = false) -> some View {
+    private var credentialHint: String {
+        switch state.syncForm.way {
+        case .newAccount: "Use the enrolment token from your server setup."
+        case .joinWithCode: "On your other device, open Sync and choose Add device."
+        case .useRecoveryKey: "Paste the key you saved when you created the account."
+        }
+    }
+
+    private func advancedHeaders(for rawAddress: String, busy: Bool = false) -> some View {
         let address = try? ServerSyncSetupIssue.parseAddress(rawAddress)
         return syncRow {
-            LabeledContent("Headers") {
-                Button("Edit…") { state.headersAddress = address }
-                    .accessibilityLabel("Edit server headers")
-                    .disabled(address == nil || syncController?.canEditRequestHeaders != true || busy)
+            DisclosureGroup("Advanced") {
+                LabeledContent("Optional server headers") {
+                    Button("Edit headers") { state.headersAddress = address }
+                        .disabled(address == nil || syncController?.canEditRequestHeaders != true || busy)
+                }
             }
         }
     }
 
     private var serverCredential: Binding<String> {
         Binding(get: { state.syncForm.credential }, set: {
-            state.syncForm.credential = $0
+            if state.syncForm.way == .useRecoveryKey, let saved = SyncRecoveryKeySheet.savedKey(in: $0) {
+                state.syncForm.credential = saved.key
+                if state.syncForm.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    serverAddress.wrappedValue = saved.address
+                }
+            } else {
+                state.syncForm.credential = $0
+            }
             clearSyncIssue(state.syncForm.way.field)
         })
     }
@@ -400,7 +432,6 @@ extension YankSyncSettings {
                          syncNow: @escaping () -> Void = {}, add: @escaping () -> Void = {}) -> some View {
         Section {
             serverAddressRow(address)
-            headersRow(for: address, busy: busy)
             webClientAddressRow
             syncRow(.web) {
                 Button("Open Yank on the web") {
@@ -462,8 +493,17 @@ extension YankSyncSettings {
                     .frame(maxWidth: .infinity, alignment: .trailing)
                     .disabled(busy || syncing)
             }
+            if let key = syncController?.recoveryKey, key.accountID == state.deferredRecoveryKeyAccount {
+                syncRow {
+                    Button("Save recovery key") { state.deferredRecoveryKeyAccount = nil }
+                        .buttonStyle(.bordered)
+                }
+            }
+            if syncController?.canEditRequestHeaders == true {
+                advancedHeaders(for: address, busy: busy)
+            }
             syncRow(.removeDevice) {
-                Button("Remove device…") { state.showRemoveDevice = true }
+                Button(LauncherSetting.removeDevice.name) { state.showChangeAccountKey = true }
                     .buttonStyle(.bordered)
                     .focused($syncFocus, equals: .removeDevice)
                     .frame(maxWidth: .infinity, alignment: .trailing)

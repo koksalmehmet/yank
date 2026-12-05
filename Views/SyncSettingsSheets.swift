@@ -27,13 +27,14 @@ struct SyncSheet<Content: View>: View {
 }
 
 struct SyncSwitchRouteSheet: View {
-    let leavingICloud: Bool
+    let source: SyncRoute
+    let destination: SyncRoute
     let cancel: () -> Void
     let confirm: () -> Void
 
     var body: some View {
-        SyncSheet(title: leavingICloud ? "Turn Off iCloud Sync?" : "Turn Off Server Sync?") {
-            Text(leavingICloud
+        SyncSheet(title: Self.title(from: source, to: destination)) {
+            Text(source == .icloud
                 ? "This Mac stops syncing through iCloud, and its clips stay on this Mac."
                 : "This Mac leaves the account. Your clips stay on this Mac. To sync again, add it with a pairing code or your recovery key.")
                 .foregroundStyle(.secondary)
@@ -41,10 +42,29 @@ struct SyncSwitchRouteSheet: View {
             HStack {
                 Spacer()
                 Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
-                Button("Turn Off", action: confirm)
+                Button(actionTitle, action: confirm)
                     .buttonStyle(.borderedProminent)
+                    .tint(AppTheme.active.color)
+                    .foregroundStyle(AppTheme.active.onAccent)
                     .keyboardShortcut(.defaultAction)
             }
+        }
+    }
+
+    static func title(from source: SyncRoute, to destination: SyncRoute) -> String {
+        let current = source == .icloud ? "iCloud" : "your server"
+        return switch destination {
+        case .off: "Turn off sync with \(current)?"
+        case .icloud: "Switch from \(current) to iCloud?"
+        case .yourServer: "Switch from \(current) to your server?"
+        }
+    }
+
+    private var actionTitle: String {
+        switch destination {
+        case .off: "Turn off sync"
+        case .icloud: "Use iCloud"
+        case .yourServer: "Use your server"
         }
     }
 }
@@ -78,7 +98,8 @@ struct SyncAddDeviceSheet: View {
                             .colorMultiply(.black)
                             .frame(width: 160, height: 160)
                             .background(.white)
-                        SyncCodeText(label: "Pairing code", code: code, groupsPerLine: 6, pointSize: 22)
+                        SyncCodeText(label: "Pairing code", code: code, groupsPerLine: 7, pointSize: TypeScale.stat)
+                        SyncPairingCopyButton(code: code)
                     }
                     Text(approved ? "Waiting for the other device" : expired ? "Expired" : "Expires in \(minutesAndSeconds(seconds))")
                         .font(.system(size: TypeScale.caption))
@@ -109,9 +130,9 @@ struct SyncAddDeviceSheet: View {
                         .keyboardShortcut(.cancelAction)
                         .disabled(busy)
                     if expired {
-                        Button("New Code", action: regenerate).disabled(busy || approved)
+                        Button("New code", action: regenerate).disabled(busy || approved)
                     } else if !approved {
-                        Button("Add Device", action: confirm)
+                        Button("Add device", action: confirm)
                             .buttonStyle(.borderedProminent)
                             .keyboardShortcut(.defaultAction)
                             .disabled(!canSubmit)
@@ -138,13 +159,14 @@ struct SyncJoinSheet: View {
         TimelineView(.periodic(from: now ?? .now, by: 1)) { context in
             let seconds = remainingSeconds(until: expires, at: now ?? context.date)
             let noAnswer = seconds == 0
-            SyncSheet(title: "Add This Mac", alignment: .center) {
+            SyncSheet(title: "Add this Mac", alignment: .center) {
                 SyncCodeText(label: "Confirmation", code: confirmation, groupsPerLine: 4, pointSize: TypeScale.stat)
                 Text(noAnswer ? "No answer from the other device." : "Waiting · expires in \(minutesAndSeconds(seconds))")
                     .font(.system(size: TypeScale.caption))
                     .foregroundStyle(.secondary)
                 if !noAnswer {
-                    Text("Type this confirmation on the device that showed the pairing code.")
+                    SyncPairingCopyButton(code: confirmation)
+                    Text("Paste or enter this confirmation on the device that showed the pairing code.")
                         .foregroundStyle(.secondary)
                 }
                 Button(noAnswer ? "Close" : "Cancel", action: cancel)
@@ -158,7 +180,34 @@ struct SyncJoinSheet: View {
     }
 }
 
+private struct SyncPairingCopyButton: View {
+    let code: String
+    @State private var status: String?
+
+    var body: some View {
+        Button(status ?? "Copy") {
+            let copied = SyncRecoveryKeyPasteboard.copy(code) != nil
+            status = copied ? "Copied" : "Could not copy"
+            if let status { AccessibilityNotification.Announcement(status).post() }
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .task(id: status) {
+            guard status != nil else { return }
+            do {
+                try await Task.sleep(for: .seconds(SyncCopy.recoveryKeyCopiedDuration))
+                status = nil
+            } catch is CancellationError {
+                return
+            } catch {
+                Log.app.error("Could not reset pairing copy feedback: \(error.localizedDescription)")
+            }
+        }
+    }
+}
+
 struct SyncRecoveryKeySheet: View {
+    private static let savedKeyPrefix = "Yank recovery key for "
     @State private var copiedAt: Date?
     @State private var copyFailed = false
 
@@ -166,6 +215,7 @@ struct SyncRecoveryKeySheet: View {
     let key: String
     var busy = false
     var afterKeyChange = false
+    let cancel: () -> Void
     let confirm: () -> Void
 
     private var appLock: AppLockController { AppLockController.shared }
@@ -181,6 +231,7 @@ struct SyncRecoveryKeySheet: View {
                     Task { await appLock.unlock(reason: "unlock your recovery key") }
                 }
                 .frame(minHeight: 160)
+                cancelButton.frame(maxWidth: .infinity, alignment: .trailing)
             } else {
                 Group {
                     SyncCodeText(label: "Recovery key", code: key, groupsPerLine: 6, pointSize: 22, lineHeight: 32)
@@ -201,14 +252,9 @@ struct SyncRecoveryKeySheet: View {
                             Text("Could not copy recovery key").foregroundStyle(Color.yankDanger)
                         }
                         Spacer()
-                        VStack(spacing: Space.xxs) {
-                            YankSyncHoldButton(action: confirm)
-                                .disabled(busy)
-                            Text("Hold")
-                                .font(.system(size: TypeScale.caption))
-                                .foregroundStyle(.secondary)
-                                .accessibilityHidden(true)
-                        }
+                        cancelButton
+                        YankSyncHoldButton(action: confirm)
+                            .disabled(busy)
                     }
                 }
                 .appLockReveal(sequence: appLock.unlockSequence)
@@ -226,8 +272,21 @@ struct SyncRecoveryKeySheet: View {
         }
     }
 
+    private var cancelButton: some View {
+        Button("Cancel", action: cancel)
+            .keyboardShortcut(.cancelAction)
+            .disabled(busy)
+    }
+
+    static func savedKey(in text: String) -> (address: String, key: String)? {
+        let lines = text.split(maxSplits: 1, whereSeparator: \.isNewline)
+        guard lines.count == 2, lines[0].hasPrefix(savedKeyPrefix) else { return nil }
+        let address = String(lines[0].dropFirst(savedKeyPrefix.count))
+        return (address, String(lines[1]))
+    }
+
     private func copy() {
-        let text = "Yank recovery key for \(address)\n\(YankSyncPresentation.groupedCode(key))"
+        let text = "\(Self.savedKeyPrefix)\(address)\n\(YankSyncPresentation.groupedCode(key))"
         copiedAt = SyncRecoveryKeyPasteboard.copy(text)
         copyFailed = copiedAt == nil
         if copyFailed {
@@ -240,19 +299,20 @@ struct SyncRecoveryKeySheet: View {
     }
 }
 
-struct SyncRemoveDeviceSheet: View {
+struct SyncChangeAccountKeySheet: View {
     let cancel: () -> Void
     let confirm: () -> Void
+    static let title = "Change the key for the whole account?"
 
     var body: some View {
-        SyncSheet(title: "Remove device") {
-            Text("This changes your account key. Your other devices stop syncing until you add them again, and you get a new recovery key.")
+        SyncSheet(title: Self.title) {
+            Text("Every other device stops syncing until you pair it again. You’ll get a new recovery key.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
                 Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
-                Button("Change Key", role: .destructive, action: confirm)
+                Button("Change account key", role: .destructive, action: confirm)
                     .onKeyPress(.return, phases: .all) { _ in .handled }
             }
         }

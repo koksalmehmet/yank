@@ -132,7 +132,8 @@ final class ClipboardPanelModel {
     var clips: [ClipboardItem] {
         let durable = store.filteredItems(search: smartSearch.results == nil ? query : "", activeTag: nil)
         let expiring = caret == nil && smartSearch.results == nil
-            ? ClipQuery.filter(store.expiringClips.map(\.item), search: query, activeTag: nil) : []
+            ? ClipQuery.filter(PendingDeletePolicy.visibleItems(store.expiringClips.map(\.item), pending: store.pendingDeletion),
+                               search: query, activeTag: nil) : []
         let results = expiring.isEmpty ? durable : (durable + expiring).sorted {
             $0.isPinned != $1.isPinned ? $0.isPinned : $0.timestamp > $1.timestamp
         }
@@ -209,9 +210,11 @@ final class ClipboardPanelModel {
     func interpret() {
         let phrase = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !phrase.isEmpty else { return }
-        smartSearch.interpret(phrase) { [store] (phrase: String) async -> [ClipboardItem] in
-            let query = await FoundationModelQueryParser().parse(phrase)
-            return query.apply(to: store.filteredItems(search: "", activeTag: nil))
+        smartSearch.interpret(phrase) { [store] phrase in
+            let interpretation = await FoundationModelQueryParser().parse(phrase)
+            let query = interpretation ?? SmartQuery(keywords: phrase)
+            let results = query.apply(to: store.filteredItems(search: "", activeTag: nil))
+            return .init(items: results, usedLiteralFallback: interpretation == nil)
         }
     }
 

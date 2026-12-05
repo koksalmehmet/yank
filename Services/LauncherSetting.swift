@@ -21,15 +21,15 @@ enum LauncherSetting: String, CaseIterable {
 
     var name: String {
         switch self {
-        case .darkAppearance: "Dark appearance"
+        case .darkAppearance: "Appearance"
         case .login: "Open at login"
         case .haptic: "Haptic feedback"
         case .sound: "Sound"
-        case .accent: "Accent colour"
-        case .icon: "Menu bar icon"
-        case .launcher: "Yank key"
-        case .caret: "Open snippets where you type"
-        case .shortcut: "Clipboard key"
+        case .accent: "Accent"
+        case .icon: "Show in menu bar"
+        case .launcher: "Open launcher"
+        case .caret: "Open snippets with ;"
+        case .shortcut: "Open clipboard history"
         case .keep: "History limit"
         case .expire: "Keep clips for"
         case .apps: "Never keep copies from"
@@ -46,12 +46,12 @@ enum LauncherSetting: String, CaseIterable {
         case .ai: "AI provider"
         case .aiHideSecrets: "Hide secrets"
         case .keepopen: "Keep history open"
-        case .paste: "Paste permission"
+        case .paste: "Paste automatically"
         case .click: "Click a clip to paste it"
         case .about: "About Yank"
         case .menuBarStyle: "Menu bar icon style"
         case .soundCue: "Sound cue"
-        case .capture: "Capture copies"
+        case .capture: "Pause capture"
         case .backups: "Include history in backups"
         case .clearHistory: "Clear history"
         case .aiAddress: "Base address"
@@ -65,17 +65,17 @@ enum LauncherSetting: String, CaseIterable {
         case .permissions: "Permissions"
         case .updates: "Check for updates"
         case .releaseNotes: "Release notes"
-        case .sync: "Sync"
+        case .sync: "Sync method"
         case .syncAccount: "Account"
         case .serverAddress: "Server address"
         case .enrolmentToken: "Enrolment token"
         case .pairingCode: "Pairing code"
         case .recoveryKey: "Recovery key"
         case .syncStatus: "Status"
-        case .syncNow: "Sync Now"
+        case .syncNow: "Sync now"
         case .waitingClips: "Waiting clips"
         case .addDevice: "Add device"
-        case .removeDevice: "Remove device"
+        case .removeDevice: "Change account key…"
         case .openWeb: "Open Yank on the web"
         case .translateTo: "Translate to"
         case .learningLanguages: "I’m learning"
@@ -96,9 +96,9 @@ enum LauncherSetting: String, CaseIterable {
         case .sound: ["audio", "silence"]
         case .accent: ["color", "accent"]
         case .icon: ["status", "tray"]
-        case .launcher: ["launcher shortcut", "search hotkey"]
+        case .launcher: ["launcher shortcut", "search hotkey", "Yank key"]
         case .caret: ["semicolon", "inline snippets", "caret"]
-        case .shortcut: ["paste shortcut", "history hotkey"]
+        case .shortcut: ["paste shortcut", "history hotkey", "clipboard key"]
         case .keep: ["capacity", "maximum clips"]
         case .expire: ["retention", "delete old copies"]
         case .apps: ["password", "privacy", "excluded apps"]
@@ -134,7 +134,7 @@ enum LauncherSetting: String, CaseIterable {
         case .permissions: ["access", "automation", "full disk access", "calendar", "reminders", "notifications"]
         case .updates: ["version", "download", "upgrade", "restart"]
         case .releaseNotes: ["what’s new", "changelog"]
-        case .sync: ["iCloud", "provider", "self hosted"]
+        case .sync: ["iCloud", "provider", "self hosted", "devices"]
         case .syncAccount: ["join", "new account", "enrol"]
         case .serverAddress: ["self hosted", "server", "URL"]
         case .enrolmentToken: ["join", "token"]
@@ -144,7 +144,7 @@ enum LauncherSetting: String, CaseIterable {
         case .syncNow: ["retry", "refresh"]
         case .waitingClips: ["held clips", "pending sync"]
         case .addDevice: ["pair", "QR", "second device"]
-        case .removeDevice: ["revoke", "disconnect", "change key"]
+        case .removeDevice: ["revoke", "disconnect", "change key", "remove device", "remove a device"]
         case .openWeb: ["web", "browser"]
         case .translateTo: ["translation language", "target language"]
         case .learningLanguages: ["learning", "study", "vocabulary", "cefr", "dutch", "translation", "language"]

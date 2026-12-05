@@ -15,7 +15,6 @@ struct ClipboardDependencies {
     let hotkeys: HotkeyRegistry
     let openYankWindow: (YankSettingsPlace, String?) -> Void
     let recordRegisteredShortcut: (ShortcutCandidate) -> Bool
-    let launcherDidPresent: (LauncherWindowController) -> Void
 }
 
 @MainActor
@@ -227,7 +226,7 @@ final class ClipboardController {
         }
         launcherModel = launcher
         let launcherWindow = LauncherWindowController(
-            store: store, model: launcher, hub: dependencies.hub, didPresent: dependencies.launcherDidPresent
+            store: store, model: launcher, hub: dependencies.hub
         )
         launcherWindowController = launcherWindow
         launcher.presentLauncher = { [weak launcherWindow] in launcherWindow?.showWindow(nil) }
@@ -559,18 +558,22 @@ final class ClipboardController {
         return true
     }
 
-    func installSetupShortcuts(launcher: ShortcutCandidate, clipboard: ShortcutCandidate) -> Bool {
+    func installSetupShortcuts(launcher: ShortcutCandidate?, clipboard: ShortcutCandidate) -> Bool {
         let spotlight = SpotlightShortcut.current()
-        guard launcher != clipboard, launcher != spotlight, clipboard != spotlight else { return false }
+        guard clipboard != spotlight else { return false }
         dependencies.hotkeys.unregister()
         launcherHotkey.unregister()
-        guard bindClipboardShortcut(clipboard), bindLauncherShortcut(launcher) else {
+        guard bindClipboardShortcut(clipboard) else {
             registerHotkey()
             registerLauncherHotkey()
             return false
         }
         dependencies.appStatus.hotkeyRegistrationFailed = false
-        dependencies.appStatus.launcherHotkeyRegistrationFailed = false
+        if let launcher, launcher != clipboard {
+            dependencies.appStatus.launcherHotkeyRegistrationFailed = !bindLauncherShortcut(launcher)
+        } else {
+            dependencies.appStatus.launcherHotkeyRegistrationFailed = false
+        }
         updateHubShortcutAttention()
         return true
     }

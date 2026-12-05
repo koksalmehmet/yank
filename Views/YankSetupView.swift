@@ -33,7 +33,7 @@ struct YankShortcutButton: View {
         .help("Record the \(slot.title.lowercased())")
         .contextMenu {
             if slot == .launcher, model.setup == nil, shortcut != nil {
-                Button("Remove Yank Key", action: model.removeLauncherShortcut)
+                Button("Remove shortcut", action: model.removeLauncherShortcut)
             }
         }
         .onChange(of: model.recordingSequence) { _, _ in
@@ -68,22 +68,17 @@ struct YankShortcutButton: View {
 }
 
 struct YankSetupView: View {
-    let model: YankWindowModel
+    @Bindable var model: YankWindowModel
+    let onStart: () -> Void
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     private static let iconSize: CGFloat = 64
     private static let setupRowHeight: CGFloat = 44
 
     var body: some View {
-        Group {
-            if model.isPracticing {
-                practice
-            } else {
-                setup
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(reduceTransparency ? Color.yankRaised : Color.yankSurface)
+        setup
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(reduceTransparency ? Color.yankRaised : Color.yankSurface)
     }
 
     private var appIcon: some View {
@@ -107,11 +102,19 @@ struct YankSetupView: View {
             }
 
             VStack(spacing: 0) {
-                shortcutRow(.launcher)
-                Divider()
                 shortcutRow(.clipboard)
                 Divider()
+                shortcutRow(.launcher)
+                Divider()
                 permissionRow
+                if model.canEnableICloud || model.enableICloud {
+                    Divider()
+                    Toggle("Sync with iCloud", isOn: $model.enableICloud)
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .disabled(!model.canEnableICloud)
+                        .frame(minHeight: Self.setupRowHeight)
+                }
             }
             .padding(.horizontal, Space.xl)
             .background(Color.yankRaised, in: .rect(cornerRadius: Radius.md))
@@ -125,7 +128,7 @@ struct YankSetupView: View {
                     .padding(.top, Space.xs)
             }
 
-            Button("Start", action: model.start)
+            Button("Start", action: onStart)
                 .buttonStyle(.borderedProminent)
                 .foregroundStyle(model.canStart ? AppTheme.active.onAccent : Color.secondary)
                 .keyboardShortcut(.defaultAction)
@@ -138,29 +141,27 @@ struct YankSetupView: View {
         .padding(Space.xxxl)
     }
 
-    private var practice: some View {
-        VStack(spacing: Space.xl) {
-            appIcon
-            HStack(spacing: Space.md) {
-                Text("Press").font(.system(size: TypeScale.input, weight: .semibold))
-                if let candidate = model.shortcut(.launcher) {
-                    LauncherKeycaps(keys: candidate.keycaps, large: true)
-                }
-            }
-            Text("This window closes when Yank opens.")
-                .font(.system(size: TypeScale.control))
-                .foregroundStyle(.secondary)
-        }
-    }
-
     private func shortcutRow(_ slot: YankSetupShortcut) -> some View {
         let state = model.state(slot)
         return VStack(alignment: .leading, spacing: Space.xxs) {
             HStack(spacing: Space.md) {
                 Text(slot.title)
+                if slot == .launcher {
+                    Text("Optional").font(.system(size: TypeScale.control)).foregroundStyle(.secondary)
+                }
                 Spacer()
+                if slot == .launcher, model.shortcut(slot) == nil {
+                    Button("Use ⌥Space") { model.useAlternate(slot) }
+                        .controlSize(.small)
+                }
                 YankShortcutButton(model: model, slot: slot)
                 YankSetupTick(ready: state == .ready)
+            }
+            if slot == .launcher, model.shortcut(slot) == nil,
+               SpotlightShortcut.current() == YankSetupShortcut.defaultLauncher {
+                Text("Spotlight uses ⌘Space.")
+                    .font(.system(size: TypeScale.control))
+                    .foregroundStyle(.secondary)
             }
             if let candidate = model.shortcut(slot), let message = model.message(state, chord: candidate) {
                 HStack(spacing: Space.md) {
@@ -185,9 +186,9 @@ struct YankSetupView: View {
         let trusted = model.permissions.accessibility.isTrusted
         return HStack {
             VStack(alignment: .leading, spacing: Space.xxs) {
-                Text("Paste for you")
+                Text("Paste automatically")
                 if !trusted {
-                    Text(model.accessibilityDeferred ? "Copy only" : "Needs Accessibility")
+                    Text("Without access, press ⌘V to paste.")
                         .font(.system(size: TypeScale.control))
                         .foregroundStyle(.secondary)
                 }
