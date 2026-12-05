@@ -3,20 +3,60 @@
 
 import { inject } from '@angular/core';
 import { CanActivateFn, Router, Routes } from '@angular/router';
-import { AuthService } from './services/auth.service';
+import { AuthService, sanitizeReturnRoute } from './services/auth.service';
+import { ServerConfigService } from './services/server-config.service';
 import { DevicesComponent } from './pages/devices.component';
 import { HistoryComponent } from './pages/history.component';
 import { LibrariesComponent } from './pages/libraries.component';
 import { ShareComponent } from './pages/share.component';
 import { SignInComponent } from './pages/signin.component';
 
-const requireSignedIn: CanActivateFn = async () => {
+function isReloadNavigation(): boolean {
+  if (typeof performance === 'undefined' || typeof performance.getEntriesByType !== 'function') {
+    return false;
+  }
+  const entries = performance.getEntriesByType('navigation');
+  const first = entries[0];
+  return typeof first === 'object' && first !== null && 'type' in first && first.type === 'reload';
+}
+
+function pageNameForRoute(route: string | null): string | null {
+  if (route === '/devices') {
+    return 'Devices';
+  }
+  if (route === '/libraries') {
+    return 'Libraries';
+  }
+  return null;
+}
+
+const requireSignedIn: CanActivateFn = async (_route, state) => {
   const auth = inject(AuthService);
+  const serverConfig = inject(ServerConfigService);
   const router = inject(Router);
   if (!auth.ready()) {
     await auth.restore();
   }
-  return auth.isSignedIn() ? true : router.parseUrl('/signin');
+  if (auth.isSignedIn()) {
+    return true;
+  }
+  const target = sanitizeReturnRoute(state.url);
+  if (target) {
+    auth.rememberReturnUrl(target);
+  }
+  if (!auth.sessionNotice() && serverConfig.hasServer()) {
+    const pageName = pageNameForRoute(target);
+    if (isReloadNavigation()) {
+      auth.setSessionNotice(
+        pageName
+          ? `Reloading ended your session because keys stay in memory. Sign in again to return to ${pageName}.`
+          : 'Reloading ended your session because keys stay in memory. Sign in again to continue.'
+      );
+    } else if (pageName) {
+      auth.setSessionNotice(`Sign in to open ${pageName}.`);
+    }
+  }
+  return router.parseUrl('/signin');
 };
 
 const requireSignedOut: CanActivateFn = async () => {
@@ -25,7 +65,7 @@ const requireSignedOut: CanActivateFn = async () => {
   if (!auth.ready()) {
     await auth.restore();
   }
-  return auth.isSignedIn() ? router.parseUrl('/history') : true;
+  return auth.isSignedIn() ? router.parseUrl(auth.consumeReturnUrl()) : true;
 };
 
 export const appRoutes: Routes = [
