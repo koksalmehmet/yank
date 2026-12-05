@@ -173,14 +173,25 @@ final class FileShelf {
                 Log.app.error("Could not wait to remove shelf items.")
             }
             guard let self else { return }
-            let removed = savedItems.filter { pendingRemoval.contains($0.id) }
-            let saved = save(items)
-            pendingRemoval.removeAll()
-            removalTask = nil
-            if saved { storage?.removeOwned(removed) }
-            else { onFailure() }
+            self.writePendingRemovals(onFailure: onFailure)
+            self.removalTask = nil
         }
         return pendingRemoval.count
+    }
+
+    func commitPendingRemovals() {
+        removalTask?.cancel()
+        removalTask = nil
+        writePendingRemovals(onFailure: {})
+    }
+
+    private func writePendingRemovals(onFailure: @escaping @MainActor () -> Void) {
+        guard !pendingRemoval.isEmpty else { return }
+        let removed = savedItems.filter { pendingRemoval.contains($0.id) }
+        let saved = save(items)
+        pendingRemoval.removeAll()
+        if saved { storage?.removeOwned(removed) }
+        else { onFailure() }
     }
 
     func undoRemoval() -> Bool {

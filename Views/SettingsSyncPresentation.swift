@@ -126,6 +126,7 @@ extension YankSyncSettings {
     func beginKeyChange() {
         state.showChangeAccountKey = false
         guard let controller = syncController else { return }
+        guard case .active(_, false) = controller.accountStatus else { return }
         state.startingKeyChange = true
         Task {
             await controller.changeKey()

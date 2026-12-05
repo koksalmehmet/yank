@@ -39,7 +39,8 @@ struct YankSyncHoldButton: View {
                 }
             }
             .overlay { pointerTarget }
-            .accessibilityHint("Hold Space or press and hold for 0.9 seconds to confirm you saved the recovery key.")
+            .accessibilityHint("Hold Space or press and hold for 0.9 seconds to confirm you saved the recovery key. Choose Confirm saved to confirm without holding.")
+            .accessibilityAction(named: "Confirm saved") { confirmSaved() }
             .onKeyPress(.return, phases: .all) { _ in .handled }
             .onKeyPress(.space, phases: .all) { press in
                 if press.phase == .down { start(.keyboard) }
@@ -110,6 +111,11 @@ struct YankSyncHoldButton: View {
 
     private func confirm() {
         guard isEnabled, holdInput != nil else { return }
+        confirmSaved()
+    }
+
+    private func confirmSaved() {
+        guard isEnabled else { return }
         cancel()
         Feedback.emit(.pin, allowsSound: false)
         action()

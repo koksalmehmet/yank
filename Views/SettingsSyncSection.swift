@@ -503,11 +503,24 @@ extension YankSyncSettings {
                 advancedHeaders(for: address, busy: busy)
             }
             syncRow(.removeDevice) {
-                Button(LauncherSetting.removeDevice.name) { state.showChangeAccountKey = true }
-                    .buttonStyle(.bordered)
-                    .focused($syncFocus, equals: .removeDevice)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .disabled(busy)
+                let recoveryKeyUnconfirmed = switch syncController?.accountStatus {
+                case .active(_, true): true
+                default: false
+                }
+                VStack(alignment: .trailing, spacing: Space.xs) {
+                    Button(LauncherSetting.removeDevice.name) { state.showChangeAccountKey = true }
+                        .buttonStyle(.bordered)
+                        .focused($syncFocus, equals: .removeDevice)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .disabled(busy || recoveryKeyUnconfirmed)
+                    if recoveryKeyUnconfirmed {
+                        Text("Save recovery key before changing the account key.")
+                            .font(.system(size: TypeScale.caption))
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.trailing)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
         }
         if let controller = syncController, case .active = controller.accountStatus {
