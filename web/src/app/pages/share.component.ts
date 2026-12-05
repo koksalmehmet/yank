@@ -221,6 +221,7 @@ export class ShareComponent implements OnInit, OnDestroy {
   readonly state = signal<ShareViewState>('loading');
   readonly oneView = signal(false);
   readonly expiresAt = signal(0);
+  readonly nowSeconds = signal(Math.floor(Date.now() / millisecondsPerSecond));
   readonly opening = signal(false);
   readonly payload = signal<SharePayload | null>(null);
   readonly imageUrl = signal<string | null>(null);
@@ -237,8 +238,14 @@ export class ShareComponent implements OnInit, OnDestroy {
   private loadGeneration = 0;
   private lastLoadedLocation = '';
   private urlSub: Subscription | null = null;
+  private expiryTimer: ReturnType<typeof setInterval> | null = null;
   private readonly hashListener = () => {
     this.reloadIfLocationChanged();
+  };
+  private readonly visibilityListener = () => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      this.tickExpiryClock();
+    }
   };
 
   ngOnInit(): void {
@@ -246,12 +253,14 @@ export class ShareComponent implements OnInit, OnDestroy {
       this.reloadIfLocationChanged();
     });
     window.addEventListener('hashchange', this.hashListener);
+    document.addEventListener('visibilitychange', this.visibilityListener);
   }
 
   ngOnDestroy(): void {
     this.loadGeneration += 1;
     this.urlSub?.unsubscribe();
     window.removeEventListener('hashchange', this.hashListener);
+    document.removeEventListener('visibilitychange', this.visibilityListener);
     this.clearLoadedState();
   }
 
@@ -274,9 +283,11 @@ export class ShareComponent implements OnInit, OnDestroy {
     if (!Number.isFinite(exp) || exp <= 0) {
       return '';
     }
-    const remainingSec = Math.max(0, exp - Math.floor(Date.now() / millisecondsPerSecond));
+    const remainingSec = exp - this.nowSeconds();
     let relative: string;
-    if (remainingSec < 3600) {
+    if (remainingSec <= 0) {
+      relative = 'Expired';
+    } else if (remainingSec < 3600) {
       const mins = Math.max(1, Math.ceil(remainingSec / 60));
       relative = mins === 1 ? 'Expires in 1 minute' : `Expires in ${mins} minutes`;
     } else if (remainingSec < 48 * 3600) {
@@ -331,6 +342,12 @@ export class ShareComponent implements OnInit, OnDestroy {
 
   async openOneTime(): Promise<void> {
     if (this.opening() || !this.shareServerOrigin || !this.shareIdBytes || !this.shareKeyBytes) {
+      return;
+    }
+    const exp = this.expiresAt();
+    if (exp > 0 && Math.floor(Date.now() / millisecondsPerSecond) >= exp) {
+      this.clearLoadedState();
+      this.state.set('expired');
       return;
     }
     const gen = this.loadGeneration;
@@ -399,6 +416,7 @@ export class ShareComponent implements OnInit, OnDestroy {
   }
 
   private clearLoadedState(): void {
+    this.stopExpiryClock();
     const url = this.imageUrl();
     if (url) {
       URL.revokeObjectURL(url);
@@ -470,8 +488,16 @@ export class ShareComponent implements OnInit, OnDestroy {
       if (gen !== this.loadGeneration) {
         return;
       }
+      const now = Math.floor(Date.now() / millisecondsPerSecond);
+      this.nowSeconds.set(now);
+      if (info.expiresAt > 0 && now >= info.expiresAt) {
+        this.clearLoadedState();
+        this.state.set('expired');
+        return;
+      }
       this.oneView.set(info.oneView);
       this.expiresAt.set(info.expiresAt);
+      this.startExpiryClock();
       if (info.oneView) {
         this.state.set('gate');
         return;
@@ -537,7 +563,41 @@ export class ShareComponent implements OnInit, OnDestroy {
       this.imageSizeBytes.set(bytes.byteLength);
       this.imageUrl.set(blobUrl);
     }
+    if (this.oneView()) {
+      this.stopExpiryClock();
+    }
     this.payload.set(opened);
     this.state.set('content');
+  }
+
+  private startExpiryClock(): void {
+    this.stopExpiryClock();
+    if (this.expiresAt() <= 0) {
+      return;
+    }
+    this.expiryTimer = setInterval(() => {
+      this.tickExpiryClock();
+    }, millisecondsPerSecond);
+  }
+
+  private stopExpiryClock(): void {
+    if (this.expiryTimer !== null) {
+      clearInterval(this.expiryTimer);
+      this.expiryTimer = null;
+    }
+  }
+
+  private tickExpiryClock(): void {
+    const now = Math.floor(Date.now() / millisecondsPerSecond);
+    this.nowSeconds.set(now);
+    const exp = this.expiresAt();
+    if (exp <= 0 || now < exp) {
+      return;
+    }
+    this.stopExpiryClock();
+    if (this.state() === 'gate' && !this.opening()) {
+      this.clearLoadedState();
+      this.state.set('expired');
+    }
   }
 }

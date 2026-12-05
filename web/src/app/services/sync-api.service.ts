@@ -36,6 +36,12 @@ export interface AccountAuth {
   readonly accountId: string;
 }
 
+export interface DetachedAccountAuth {
+  readonly serverOrigin: string;
+  readonly accessToken: string;
+  readonly oidcToken: string | null;
+}
+
 @Injectable({ providedIn: 'root' })
 export class SyncApiService {
   private readonly serverConfig = inject(ServerConfigService);
@@ -98,6 +104,66 @@ export class SyncApiService {
     return res.position;
   }
 
+  snapshotDetachedAuth(serverOrigin: string, grantId: string): DetachedAccountAuth | null {
+    const accessToken = this.grants.seenAccessToken(serverOrigin, grantId);
+    if (!accessToken) {
+      return null;
+    }
+    return {
+      serverOrigin,
+      accessToken,
+      oidcToken: this.oidc.currentToken(serverOrigin),
+    };
+  }
+
+  async putRecordDetached(
+    detached: DetachedAccountAuth,
+    collection: string,
+    id: string,
+    writeSalt: Uint8Array,
+    ciphertext: Uint8Array,
+    basedOnPosition: number | null
+  ): Promise<number> {
+    const headers: Record<string, string> = {
+      'Yank-Salt': base64UrlEncode(writeSalt),
+      'Content-Type': 'application/octet-stream',
+    };
+    if (basedOnPosition === null) {
+      headers['If-None-Match'] = '*';
+    } else {
+      headers['If-Match'] = `"${basedOnPosition}"`;
+    }
+    const response = await this.sendDetached(detached, 'PUT', `/v1/records/${collection}/${id}`, {
+      headers,
+      body: toBuffer(ciphertext),
+    });
+    if (!response.ok) {
+      throw await readApiError(response);
+    }
+    const parsed: unknown = await response.json();
+    if (!isRecord(parsed) || typeof parsed['position'] !== 'number' || !Number.isFinite(parsed['position'])) {
+      throw new ApiError(response.status, 'bad-response');
+    }
+    return parsed['position'];
+  }
+
+  async deleteFileDetached(detached: DetachedAccountAuth, fileIdHex: string): Promise<void> {
+    const response = await this.sendDetached(detached, 'DELETE', `/v1/files/${fileIdHex}`, {});
+    if (!response.ok && response.status !== 404) {
+      throw await readApiError(response);
+    }
+  }
+
+  async revokeGrantDetached(detached: DetachedAccountAuth, grantId: string): Promise<void> {
+    if (!isHexId(grantId)) {
+      throw new Error('Invalid grant id');
+    }
+    const response = await this.sendDetached(detached, 'DELETE', `/v1/grants/${grantId}`, {});
+    if (!response.ok && response.status !== 404) {
+      throw await readApiError(response);
+    }
+  }
+
   async prepareKeepalivePutRecord(
     auth: AccountAuth,
     collection: string,
@@ -105,7 +171,7 @@ export class SyncApiService {
     writeSalt: Uint8Array,
     ciphertext: Uint8Array,
     basedOnPosition: number
-  ): Promise<() => void> {
+  ): Promise<() => Promise<Response>> {
     const origin = this.assertBoundOrigin(auth.serverOrigin);
     const path = `/v1/records/${collection}/${id}`;
     const token = await this.tokenOrMoved(origin, auth.accountId, null, 'use');
@@ -123,8 +189,8 @@ export class SyncApiService {
     }
     const body = toBuffer(ciphertext);
     const url = `${origin}${path}`;
-    return () => {
-      void fetch(url, {
+    return () =>
+      fetch(url, {
         method: 'PUT',
         headers,
         body,
@@ -133,10 +199,33 @@ export class SyncApiService {
         cache: 'no-store',
         referrerPolicy: 'no-referrer',
         redirect: 'error',
-      }).catch((err) => {
-        console.warn('Could not flush pending clip deletion on tab close.', err);
       });
+  }
+
+  async prepareKeepaliveDeleteFile(auth: AccountAuth, fileIdHex: string): Promise<() => Promise<Response>> {
+    const origin = this.assertBoundOrigin(auth.serverOrigin);
+    const path = `/v1/files/${fileIdHex}`;
+    const token = await this.tokenOrMoved(origin, auth.accountId, null, 'use');
+    const proof = await this.grants.proofFor(origin, 'DELETE', path, token);
+    const headers: Record<string, string> = {
+      'Authorization': `DPoP ${token}`,
+      'DPoP': proof,
     };
+    const oidcToken = this.oidc.currentToken(origin);
+    if (oidcToken) {
+      headers['Yank-OIDC'] = oidcToken;
+    }
+    const url = `${origin}${path}`;
+    return () =>
+      fetch(url, {
+        method: 'DELETE',
+        headers,
+        keepalive: true,
+        credentials: 'omit',
+        cache: 'no-store',
+        referrerPolicy: 'no-referrer',
+        redirect: 'error',
+      });
   }
 
   async getChanges(auth: AccountAuth, after: number, waitSeconds: number, signal?: AbortSignal): Promise<ChangePage> {
@@ -503,6 +592,26 @@ export class SyncApiService {
     }
     const suffix = query ? `?${query}` : '';
     return syncFetch(`${origin}${path}${suffix}`, origin, {
+      ...init,
+      method,
+      headers,
+    });
+  }
+
+  private async sendDetached(
+    detached: DetachedAccountAuth,
+    method: string,
+    path: string,
+    init: RequestInit
+  ): Promise<Response> {
+    const proof = await this.grants.proofFor(detached.serverOrigin, method, path, detached.accessToken);
+    const headers = headersFrom(init.headers);
+    headers['Authorization'] = `DPoP ${detached.accessToken}`;
+    headers['DPoP'] = proof;
+    if (detached.oidcToken) {
+      headers['Yank-OIDC'] = detached.oidcToken;
+    }
+    return syncFetch(`${detached.serverOrigin}${path}`, detached.serverOrigin, {
       ...init,
       method,
       headers,

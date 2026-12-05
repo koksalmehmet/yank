@@ -67,17 +67,34 @@ import { ServerConfigService } from '../services/server-config.service';
         </div>
       }
     </header>
+
+    @if (!isHistoryRoute() && clips.deleteError(); as delErr) {
+      <div class="inline-banner" role="alert">
+        <span class="inline-banner-text error-text">{{ delErr.message }}</span>
+        <button type="button" class="link-btn" aria-label="Dismiss delete error" (click)="clips.dismissDeleteError()">Dismiss</button>
+      </div>
+    }
+
+    @if (clips.pendingDeletes().length > 0) {
+      <div class="undo-bar" role="status" aria-live="polite">
+        <span class="undo-text">{{ undoDeleteLabel() }}</span>
+        <button type="button" class="btn primary compact" (click)="undoPendingDeletes()">Undo</button>
+      </div>
+    }
+
+    <span class="sr-only" role="status" aria-live="polite">{{ announcement() }}</span>
   `,
 })
 export class TopbarComponent {
   private readonly auth = inject(AuthService);
-  private readonly clips = inject(ClipStoreService);
+  readonly clips = inject(ClipStoreService);
   private readonly libraries = inject(LibraryStoreService);
   private readonly serverConfig = inject(ServerConfigService);
   private readonly router = inject(Router);
 
   readonly serverHost = this.serverConfig.displayHost;
   readonly serverOrigin = this.serverConfig.origin;
+  readonly announcement = signal('');
 
   readonly mobileBackLabel = input<string | null>(null);
   @Output() readonly mobileBack = new EventEmitter<void>();
@@ -126,7 +143,37 @@ export class TopbarComponent {
     }
   }
 
-  @HostListener('document:keydown.escape')
+  @HostListener('document:keydown', ['$event'])
+  onDocumentKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Escape') {
+      if (this.menuOpen()) {
+        event.preventDefault();
+        this.onEscape();
+      }
+      return;
+    }
+    if (event.defaultPrevented || this.clips.pendingDeletes().length === 0) {
+      return;
+    }
+    if (typeof document !== 'undefined' && document.querySelector('dialog[open]')) {
+      return;
+    }
+    const target = event.target;
+    const inEditable =
+      target instanceof HTMLElement &&
+      (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+    if (
+      !inEditable &&
+      event.key.toLowerCase() === 'z' &&
+      (event.metaKey || event.ctrlKey) &&
+      !event.shiftKey &&
+      !event.altKey
+    ) {
+      event.preventDefault();
+      this.undoPendingDeletes();
+    }
+  }
+
   onEscape(): void {
     if (this.menuOpen()) {
       this.menuOpen.set(false);
@@ -134,14 +181,32 @@ export class TopbarComponent {
     }
   }
 
+  isHistoryRoute(): boolean {
+    const path = this.router.url.split(/[?#]/, 1)[0];
+    return path === '/history' || path === '';
+  }
+
+  undoDeleteLabel(): string {
+    const count = this.clips.pendingDeletes().length;
+    return count > 1 ? `${count} clips deleted` : 'Clip deleted';
+  }
+
+  undoPendingDeletes(): void {
+    const restored = this.clips.undoPendingDeletes();
+    if (restored.length === 0) {
+      return;
+    }
+    this.announcement.set(restored.length > 1 ? `${restored.length} clips restored` : 'Clip restored');
+  }
+
   async signOut(): Promise<void> {
     this.menuOpen.set(false);
-    await this.clips.flushPendingDeletes();
+    const pendingWrites = this.clips.detachDeletesForSignOut();
     this.clips.stopSync();
     this.libraries.clear();
     this.auth.clearReturnUrl();
     this.auth.setSessionNotice(null);
-    await this.auth.signOut(true, true);
+    await this.auth.signOut(true, true, true, true, undefined, pendingWrites);
     await this.router.navigateByUrl('/signin');
   }
 }

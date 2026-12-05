@@ -678,14 +678,6 @@ textarea.clip-textarea::placeholder {
   border-block: 1px solid var(--rule);
 }
 
-.confirm-code-row {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: var(--space-lg);
-  flex-wrap: wrap;
-}
-
 .confirm-code {
   margin: 0;
   font-family: var(--font-mono);

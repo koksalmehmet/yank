@@ -45,7 +45,11 @@ export class AppComponent {
   constructor() {
     effect(() => {
       const signedIn = this.auth.isSignedIn();
-      if (this.wasSignedIn && !signedIn) {
+      if (signedIn) {
+        untracked(() => {
+          this.clips.startSync();
+        });
+      } else if (this.wasSignedIn) {
         untracked(() => {
           this.clips.stopSync();
           this.libraries.clear();

@@ -105,7 +105,7 @@ function isShareLocation(): boolean {
 export class ServerConfigService {
   private readonly originState = signal<string | null>(this.loadSavedOrigin());
   private readonly suggestedOriginState = signal<string | null>(null);
-  private readonly originChangeListeners = new Set<(next: string | null) => void>();
+  private readonly originChangeListeners = new Set<(next: string | null, previous: string | null) => void>();
 
   readonly origin = this.originState.asReadonly();
   readonly suggestedOrigin = this.suggestedOriginState.asReadonly();
@@ -134,7 +134,7 @@ export class ServerConfigService {
     }
   }
 
-  onOriginChange(listener: (next: string | null) => void): void {
+  onOriginChange(listener: (next: string | null, previous: string | null) => void): void {
     this.originChangeListeners.add(listener);
   }
 
@@ -147,7 +147,7 @@ export class ServerConfigService {
     this.saveOrigin(parsed.origin);
     this.suggestedOriginState.set(null);
     if (previous !== parsed.origin) {
-      this.notifyOriginChange(parsed.origin);
+      this.notifyOriginChange(parsed.origin, previous);
     }
     return parsed;
   }
@@ -166,7 +166,7 @@ export class ServerConfigService {
       // Storage may be unavailable in restricted contexts.
     }
     if (previous !== null) {
-      this.notifyOriginChange(null);
+      this.notifyOriginChange(null, previous);
     }
   }
 
@@ -191,9 +191,9 @@ export class ServerConfigService {
     }
   }
 
-  private notifyOriginChange(next: string | null): void {
+  private notifyOriginChange(next: string | null, previous: string | null): void {
     for (const listener of this.originChangeListeners) {
-      listener(next);
+      listener(next, previous);
     }
   }
 

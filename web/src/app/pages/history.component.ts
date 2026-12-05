@@ -395,13 +395,6 @@ interface SavedClipNotice {
         </main>
       </div>
 
-      @if (store.latestPendingDelete(); as pending) {
-        <div class="undo-bar" role="status" aria-live="polite">
-          <span class="undo-text">{{ undoDeleteLabel() }}</span>
-          <button type="button" class="btn primary compact" (click)="undoLatestDelete(pending.clip.id)">Undo</button>
-        </div>
-      }
-
       @if (shareModalOpen()) {
         <dialog
           class="scrim"
@@ -412,7 +405,7 @@ interface SavedClipNotice {
             @if (createdShareUrl(); as shareUrl) {
               <h2 id="share-result-title">Share link created</h2>
               <p class="sheet-note">
-                {{ shareLimitSummary(createdShareChoice()) }} · {{ shareCopied() ? 'Copied to clipboard.' : 'Ready to share.' }}
+                {{ shareLimitSummary(createdShareChoice()) }}{{ shareCopied() ? ' · Copied to clipboard.' : (shareCopyError() ? '' : ' · Ready to share.') }}
               </p>
               <div class="copy-field">
                 <span class="copy-label">Link</span>
@@ -661,6 +654,17 @@ export class HistoryComponent implements OnInit, OnDestroy {
         this.loadClipFileIfNeeded(clip);
       });
     });
+
+    effect(() => {
+      const restoredId = this.store.lastRestoredClipId();
+      if (!restoredId) {
+        return;
+      }
+      untracked(() => {
+        this.selectedClipId.set(restoredId);
+        this.store.clearLastRestoredClipId();
+      });
+    });
   }
 
   ngOnInit(): void {
@@ -708,21 +712,6 @@ export class HistoryComponent implements OnInit, OnDestroy {
     if (event.key === 'n' && !inEditable && !event.metaKey && !event.ctrlKey && !event.altKey) {
       event.preventDefault();
       this.openNewClipModal();
-      return;
-    }
-
-    if (
-      event.key.toLowerCase() === 'z' &&
-      (event.metaKey || event.ctrlKey) &&
-      !event.shiftKey &&
-      !event.altKey &&
-      !inEditable
-    ) {
-      const pending = this.store.latestPendingDelete();
-      if (pending) {
-        event.preventDefault();
-        this.undoLatestDelete(pending.clip.id);
-      }
     }
   }
 
@@ -820,19 +809,6 @@ export class HistoryComponent implements OnInit, OnDestroy {
       return `Reconnecting · showing clips from ${when}.`;
     }
     return 'Reconnecting to sync server…';
-  }
-
-  undoDeleteLabel(): string {
-    const count = this.store.pendingDeletes().length;
-    return count > 1 ? `${count} clips deleted` : 'Clip deleted';
-  }
-
-  undoLatestDelete(clipId: string): void {
-    const restored = this.store.undoDelete(clipId);
-    if (restored) {
-      this.selectedClipId.set(restored.id);
-      this.announcement.set('Clip restored');
-    }
   }
 
   revealSavedClip(clipId: string): void {
@@ -1090,6 +1066,7 @@ export class HistoryComponent implements OnInit, OnDestroy {
         this.announcement.set('Share link copied');
       } else {
         this.shareCopied.set(false);
+        this.shareCopyError.set(copied.message);
       }
     } catch (err) {
       this.shareError.set(err instanceof Error ? err.message : 'Unable to create share link.');

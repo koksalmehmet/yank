@@ -41,7 +41,7 @@ import {
 } from '../models/sync.models';
 import { ActiveSession, AuthService } from './auth.service';
 import { ServerConfigService } from './server-config.service';
-import { AccountAuth, ApiError, SyncApiService } from './sync-api.service';
+import { AccountAuth, ApiError, DetachedAccountAuth, SyncApiService } from './sync-api.service';
 
 export interface LoadedImageFile {
   readonly blobUrl: string;
@@ -70,8 +70,8 @@ export interface UnreadableInboxItem {
 export interface PendingDeleteEntry {
   readonly clip: ClipEntry;
   readonly deletedAt: number;
-  readonly timerId: ReturnType<typeof setTimeout>;
-  fireKeepalive: (() => void) | null;
+  fireKeepalive: (() => Promise<Response>) | null;
+  keepaliveFileDeletes: readonly (() => Promise<Response>)[];
 }
 
 export interface DeleteErrorNotice {
@@ -89,6 +89,10 @@ interface PendingInboxCommit {
   readonly writeSalt: Uint8Array;
   readonly ciphertext: Uint8Array;
   readonly uploaded: readonly string[];
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function isInboxTokenKind(kind: string): kind is 'webhook' | 'agent' | 'email' {
@@ -132,6 +136,7 @@ export class ClipStoreService {
   private readonly lastSyncedAtState = signal<number | null>(null);
   private readonly pendingDeletesState = signal<ReadonlyMap<string, PendingDeleteEntry>>(new Map());
   private readonly committingDeleteIdsState = signal<ReadonlySet<string>>(new Set());
+  private readonly lastRestoredClipIdState = signal<string | null>(null);
   private readonly deleteErrorState = signal<DeleteErrorNotice | null>(null);
   private readonly unreadableInboxState = signal<readonly UnreadableInboxItem[]>([]);
   private readonly inboxWaitingOnAnotherDeviceState = signal(false);
@@ -140,17 +145,25 @@ export class ClipStoreService {
   private maxWaitSeconds = 25;
   private loopAbort: AbortController | null = null;
   private retrySleepAbort: AbortController | null = null;
+  private pendingBatchTimer: ReturnType<typeof setTimeout> | null = null;
   private loopRunning = false;
+  private pageUnloading = false;
   private generation = 0;
   private loopOwner: string | null = null;
   private inboxCount: number | null = null;
   private readonly inFlightFiles = new Map<string, Promise<Uint8Array<ArrayBuffer>>>();
+  private readonly inFlightDeletes = new Set<Promise<void>>();
   private readonly pendingInboxCommits = new Map<string, PendingInboxCommit>();
 
   constructor() {
     if (typeof window !== 'undefined') {
       window.addEventListener('pagehide', () => {
+        this.pageUnloading = true;
         this.flushPendingDeletesSync();
+      });
+      window.addEventListener('pageshow', () => {
+        this.pageUnloading = false;
+        this.retrySync();
       });
       window.addEventListener('online', () => {
         this.retrySync();
@@ -175,10 +188,7 @@ export class ClipStoreService {
   readonly initialSyncDone = this.initialSyncDoneState.asReadonly();
   readonly lastSyncedAt = this.lastSyncedAtState.asReadonly();
   readonly pendingDeletes = computed<readonly PendingDeleteEntry[]>(() => [...this.pendingDeletesState().values()]);
-  readonly latestPendingDelete = computed<PendingDeleteEntry | null>(() => {
-    const items = this.pendingDeletes();
-    return items.length > 0 ? items[items.length - 1] : null;
-  });
+  readonly lastRestoredClipId = this.lastRestoredClipIdState.asReadonly();
   readonly deleteError = this.deleteErrorState.asReadonly();
   readonly unreadableInbox = this.unreadableInboxState.asReadonly();
   readonly inboxWaitingOnAnotherDevice = this.inboxWaitingOnAnotherDeviceState.asReadonly();
@@ -237,11 +247,17 @@ export class ClipStoreService {
       this.loopAbort.abort();
       this.loopAbort = null;
     }
+    if (this.pendingBatchTimer !== null) {
+      clearTimeout(this.pendingBatchTimer);
+      this.pendingBatchTimer = null;
+    }
     for (const item of this.pendingDeletesState().values()) {
-      clearTimeout(item.timerId);
+      item.fireKeepalive = null;
+      item.keepaliveFileDeletes = [];
     }
     this.pendingDeletesState.set(new Map());
     this.committingDeleteIdsState.set(new Set());
+    this.lastRestoredClipIdState.set(null);
     this.deleteErrorState.set(null);
     this.bookmark = 0;
     this.inboxCount = null;
@@ -277,6 +293,10 @@ export class ClipStoreService {
     this.deleteErrorState.set(null);
   }
 
+  clearLastRestoredClipId(): void {
+    this.lastRestoredClipIdState.set(null);
+  }
+
   scheduleDelete(clip: ClipEntry): void {
     const gen = this.generation;
     const owner = this.sessionKey();
@@ -285,41 +305,82 @@ export class ClipStoreService {
     }
     this.deleteErrorState.set(null);
     const deletedAt = Date.now();
-    const timerId = setTimeout(() => {
-      void this.commitPendingDelete(clip.id);
-    }, deleteUndoWindowMs);
     const entry: PendingDeleteEntry = {
       clip,
       deletedAt,
-      timerId,
       fireKeepalive: null,
+      keepaliveFileDeletes: [],
     };
     const next = new Map(this.pendingDeletesState());
     next.set(clip.id, entry);
     this.pendingDeletesState.set(next);
+    this.restartBatchDeleteTimer();
     void this.prepareKeepaliveDelete(entry, gen, owner);
   }
 
-  undoDelete(clipId: string): ClipEntry | null {
+  undoPendingDeletes(): readonly ClipEntry[] {
     const current = this.pendingDeletesState();
-    const entry = current.get(clipId);
-    if (!entry) {
-      return null;
+    if (current.size === 0) {
+      return [];
     }
-    clearTimeout(entry.timerId);
-    entry.fireKeepalive = null;
-    const next = new Map(current);
-    next.delete(clipId);
-    this.pendingDeletesState.set(next);
-    return entry.clip;
+    if (this.pendingBatchTimer !== null) {
+      clearTimeout(this.pendingBatchTimer);
+      this.pendingBatchTimer = null;
+    }
+    const restored: ClipEntry[] = [];
+    for (const entry of current.values()) {
+      entry.fireKeepalive = null;
+      entry.keepaliveFileDeletes = [];
+      restored.push(entry.clip);
+    }
+    this.pendingDeletesState.set(new Map());
+    this.lastRestoredClipIdState.set(restored[restored.length - 1].id);
+    return restored;
   }
 
-  async flushPendingDeletes(): Promise<void> {
-    const ids = [...this.pendingDeletesState().keys()];
-    if (ids.length === 0) {
-      return;
+  detachDeletesForSignOut(): Promise<void> {
+    const pendingItems = [...this.pendingDeletesState().values()];
+    if (this.pendingBatchTimer !== null) {
+      clearTimeout(this.pendingBatchTimer);
+      this.pendingBatchTimer = null;
     }
-    await Promise.allSettled(ids.map((id) => this.commitPendingDelete(id)));
+    for (const entry of pendingItems) {
+      entry.fireKeepalive = null;
+      entry.keepaliveFileDeletes = [];
+    }
+    this.pendingDeletesState.set(new Map());
+
+    const active = this.auth.session();
+    const existingTasks = [...this.inFlightDeletes];
+    const detached =
+      active && pendingItems.length > 0
+        ? this.api.snapshotDetachedAuth(active.serverOrigin, active.grantId)
+        : null;
+    if (!active || !detached || pendingItems.length === 0) {
+      return Promise.allSettled(existingTasks).then(() => undefined);
+    }
+
+    const accountId = new Uint8Array(active.keys.accountId);
+    const dataKey = new Uint8Array(active.keys.dataKey);
+    const detachedBatch = Promise.allSettled(
+      pendingItems.map((item) =>
+        this.deleteClipWithCredentials(item.clip, item.deletedAt, accountId, dataKey, null, detached, null)
+      )
+    ).finally(() => {
+      accountId.fill(0);
+      dataKey.fill(0);
+    });
+    return Promise.allSettled([...existingTasks, detachedBatch]).then(() => undefined);
+  }
+
+  private restartBatchDeleteTimer(): void {
+    if (this.pendingBatchTimer !== null) {
+      clearTimeout(this.pendingBatchTimer);
+    }
+    this.pendingBatchTimer = setTimeout(() => {
+      this.pendingBatchTimer = null;
+      void this.commitPendingBatch();
+    }, deleteUndoWindowMs);
   }
 
   private flushPendingDeletesSync(): void {
@@ -327,16 +388,113 @@ export class ClipStoreService {
     if (current.size === 0) {
       return;
     }
+    if (this.pendingBatchTimer !== null) {
+      clearTimeout(this.pendingBatchTimer);
+      this.pendingBatchTimer = null;
+    }
+    const active = this.auth.session();
+    const gen = this.generation;
+    const owner = this.sessionKey();
     const items = [...current.values()];
     this.pendingDeletesState.set(new Map());
+
     for (const item of items) {
-      clearTimeout(item.timerId);
-      if (item.fireKeepalive) {
-        item.fireKeepalive();
-        item.fireKeepalive = null;
+      const firePut = item.fireKeepalive;
+      const fireFiles = item.keepaliveFileDeletes;
+      item.fireKeepalive = null;
+      item.keepaliveFileDeletes = [];
+      if (firePut) {
+        void this.runKeepaliveCloseDelete(item, firePut, fireFiles, gen, owner);
       } else {
-        void this.deleteClip(item.clip, item.deletedAt).catch((err) => {
-          console.warn('Could not flush clip deletion on tab close.', err);
+        void this.runFallbackCloseDelete(item, active, gen, owner);
+      }
+    }
+  }
+
+  private async runKeepaliveCloseDelete(
+    item: PendingDeleteEntry,
+    firePut: () => Promise<Response>,
+    fireFiles: readonly (() => Promise<Response>)[],
+    gen: number,
+    owner: string | null
+  ): Promise<void> {
+    try {
+      const response = await firePut();
+      if (!response.ok) {
+        console.warn('Could not write the clip deletion on tab close.', response.status);
+        return;
+      }
+      let parsedPosition = item.clip.position + 1;
+      try {
+        const body: unknown = await response.json();
+        if (isPlainRecord(body) && typeof body['position'] === 'number' && Number.isFinite(body['position'])) {
+          parsedPosition = body['position'];
+        }
+      } catch (err) {
+        console.warn('Could not read deletion position response on tab close.', err);
+      }
+      if (owner && this.isCurrent(gen, owner)) {
+        this.installDeletedTombstone(item.clip.id, parsedPosition, item.deletedAt);
+      }
+      const headers = this.auth.authHeaders;
+      if (fireFiles.length > 0) {
+        for (const deleteFile of fireFiles) {
+          try {
+            const fileRes = await deleteFile();
+            if (!fileRes.ok && fileRes.status !== 404) {
+              console.warn('Could not delete a file of the removed clip on tab close.', fileRes.status);
+            }
+          } catch (err) {
+            console.warn('Could not delete a file of the removed clip on tab close.', err);
+          }
+        }
+      } else if (headers) {
+        await this.deleteClipFiles(headers, null, item.clip.files);
+      } else if (Object.keys(item.clip.files).length > 0) {
+        console.warn('Could not delete files of the removed clip on tab close.');
+      }
+    } catch (err) {
+      console.warn('Could not flush pending clip deletion on tab close.', err);
+      if (owner && this.isCurrent(gen, owner)) {
+        await this.reconcileLiveCloseDeleteFailure(item, gen, owner);
+      }
+    }
+  }
+
+  private async runFallbackCloseDelete(
+    item: PendingDeleteEntry,
+    active: ActiveSession | null,
+    gen: number,
+    owner: string | null
+  ): Promise<void> {
+    try {
+      await this.deleteClip(item.clip, item.deletedAt);
+    } catch (err) {
+      console.warn('Could not flush clip deletion on tab close.', err);
+      if (!this.pageUnloading && active && owner && this.isCurrent(gen, owner)) {
+        this.deleteErrorState.set({
+          clipId: item.clip.id,
+          clipTitle: item.clip.title,
+          message: 'Could not delete clip. It was restored.',
+        });
+      }
+    }
+  }
+
+  private async reconcileLiveCloseDeleteFailure(
+    item: PendingDeleteEntry,
+    gen: number,
+    owner: string
+  ): Promise<void> {
+    try {
+      await this.deleteClip(item.clip, item.deletedAt);
+    } catch (err) {
+      console.warn('Could not reconcile clip deletion after close conflict.', err);
+      if (!this.pageUnloading && this.isCurrent(gen, owner)) {
+        this.deleteErrorState.set({
+          clipId: item.clip.id,
+          clipTitle: item.clip.title,
+          message: 'Could not delete clip. It was restored.',
         });
       }
     }
@@ -349,6 +507,7 @@ export class ClipStoreService {
       return;
     }
     try {
+      const clipIdBytes = hexDecode(entry.clip.id);
       const envelope: RecordEnvelope = {
         v: 1,
         files: {},
@@ -359,7 +518,7 @@ export class ClipStoreService {
         active.keys.accountId,
         active.keys.dataKey,
         'clips',
-        hexDecode(entry.clip.id)
+        clipIdBytes
       );
       if (!this.isCurrent(gen, owner) || !this.pendingDeletesState().has(entry.clip.id)) {
         return;
@@ -372,49 +531,73 @@ export class ClipStoreService {
         sealed.ciphertext,
         entry.clip.position
       );
+      const fileDeletes: (() => Promise<Response>)[] = [];
+      for (const descriptor of Object.values(entry.clip.files)) {
+        const fileIdHex = hexEncode(base64UrlDecode(descriptor.id));
+        fileDeletes.push(await this.api.prepareKeepaliveDeleteFile(headers, fileIdHex));
+      }
       if (this.isCurrent(gen, owner) && this.pendingDeletesState().has(entry.clip.id)) {
         entry.fireKeepalive = fire;
+        entry.keepaliveFileDeletes = fileDeletes;
       }
     } catch (err) {
       console.warn('Could not prepare keepalive deletion.', err);
     }
   }
 
-  private async commitPendingDelete(clipId: string): Promise<void> {
+  private async commitPendingBatch(): Promise<void> {
     const current = this.pendingDeletesState();
-    const entry = current.get(clipId);
-    if (!entry) {
+    if (current.size === 0) {
       return;
     }
-    clearTimeout(entry.timerId);
-    entry.fireKeepalive = null;
-    const nextPending = new Map(current);
-    nextPending.delete(clipId);
-    this.pendingDeletesState.set(nextPending);
+    const entries = [...current.values()];
+    for (const entry of entries) {
+      entry.fireKeepalive = null;
+      entry.keepaliveFileDeletes = [];
+    }
+    this.pendingDeletesState.set(new Map());
 
     const gen = this.generation;
     const owner = this.sessionKey();
     if (!owner) {
       return;
     }
+    const ids = entries.map((entry) => entry.clip.id);
     const nextCommitting = new Set(this.committingDeleteIdsState());
-    nextCommitting.add(clipId);
+    for (const id of ids) {
+      nextCommitting.add(id);
+    }
     this.committingDeleteIdsState.set(nextCommitting);
+
+    const failed: ClipEntry[] = [];
     try {
-      await this.deleteClip(entry.clip, entry.deletedAt);
-    } catch (err) {
-      console.warn('Could not delete the clip.', err);
-      if (this.isCurrent(gen, owner)) {
+      await Promise.all(
+        entries.map(async (entry) => {
+          try {
+            await this.deleteClip(entry.clip, entry.deletedAt);
+          } catch (err) {
+            console.warn('Could not delete the clip.', err);
+            failed.push(entry.clip);
+          }
+        })
+      );
+      if (failed.length > 0 && this.isCurrent(gen, owner)) {
+        const first = failed[0];
         this.deleteErrorState.set({
-          clipId: entry.clip.id,
-          clipTitle: entry.clip.title,
-          message: 'Could not delete clip. It was restored.',
+          clipId: first.id,
+          clipTitle: first.title,
+          message:
+            failed.length > 1
+              ? `Could not delete ${failed.length} clips. They were restored.`
+              : 'Could not delete clip. It was restored.',
         });
       }
     } finally {
       if (this.isCurrent(gen, owner)) {
         const doneCommitting = new Set(this.committingDeleteIdsState());
-        doneCommitting.delete(clipId);
+        for (const id of ids) {
+          doneCommitting.delete(id);
+        }
         this.committingDeleteIdsState.set(doneCommitting);
       }
     }
@@ -552,21 +735,56 @@ export class ClipStoreService {
   async deleteClip(clip: ClipEntry, initialDeletedAt = Date.now()): Promise<void> {
     const active = this.auth.session();
     const headers = this.auth.authHeaders;
-    if (!active || !headers) {
-      throw new Error('Not signed in');
-    }
-    const idBytes = hexDecode(clip.id);
-    const gen = this.generation;
     const owner = this.sessionKey();
-    if (!owner) {
+    if (!active || !headers || !owner) {
       throw new Error('Not signed in');
     }
+    const gen = this.generation;
+    const detached = this.api.snapshotDetachedAuth(active.serverOrigin, active.grantId);
+    const accountId = new Uint8Array(active.keys.accountId);
+    const dataKey = new Uint8Array(active.keys.dataKey);
+    const task = this.deleteClipWithCredentials(
+      clip,
+      initialDeletedAt,
+      accountId,
+      dataKey,
+      headers,
+      detached,
+      { gen, owner }
+    ).finally(() => {
+      accountId.fill(0);
+      dataKey.fill(0);
+    });
+    const tracked = task.then(
+      () => undefined,
+      () => undefined
+    );
+    this.inFlightDeletes.add(tracked);
+    try {
+      await task;
+    } finally {
+      this.inFlightDeletes.delete(tracked);
+    }
+  }
+
+  private async deleteClipWithCredentials(
+    clip: ClipEntry,
+    initialDeletedAt: number,
+    accountId: Uint8Array,
+    dataKey: Uint8Array,
+    headers: AccountAuth | null,
+    detached: DetachedAccountAuth | null,
+    liveOwner: { readonly gen: number; readonly owner: string } | null
+  ): Promise<void> {
+    const idBytes = hexDecode(clip.id);
     let basePosition = clip.position;
     let replacedFiles: Record<string, FileDescriptor> = clip.files;
     let deletedAt = initialDeletedAt;
 
     for (let attempt = 0; attempt < 3; attempt++) {
-      if (!this.isCurrent(gen, owner)) {
+      const stillCurrent = liveOwner !== null && this.isCurrent(liveOwner.gen, liveOwner.owner);
+      const useHeaders = stillCurrent ? headers : null;
+      if (!useHeaders && !detached) {
         return;
       }
       const envelope: RecordEnvelope = {
@@ -576,61 +794,41 @@ export class ClipStoreService {
       };
       const sealed = await sealRecord(
         utf8Encode(canonicalJsonString(envelope)),
-        active.keys.accountId,
-        active.keys.dataKey,
+        accountId,
+        dataKey,
         'clips',
         idBytes
       );
       try {
-        const position = await this.api.putRecord(
-          headers,
-          'clips',
-          clip.id,
-          sealed.writeSalt,
-          sealed.ciphertext,
-          basePosition
-        );
-        if (this.isCurrent(gen, owner)) {
-          const tombstone = this.buildClipEntry(clip.id, position, envelope, { deletedAt });
-          const next = new Map(this.clipsMap());
-          next.set(clip.id, tombstone);
-          this.clipsMap.set(next);
-          const cachedImage = this.imageCache().get(clip.id);
-          if (cachedImage) {
-            URL.revokeObjectURL(cachedImage.blobUrl);
-            const nextImages = new Map(this.imageCache());
-            nextImages.delete(clip.id);
-            this.imageCache.set(nextImages);
-          }
-          const nextTexts = new Map(this.fullTextCache());
-          nextTexts.delete(clip.id);
-          this.fullTextCache.set(nextTexts);
+        const position = useHeaders
+          ? await this.api.putRecord(useHeaders, 'clips', clip.id, sealed.writeSalt, sealed.ciphertext, basePosition)
+          : await this.api.putRecordDetached(
+              detached!,
+              'clips',
+              clip.id,
+              sealed.writeSalt,
+              sealed.ciphertext,
+              basePosition
+            );
+        if (liveOwner && this.isCurrent(liveOwner.gen, liveOwner.owner)) {
+          this.installDeletedTombstone(clip.id, position, deletedAt);
         }
-        for (const descriptor of Object.values(replacedFiles)) {
-          try {
-            const fileIdHex = hexEncode(base64UrlDecode(descriptor.id));
-            await this.api.deleteFile(headers, fileIdHex);
-          } catch (err) {
-            console.warn('Could not delete a file of the removed clip.', err);
-          }
-        }
+        const cleanupHeaders =
+          liveOwner && this.isCurrent(liveOwner.gen, liveOwner.owner) ? headers : null;
+        await this.deleteClipFiles(cleanupHeaders, detached, replacedFiles);
         return;
       } catch (err) {
         if (!(err instanceof ApiError) || err.status !== 412 || !err.conflictRecord) {
           throw err;
         }
-        const decoded = await this.decodeRemoteRecord(
-          err.conflictRecord,
-          active.keys.accountId,
-          active.keys.dataKey
-        );
+        const decoded = await this.decodeRemoteRecord(err.conflictRecord, accountId, dataKey);
         if (!decoded) {
           throw new Error('Could not open the current copy of this clip.');
         }
         if (decoded.deletedAt !== null) {
           deletedAt = Math.max(deletedAt, decoded.deletedAt);
         } else if (this.liveCopyWins(decoded, deletedAt)) {
-          if (this.isCurrent(gen, owner)) {
+          if (liveOwner && this.isCurrent(liveOwner.gen, liveOwner.owner)) {
             const next = new Map(this.clipsMap());
             next.set(decoded.id, decoded);
             this.clipsMap.set(next);
@@ -638,10 +836,56 @@ export class ClipStoreService {
           return;
         }
         basePosition = err.conflictRecord.position;
-        replacedFiles = decoded.files;
+        replacedFiles = { ...replacedFiles, ...decoded.files };
       }
     }
     throw new Error('Could not delete clip after conflict retries.');
+  }
+
+  private installDeletedTombstone(clipId: string, position: number, deletedAt: number): void {
+    const envelope: RecordEnvelope = {
+      v: 1,
+      files: {},
+      item: { deletedAt },
+    };
+    const tombstone = this.buildClipEntry(clipId, position, envelope, { deletedAt });
+    const next = new Map(this.clipsMap());
+    next.set(clipId, tombstone);
+    this.clipsMap.set(next);
+    const cachedImage = this.imageCache().get(clipId);
+    if (cachedImage) {
+      URL.revokeObjectURL(cachedImage.blobUrl);
+      const nextImages = new Map(this.imageCache());
+      nextImages.delete(clipId);
+      this.imageCache.set(nextImages);
+    }
+    const nextTexts = new Map(this.fullTextCache());
+    nextTexts.delete(clipId);
+    this.fullTextCache.set(nextTexts);
+  }
+
+  private async deleteClipFiles(
+    headers: AccountAuth | null,
+    detached: DetachedAccountAuth | null,
+    files: Record<string, FileDescriptor>
+  ): Promise<boolean> {
+    let allCleaned = true;
+    for (const descriptor of Object.values(files)) {
+      try {
+        const fileIdHex = hexEncode(base64UrlDecode(descriptor.id));
+        if (headers) {
+          await this.api.deleteFile(headers, fileIdHex);
+        } else if (detached) {
+          await this.api.deleteFileDetached(detached, fileIdHex);
+        } else {
+          allCleaned = false;
+        }
+      } catch (err) {
+        allCleaned = false;
+        console.warn('Could not delete a file of the removed clip.', err);
+      }
+    }
+    return allCleaned;
   }
 
   private liveCopyWins(entry: ClipEntry, deletedAt: number): boolean {

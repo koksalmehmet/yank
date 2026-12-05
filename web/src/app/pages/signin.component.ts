@@ -16,7 +16,6 @@ import { Router } from '@angular/router';
 import { decodePairingCode } from '../crypto/codes';
 import { detectPasskeySupport } from '../crypto/passkey';
 import { AuthService, BoundPairingRequest, PendingPasskeyUnlock } from '../services/auth.service';
-import { ClipboardService } from '../services/clipboard.service';
 import { DiscoveredOidcProvider, OidcService, TrustedOidcProvider } from '../services/oidc.service';
 import { ServerConfigService, validateSyncServerOrigin } from '../services/server-config.service';
 import { ApiError, SyncApiService } from '../services/sync-api.service';
@@ -295,18 +294,10 @@ function buildProviderDiff(
           @if (pairingState(); as activePairing) {
             <h2 #confirmHeading class="trust-heading" tabindex="-1">Approve on your connected device</h2>
             <div class="confirm-block">
-              <div class="confirm-code-row">
-                <p class="confirm-code" [attr.aria-label]="'Confirmation code ' + activePairing.confirmationSpaced">
-                  {{ activePairing.confirmationSpaced }}
-                </p>
-                <button type="button" class="btn" (click)="copyConfirmationCode(activePairing.confirmationSpaced)">
-                  {{ confirmationCopied() ? 'Copied' : 'Copy' }}
-                </button>
-              </div>
+              <p class="confirm-code" [attr.aria-label]="'Confirmation code ' + activePairing.confirmationSpaced">
+                {{ activePairing.confirmationSpaced }}
+              </p>
               <p class="confirm-caption">Enter this code on the already-connected device to finish pairing.</p>
-              @if (confirmationCopyError(); as copyErr) {
-                <p class="error-text sheet-error" role="alert">{{ copyErr }}</p>
-              }
             </div>
 
             <div class="waiting-row">
@@ -460,8 +451,6 @@ function buildProviderDiff(
             }
           }
         }
-
-        <span class="sr-only" role="status" aria-live="polite">{{ announcement() }}</span>
       </main>
     </div>
   `,
@@ -469,7 +458,6 @@ function buildProviderDiff(
 export class SignInComponent implements OnInit, OnDestroy {
   readonly auth = inject(AuthService);
   private readonly api = inject(SyncApiService);
-  private readonly clipboard = inject(ClipboardService);
   readonly serverConfig = inject(ServerConfigService);
   readonly oidc = inject(OidcService);
   private readonly router = inject(Router);
@@ -496,9 +484,6 @@ export class SignInComponent implements OnInit, OnDestroy {
   readonly busy = signal(false);
   readonly pairingState = signal<BoundPairingRequest | null>(null);
   readonly nowSeconds = signal(Math.floor(Date.now() / 1000));
-  readonly confirmationCopied = signal(false);
-  readonly confirmationCopyError = signal<string | null>(null);
-  readonly announcement = signal('');
 
   readonly serverOrigin = this.serverConfig.origin;
   readonly serverHost = this.serverConfig.displayHost;
@@ -780,21 +765,6 @@ export class SignInComponent implements OnInit, OnDestroy {
     this.auth.clearPendingPasskey();
   }
 
-  async copyConfirmationCode(code: string): Promise<void> {
-    this.confirmationCopyError.set(null);
-    const result = await this.clipboard.copyText(code);
-    if (result.ok) {
-      this.confirmationCopied.set(true);
-      this.announcement.set('Copied confirmation code');
-      setTimeout(() => {
-        this.confirmationCopied.set(false);
-      }, 1500);
-    } else {
-      this.confirmationCopied.set(false);
-      this.confirmationCopyError.set(result.message);
-    }
-  }
-
   async submitPasskey(event: Event): Promise<void> {
     event.preventDefault();
     if (this.busy() || this.checkingServer() || !this.passkeySupported()) {
@@ -841,8 +811,6 @@ export class SignInComponent implements OnInit, OnDestroy {
     this.busy.set(true);
     try {
       const request = await this.auth.beginPairing(this.pairingCode());
-      this.confirmationCopied.set(false);
-      this.confirmationCopyError.set(null);
       this.pairingState.set(request);
       this.nowSeconds.set(Math.floor(Date.now() / 1000));
       this.startPolling(request);
