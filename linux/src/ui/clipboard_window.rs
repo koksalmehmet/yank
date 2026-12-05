@@ -125,14 +125,14 @@ impl ClipboardWindow {
         spacer.set_hexpand(true);
         footer.append(&spacer);
 
-        let paste_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 5);
+        let paste_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
         let paste_lbl = gtk4::Label::new(Some("Copy"));
         let paste_caps = key_cap_group(&["Enter"]);
         paste_box.append(&paste_lbl);
         paste_box.append(&paste_caps);
         footer.append(&paste_box);
 
-        let actions_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 5);
+        let actions_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
         let actions_lbl = gtk4::Label::new(Some("Actions"));
         let actions_caps = key_cap_group(&["Ctrl", "K"]);
         actions_box.append(&actions_lbl);
@@ -832,8 +832,8 @@ impl ClipboardWindow {
                 .map(|(icon, label, keys, destructive, cb)| {
                     let row = gtk4::ListBoxRow::new();
                     let bx = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-                    bx.set_margin_top(5);
-                    bx.set_margin_bottom(5);
+                    bx.set_margin_top(6);
+                    bx.set_margin_bottom(6);
                     bx.set_margin_start(6);
                     bx.set_margin_end(6);
                     let img = gtk4::Image::from_icon_name(icon);

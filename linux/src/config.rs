@@ -46,76 +46,101 @@ impl AppearanceMode {
 #[serde(rename_all = "kebab-case")]
 pub enum AccentChoice {
     Amber,
-    Coral,
+    #[serde(alias = "coral")]
+    Terracotta,
     Rose,
-    Violet,
-    Cobalt,
+    #[serde(alias = "violet")]
+    Plum,
+    #[serde(alias = "cobalt")]
+    Indigo,
     Teal,
     Forest,
-    Slate,
+    #[serde(alias = "slate")]
+    Graphite,
 }
 
 impl AccentChoice {
     pub const ALL: [AccentChoice; 8] = [
         Self::Amber,
-        Self::Coral,
+        Self::Terracotta,
         Self::Rose,
-        Self::Violet,
-        Self::Cobalt,
+        Self::Plum,
+        Self::Indigo,
         Self::Teal,
         Self::Forest,
-        Self::Slate,
+        Self::Graphite,
     ];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Amber => "Amber",
-            Self::Coral => "Coral",
+            Self::Terracotta => "Terracotta",
             Self::Rose => "Rose",
-            Self::Violet => "Violet",
-            Self::Cobalt => "Cobalt",
+            Self::Plum => "Plum",
+            Self::Indigo => "Indigo",
             Self::Teal => "Teal",
             Self::Forest => "Forest",
-            Self::Slate => "Slate",
+            Self::Graphite => "Graphite",
         }
     }
 
     pub fn hex(self) -> &'static str {
         match self {
             Self::Amber => "#FBBF24",
-            Self::Coral => "#F97316",
-            Self::Rose => "#E11D48",
-            Self::Violet => "#8B5CF6",
-            Self::Cobalt => "#3B82F6",
+            Self::Terracotta => "#E2683C",
+            Self::Rose => "#F43F5E",
+            Self::Plum => "#A855F7",
+            Self::Indigo => "#6366F1",
             Self::Teal => "#14B8A6",
-            Self::Forest => "#22C55E",
-            Self::Slate => "#64748B",
+            Self::Forest => "#22A06B",
+            Self::Graphite => "#64748B",
         }
     }
 
     pub fn light_ink_hex(self) -> &'static str {
         match self {
             Self::Amber => "#826312",
-            Self::Coral => "#9A3412",
-            Self::Rose => "#9F1239",
-            Self::Violet => "#5B21B6",
-            Self::Cobalt => "#1D4ED8",
-            Self::Teal => "#0F766E",
-            Self::Forest => "#15803D",
-            Self::Slate => "#334155",
+            Self::Terracotta => "#B24A22",
+            Self::Rose => "#C02B47",
+            Self::Plum => "#8B3FD6",
+            Self::Indigo => "#4F46E5",
+            Self::Teal => "#0A7066",
+            Self::Forest => "#0A7853",
+            Self::Graphite => "#5C6A7F",
+        }
+    }
+
+    pub fn dark_ink_hex(self) -> &'static str {
+        match self {
+            Self::Amber => "#FBBF24",
+            Self::Terracotta => "#F08A5D",
+            Self::Rose => "#FB7185",
+            Self::Plum => "#C084FC",
+            Self::Indigo => "#818CF8",
+            Self::Teal => "#2DD4BF",
+            Self::Forest => "#34D399",
+            Self::Graphite => "#94A3B8",
+        }
+    }
+
+    pub fn on_accent_hex(self) -> &'static str {
+        match self {
+            Self::Plum | Self::Indigo => "#000000",
+            Self::Graphite => "#FFFFFF",
+            _ => "#1A1916",
         }
     }
 
     pub fn rgb(self) -> (u8, u8, u8) {
         match self {
             Self::Amber => (251, 191, 36),
-            Self::Coral => (249, 115, 22),
-            Self::Rose => (225, 29, 72),
-            Self::Violet => (139, 92, 246),
-            Self::Cobalt => (59, 130, 246),
+            Self::Terracotta => (226, 104, 60),
+            Self::Rose => (244, 63, 94),
+            Self::Plum => (168, 85, 247),
+            Self::Indigo => (99, 102, 241),
             Self::Teal => (20, 184, 166),
-            Self::Forest => (34, 197, 94),
-            Self::Slate => (100, 116, 139),
+            Self::Forest => (34, 160, 107),
+            Self::Graphite => (100, 116, 139),
         }
     }
 }

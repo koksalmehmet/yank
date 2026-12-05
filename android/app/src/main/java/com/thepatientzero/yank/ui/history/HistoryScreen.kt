@@ -80,7 +80,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -113,6 +112,8 @@ import com.thepatientzero.yank.ui.theme.LocalHapticsEnabled
 import com.thepatientzero.yank.ui.theme.LocalReduceMotion
 import com.thepatientzero.yank.ui.theme.LocalYankColors
 import com.thepatientzero.yank.ui.theme.YankHaptic
+import com.thepatientzero.yank.ui.theme.YankRadius
+import com.thepatientzero.yank.ui.theme.YankSpace
 import com.thepatientzero.yank.ui.theme.performYankHaptic
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -326,7 +327,7 @@ fun HistoryScreen(
                                 style = MaterialTheme.typography.titleLarge,
                             )
                         } else {
-                            YankWordmark(fontSize = 34.sp)
+                            YankWordmark(fontSize = 24.sp)
                         }
                     },
                     navigationIcon = {
@@ -808,8 +809,8 @@ private fun FloatingSearchField(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .height(50.dp),
-        shape = RoundedCornerShape(25.dp),
+            .height(48.dp),
+        shape = CircleShape,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         tonalElevation = 2.dp,
         shadowElevation = 2.dp,
@@ -817,9 +818,12 @@ private fun FloatingSearchField(
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 16.dp),
+                .padding(
+                    start = YankSpace.xl,
+                    end = if (query.isNotEmpty()) YankSpace.xs else YankSpace.xl,
+                ),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(YankSpace.lg),
         ) {
             Icon(
                 imageVector = Icons.Outlined.Search,
@@ -855,9 +859,7 @@ private fun FloatingSearchField(
             if (query.isNotEmpty()) {
                 IconButton(
                     onClick = { onQueryChange("") },
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape),
+                    modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Close,
@@ -908,7 +910,7 @@ private fun ClipContextOverlay(
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.36f))
             .clickable(onClick = onDismiss)
-            .padding(horizontal = 28.dp),
+            .padding(horizontal = YankSpace.xxxl),
         contentAlignment = Alignment.Center,
     ) {
         Column(
@@ -919,7 +921,7 @@ private fun ClipContextOverlay(
             horizontalAlignment = Alignment.Start,
         ) {
             Surface(
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(YankRadius.lg),
                 color = MaterialTheme.colorScheme.surface,
                 shadowElevation = 8.dp,
                 modifier = Modifier.fillMaxWidth(),
@@ -932,14 +934,14 @@ private fun ClipContextOverlay(
                     modifier = Modifier
                         .heightIn(max = CONTEXT_OVERLAY_MAX_HEIGHT)
                         .verticalScroll(rememberScrollState())
-                        .padding(18.dp),
+                        .padding(YankSpace.xl),
                 )
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(YankSpace.lg))
 
             Surface(
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(YankRadius.lg),
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 shadowElevation = 8.dp,
                 modifier = Modifier.width(256.dp),
@@ -980,9 +982,9 @@ private fun ContextMenuItem(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(46.dp)
+            .height(48.dp)
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = YankSpace.xl),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {

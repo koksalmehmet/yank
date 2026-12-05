@@ -520,7 +520,7 @@ fn build_sync_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::Pr
     connect_group.add(&enrol_row);
 
     let recovery_row = adw::EntryRow::builder().title("Recovery key").build();
-    let recovery_btn = gtk4::Button::with_label("Join");
+    let recovery_btn = gtk4::Button::with_label("Recover");
     recovery_btn.set_valign(gtk4::Align::Center);
     {
         let ctx_r = ctx.clone();
@@ -544,7 +544,7 @@ fn build_sync_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::Pr
                         "Connected for this session only — keyring unavailable ({reason})"
                     )));
                 }
-                Err(err) => dlg_res.add_toast(adw::Toast::new(&format!("Join failed: {err}"))),
+                Err(err) => dlg_res.add_toast(adw::Toast::new(&format!("Recovery failed: {err}"))),
             });
         });
     }
@@ -969,7 +969,7 @@ impl HeadersSection {
         let wrapper = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         wrapper.append(&adw::HeaderBar::new());
 
-        let bx = gtk4::Box::new(gtk4::Orientation::Vertical, 14);
+        let bx = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
         bx.set_margin_top(16);
         bx.set_margin_bottom(20);
         bx.set_margin_start(24);
@@ -1103,10 +1103,10 @@ fn show_recovery_key_sheet(
     key_lbl.add_css_class("yank-code-mono");
     key_lbl.set_selectable(true);
     key_lbl.set_wrap(true);
-    key_lbl.set_margin_top(14);
-    key_lbl.set_margin_bottom(14);
-    key_lbl.set_margin_start(14);
-    key_lbl.set_margin_end(14);
+    key_lbl.set_margin_top(16);
+    key_lbl.set_margin_bottom(16);
+    key_lbl.set_margin_start(16);
+    key_lbl.set_margin_end(16);
     frame.set_child(Some(&key_lbl));
     bx.append(&frame);
 
@@ -1160,7 +1160,7 @@ fn show_add_device_sheet(
     let header = adw::HeaderBar::new();
     wrapper.append(&header);
 
-    let bx = gtk4::Box::new(gtk4::Orientation::Vertical, 14);
+    let bx = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
     bx.set_margin_top(16);
     bx.set_margin_bottom(20);
     bx.set_margin_start(24);

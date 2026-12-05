@@ -46,6 +46,16 @@ impl PreferencesPageId {
             Self::About => "About",
         }
     }
+
+    pub fn icon_name(self) -> &'static str {
+        match self {
+            Self::General => "preferences-system-symbolic",
+            Self::Clipboard => "edit-paste-symbolic",
+            Self::Launcher => "system-search-symbolic",
+            Self::Sync => "emblem-synchronizing-symbolic",
+            Self::About => "help-about-symbolic",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

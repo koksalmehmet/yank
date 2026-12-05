@@ -79,6 +79,7 @@ import com.thepatientzero.yank.ui.onboarding.requestAddSaveClipboardTile
 import com.thepatientzero.yank.ui.theme.LocalHapticsEnabled
 import com.thepatientzero.yank.ui.theme.LocalYankColors
 import com.thepatientzero.yank.ui.theme.YankHaptic
+import com.thepatientzero.yank.ui.theme.YankSpace
 import com.thepatientzero.yank.ui.theme.performYankHaptic
 import kotlinx.coroutines.launch
 
@@ -139,25 +140,17 @@ fun SettingsScreen(
                         fontSize = 16.sp,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(YankSpace.xs))
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(0.dp),
                     ) {
                         for (accent in YankAccent.entries) {
                             val selected = settings.accent == accent
                             Box(
                                 modifier = Modifier
-                                    .size(36.dp)
+                                    .size(48.dp)
                                     .clip(CircleShape)
-                                    .background(Color(accent.fillRgb))
-                                    .then(
-                                        if (selected) {
-                                            Modifier.border(2.5.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
-                                        } else {
-                                            Modifier
-                                        },
-                                    )
                                     .clickable {
                                         settingsStore.setAccent(accent)
                                         if (accent != YankAccent.AMBER) {
@@ -168,13 +161,28 @@ fun SettingsScreen(
                                     .semantics { contentDescription = accent.label },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                if (selected) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Check,
-                                        contentDescription = null,
-                                        tint = Color(accent.onAccentRgb),
-                                        modifier = Modifier.size(18.dp),
-                                    )
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(accent.fillRgb))
+                                        .then(
+                                            if (selected) {
+                                                Modifier.border(2.5.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
+                                            } else {
+                                                Modifier
+                                            },
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (selected) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Check,
+                                            contentDescription = null,
+                                            tint = Color(accent.onAccentRgb),
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -383,7 +391,7 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     YankWordmark(
-                        fontSize = 26.sp,
+                        fontSize = 24.sp,
                         pulseKey = settings.accent,
                     )
                     Text(

@@ -38,6 +38,7 @@ internal sealed class LauncherWindow
         _query.FontFamily = Theme.Sans;
         _query.FontSize = 20;
         _query.BorderThickness = new Thickness(0);
+        _query.UseSystemFocusVisuals = true;
         _query.Background = Theme.Transparent;
         _query.Padding = new Thickness(0, 0, 16, 0);
         _query.VerticalAlignment = VerticalAlignment.Center;

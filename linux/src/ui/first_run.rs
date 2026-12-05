@@ -48,7 +48,7 @@ impl FirstRunWindow {
         content.set_margin_end(32);
         content.set_vexpand(true);
 
-        let brand = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+        let brand = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
         brand.set_halign(gtk4::Align::Center);
         brand.append(&app_icon_widget(64));
         brand.append(&wordmark_widget());
@@ -68,6 +68,7 @@ impl FirstRunWindow {
         launcher_suffix.append(&key_cap_group(&["Alt", "Space"]));
         let copy_launcher_btn = gtk4::Button::with_label("Copy");
         copy_launcher_btn.set_valign(gtk4::Align::Center);
+        copy_launcher_btn.set_tooltip_text(Some("Copy command: yank --launcher"));
         {
             let ctx_copy = ctx.clone();
             let toast_ov = toast_overlay.clone();
@@ -93,6 +94,7 @@ impl FirstRunWindow {
         clipboard_suffix.append(&key_cap_group(&["Ctrl", "Shift", "V"]));
         let copy_clip_btn = gtk4::Button::with_label("Copy");
         copy_clip_btn.set_valign(gtk4::Align::Center);
+        copy_clip_btn.set_tooltip_text(Some("Copy command: yank --clipboard"));
         {
             let ctx_copy = ctx.clone();
             let toast_ov = toast_overlay.clone();

@@ -56,16 +56,12 @@ fn install_css(accent: AccentChoice, is_dark: bool, animated: bool) {
     let (r, g, b) = accent.rgb();
     let accent_bg = accent.hex();
     let accent_color = if is_dark {
-        accent.hex()
+        accent.dark_ink_hex()
     } else {
         accent.light_ink_hex()
     };
-    let accent_fg = if matches!(accent, AccentChoice::Amber) {
-        "#1A1916"
-    } else {
-        "#FFFFFF"
-    };
-    let panel_bg = if is_dark { "#1E1D1B" } else { "#FAF7F2" };
+    let accent_fg = accent.on_accent_hex();
+    let panel_bg = if is_dark { "#1A1916" } else { "#F6F2EC" };
     let panel_border = if is_dark {
         "rgba(255, 255, 255, 0.12)"
     } else {
@@ -76,7 +72,8 @@ fn install_css(accent: AccentChoice, is_dark: bool, animated: bool) {
     } else {
         "rgba(26, 25, 22, 0.10)"
     };
-    let secondary = if is_dark { "#A8A197" } else { "#6E665A" };
+    let secondary = if is_dark { "#9C948A" } else { "#6E665A" };
+    let secondary_selected = if is_dark { "#BDB5AB" } else { "#5C554B" };
     let kbd_bg = if is_dark {
         "rgba(255, 255, 255, 0.09)"
     } else {
@@ -87,7 +84,7 @@ fn install_css(accent: AccentChoice, is_dark: bool, animated: bool) {
     } else {
         "rgba(26, 25, 22, 0.16)"
     };
-    let selection_bg = format!("rgba({r}, {g}, {b}, 0.24)");
+    let selection_bg = format!("rgba({r}, {g}, {b}, 0.22)");
     let transition_row = if animated {
         "background-color 140ms ease, transform 180ms cubic-bezier(0.2, 0.9, 0.3, 1), opacity 160ms ease"
     } else {
@@ -122,25 +119,25 @@ fn install_css(accent: AccentChoice, is_dark: bool, animated: bool) {
 window.yank-floating {{
   background-color: {panel_bg};
   border: 1px solid {panel_border};
-  border-radius: 14px;
+  border-radius: 18px;
   min-height: 0px;
 }}
 
 .yank-panel {{
   background-color: {panel_bg};
-  border-radius: 14px;
+  border-radius: 18px;
 }}
 
 .yank-clipboard-panel {{
   background-color: {panel_bg};
-  border-radius: 13px;
+  border-radius: 18px;
 }}
 
 .yank-preview-pane {{
   background-color: {panel_bg};
   border: 1px solid {panel_border};
   border-radius: 13px;
-  padding: 14px;
+  padding: 16px;
 }}
 
 .yank-search-bar {{
@@ -152,8 +149,14 @@ window.yank-floating {{
   border-bottom: 1px solid {rule};
 }}
 
+.yank-search-bar:focus-within,
+.yank-filter-bar:focus-within {{
+  outline: 2px solid {accent_color};
+  outline-offset: -2px;
+}}
+
 .yank-filter-bar {{
-  min-height: 38px;
+  min-height: 40px;
   padding: 4px 12px;
   border-bottom: 1px solid {rule};
 }}
@@ -163,7 +166,7 @@ entry.yank-search-entry {{
   border: none;
   box-shadow: none;
   outline: none;
-  font-size: 22px;
+  font-size: 20px;
   font-weight: 400;
   padding: 0;
   min-height: 44px;
@@ -176,12 +179,18 @@ entry.yank-filter-entry {{
   outline: none;
   font-size: 13px;
   padding: 0;
-  min-height: 30px;
+  min-height: 32px;
+}}
+
+.yank-action-popover entry.yank-filter-entry:focus-within {{
+  outline: 2px solid {accent_color};
+  outline-offset: 2px;
+  border-radius: 6px;
 }}
 
 .yank-prefix-pill {{
-  background-color: {selection_bg};
-  color: {accent_color};
+  background-color: {accent_bg};
+  color: {accent_fg};
   border-radius: 6px;
   padding: 2px 8px;
   font-size: 12px;
@@ -192,7 +201,7 @@ entry.yank-filter-entry {{
   color: {secondary};
   font-size: 11px;
   font-weight: 600;
-  padding: 6px 10px 2px 10px;
+  padding: 6px 8px 2px 8px;
 }}
 
 list.yank-list {{
@@ -203,7 +212,7 @@ list.yank-list {{
 list.yank-list > row {{
   border-radius: 9px;
   padding: 0 8px;
-  margin: 1px 0;
+  margin: 2px 0;
   transition: {transition_row};
   {row_anim_rule}
 }}
@@ -222,7 +231,7 @@ list.yank-list > row:selected {{
 }}
 
 list.yank-list > row:selected label.yank-row-secondary {{
-  color: {secondary};
+  color: {secondary_selected};
 }}
 
 .yank-row-title {{
@@ -246,7 +255,7 @@ list.yank-list > row:selected label.yank-row-secondary {{
 
 .yank-footer {{
   min-height: 34px;
-  padding: 4px 14px;
+  padding: 4px 16px;
   border-top: 1px solid {rule};
   color: {secondary};
   font-size: 12px;
@@ -255,8 +264,8 @@ list.yank-list > row:selected label.yank-row-secondary {{
 .yank-kbd {{
   background-color: {kbd_bg};
   border: 1px solid {kbd_border};
-  border-radius: 5px;
-  padding: 1px 6px;
+  border-radius: 4px;
+  padding: 2px 6px;
   font-size: 11px;
   font-weight: 500;
   min-height: 18px;
@@ -266,26 +275,26 @@ list.yank-list > row:selected label.yank-row-secondary {{
 .yank-kbd.pressed {{
   transform: translateY(1px) scale(0.95);
   background-color: {selection_bg};
-  border-color: {accent_bg};
+  border-color: {accent_color};
 }}
 
 .yank-swatch {{
-  border-radius: 5px;
+  border-radius: 6px;
   border: 1px solid {panel_border};
 }}
 
 .yank-wordmark {{
   font-family: "Noto Serif", "Nimbus Roman", Georgia, serif;
-  font-size: 28px;
-  font-weight: 700;
+  font-size: 24px;
+  font-weight: 600;
   letter-spacing: -0.02em;
 }}
 
 .yank-wordmark-dot {{
   font-family: "Noto Serif", "Nimbus Roman", Georgia, serif;
-  font-size: 28px;
-  font-weight: 700;
-  color: {accent_bg};
+  font-size: 24px;
+  font-weight: 600;
+  color: {accent_color};
 }}
 
 .yank-accent-swatch {{
@@ -294,6 +303,11 @@ list.yank-list > row:selected label.yank-row-secondary {{
   border-radius: 999px;
   padding: 0;
   border: 2px solid transparent;
+}}
+
+.yank-accent-swatch:focus-visible {{
+  outline: 2px solid {accent_color};
+  outline-offset: 2px;
 }}
 
 .yank-accent-swatch.active {{
@@ -324,13 +338,13 @@ button.yank-primary-btn {{
 }}
 
 button.yank-accent-amber {{ background-color: #FBBF24; }}
-button.yank-accent-coral {{ background-color: #F97316; }}
-button.yank-accent-rose {{ background-color: #E11D48; }}
-button.yank-accent-violet {{ background-color: #8B5CF6; }}
-button.yank-accent-cobalt {{ background-color: #3B82F6; }}
+button.yank-accent-terracotta {{ background-color: #E2683C; }}
+button.yank-accent-rose {{ background-color: #F43F5E; }}
+button.yank-accent-plum {{ background-color: #A855F7; }}
+button.yank-accent-indigo {{ background-color: #6366F1; }}
 button.yank-accent-teal {{ background-color: #14B8A6; }}
-button.yank-accent-forest {{ background-color: #22C55E; }}
-button.yank-accent-slate {{ background-color: #64748B; }}
+button.yank-accent-forest {{ background-color: #22A06B; }}
+button.yank-accent-graphite {{ background-color: #64748B; }}
 "#
     );
 

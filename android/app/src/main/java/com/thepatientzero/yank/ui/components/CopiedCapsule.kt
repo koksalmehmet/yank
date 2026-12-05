@@ -16,7 +16,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.thepatientzero.yank.ui.theme.LocalReduceMotion
 import com.thepatientzero.yank.ui.theme.LocalYankColors
+import com.thepatientzero.yank.ui.theme.YankSpace
 
 @Composable
 fun CopiedCapsule(
@@ -63,7 +64,7 @@ fun CopiedCapsule(
         modifier = modifier,
     ) {
         Surface(
-            shape = RoundedCornerShape(18.dp),
+            shape = CircleShape,
             color = MaterialTheme.colorScheme.inverseSurface,
             contentColor = MaterialTheme.colorScheme.inverseOnSurface,
             border = BorderStroke(0.5.dp, yankColors.hairline.copy(alpha = 0.4f)),
@@ -72,9 +73,9 @@ fun CopiedCapsule(
             Row(
                 modifier = Modifier
                     .height(36.dp)
-                    .padding(horizontal = 14.dp),
+                    .padding(horizontal = YankSpace.xl),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(YankSpace.sm),
             ) {
                 DrawnTick(
                     color = MaterialTheme.colorScheme.inverseOnSurface,
