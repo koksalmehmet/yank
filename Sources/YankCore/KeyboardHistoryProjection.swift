@@ -156,6 +156,13 @@ struct KeyboardHistoryProjection: Codable, Sendable {
         return now.addingTimeInterval(-Double(minutes) * 60)
     }
 
+    func snippetClipboardText(newestPreview: ClipboardItem?, now: Date = .now) -> String? {
+        if let newestPreview, newestClip.map({ newestPreview.timestamp > $0.timestamp }) ?? true {
+            return newestPreview.snippetClipboardText
+        }
+        return snippetClipboardText(now: now)
+    }
+
     func snippetClipboardText(now: Date = .now) -> String? {
         guard let newestClip else { return nil }
         let id: UUID?

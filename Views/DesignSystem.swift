@@ -284,6 +284,7 @@ final class YankActionHUD {
             undoMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 guard let self, let keyWindow = NSApp.keyWindow,
                       WindowKeyEventScope.shouldHandle(monitoredWindow: event.window ?? keyWindow, keyWindow: keyWindow),
+                      (keyWindow.firstResponder as? NSText)?.undoManager?.canUndo != true,
                       event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,
                       event.charactersIgnoringModifiers?.lowercased() == "z" else { return event }
                 if !event.isARepeat { performUndo() }

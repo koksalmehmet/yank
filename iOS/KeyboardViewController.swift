@@ -716,9 +716,9 @@ final class KeyboardViewController: UIInputViewController {
     private var latestInsertableText: String? {
         guard let appGroup else { return nil }
         let url = appGroup.keyboardProjectionURL
-        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        guard FileManager.default.fileExists(atPath: url.path) else { return items.first?.snippetClipboardText }
         do {
-            return try KeyboardHistoryProjection.load(from: url).snippetClipboardText()
+            return try KeyboardHistoryProjection.load(from: url).snippetClipboardText(newestPreview: items.first)
         } catch {
             Self.log.error("Failed to read the latest clip for a keyboard snippet.")
             return nil
