@@ -250,31 +250,41 @@ final class YankActionHUD {
     private var undoMonitor: Any?
     private var undo: (@MainActor () -> Bool)?
     private var asyncUndo: (@MainActor () async -> Bool)?
+    private var preservesUndoOnWindowOpen = false
 
     isolated deinit { dismiss() }
 
-    static func dismissActive() { active?.dismiss() }
+    static func dismissActive() {
+        guard let active else { return }
+        if active.preservesUndoOnWindowOpen && active.hasPendingUndo { active.dismissNotice() }
+        else { active.dismiss() }
+    }
 
     func contains(_ window: NSWindow?) -> Bool {
         window != nil && (window === panel || window === noticePanel)
     }
 
-    func show(_ feedback: Feedback, on screen: NSScreen?, holdTime: Duration? = nil) {
+    func show(
+        _ feedback: Feedback, on screen: NSScreen?, holdTime: Duration? = nil,
+        preservesUndoOnWindowOpen: Bool = false
+    ) {
         guard let screen = screen ?? NSScreen.main else { return }
         if feedback.undo == nil, feedback.asyncUndo == nil, let owner = pendingUndoOwner() {
             owner.presentNotice(feedback, on: screen, holdTime: holdTime)
             return
         }
         dismissNotice()
-        Self.dismissActive()
+        Self.active?.dismiss()
         Self.active = self
         undo = feedback.undo
         asyncUndo = feedback.asyncUndo
+        self.preservesUndoOnWindowOpen = preservesUndoOnWindowOpen
         let hasUndo = undo != nil || asyncUndo != nil
         if hasUndo {
             undoMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 guard let self, let keyWindow = NSApp.keyWindow,
                       WindowKeyEventScope.shouldHandle(monitoredWindow: event.window ?? keyWindow, keyWindow: keyWindow),
+                      (keyWindow.firstResponder as? NSText)?.undoManager?.canUndo != true,
                       event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,
                       event.charactersIgnoringModifiers?.lowercased() == "z" else { return event }
                 if !event.isARepeat { performUndo() }

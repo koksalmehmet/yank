@@ -12,6 +12,8 @@ import android.util.Log
 import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.ExtractedTextRequest
+import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -429,28 +431,34 @@ class YankInputMethodService :
 
     private fun insertExpansion(expansion: SnippetExpansion): Boolean {
         val connection = currentInputConnection ?: return false
-        if (expansion.afterCursor.isEmpty()) {
-            val committed = connection.commitText(expansion.beforeCursor, 1)
-            if (committed) {
-                app.appLockManager.revokeKeyboardPaste()
-            }
-            return committed
+        val committed = when {
+            expansion.afterCursor.isEmpty() -> connection.commitText(expansion.beforeCursor, 1)
+            expansion.beforeCursor.isEmpty() -> connection.commitText(expansion.afterCursor, 0)
+            else -> connection.commitText(expansion.fullText, 1)
         }
-        connection.beginBatchEdit()
-        var beforeOk = false
-        var afterOk = false
-        try {
-            beforeOk = connection.commitText(expansion.beforeCursor, 1)
-            if (beforeOk) {
-                afterOk = connection.commitText(expansion.afterCursor, 0)
-            }
-        } finally {
-            connection.endBatchEdit()
+        if (!committed) return false
+        if (expansion.beforeCursor.isNotEmpty() && expansion.afterCursor.isNotEmpty()) {
+            placeCursorBeforeSuffix(connection, expansion.afterCursor)
         }
-        if (beforeOk) {
-            app.appLockManager.revokeKeyboardPaste()
-        }
-        return beforeOk && afterOk
+        app.appLockManager.revokeKeyboardPaste()
+        return true
+    }
+
+    private fun placeCursorBeforeSuffix(connection: InputConnection, suffix: String) {
+        if (suffix.isEmpty()) return
+        val request = ExtractedTextRequest()
+        val doubled = suffix.length.toLong() * 2L
+        request.hintMaxChars = if (doubled > Int.MAX_VALUE) Int.MAX_VALUE else doubled.toInt()
+        request.hintMaxLines = suffix.count { it == '\n' } + 1
+        val extracted = connection.getExtractedText(request, 0) ?: return
+        val selection = extracted.selectionEnd
+        if (extracted.selectionStart != selection || selection < suffix.length) return
+        val text = extracted.text ?: return
+        val suffixStart = selection - suffix.length
+        if (suffixStart < 0 || selection > text.length) return
+        if (text.subSequence(suffixStart, selection).toString() != suffix) return
+        val absolute = extracted.startOffset + suffixStart
+        connection.setSelection(absolute, absolute)
     }
 
     private fun openYankToUnlock() {

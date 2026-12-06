@@ -479,7 +479,7 @@ extension ClipboardPanelController {
             deleteCommit?.cancel()
             deleteCommit = nil
             return store.undoPendingDelete()
-        }), on: window?.screen, holdTime: undoWindow)
+        }), on: window?.screen, holdTime: undoWindow, preservesUndoOnWindowOpen: true)
     }
 
     private func loadText(_ item: ClipboardItem, use: @escaping @MainActor (String) -> Void) {

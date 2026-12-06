@@ -118,6 +118,7 @@ import com.thepatientzero.yank.ui.theme.YankSpace
 import com.thepatientzero.yank.ui.theme.YankTypeScale
 import com.thepatientzero.yank.ui.theme.performYankHaptic
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.isActive
@@ -166,6 +167,9 @@ fun SyncScreen(
     var showRecoveryInput by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
+    var pairingJoinToken by remember { mutableIntStateOf(0) }
+    var pairingJoinBusyToken by remember { mutableIntStateOf(0) }
+    var pairingJoinJob by remember { mutableStateOf<Job?>(null) }
 
     var showScanner by remember { mutableStateOf(false) }
     var pendingRequest by remember { mutableStateOf<PairingRequestState?>(null) }
@@ -271,23 +275,62 @@ fun SyncScreen(
         }
     }
 
+    fun abandonPairingJoin() {
+        pairingJoinToken += 1
+        pairingJoinJob?.cancel()
+        pairingJoinJob = null
+        pendingRequest = null
+        if (pairingJoinBusyToken != 0) {
+            pairingJoinBusyToken = 0
+            busy = false
+        }
+    }
+
+    fun pairingJoinStillCurrent(token: Int, targetAddress: String, targetCode: String): Boolean {
+        return token == pairingJoinToken &&
+            serverAddress == targetAddress &&
+            pairingCode == targetCode &&
+            mode == JoinMode.PAIR
+    }
+
+    fun releasePairingJoinBusy(token: Int) {
+        if (pairingJoinBusyToken == token) {
+            pairingJoinBusyToken = 0
+            busy = false
+        }
+    }
+
     fun submitPairingJoin(targetAddress: String, targetCode: String) {
         if (busy || targetAddress.isBlank() || targetCode.isBlank()) return
+        val token = pairingJoinToken + 1
+        pairingJoinToken = token
+        pairingJoinBusyToken = token
+        pairingJoinJob?.cancel()
         pendingRequest = null
         busy = true
         errorText = null
         confirmationCopyError = null
-        scope.launch {
-            runCatching { syncEngine.startPairingJoin(targetAddress, targetCode) }
-                .onSuccess {
-                    pendingRequest = it
-                    nowEpochSec = System.currentTimeMillis() / 1000L
-                    busy = false
+        pairingJoinJob = scope.launch {
+            try {
+                val request = syncEngine.startPairingJoin(targetAddress, targetCode)
+                if (!isActive || !pairingJoinStillCurrent(token, targetAddress, targetCode)) {
+                    releasePairingJoinBusy(token)
+                    return@launch
                 }
-                .onFailure {
-                    errorText = it.message ?: "Invalid pairing code"
-                    busy = false
+                pendingRequest = request
+                nowEpochSec = System.currentTimeMillis() / 1000L
+                releasePairingJoinBusy(token)
+            } catch (cancelled: CancellationException) {
+                releasePairingJoinBusy(token)
+                throw cancelled
+            } catch (error: Exception) {
+                if (!isActive || token != pairingJoinToken) {
+                    releasePairingJoinBusy(token)
+                    return@launch
                 }
+                errorText = error.message ?: "Invalid pairing code"
+                releasePairingJoinBusy(token)
+            }
         }
     }
 
@@ -412,7 +455,7 @@ fun SyncScreen(
         QrScannerScreen(
             onScanned = { scanned ->
                 showScanner = false
-                pendingRequest = null
+                abandonPairingJoin()
                 serverAddress = scanned.serverAddress
                 pairingCode = scanned.pairingCode
                 mode = JoinMode.PAIR
@@ -464,7 +507,7 @@ fun SyncScreen(
                                         selected = mode == item,
                                         onClick = {
                                             if (mode != item) {
-                                                pendingRequest = null
+                                                abandonPairingJoin()
                                             }
                                             mode = item
                                             errorText = null
@@ -479,7 +522,7 @@ fun SyncScreen(
                             OutlinedTextField(
                                 value = serverAddress,
                                 onValueChange = { next ->
-                                    pendingRequest = null
+                                    abandonPairingJoin()
                                     val parsedRecovery = extractPastedRecoveryNote(next)
                                     if (parsedRecovery != null) {
                                         serverAddress = parsedRecovery.first
@@ -514,7 +557,7 @@ fun SyncScreen(
                                     OutlinedTextField(
                                         value = pairingCode,
                                         onValueChange = {
-                                            pendingRequest = null
+                                            abandonPairingJoin()
                                             pairingCode = it
                                             errorText = null
                                         },
@@ -602,7 +645,7 @@ fun SyncScreen(
                                                         Text(if (confirmationCopied) "Copied" else "Copy")
                                                     }
                                                     TextButton(
-                                                        onClick = { pendingRequest = null },
+                                                        onClick = { abandonPairingJoin() },
                                                         modifier = Modifier.heightIn(min = YankControlTarget.touch),
                                                     ) {
                                                         Text("Cancel")

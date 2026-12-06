@@ -213,10 +213,28 @@ fun HistoryScreen(
         capsuleNonce += 1
     }
 
+    fun restorePendingDeletes() {
+        scope.launch {
+            try {
+                val restored = pendingDeleteController.undo()
+                if (restored > 0) {
+                    performYankHaptic(view, hapticsEnabled, YankHaptic.CONFIRM)
+                    showCapsule(if (restored == 1) "Clip restored" else "$restored clips restored")
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(HISTORY_TAG, "Could not restore deleted clips: ${error.message}", error)
+                performYankHaptic(view, hapticsEnabled, YankHaptic.REJECT)
+                showCapsule("Could not restore clips", isError = true)
+            }
+        }
+    }
+
     LaunchedEffect(pendingDeleteBatch.generation) {
         snackbarHostState.currentSnackbarData?.dismiss()
         val count = pendingDeleteBatch.ids.size
-        if (count == 0) return@LaunchedEffect
+        if (count == 0 || pendingDeleteBatch.commitFailed) return@LaunchedEffect
         val message = if (count == 1) "Clip deleted" else "$count clips deleted"
         val result = snackbarHostState.showSnackbar(
             message = message,
@@ -224,21 +242,7 @@ fun HistoryScreen(
             duration = SnackbarDuration.Indefinite,
         )
         if (result == SnackbarResult.ActionPerformed) {
-            scope.launch {
-                try {
-                    val restored = pendingDeleteController.undo()
-                    if (restored > 0) {
-                        performYankHaptic(view, hapticsEnabled, YankHaptic.CONFIRM)
-                        showCapsule(if (restored == 1) "Clip restored" else "$restored clips restored")
-                    }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    Log.w(HISTORY_TAG, "Could not restore deleted clips: ${error.message}", error)
-                    performYankHaptic(view, hapticsEnabled, YankHaptic.REJECT)
-                    showCapsule("Could not restore clips", isError = true)
-                }
-            }
+            restorePendingDeletes()
         }
     }
 
@@ -534,6 +538,20 @@ fun HistoryScreen(
                     )
                 }
 
+                if (pendingDeleteBatch.commitFailed && pendingDeleteBatch.ids.isNotEmpty()) {
+                    val failedCount = pendingDeleteBatch.ids.size
+                    StatusStrip(
+                        headline = if (failedCount == 1) "Could not delete clip" else "Could not delete clips",
+                        supporting = "These clips are still hidden.",
+                        isDanger = true,
+                        actionLabel = "Retry",
+                        onAction = { pendingDeleteController.retryCommit() },
+                        onDismiss = null,
+                        secondaryActionLabel = "Undo",
+                        onSecondaryAction = { restorePendingDeletes() },
+                    )
+                }
+
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -801,6 +819,8 @@ private fun StatusStrip(
     actionLabel: String?,
     onAction: (() -> Unit)?,
     onDismiss: (() -> Unit)?,
+    secondaryActionLabel: String? = null,
+    onSecondaryAction: (() -> Unit)? = null,
 ) {
     val yankColors = LocalYankColors.current
     val bgColor = if (isDanger) {
@@ -843,6 +863,15 @@ private fun StatusStrip(
             TextButton(onClick = onAction) {
                 Text(
                     text = actionLabel,
+                    fontSize = YankTypeScale.control,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+        if (secondaryActionLabel != null && onSecondaryAction != null) {
+            TextButton(onClick = onSecondaryAction) {
+                Text(
+                    text = secondaryActionLabel,
                     fontSize = YankTypeScale.control,
                     fontWeight = FontWeight.SemiBold,
                 )

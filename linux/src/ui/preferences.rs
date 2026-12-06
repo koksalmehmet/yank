@@ -787,7 +787,7 @@ fn build_sync_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::Pr
             if code.is_empty() {
                 return;
             }
-            if ctx_cp.clipboard.copy_text(&code) {
+            if ctx_cp.clipboard.copy_sensitive_text(&code) {
                 btn.set_label("Copied");
                 let btn_reset = btn.clone();
                 glib::timeout_add_local_once(Duration::from_secs(2), move || {
@@ -1623,7 +1623,7 @@ fn show_recovery_key_sheet(
         let err_l = copy_err;
         let btn_c = copy_btn.clone();
         Rc::new(move || {
-            if ctx_c.clipboard.copy_text(&key_str) {
+            if ctx_c.clipboard.copy_sensitive_text(&key_str) {
                 err_l.set_visible(false);
                 btn_c.set_label("Copied");
                 let btn_reset = btn_c.clone();
@@ -1722,7 +1722,7 @@ fn show_add_device_sheet(
         let parent_t = parent.clone();
         copy_code_btn.connect_clicked(move |btn| {
             let code = offer_ref.borrow().pairing_code.clone();
-            if ctx_cp.clipboard.copy_text(&code) {
+            if ctx_cp.clipboard.copy_sensitive_text(&code) {
                 btn.set_label("Copied");
                 let btn_reset = btn.clone();
                 glib::timeout_add_local_once(Duration::from_secs(2), move || {

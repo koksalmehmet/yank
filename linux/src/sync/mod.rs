@@ -694,6 +694,17 @@ impl SyncSession {
         let mut working = initial_clip.clone();
         let mut base_position = working.remote_position;
 
+        if working.account_scope.is_none() {
+            match Storage::open(db_path)
+                .and_then(|store| store.set_clip_account_scope(&working.id, &scope))
+            {
+                Ok(()) => working.account_scope = Some(scope.clone()),
+                Err(err) => {
+                    eprintln!("yank: could not record account scope for {}: {err}", working.id);
+                }
+            }
+        }
+
         for _ in 0..CONFLICT_RETRIES {
             if !working.is_deleted()
                 && working.kind == ClipKind::Image

@@ -61,7 +61,7 @@ internal sealed class HudWindow
             _noticeText = null;
             if (_undoAction is not null && _undoText is string undoText)
             {
-                Present(undoText, showUndo: true);
+                Present(undoText, showUndo: true, activate: false);
             }
             else
             {
@@ -75,7 +75,7 @@ internal sealed class HudWindow
             _undoText = null;
             if (_noticeText is string noticeText && _noticeTimer.IsEnabled)
             {
-                Present(noticeText, showUndo: false);
+                Present(noticeText, showUndo: false, activate: false);
             }
             else
             {
@@ -118,7 +118,7 @@ internal sealed class HudWindow
         _undoText = null;
         if (_noticeText is string noticeText && _noticeTimer.IsEnabled)
         {
-            Present(noticeText, showUndo: false);
+            Present(noticeText, showUndo: false, activate: false);
         }
         else
         {
@@ -136,7 +136,7 @@ internal sealed class HudWindow
         _window.AppWindow.Hide();
     }
 
-    private void Present(string label, bool showUndo)
+    private void Present(string label, bool showUndo, bool activate = true)
     {
         _label.Text = label;
         _undo.Visibility = showUndo ? Visibility.Visible : Visibility.Collapsed;
@@ -156,7 +156,18 @@ internal sealed class HudWindow
         var left = area.Left + Math.Max(0, (area.Right - area.Left - width) / 2);
         var top = area.Bottom - height - Native.DipToPx(HudBottomGap, area.Dpi);
         _window.AppWindow.MoveAndResize(new global::Windows.Graphics.RectInt32(left, top, width, height));
-        _window.Activate();
+        if (!_window.AppWindow.IsVisible)
+        {
+            if (activate)
+            {
+                _window.Activate();
+            }
+            else
+            {
+                _window.AppWindow.Show(false);
+            }
+        }
+
         FrameworkElementAutomationPeer.FromElement(_label)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
     }
 }

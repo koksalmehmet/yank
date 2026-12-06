@@ -375,9 +375,12 @@ struct IOSLauncherLibraryView: View {
     private func copy(_ snippet: LauncherSnippet) async {
         let template = LauncherSnippetTemplate(snippet.text)
         let clipboard: String
-        if template.usesClipboard, clipboardPreview != nil {
-            guard let text = await clipboardText() else {
-                errorMessage = "Yank couldn’t read the latest text clip."
+        if template.usesClipboard {
+            let items = history.map {
+                PendingDeletePolicy.visibleItems($0.items, pending: $0.pendingDeletion)
+            } ?? []
+            guard let text = fixtureClipboard ?? ClipboardItem.newest(in: items)?.snippetClipboardText else {
+                errorMessage = "The latest clip isn’t available as text."
                 return
             }
             clipboard = text
