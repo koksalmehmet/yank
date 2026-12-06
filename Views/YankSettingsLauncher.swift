@@ -67,7 +67,7 @@ struct YankSettingsLauncher: View {
             YankSettingsGroup("Permissions", setting: .permissions) {
                 let permissions = YankPermission.allCases.filter { $0 != .accessibility }
                 ForEach(permissions) { permission in
-                    YankSettingsRow("permission.\(permission.rawValue)", title: permission.name) {
+                    YankSettingsRow("permission.\(permission.rawValue)", title: permission.settingsName) {
                         YankSettingsPermission(permission: permission, permissions: model.permissions)
                     }
                 }

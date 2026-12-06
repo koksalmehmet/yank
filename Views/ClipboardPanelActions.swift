@@ -457,33 +457,29 @@ extension ClipboardPanelController {
     private func delete(_ item: ClipboardItem, useSelection: Bool = true) {
         let items = clipsForAction(item, useSelection: useSelection)
         store.deleteItems(items)
-        if item.expiration != nil {
-            model.reconcile()
-            Feedback.emit(.delete)
-            notice("Deleted clip")
-            return
-        }
         guard let pending = store.pendingDeletion else { return }
+        let undoWindow = Duration.seconds(PendingDeletePolicy.undoWindowSeconds)
         model.reconcile()
         deleteCommit?.cancel()
         deleteCommit = Task { @MainActor [weak self] in
             do {
-                try await Task.sleep(for: YankActionHUD.holdTime)
+                try await Task.sleep(for: undoWindow)
             } catch is CancellationError {
                 return
             } catch {
                 Log.store.error("Could not wait to commit clip deletion: \(error.localizedDescription)")
             }
-            guard let self, store.pendingDeletion?.items == pending.items else { return }
+            guard let self, store.pendingDeletion?.id == pending.id else { return }
             store.commitPendingDeleteIfNeeded()
         }
-        hud.show(.init(message: PendingDeletePolicy.deletedMessage(count: items.count), undo: { [weak self] () -> Bool in
-            guard let self, store.pendingDeletion?.items == pending.items else { return false }
+        hud.show(.init(message: PendingDeletePolicy.deletedMessage(count: pending.items.count), undo: { [weak self] () -> Bool in
+            guard let self, let current = store.pendingDeletion else { return false }
+            let originalIDs = Set(pending.items.map(\.id))
+            guard current.items.contains(where: { originalIDs.contains($0.id) }) else { return false }
             deleteCommit?.cancel()
             deleteCommit = nil
-            store.undoPendingDelete()
-            return true
-        }), on: window?.screen)
+            return store.undoPendingDelete()
+        }), on: window?.screen, holdTime: undoWindow, preservesUndoOnWindowOpen: true)
     }
 
     private func loadText(_ item: ClipboardItem, use: @escaping @MainActor (String) -> Void) {

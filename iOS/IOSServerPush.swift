@@ -39,11 +39,21 @@ final class IOSServerPush {
     private var accountID: Data?
     private var coordinator: SyncAccountCoordinator?
     private var token: Data?
+    private var registrationDidFail = false
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     @ObservationIgnored private var revocationTask: Task<Void, Never>?
+    enum SentClipDelivery: Equatable {
+        case ready
+        case notificationsOff
+        case waitingForRegistration
+        case registrationFailed
+        case storageUnavailable
+    }
+
     private(set) var receivesClips = false
     private(set) var updatingPreference = false
     private(set) var storageUnavailable = false
+    private(set) var delivery: SentClipDelivery = .ready
 
     init() {
         let log = Logger(subsystem: "com.thepatientzero.yank", category: "Push")
@@ -80,17 +90,22 @@ final class IOSServerPush {
         self.accountID = accountID
         self.coordinator = coordinator
         self.onDeviceChange = onDeviceChange
+        requestDeviceToken()
+        scheduleRefresh()
+    }
+
+    private func requestDeviceToken() {
         #if DEBUG && targetEnvironment(simulator)
         if usesDebugRelay {
-            let id = coordinator.deviceID
-            token = id + id
-        } else {
-            UIApplication.shared.registerForRemoteNotifications()
+            if let coordinator {
+                let id = coordinator.deviceID
+                token = id + id
+            }
+            return
         }
-        #else
-        UIApplication.shared.registerForRemoteNotifications()
         #endif
-        scheduleRefresh()
+        registrationDidFail = false
+        UIApplication.shared.registerForRemoteNotifications()
     }
 
     func clearUnconfiguredDevice(_ coordinator: SyncAccountCoordinator) async throws(SyncAccountError) {
@@ -114,8 +129,24 @@ final class IOSServerPush {
         #if DEBUG && targetEnvironment(simulator)
         guard !usesDebugRelay else { return }
         #endif
-        guard self.token != token else { return }
+        let changed = self.token != token
+        let clearedFailure = registrationDidFail
+        registrationDidFail = false
+        guard changed || clearedFailure else { return }
         self.token = token
+        scheduleRefresh()
+    }
+
+    func registrationFailed(_ error: any Error) {
+        #if DEBUG && targetEnvironment(simulator)
+        guard !usesDebugRelay else { return }
+        #endif
+        log.error("Notification registration failed: \(error.localizedDescription, privacy: .public)")
+        guard token == nil else { return }
+        registrationDidFail = true
+        if receivesClips && !storageUnavailable && delivery != .notificationsOff {
+            delivery = .registrationFailed
+        }
         scheduleRefresh()
     }
 
@@ -140,6 +171,8 @@ final class IOSServerPush {
         pause()
         accountID = nil
         receivesClips = false
+        registrationDidFail = false
+        delivery = .ready
         UserDefaults.standard.removeObject(forKey: Self.preference)
         do {
             try clearNotificationStorage()
@@ -234,9 +267,15 @@ final class IOSServerPush {
                 let center = UNUserNotificationCenter.current()
                 let settings = await center.notificationSettings()
                 if settings.authorizationStatus == .notDetermined {
-                    guard try await center.requestAuthorization(options: [.alert]) else { return }
+                    guard try await center.requestAuthorization(options: [.alert]) else {
+                        delivery = .notificationsOff
+                        return
+                    }
                 } else {
-                    guard Self.allowsAlerts(settings) else { return }
+                    guard Self.allowsAlerts(settings) else {
+                        delivery = .notificationsOff
+                        return
+                    }
                 }
                 guard self.accountID == accountID, !Task.isCancelled else { return }
                 _ = try PushKeychain.shared()
@@ -250,11 +289,30 @@ final class IOSServerPush {
                 }
             }
             receivesClips = enabled
+            if enabled {
+                if token == nil { requestDeviceToken() }
+                delivery = .waitingForRegistration
+            } else {
+                delivery = .ready
+            }
             scheduleRefresh()
         } catch {
-            if error is SyncError { storageUnavailable = true }
+            if error is SyncError {
+                storageUnavailable = true
+                delivery = .storageUnavailable
+            }
             log.error("Could not change the sent clip setting.")
         }
+    }
+
+    func retryDelivery() {
+        if token == nil {
+            requestDeviceToken()
+            if receivesClips && !storageUnavailable && delivery == .registrationFailed {
+                delivery = .waitingForRegistration
+            }
+        }
+        scheduleRefresh()
     }
 
     func clipID(for messageID: String) -> (account: Data, clip: UUID)? {
@@ -380,6 +438,7 @@ final class IOSServerPush {
             }
         }
         guard let tokenHex else {
+            noteDelivery(optedIn: optedIn, allowsAlerts: Self.allowsAlerts(settings), hasToken: false)
             try await publish(coordinator, own: own, handle: matchingRelay?.handle, receivesClips: enabled)
             return nil
         }
@@ -412,7 +471,20 @@ final class IOSServerPush {
         try await publish(coordinator, own: latest, handle: registration.handle, receivesClips: enabled)
         do { try PushKeychain.shared().pruneClaims() }
         catch { log.error("Could not remove expired notification receipts.") }
+        noteDelivery(optedIn: optedIn, allowsAlerts: Self.allowsAlerts(settings), hasToken: true)
         return .seconds(max(Self.minimumRefreshInterval, registration.expires.timeIntervalSinceNow - Self.renewalLead))
+    }
+
+    private func noteDelivery(optedIn: Bool, allowsAlerts: Bool, hasToken: Bool) {
+        if storageUnavailable {
+            delivery = .storageUnavailable
+        } else if optedIn && !allowsAlerts {
+            delivery = .notificationsOff
+        } else if optedIn && allowsAlerts && !hasToken {
+            delivery = registrationDidFail ? .registrationFailed : .waitingForRegistration
+        } else {
+            delivery = .ready
+        }
     }
 
     private func publish(_ coordinator: SyncAccountCoordinator, own: SyncDeviceRecord?, handle: Data?,

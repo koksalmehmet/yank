@@ -79,7 +79,7 @@ struct IOSSyncFixtureState {
         switch fixture {
         case .switchICloud, .switchServer:
             pending = .off
-            flow = .switchRoute(route)
+            flow = .switchRoute(from: route, to: .off)
         case .addDevice, .addDeviceExpired, .addDeviceMismatch, .addDeviceApproved:
             let expires = now.addingTimeInterval(fixture == .addDeviceExpired ? 0 : 582)
             flow = .addDevice(address: DebugSyncFixture.server, code: codes.pairing,
@@ -179,7 +179,7 @@ struct IOSSyncFixtureState {
     mutating func selectRoute(_ next: SyncRoute) {
         if route == .icloud || (route == .yourServer && connected) {
             pending = next
-            flow = .switchRoute(route)
+            flow = .switchRoute(from: route, to: next)
         } else {
             route = next
         }
@@ -198,8 +198,8 @@ struct IOSSyncFixtureState {
 
     mutating func perform(_ flow: IOSSyncFlow, confirmation: String) {
         switch flow {
-        case .switchRoute:
-            if let pending { route = pending }
+        case .switchRoute(_, let destination):
+            route = destination
             dismiss()
         case .addDevice:
             mismatch = YankSyncPresentation.groupedCode(confirmation) != codes.confirmation

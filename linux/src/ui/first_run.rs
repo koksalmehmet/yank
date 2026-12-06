@@ -3,7 +3,7 @@
 
 use crate::app::AppContext;
 use crate::portal::PortalShortcutsStatus;
-use crate::ui::{animated_tick_widget, app_icon_widget, key_cap_group, wordmark_widget};
+use crate::ui::{animated_tick_widget, app_icon_widget, set_trigger_caps, wordmark_widget};
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
@@ -16,10 +16,14 @@ const FIRST_RUN_HEIGHT: i32 = 430;
 pub struct FirstRunWindow {
     window: adw::ApplicationWindow,
     toast_overlay: adw::ToastOverlay,
-    launcher_row: adw::ActionRow,
     clipboard_row: adw::ActionRow,
-    launcher_tick: Rc<dyn Fn()>,
+    clipboard_caps: gtk4::Box,
+    bind_btn: gtk4::Button,
+    manual_clipboard_row: adw::ActionRow,
+    manual_launcher_row: adw::ActionRow,
+    launcher_caps: gtk4::Box,
     clipboard_tick: Rc<dyn Fn()>,
+    launcher_tick: Rc<dyn Fn()>,
     ctx: AppContext,
 }
 
@@ -48,7 +52,7 @@ impl FirstRunWindow {
         content.set_margin_end(32);
         content.set_vexpand(true);
 
-        let brand = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+        let brand = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
         brand.set_halign(gtk4::Align::Center);
         brand.append(&app_icon_widget(64));
         brand.append(&wordmark_widget());
@@ -58,39 +62,41 @@ impl FirstRunWindow {
         list.add_css_class("boxed-list");
         list.set_selection_mode(gtk4::SelectionMode::None);
 
-        let (launcher_tick_widget, launcher_tick) = animated_tick_widget(20);
-        let launcher_row = adw::ActionRow::builder()
-            .title("Yank key")
-            .subtitle("Bind yank --launcher in desktop keyboard settings")
-            .build();
-        let launcher_suffix = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-        launcher_suffix.set_valign(gtk4::Align::Center);
-        launcher_suffix.append(&key_cap_group(&["Alt", "Space"]));
-        let copy_launcher_btn = gtk4::Button::with_label("Copy");
-        copy_launcher_btn.set_valign(gtk4::Align::Center);
-        {
-            let ctx_copy = ctx.clone();
-            let toast_ov = toast_overlay.clone();
-            let tick = launcher_tick.clone();
-            copy_launcher_btn.connect_clicked(move |_| {
-                ctx_copy.clipboard.copy_text("yank --launcher");
-                tick();
-                toast_ov.add_toast(adw::Toast::new("Copied \"yank --launcher\""));
-            });
-        }
-        launcher_suffix.append(&copy_launcher_btn);
-        launcher_suffix.append(&launcher_tick_widget);
-        launcher_row.add_suffix(&launcher_suffix);
-        list.append(&launcher_row);
-
         let (clipboard_tick_widget, clipboard_tick) = animated_tick_widget(20);
         let clipboard_row = adw::ActionRow::builder()
             .title("Clipboard key")
-            .subtitle("Bind yank --clipboard in desktop keyboard settings")
+            .subtitle("Opens your clipboard history")
             .build();
         let clipboard_suffix = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
         clipboard_suffix.set_valign(gtk4::Align::Center);
-        clipboard_suffix.append(&key_cap_group(&["Ctrl", "Shift", "V"]));
+        let clipboard_caps = gtk4::Box::new(gtk4::Orientation::Horizontal, 3);
+        clipboard_caps.set_valign(gtk4::Align::Center);
+        clipboard_caps.set_visible(false);
+        clipboard_suffix.append(&clipboard_caps);
+        let bind_btn = gtk4::Button::with_label("Bind clipboard key");
+        bind_btn.set_valign(gtk4::Align::Center);
+        {
+            let ctx_b = ctx.clone();
+            let row_b = clipboard_row.clone();
+            bind_btn.connect_clicked(move |_| {
+                row_b.set_subtitle("Waiting for system shortcut confirmation…");
+                ctx_b.request_portal_shortcuts();
+            });
+        }
+        clipboard_suffix.append(&bind_btn);
+        clipboard_suffix.append(&clipboard_tick_widget);
+        clipboard_row.add_suffix(&clipboard_suffix);
+        list.append(&clipboard_row);
+
+        let manual_expander = adw::ExpanderRow::builder()
+            .title("Set it up myself")
+            .subtitle("Copy commands for system keyboard settings")
+            .build();
+
+        let manual_clipboard_row = adw::ActionRow::builder()
+            .title("Clipboard command")
+            .subtitle("yank --clipboard")
+            .build();
         let copy_clip_btn = gtk4::Button::with_label("Copy");
         copy_clip_btn.set_valign(gtk4::Align::Center);
         {
@@ -98,16 +104,49 @@ impl FirstRunWindow {
             let toast_ov = toast_overlay.clone();
             let tick = clipboard_tick.clone();
             copy_clip_btn.connect_clicked(move |_| {
-                ctx_copy.clipboard.copy_text("yank --clipboard");
-                tick();
-                toast_ov.add_toast(adw::Toast::new("Copied \"yank --clipboard\""));
+                if ctx_copy.clipboard.copy_text("yank --clipboard") {
+                    tick();
+                    toast_ov.add_toast(adw::Toast::new("Copied"));
+                } else {
+                    toast_ov.add_toast(adw::Toast::new("Could not copy command"));
+                }
             });
         }
-        clipboard_suffix.append(&copy_clip_btn);
-        clipboard_suffix.append(&clipboard_tick_widget);
-        clipboard_row.add_suffix(&clipboard_suffix);
-        list.append(&clipboard_row);
+        manual_clipboard_row.add_suffix(&copy_clip_btn);
+        manual_expander.add_row(&manual_clipboard_row);
 
+        let (launcher_tick_widget, launcher_tick) = animated_tick_widget(20);
+        let manual_launcher_row = adw::ActionRow::builder()
+            .title("Launcher command")
+            .subtitle("yank --launcher")
+            .build();
+        let launcher_suffix = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        launcher_suffix.set_valign(gtk4::Align::Center);
+        let launcher_caps = gtk4::Box::new(gtk4::Orientation::Horizontal, 3);
+        launcher_caps.set_valign(gtk4::Align::Center);
+        launcher_caps.set_visible(false);
+        launcher_suffix.append(&launcher_caps);
+        let copy_launcher_btn = gtk4::Button::with_label("Copy");
+        copy_launcher_btn.set_valign(gtk4::Align::Center);
+        {
+            let ctx_copy = ctx.clone();
+            let toast_ov = toast_overlay.clone();
+            let tick = launcher_tick.clone();
+            copy_launcher_btn.connect_clicked(move |_| {
+                if ctx_copy.clipboard.copy_text("yank --launcher") {
+                    tick();
+                    toast_ov.add_toast(adw::Toast::new("Copied"));
+                } else {
+                    toast_ov.add_toast(adw::Toast::new("Could not copy command"));
+                }
+            });
+        }
+        launcher_suffix.append(&copy_launcher_btn);
+        launcher_suffix.append(&launcher_tick_widget);
+        manual_launcher_row.add_suffix(&launcher_suffix);
+        manual_expander.add_row(&manual_launcher_row);
+
+        list.append(&manual_expander);
         content.append(&list);
 
         let footer = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
@@ -126,14 +165,10 @@ impl FirstRunWindow {
         {
             let ctx_start = ctx.clone();
             let win_start = window.clone();
-            let tick_l = launcher_tick.clone();
-            let tick_c = clipboard_tick.clone();
             start_btn.connect_clicked(move |_| {
-                tick_l();
-                tick_c();
                 ctx_start.complete_first_run();
                 win_start.set_visible(false);
-                ctx_start.show_launcher();
+                ctx_start.show_clipboard();
             });
         }
         footer.append(&start_btn);
@@ -146,10 +181,14 @@ impl FirstRunWindow {
         Self {
             window,
             toast_overlay,
-            launcher_row,
             clipboard_row,
-            launcher_tick,
+            clipboard_caps,
+            bind_btn,
+            manual_clipboard_row,
+            manual_launcher_row,
+            launcher_caps,
             clipboard_tick,
+            launcher_tick,
             ctx,
         }
     }
@@ -160,21 +199,46 @@ impl FirstRunWindow {
     }
 
     pub fn apply_portal_status(&self, status: &PortalShortcutsStatus) {
-        if let Some(trigger) = status.launcher_trigger() {
-            self.launcher_row
-                .set_subtitle(&format!("Managed by desktop portal ({trigger})"));
-            (self.launcher_tick)();
-        } else {
-            self.launcher_row
-                .set_subtitle("Bind yank --launcher in desktop keyboard settings");
-        }
-        if let Some(trigger) = status.clipboard_trigger() {
-            self.clipboard_row
-                .set_subtitle(&format!("Managed by desktop portal ({trigger})"));
-            (self.clipboard_tick)();
-        } else {
-            self.clipboard_row
-                .set_subtitle("Bind yank --clipboard in desktop keyboard settings");
+        match status {
+            PortalShortcutsStatus::Ready {
+                clipboard_trigger,
+                launcher_trigger,
+            } => {
+                set_trigger_caps(&self.clipboard_caps, clipboard_trigger.as_deref());
+                if let Some(trigger) = clipboard_trigger {
+                    self.clipboard_row.set_subtitle(&format!("Ready ({trigger})"));
+                    self.bind_btn.set_visible(false);
+                    (self.clipboard_tick)();
+                } else {
+                    self.clipboard_row
+                        .set_subtitle("Set in system keyboard shortcuts");
+                    self.bind_btn.set_visible(true);
+                }
+                set_trigger_caps(&self.launcher_caps, launcher_trigger.as_deref());
+                if let Some(trigger) = launcher_trigger {
+                    self.manual_launcher_row
+                        .set_subtitle(&format!("Ready ({trigger})"));
+                    (self.launcher_tick)();
+                } else {
+                    self.manual_launcher_row.set_subtitle("yank --launcher");
+                }
+            }
+            PortalShortcutsStatus::Unavailable => {
+                set_trigger_caps(&self.clipboard_caps, None);
+                set_trigger_caps(&self.launcher_caps, None);
+                self.clipboard_row
+                    .set_subtitle("Set in system keyboard shortcuts");
+                self.bind_btn.set_visible(false);
+                self.manual_clipboard_row.set_subtitle("yank --clipboard");
+                self.manual_launcher_row.set_subtitle("yank --launcher");
+            }
+            PortalShortcutsStatus::Checking => {
+                set_trigger_caps(&self.clipboard_caps, None);
+                set_trigger_caps(&self.launcher_caps, None);
+                self.clipboard_row
+                    .set_subtitle("Opens your clipboard history");
+                self.bind_btn.set_visible(true);
+            }
         }
     }
 

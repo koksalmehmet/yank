@@ -46,6 +46,16 @@ impl PreferencesPageId {
             Self::About => "About",
         }
     }
+
+    pub fn icon_name(self) -> &'static str {
+        match self {
+            Self::General => "preferences-system-symbolic",
+            Self::Clipboard => "edit-paste-symbolic",
+            Self::Launcher => "system-search-symbolic",
+            Self::Sync => "emblem-synchronizing-symbolic",
+            Self::About => "help-about-symbolic",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -190,9 +200,9 @@ pub const SETTING_INDEX: &[SettingSearchEntry] = &[
     },
     SettingSearchEntry {
         id: "tray-icon",
-        title: "Show tray icon",
+        title: "Show icon in the top bar",
         page: PreferencesPageId::General,
-        keywords: &["tray", "status", "indicator", "menu bar", "panel"],
+        keywords: &["tray", "status", "indicator", "menu bar", "panel", "top bar"],
         toggle_command: None,
     },
     SettingSearchEntry {
@@ -210,15 +220,29 @@ pub const SETTING_INDEX: &[SettingSearchEntry] = &[
         toggle_command: None,
     },
     SettingSearchEntry {
+        id: "pause-capture",
+        title: "Pause clipboard capture",
+        page: PreferencesPageId::Clipboard,
+        keywords: &["pause", "resume", "capture", "privacy", "clipboard"],
+        toggle_command: Some(CommandId::TogglePauseCapture),
+    },
+    SettingSearchEntry {
+        id: "history-limit",
+        title: "Keep up to",
+        page: PreferencesPageId::Clipboard,
+        keywords: &["limit", "count", "clips", "history", "max"],
+        toggle_command: None,
+    },
+    SettingSearchEntry {
         id: "retention",
-        title: "Keep history for",
+        title: "Keep for",
         page: PreferencesPageId::Clipboard,
         keywords: &["retention", "keep", "expire", "days", "history", "limit"],
         toggle_command: None,
     },
     SettingSearchEntry {
         id: "excluded-apps",
-        title: "Never keep copies from",
+        title: "Excluded apps",
         page: PreferencesPageId::Clipboard,
         keywords: &["password", "secret", "exclude", "ignore", "keepass", "bitwarden", "privacy"],
         toggle_command: None,

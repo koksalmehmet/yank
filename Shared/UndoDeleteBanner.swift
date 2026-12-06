@@ -26,9 +26,13 @@ struct UndoDeleteBanner: View {
                 .foregroundStyle(.primary)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Button("Undo", action: onUndo)
-                .font(.yank(.subheadline, weight: .semibold))
-                .foregroundStyle(.tint)
+            Button(action: onUndo) {
+                Text("Undo")
+                    .font(.yank(.subheadline, weight: .semibold))
+                    .foregroundStyle(.tint)
+                    .frame(minWidth: ControlTarget.touch, minHeight: ControlTarget.touch)
+                    .contentShape(Rectangle())
+            }
         }
         .padding(.horizontal, Space.xl)
         .padding(.vertical, Space.md)

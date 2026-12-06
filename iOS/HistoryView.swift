@@ -29,20 +29,24 @@ struct HistoryView: View {
     var opensSyncSettings = false
     var onReviewCaptureMethods: (() -> Void)? = nil
     var pasteAccess: PasteAccessMonitor? = nil
-    var openRequest = 0
+    var libraryRequest = 0
+    var libraryMakesSnippet = false
     @Binding var requestedClipID: UUID?
 
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State var query = ""
-    @State private var appliedQuery = ""
+    @State var appliedQuery = ""
     @State private var searchDebounceTask: Task<Void, Never>?
-    @State private var activeTag: String?
+    @State var activeTag: String?
     @State private var showSettings = false
     @State private var syncSettingsRequest = 0
 
     @State private var openItem: ClipboardItem?
     @State private var spotlightScrollID: UUID?
+    @State private var leaveBridge = ClipLeaveBridge()
+    @State private var showLibrary = false
+    @State private var libraryEditor: LauncherLibraryDraft?
 
     @State private var isSelecting = false
     @State private var selection: Set<UUID> = []
@@ -116,6 +120,7 @@ struct HistoryView: View {
                         store: store,
                         settings: settings,
                         syncRuntime: syncRuntime,
+                        leaveBridge: leaveBridge,
                         onCreatedCopy: handleCreatedPlainTextCopy
                     )
                     .id(item.id)
@@ -187,7 +192,7 @@ struct HistoryView: View {
                 } onDismiss: {
                     commitDelete()
                 }
-                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                .transition(reduceMotion ? .identity : .move(edge: .bottom).combined(with: .opacity))
             }
         }
         .overlay(alignment: .top) {
@@ -199,7 +204,7 @@ struct HistoryView: View {
                 )
                 .id(capsuleMessage.id)
                 .padding(.top, Space.md)
-                .transition(reduceMotion ? .opacity : .scale(scale: 0.90).combined(with: .opacity))
+                .transition(reduceMotion ? .identity : .scale(scale: 0.90).combined(with: .opacity))
                 .allowsHitTesting(false)
             }
         }
@@ -213,9 +218,30 @@ struct HistoryView: View {
         .modifier(PlatformSearchModifier(query: $query, isEnabled: !store.items.isEmpty && !isSelecting))
         .onSubmit(of: .search) { applyTagSuggestion() }
         .onChange(of: query) { _, newValue in scheduleSearch(for: newValue) }
-        .onChange(of: openRequest) { _, _ in
-            query = ""
-            activeTag = nil
+        .onChange(of: store.contentRevision) { _, _ in
+            selection.formIntersection(Set(store.items.map(\.id)))
+        }
+        .onChange(of: libraryRequest) { _, request in
+            guard request != 0, syncRuntime != nil else { return }
+            libraryEditor = libraryMakesSnippet ? LauncherLibraryDraft(kind: .snippet) : nil
+            showLibrary = true
+        }
+        .sheet(isPresented: $showLibrary, onDismiss: { libraryEditor = nil }) {
+            if let syncRuntime {
+                NavigationStack {
+                    IOSLauncherLibraryView(
+                        store: syncRuntime.library,
+                        theme: settings.theme,
+                        history: store,
+                        editor: libraryEditor
+                    )
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { showLibrary = false }
+                        }
+                    }
+                }
+            }
         }
         .onChange(of: requestedClipID) { openRequestedClip() }
         .onChange(of: isHistoryReadable) { openRequestedClip() }
@@ -317,6 +343,7 @@ struct HistoryView: View {
                 store: store,
                 settings: settings,
                 syncRuntime: syncRuntime,
+                leaveBridge: leaveBridge,
                 onCreatedCopy: handleCreatedPlainTextCopy
             )
             .id(item.id)
@@ -342,7 +369,7 @@ struct HistoryView: View {
                 Button("Done") { exitSelection() }
             }
             ToolbarItem(placement: .principal) {
-                Text(selection.isEmpty ? "Select Clips" : "\(selection.count) Selected")
+                Text(selectedItems.isEmpty ? "Select Clips" : "\(selectedItems.count) Selected")
                     .font(.yank(.headline))
             }
             ToolbarItem(placement: .topBarTrailing) {
@@ -353,6 +380,17 @@ struct HistoryView: View {
             ToolbarItem(placement: .topBarLeading) {
                 if !store.items.isEmpty {
                     Button("Select") { enterSelection() }
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                if syncRuntime != nil {
+                    Button {
+                        libraryEditor = nil
+                        showLibrary = true
+                    } label: {
+                        Image(systemName: "books.vertical")
+                    }
+                    .accessibilityLabel("Snippets and quicklinks")
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
@@ -373,22 +411,22 @@ struct HistoryView: View {
     @ViewBuilder private var selectionActions: some View {
         Button { applyPin() } label: {
             Label(selectedAllPinned ? "Unpin" : "Pin", systemImage: selectedAllPinned ? "pin.slash" : "pin")
-        }.disabled(selection.isEmpty)
+        }.disabled(selectedItems.isEmpty)
         Spacer()
         Button { applyBookmark() } label: {
             Label(
                 ClipActionCopy.bookmark(isBookmarked: selectedAllBookmarked),
                 systemImage: selectedAllBookmarked ? "bookmark.slash" : "bookmark"
             )
-        }.disabled(selection.isEmpty)
+        }.disabled(selectedItems.isEmpty)
         Spacer()
         Button { shareSelection() } label: {
             Label("Share", systemImage: "square.and.arrow.up")
-        }.disabled(selection.isEmpty)
+        }.disabled(selectedItems.isEmpty)
         Spacer()
         Button(role: .destructive) { deleteSelection() } label: {
             Label("Delete", systemImage: "trash")
-        }.disabled(selection.isEmpty)
+        }.disabled(selectedItems.isEmpty)
     }
 
     // MARK: - Content
@@ -402,6 +440,9 @@ struct HistoryView: View {
             if let activeTag {
                 activeTagStrip(activeTag)
                 Divider()
+            } else if !isSelecting, !suggestedTags.isEmpty {
+                tagChoiceStrip
+                Divider()
             }
             if filtered.isEmpty {
                 if store.pendingDeletion != nil && visibleItems.isEmpty {
@@ -412,16 +453,6 @@ struct HistoryView: View {
             } else {
                 ScrollViewReader { proxy in
                     clipList
-                        .onChange(of: openRequest) { _, _ in
-                            Task { @MainActor in
-                                if let spotlightScrollID {
-                                    proxy.scrollTo(spotlightScrollID, anchor: .center)
-                                    return
-                                }
-                                guard let newestID = filtered.first?.id else { return }
-                                proxy.scrollTo(newestID, anchor: .top)
-                            }
-                        }
                         .onChange(of: spotlightScrollID) { _, id in
                             guard let id else { return }
                             Task { @MainActor in proxy.scrollTo(id, anchor: .center) }
@@ -483,22 +514,38 @@ struct HistoryView: View {
                 action: "Toggle selection"
             )
         } else {
-            Button {
-                tapCopy(item)
-            } label: {
-                ClipRowView(
-                    item: item,
-                    store: store,
-                    isPressed: pressedItemID == item.id,
-                    isHighlighted: isOpen(item)
+            HStack(spacing: 0) {
+                Button {
+                    if sizeClass == .regular {
+                        reveal(item)
+                    } else {
+                        tapCopy(item)
+                    }
+                } label: {
+                    ClipRowView(
+                        item: item,
+                        store: store,
+                        isPressed: pressedItemID == item.id,
+                        isHighlighted: isOpen(item)
+                    )
+                }
+                .buttonStyle(.plain)
+                .clipAccessibility(
+                    label: item.accessibilityDescription(kindLabel: item.kind.label, excerpt: item.excerpt),
+                    isSelected: isOpen(item),
+                    action: sizeClass == .regular ? "Open" : "Copy"
                 )
+                if sizeClass == .regular {
+                    Button {
+                        tapCopy(item)
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                            .frame(minWidth: ControlTarget.touch, minHeight: ControlTarget.touch)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Copy")
+                }
             }
-            .buttonStyle(.plain)
-            .clipAccessibility(
-                label: item.accessibilityDescription(kindLabel: item.kind.label, excerpt: item.excerpt),
-                isSelected: isOpen(item),
-                action: "Copy"
-            )
             .swipeActions(edge: .leading, allowsFullSwipe: true) {
                 Button { togglePin(item) } label: {
                     Label(item.isPinned ? "Unpin" : "Pin", systemImage: item.isPinned ? "pin.slash" : "pin")
@@ -520,16 +567,9 @@ struct HistoryView: View {
 
     @ViewBuilder private func itemMenu(_ item: ClipboardItem) -> some View {
         Button {
-            copyClip(item, plainText: false)
+            copyClip(item)
         } label: {
             Label("Copy", systemImage: "doc.on.doc")
-        }
-        if item.type == .text {
-            Button {
-                copyClip(item, plainText: true)
-            } label: {
-                Label("Copy as plain text", systemImage: "text.alignleft")
-            }
         }
         Button {
             togglePin(item)
@@ -555,14 +595,16 @@ struct HistoryView: View {
             Label("Share", systemImage: "square.and.arrow.up")
         }
         if canShareLink(item) {
-            Menu {
-                ForEach(ClipShareChoice.allCases) { choice in
-                    Button(choice.shortTitle) {
-                        shareLink(item, choice: choice)
-                    }
-                }
+            Button {
+                shareLink(item, choice: .oneView)
             } label: {
                 Label("Share Link", systemImage: "link")
+            }
+            Menu {
+                Button("1 day") { shareLink(item, choice: .day) }
+                Button("7 days") { shareLink(item, choice: .week) }
+            } label: {
+                Label("Other Limits", systemImage: "clock")
             }
         }
         Divider()
@@ -583,6 +625,10 @@ struct HistoryView: View {
             .accessibilityLabel(on ? "Selected" : "Not selected")
     }
 
+    private var suggestedTags: [String] {
+        TagSuggestions.matching(searchText: query, in: store.allTags)
+    }
+
     private func activeTagStrip(_ tag: String) -> some View {
         HStack {
             TagChip(label: tag, displayPrefix: "#", onRemove: clearTag)
@@ -590,6 +636,18 @@ struct HistoryView: View {
         }
         .padding(.horizontal, IOSMetric.rowHorizontalPadding)
         .padding(.vertical, Space.sm)
+    }
+
+    private var tagChoiceStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: Space.xs) {
+                ForEach(suggestedTags, id: \.self) { tag in
+                    TagChip(label: tag, displayPrefix: "#", onTap: { applyTag(tag) })
+                }
+            }
+            .padding(.horizontal, IOSMetric.rowHorizontalPadding)
+            .padding(.vertical, Space.sm)
+        }
     }
 
     private var syncPaused: Bool {
@@ -658,7 +716,7 @@ struct HistoryView: View {
 
     private func tapCopy(_ item: ClipboardItem) {
         withAnimation(IOSMotion.quick(reduceMotion)) { pressedItemID = item.id }
-        copyClip(item, plainText: false)
+        copyClip(item)
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(260))
             if pressedItemID == item.id {
@@ -667,11 +725,9 @@ struct HistoryView: View {
         }
     }
 
-    private func copyClip(_ item: ClipboardItem, plainText: Bool) {
+    private func copyClip(_ item: ClipboardItem) {
         Task { @MainActor in
-            let result = plainText
-                ? await store.copyPlainTextToPasteboard(item)
-                : await store.copyToPasteboard(item)
+            let result = await store.copyToPasteboard(item)
             UIAccessibility.post(notification: .announcement, argument: result.announcement)
             if result.succeeded {
                 IOSMotion.lightImpact(enabled: settings.hapticsEnabled)
@@ -806,22 +862,32 @@ struct HistoryView: View {
               syncRuntime?.serverSync?.recoveryKey == nil,
               let clipID = requestedClipID, isHistoryReadable else { return }
         requestedClipID = nil
-        guard let item = visibleItems.first(where: { $0.id == clipID }) else { return }
-        searchDebounceTask?.cancel()
-        query = ""
-        appliedQuery = ""
-        activeTag = nil
-        isSelecting = false
-        selection = []
-        showSettings = false
-        showShare = false
-        spotlightScrollID = item.id
-        withAnimation(IOSMotion.present(reduceMotion)) { openItem = item }
+        guard let item = visibleItems.first(where: { $0.id == clipID }) else {
+            return
+        }
+        leaveBridge.request {
+            searchDebounceTask?.cancel()
+            query = ""
+            appliedQuery = ""
+            activeTag = nil
+            isSelecting = false
+            selection = []
+            showSettings = false
+            showShare = false
+            spotlightScrollID = item.id
+            withAnimation(IOSMotion.present(reduceMotion)) { openItem = item }
+        }
+    }
+
+    private func reveal(_ item: ClipboardItem) {
+        IOSMotion.selectionFeedback(enabled: settings.hapticsEnabled)
+        leaveBridge.request {
+            withAnimation(IOSMotion.present(reduceMotion)) { openItem = item }
+        }
     }
 
     private func open(_ item: ClipboardItem) {
-        IOSMotion.selectionFeedback(enabled: settings.hapticsEnabled)
-        withAnimation(IOSMotion.present(reduceMotion)) { openItem = item }
+        reveal(item)
     }
 
     private func enterSelection() {

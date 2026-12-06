@@ -12,8 +12,8 @@ Ask questions about using Yank in
 To report a bug, open a [new GitHub issue](https://github.com/koksalmehmet/yank/issues/new).
 Include:
 
-- whether you are using macOS, iPhone, or iPad;
-- the Yank version and operating-system version;
+- which platform you are using (macOS, iPhone, iPad, Windows, Android, Linux, or the web client);
+- the Yank version and operating-system version, or your browser name, version, and web client host or release tag when using the web client;
 - which sync route you use, if the problem is about sync;
 - what you expected to happen and what happened instead; and
 - concise steps that reproduce the problem.
@@ -44,6 +44,16 @@ details, pairing codes, recovery keys, enrolment tokens, or other sensitive data
   Account. Sync is optional and off by default.
 - **Use your own server:** Choose **Your server** in Sync settings. See the
   [server guide](server/README.md) for setup and pairing.
+
+## Web client help
+
+- **Check server and origin settings:** The web client runs on its own hostname separate from
+  `yank-sync`, and the server must allow the web client's origin in `YANK_SYNC_WEB_ORIGINS`. See
+  [Web client hosting](server/README.md#web-client-hosting) in the server guide.
+- **Check sign-in, passkeys, and headers:** Passkeys require HTTPS (or loopback HTTP) and belong
+  to the web client's exact hostname, and reloading clears the in-memory session. Verify hosted
+  files and security headers with the steps in
+  [Release trust and verification](web/README.md#release-trust-and-verification).
 
 ## Privacy and security
 

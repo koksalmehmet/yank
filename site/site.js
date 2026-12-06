@@ -4,10 +4,14 @@ const TOAST_MS = 1400;
 const MENU_CLOSE_MS = 140;
 
 const primary = document.querySelector(".primary");
-const toggle = document.querySelector(".more");
-const menu = document.querySelector(".menu");
+const disclosure = document.querySelector(".platforms");
+const toggle = disclosure.querySelector(".more");
+const menu = disclosure.querySelector(".menu");
 const menuList = menu.querySelector("ul");
+const footer = document.querySelector(".bottom");
 const options = [...menu.querySelectorAll("a")];
+
+disclosure.classList.add("enhanced");
 
 function detectPlatform() {
   const ua = navigator.userAgent;
@@ -15,7 +19,8 @@ function detectPlatform() {
   if (/Android/.test(ua)) return "android";
   if (/Windows/.test(ua)) return "windows";
   if (/Macintosh/.test(ua)) return "mac";
-  if (/Linux|CrOS/.test(ua)) return "linux";
+  if (/CrOS/.test(ua)) return "web";
+  if (/Linux/.test(ua)) return "linux";
   return "web";
 }
 
@@ -35,35 +40,63 @@ function highlight(option) {
   menuList.style.setProperty("--h", `${option.offsetHeight}px`);
 }
 
+function positionMenu() {
+  menu.style.removeProperty("--menu-space");
+  const gap = parseFloat(getComputedStyle(menu).getPropertyValue("--s2"));
+  const button = toggle.getBoundingClientRect();
+  const footerTop = footer.getBoundingClientRect().top;
+  const below = Math.min(window.innerHeight, footerTop) - button.bottom - gap;
+  const above = button.top - gap;
+  const opensAbove = menu.offsetHeight > below && above > below;
+  menu.classList.toggle("above", opensAbove);
+  menu.style.setProperty("--menu-space", `${opensAbove ? above : below}px`);
+}
+
 let closeTimer = 0;
+let openFrame = 0;
+let closing = false;
+
 function openMenu(focusFirst) {
   window.clearTimeout(closeTimer);
-  menu.hidden = false;
+  window.cancelAnimationFrame(openFrame);
+  closeTimer = 0;
+  closing = false;
+  disclosure.open = true;
   menu.inert = false;
-  toggle.setAttribute("aria-expanded", "true");
-  requestAnimationFrame(() => {
+  positionMenu();
+  openFrame = requestAnimationFrame(() => {
+    openFrame = 0;
     menu.classList.add("open");
     menuList.classList.add("ready");
   });
-  if (focusFirst) shown[0].focus();
+  if (focusFirst && shown[0]) shown[0].focus();
 }
 
 function closeMenu(returnFocus) {
-  if (toggle.getAttribute("aria-expanded") !== "true") return;
+  if (!disclosure.open || closing) return;
+  closing = true;
+  window.cancelAnimationFrame(openFrame);
+  openFrame = 0;
   window.clearTimeout(closeTimer);
   menu.inert = true;
   menu.classList.remove("open");
-  toggle.setAttribute("aria-expanded", "false");
   highlight(null);
   closeTimer = window.setTimeout(() => {
-    menu.hidden = true;
+    closeTimer = 0;
+    closing = false;
+    disclosure.open = false;
     menuList.classList.remove("ready");
   }, MENU_CLOSE_MS);
   if (returnFocus) toggle.focus();
 }
 
+window.addEventListener("resize", () => {
+  if (disclosure.open && !closing) positionMenu();
+});
+
 toggle.addEventListener("click", (event) => {
-  if (toggle.getAttribute("aria-expanded") === "true") closeMenu(false);
+  event.preventDefault();
+  if (disclosure.open && !closing) closeMenu(false);
   else openMenu(event.detail === 0);
 });
 toggle.addEventListener("keydown", (event) => {
@@ -78,7 +111,7 @@ menu.addEventListener("focusout", (event) => {
   if (!menu.contains(event.relatedTarget)) highlight(null);
 });
 document.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape" || toggle.getAttribute("aria-expanded") !== "true") return;
+  if (event.key !== "Escape" || !disclosure.open || closing) return;
   event.preventDefault();
   closeMenu(true);
 });

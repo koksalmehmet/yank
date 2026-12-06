@@ -88,6 +88,22 @@ export class GrantService {
     return loadGrant(normalizeServerAddress(origin));
   }
 
+  seenAccessToken(origin: string, grantId: string): string | null {
+    const seen = this.seen.get(normalizeServerAddress(origin));
+    if (!seen || seen.grantId !== grantId) {
+      return null;
+    }
+    return seen.accessToken;
+  }
+
+  async refreshDetachedAccessToken(origin: string, stored: StoredGrant): Promise<string> {
+    const grant = await this.refresh(origin, normalizeServerAddress(origin), stored, false);
+    if (grant.grantId !== stored.grantId) {
+      throw new ApiError(200, 'bad-response');
+    }
+    return grant.accessToken;
+  }
+
   async discard(origin: string, grantId: string): Promise<void> {
     const address = normalizeServerAddress(origin);
     await withLock(grantLock(address), async () => {
@@ -265,7 +281,7 @@ export class GrantService {
     return grant;
   }
 
-  private async refresh(origin: string, address: string, stored: StoredGrant): Promise<StoredGrant> {
+  private async refresh(origin: string, address: string, stored: StoredGrant, persist = true): Promise<StoredGrant> {
     const response = await this.postForm(
       origin,
       '/v1/oauth/token',
@@ -286,7 +302,9 @@ export class GrantService {
       expiresAt: expiry(issued.expiresIn),
       grantId: issued.grantId,
     };
-    await this.writeGrant(address, grant);
+    if (persist) {
+      await this.writeGrant(address, grant);
+    }
     return grant;
   }
 

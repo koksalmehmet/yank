@@ -128,13 +128,28 @@ extension ClipboardStore {
 
     /// Skip unchanged assignments so echoes of local pushes do not redraw the history or write to disk.
     private func applyReconciledInMemory(_ canonical: [ClipboardItem]) -> ReconcileOutcome {
-        let result = SyncReconcile.apply(
+        var result = SyncReconcile.apply(
             canonical: canonical,
             replacing: items,
             historyLimit: maxItems,
             retentionMinutes: isRetentionHeldForSettings ? 0 : captureSettings.retentionMinutes,
             now: Date()
         )
+        let kept = retainingPendingUndo(result.visibleItems, from: SyncReconcile.split(canonical).visible)
+        if kept.count != result.visibleItems.count {
+            let previousIDs = Set(result.visibleItems.map(\.id))
+            let restored = kept.filter { !previousIDs.contains($0.id) }
+            let restoredIDs = Set(restored.map(\.id))
+            let restoredReferences = Set(restored.flatMap { ClipboardBlobCleanup.references(in: $0) })
+            let expiredRestored = restored.reduce(into: 0) { count, item in
+                if result.tombstones[item.id] != nil { count += 1 }
+            }
+            result.visibleItems = kept
+            result.tombstones = result.tombstones.filter { !restoredIDs.contains($0.key) }
+            result.blobReferencesToDelete.removeAll { restoredReferences.contains($0) }
+            result.expiredVisibleCount = max(0, result.expiredVisibleCount - expiredRestored)
+            result.cappedVisibleCount = max(0, result.cappedVisibleCount - (restored.count - expiredRestored))
+        }
         let changed = SyncReconcile.changesPersistedState(result, items: items, tombstones: tombstones)
         guard changed else { return ReconcileOutcome(changed: false, expiredVisibleCount: 0) }
         if result.cappedVisibleCount > 0 {

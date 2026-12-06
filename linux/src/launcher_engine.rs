@@ -101,6 +101,7 @@ pub enum LauncherAction {
 
 #[derive(Debug, Clone)]
 pub enum RowIcon {
+    None,
     Gio(gio::Icon),
     Named(String),
     ColorSwatch(String),
@@ -362,7 +363,7 @@ fn build_unified_search_results(
                 group: ResultGroup::Settings,
                 title: entry.title.to_string(),
                 secondary: format!("Yank setting · {}", entry.page.title()),
-                icon: RowIcon::Named("emblem-system-symbolic".to_string()),
+                icon: RowIcon::Named(entry.page.icon_name().to_string()),
                 action: LauncherAction::OpenPreference { page: entry.page },
                 score,
                 primary_verb: "Open",
@@ -402,7 +403,10 @@ fn build_unified_search_results(
     }
 
     let encoded_query = url_encode(query);
-    let url = settings.web_search_url.replace("%s", &encoded_query);
+    let url = settings
+        .web_search_url
+        .replace("{query}", &encoded_query)
+        .replace("%s", &encoded_query);
     out.push(LauncherItem {
         item_key: format!("web:{query}"),
         group: ResultGroup::WebSearch,
@@ -436,7 +440,9 @@ fn build_snippet_results(
             if score > 0 {
                 let key = format!("snippet:{}", s.id);
                 let pinned = usage.get(key.as_str()).map(|u| u.pinned).unwrap_or(false);
-                Some(snippet_to_item(s, ResultGroup::Snippets, score, pinned))
+                let mut item = snippet_to_item(s, ResultGroup::Snippets, score, pinned);
+                item.icon = RowIcon::None;
+                Some(item)
             } else {
                 None
             }

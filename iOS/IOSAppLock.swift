@@ -50,6 +50,16 @@ final class IOSAppLock {
         }
     }
 
+    func deviceAuthenticationIsAvailable() -> Bool {
+        var error: NSError?
+        let context = LAContext()
+        let available = context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error)
+        if !available, let error {
+            Log.app.warning("Lock Yank is unavailable. code=\(error.code, privacy: .public)")
+        }
+        return available
+    }
+
     func configure(enabled: Bool, timeout: AppLockTimeout) {
         self.isEnabled = enabled
         self.timeout = timeout
@@ -434,10 +444,7 @@ struct IOSAppLockRevealModifier: ViewModifier {
             .onChange(of: unlockSequence) { _, _ in
                 if reduceMotion {
                     blurRadius = 0
-                    contentOpacity = IOSAppLockMotion.unlockInitialOpacity
-                    withAnimation(.easeOut(duration: MotionDuration.instant)) {
-                        contentOpacity = 1
-                    }
+                    contentOpacity = 1
                 } else {
                     blurRadius = IOSAppLockMotion.unlockBlurRadius
                     contentOpacity = IOSAppLockMotion.unlockInitialOpacity

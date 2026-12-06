@@ -7,8 +7,11 @@ use crate::launcher_engine::{
     DesktopAppEntry, LauncherAction, LauncherItem, PrefixMode, ResultGroup, RowIcon,
     load_desktop_apps, query_launcher,
 };
-use crate::theme::animations_enabled;
-use crate::ui::{brand_glyph_widget, color_swatch_widget, flash_key_caps, key_cap_group};
+use crate::theme::{animations_enabled, motion};
+use crate::ui::{
+    brand_glyph_widget, clamped_window_width, color_swatch_widget, flash_key_caps,
+    focused_widget_is_button, key_cap_group,
+};
 use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -20,8 +23,9 @@ use std::rc::Rc;
 const LAUNCHER_WIDTH: i32 = 680;
 const LAUNCHER_FOLDED_HEIGHT: i32 = 56;
 const RESULTS_MAX_HEIGHT: i32 = 380;
-const UNFOLD_DURATION_MS: u32 = 180;
+const UNFOLD_DURATION_MS: u32 = motion::STATE_MS;
 const TOAST_TIMEOUT_SECONDS: u32 = 4;
+const UNDO_TOAST_TIMEOUT_SECONDS: u32 = 10;
 
 #[derive(Clone)]
 pub struct LauncherWindow {
@@ -31,10 +35,12 @@ pub struct LauncherWindow {
     entry: gtk4::Entry,
     prefix_pill: gtk4::Label,
     revealer: gtk4::Revealer,
+    scrolled: gtk4::ScrolledWindow,
     list_box: gtk4::ListBox,
     primary_verb_label: gtk4::Label,
     enter_caps: gtk4::Box,
     actions_caps: gtk4::Box,
+    panel_width: i32,
     active_popover: Rc<RefCell<Option<gtk4::Popover>>>,
     unfolded: Rc<Cell<bool>>,
     items: Rc<RefCell<Vec<LauncherItem>>>,
@@ -45,22 +51,24 @@ pub struct LauncherWindow {
 
 impl LauncherWindow {
     pub fn new(app: &adw::Application, ctx: AppContext) -> Self {
+        let panel_width = clamped_window_width(LAUNCHER_WIDTH);
         let window = adw::ApplicationWindow::builder()
             .application(app)
             .title("Yank")
             .decorated(false)
             .resizable(false)
-            .default_width(LAUNCHER_WIDTH)
+            .default_width(panel_width)
             .default_height(LAUNCHER_FOLDED_HEIGHT)
             .hide_on_close(true)
             .build();
         window.add_css_class("yank-floating");
+        window.add_css_class("yank-launcher-window");
 
         let toast_overlay = adw::ToastOverlay::new();
 
         let panel = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         panel.add_css_class("yank-panel");
-        panel.set_width_request(LAUNCHER_WIDTH);
+        panel.set_width_request(panel_width);
 
         let search_bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
         search_bar.add_css_class("yank-search-bar");
@@ -111,7 +119,7 @@ impl LauncherWindow {
             .build();
         body.append(&scrolled);
 
-        let footer = gtk4::Box::new(gtk4::Orientation::Horizontal, 14);
+        let footer = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
         footer.add_css_class("yank-footer");
         let spacer = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
@@ -145,10 +153,12 @@ impl LauncherWindow {
             entry,
             prefix_pill,
             revealer,
+            scrolled,
             list_box,
             primary_verb_label,
             enter_caps,
             actions_caps,
+            panel_width,
             active_popover: Rc::new(RefCell::new(None)),
             unfolded: Rc::new(Cell::new(false)),
             items: Rc::new(RefCell::new(Vec::new())),
@@ -183,7 +193,11 @@ impl LauncherWindow {
 
     pub fn show_toast(&self, title: &str, undo_action: Option<Box<dyn Fn()>>) {
         let toast = adw::Toast::new(title);
-        toast.set_timeout(TOAST_TIMEOUT_SECONDS);
+        toast.set_timeout(if undo_action.is_some() {
+            UNDO_TOAST_TIMEOUT_SECONDS
+        } else {
+            TOAST_TIMEOUT_SECONDS
+        });
         if let Some(cb) = undo_action {
             toast.set_button_label(Some("Undo"));
             toast.connect_button_clicked(move |_| cb());
@@ -209,17 +223,17 @@ impl LauncherWindow {
             self.rebuild_results();
             self.revealer.set_visible(true);
             self.revealer.set_reveal_child(true);
-            self.window.set_size_request(LAUNCHER_WIDTH, -1);
-            self.window.set_default_size(LAUNCHER_WIDTH, -1);
+            self.window.set_size_request(self.panel_width, -1);
+            self.window.set_default_size(self.panel_width, -1);
         } else {
             self.search_bar.remove_css_class("unfolded");
             self.revealer.set_reveal_child(false);
             self.revealer.set_visible(false);
             self.prefix_pill.set_visible(false);
             self.window
-                .set_size_request(LAUNCHER_WIDTH, LAUNCHER_FOLDED_HEIGHT);
+                .set_size_request(self.panel_width, LAUNCHER_FOLDED_HEIGHT);
             self.window
-                .set_default_size(LAUNCHER_WIDTH, LAUNCHER_FOLDED_HEIGHT);
+                .set_default_size(self.panel_width, LAUNCHER_FOLDED_HEIGHT);
         }
     }
 
@@ -278,6 +292,7 @@ impl LauncherWindow {
         let this = self.clone();
         key_ctrl.connect_key_pressed(move |_, key, _code, state| {
             let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
+            let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
 
             if key == gdk::Key::Escape {
                 return this.handle_escape();
@@ -295,6 +310,31 @@ impl LauncherWindow {
             if ctrl && key == gdk::Key::comma {
                 this.ctx.run_command(CommandId::OpenPreferences);
                 return glib::Propagation::Stop;
+            }
+
+            if ctrl && shift && (key == gdk::Key::c || key == gdk::Key::C) {
+                if this.unfolded.get()
+                    && let Some(item_idx) = this.selected_item_index()
+                    && let Some(item) = this.items.borrow().get(item_idx).cloned()
+                    && let LauncherAction::OpenFile { path } = item.action
+                {
+                    let path_str = path.display().to_string();
+                    if this.ctx.clipboard.copy_text(&path_str) {
+                        this.show_toast("Copied", None);
+                    } else {
+                        this.show_toast("Could not copy path", None);
+                    }
+                    return glib::Propagation::Stop;
+                }
+            }
+
+            if ctrl && shift && (key == gdk::Key::p || key == gdk::Key::P) {
+                if this.unfolded.get()
+                    && let Some(item_idx) = this.selected_item_index()
+                {
+                    this.toggle_pin_item(item_idx);
+                    return glib::Propagation::Stop;
+                }
             }
 
             if ctrl && let Some(num) = digit_from_key(key) {
@@ -329,11 +369,25 @@ impl LauncherWindow {
                     }
                 }
                 gdk::Key::Return | gdk::Key::KP_Enter => {
+                    if focused_widget_is_button(&this.window) {
+                        return glib::Propagation::Proceed;
+                    }
                     flash_key_caps(&this.enter_caps);
                     if !this.unfolded.get() {
                         this.set_unfolded(true);
                     }
                     if let Some(item_idx) = this.selected_item_index() {
+                        if shift
+                            && let Some(item) = this.items.borrow().get(item_idx).cloned()
+                            && let LauncherAction::PasteClip { text: Some(text), .. } = item.action
+                        {
+                            if this.ctx.clipboard.copy_text(&text) {
+                                this.show_toast("Copied as plain text", None);
+                            } else {
+                                this.show_toast("Could not copy clip", None);
+                            }
+                            return glib::Propagation::Stop;
+                        }
                         this.activate_item(item_idx);
                     }
                     glib::Propagation::Stop
@@ -350,20 +404,8 @@ impl LauncherWindow {
             self.entry.grab_focus();
             return glib::Propagation::Stop;
         }
-        let text = self.entry.text();
-        if !text.is_empty() {
-            let selection = self.entry.selection_bounds();
-            let char_len = text.chars().count() as i32;
-            let all_selected = selection == Some((0, char_len));
-            if !all_selected {
-                self.entry.select_region(0, -1);
-            } else {
-                self.entry.set_text("");
-            }
-            return glib::Propagation::Stop;
-        }
-        if self.unfolded.get() {
-            self.set_unfolded(false);
+        if !self.entry.text().is_empty() {
+            self.entry.set_text("");
             return glib::Propagation::Stop;
         }
         self.window.set_visible(false);
@@ -505,9 +547,53 @@ impl LauncherWindow {
         };
         if let Some(row) = self.list_box.row_at_index(selectable[next_pos] as i32) {
             self.list_box.select_row(Some(&row));
-            row.grab_focus();
-            self.entry.grab_focus();
+            self.scroll_row_into_view(&row);
         }
+    }
+
+    fn scroll_row_into_view(&self, row: &gtk4::ListBoxRow) {
+        let Some(bounds) = row.compute_bounds(&self.list_box) else {
+            return;
+        };
+        let adj = self.scrolled.vadjustment();
+        let top = f64::from(bounds.y());
+        let bottom = top + f64::from(bounds.height());
+        let view_top = adj.value();
+        let view_bottom = view_top + adj.page_size();
+        if top < view_top {
+            adj.set_value(top);
+        } else if bottom > view_bottom {
+            adj.set_value((bottom - adj.page_size()).max(0.0));
+        }
+    }
+
+    fn toggle_pin_item(&self, item_idx: usize) {
+        let Some(item) = self.items.borrow().get(item_idx).cloned() else {
+            return;
+        };
+        let result = if let Some(clip_id) = item.item_key.strip_prefix("clip:") {
+            let result = self
+                .ctx
+                .storage
+                .borrow()
+                .set_clip_pinned(clip_id, !item.pinned);
+            self.ctx.wake_sync();
+            self.ctx.schedule_next_prune();
+            result
+        } else {
+            self.ctx
+                .storage
+                .borrow()
+                .toggle_item_pinned(&item.item_key)
+                .map(|_| ())
+        };
+        if let Err(err) = result {
+            eprintln!("yank: could not change the pin: {err}");
+            self.show_toast("Could not change the pin", None);
+            return;
+        }
+        self.rebuild_results();
+        self.show_toast(if item.pinned { "Unpinned" } else { "Pinned" }, None);
     }
 
     fn activate_item(&self, item_idx: usize) {
@@ -542,22 +628,32 @@ impl LauncherWindow {
             LauncherAction::PasteClip { clip_id, text } => {
                 if let Ok(Some(clip)) = self.ctx.storage.borrow().get_clip(&clip_id) {
                     let plain = self.ctx.settings.borrow().paste_plain_by_default;
-                    self.ctx.clipboard.copy_clip(&clip, plain);
-                    self.show_toast("Copied", None);
+                    if self.ctx.clipboard.copy_clip(&clip, plain) {
+                        self.show_toast("Copied", None);
+                    } else {
+                        self.show_toast("Could not copy clip", None);
+                    }
                 } else if let Some(text) = text {
-                    self.ctx.clipboard.copy_text(&text);
-                    self.show_toast("Copied", None);
+                    if self.ctx.clipboard.copy_text(&text) {
+                        self.show_toast("Copied", None);
+                    } else {
+                        self.show_toast("Could not copy clip", None);
+                    }
                 }
             }
             LauncherAction::CopySnippet { content } => {
-                self.ctx.clipboard.copy_text(&content);
-                self.show_toast(&format!("Copied \"{}\"", item.title), None);
+                if self.ctx.clipboard.copy_text(&content) {
+                    self.show_toast("Copied", None);
+                } else {
+                    self.show_toast("Could not copy snippet", None);
+                }
             }
             LauncherAction::CopyText { text, feedback } => {
-                if !text.is_empty() {
-                    self.ctx.clipboard.copy_text(&text);
+                if !text.is_empty() && !self.ctx.clipboard.copy_text(&text) {
+                    self.show_toast("Could not copy", None);
+                } else {
+                    self.show_toast(&feedback, None);
                 }
-                self.show_toast(&feedback, None);
             }
             LauncherAction::RunCommand { command } => {
                 self.ctx.run_command(command);
@@ -661,9 +757,12 @@ impl LauncherWindow {
                     "Copy path".to_string(),
                     &["Ctrl", "Shift", "C"],
                     Box::new(move || {
-                        this.ctx.clipboard.copy_text(&path_str);
+                        let copied = this.ctx.clipboard.copy_text(&path_str);
                         this.close_popover();
-                        this.show_toast(&format!("Copied \"{path_str}\""), None);
+                        this.show_toast(
+                            if copied { "Copied" } else { "Could not copy path" },
+                            None,
+                        );
                     }),
                 ));
             }
@@ -675,9 +774,16 @@ impl LauncherWindow {
                     "Copy as plain text".to_string(),
                     &["Shift", "Enter"],
                     Box::new(move || {
-                        this.ctx.clipboard.copy_text(&text);
+                        let copied = this.ctx.clipboard.copy_text(&text);
                         this.close_popover();
-                        this.show_toast("Copied as plain text", None);
+                        this.show_toast(
+                            if copied {
+                                "Copied as plain text"
+                            } else {
+                                "Could not copy clip"
+                            },
+                            None,
+                        );
                     }),
                 ));
             }
@@ -686,40 +792,38 @@ impl LauncherWindow {
 
         {
             let this = self.clone();
-            let key = item.item_key.clone();
             let pin_label = if item.pinned { "Unpin" } else { "Pin" }.to_string();
             entries.push((
                 "view-pin-symbolic",
                 pin_label,
                 &["Ctrl", "Shift", "P"],
                 Box::new(move || {
-                    if let Some(clip_id) = key.strip_prefix("clip:") {
-                        let _ = this.ctx.storage.borrow().set_clip_pinned(clip_id, !item.pinned);
-                        this.ctx.wake_sync();
-                        this.ctx.schedule_next_prune();
-                    } else {
-                        let _ = this.ctx.storage.borrow().toggle_item_pinned(&key);
-                    }
                     this.close_popover();
-                    this.rebuild_results();
-                    this.show_toast(if item.pinned { "Unpinned" } else { "Pinned" }, None);
+                    this.toggle_pin_item(item_idx);
                 }),
             ));
         }
 
-        {
+        let query = self.entry.text().to_string();
+        if !query.trim().is_empty() {
             let this = self.clone();
             let key = item.item_key.clone();
-            let query = self.entry.text().to_string();
             entries.push((
                 "starred-symbolic",
                 "Keep as top result".to_string(),
                 &[],
                 Box::new(move || {
-                    if !query.trim().is_empty() {
-                        let _ = this.ctx.storage.borrow().set_item_top_hit(&key, query.trim());
-                    }
+                    let saved = this
+                        .ctx
+                        .storage
+                        .borrow()
+                        .set_item_top_hit(&key, query.trim());
                     this.close_popover();
+                    if let Err(err) = saved {
+                        eprintln!("yank: could not save the top result: {err}");
+                        this.show_toast("Could not save as top result", None);
+                        return;
+                    }
                     this.rebuild_results();
                     this.show_toast("Saved as top result", None);
                 }),
@@ -746,8 +850,8 @@ impl LauncherWindow {
                     let row = gtk4::ListBoxRow::new();
                     row.set_widget_name(&label.to_ascii_lowercase());
                     let bx = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-                    bx.set_margin_top(5);
-                    bx.set_margin_bottom(5);
+                    bx.set_margin_top(6);
+                    bx.set_margin_bottom(6);
                     bx.set_margin_start(6);
                     bx.set_margin_end(6);
                     let img = gtk4::Image::from_icon_name(icon);
@@ -815,12 +919,13 @@ impl LauncherWindow {
 fn build_launcher_row(item: &LauncherItem, index: usize, show_pinned_shortcut: bool) -> gtk4::ListBoxRow {
     let row = gtk4::ListBoxRow::new();
     row.add_css_class("yank-launcher-row");
-    let bx = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+    let bx = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     bx.set_valign(gtk4::Align::Center);
     bx.set_margin_start(4);
     bx.set_margin_end(4);
 
     match &item.icon {
+        RowIcon::None => {}
         RowIcon::Gio(gicon) => {
             let img = gtk4::Image::from_gicon(gicon);
             img.set_pixel_size(22);

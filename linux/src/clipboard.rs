@@ -574,12 +574,63 @@ impl ClipboardMonitor {
         self.notify(&clip);
     }
 
-    pub fn copy_text(&self, text: &str) {
+    pub fn copy_text(&self, text: &str) -> bool {
         let Some(display) = gdk::Display::default() else {
-            return;
+            return false;
         };
         self.inner.borrow_mut().last_written_text = Some(text.to_string());
         display.clipboard().set_text(text);
+        true
+    }
+
+    pub fn copy_sensitive_text(&self, text: &str) -> bool {
+        let Some(display) = gdk::Display::default() else {
+            return false;
+        };
+        let text_provider = gdk::ContentProvider::for_value(&text.to_value());
+        let hint_provider = gdk::ContentProvider::for_bytes(
+            KDE_PASSWORD_HINT_MIME,
+            &glib::Bytes::from_static(b"secret"),
+        );
+        let provider = gdk::ContentProvider::new_union(&[text_provider, hint_provider]);
+        let previous = self
+            .inner
+            .borrow_mut()
+            .last_written_text
+            .replace(text.to_string());
+        if let Err(err) = display.clipboard().set_content(Some(&provider)) {
+            self.inner.borrow_mut().last_written_text = previous;
+            eprintln!("yank: could not set sensitive clipboard content: {err}");
+            return false;
+        }
+        true
+    }
+
+    pub fn can_auto_paste(&self) -> bool {
+        let Some(display) = gdk::Display::default() else {
+            return false;
+        };
+        if display.backend().is_wayland() {
+            command_available("wtype")
+        } else {
+            command_available("xdotool")
+        }
+    }
+
+    pub fn send_paste_keystroke(&self) -> bool {
+        let Some(display) = gdk::Display::default() else {
+            return false;
+        };
+        let status = if display.backend().is_wayland() {
+            std::process::Command::new("wtype")
+                .args(["-M", "ctrl", "-k", "v", "-m", "ctrl"])
+                .status()
+        } else {
+            std::process::Command::new("xdotool")
+                .args(["key", "--clearmodifiers", "ctrl+v"])
+                .status()
+        };
+        matches!(status, Ok(s) if s.success())
     }
 
     pub fn copy_clip(&self, clip: &ClipItem, plain_text_only: bool) -> bool {
@@ -615,6 +666,19 @@ impl ClipboardMonitor {
             listener(clip);
         }
     }
+}
+
+fn command_available(name: &str) -> bool {
+    let Some(paths) = std::env::var_os("PATH") else {
+        return false;
+    };
+    for dir in std::env::split_paths(&paths) {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return true;
+        }
+    }
+    false
 }
 
 fn image_fingerprint(bytes: &[u8]) -> Vec<u8> {

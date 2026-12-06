@@ -6,6 +6,39 @@ use gtk4::gdk;
 use libadwaita as adw;
 use std::cell::RefCell;
 
+pub mod space {
+    pub const XXS: i32 = 2;
+    pub const XS: i32 = 4;
+    pub const SM: i32 = 6;
+    pub const MD: i32 = 8;
+    pub const LG: i32 = 12;
+    pub const XL: i32 = 16;
+}
+
+pub mod radius {
+    pub const XS: i32 = 4;
+    pub const SM: i32 = 6;
+    pub const MD: i32 = 9;
+    pub const LG: i32 = 13;
+    pub const WINDOW: i32 = 18;
+    pub const LAUNCHER_WINDOW: i32 = 24;
+}
+
+pub mod motion {
+    pub const INSTANT_MS: u32 = 100;
+    pub const QUICK_MS: u32 = 140;
+    pub const STATE_MS: u32 = 200;
+}
+
+mod type_scale {
+    pub const CAPTION: &str = "0.6875rem";
+    pub const CONTROL: &str = "0.75rem";
+    pub const BODY: &str = "0.8125rem";
+    pub const INPUT: &str = "0.875rem";
+    pub const STAT: &str = "1.25rem";
+    pub const DISPLAY: &str = "1.5rem";
+}
+
 thread_local! {
     static ACTIVE_CSS: RefCell<Option<gtk4::CssProvider>> = const { RefCell::new(None) };
 }
@@ -56,27 +89,21 @@ fn install_css(accent: AccentChoice, is_dark: bool, animated: bool) {
     let (r, g, b) = accent.rgb();
     let accent_bg = accent.hex();
     let accent_color = if is_dark {
-        accent.hex()
+        accent.dark_ink_hex()
     } else {
         accent.light_ink_hex()
     };
-    let accent_fg = if matches!(accent, AccentChoice::Amber) {
-        "#1A1916"
-    } else {
-        "#FFFFFF"
-    };
-    let panel_bg = if is_dark { "#1E1D1B" } else { "#FAF7F2" };
+    let accent_fg = accent.on_accent_hex();
+    let panel_bg = if is_dark { "#1A1916" } else { "#F6F2EC" };
     let panel_border = if is_dark {
         "rgba(255, 255, 255, 0.12)"
     } else {
         "rgba(26, 25, 22, 0.12)"
     };
-    let rule = if is_dark {
-        "rgba(255, 255, 255, 0.10)"
-    } else {
-        "rgba(26, 25, 22, 0.10)"
-    };
-    let secondary = if is_dark { "#A8A197" } else { "#6E665A" };
+    let rule = if is_dark { "#33302B" } else { "#E7E0D5" };
+    let secondary = if is_dark { "#9C948A" } else { "#6E665A" };
+    let secondary_selected = if is_dark { "#BDB5AB" } else { "#5C554B" };
+    let danger = if is_dark { "#FF6B5A" } else { "#C2371F" };
     let kbd_bg = if is_dark {
         "rgba(255, 255, 255, 0.09)"
     } else {
@@ -87,27 +114,40 @@ fn install_css(accent: AccentChoice, is_dark: bool, animated: bool) {
     } else {
         "rgba(26, 25, 22, 0.16)"
     };
-    let selection_bg = format!("rgba({r}, {g}, {b}, 0.24)");
+    let selection_bg = format!("rgba({r}, {g}, {b}, 0.22)");
     let transition_row = if animated {
-        "background-color 140ms ease, transform 180ms cubic-bezier(0.2, 0.9, 0.3, 1), opacity 160ms ease"
+        format!("background-color {}ms ease", motion::QUICK_MS)
     } else {
-        "none"
+        "none".to_string()
     };
     let transition_kbd = if animated {
-        "transform 90ms ease, background-color 120ms ease"
+        format!(
+            "transform {}ms ease, background-color {}ms ease",
+            motion::INSTANT_MS,
+            motion::QUICK_MS
+        )
     } else {
-        "none"
+        "none".to_string()
     };
-    let row_enter_anim = if animated {
-        "@keyframes yank-row-slide { from { opacity: 0.0; transform: translateY(4px); } to { opacity: 1.0; transform: translateY(0px); } }"
-    } else {
-        ""
-    };
-    let row_anim_rule = if animated {
-        "animation: yank-row-slide 170ms cubic-bezier(0.2, 0.9, 0.3, 1);"
-    } else {
-        ""
-    };
+
+    let s_xxs = space::XXS;
+    let s_xs = space::XS;
+    let s_sm = space::SM;
+    let s_md = space::MD;
+    let s_lg = space::LG;
+    let s_xl = space::XL;
+    let r_xs = radius::XS;
+    let r_sm = radius::SM;
+    let r_md = radius::MD;
+    let r_lg = radius::LG;
+    let r_win = radius::WINDOW;
+    let r_launcher = radius::LAUNCHER_WINDOW;
+    let t_caption = type_scale::CAPTION;
+    let t_control = type_scale::CONTROL;
+    let t_body = type_scale::BODY;
+    let t_input = type_scale::INPUT;
+    let t_stat = type_scale::STAT;
+    let t_display = type_scale::DISPLAY;
 
     let css = format!(
         r#"
@@ -117,44 +157,52 @@ fn install_css(accent: AccentChoice, is_dark: bool, animated: bool) {
   --accent-fg-color: {accent_fg};
 }}
 
-{row_enter_anim}
-
 window.yank-floating {{
   background-color: {panel_bg};
   border: 1px solid {panel_border};
-  border-radius: 14px;
+  border-radius: {r_win}px;
   min-height: 0px;
+}}
+
+window.yank-floating.yank-launcher-window {{
+  border-radius: {r_launcher}px;
 }}
 
 .yank-panel {{
   background-color: {panel_bg};
-  border-radius: 14px;
+  border-radius: {r_launcher}px;
 }}
 
 .yank-clipboard-panel {{
   background-color: {panel_bg};
-  border-radius: 13px;
+  border-radius: {r_win}px;
 }}
 
 .yank-preview-pane {{
   background-color: {panel_bg};
   border: 1px solid {panel_border};
-  border-radius: 13px;
-  padding: 14px;
+  border-radius: {r_lg}px;
+  padding: {s_xl}px;
 }}
 
 .yank-search-bar {{
   min-height: 52px;
-  padding: 0 16px;
+  padding: 0 {s_xl}px;
 }}
 
 .yank-search-bar.unfolded {{
   border-bottom: 1px solid {rule};
 }}
 
+.yank-search-bar:focus-within,
+.yank-filter-bar:focus-within {{
+  outline: 2px solid {accent_color};
+  outline-offset: -2px;
+}}
+
 .yank-filter-bar {{
-  min-height: 38px;
-  padding: 4px 12px;
+  min-height: 40px;
+  padding: {s_xs}px {s_lg}px;
   border-bottom: 1px solid {rule};
 }}
 
@@ -163,7 +211,7 @@ entry.yank-search-entry {{
   border: none;
   box-shadow: none;
   outline: none;
-  font-size: 22px;
+  font-size: {t_stat};
   font-weight: 400;
   padding: 0;
   min-height: 44px;
@@ -174,38 +222,43 @@ entry.yank-filter-entry {{
   border: none;
   box-shadow: none;
   outline: none;
-  font-size: 13px;
+  font-size: {t_body};
   padding: 0;
-  min-height: 30px;
+  min-height: 32px;
+}}
+
+.yank-action-popover entry.yank-filter-entry:focus-within {{
+  outline: 2px solid {accent_color};
+  outline-offset: 2px;
+  border-radius: {r_sm}px;
 }}
 
 .yank-prefix-pill {{
-  background-color: {selection_bg};
-  color: {accent_color};
-  border-radius: 6px;
-  padding: 2px 8px;
-  font-size: 12px;
+  background-color: {accent_bg};
+  color: {accent_fg};
+  border-radius: {r_sm}px;
+  padding: {s_xxs}px {s_md}px;
+  font-size: {t_control};
   font-weight: 600;
 }}
 
 .yank-section-title {{
   color: {secondary};
-  font-size: 11px;
+  font-size: {t_caption};
   font-weight: 600;
-  padding: 6px 10px 2px 10px;
+  padding: {s_sm}px {s_md}px {s_xxs}px {s_md}px;
 }}
 
 list.yank-list {{
   background: transparent;
-  padding: 6px 8px;
+  padding: {s_sm}px {s_md}px;
 }}
 
 list.yank-list > row {{
-  border-radius: 9px;
-  padding: 0 8px;
-  margin: 1px 0;
+  border-radius: {r_md}px;
+  padding: 0 {s_md}px;
+  margin: {s_xxs}px 0;
   transition: {transition_row};
-  {row_anim_rule}
 }}
 
 list.yank-list > row.yank-launcher-row {{
@@ -222,42 +275,47 @@ list.yank-list > row:selected {{
 }}
 
 list.yank-list > row:selected label.yank-row-secondary {{
-  color: {secondary};
+  color: {secondary_selected};
 }}
 
 .yank-row-title {{
-  font-size: 14px;
+  font-size: {t_input};
 }}
 
 .yank-clip-title {{
-  font-size: 13px;
+  font-size: {t_body};
 }}
 
 .yank-row-secondary {{
   color: {secondary};
-  font-size: 12px;
+  font-size: {t_control};
+}}
+
+.yank-inline-error {{
+  color: {danger};
+  font-size: {t_control};
 }}
 
 .yank-divider {{
   background-color: {rule};
   min-height: 1px;
-  margin: 4px 8px;
+  margin: {s_xs}px {s_md}px;
 }}
 
 .yank-footer {{
   min-height: 34px;
-  padding: 4px 14px;
+  padding: {s_xs}px {s_xl}px;
   border-top: 1px solid {rule};
   color: {secondary};
-  font-size: 12px;
+  font-size: {t_control};
 }}
 
 .yank-kbd {{
   background-color: {kbd_bg};
   border: 1px solid {kbd_border};
-  border-radius: 5px;
-  padding: 1px 6px;
-  font-size: 11px;
+  border-radius: {r_xs}px;
+  padding: {s_xxs}px {s_sm}px;
+  font-size: {t_caption};
   font-weight: 500;
   min-height: 18px;
   transition: {transition_kbd};
@@ -266,26 +324,26 @@ list.yank-list > row:selected label.yank-row-secondary {{
 .yank-kbd.pressed {{
   transform: translateY(1px) scale(0.95);
   background-color: {selection_bg};
-  border-color: {accent_bg};
+  border-color: {accent_color};
 }}
 
 .yank-swatch {{
-  border-radius: 5px;
+  border-radius: {r_sm}px;
   border: 1px solid {panel_border};
 }}
 
 .yank-wordmark {{
   font-family: "Noto Serif", "Nimbus Roman", Georgia, serif;
-  font-size: 28px;
-  font-weight: 700;
+  font-size: {t_display};
+  font-weight: 600;
   letter-spacing: -0.02em;
 }}
 
 .yank-wordmark-dot {{
   font-family: "Noto Serif", "Nimbus Roman", Georgia, serif;
-  font-size: 28px;
-  font-weight: 700;
-  color: {accent_bg};
+  font-size: {t_display};
+  font-weight: 600;
+  color: {accent_color};
 }}
 
 .yank-accent-swatch {{
@@ -296,6 +354,12 @@ list.yank-list > row:selected label.yank-row-secondary {{
   border: 2px solid transparent;
 }}
 
+.yank-accent-swatch:focus-visible {{
+  outline: 2px solid {accent_color};
+  outline-offset: 2px;
+}}
+
+.yank-accent-swatch:checked,
 .yank-accent-swatch.active {{
   border-color: {accent_color};
   box-shadow: 0 0 0 2px {panel_bg} inset;
@@ -303,18 +367,18 @@ list.yank-list > row:selected label.yank-row-secondary {{
 
 .yank-code-mono {{
   font-family: monospace;
-  font-size: 14px;
+  font-size: {t_input};
   font-weight: 600;
   letter-spacing: 0.04em;
 }}
 
 .yank-action-popover contents {{
-  padding: 6px;
-  border-radius: 13px;
+  padding: {s_sm}px;
+  border-radius: {r_lg}px;
 }}
 
 .yank-destructive {{
-  color: @error_color;
+  color: {danger};
 }}
 
 button.yank-primary-btn {{
@@ -323,14 +387,30 @@ button.yank-primary-btn {{
   font-weight: 600;
 }}
 
-button.yank-accent-amber {{ background-color: #FBBF24; }}
-button.yank-accent-coral {{ background-color: #F97316; }}
-button.yank-accent-rose {{ background-color: #E11D48; }}
-button.yank-accent-violet {{ background-color: #8B5CF6; }}
-button.yank-accent-cobalt {{ background-color: #3B82F6; }}
-button.yank-accent-teal {{ background-color: #14B8A6; }}
-button.yank-accent-forest {{ background-color: #22C55E; }}
-button.yank-accent-slate {{ background-color: #64748B; }}
+button.yank-hold-btn {{
+  padding: 0;
+  min-height: 36px;
+  min-width: 128px;
+  border-radius: {r_md}px;
+  overflow: hidden;
+}}
+
+button.yank-accent-amber,
+togglebutton.yank-accent-amber {{ background-color: #FBBF24; }}
+button.yank-accent-terracotta,
+togglebutton.yank-accent-terracotta {{ background-color: #E2683C; }}
+button.yank-accent-rose,
+togglebutton.yank-accent-rose {{ background-color: #F43F5E; }}
+button.yank-accent-plum,
+togglebutton.yank-accent-plum {{ background-color: #A855F7; }}
+button.yank-accent-indigo,
+togglebutton.yank-accent-indigo {{ background-color: #6366F1; }}
+button.yank-accent-teal,
+togglebutton.yank-accent-teal {{ background-color: #14B8A6; }}
+button.yank-accent-forest,
+togglebutton.yank-accent-forest {{ background-color: #22A06B; }}
+button.yank-accent-graphite,
+togglebutton.yank-accent-graphite {{ background-color: #64748B; }}
 "#
     );
 

@@ -130,7 +130,8 @@ final class HubController: NSObject {
             tooltipParts.headline, capturePaused ? "Capture is paused" : nil,
             footer.updateAttention(), shortcutProblem ? "Keyboard shortcut unavailable" : nil,
             syncAttentionShown ? tooltipParts.syncProblem : nil,
-            showsFirstRunMenuHint ? "Click for Open Yank and Clipboard History" : tooltipParts.hint
+            showsFirstRunMenuHint ? "Click for Open Yank and clipboard history" : tooltipParts.hint,
+            capturePaused ? "Option-click to resume capture" : "Option-click to pause capture"
         ]
         statusItem.button?.toolTip = lines.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
     }
@@ -148,7 +149,7 @@ final class HubController: NSObject {
     func dismissShelf() { shelfPanel?.dismiss() }
 
     private func presentShelf(takeFocus: Bool) -> Bool {
-        guard settings.isToolEnabled(.shelf), !shelf.items.isEmpty else { return false }
+        guard settings.isToolEnabled(.shelf) else { return false }
         let panel = shelfPanel ?? FileShelfPanel(shelf: shelf)
         shelfPanel = panel
         return panel.show(at: statusItemAnchorFrame(), takeFocus: takeFocus)
@@ -166,6 +167,10 @@ final class HubController: NSObject {
     }
 
     @objc private func shelfItemsChanged() { shelf.reload() }
+
+    func commitPendingShelfRemovals() {
+        shelf.commitPendingRemovals()
+    }
 
     @objc private func shelfSettingChanged(_ notification: Notification) {
         guard notification.object as? YankTool.ID == .shelf else { return }

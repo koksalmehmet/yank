@@ -5,6 +5,10 @@ import AppKit
 import SwiftUI
 
 struct YankSettingsView: View {
+    private static let paneInset = Space.xxl
+    private static let placeIconWidth: CGFloat = 18
+    private static let titleGap = Space.md
+
     let model: YankWindowModel
     let sync: YankSyncState
     @FocusState private var searchFocused: Bool
@@ -22,14 +26,14 @@ struct YankSettingsView: View {
         HStack(spacing: 0) {
             sidebar
             Rectangle().fill(Color.yankHairline).frame(width: Hairline.width)
-            VStack(alignment: .leading, spacing: Space.xl) {
+            VStack(alignment: .leading, spacing: Self.titleGap) {
                 Text(navigation.place.title)
                     .font(.system(size: TypeScale.input, weight: .semibold))
-                    .padding(.horizontal, Space.xxxl)
+                    .padding(.horizontal, Self.paneInset)
                     .accessibilityAddTraits(.isHeader)
                 pane
             }
-            .padding(.top, Space.xxxl)
+            .padding(.top, Self.paneInset)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(reduceTransparency ? Color.yankRaised : Color.yankSurface)
         }
@@ -87,7 +91,12 @@ struct YankSettingsView: View {
                             navigation.show(place)
                             searchFocused = false
                         } label: {
-                            Label(place.title, systemImage: place.symbol)
+                            HStack(spacing: Space.md) {
+                                Image(systemName: place.symbol)
+                                    .frame(width: Self.placeIconWidth)
+                                    .accessibilityHidden(true)
+                                Text(place.title)
+                            }
                                 .font(.system(size: TypeScale.body, weight: navigation.place == place ? .semibold : .regular))
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.horizontal, Space.md)
@@ -108,7 +117,7 @@ struct YankSettingsView: View {
                 }
                 .animation(YankMotion.navigation(reduceMotion), value: navigation.place)
             } else if matches.isEmpty {
-                Text("No matching settings")
+                Text("No settings match “\(query)”")
                     .font(.system(size: TypeScale.body))
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, Space.md)
@@ -149,10 +158,10 @@ struct YankSettingsView: View {
         if navigation.place == .sync {
             let setting = navigation.selectedRow.flatMap(LauncherSetting.init(rawValue:))
             YankSyncSettings(state: sync, setting: setting?.name ?? navigation.selectedRow, request: navigation.request)
-                .padding(.horizontal, Space.xxxl)
         } else if navigation.place == .tools {
             YankToolsPage(model: model)
-                .padding(.horizontal, Space.xxxl)
+                .padding(.horizontal, Self.paneInset)
+                .padding(.top, Self.paneInset)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         } else {
             ScrollViewReader { proxy in
@@ -170,7 +179,6 @@ struct YankSettingsView: View {
                 }
                 .formStyle(.grouped)
                 .scrollContentBackground(.hidden)
-                .contentMargins(.horizontal, Space.xxxl, for: .scrollContent)
                 .buttonStyle(.bordered)
                 .id(navigation.place)
                 .task(id: navigation.request) {
@@ -205,7 +213,8 @@ struct YankSettingsView: View {
     private func searchResults(matching query: String) -> [SearchResult] {
         guard !query.isEmpty else { return [] }
         let settings = LauncherSetting.allCases.filter { setting in
-            setting.isAvailable && (setting != .tags || FoundationModelEnricher.isAvailable) && setting.matches(query)
+            setting.isAvailable && (setting != .tags || FoundationModelEnricher.isAvailable)
+                && (setting.matches(query) || setting.place.title.localizedStandardContains(query))
         }.map { setting in
             SearchResult(row: setting.rawValue, name: setting.name, place: setting.place)
         }
@@ -213,9 +222,9 @@ struct YankSettingsView: View {
             SearchResult(row: "tool.\(tool.id.rawValue)", name: tool.name, place: .launcher)
         }
         let permissions = YankPermission.allCases.filter { permission in
-            permission != .accessibility && permission.name.localizedStandardContains(query)
+            permission != .accessibility && [permission.name, permission.settingsName].contains { $0.localizedStandardContains(query) }
         }.map { permission in
-            SearchResult(row: "permission.\(permission.rawValue)", name: permission.name, place: .launcher)
+            SearchResult(row: "permission.\(permission.rawValue)", name: permission.settingsName, place: .launcher)
         }
         return settings + tools + permissions
     }
@@ -243,7 +252,7 @@ struct YankSettingsView: View {
             YankSettingsToggle(.login, isOn: Binding(get: { settings.launchAtLogin }, set: {
                 loginError = settings.toggleLaunchAtLogin($0)
             }))
-            YankSettingsToggle(.icon, title: "Show in menu bar",
+            YankSettingsToggle(.icon,
                                isOn: Binding(get: { settings.showMenuBarIcon }, set: { settings.setShowMenuBarIcon($0) }))
             menuBarStyle
             if let loginError {
@@ -256,7 +265,7 @@ struct YankSettingsView: View {
             }
         }
         YankSettingsGroup {
-            YankSettingsRow(.darkAppearance, title: "Appearance") {
+            YankSettingsRow(.darkAppearance) {
                 Picker("Appearance", selection: appearance) {
                     Text("System").tag(Bool?.none)
                     Text("Light").tag(Bool?.some(false))
@@ -265,8 +274,10 @@ struct YankSettingsView: View {
                 .labelsHidden()
                 .fixedSize()
             }
-            YankSettingsRow(.accent, title: "Accent") {
+            YankSettingsRow(.accent) {
                 HStack(spacing: Space.xxs) {
+                    Text(AppTheme.active.label)
+                        .foregroundStyle(.secondary)
                     ForEach(AppTheme.allCases) { option in
                         let selected = option.id == settings.themeID
                         Button { settings.setThemeID(option.id) } label: {
@@ -373,22 +384,27 @@ struct YankSettingsView: View {
 
     @ViewBuilder
     private var about: some View {
-        VStack(alignment: .leading, spacing: Space.xxs) {
-            YankWordmark(size: LauncherLayout.fieldType)
-                .tint(AppTheme.active.foreground)
-            if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
-                Text("Version \(version)")
-                    .font(.system(size: TypeScale.body))
-                    .foregroundStyle(.secondary)
+        Section {
+            SettingsUpdatesRow()
+        } header: {
+            VStack(alignment: .leading, spacing: Space.xxs) {
+                YankWordmark(size: LauncherLayout.fieldType)
+                    .tint(AppTheme.active.foreground)
+                if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+                    Text("Version \(version)")
+                        .font(.system(size: TypeScale.body))
+                        .foregroundStyle(.secondary)
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(highlightedRow == LauncherSetting.about.rawValue ? AppTheme.active.selectionFill : .clear,
+                        in: RoundedRectangle(cornerRadius: Radius.md))
+            .id(LauncherSetting.about.rawValue)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(highlightedRow == LauncherSetting.about.rawValue ? AppTheme.active.selectionFill : .clear,
-                    in: RoundedRectangle(cornerRadius: Radius.md))
-        .id(LauncherSetting.about.rawValue)
-        YankSettingsGroup { SettingsUpdatesRow() }
         YankSettingsGroup {
-            YankSettingsRow("privacy", title: "Privacy Policy") { Link("Open", destination: YankLinks.privacyPolicy) }
+            YankSettingsRow("privacy", title: "Privacy Policy") {
+                Link("Open", destination: YankLinks.privacyPolicy).accessibilityLabel("Open Privacy Policy")
+            }
             aboutLink("Report an Issue", "https://github.com/koksalmehmet/yank/issues/new")
             aboutLink("Star on GitHub", "https://github.com/koksalmehmet/yank")
             aboutLink("Sponsor", "https://github.com/sponsors/koksalmehmet")
@@ -398,7 +414,9 @@ struct YankSettingsView: View {
     @ViewBuilder
     private func aboutLink(_ title: String, _ address: String) -> some View {
         if let url = URL(string: address) {
-            YankSettingsRow(title, title: title) { Link("Open", destination: url) }
+            YankSettingsRow(title, title: title) {
+                Link("Open", destination: url).accessibilityLabel("Open \(title)")
+            }
         }
     }
 }
@@ -475,7 +493,6 @@ struct YankSettingsRow<Control: View>: View {
             control
         }
         .font(.system(size: TypeScale.body))
-        .frame(minHeight: 40)
         .listRowInsets(EdgeInsets(top: 0, leading: Space.lg, bottom: 0, trailing: Space.lg))
         .listRowBackground(highlighted == id ? AppTheme.active.selectionFill : nil)
         .id(id)

@@ -5,6 +5,7 @@ package com.thepatientzero.yank
 
 import android.app.Application
 import com.thepatientzero.yank.data.ClipRepository
+import com.thepatientzero.yank.data.PendingDeleteController
 import com.thepatientzero.yank.data.SettingsStore
 import com.thepatientzero.yank.data.SyncSeedVault
 import com.thepatientzero.yank.data.YankDatabase
@@ -30,21 +31,21 @@ class YankApplication : Application() {
         private set
     lateinit var syncEngine: SyncEngine
         private set
+    lateinit var pendingDeleteController: PendingDeleteController
+        private set
 
     override fun onCreate() {
         super.onCreate()
+        settingsStore = SettingsStore(this)
         database = YankDatabase.create(this)
         syncVault = SyncSeedVault(this)
         clipRepository = ClipRepository(this, database) { syncVault.activeAccountIdHex() }
-        settingsStore = SettingsStore(this)
         appLockManager = AppLockManager(this, settingsStore, applicationScope)
         syncEngine = SyncEngine(this, database, clipRepository, syncVault)
+        pendingDeleteController = PendingDeleteController(clipRepository, syncEngine, applicationScope)
         applicationScope.launch {
             syncEngine.loadPersistedDevices()
-            val committedAny = clipRepository.commitAllPendingDeletes()
-            if (committedAny && syncEngine.isConnected()) {
-                syncEngine.requestBackgroundSync()
-            }
+            pendingDeleteController.commitOrphanedDeletesOnStartup()
         }
         if (syncEngine.isConnected()) {
             syncEngine.schedulePeriodicSync()

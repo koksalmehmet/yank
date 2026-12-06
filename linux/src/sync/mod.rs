@@ -7,14 +7,14 @@ pub mod models;
 pub mod secret_store;
 
 use crate::storage::{
-    ClipItem, ClipKind, SnippetItem, Storage, SyncRetryRecord, clip_differs_from_remote,
+    ClipItem, ClipKind, SnippetItem, Storage, SyncRetryRecord,
     snippet_differs_from_remote,
 };
 use crate::sync::client::{SyncApiError, SyncClient};
 use crate::sync::crypto::{
     AccountKeys, CryptoError, FIXED_RECORD_ID, FIXED_RECORD_ID_HEX, FileDescriptor, ID_SIZE,
     InboxPlaintext, KEY_SIZE, PROTOCOL_VERSION, PairingOffer, PairingRequestState, SEED_SIZE,
-    OpenedPairingRequest, SharePayload, create_pairing_offer, create_pairing_request,
+    OpenedPairingRequest, SealedRecord, SharePayload, create_pairing_offer, create_pairing_request,
     create_pairing_response, decode_recovery_key, derive_account_keys, encode_recovery_key,
     inbox_attachment_id, open_file, open_inbox_item, open_pairing_request_for_offer,
     open_pairing_response, open_record, seal_file,
@@ -51,6 +51,7 @@ pub enum SyncError {
     FileTooLarge,
     IncompleteClip(String),
     Serialization(String),
+    Database(rusqlite::Error),
 }
 
 impl fmt::Display for SyncError {
@@ -71,6 +72,7 @@ impl fmt::Display for SyncError {
             Self::FileTooLarge => f.write_str("file exceeds the server size limit"),
             Self::IncompleteClip(msg) => write!(f, "incomplete clip content: {msg}"),
             Self::Serialization(msg) => write!(f, "sync record encoding error: {msg}"),
+            Self::Database(err) => write!(f, "sync database error: {err}"),
         }
     }
 }
@@ -86,6 +88,12 @@ impl From<CryptoError> for SyncError {
 impl From<SyncApiError> for SyncError {
     fn from(value: SyncApiError) -> Self {
         Self::Api(value)
+    }
+}
+
+impl From<rusqlite::Error> for SyncError {
+    fn from(value: rusqlite::Error) -> Self {
+        Self::Database(value)
     }
 }
 
@@ -688,141 +696,142 @@ impl SyncSession {
         ))
     }
 
-    pub async fn upload_clip(&self, initial_clip: &ClipItem, db_path: &Path) -> Result<u64, SyncError> {
-        let id_bytes = decode_hex_id(&initial_clip.id)?;
+    pub async fn upload_clip(&self, id: &str, db_path: &Path) -> Result<(), SyncError> {
+        let id_bytes = decode_hex_id(id)?;
         let scope = self.account_scope();
-        let mut working = initial_clip.clone();
-        let mut base_position = working.remote_position;
+        let store = Storage::open(db_path)?;
 
         for _ in 0..CONFLICT_RETRIES {
-            if !working.is_deleted()
-                && working.kind == ClipKind::Image
-                && working.image_bytes.is_none()
-            {
-                return Err(SyncError::IncompleteClip(
-                    "image bytes missing locally".to_string(),
-                ));
+            let Some(clip) = store.clip_for_upload(&scope, id)? else {
+                return Ok(());
+            };
+            if clip.is_deleted() && clip.remote_position.is_none() {
+                match self.client.get_record(&self.keys, "clips", id).await {
+                    Ok(current) => self.reconcile_clip_record(db_path, &scope, &current).await?,
+                    Err(SyncApiError::Status { status: 404, .. }) => {
+                        store.release_clip_upload(&scope, id)?;
+                        return Ok(());
+                    }
+                    Err(err) => return Err(err.into()),
+                }
+                continue;
             }
 
-            let incumbent_files = working.remote_files.clone();
-            let mut newly_uploaded: Vec<String> = Vec::new();
-
-            let (envelope_files, item_value) = if let Some(deleted_at) = working.deleted_at_ms {
-                let wire = ClipWire {
-                    deleted_at: Some(deleted_at),
-                    clip: None,
-                };
-                let val = serde_json::to_value(&wire)
-                    .map_err(|err| SyncError::Serialization(err.to_string()))?;
-                (BTreeMap::new(), val)
-            } else {
-                match self.prepare_live_clip_envelope(&working, &mut newly_uploaded).await {
-                    Ok(pair) => pair,
-                    Err(err) => {
-                        self.cleanup_uploaded_files(&newly_uploaded).await;
-                        return Err(err);
-                    }
+            let mut new_files = Vec::new();
+            let (sealed, files) = match self.seal_clip_upload(&clip, &id_bytes, &mut new_files).await {
+                Ok(record) => record,
+                Err(err) => {
+                    self.cleanup_uploaded_files(&new_files).await;
+                    return Err(err);
                 }
             };
-
-            let envelope = RecordEnvelope {
-                v: PROTOCOL_VERSION,
-                files: envelope_files.clone(),
-                item: item_value,
-            };
-            let json = serde_json::to_vec(&envelope)
-                .map_err(|err| SyncError::Serialization(err.to_string()))?;
-            let sealed = seal_record(
-                &json,
-                &self.keys.account_id,
-                &self.keys.data_key,
-                "clips",
-                &id_bytes,
-            )?;
-
-            if (sealed.ciphertext.len() as u64) > self.server_info.max_record_bytes {
-                self.cleanup_uploaded_files(&newly_uploaded).await;
-                return Err(SyncError::RecordTooLarge);
-            }
-
-            match self
-                .client
-                .put_record(
-                    &self.keys,
-                    "clips",
-                    &working.id,
-                    &sealed.write_salt,
-                    sealed.ciphertext,
-                    base_position,
-                )
-                .await
-            {
-                Ok(pos) => {
-                    let kept_ids: HashSet<&str> =
-                        envelope_files.values().map(|d| d.id.as_str()).collect();
-                    let superseded: Vec<String> = incumbent_files
-                        .values()
-                        .filter(|d| !kept_ids.contains(d.id.as_str()))
-                        .filter_map(|d| descriptor_file_id_hex(d).ok())
-                        .collect();
-                    self.cleanup_uploaded_files(&superseded).await;
-
-                    if let Ok(store) = Storage::open(db_path) {
-                        let _ = store.mark_clip_synced(
-                            &working.id,
-                            working.modified_at_ms,
-                            pos,
-                            &envelope_files,
-                            &scope,
-                            working.is_deleted(),
-                        );
-                    }
-                    return Ok(pos);
-                }
-                Err(SyncApiError::Status {
-                    status: 412,
-                    conflict_record,
-                    ..
-                }) => {
-                    self.cleanup_uploaded_files(&newly_uploaded).await;
-                    let Some(current) = conflict_record else {
-                        base_position = None;
-                        continue;
-                    };
-                    base_position = Some(current.position);
-                    match self.decode_clip_record(&current).await {
-                        DecodeResult::Ready(mut remote) => {
-                            remote.account_scope = Some(scope.clone());
-                            let mut merged = working.merge_with(&remote);
-                            merged.remote_position = Some(current.position);
-                            merged.account_scope = Some(scope.clone());
-                            let differs = clip_differs_from_remote(&merged, &remote);
-                            merged.needs_sync = differs;
-                            if let Ok(store) = Storage::open(db_path) {
-                                let _ = store.upsert_clip(&merged);
-                            }
-                            if !differs {
-                                return Ok(current.position);
-                            }
-                            working = merged;
-                        }
-                        DecodeResult::Failed(reason) => {
-                            return Err(SyncError::IncompleteClip(reason));
-                        }
-                    }
+            let claim = match store.claim_clip_upload(&scope, &clip) {
+                Ok(Some(first_attempt)) => first_attempt,
+                Ok(None) => {
+                    self.cleanup_uploaded_files(&new_files).await;
+                    return Ok(());
                 }
                 Err(err) => {
-                    if err.is_record_write_refused() {
-                        self.cleanup_uploaded_files(&newly_uploaded).await;
+                    self.cleanup_uploaded_files(&new_files).await;
+                    return Err(err.into());
+                }
+            };
+
+            match self.client.put_record(
+                &self.keys, "clips", id, &sealed.write_salt, sealed.ciphertext, clip.remote_position,
+            ).await {
+                Ok(position) => {
+                    if clip.is_deleted() {
+                        store.acknowledge_clip_delete(&scope, &clip)?;
+                    } else {
+                        store.acknowledge_live_clip(&scope, &clip, position, &files)?;
                     }
-                    return Err(SyncError::Api(err));
+                    return Ok(());
+                }
+                Err(SyncApiError::Status { status: 412, conflict_record: Some(current), .. }) => {
+                    self.cleanup_uploaded_files(&new_files).await;
+                    self.reconcile_clip_record(db_path, &scope, &current).await?;
+                }
+                Err(err) => {
+                    let refused = err.is_record_write_refused()
+                        || matches!(&err, SyncApiError::Http(error) if error.is_connect())
+                        || matches!(&err, SyncApiError::HeadersUnavailable(_));
+                    if refused {
+                        if claim {
+                            store.release_clip_upload(&scope, id)?;
+                        }
+                        self.cleanup_uploaded_files(&new_files).await;
+                    }
+                    return Err(err.into());
                 }
             }
         }
 
-        Err(SyncError::Serialization(
-            "too many version conflicts while uploading clip".to_string(),
-        ))
+        Err(SyncError::Serialization("too many version conflicts while uploading clip".to_string()))
+    }
+
+    async fn reconcile_clip_record(
+        &self,
+        db_path: &Path,
+        scope: &str,
+        current: &RemoteRecord,
+    ) -> Result<(), SyncError> {
+        let store = Storage::open(db_path)?;
+        let complete = !store.clip_delete_is_explicit(&current.id)?;
+        match self.decode_clip_record_with_content(current, complete).await {
+            DecodeResult::Ready(remote) => Ok(store.reconcile_clip_conflict(scope, &remote, complete)?),
+            DecodeResult::Failed(reason) => Err(SyncError::IncompleteClip(reason)),
+        }
+    }
+
+    async fn seal_clip_upload(
+        &self,
+        clip: &ClipItem,
+        id_bytes: &[u8; ID_SIZE],
+        new_files: &mut Vec<String>,
+    ) -> Result<(SealedRecord, BTreeMap<String, FileDescriptor>), SyncError> {
+        let (files, item) = if let Some(deleted_at) = clip.deleted_at_ms {
+            let wire = ClipWire { deleted_at: Some(deleted_at), clip: None };
+            let item = serde_json::to_value(wire)
+                .map_err(|err| SyncError::Serialization(err.to_string()))?;
+            (BTreeMap::new(), item)
+        } else {
+            if clip.kind == ClipKind::Image && clip.image_bytes.is_none() {
+                return Err(SyncError::IncompleteClip("image bytes missing locally".to_string()));
+            }
+            self.prepare_live_clip_envelope(clip, new_files).await?
+        };
+        let envelope = RecordEnvelope { v: PROTOCOL_VERSION, files: files.clone(), item };
+        let json = serde_json::to_vec(&envelope)
+            .map_err(|err| SyncError::Serialization(err.to_string()))?;
+        let sealed = seal_record(&json, &self.keys.account_id, &self.keys.data_key, "clips", id_bytes)?;
+        if sealed.ciphertext.len() as u64 > self.server_info.max_record_bytes {
+            return Err(SyncError::RecordTooLarge);
+        }
+        Ok((sealed, files))
+    }
+
+    pub async fn delete_pending_clip_files(&self, db_path: &Path) -> Result<(), SyncError> {
+        let scope = self.account_scope();
+        let store = Storage::open(db_path)?;
+        let mut deferred = None;
+        for id in store.pending_clip_file_deletions(&scope)? {
+            let result = match decode_fixed_b64::<ID_SIZE>(&id) {
+                Ok(bytes) => self.client.delete_file(&self.keys, &hex::encode(bytes)).await,
+                Err(err) => {
+                    eprintln!("yank: invalid deleted clip file identifier: {err}");
+                    Ok(())
+                }
+            };
+            let result = result.map_err(SyncError::from).and_then(|()| {
+                store.acknowledge_clip_file_deletion(&scope, &id).map_err(SyncError::from)
+            });
+            if let Err(err) = result {
+                eprintln!("yank: could not finish deleting a clip attachment: {err}");
+                deferred.get_or_insert(err);
+            }
+        }
+        deferred.map_or(Ok(()), Err)
     }
 
     async fn prepare_live_clip_envelope(
@@ -974,7 +983,9 @@ impl SyncSession {
 
     async fn cleanup_uploaded_files(&self, file_ids: &[String]) {
         for file_id in file_ids {
-            let _ = self.client.delete_file(&self.keys, file_id).await;
+            if let Err(err) = self.client.delete_file(&self.keys, file_id).await {
+                eprintln!("yank: could not remove an unused sync file: {err}");
+            }
         }
     }
 
@@ -1653,6 +1664,14 @@ impl SyncSession {
     }
 
     async fn decode_clip_record(&self, rec: &RemoteRecord) -> DecodeResult<ClipItem> {
+        self.decode_clip_record_with_content(rec, true).await
+    }
+
+    async fn decode_clip_record_with_content(
+        &self,
+        rec: &RemoteRecord,
+        include_content: bool,
+    ) -> DecodeResult<ClipItem> {
         let id_bytes = match decode_hex_id(&rec.id) {
             Ok(id) => id,
             Err(err) => return DecodeResult::Failed(format!("invalid clip id: {err}")),
@@ -1687,7 +1706,7 @@ impl SyncSession {
         let source_extras = extract_source_extras(&envelope.item);
         let wire = match serde_json::from_value::<ClipWire>(envelope.item) {
             Ok(w) => w,
-            Err(err) => return DecodeResult::Failed(format!("invalid clip JSON: {err}")),
+            Err(_) => return DecodeResult::Failed("invalid clip JSON".to_string()),
         };
         if let Some(deleted_at) = wire.deleted_at {
             if wire.clip.is_some() {
@@ -1704,7 +1723,7 @@ impl SyncSession {
         };
 
         let mut text_content = live.text_content.clone();
-        if live.has_text_file {
+        if include_content && live.has_text_file {
             let Some(desc) = envelope.files.get("text") else {
                 return DecodeResult::Failed("missing text file descriptor".to_string());
             };
@@ -1724,7 +1743,7 @@ impl SyncSession {
         }
 
         let mut image_bytes = None;
-        if live.has_image_file {
+        if include_content && live.has_image_file {
             let Some(desc) = envelope.files.get("image") else {
                 return DecodeResult::Failed("missing image file descriptor".to_string());
             };

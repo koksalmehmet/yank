@@ -39,10 +39,3 @@ public struct SmartQuery: Equatable, Sendable {
         }
     }
 }
-
-/// Parses a free-text phrase into a `SmartQuery` on-device. Implemented by the Foundation
-/// Models parser on macOS 26+; framework-free here for testability.
-public protocol QueryParser: Sendable {
-    /// Returns the structured query that `phrase` expresses.
-    func parse(_ phrase: String) async -> SmartQuery
-}

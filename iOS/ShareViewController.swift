@@ -43,6 +43,21 @@ final class ShareViewController: UIViewController {
                 return "Yank saves up to \(ShareViewController.maxClipsPerShare) items from one share."
             }
         }
+
+        var summaryLabel: String {
+            switch self {
+            case .storageUnavailable: "storage unavailable"
+            case .unsupportedContent: "not text, a link, or an image"
+            case .malformedItem: "couldn't be read"
+            case .imageTooLarge: "image too large"
+            case .imageWriteFailed: "image couldn't be saved"
+            case .captureQueueFull: "because the queue was full"
+            case .textTooLarge: "text too large"
+            case .emptyText: "no text"
+            case .fileNotSupported: "files aren't saved"
+            case .tooManyItems: "over the share limit"
+            }
+        }
     }
 
     /// Read text first to deduplicate before applying the limit. Decode images one at a time to bound memory.
@@ -73,6 +88,7 @@ final class ShareViewController: UIViewController {
 
     // MARK: - Pipeline
     private func run() async {
+        present(.saving)
         guard let appGroup else {
             await finishWithFailure(ShareError.storageUnavailable)
             return
@@ -123,8 +139,7 @@ final class ShareViewController: UIViewController {
             await finishPartially(
                 saved: savedCount,
                 total: slots.count,
-                notSaved: failures.map(\.position) + notTried,
-                firstError: failures.first?.error ?? ShareError.tooManyItems
+                reason: skipSummary(failures: failures, notTried: notTried)
             )
         }
     }
@@ -150,11 +165,7 @@ final class ShareViewController: UIViewController {
         extensionContext?.cancelRequest(withError: error)
     }
 
-    private func finishPartially(saved: Int, total: Int, notSaved: [Int], firstError: Error) async {
-        let label = notSaved.count == 1 ? "item" : "items"
-        let positions = notSaved.sorted().map(String.init).joined(separator: ", ")
-        var reason = "Not saved: \(label) \(positions)."
-        if let detail = localizedReason(for: firstError) { reason += " \(detail)" }
+    private func finishPartially(saved: Int, total: Int, reason: String) async {
         let outcome = ShareConfirmationView.Outcome.partial(saved: saved, total: total, reason: reason)
         present(outcome, onDone: { [weak self] in self?.finishDismissal() })
         postAccessibilityAnnouncement(for: outcome)
@@ -173,6 +184,27 @@ final class ShareViewController: UIViewController {
         dismissalContinuation = nil
     }
 
+    private func skipSummary(failures: [(position: Int, error: Error)], notTried: [Int]) -> String {
+        var counts: [String: Int] = [:]
+        for failure in failures {
+            let label = (failure.error as? ShareError)?.summaryLabel ?? "couldn't be read"
+            counts[label, default: 0] += 1
+        }
+        if !notTried.isEmpty {
+            counts["over the limit of \(Self.maxClipsPerShare)", default: 0] += notTried.count
+        }
+        let parts = counts.sorted { $0.key < $1.key }.map { label, count in
+            "\(count) \(label)"
+        }
+        let queueFullCount = failures.filter { ($0.error as? ShareError) == .captureQueueFull }.count
+        let summary = "Skipped: \(parts.joined(separator: ". "))."
+        if queueFullCount > 0 {
+            let noun = queueFullCount == 1 ? "item" : "items"
+            return "\(summary) Open Yank, then share the skipped \(noun) again."
+        }
+        return summary
+    }
+
     private func localizedReason(for error: Error) -> String? {
         if let shareError = error as? ShareError { return shareError.errorDescription }
         return (error as NSError).localizedDescription
@@ -182,8 +214,10 @@ final class ShareViewController: UIViewController {
         guard UIAccessibility.isVoiceOverRunning else { return }
         let message: String
         switch outcome {
-        case let .saved(excerpt) where !excerpt.isEmpty: message = "Saved to Yank. \(excerpt)"
-        case .saved: message = "Saved to Yank"
+        case .saving: message = "Saving…"
+        case let .saved(excerpt) where !excerpt.isEmpty:
+            message = "Saved. It will appear in Yank's history when Yank next opens. \(excerpt)"
+        case .saved: message = "Saved. It will appear in Yank's history when Yank next opens."
         case let .partial(saved, total, reason):
             message = ShareConfirmationView.partialAnnouncement(saved: saved, total: total, reason: reason)
         case let .failed(reason?): message = "Couldn't save. \(reason)"
@@ -391,7 +425,8 @@ final class ShareViewController: UIViewController {
         NSLayoutConstraint.activate([
             host.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             host.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            host.view.centerYAnchor.constraint(equalTo: view.centerYAnchor)
+            host.view.topAnchor.constraint(equalTo: view.topAnchor),
+            host.view.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
         host.didMove(toParent: self)
     }

@@ -75,7 +75,7 @@ final class IOSAppRuntime {
                 self.serverSync = ServerSyncController(
                     store: store, settings: IOSSyncedSettingsBridge(settings: settings, store: store),
                     directory: directory, vault: vault, deviceKeys: deviceKeys, grants: grants,
-                    requestHeaders: requestHeaders, deviceDescription: "iPhone",
+                    requestHeaders: requestHeaders, deviceDescription: IOSDeviceWords.name,
                     deviceProfile: { () throws(SyncError) -> SyncDeviceProfile in
                         try SyncDeviceProfile(name: UIDevice.current.name, platform: .iOS)
                     }, makeLauncher: { _ in

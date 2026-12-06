@@ -44,7 +44,7 @@ enum IOSClipShareAction {
                 return (false, ClipShareSealer.lockedFailureMessage)
             }
             guard store.copyStringToPasteboard(created.url) else { return (false, "Could not copy the link") }
-            return (true, "Link copied")
+            return (true, "Copied · \(choice.linkLimits)")
         case .failure(let error):
             return (false, error.message)
         }

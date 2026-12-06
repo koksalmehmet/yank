@@ -45,12 +45,19 @@ export class AppComponent {
   constructor() {
     effect(() => {
       const signedIn = this.auth.isSignedIn();
-      if (this.wasSignedIn && !signedIn) {
+      if (signedIn) {
+        untracked(() => {
+          this.clips.startSync();
+        });
+      } else if (this.wasSignedIn) {
         untracked(() => {
           this.clips.stopSync();
           this.libraries.clear();
           const url = this.router.url;
           if (!url.startsWith('/signin') && !url.startsWith('/s')) {
+            if (this.auth.sessionNotice()) {
+              this.auth.rememberReturnUrl(url);
+            }
             void this.router.navigateByUrl('/signin');
           }
         });

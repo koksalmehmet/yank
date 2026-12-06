@@ -43,6 +43,17 @@ import { AccountAuth, ApiError, SyncApiService } from './sync-api.service';
 
 const insecureSignInMessage = 'Sign in needs HTTPS, or HTTP on this computer.';
 const framedPageMessage = 'Open Yank in its own browser tab to sign in.';
+const returnRouteStorageKey = 'yank.returnRoute';
+const allowedReturnRoutes: ReadonlySet<string> = new Set(['/history', '/libraries', '/devices']);
+const pendingWritesBeforeRevokeMs = 5_000;
+
+export function sanitizeReturnRoute(url: string | null | undefined): string | null {
+  if (!url) {
+    return null;
+  }
+  const path = url.split(/[?#]/, 1)[0];
+  return allowedReturnRoutes.has(path) ? path : null;
+}
 
 export interface ActiveSession {
   readonly serverOrigin: string;
@@ -92,6 +103,9 @@ export class AuthService {
   private readonly oidc = inject(OidcService);
   private readonly sessionState = signal<ActiveSession | null>(null);
   private readonly readyState = signal(false);
+  private readonly sessionNoticeState = signal<string | null>(null);
+  private readonly suggestPasskeyState = signal(false);
+  private returnRouteState: string | null = null;
 
   private pendingPasskey: PendingPasskeyUnlock | null = null;
   private pendingPrfOutput: Uint8Array<ArrayBuffer> | null = null;
@@ -100,6 +114,8 @@ export class AuthService {
   readonly session = this.sessionState.asReadonly();
   readonly ready = this.readyState.asReadonly();
   readonly isSignedIn = computed(() => this.sessionState() !== null);
+  readonly sessionNotice = this.sessionNoticeState.asReadonly();
+  readonly suggestPasskey = this.suggestPasskeyState.asReadonly();
 
   private readonly signOutChannel = openSignOutChannel();
 
@@ -137,16 +153,20 @@ export class AuthService {
     this.api.setMovedHandler((origin, accountId) => {
       const active = this.sessionState();
       if (active && active.serverOrigin === origin && active.keys.accountHeader === accountId) {
-        void this.signOut(false);
+        void this.signOut(false, false, true, true, 'Your account key changed on another device. Sign in again to continue.');
       }
     });
     this.api.setOidcRequiredHandler(() => {
       this.oidc.clearToken();
       if (this.sessionState() !== null) {
-        void this.signOut(false, false, false, false);
+        void this.signOut(false, false, false, false, 'Your single sign-on session expired. Sign in again to continue.');
       }
     });
-    this.serverConfig.onOriginChange(() => {
+    this.serverConfig.onOriginChange((_next, previous) => {
+      if (previous !== null) {
+        this.clearReturnUrl();
+      }
+      this.sessionNoticeState.set(null);
       void this.signOut(false, false, false, false);
     });
   }
@@ -168,6 +188,58 @@ export class AuthService {
       this.pendingPrfOutput.fill(0);
       this.pendingPrfOutput = null;
     }
+  }
+
+  setSessionNotice(message: string | null): void {
+    this.sessionNoticeState.set(message);
+  }
+
+  dismissPasskeySuggestion(): void {
+    this.suggestPasskeyState.set(false);
+  }
+
+  rememberReturnUrl(url: string | null | undefined): void {
+    const clean = sanitizeReturnRoute(url);
+    if (!clean) {
+      return;
+    }
+    this.returnRouteState = clean;
+    try {
+      window.sessionStorage.setItem(returnRouteStorageKey, clean);
+    } catch (err) {
+      console.warn('Could not store return route.', err);
+    }
+  }
+
+  peekReturnUrl(): string | null {
+    if (this.returnRouteState) {
+      return this.returnRouteState;
+    }
+    try {
+      const stored = sanitizeReturnRoute(window.sessionStorage.getItem(returnRouteStorageKey));
+      if (stored) {
+        this.returnRouteState = stored;
+      }
+      return stored;
+    } catch (err) {
+      console.warn('Could not read return route.', err);
+      return null;
+    }
+  }
+
+  clearReturnUrl(): void {
+    this.returnRouteState = null;
+    try {
+      window.sessionStorage.removeItem(returnRouteStorageKey);
+    } catch (err) {
+      console.warn('Could not clear return route.', err);
+    }
+  }
+
+  consumeReturnUrl(): string {
+    const target = this.peekReturnUrl() ?? '/history';
+    this.clearReturnUrl();
+    return target;
   }
 
   async restore(): Promise<boolean> {
@@ -345,6 +417,8 @@ export class AuthService {
         sessionName: stored.name,
         passkeyId: stored.passkeyId ?? finish.passkeyId,
       });
+      this.sessionNoticeState.set(null);
+      this.suggestPasskeyState.set(false);
       return { outcome: 'signed-in' };
     } catch (err) {
       if (established?.issued) {
@@ -486,6 +560,7 @@ export class AuthService {
       }
     }
 
+    this.suggestPasskeyState.set(false);
     return { passkey, prfWrapped };
   }
 
@@ -521,8 +596,13 @@ export class AuthService {
     }
     const responseBytes = base64UrlDecode(messages[0]);
     const seed = await openPairingResponse(responseBytes, request, Math.floor(Date.now() / 1000));
+    const hadPendingPasskey = this.pendingPasskey !== null;
     await this.unlockWithSeed(serverOrigin, seed, request.requestHash);
     await this.rewrapPendingPasskeyIfReady();
+    this.sessionNoticeState.set(null);
+    if (!hadPendingPasskey) {
+      this.suggestPasskeyState.set(true);
+    }
     return 'paired';
   }
 
@@ -530,30 +610,39 @@ export class AuthService {
     revokeOnServer = true,
     clearOidc = false,
     discardStored = true,
-    notifyTabs = true
+    notifyTabs = true,
+    notice?: string,
+    afterPendingWrites?: Promise<unknown>
   ): Promise<void> {
     this.signOutGeneration += 1;
     this.clearPendingPasskey();
+    this.suggestPasskeyState.set(false);
+    if (notice !== undefined) {
+      this.sessionNoticeState.set(notice);
+    }
     const active = this.sessionState();
+    const oidcToken = active ? this.oidc.currentToken(active.serverOrigin) : null;
+    const detached =
+      active && revokeOnServer ? this.api.snapshotDetachedAuth(active.serverOrigin, active.grantId) : null;
     this.sessionState.set(null);
     if (active) {
       wipeKeys(active.keys);
     }
+    if (clearOidc) {
+      this.oidc.clearToken();
+    }
     if (active && notifyTabs) {
       this.announceSignOut(active.serverOrigin, active.grantId, clearOidc);
     }
-    if (active && revokeOnServer && active.serverOrigin === this.serverConfig.origin()) {
+    let revokeGrant: StoredGrant | null = null;
+    if (active && revokeOnServer) {
       try {
         const stored = await this.grants.current(active.serverOrigin);
         if (stored && stored.grantId === active.grantId) {
-          await this.api.deleteGrant(
-            { serverOrigin: active.serverOrigin, accountId: active.keys.accountHeader },
-            stored.grantId,
-            'refresh-only'
-          );
+          revokeGrant = stored;
         }
       } catch (err) {
-        console.warn('Could not end the web session on the server.', err);
+        console.warn('Could not read the stored sign-in before revoking.', err);
       }
     }
     if (active && discardStored) {
@@ -563,8 +652,40 @@ export class AuthService {
         console.warn('Could not clear the stored sign-in.', err);
       }
     }
-    if (clearOidc) {
-      this.oidc.clearToken();
+    if (active && revokeOnServer) {
+      const origin = active.serverOrigin;
+      const grantId = active.grantId;
+      const revokeAuth = revokeGrant
+        ? { serverOrigin: origin, accessToken: revokeGrant.accessToken, oidcToken }
+        : detached;
+      void (async () => {
+        if (afterPendingWrites) {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            await Promise.race([
+              afterPendingWrites,
+              new Promise<void>((resolve) => {
+                timer = setTimeout(() => {
+                  console.warn('Timed out waiting for pending writes before revoking session.');
+                  resolve();
+                }, pendingWritesBeforeRevokeMs);
+              }),
+            ]);
+          } catch {
+            console.warn('Could not finish pending writes before revoking session.');
+          } finally {
+            clearTimeout(timer);
+          }
+        }
+        if (!revokeAuth) {
+          return;
+        }
+        try {
+          await this.api.revokeGrantDetached(revokeAuth, grantId, revokeGrant);
+        } catch {
+          console.warn('Could not end the web session on the server.');
+        }
+      })();
     }
   }
 
@@ -756,7 +877,7 @@ export class AuthService {
     if (!active || normalizeServerAddress(active.serverOrigin) !== address || active.keys.accountHeader !== accountId) {
       return;
     }
-    void this.signOut(false, true, false, true);
+    void this.signOut(false, true, false, true, 'This browser was signed out. Sign in again to continue.');
   }
 
   private onRemoteSignOut(data: unknown): void {
@@ -776,7 +897,7 @@ export class AuthService {
     if (normalizeServerAddress(active.serverOrigin) !== address || active.grantId !== grantId) {
       return;
     }
-    void this.signOut(false, data['clearOidc'] === true, false, false);
+    void this.signOut(false, data['clearOidc'] === true, false, false, 'You signed out in another tab.');
   }
 
   private announceSignOut(serverOrigin: string, grantId: string, clearOidc: boolean): void {

@@ -2,12 +2,28 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import SwiftUI
+import UIKit
+
+@MainActor
+final class ClipLeaveBridge {
+    var isDirty = false
+    var handler: ((@escaping () -> Void) -> Void)?
+
+    func request(_ proceed: @escaping () -> Void) {
+        if isDirty, let handler {
+            handler(proceed)
+        } else {
+            proceed()
+        }
+    }
+}
 
 struct ClipDetailView: View {
     let item: ClipboardItem
     var store: ClipStore
     var settings: IOSSettings? = nil
     var syncRuntime: IOSAppRuntime? = nil
+    var leaveBridge: ClipLeaveBridge? = nil
     var onCreatedCopy: ((ClipboardItem) -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
@@ -34,18 +50,22 @@ struct ClipDetailView: View {
     @State private var pendingShareWarning: String?
     @State private var shareTask: Task<Void, Never>?
     @State private var shareLinkTask: Task<Void, Never>?
+    @State private var showLeavePrompt = false
+    @State private var pendingLeave: (() -> Void)?
 
     init(
         item: ClipboardItem,
         store: ClipStore,
         settings: IOSSettings? = nil,
         syncRuntime: IOSAppRuntime? = nil,
+        leaveBridge: ClipLeaveBridge? = nil,
         onCreatedCopy: ((ClipboardItem) -> Void)? = nil
     ) {
         self.item = item
         self.store = store
         self.settings = settings
         self.syncRuntime = syncRuntime
+        self.leaveBridge = leaveBridge
         self.onCreatedCopy = onCreatedCopy
         _model = State(wrappedValue: ClipDetailContentModel(store: store))
     }
@@ -55,11 +75,16 @@ struct ClipDetailView: View {
     private var hapticsEnabled: Bool { settings?.hapticsEnabled ?? true }
     private var canEditText: Bool { current.type == .text && !current.isTruncated }
     private var hasRichFormatting: Bool { current.hasRichContent || current.richFilename != nil }
+    private var isDirty: Bool {
+        canEditText && loadedRevision != nil && draftText != loadedOriginalText
+    }
+
     private var hasUnsavedEdits: Bool {
-        canEditText
-            && loadedRevision != nil
-            && draftText != loadedOriginalText
-            && !draftText.allSatisfy(\.isWhitespace)
+        isDirty && !draftText.allSatisfy(\.isWhitespace)
+    }
+
+    private var showsSavedClipActions: Bool {
+        canEditText && loadedRevision != nil && !textLoadFailed
     }
     private var canShareLink: Bool {
         guard !current.isTruncated,
@@ -103,9 +128,11 @@ struct ClipDetailView: View {
                     isError: statusIsError
                 )
                 .padding(.top, Space.md)
-                .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                .transition(reduceMotion ? .identity : .move(edge: .top).combined(with: .opacity))
             }
         }
+        .background(NavigationPopGate(blocked: isDirty))
+        .navigationBarBackButtonHidden(isDirty)
         .sheet(isPresented: $showShare) { ShareSheet(items: shareItems) }
         .confirmationDialog(
             "Incomplete Clip",
@@ -164,10 +191,64 @@ struct ClipDetailView: View {
         .animation(IOSMotion.state(reduceMotion), value: ocrText)
         .animation(IOSMotion.state(reduceMotion), value: foundNoText)
         .task(id: item.id) { await loadContent() }
+        .confirmationDialog("Save changes?", isPresented: $showLeavePrompt, titleVisibility: .visible) {
+            if hasUnsavedEdits {
+                Button(hasRichFormatting ? "Save Copy" : "Save") {
+                    let proceed = pendingLeave
+                    pendingLeave = nil
+                    Task {
+                        if hasRichFormatting {
+                            await saveAsPlainTextCopy(then: proceed)
+                        } else {
+                            await saveEdit(then: proceed)
+                        }
+                    }
+                }
+            }
+            Button("Discard", role: .destructive) {
+                draftText = loadedOriginalText
+                leaveNow()
+            }
+            Button("Keep Editing", role: .cancel) {
+                pendingLeave = nil
+            }
+        } message: {
+            Text(hasUnsavedEdits ? "This clip has unsaved changes." : "This clip has changes that cannot be saved.")
+        }
+        .onChange(of: isDirty) { _, dirty in
+            leaveBridge?.isDirty = dirty
+        }
+        .onAppear {
+            leaveBridge?.isDirty = isDirty
+            leaveBridge?.handler = { proceed in
+                pendingLeave = proceed
+                showLeavePrompt = true
+            }
+        }
+        .onDisappear {
+            leaveBridge?.handler = nil
+            leaveBridge?.isDirty = false
+        }
         .onChange(of: currentTextRevision) { _, updated in
-            guard canEditText, !isSaving, !hasUnsavedEdits, loadedRevision != nil, loadedRevision != updated else { return }
+            guard canEditText, !isSaving, !isDirty, loadedRevision != nil, loadedRevision != updated else { return }
             Task { await loadContent() }
         }
+    }
+
+    private func leaveNow() {
+        let proceed = pendingLeave
+        pendingLeave = nil
+        showLeavePrompt = false
+        proceed?()
+    }
+
+    private func askToLeave(_ proceed: @escaping () -> Void) {
+        guard isDirty else {
+            proceed()
+            return
+        }
+        pendingLeave = proceed
+        showLeavePrompt = true
     }
 
     @ViewBuilder private var contentSection: some View {
@@ -203,6 +284,7 @@ struct ClipDetailView: View {
                             .font(current.kind.isCode ? .system(.body, design: .monospaced) : .yank(.body))
                             .frame(minHeight: 160)
                             .disabled(loadedRevision == nil || isSaving)
+                            .accessibilityLabel("Clip text")
                     }
                 } else {
                     VStack(alignment: .leading, spacing: Space.sm) {
@@ -284,10 +366,16 @@ struct ClipDetailView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: Space.xs) {
                         ForEach(tagSuggestions, id: \.self) { tag in
-                            TagChip(label: tag, displayPrefix: "#", onTap: {
+                            Button {
                                 store.addTag(tag, to: current)
                                 newTag = ""
-                            })
+                            } label: {
+                                TagChip(label: tag, displayPrefix: "#")
+                            }
+                            .buttonStyle(.plain)
+                            .frame(minHeight: ControlTarget.touch)
+                            .accessibilityLabel("Add \(tag)")
+                            .accessibilityHint("Add tag")
                         }
                     }
                     .padding(.vertical, Space.xxs)
@@ -299,16 +387,9 @@ struct ClipDetailView: View {
     private var actionsSection: some View {
         Section {
             Button {
-                copyClip(plainText: false)
+                copyClip()
             } label: {
-                Label("Copy", systemImage: "doc.on.doc")
-            }
-            if current.type == .text {
-                Button {
-                    copyClip(plainText: true)
-                } label: {
-                    Label("Copy as plain text", systemImage: "text.alignleft")
-                }
+                Label(showsSavedClipActions ? "Copy Saved Clip" : "Copy", systemImage: "doc.on.doc")
             }
             Button {
                 IOSMotion.lightImpact(enabled: hapticsEnabled)
@@ -336,17 +417,19 @@ struct ClipDetailView: View {
             Button {
                 shareClip()
             } label: {
-                Label("Share", systemImage: "square.and.arrow.up")
+                Label(showsSavedClipActions ? "Share Saved Clip" : "Share", systemImage: "square.and.arrow.up")
             }
             if canShareLink {
-                Menu {
-                    ForEach(ClipShareChoice.allCases) { choice in
-                        Button(choice.shortTitle) {
-                            shareLink(choice)
-                        }
-                    }
+                Button {
+                    shareLink(.oneView)
                 } label: {
                     Label("Share Link", systemImage: "link")
+                }
+                Menu {
+                    Button("1 day") { shareLink(.day) }
+                    Button("7 days") { shareLink(.week) }
+                } label: {
+                    Label("Other Limits", systemImage: "clock")
                 }
             }
             Button(role: .destructive) {
@@ -360,6 +443,11 @@ struct ClipDetailView: View {
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+        if isDirty {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Back") { askToLeave { dismiss() } }
+            }
+        }
         if hasUnsavedEdits {
             ToolbarItem(placement: .confirmationAction) {
                 Button(hasRichFormatting ? "Save Copy" : "Save") {
@@ -410,7 +498,7 @@ struct ClipDetailView: View {
         loadedRevision = targetRevision
     }
 
-    private func saveEdit() async {
+    private func saveEdit(then proceed: (() -> Void)? = nil) async {
         guard hasUnsavedEdits, let expectedRevision = loadedRevision else { return }
         let submittedText = draftText
         let targetID = expectedRevision.id
@@ -427,6 +515,7 @@ struct ClipDetailView: View {
             IOSMotion.lightImpact(enabled: hapticsEnabled)
             UIAccessibility.post(notification: .announcement, argument: "Saved")
             showBanner("Saved")
+            proceed?()
         case .savedCopy(let copy):
             handleSavedCopy(copy)
         case .conflict:
@@ -442,7 +531,7 @@ struct ClipDetailView: View {
         }
     }
 
-    private func saveAsPlainTextCopy() async {
+    private func saveAsPlainTextCopy(then proceed: (() -> Void)? = nil) async {
         guard hasUnsavedEdits else { return }
         let submittedText = draftText
         let sourceItem = current
@@ -455,6 +544,7 @@ struct ClipDetailView: View {
         switch result {
         case .savedCopy(let copy):
             handleSavedCopy(copy)
+            proceed?()
         default:
             IOSMotion.warningFeedback(enabled: hapticsEnabled)
             UIAccessibility.post(notification: .announcement, argument: "Could not save copy")
@@ -473,11 +563,9 @@ struct ClipDetailView: View {
         }
     }
 
-    private func copyClip(plainText: Bool) {
+    private func copyClip() {
         Task { @MainActor in
-            let result = plainText
-                ? await store.copyPlainTextToPasteboard(current)
-                : await store.copyToPasteboard(current)
+            let result = await store.copyToPasteboard(current)
             UIAccessibility.post(notification: .announcement, argument: result.announcement)
             if result.succeeded {
                 IOSMotion.lightImpact(enabled: hapticsEnabled)
@@ -559,6 +647,7 @@ struct ClipDetailView: View {
         if let text = await OCRService.shared.recognizeText(from: cgImage), ClipboardItem.isUsableOCRText(text) {
             store.setOCRText(text, for: current)
             withAnimation(IOSMotion.state(reduceMotion)) { localOCR = text }
+            UIAccessibility.post(notification: .announcement, argument: "Extracted text")
         } else {
             withAnimation(IOSMotion.state(reduceMotion)) { foundNoText = true }
             UIAccessibility.post(notification: .announcement, argument: Self.noTextFoundMessage)
@@ -611,5 +700,29 @@ final class ClipDetailContentModel {
 
     func formattedBytes(_ bytes: Int) -> String {
         bytes.formatted(.byteCount(style: .file, allowedUnits: [.bytes, .kb, .mb]))
+    }
+}
+
+private struct NavigationPopGate: UIViewControllerRepresentable {
+    var blocked: Bool
+
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.blocked = blocked
+        controller.apply()
+    }
+
+    final class Controller: UIViewController {
+        var blocked = false
+
+        override func didMove(toParent parent: UIViewController?) {
+            super.didMove(toParent: parent)
+            apply()
+        }
+
+        func apply() {
+            navigationController?.interactivePopGestureRecognizer?.isEnabled = !blocked
+        }
     }
 }

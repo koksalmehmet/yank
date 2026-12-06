@@ -35,21 +35,25 @@ struct IOSLauncherLibraryEditor: View {
 
     var body: some View {
         Form {
-            Section("Name") {
+            Section {
                 TextField("Name", text: $draft.name)
+            } header: {
+                sectionLabel("Name")
             }
             if draft.kind == .snippet {
-                validatedField("Keyword") {
-                    TextField("Keyword", text: $draft.keyword)
+                validatedField("Optional shortcut keyword") {
+                    TextField("Optional shortcut keyword", text: $draft.keyword)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                 }
-                Section("Text") {
+                Section {
                     TextField("Text", text: $draft.content, axis: .vertical)
                         .lineLimit(5...12)
+                } header: {
+                    sectionLabel("Text")
                 }
             } else {
-                validatedField("Link", help: "Use {query} to ask for text before opening.") {
+                validatedField("Link", help: "Add {query} where the search term should go.") {
                     TextField("Link", text: $draft.content, axis: .vertical)
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
@@ -97,7 +101,7 @@ struct IOSLauncherLibraryEditor: View {
         return Section {
             field().listRowBackground(errorBackground)
         } header: {
-            Text(title)
+            sectionLabel(title)
         } footer: {
             if let validationMessage {
                 Text(validationMessage).foregroundStyle(Color.yankDanger)
@@ -105,6 +109,10 @@ struct IOSLauncherLibraryEditor: View {
                 Text(help)
             }
         }
+    }
+
+    private func sectionLabel(_ title: String) -> Text {
+        Text(title).foregroundColor(.yankTextTertiary)
     }
 
     private func save() {

@@ -369,6 +369,103 @@ public sealed class YankDatabase : IDisposable
         }
     }
 
+    public int CountClipsExceedingLimit(int limit)
+    {
+        lock (_gate)
+        {
+            if (limit < 1)
+            {
+                return 0;
+            }
+
+            using var command = _connection.CreateCommand();
+            command.CommandText = "SELECT COUNT(*) FROM clips WHERE deleted=0 AND pinned=0";
+            var total = Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture);
+            return Math.Max(0, total - limit);
+        }
+    }
+
+    public int CountClipsOlderThan(long cutoffMs)
+    {
+        lock (_gate)
+        {
+            using var command = _connection.CreateCommand();
+            command.CommandText = """
+                SELECT COUNT(*) FROM clips
+                WHERE deleted=0 AND pinned=0 AND bookmarked=0
+                  AND (tags_json IS NULL OR tags_json='' OR tags_json='[]')
+                  AND created < $cutoff
+                """;
+            command.Parameters.AddWithValue("$cutoff", cutoffMs);
+            return Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture);
+        }
+    }
+
+    public int PruneOlderThan(long cutoffMs, string scope = "")
+    {
+        lock (_gate)
+        {
+            using var command = _connection.CreateCommand();
+            command.CommandText = """
+                UPDATE clips
+                SET kind='text', title='', body='', source_app='', changed=MAX(changed, created),
+                    pinned=0, pinned_at=0, bookmarked=0, bookmarked_at=0, tags_json='[]', tags_at=0,
+                    deleted=1, deleted_at=created, file_path='', image=NULL, text_blob=NULL,
+                    has_rich_content=0, ocr_text=NULL, is_truncated=0, original_size_bytes=NULL,
+                    search_index=NULL, ai_tags_json='[]', ai_title=NULL, ai_enriched_at=NULL,
+                    device_origin='', source_json=NULL, extras_json=NULL, from_inbox=0, inbox_source='',
+                    local_revision=local_revision+1, dirty=1, dirty_scope=$scope
+                WHERE deleted=0 AND pinned=0 AND bookmarked=0
+                  AND (tags_json IS NULL OR tags_json='' OR tags_json='[]')
+                  AND kind <> 'files' AND created < $cutoff
+                """;
+            command.Parameters.AddWithValue("$scope", scope);
+            command.Parameters.AddWithValue("$cutoff", cutoffMs);
+            var tombstoned = command.ExecuteNonQuery();
+
+            using var trimFiles = _connection.CreateCommand();
+            trimFiles.CommandText = """
+                DELETE FROM clips
+                WHERE deleted=0 AND pinned=0 AND bookmarked=0
+                  AND (tags_json IS NULL OR tags_json='' OR tags_json='[]')
+                  AND kind='files' AND created < $cutoff
+                """;
+            trimFiles.Parameters.AddWithValue("$cutoff", cutoffMs);
+            var deletedFiles = trimFiles.ExecuteNonQuery();
+            return tombstoned + deletedFiles;
+        }
+    }
+
+    public int ClearAllClips(string scope = "")
+    {
+        lock (_gate)
+        {
+            var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            using var command = _connection.CreateCommand();
+            command.CommandText = """
+                UPDATE clips
+                SET kind='text', title='', body='', source_app='', created=$now, changed=$now,
+                    pinned=0, pinned_at=0, bookmarked=0, bookmarked_at=0, tags_json='[]', tags_at=0,
+                    deleted=1, deleted_at=$now, file_path='', image=NULL, text_blob=NULL,
+                    has_rich_content=0, ocr_text=NULL, is_truncated=0, original_size_bytes=NULL,
+                    search_index=NULL, ai_tags_json='[]', ai_title=NULL, ai_enriched_at=NULL,
+                    device_origin='', source_json=NULL, extras_json=NULL, from_inbox=0, inbox_source='',
+                    local_revision=local_revision+1,
+                    dirty=CASE WHEN $scope <> '' THEN 1 ELSE 0 END,
+                    dirty_scope=$scope
+                WHERE deleted=0 AND kind <> 'files'
+                """;
+            command.Parameters.AddWithValue("$now", now);
+            command.Parameters.AddWithValue("$scope", scope);
+            var tombstoned = command.ExecuteNonQuery();
+
+            using var deleteFiles = _connection.CreateCommand();
+            deleteFiles.CommandText = "DELETE FROM clips WHERE kind='files'";
+            var deletedFiles = deleteFiles.ExecuteNonQuery();
+            return tombstoned + deletedFiles;
+        }
+    }
+
     public void TrimHistory(int limit, string scope = "")
     {
         lock (_gate)
@@ -419,6 +516,33 @@ public sealed class YankDatabase : IDisposable
             snippet.Dirty = true;
             snippet.DirtyScope = scope;
             UpsertSnippetUnlocked(snippet);
+        }
+    }
+
+    public void SaveLocalBatch(IReadOnlyList<ClipRecord> clips, IReadOnlyList<SnippetRecord> snippets, string scope)
+    {
+        lock (_gate)
+        {
+            using var transaction = _connection.BeginTransaction();
+            foreach (var clip in clips)
+            {
+                var existing = FindClipUnlocked(clip.Id);
+                clip.LocalRevision = (existing?.LocalRevision ?? 0) + 1;
+                clip.Dirty = clip.Kind != "files";
+                clip.DirtyScope = clip.Dirty ? scope : "";
+                UpsertClipUnlocked(clip);
+            }
+
+            foreach (var snippet in snippets)
+            {
+                var existing = FindSnippetUnlocked(snippet.Id);
+                snippet.LocalRevision = (existing?.LocalRevision ?? 0) + 1;
+                snippet.Dirty = true;
+                snippet.DirtyScope = scope;
+                UpsertSnippetUnlocked(snippet);
+            }
+
+            transaction.Commit();
         }
     }
 

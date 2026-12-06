@@ -3,6 +3,7 @@
 
 import { Injectable, inject } from '@angular/core';
 import { base64UrlEncode, toBuffer } from '../crypto/bytes';
+import type { StoredGrant } from '../crypto/device-store';
 import {
   ChangePage,
   ClientGrant,
@@ -34,6 +35,12 @@ export { ApiError } from './sync-http';
 export interface AccountAuth {
   readonly serverOrigin: string;
   readonly accountId: string;
+}
+
+export interface DetachedAccountAuth {
+  readonly serverOrigin: string;
+  readonly accessToken: string;
+  readonly oidcToken: string | null;
 }
 
 @Injectable({ providedIn: 'root' })
@@ -96,6 +103,143 @@ export class SyncApiService {
       body: toBuffer(ciphertext),
     });
     return res.position;
+  }
+
+  snapshotDetachedAuth(serverOrigin: string, grantId: string): DetachedAccountAuth | null {
+    const accessToken = this.grants.seenAccessToken(serverOrigin, grantId);
+    if (!accessToken) {
+      return null;
+    }
+    return {
+      serverOrigin,
+      accessToken,
+      oidcToken: this.oidc.currentToken(serverOrigin),
+    };
+  }
+
+  async putRecordDetached(
+    detached: DetachedAccountAuth,
+    collection: string,
+    id: string,
+    writeSalt: Uint8Array,
+    ciphertext: Uint8Array,
+    basedOnPosition: number | null
+  ): Promise<number> {
+    const headers: Record<string, string> = {
+      'Yank-Salt': base64UrlEncode(writeSalt),
+      'Content-Type': 'application/octet-stream',
+    };
+    if (basedOnPosition === null) {
+      headers['If-None-Match'] = '*';
+    } else {
+      headers['If-Match'] = `"${basedOnPosition}"`;
+    }
+    const response = await this.sendDetached(detached, 'PUT', `/v1/records/${collection}/${id}`, {
+      headers,
+      body: toBuffer(ciphertext),
+    });
+    if (!response.ok) {
+      throw await readApiError(response);
+    }
+    const parsed: unknown = await response.json();
+    if (!isRecord(parsed) || typeof parsed['position'] !== 'number' || !Number.isFinite(parsed['position'])) {
+      throw new ApiError(response.status, 'bad-response');
+    }
+    return parsed['position'];
+  }
+
+  async deleteFileDetached(detached: DetachedAccountAuth, fileIdHex: string): Promise<void> {
+    const response = await this.sendDetached(detached, 'DELETE', `/v1/files/${fileIdHex}`, {});
+    if (!response.ok && response.status !== 404) {
+      throw await readApiError(response);
+    }
+  }
+
+  async revokeGrantDetached(
+    detached: DetachedAccountAuth,
+    grantId: string,
+    stored: StoredGrant | null
+  ): Promise<void> {
+    if (!isHexId(grantId)) {
+      throw new Error('Invalid grant id');
+    }
+    const path = `/v1/grants/${grantId}`;
+    const response = await this.sendDetached(detached, 'DELETE', path, {});
+    if (!response.ok && response.status !== 404) {
+      const error = await readApiError(response);
+      if (error.status !== 401 || error.code !== 'unauthorized' || stored?.grantId !== grantId) {
+        throw error;
+      }
+      const accessToken = await this.grants.refreshDetachedAccessToken(detached.serverOrigin, stored);
+      const retry = await this.sendDetached({ ...detached, accessToken }, 'DELETE', path, {});
+      if (!retry.ok && retry.status !== 404) {
+        throw await readApiError(retry);
+      }
+    }
+  }
+
+  async prepareKeepalivePutRecord(
+    auth: AccountAuth,
+    collection: string,
+    id: string,
+    writeSalt: Uint8Array,
+    ciphertext: Uint8Array,
+    basedOnPosition: number
+  ): Promise<() => Promise<Response>> {
+    const origin = this.assertBoundOrigin(auth.serverOrigin);
+    const path = `/v1/records/${collection}/${id}`;
+    const token = await this.tokenOrMoved(origin, auth.accountId, null, 'use');
+    const proof = await this.grants.proofFor(origin, 'PUT', path, token);
+    const headers: Record<string, string> = {
+      'Authorization': `DPoP ${token}`,
+      'DPoP': proof,
+      'Yank-Salt': base64UrlEncode(writeSalt),
+      'Content-Type': 'application/octet-stream',
+      'If-Match': `"${basedOnPosition}"`,
+    };
+    const oidcToken = this.oidc.currentToken(origin);
+    if (oidcToken) {
+      headers['Yank-OIDC'] = oidcToken;
+    }
+    const body = toBuffer(ciphertext);
+    const url = `${origin}${path}`;
+    return () =>
+      fetch(url, {
+        method: 'PUT',
+        headers,
+        body,
+        keepalive: true,
+        credentials: 'omit',
+        cache: 'no-store',
+        referrerPolicy: 'no-referrer',
+        redirect: 'error',
+      });
+  }
+
+  async prepareKeepaliveDeleteFile(auth: AccountAuth, fileIdHex: string): Promise<() => Promise<Response>> {
+    const origin = this.assertBoundOrigin(auth.serverOrigin);
+    const path = `/v1/files/${fileIdHex}`;
+    const token = await this.tokenOrMoved(origin, auth.accountId, null, 'use');
+    const proof = await this.grants.proofFor(origin, 'DELETE', path, token);
+    const headers: Record<string, string> = {
+      'Authorization': `DPoP ${token}`,
+      'DPoP': proof,
+    };
+    const oidcToken = this.oidc.currentToken(origin);
+    if (oidcToken) {
+      headers['Yank-OIDC'] = oidcToken;
+    }
+    const url = `${origin}${path}`;
+    return () =>
+      fetch(url, {
+        method: 'DELETE',
+        headers,
+        keepalive: true,
+        credentials: 'omit',
+        cache: 'no-store',
+        referrerPolicy: 'no-referrer',
+        redirect: 'error',
+      });
   }
 
   async getChanges(auth: AccountAuth, after: number, waitSeconds: number, signal?: AbortSignal): Promise<ChangePage> {
@@ -462,6 +606,26 @@ export class SyncApiService {
     }
     const suffix = query ? `?${query}` : '';
     return syncFetch(`${origin}${path}${suffix}`, origin, {
+      ...init,
+      method,
+      headers,
+    });
+  }
+
+  private async sendDetached(
+    detached: DetachedAccountAuth,
+    method: string,
+    path: string,
+    init: RequestInit
+  ): Promise<Response> {
+    const proof = await this.grants.proofFor(detached.serverOrigin, method, path, detached.accessToken);
+    const headers = headersFrom(init.headers);
+    headers['Authorization'] = `DPoP ${detached.accessToken}`;
+    headers['DPoP'] = proof;
+    if (detached.oidcToken) {
+      headers['Yank-OIDC'] = detached.oidcToken;
+    }
+    return syncFetch(`${detached.serverOrigin}${path}`, detached.serverOrigin, {
       ...init,
       method,
       headers,

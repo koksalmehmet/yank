@@ -14,25 +14,50 @@ extension ClipboardStore {
     }
 
     private func softDelete(_ toDelete: [ClipboardItem]) {
-        let expiringIDs = Set(toDelete.filter { $0.expiration != nil }.map(\.id))
-        discardExpiringClips(among: expiringIDs)
-        let durable = toDelete.filter { $0.expiration == nil }
-        guard !durable.isEmpty else { return }
-        commitPendingDeleteIfNeeded()
+        guard !toDelete.isEmpty else { return }
+        let existing = pendingDeletion?.items ?? []
+        let existingIDs = Set(existing.map(\.id))
+        let additions = toDelete.filter { !existingIDs.contains($0.id) }
+        guard !additions.isEmpty else { return }
+        let expiringIDs = Set(additions.filter { $0.expiration != nil }.map(\.id))
+        for clip in expiringClips where expiringIDs.contains(clip.item.id) {
+            clip.pasteboardContents?.clearIfCurrent()
+        }
         // At enqueue, not at commit: a copy made inside the undo window must not be dropped.
-        resetCaptureSuppression()
-        pendingDeletion = PendingDeletion(items: durable)
+        if expiringIDs.count < additions.count { resetCaptureSuppression() }
+        pendingDeletion = PendingDeletion(items: existing + additions)
         Feedback.emit(.delete)
     }
 
-    func undoPendingDelete() {
+    @discardableResult
+    func undoPendingDelete() -> Bool {
+        guard let pending = pendingDeletion else { return false }
+        let restored = pending.items.contains { item in
+            if let expiration = item.expiration {
+                return !expiration.hasExpired(at: .now) && expiringClips.contains { $0.item.id == item.id }
+            }
+            return items.contains { $0.id == item.id && !$0.isDeleted }
+        }
         pendingDeletion = nil
+        return restored
+    }
+
+    func retainingPendingUndo(_ kept: [ClipboardItem], from source: [ClipboardItem]) -> [ClipboardItem] {
+        guard let pending = pendingDeletion else { return kept }
+        let hidden = Set(pending.items.map(\.id))
+        guard !hidden.isEmpty else { return kept }
+        let keptIDs = Set(kept.map(\.id))
+        let held = source.filter { hidden.contains($0.id) && !keptIDs.contains($0.id) && !$0.isDeleted }
+        guard !held.isEmpty else { return kept }
+        return (kept + held).sorted { $0.timestamp > $1.timestamp }
     }
 
     func commitPendingDeleteIfNeeded() {
         guard let pending = pendingDeletion else { return }
         pendingDeletion = nil
         let ids = Set(pending.items.map(\.id))
+        discardExpiringClips(among: ids)
+        guard pending.items.contains(where: { $0.expiration == nil }) else { return }
         let result = ClipboardMutations.removeItems(ids: ids, from: items)
         blobDeletionsAwaitingSnapshot.formUnion(result.blobReferencesToDelete)
         recordTombstones(result.tombstones)

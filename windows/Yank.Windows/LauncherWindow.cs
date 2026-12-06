@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
@@ -16,9 +17,13 @@ internal sealed class LauncherWindow
     private readonly Host _host;
     private readonly Window _window = new() { Title = "Yank" };
     private readonly TextBox _query = new();
+    private readonly Button _unfoldButton;
+    private readonly Border _modeBanner;
+    private readonly TextBlock _modeBannerText;
     private readonly ResultList _results = new();
     private readonly Grid _body;
     private readonly Grid _footer;
+    private readonly TextBlock _primaryVerbText;
     private readonly ActionMenu _actions = new();
     private readonly ScaleTransform _scale = new() { ScaleX = 1, ScaleY = 1 };
     private readonly Spring _height;
@@ -27,6 +32,7 @@ internal sealed class LauncherWindow
     private bool _folded = true;
     private bool _alias;
     private bool _key;
+    private string _savedQueryBeforeKey = "";
     private Entry? _armed;
     private long _shownAt;
     private int _lastUnlockSequence;
@@ -36,11 +42,14 @@ internal sealed class LauncherWindow
         _host = host;
         Chrome.Prepare(_window, WindowRole.Launcher);
         _query.FontFamily = Theme.Sans;
-        _query.FontSize = 20;
+        _query.FontSize = TypeScale.Stat;
         _query.BorderThickness = new Thickness(0);
+        _query.UseSystemFocusVisuals = true;
         _query.Background = Theme.Transparent;
-        _query.Padding = new Thickness(0, 0, 16, 0);
+        _query.Padding = new Thickness(0, 0, Space.Md, 0);
         _query.VerticalAlignment = VerticalAlignment.Center;
+        _query.PlaceholderText = "Search apps, files, clips…";
+        AutomationProperties.SetName(_query, "Search");
         _query.TextChanged += (_, _) => OnText();
         _query.PreviewKeyDown += (_, args) => OnKey(args);
         _query.PointerPressed += (_, _) =>
@@ -50,16 +59,62 @@ internal sealed class LauncherWindow
                 Unfold();
             }
         };
+
+        _unfoldButton = new Button
+        {
+            Content = new TextBlock
+            {
+                Text = "\uE70D",
+                FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
+                FontSize = TypeScale.Control,
+                Foreground = Theme.Secondary,
+            },
+            Background = Theme.Transparent,
+            BorderThickness = new Thickness(0),
+            Width = 32,
+            Height = 32,
+            Padding = new Thickness(0),
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center,
+        };
+        AutomationProperties.SetName(_unfoldButton, "Show suggestions");
+        _unfoldButton.Click += (_, _) =>
+        {
+            if (_folded)
+            {
+                Unfold();
+            }
+            else
+            {
+                Fold();
+            }
+        };
+
         var field = new Grid { Height = Metrics.FieldHeight };
         field.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(48) });
         field.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        field.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(40) });
         var brand = Widgets.Brand(20);
         brand.HorizontalAlignment = HorizontalAlignment.Center;
         brand.VerticalAlignment = VerticalAlignment.Center;
         field.Children.Add(brand);
         Grid.SetColumn(_query, 1);
         field.Children.Add(_query);
+        Grid.SetColumn(_unfoldButton, 2);
+        field.Children.Add(_unfoldButton);
+
+        _modeBannerText = Widgets.Text("", TypeScale.Control, semibold: true);
+        _modeBannerText.Foreground = Theme.OnAmber;
+        _modeBanner = new Border
+        {
+            Background = Theme.Amber,
+            Padding = new Thickness(Space.Xl, Space.Xs, Space.Xl, Space.Xs),
+            Child = _modeBannerText,
+            Visibility = Visibility.Collapsed,
+        };
+
         _results.RowInvoked += ActivateCurrent;
+        _results.SelectionChanged += UpdatePrimaryVerb;
         var scroll = new ScrollViewer { Content = _results, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         scroll.ViewChanged += (_, _) => _results.NoteVisible(scroll.VerticalOffset, scroll.ViewportHeight);
         scroll.SizeChanged += (_, _) => _results.NoteVisible(scroll.VerticalOffset, scroll.ViewportHeight);
@@ -67,21 +122,24 @@ internal sealed class LauncherWindow
         _body = new Grid();
         _body.Children.Add(scroll);
         _body.Children.Add(_actions.Popup);
-        _footer = Footer();
+        _footer = Footer(out _primaryVerbText);
         var root = new Grid();
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.Children.Add(field);
-        Grid.SetRow(_body, 1);
+        Grid.SetRow(_modeBanner, 1);
+        root.Children.Add(_modeBanner);
+        Grid.SetRow(_body, 2);
         root.Children.Add(_body);
-        Grid.SetRow(_footer, 2);
+        Grid.SetRow(_footer, 3);
         root.Children.Add(_footer);
         root.RenderTransform = _scale;
         root.RenderTransformOrigin = new Point(0.5, 0);
         _window.Content = new Border
         {
-            Background = Theme.Transparent,
+            Background = Theme.Panel,
             RequestedTheme = Theme.Dark ? ElementTheme.Dark : ElementTheme.Light,
             Child = root,
         };
@@ -126,10 +184,13 @@ internal sealed class LauncherWindow
         _folded = true;
         _alias = false;
         _key = false;
+        _savedQueryBeforeKey = "";
         _armed = null;
         _results.Clear();
         _query.Text = "";
-        _query.PlaceholderText = _host.FilesOnly ? "Search files" : "";
+        _query.PlaceholderText = DefaultPlaceholder();
+        _modeBanner.Visibility = Visibility.Collapsed;
+        _unfoldButton.Visibility = Visibility.Visible;
         _body.Visibility = Visibility.Collapsed;
         _footer.Visibility = Visibility.Collapsed;
         _actions.Hide();
@@ -139,8 +200,7 @@ internal sealed class LauncherWindow
         if (pending is not null)
         {
             _armed = pending;
-            _alias = true;
-            _query.PlaceholderText = "Alias";
+            StartAlias();
         }
 
         _open = true;
@@ -185,7 +245,7 @@ internal sealed class LauncherWindow
 
     private void OnText()
     {
-        if (_alias)
+        if (_alias || _key)
         {
             return;
         }
@@ -205,6 +265,7 @@ internal sealed class LauncherWindow
     private void Unfold()
     {
         _folded = false;
+        _unfoldButton.Visibility = Visibility.Collapsed;
         _body.Visibility = Visibility.Visible;
         _footer.Visibility = Visibility.Visible;
         _results.Set(_host.Search(_query.Text), scrollToSelection: true);
@@ -214,15 +275,17 @@ internal sealed class LauncherWindow
     private void Fold()
     {
         _folded = true;
+        _unfoldButton.Visibility = Visibility.Visible;
         _actions.Hide();
         _body.Visibility = Visibility.Collapsed;
         _footer.Visibility = Visibility.Collapsed;
-        _height.MoveTo(Metrics.FieldHeight);
+        _height.MoveTo(Metrics.FieldHeight + (_modeBanner.Visibility == Visibility.Visible ? 28 : 0));
     }
 
     private void Fit()
     {
-        var height = Metrics.FieldHeight + Math.Min(_results.ContentHeight, Metrics.MaxLauncherHeight - Metrics.FieldHeight - Metrics.FooterHeight) + Metrics.FooterHeight;
+        var bannerHeight = _modeBanner.Visibility == Visibility.Visible ? 28 : 0;
+        var height = Metrics.FieldHeight + bannerHeight + Math.Min(_results.ContentHeight, Metrics.MaxLauncherHeight - Metrics.FieldHeight - bannerHeight - Metrics.FooterHeight) + Metrics.FooterHeight;
         _height.MoveTo(Math.Min(Metrics.MaxLauncherHeight, height));
     }
 
@@ -235,15 +298,24 @@ internal sealed class LauncherWindow
         }
 
         var key = args.Key;
-        if (_key && key is not (VirtualKey.Control or VirtualKey.Shift or VirtualKey.Menu or VirtualKey.LeftWindows or VirtualKey.RightWindows))
+        if (_key)
         {
-            args.Handled = true;
-            var gesture = HotkeyGesture.FromKey(key, KeyState.Control(), KeyState.Alt(), KeyState.Shift(), KeyState.Win());
-            _key = false;
-            _query.PlaceholderText = "";
-            if (gesture is not null && _armed is not null)
+            if (key == VirtualKey.Escape)
             {
-                _host.TryBind(_armed, gesture);
+                args.Handled = true;
+                ExitSpecialMode();
+                return;
+            }
+
+            if (key is not (VirtualKey.Control or VirtualKey.Shift or VirtualKey.Menu or VirtualKey.LeftWindows or VirtualKey.RightWindows))
+            {
+                args.Handled = true;
+                var gesture = HotkeyGesture.FromKey(key, KeyState.Control(), KeyState.Alt(), KeyState.Shift(), KeyState.Win());
+                ExitSpecialMode();
+                if (gesture is not null && _armed is not null)
+                {
+                    _host.TryBind(_armed, gesture);
+                }
             }
 
             return;
@@ -284,9 +356,8 @@ internal sealed class LauncherWindow
             if (_alias && _armed is not null)
             {
                 _host.SetAlias(_query.Text, _armed.Id);
-                _alias = false;
+                ExitSpecialMode();
                 _query.Text = "";
-                _query.PlaceholderText = "";
                 return;
             }
 
@@ -336,14 +407,17 @@ internal sealed class LauncherWindow
             return;
         }
 
-        if (key == VirtualKey.Delete && !_folded && _results.Current is Entry doomed)
+        var textFocused = _query.FocusState != FocusState.Unfocused
+            || (_window.Content?.XamlRoot is XamlRoot xamlRoot
+                && FocusManager.GetFocusedElement(xamlRoot) is TextBox or PasswordBox);
+        if (key == VirtualKey.Delete && (KeyState.Shift() || (KeyState.Control() && !textFocused)) && !_folded && _results.Current is Entry doomed)
         {
             args.Handled = true;
             _host.DeleteEntry(doomed);
             return;
         }
 
-        if (key == VirtualKey.Z && KeyState.Control())
+        if (key == VirtualKey.Z && KeyState.Control() && _host.HasPendingUndo)
         {
             args.Handled = true;
             _host.Undo();
@@ -354,9 +428,7 @@ internal sealed class LauncherWindow
     {
         if (_alias || _key)
         {
-            _alias = false;
-            _key = false;
-            _query.PlaceholderText = "";
+            ExitSpecialMode();
             return;
         }
 
@@ -397,19 +469,77 @@ internal sealed class LauncherWindow
         _actions.Show(anchor, _host.Actions(entry, _query.Text, StartAlias, StartKey));
     }
 
+    private string DefaultPlaceholder() => _host.FilesOnly ? "Search files" : "Search apps, files, clips…";
+
     private void StartAlias()
     {
         _alias = true;
+        _key = false;
         _query.Text = "";
-        _query.PlaceholderText = "Alias";
+        _query.PlaceholderText = "Type alias and press Enter";
+        _modeBannerText.Text = _armed is null ? "Alias · Enter to save · Esc to cancel" : $"Alias for {_armed.Title} · Enter to save · Esc to cancel";
+        _modeBanner.Visibility = Visibility.Visible;
+        if (_open)
+        {
+            Fit();
+        }
+
         _query.Focus(FocusState.Programmatic);
     }
 
     private void StartKey()
     {
         _key = true;
-        _query.PlaceholderText = "Press a key";
+        _alias = false;
+        _savedQueryBeforeKey = _query.Text;
+        _query.Text = "";
+        _query.PlaceholderText = "Press a shortcut key";
+        _modeBannerText.Text = "Press a shortcut key · Esc to cancel";
+        _modeBanner.Visibility = Visibility.Visible;
+        if (_open)
+        {
+            Fit();
+        }
+
         _query.Focus(FocusState.Programmatic);
+    }
+
+    private void ExitSpecialMode()
+    {
+        var wasKey = _key;
+        _alias = false;
+        _key = false;
+        _modeBanner.Visibility = Visibility.Collapsed;
+        _query.PlaceholderText = DefaultPlaceholder();
+        if (wasKey && _savedQueryBeforeKey.Length > 0)
+        {
+            var restore = _savedQueryBeforeKey;
+            _savedQueryBeforeKey = "";
+            _query.Text = restore;
+        }
+
+        if (_open)
+        {
+            if (_folded)
+            {
+                _height.MoveTo(Metrics.FieldHeight);
+            }
+            else
+            {
+                Fit();
+            }
+        }
+    }
+
+    private void UpdatePrimaryVerb(Entry? entry)
+    {
+        _primaryVerbText.Text = entry?.Kind switch
+        {
+            EntryKind.Clip or EntryKind.Snippet or EntryKind.Emoji or EntryKind.Calculation => "Paste",
+            EntryKind.Command => "Run",
+            EntryKind.Web => "Search",
+            _ => "Open",
+        };
     }
 
     private void ActivateCurrent() => Invoke(reveal: false, plain: false);
@@ -493,18 +623,19 @@ internal sealed class LauncherWindow
         }
     }
 
-    private static Grid Footer()
+    private static Grid Footer(out TextBlock primaryVerb)
     {
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 16, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(16, 0, 16, 0) };
-        row.Children.Add(Hint("Open", "Enter"));
-        row.Children.Add(Hint("More actions", "Ctrl+K"));
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Space.Xl, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(Space.Xl, 0, Space.Xl, 0) };
+        row.Children.Add(Hint("Open", "Enter", out primaryVerb));
+        row.Children.Add(Hint("More actions", "Ctrl+K", out _));
         return new Grid { Height = Metrics.FooterHeight, Children = { row } };
     }
 
-    private static StackPanel Hint(string label, string gesture)
+    private static StackPanel Hint(string label, string gesture, out TextBlock text)
     {
-        var hint = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        hint.Children.Add(Widgets.Text(label, 12, secondary: true));
+        var hint = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Space.Sm };
+        text = Widgets.Text(label, TypeScale.Control, secondary: true);
+        hint.Children.Add(text);
         hint.Children.Add(Widgets.Caps(gesture));
         return hint;
     }

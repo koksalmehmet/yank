@@ -27,25 +27,18 @@ enum HubStatusMenu {
             })
             if let shelfCount {
                 let shelf = YankCommandID.openShelf.command
-                menu.addItem(item("\(shelf.menuTitle) (\(shelfCount))", action: shelfCount > 0 ? onOpenShelf : nil))
+                menu.addItem(item("\(shelf.menuTitle) (\(shelfCount))", action: onOpenShelf))
             }
             menu.addItem(.separator())
 
-            let pause = item(panel.isPaused ? "Resume capture" : "Pause capture", action: panel.onTogglePause)
-            let pauseTitle = NSMutableAttributedString(string: pause.title)
-            pauseTitle.append(NSAttributedString(string: "    ⌥-click", attributes: [
-                .foregroundColor: NSColor.secondaryLabelColor
-            ]))
-            pause.attributedTitle = pauseTitle
-            pause.toolTip = "Option-click the menu bar icon"
-            menu.addItem(pause)
+            menu.addItem(item(panel.isPaused ? "Resume capture" : "Pause capture", action: panel.onTogglePause))
 
             let ignore = item("Ignore next copy", action: panel.onIgnoreNextCopy)
             ignore.state = panel.ignoreNextCopyArmed ? .on : .off
             menu.addItem(ignore)
             menu.addItem(.separator())
 
-            let sequence = item(panel.isPasteSequenceActive ? "Cancel paste sequence" : "Paste sequence…",
+            let sequence = item(panel.isPasteSequenceActive ? "Cancel paste sequence" : "Start Paste Sequence",
                                 action: panel.onTogglePasteSequence)
             menu.addItem(sequence)
             if panel.isPasteSequenceActive && panel.canRepeatPasteSequence {
@@ -92,7 +85,7 @@ enum HubStatusMenu {
         }
         if sync.waitingCount > 0 { menu.addItem(item(SyncCopy.waitingCount(sync.waitingCount))) }
         if sync.offersOpenSettings {
-            menu.addItem(item("Open Devices", action: panel.onSyncOpenSettings))
+            menu.addItem(item("Open \(YankSettingsPlace.sync.title)", action: panel.onSyncOpenSettings))
         }
         if sync.isFailed {
             menu.addItem(item(SyncCopy.tryAgain, action: panel.onSyncNow))

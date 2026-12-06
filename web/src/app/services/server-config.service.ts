@@ -5,7 +5,7 @@ import { Injectable, computed, signal } from '@angular/core';
 
 const SERVER_ORIGIN_STORAGE_KEY = 'yank.syncServerOrigin';
 const SEPARATE_HOST_ERROR =
-  'This sync server is on the same site as this page, or on a subdomain of it. Enter a sync server on a different hostname. For example, if this page is web.example.com, the server can be sync.example.com, and not web.example.com or api.web.example.com.';
+  'Use a sync server address outside this web app’s domain, such as sync.example.com for web.example.com.';
 
 export type ParsedServerOrigin =
   | { readonly ok: true; readonly origin: string; readonly displayHost: string }
@@ -105,7 +105,7 @@ function isShareLocation(): boolean {
 export class ServerConfigService {
   private readonly originState = signal<string | null>(this.loadSavedOrigin());
   private readonly suggestedOriginState = signal<string | null>(null);
-  private readonly originChangeListeners = new Set<(next: string | null) => void>();
+  private readonly originChangeListeners = new Set<(next: string | null, previous: string | null) => void>();
 
   readonly origin = this.originState.asReadonly();
   readonly suggestedOrigin = this.suggestedOriginState.asReadonly();
@@ -134,7 +134,7 @@ export class ServerConfigService {
     }
   }
 
-  onOriginChange(listener: (next: string | null) => void): void {
+  onOriginChange(listener: (next: string | null, previous: string | null) => void): void {
     this.originChangeListeners.add(listener);
   }
 
@@ -147,7 +147,7 @@ export class ServerConfigService {
     this.saveOrigin(parsed.origin);
     this.suggestedOriginState.set(null);
     if (previous !== parsed.origin) {
-      this.notifyOriginChange(parsed.origin);
+      this.notifyOriginChange(parsed.origin, previous);
     }
     return parsed;
   }
@@ -166,7 +166,7 @@ export class ServerConfigService {
       // Storage may be unavailable in restricted contexts.
     }
     if (previous !== null) {
-      this.notifyOriginChange(null);
+      this.notifyOriginChange(null, previous);
     }
   }
 
@@ -191,9 +191,9 @@ export class ServerConfigService {
     }
   }
 
-  private notifyOriginChange(next: string | null): void {
+  private notifyOriginChange(next: string | null, previous: string | null): void {
     for (const listener of this.originChangeListeners) {
-      listener(next);
+      listener(next, previous);
     }
   }
 

@@ -13,10 +13,12 @@ import {
   inject,
   signal,
   untracked,
+  viewChild,
 } from '@angular/core';
 import { TopbarComponent } from '../components/topbar.component';
 import { LibrarySnippetItem, LoadedLibrary } from '../models/sync.models';
 import { AuthService } from '../services/auth.service';
+import { ClipboardService } from '../services/clipboard.service';
 import { LibraryStoreService } from '../services/library-store.service';
 
 const millisecondsPerSecond = 1000;
@@ -32,6 +34,7 @@ const millisecondsPerSecond = 1000;
         [mobileBackLabel]="mobilePreviewOpen() ? 'Libraries' : null"
         (mobileBack)="closeMobilePreview()" />
 
+      <h1 class="sr-only">Libraries</h1>
       <div class="split" [class.mobile-preview-open]="mobilePreviewOpen()">
         <aside class="list-pane" aria-label="Shared snippet libraries">
           <div class="search-wrap">
@@ -48,22 +51,36 @@ const millisecondsPerSecond = 1000;
                 aria-label="Search snippets"
                 [value]="query()"
                 (input)="onSearchInput($event)" />
-              <span class="kbd">/</span>
+              @if (!query()) {
+                <span class="kbd">/</span>
+              }
             </div>
           </div>
 
-          <div class="clip-scroll" role="listbox" aria-label="Library snippets">
+          <div
+            #snippetList
+            class="clip-scroll"
+            role="listbox"
+            aria-label="Library snippets"
+            (keydown)="onListKeydown($event)">
             @if (store.loading() && store.libraries().length === 0) {
-              <div class="empty-state">
-                <p>Loading…</p>
+              <div class="list-state" role="status">
+                <span class="spinner" aria-hidden="true"></span>
+                <span>Loading libraries…</span>
               </div>
             } @else if (store.error(); as err) {
-              <div class="empty-state">
-                <p class="error-text" role="alert">{{ err }}</p>
+              <div class="list-state list-state-column" role="alert">
+                <p class="error-text">{{ err }}</p>
+                <button type="button" class="btn compact" (click)="store.refresh()">Retry</button>
               </div>
             } @else if (filteredLibraries().length === 0) {
-              <div class="empty-state">
-                <p>{{ query().trim() ? 'No matching snippets' : 'No shared snippet libraries' }}</p>
+              <div class="empty-row">
+                @if (query().trim()) {
+                  <p class="empty-list-title">No snippets matching “{{ query().trim() }}”</p>
+                } @else {
+                  <p class="empty-list-title">No shared snippet libraries</p>
+                  <p class="empty-note">Libraries shared with your account appear here.</p>
+                }
               </div>
             } @else {
               @for (library of filteredLibraries(); track library.id; let idx = $index) {
@@ -87,17 +104,16 @@ const millisecondsPerSecond = 1000;
                       type="button"
                       class="clip-row"
                       role="option"
+                      [attr.data-snippet-key]="snippetKey(snippet)"
+                      [attr.tabindex]="selectedSnippet() && snippetKey(selectedSnippet()!) === snippetKey(snippet) ? 0 : -1"
                       [class.selected]="selectedKey() === snippetKey(snippet)"
                       [attr.aria-selected]="selectedKey() === snippetKey(snippet)"
                       (click)="selectSnippet(snippet, true)">
-                      <span class="clip-glyph" aria-hidden="true">
-                        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                          <path d="M3 4.5h10M3 8h8M3 11.5h6" />
-                        </svg>
-                      </span>
                       <span class="clip-body">
                         <span class="clip-title">{{ snippet.name }}</span>
-                        <span class="clip-sub">{{ snippet.keyword ?? library.name }}</span>
+                        @if (snippet.keyword) {
+                          <span class="clip-sub">{{ snippet.keyword }}</span>
+                        }
                       </span>
                       @if (snippet.keyword) {
                         <span class="clip-meta">{{ snippet.keyword }}</span>
@@ -117,7 +133,7 @@ const millisecondsPerSecond = 1000;
           @if (selectedSnippet(); as snippet) {
             <div class="preview-head">
               <div class="preview-title-block">
-                <h2>{{ snippet.name }}</h2>
+                <h2 #previewHeading tabindex="-1">{{ snippet.name }}</h2>
                 <p class="preview-source">
                   {{ snippet.libraryName }}@if (snippet.keyword) { · {{ snippet.keyword }} }
                 </p>
@@ -129,8 +145,12 @@ const millisecondsPerSecond = 1000;
               </div>
             </div>
 
+            @if (copyError(); as err) {
+              <p class="error-text" role="alert">{{ err }}</p>
+            }
+
             <div class="preview-content">
-              <p class="share-text">{{ snippet.text }}</p>
+              <p class="preview-text">{{ snippet.text }}</p>
             </div>
 
             <div class="mobile-actions">
@@ -138,26 +158,32 @@ const millisecondsPerSecond = 1000;
                 {{ copiedKey() === snippetKey(snippet) ? 'Copied' : 'Copy' }}
               </button>
             </div>
-          } @else {
-            <div class="empty-state">
-              <p>{{ store.libraries().length === 0 ? 'No shared snippet libraries' : 'Select a snippet' }}</p>
-            </div>
           }
         </main>
       </div>
+
+      <span class="sr-only" role="status" aria-live="polite">{{ announcement() }}</span>
     </div>
   `,
 })
 export class LibrariesComponent implements OnInit {
   private readonly auth = inject(AuthService);
+  private readonly clipboard = inject(ClipboardService);
   readonly store = inject(LibraryStoreService);
 
   @ViewChild('searchInput') private searchInput?: ElementRef<HTMLInputElement>;
+  private readonly snippetList = viewChild<ElementRef<HTMLDivElement>>('snippetList');
+  private readonly previewHeading = viewChild<ElementRef<HTMLHeadingElement>>('previewHeading');
 
   readonly query = signal('');
   readonly selectedKey = signal<string | null>(null);
   readonly mobilePreviewOpen = signal(false);
   readonly copiedKey = signal<string | null>(null);
+  readonly copyError = signal<string | null>(null);
+  readonly announcement = signal('');
+
+  private pushedMobileHistory = false;
+  private mobileOriginKey: string | null = null;
 
   readonly filteredLibraries = computed<readonly LoadedLibrary[]>(() => {
     const q = this.query().trim().toLowerCase();
@@ -208,6 +234,7 @@ export class LibrariesComponent implements OnInit {
         this.selectedKey.set(null);
         this.mobilePreviewOpen.set(false);
         this.copiedKey.set(null);
+        this.copyError.set(null);
         if (!session) {
           this.store.clear();
         }
@@ -224,10 +251,26 @@ export class LibrariesComponent implements OnInit {
         this.selectedKey.set(this.snippetKey(list[0]));
       }
     });
+
+    effect(() => {
+      this.selectedKey();
+      untracked(() => {
+        this.copyError.set(null);
+      });
+    });
   }
 
   ngOnInit(): void {
     void this.store.refresh();
+  }
+
+  @HostListener('window:popstate')
+  onPopState(): void {
+    if (this.mobilePreviewOpen()) {
+      this.pushedMobileHistory = false;
+      this.mobilePreviewOpen.set(false);
+      this.restoreOriginRowFocus();
+    }
   }
 
   snippetKey(snippet: LibrarySnippetItem): string {
@@ -251,60 +294,128 @@ export class LibrariesComponent implements OnInit {
   }
 
   selectSnippet(snippet: LibrarySnippetItem, openMobile = false): void {
-    this.selectedKey.set(this.snippetKey(snippet));
-    if (openMobile) {
+    const key = this.snippetKey(snippet);
+    this.selectedKey.set(key);
+    if (openMobile && window.innerWidth < 768) {
+      this.mobileOriginKey = key;
+      if (!this.mobilePreviewOpen()) {
+        window.history.pushState({ yankMobilePreview: true }, '');
+        this.pushedMobileHistory = true;
+      }
       this.mobilePreviewOpen.set(true);
+      setTimeout(() => {
+        this.previewHeading()?.nativeElement.focus();
+      }, 0);
     }
   }
 
   closeMobilePreview(): void {
+    if (!this.mobilePreviewOpen()) {
+      return;
+    }
+    if (this.pushedMobileHistory) {
+      this.pushedMobileHistory = false;
+      window.history.back();
+      return;
+    }
     this.mobilePreviewOpen.set(false);
+    this.restoreOriginRowFocus();
   }
 
   async copySnippet(snippet: LibrarySnippetItem): Promise<void> {
     const key = this.snippetKey(snippet);
-    try {
-      await navigator.clipboard.writeText(snippet.text);
+    this.copyError.set(null);
+    const result = await this.clipboard.copyText(snippet.text);
+    if (result.ok) {
       this.copiedKey.set(key);
+      this.announcement.set('Copied');
       setTimeout(() => {
         if (this.copiedKey() === key) {
           this.copiedKey.set(null);
         }
       }, 1500);
-    } catch (err) {
-      console.warn('Could not copy snippet.', err);
+    } else {
+      this.copiedKey.set(null);
+      this.copyError.set(result.message);
     }
   }
 
-  @HostListener('document:keydown', ['$event'])
-  onKeyDown(event: KeyboardEvent): void {
-    const target = event.target as HTMLElement | null;
-    const isInput = target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA';
-
-    if (event.key === '/' && !isInput && !event.metaKey && !event.ctrlKey) {
-      event.preventDefault();
-      this.searchInput?.nativeElement.focus();
-      return;
-    }
-    if (isInput) {
-      return;
-    }
+  onListKeydown(event: KeyboardEvent): void {
     const list = this.flatSnippets();
     if (list.length === 0) {
       return;
     }
     const currentIdx = list.findIndex((item) => this.snippetKey(item) === this.selectedKey());
+    let nextIdx = -1;
     if (event.key === 'ArrowDown') {
-      event.preventDefault();
-      const next = list[Math.min(list.length - 1, currentIdx + 1)];
-      this.selectSnippet(next);
+      nextIdx = Math.min(list.length - 1, currentIdx + 1);
     } else if (event.key === 'ArrowUp') {
-      event.preventDefault();
-      const prev = list[Math.max(0, currentIdx - 1)];
-      this.selectSnippet(prev);
-    } else if (event.key === 'Enter' && this.selectedSnippet()) {
-      event.preventDefault();
-      void this.copySnippet(this.selectedSnippet()!);
+      nextIdx = Math.max(0, currentIdx <= 0 ? 0 : currentIdx - 1);
+    } else if (event.key === 'Home') {
+      nextIdx = 0;
+    } else if (event.key === 'End') {
+      nextIdx = list.length - 1;
     }
+    if (nextIdx < 0) {
+      return;
+    }
+    event.preventDefault();
+    const next = list[nextIdx];
+    const nextKey = this.snippetKey(next);
+    this.selectedKey.set(nextKey);
+    this.focusSnippetRow(nextKey);
+  }
+
+  @HostListener('document:keydown', ['$event'])
+  onKeyDown(event: KeyboardEvent): void {
+    if (event.defaultPrevented) {
+      return;
+    }
+    if (typeof document !== 'undefined' && document.querySelector('dialog[open]')) {
+      return;
+    }
+    const target = event.target instanceof HTMLElement ? event.target : null;
+    const isInput = target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA' || target?.isContentEditable;
+
+    if (event.key === '/' && !isInput && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      event.preventDefault();
+      this.searchInput?.nativeElement.focus();
+      return;
+    }
+    if (
+      event.key === 'Enter' &&
+      !isInput &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.shiftKey &&
+      !target?.closest('button, a, [role="button"], [role="menuitem"], summary')
+    ) {
+      const snippet = this.selectedSnippet();
+      if (snippet) {
+        event.preventDefault();
+        void this.copySnippet(snippet);
+      }
+    }
+  }
+
+  private focusSnippetRow(key: string): void {
+    const container = this.snippetList()?.nativeElement;
+    if (!container) {
+      return;
+    }
+    const row = container.querySelector<HTMLButtonElement>(`[data-snippet-key="${key}"]`);
+    row?.focus();
+    row?.scrollIntoView({ block: 'nearest' });
+  }
+
+  private restoreOriginRowFocus(): void {
+    const key = this.mobileOriginKey ?? this.selectedKey();
+    if (!key) {
+      return;
+    }
+    setTimeout(() => {
+      this.focusSnippetRow(key);
+    }, 0);
   }
 }
