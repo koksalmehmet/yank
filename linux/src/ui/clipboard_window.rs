@@ -3,6 +3,7 @@
 
 use crate::app::AppContext;
 use crate::commands::CommandId;
+use crate::source_watch::PasteTarget;
 use crate::storage::{ClipItem, ClipKind, SnippetItem, format_compact_age, now_millis};
 use crate::sync::models::ShareExpiryChoice;
 use crate::ui::{
@@ -69,6 +70,7 @@ pub struct ClipboardWindow {
     visible_clips: Rc<RefCell<Vec<ClipItem>>>,
     row_targets: Rc<RefCell<Vec<RowTarget>>>,
     pending_undo: Rc<RefCell<PendingClipUndo>>,
+    paste_target: Rc<RefCell<Option<PasteTarget>>>,
     ctx: AppContext,
 }
 
@@ -241,6 +243,7 @@ impl ClipboardWindow {
             visible_clips: Rc::new(RefCell::new(Vec::new())),
             row_targets: Rc::new(RefCell::new(Vec::new())),
             pending_undo: Rc::new(RefCell::new(PendingClipUndo::default())),
+            paste_target: Rc::new(RefCell::new(None)),
             ctx,
         };
         cb_win.wire_events();
@@ -254,7 +257,16 @@ impl ClipboardWindow {
     pub fn show(&self) {
         self.close_popover();
         self.loaded_limit.set(CLIP_PAGE_SIZE);
-        self.paste_lbl.set_text(if self.ctx.clipboard.can_auto_paste() {
+        let can_paste = self.ctx.clipboard.can_auto_paste();
+        if !self.window.is_visible() {
+            let target = if can_paste {
+                self.ctx.clipboard.active_paste_target()
+            } else {
+                None
+            };
+            *self.paste_target.borrow_mut() = target;
+        }
+        self.paste_lbl.set_text(if can_paste {
             "Paste"
         } else {
             "Copy"
@@ -313,10 +325,17 @@ impl ClipboardWindow {
         if let Some(t) = toast {
             t.dismiss();
         }
-        if !ids.is_empty()
-            && let Err(err) = self.ctx.storage.borrow().commit_deleted_clips(&ids)
-        {
-            eprintln!("yank: could not finalize deleted clips: {err}");
+        if !ids.is_empty() {
+            let active_scope = self.ctx.active_sync_scope();
+            match self
+                .ctx
+                .storage
+                .borrow()
+                .commit_deleted_clips(&ids, active_scope.as_deref())
+            {
+                Ok(()) => self.ctx.wake_sync(),
+                Err(err) => eprintln!("yank: could not finalize deleted clips: {err}"),
+            }
         }
     }
 
@@ -766,10 +785,20 @@ impl ClipboardWindow {
             return;
         }
         if self.ctx.clipboard.can_auto_paste() {
+            let expected_target = self.paste_target.borrow_mut().take();
+            if expected_target.is_none() {
+                let msg = if plain {
+                    "Copied as plain text — press Ctrl+V"
+                } else {
+                    "Copied — press Ctrl+V"
+                };
+                self.show_toast(msg, None);
+                return;
+            }
             self.window.set_visible(false);
             let ctx = self.ctx.clone();
             glib::timeout_add_local_once(Duration::from_millis(PASTE_DELAY_MS), move || {
-                if !ctx.clipboard.send_paste_keystroke() {
+                if !ctx.clipboard.send_paste_keystroke(expected_target.as_ref()) {
                     let note = gtk4::gio::Notification::new("Yank");
                     note.set_body(Some("Copied — press Ctrl+V"));
                     ctx.app.send_notification(Some("paste-fallback"), &note);
@@ -891,7 +920,6 @@ impl ClipboardWindow {
             eprintln!("yank: could not extend clip undo window: {err}");
         }
 
-        self.ctx.wake_sync();
         self.refresh();
 
         let title = if batch_ids.len() == 1 {

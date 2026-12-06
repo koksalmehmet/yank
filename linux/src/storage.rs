@@ -1083,20 +1083,26 @@ impl Storage {
         Ok(restored)
     }
 
-    pub fn commit_deleted_clips(&self, ids: &[String]) -> Result<(), rusqlite::Error> {
+    pub fn commit_deleted_clips(
+        &self,
+        ids: &[String],
+        active_scope: Option<&str>,
+    ) -> Result<(), rusqlite::Error> {
         if ids.is_empty() {
             return Ok(());
         }
         let tx = self.conn.unchecked_transaction()?;
         for id in ids {
-            tx.execute(
-                "DELETE FROM clips
-                 WHERE id = ?1
-                   AND deleted_at_ms IS NOT NULL
-                   AND remote_position IS NULL
-                   AND (account_scope IS NULL OR account_scope = '')",
-                params![id],
-            )?;
+            if active_scope.is_none() {
+                tx.execute(
+                    "DELETE FROM clips
+                     WHERE id = ?1
+                       AND deleted_at_ms IS NOT NULL
+                       AND remote_position IS NULL
+                       AND (account_scope IS NULL OR account_scope = '')",
+                    params![id],
+                )?;
+            }
             tx.execute(
                 "UPDATE clips
                  SET text_content = NULL,
@@ -1326,18 +1332,34 @@ impl Storage {
     }
 
     pub fn list_dirty_clips(&self) -> Result<Vec<ClipItem>, rusqlite::Error> {
+        let now = now_millis();
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {CLIP_COLUMNS}
              FROM clips
              WHERE needs_sync = 1
+               AND NOT (deleted_at_ms IS NOT NULL AND undo_until_ms IS NOT NULL AND undo_until_ms > ?1)
              ORDER BY modified_at_ms ASC"
         ))?;
-        let rows = stmt.query_map([], row_to_clip)?;
+        let rows = stmt.query_map(params![now], row_to_clip)?;
         let mut items = Vec::new();
         for row in rows {
             items.push(row?);
         }
         Ok(items)
+    }
+
+    pub fn set_clip_account_scope(
+        &self,
+        clip_id: &str,
+        account_scope: &str,
+    ) -> Result<(), rusqlite::Error> {
+        self.conn.execute(
+            "UPDATE clips
+             SET account_scope = ?2
+             WHERE id = ?1 AND (account_scope IS NULL OR account_scope = '')",
+            params![clip_id, account_scope],
+        )?;
+        Ok(())
     }
 
     pub fn mark_clip_synced(

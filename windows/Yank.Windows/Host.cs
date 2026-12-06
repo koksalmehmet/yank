@@ -80,6 +80,7 @@ internal sealed class Host
     private Action? _undo;
     private UndoScope _undoScope;
     private readonly List<ClipRecord> _pendingDeletedClips = [];
+    private readonly List<SnippetRecord> _pendingDeletedSnippets = [];
     private IReadOnlyList<IndexedApp> _apps = [];
 
     private enum UndoScope
@@ -815,66 +816,8 @@ internal sealed class Host
             var snapshot = clip.Clone();
             clip.ApplyTombstone(now);
             Database.SaveLocalClip(clip, ActiveScope);
-            if (_undoScope != UndoScope.Clip)
-            {
-                _pendingDeletedClips.Clear();
-            }
-
             _pendingDeletedClips.Add(snapshot);
-            var undoLabel = _pendingDeletedClips.Count == 1
-                ? "Deleted · Ctrl+Z"
-                : $"{_pendingDeletedClips.Count.ToString(CultureInfo.InvariantCulture)} deleted · Ctrl+Z";
-            ArmUndo(undoLabel, UndoScope.Clip, () =>
-            {
-                if (_pendingDeletedClips.Count == 0)
-                {
-                    return;
-                }
-
-                var batch = _pendingDeletedClips.OrderBy(item => item.Created).ToArray();
-                _pendingDeletedClips.Clear();
-                var baseTime = NowMillis();
-                for (var i = 0; i < batch.Length; i++)
-                {
-                    var item = batch[i];
-                    var restoredAt = baseTime + i;
-                    var restored = new ClipRecord
-                    {
-                        Id = SyncCrypto.Hex(SyncCrypto.Random(SyncCrypto.IdSize)),
-                        Kind = item.Kind,
-                        Title = item.Title,
-                        Body = item.Body,
-                        SourceApp = item.SourceApp,
-                        Created = restoredAt,
-                        Changed = restoredAt,
-                        Pinned = item.Pinned,
-                        PinnedAt = item.Pinned ? restoredAt : 0,
-                        Bookmarked = item.Bookmarked,
-                        BookmarkedAt = item.Bookmarked ? restoredAt : 0,
-                        TagsJson = item.TagsJson,
-                        TagsAt = restoredAt,
-                        FilePath = item.FilePath,
-                        Image = item.Image is null ? null : (byte[])item.Image.Clone(),
-                        TextBlob = item.TextBlob is null ? null : (byte[])item.TextBlob.Clone(),
-                        HasRichContent = item.HasRichContent,
-                        OcrText = item.OcrText,
-                        IsTruncated = item.IsTruncated,
-                        OriginalSizeBytes = item.OriginalSizeBytes,
-                        SearchIndex = item.SearchIndex,
-                        AiTagsJson = item.AiTagsJson,
-                        AiTitle = item.AiTitle,
-                        AiEnrichedAt = item.AiEnrichedAt,
-                        DeviceOrigin = SyncCrypto.Hex(Database.DeviceId()),
-                        SourceJson = item.SourceJson,
-                        ExtrasJson = item.ExtrasJson,
-                        FromInbox = item.FromInbox,
-                        InboxSource = item.InboxSource,
-                    };
-                    Database.SaveLocalClip(restored, ActiveScope);
-                }
-
-                AfterLocalChange();
-            });
+            ArmPendingDeletionUndo();
         }
         else if (entry.Kind == EntryKind.Snippet)
         {
@@ -886,18 +829,89 @@ internal sealed class Host
 
             var snapshot = snippet.Clone();
             Database.DeleteSnippet(snippet.Id, now, ActiveScope);
-            _pendingDeletedClips.Clear();
-            ArmUndo("Deleted · Ctrl+Z", UndoScope.Snippet, () =>
+            _pendingDeletedSnippets.Add(snapshot);
+            ArmPendingDeletionUndo();
+        }
+
+        AfterLocalChange();
+    }
+
+    private void ArmPendingDeletionUndo()
+    {
+        var count = _pendingDeletedClips.Count + _pendingDeletedSnippets.Count;
+        if (count == 0)
+        {
+            return;
+        }
+
+        var undoLabel = count == 1
+            ? "Deleted · Ctrl+Z"
+            : $"{count.ToString(CultureInfo.InvariantCulture)} deleted · Ctrl+Z";
+        var scope = _pendingDeletedClips.Count > 0 ? UndoScope.Clip : UndoScope.Snippet;
+        ArmUndo(undoLabel, scope, RestorePendingDeletions);
+    }
+
+    private void RestorePendingDeletions()
+    {
+        if (_pendingDeletedClips.Count == 0 && _pendingDeletedSnippets.Count == 0)
+        {
+            return;
+        }
+
+        var clips = _pendingDeletedClips.OrderBy(item => item.Created).ToArray();
+        var snippets = _pendingDeletedSnippets.ToArray();
+        _pendingDeletedClips.Clear();
+        _pendingDeletedSnippets.Clear();
+        var baseTime = NowMillis();
+        for (var i = 0; i < clips.Length; i++)
+        {
+            var item = clips[i];
+            var restoredAt = baseTime + i;
+            var restored = new ClipRecord
             {
-                var restoredAt = NowMillis();
-                snapshot.Deleted = false;
-                snapshot.DeletedChangedAt = restoredAt;
-                snapshot.NameChangedAt = restoredAt;
-                snapshot.TextChangedAt = restoredAt;
-                snapshot.KeywordChangedAt = restoredAt;
-                Database.SaveLocalSnippet(snapshot, ActiveScope);
-                AfterLocalChange();
-            });
+                Id = SyncCrypto.Hex(SyncCrypto.Random(SyncCrypto.IdSize)),
+                Kind = item.Kind,
+                Title = item.Title,
+                Body = item.Body,
+                SourceApp = item.SourceApp,
+                Created = restoredAt,
+                Changed = restoredAt,
+                Pinned = item.Pinned,
+                PinnedAt = item.Pinned ? restoredAt : 0,
+                Bookmarked = item.Bookmarked,
+                BookmarkedAt = item.Bookmarked ? restoredAt : 0,
+                TagsJson = item.TagsJson,
+                TagsAt = restoredAt,
+                FilePath = item.FilePath,
+                Image = item.Image is null ? null : (byte[])item.Image.Clone(),
+                TextBlob = item.TextBlob is null ? null : (byte[])item.TextBlob.Clone(),
+                HasRichContent = item.HasRichContent,
+                OcrText = item.OcrText,
+                IsTruncated = item.IsTruncated,
+                OriginalSizeBytes = item.OriginalSizeBytes,
+                SearchIndex = item.SearchIndex,
+                AiTagsJson = item.AiTagsJson,
+                AiTitle = item.AiTitle,
+                AiEnrichedAt = item.AiEnrichedAt,
+                DeviceOrigin = SyncCrypto.Hex(Database.DeviceId()),
+                SourceJson = item.SourceJson,
+                ExtrasJson = item.ExtrasJson,
+                FromInbox = item.FromInbox,
+                InboxSource = item.InboxSource,
+            };
+            Database.SaveLocalClip(restored, ActiveScope);
+        }
+
+        for (var i = 0; i < snippets.Length; i++)
+        {
+            var snapshot = snippets[i];
+            var restoredAt = NowMillis();
+            snapshot.Deleted = false;
+            snapshot.DeletedChangedAt = restoredAt;
+            snapshot.NameChangedAt = restoredAt;
+            snapshot.TextChangedAt = restoredAt;
+            snapshot.KeywordChangedAt = restoredAt;
+            Database.SaveLocalSnippet(snapshot, ActiveScope);
         }
 
         AfterLocalChange();
@@ -917,7 +931,7 @@ internal sealed class Host
         clip.PinnedAt = now;
         clip.Changed = now;
         Database.SaveLocalClip(clip, ActiveScope);
-        if (_pendingDeletedClips.Count > 0)
+        if (_pendingDeletedClips.Count > 0 || _pendingDeletedSnippets.Count > 0)
         {
             ShowHud(clip.Pinned ? "Pinned." : "Unpinned.", undo: false);
         }
@@ -960,6 +974,7 @@ internal sealed class Host
     private void DropUndo()
     {
         _pendingDeletedClips.Clear();
+        _pendingDeletedSnippets.Clear();
         _undoScope = UndoScope.None;
         if (_undo is null)
         {
@@ -973,6 +988,12 @@ internal sealed class Host
     private void InvalidateClipUndo()
     {
         _pendingDeletedClips.Clear();
+        if (_pendingDeletedSnippets.Count > 0)
+        {
+            ArmPendingDeletionUndo();
+            return;
+        }
+
         if (_undoScope != UndoScope.Clip)
         {
             return;
