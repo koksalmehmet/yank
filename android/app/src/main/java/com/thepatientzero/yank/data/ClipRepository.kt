@@ -456,9 +456,11 @@ class ClipRepository(
         return try {
             val tags = json.parseToJsonElement(raw).jsonObject["tags"] as? JsonArray ?: return false
             tags.any { (it as? JsonPrimitive)?.contentOrNull?.isNotBlank() == true }
-        } catch (error: Exception) {
-            Log.w(TAG, "Unable to read tags for ${clip.id}: ${error.message}")
-            false
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            Log.w(TAG, "Unable to read clip tags")
+            throw UnreadableClipTagsException()
         }
     }
 
@@ -484,26 +486,32 @@ class ClipRepository(
         retention: RetentionPeriod,
         historyLimit: HistoryClipLimit? = null,
     ) = withContext(Dispatchers.IO) {
-        database.withTransaction {
-            if (retention.days > 0) {
-                val cutoffMs = System.currentTimeMillis() - retention.days.toLong() * MILLIS_PER_DAY
-                val expired = clipDao.getClipsOlderThan(cutoffMs).filterNot(::isProtected)
-                for (clip in expired) {
-                    clipDao.deleteById(clip.id)
-                    clip.imageFilename?.let { removeUnreferencedImageFile(it, clip.id) }
-                    clip.textFilename?.let { removeUnreferencedTextFile(it, clip.id) }
+        try {
+            database.withTransaction {
+                if (retention.days > 0) {
+                    val cutoffMs = System.currentTimeMillis() - retention.days.toLong() * MILLIS_PER_DAY
+                    val expired = clipDao.getClipsOlderThan(cutoffMs).filterNot(::isProtected)
+                    for (clip in expired) {
+                        clipDao.deleteById(clip.id)
+                        clip.imageFilename?.let { removeUnreferencedImageFile(it, clip.id) }
+                        clip.textFilename?.let { removeUnreferencedTextFile(it, clip.id) }
+                    }
+                }
+                if (historyLimit != null && historyLimit.count > 0) {
+                    val overflow = unprotectedLiveClipsNewestFirst().drop(historyLimit.count)
+                    for (clip in overflow) {
+                        clipDao.deleteById(clip.id)
+                        clip.imageFilename?.let { removeUnreferencedImageFile(it, clip.id) }
+                        clip.textFilename?.let { removeUnreferencedTextFile(it, clip.id) }
+                    }
                 }
             }
-            if (historyLimit != null && historyLimit.count > 0) {
-                val overflow = unprotectedLiveClipsNewestFirst().drop(historyLimit.count)
-                for (clip in overflow) {
-                    clipDao.deleteById(clip.id)
-                    clip.imageFilename?.let { removeUnreferencedImageFile(it, clip.id) }
-                    clip.textFilename?.let { removeUnreferencedTextFile(it, clip.id) }
-                }
-            }
+        } catch (_: UnreadableClipTagsException) {
+            return@withContext
         }
     }
+
+    private class UnreadableClipTagsException : Exception("Clip tags could not be read")
 
     companion object {
         const val TYPE_TEXT = "text"

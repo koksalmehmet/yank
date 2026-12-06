@@ -19,6 +19,7 @@ import kotlinx.coroutines.sync.withLock
 data class PendingDeleteBatch(
     val ids: Set<String> = emptySet(),
     val generation: Long = 0L,
+    val commitFailed: Boolean = false,
 )
 
 class PendingDeleteController(
@@ -71,6 +72,16 @@ class PendingDeleteController(
         }
     }
 
+    fun retryCommit() {
+        scope.launch {
+            val generation = mutex.withLock {
+                val current = _batch.value
+                if (!current.commitFailed || current.ids.isEmpty()) null else current.generation
+            } ?: return@launch
+            commitGeneration(generation)
+        }
+    }
+
     suspend fun clearPendingState() {
         mutex.withLock {
             timerJob?.cancel()
@@ -95,18 +106,22 @@ class PendingDeleteController(
         mutex.withLock {
             val current = _batch.value
             if (current.generation != expectedGen || current.ids.isEmpty()) return
-            val idsToCommit = current.ids
-            _batch.value = PendingDeleteBatch(emptySet(), current.generation + 1L)
             timerJob = null
-            try {
-                val synced = repository.commitPendingDeleteMany(idsToCommit)
-                if (synced) {
-                    syncEngine.requestBackgroundSync()
-                }
+            val synced = try {
+                repository.commitPendingDeleteMany(current.ids)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 Log.w(TAG, "Failed to commit pending clip deletes: ${error.message}", error)
+                _batch.value = current.copy(
+                    generation = current.generation + 1L,
+                    commitFailed = true,
+                )
+                return@withLock
+            }
+            _batch.value = PendingDeleteBatch(emptySet(), current.generation + 1L)
+            if (synced) {
+                syncEngine.requestBackgroundSync()
             }
         }
     }
