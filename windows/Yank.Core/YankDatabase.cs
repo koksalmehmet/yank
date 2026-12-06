@@ -519,6 +519,33 @@ public sealed class YankDatabase : IDisposable
         }
     }
 
+    public void SaveLocalBatch(IReadOnlyList<ClipRecord> clips, IReadOnlyList<SnippetRecord> snippets, string scope)
+    {
+        lock (_gate)
+        {
+            using var transaction = _connection.BeginTransaction();
+            foreach (var clip in clips)
+            {
+                var existing = FindClipUnlocked(clip.Id);
+                clip.LocalRevision = (existing?.LocalRevision ?? 0) + 1;
+                clip.Dirty = clip.Kind != "files";
+                clip.DirtyScope = clip.Dirty ? scope : "";
+                UpsertClipUnlocked(clip);
+            }
+
+            foreach (var snippet in snippets)
+            {
+                var existing = FindSnippetUnlocked(snippet.Id);
+                snippet.LocalRevision = (existing?.LocalRevision ?? 0) + 1;
+                snippet.Dirty = true;
+                snippet.DirtyScope = scope;
+                UpsertSnippetUnlocked(snippet);
+            }
+
+            transaction.Commit();
+        }
+    }
+
     public SnippetRecord? FindSnippet(string id)
     {
         lock (_gate)

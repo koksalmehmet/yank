@@ -59,6 +59,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -170,6 +171,7 @@ fun SyncScreen(
     var pairingJoinToken by remember { mutableIntStateOf(0) }
     var pairingJoinBusyToken by remember { mutableIntStateOf(0) }
     var pairingJoinJob by remember { mutableStateOf<Job?>(null) }
+    var pairingPollJob by remember { mutableStateOf<Job?>(null) }
 
     var showScanner by remember { mutableStateOf(false) }
     var pendingRequest by remember { mutableStateOf<PairingRequestState?>(null) }
@@ -275,10 +277,19 @@ fun SyncScreen(
         }
     }
 
+    DisposableEffect(syncEngine) {
+        onDispose {
+            syncEngine.cancelPairingJoin()
+        }
+    }
+
     fun abandonPairingJoin() {
         pairingJoinToken += 1
+        syncEngine.cancelPairingJoin()
         pairingJoinJob?.cancel()
         pairingJoinJob = null
+        pairingPollJob?.cancel()
+        pairingPollJob = null
         pendingRequest = null
         if (pairingJoinBusyToken != 0) {
             pairingJoinBusyToken = 0
@@ -300,12 +311,66 @@ fun SyncScreen(
         }
     }
 
+    fun startPairingPoll(req: PairingRequestState, token: Int, generation: Long) {
+        pairingPollJob?.cancel()
+        pairingPollJob = scope.launch {
+            while (isActive && token == pairingJoinToken) {
+                if (System.currentTimeMillis() / 1000L >= req.expiresAt) {
+                    if (token == pairingJoinToken) {
+                        errorText = "Pairing code expired. Ask for a new code."
+                        pendingRequest = null
+                    }
+                    break
+                }
+                delay(PAIRING_POLL_MS)
+                if (!isActive || token != pairingJoinToken) break
+                if (System.currentTimeMillis() / 1000L >= req.expiresAt) {
+                    if (token == pairingJoinToken) {
+                        errorText = "Pairing code expired. Ask for a new code."
+                        pendingRequest = null
+                    }
+                    break
+                }
+                try {
+                    val joined = syncEngine.pollPairingJoin(req, generation)
+                    if (!isActive || token != pairingJoinToken) break
+                    if (joined) {
+                        pendingRequest = null
+                        errorText = null
+                        performYankHaptic(view, hapticsEnabled, YankHaptic.CONFIRM)
+                        break
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (expired: PairingExpiredException) {
+                    if (token == pairingJoinToken) {
+                        errorText = expired.message ?: "Pairing code expired. Ask for a new code."
+                        pendingRequest = null
+                    }
+                    break
+                } catch (timeout: SocketTimeoutException) {
+                    Log.w(SYNC_SCREEN_TAG, "Pairing poll timed out, retrying: ${timeout.message}")
+                } catch (error: Exception) {
+                    Log.w(SYNC_SCREEN_TAG, "Pairing failed: ${error.message}", error)
+                    if (token == pairingJoinToken) {
+                        errorText = error.message ?: "Pairing failed"
+                        pendingRequest = null
+                    }
+                    break
+                }
+            }
+        }
+    }
+
     fun submitPairingJoin(targetAddress: String, targetCode: String) {
         if (busy || targetAddress.isBlank() || targetCode.isBlank()) return
         val token = pairingJoinToken + 1
+        val generation = syncEngine.beginPairingJoin()
         pairingJoinToken = token
         pairingJoinBusyToken = token
         pairingJoinJob?.cancel()
+        pairingPollJob?.cancel()
+        pairingPollJob = null
         pendingRequest = null
         busy = true
         errorText = null
@@ -320,6 +385,7 @@ fun SyncScreen(
                 pendingRequest = request
                 nowEpochSec = System.currentTimeMillis() / 1000L
                 releasePairingJoinBusy(token)
+                startPairingPoll(request, token, generation)
             } catch (cancelled: CancellationException) {
                 releasePairingJoinBusy(token)
                 throw cancelled
@@ -369,45 +435,6 @@ fun SyncScreen(
         if (err == null) {
             performYankHaptic(view, hapticsEnabled, YankHaptic.CONFIRM)
             showCapsule("Saved")
-        }
-    }
-
-    LaunchedEffect(pendingRequest) {
-        val req = pendingRequest ?: return@LaunchedEffect
-        while (isActive) {
-            if (System.currentTimeMillis() / 1000L >= req.expiresAt) {
-                errorText = "Pairing code expired. Ask for a new code."
-                pendingRequest = null
-                break
-            }
-            delay(PAIRING_POLL_MS)
-            if (System.currentTimeMillis() / 1000L >= req.expiresAt) {
-                errorText = "Pairing code expired. Ask for a new code."
-                pendingRequest = null
-                break
-            }
-            try {
-                val joined = syncEngine.pollPairingJoin(req)
-                if (joined) {
-                    pendingRequest = null
-                    errorText = null
-                    performYankHaptic(view, hapticsEnabled, YankHaptic.CONFIRM)
-                    break
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (expired: PairingExpiredException) {
-                errorText = expired.message ?: "Pairing code expired. Ask for a new code."
-                pendingRequest = null
-                break
-            } catch (timeout: SocketTimeoutException) {
-                Log.w(SYNC_SCREEN_TAG, "Pairing poll timed out, retrying: ${timeout.message}")
-            } catch (error: Exception) {
-                Log.w(SYNC_SCREEN_TAG, "Pairing failed: ${error.message}", error)
-                errorText = error.message ?: "Pairing failed"
-                pendingRequest = null
-                break
-            }
         }
     }
 

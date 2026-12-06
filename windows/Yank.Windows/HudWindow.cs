@@ -61,7 +61,7 @@ internal sealed class HudWindow
             _noticeText = null;
             if (_undoAction is not null && _undoText is string undoText)
             {
-                Present(undoText, showUndo: true, activate: false);
+                Present(undoText, showUndo: true);
             }
             else
             {
@@ -75,7 +75,7 @@ internal sealed class HudWindow
             _undoText = null;
             if (_noticeText is string noticeText && _noticeTimer.IsEnabled)
             {
-                Present(noticeText, showUndo: false, activate: false);
+                Present(noticeText, showUndo: false);
             }
             else
             {
@@ -111,6 +111,22 @@ internal sealed class HudWindow
         Present(label, showUndo: _undoAction is not null);
     }
 
+    public void ShowUndoError(string label)
+    {
+        _noticeText = label;
+        _noticeTimer.Stop();
+        _noticeTimer.Interval = TimeSpan.FromMilliseconds(Metrics.HudMilliseconds);
+        _noticeTimer.Start();
+        if (_undoAction is not null)
+        {
+            _undoTimer.Stop();
+            _undoTimer.Interval = TimeSpan.FromMilliseconds(Metrics.UndoMilliseconds);
+            _undoTimer.Start();
+        }
+
+        Present(label, showUndo: _undoAction is not null);
+    }
+
     public void ClearUndo()
     {
         _undoTimer.Stop();
@@ -118,7 +134,7 @@ internal sealed class HudWindow
         _undoText = null;
         if (_noticeText is string noticeText && _noticeTimer.IsEnabled)
         {
-            Present(noticeText, showUndo: false, activate: false);
+            Present(noticeText, showUndo: false);
         }
         else
         {
@@ -136,7 +152,7 @@ internal sealed class HudWindow
         _window.AppWindow.Hide();
     }
 
-    private void Present(string label, bool showUndo, bool activate = true)
+    private void Present(string label, bool showUndo)
     {
         _label.Text = label;
         _undo.Visibility = showUndo ? Visibility.Visible : Visibility.Collapsed;
@@ -158,14 +174,7 @@ internal sealed class HudWindow
         _window.AppWindow.MoveAndResize(new global::Windows.Graphics.RectInt32(left, top, width, height));
         if (!_window.AppWindow.IsVisible)
         {
-            if (activate)
-            {
-                _window.Activate();
-            }
-            else
-            {
-                _window.AppWindow.Show(false);
-            }
+            _window.AppWindow.Show(false);
         }
 
         FrameworkElementAutomationPeer.FromElement(_label)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
