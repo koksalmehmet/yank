@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use crate::config::Settings;
-use crate::source_watch::{PasteTarget, ResolvedFocus, SourceIdentity, SourceWatch};
+use crate::source_watch::{ResolvedFocus, SourceIdentity, SourceWatch};
 use crate::storage::{ClipItem, ClipKind, Storage};
 use crate::wayland_clipboard::{WaylandClipboardEvent, spawn_wayland_watcher};
 use gtk4::gdk;
@@ -606,10 +606,6 @@ impl ClipboardMonitor {
         true
     }
 
-    pub fn active_paste_target(&self) -> Option<PasteTarget> {
-        self.inner.borrow().source_watch.active_paste_target()
-    }
-
     pub fn can_auto_paste(&self) -> bool {
         let Some(display) = gdk::Display::default() else {
             return false;
@@ -621,13 +617,7 @@ impl ClipboardMonitor {
         }
     }
 
-    pub fn send_paste_keystroke(&self, expected_target: Option<&PasteTarget>) -> bool {
-        let Some(expected) = expected_target else {
-            return false;
-        };
-        if self.active_paste_target().as_ref() != Some(expected) {
-            return false;
-        }
+    pub fn send_paste_keystroke(&self) -> bool {
         let Some(display) = gdk::Display::default() else {
             return false;
         };

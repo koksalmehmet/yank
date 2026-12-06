@@ -67,12 +67,6 @@ enum FocusProbe {
     Kwin,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PasteTarget {
-    backend: FocusProbe,
-    window_id: String,
-}
-
 #[derive(Debug, Clone)]
 pub enum ResolvedFocus {
     Identified(SourceIdentity),
@@ -87,7 +81,6 @@ pub struct SourceIdentity {
 
 struct SourceSnapshot {
     identity: SourceIdentity,
-    kwin_target: Option<PasteTarget>,
     support: ExclusionSupport,
     probe: FocusProbe,
 }
@@ -102,7 +95,6 @@ impl SourceWatch {
         Self {
             inner: Arc::new(Mutex::new(SourceSnapshot {
                 identity: SourceIdentity::default(),
-                kwin_target: None,
                 support: ExclusionSupport::Unknown,
                 probe: FocusProbe::Inactive,
             })),
@@ -127,7 +119,6 @@ impl SourceWatch {
         let watch = Self {
             inner: Arc::new(Mutex::new(SourceSnapshot {
                 identity: SourceIdentity::default(),
-                kwin_target: None,
                 support,
                 probe,
             })),
@@ -168,31 +159,6 @@ impl SourceWatch {
         }
     }
 
-    pub fn active_paste_target(&self) -> Option<PasteTarget> {
-        let probe = match self.inner.lock() {
-            Ok(guard) => {
-                if guard.probe == FocusProbe::Kwin {
-                    return if guard.support == ExclusionSupport::Working {
-                        guard.kwin_target.clone()
-                    } else {
-                        None
-                    };
-                }
-                guard.probe
-            }
-            Err(err) => {
-                eprintln!("yank: focused-window cache lock poisoned: {err}");
-                return None;
-            }
-        };
-        match probe {
-            FocusProbe::Inactive | FocusProbe::Kwin => None,
-            FocusProbe::X11 => detect_x11_paste_target(),
-            FocusProbe::Sway => detect_sway_paste_target(),
-            FocusProbe::Hyprland => detect_hyprland_paste_target(),
-        }
-    }
-
     pub fn exclusion_status(&self) -> Option<&'static str> {
         match self.inner.lock() {
             Ok(guard) => match guard.support {
@@ -228,19 +194,15 @@ impl SourceWatch {
                 guard.support = support;
                 if support == ExclusionSupport::Unavailable {
                     guard.identity = SourceIdentity::default();
-                    guard.kwin_target = None;
                 }
             }
             Err(err) => eprintln!("yank: focused-window cache lock poisoned: {err}"),
         }
     }
 
-    fn store_kwin_report(&self, identity: SourceIdentity, target: Option<PasteTarget>) {
+    fn store_identity(&self, identity: SourceIdentity) {
         match self.inner.lock() {
-            Ok(mut guard) => {
-                guard.identity = identity;
-                guard.kwin_target = target;
-            }
+            Ok(mut guard) => guard.identity = identity,
             Err(err) => eprintln!("yank: focused-window cache lock poisoned: {err}"),
         }
     }
@@ -293,10 +255,12 @@ impl FocusReport {
         resource_name: &str,
         pid_text: &str,
     ) {
-        self.watch.store_kwin_report(
-            identity_from_kwin(desktop_file, resource_class, resource_name, pid_text),
-            paste_target_from_kwin(desktop_file, resource_class, resource_name, pid_text),
-        );
+        self.watch.store_identity(identity_from_kwin(
+            desktop_file,
+            resource_class,
+            resource_name,
+            pid_text,
+        ));
         self.watch.set_support(ExclusionSupport::Working);
     }
 }
@@ -435,31 +399,6 @@ fn identity_from_kwin(
         enrich_from_proc(&mut source, pid);
     }
     source
-}
-
-fn paste_target_from_kwin(
-    desktop_file: &str,
-    resource_class: &str,
-    resource_name: &str,
-    pid_text: &str,
-) -> Option<PasteTarget> {
-    let pid = pid_text.trim().parse::<u32>().ok().filter(|&p| p > 0);
-    if pid == Some(std::process::id()) {
-        return None;
-    }
-    let desktop = desktop_file.trim();
-    let class = resource_class.trim();
-    let name = resource_name.trim();
-    if desktop.is_empty() && class.is_empty() && name.is_empty() && pid.is_none() {
-        return None;
-    }
-    Some(PasteTarget {
-        backend: FocusProbe::Kwin,
-        window_id: format!(
-            "{desktop}\0{class}\0{name}\0{}",
-            pid.unwrap_or(0)
-        ),
-    })
 }
 
 fn log_lookup_once(key: &str, message: &str) {
@@ -683,97 +622,4 @@ fn detect_hyprland_source() -> Option<SourceIdentity> {
         enrich_from_proc(&mut src, pid as u32);
     }
     Some(src)
-}
-
-fn detect_x11_paste_target() -> Option<PasteTarget> {
-    let win_id = detect_x11_active_window_id()?;
-    if win_id == 0 {
-        return None;
-    }
-    if detect_x11_window_pid(win_id) == Some(std::process::id()) {
-        return None;
-    }
-    Some(PasteTarget {
-        backend: FocusProbe::X11,
-        window_id: win_id.to_string(),
-    })
-}
-
-fn detect_x11_active_window_id() -> Option<u64> {
-    if let Some(root_out) = command_stdout("xprop", &["-root", "_NET_ACTIVE_WINDOW"]) {
-        let root_text = String::from_utf8_lossy(&root_out);
-        if let Some(hex_id) = root_text
-            .split_whitespace()
-            .rev()
-            .find_map(|tok| tok.strip_prefix("0x"))
-            && let Ok(id) = u64::from_str_radix(hex_id, 16)
-        {
-            return Some(id);
-        }
-    }
-    let out = command_stdout("xdotool", &["getactivewindow"])?;
-    String::from_utf8_lossy(&out).trim().parse::<u64>().ok()
-}
-
-fn detect_x11_window_pid(win_id: u64) -> Option<u32> {
-    let hex_id = format!("0x{win_id:x}");
-    if let Some(win_out) = command_stdout("xprop", &["-id", &hex_id, "_NET_WM_PID"]) {
-        let win_text = String::from_utf8_lossy(&win_out);
-        for line in win_text.lines() {
-            if let Some(rest) = line.strip_prefix("_NET_WM_PID(CARDINAL) = ")
-                && let Ok(pid) = rest.trim().parse::<u32>()
-            {
-                return Some(pid);
-            }
-        }
-    }
-    let dec_id = win_id.to_string();
-    let out = command_stdout("xdotool", &["getwindowpid", &dec_id])?;
-    String::from_utf8_lossy(&out).trim().parse::<u32>().ok()
-}
-
-fn detect_sway_paste_target() -> Option<PasteTarget> {
-    let out = command_stdout("swaymsg", &["-t", "get_tree"])?;
-    let val: serde_json::Value = serde_json::from_slice(&out).ok()?;
-    find_sway_focused_target(&val)
-}
-
-fn find_sway_focused_target(node: &serde_json::Value) -> Option<PasteTarget> {
-    if node.get("focused").and_then(|v| v.as_bool()) == Some(true) {
-        if node.get("pid").and_then(|v| v.as_u64()) == Some(u64::from(std::process::id())) {
-            return None;
-        }
-        let id = node.get("id").and_then(|v| v.as_u64())?;
-        return Some(PasteTarget {
-            backend: FocusProbe::Sway,
-            window_id: id.to_string(),
-        });
-    }
-    for key in ["nodes", "floating_nodes"] {
-        if let Some(children) = node.get(key).and_then(|v| v.as_array()) {
-            for child in children {
-                if let Some(found) = find_sway_focused_target(child) {
-                    return Some(found);
-                }
-            }
-        }
-    }
-    None
-}
-
-fn detect_hyprland_paste_target() -> Option<PasteTarget> {
-    let out = command_stdout("hyprctl", &["activewindow", "-j"])?;
-    let val: serde_json::Value = serde_json::from_slice(&out).ok()?;
-    if val.get("pid").and_then(|v| v.as_u64()) == Some(u64::from(std::process::id())) {
-        return None;
-    }
-    let addr = val
-        .get("address")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && *s != "0x0")?;
-    Some(PasteTarget {
-        backend: FocusProbe::Hyprland,
-        window_id: addr.to_string(),
-    })
 }

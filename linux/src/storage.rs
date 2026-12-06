@@ -3,7 +3,7 @@
 
 use crate::config::{ensure_private_dir, set_private_file_permissions};
 use crate::sync::crypto::{FileDescriptor, ID_SIZE, random_bytes};
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::collections::{BTreeMap, HashSet};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -12,6 +12,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const MERGE_BUMP_MS: i64 = 10;
 const SQLITE_BUSY_TIMEOUT_MS: i64 = 5000;
 const THUMB_MAX_EDGE_PX: u32 = 32;
+const CLIP_UNDO_MS: i64 = 10_000;
+const SCRUB_CLIP: &str = "text_content = NULL, image_bytes = NULL, image_thumb = NULL,
+    source_app = NULL, source_address = NULL, source_changed_at_ms = NULL, source_extras_json = NULL,
+    ocr_text = NULL, search_index = NULL, ai_tags_json = '[]', ai_title = NULL, ai_enriched_at_ms = NULL,
+    pinned = 0, bookmarked = 0, tags_json = '[]', is_truncated = 0, original_size_bytes = NULL,
+    has_rich_content = 0, has_rich_file = 0, device_origin = '', remote_extras_json = NULL";
+const CLIP_SYNC_SCOPE: &str = "COALESCE(NULLIF(account_scope, ''), upload_scope, ?1) = ?1";
+const ACTIVE_SYNC_SCOPE: &str = "(SELECT value FROM sync_state WHERE key = 'active_account_scope')";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClipKind {
@@ -709,6 +717,7 @@ impl Storage {
             PRAGMA busy_timeout = {SQLITE_BUSY_TIMEOUT_MS};
             PRAGMA journal_mode = WAL;
             PRAGMA synchronous = NORMAL;
+            PRAGMA secure_delete = ON;
             CREATE TABLE IF NOT EXISTS clips (
                 id TEXT PRIMARY KEY,
                 kind TEXT NOT NULL,
@@ -743,7 +752,9 @@ impl Storage {
                 deleted_at_ms INTEGER,
                 undo_until_ms INTEGER,
                 needs_sync INTEGER NOT NULL DEFAULT 0,
-                account_scope TEXT
+                account_scope TEXT,
+                upload_scope TEXT,
+                explicit_delete INTEGER NOT NULL DEFAULT 0
             );
             CREATE INDEX IF NOT EXISTS idx_clips_order ON clips(deleted_at_ms, pinned DESC, timestamp_ms DESC);
 
@@ -786,6 +797,13 @@ impl Storage {
                 platform TEXT NOT NULL,
                 changed_at INTEGER NOT NULL,
                 account_scope TEXT NOT NULL DEFAULT ''
+            );
+
+            CREATE TABLE IF NOT EXISTS clip_files_to_delete (
+                account_scope TEXT NOT NULL,
+                id TEXT NOT NULL,
+                clip_id TEXT NOT NULL,
+                PRIMARY KEY (account_scope, id)
             );
 
             CREATE TABLE IF NOT EXISTS sync_retries (
@@ -947,244 +965,99 @@ impl Storage {
                  pinned_at_ms = MAX(?3, pinned_at_ms + 1),
                  modified_at_ms = MAX(?3, modified_at_ms + 1),
                  needs_sync = 1
-             WHERE id = ?1",
+             WHERE id = ?1 AND deleted_at_ms IS NULL",
             params![id, i32::from(pinned), now],
         )?;
         Ok(())
     }
 
-    pub fn mark_clip_deleted(
-        &self,
-        id: &str,
-        deleted_at_ms: i64,
-        undo_until_ms: i64,
-    ) -> Result<(), rusqlite::Error> {
-        self.conn.execute(
+    pub fn mark_clip_deleted(&self, id: &str) -> Result<bool, rusqlite::Error> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let now = now_millis();
+        let deadline = now.saturating_add(CLIP_UNDO_MS);
+        let changed = tx.execute(
             "UPDATE clips
-             SET deleted_at_ms = MAX(?2, modified_at_ms + 1),
-                 modified_at_ms = MAX(?2, modified_at_ms + 1),
-                 undo_until_ms = ?3,
-                 needs_sync = 1
-             WHERE id = ?1",
-            params![id, deleted_at_ms, undo_until_ms],
+             SET deleted_at_ms = MAX(?2, timestamp_ms, modified_at_ms, pinned_at_ms, bookmarked_at_ms, tags_at_ms),
+                 undo_until_ms = ?3, explicit_delete = 1
+             WHERE id = ?1 AND deleted_at_ms IS NULL",
+            params![id, now, deadline],
         )?;
-        Ok(())
-    }
-
-    pub fn extend_clip_undo_window(
-        &self,
-        ids: &[String],
-        undo_until_ms: i64,
-    ) -> Result<(), rusqlite::Error> {
-        let tx = self.conn.unchecked_transaction()?;
-        for id in ids {
+        if changed != 0 {
             tx.execute(
-                "UPDATE clips
-                 SET undo_until_ms = ?2
-                 WHERE id = ?1 AND deleted_at_ms IS NOT NULL",
-                params![id, undo_until_ms],
+                "UPDATE clips SET undo_until_ms = ?2 WHERE undo_until_ms > ?1",
+                params![now, deadline],
             )?;
         }
         tx.commit()?;
-        Ok(())
+        Ok(changed != 0)
     }
 
-    pub fn restore_clips(&self, snapshots: &[ClipItem]) -> Result<usize, rusqlite::Error> {
-        if snapshots.is_empty() {
-            return Ok(0);
-        }
-        let base_now = now_millis();
-        let mut ordered: Vec<&ClipItem> = snapshots.iter().collect();
-        ordered.sort_by_key(|c| c.timestamp_ms);
-        let tx = self.conn.unchecked_transaction()?;
-        let mut restored = 0usize;
-        for (offset, clip) in ordered.into_iter().enumerate() {
-            let now = base_now.saturating_add(offset as i64);
-            let tags_json = serde_json::to_string(&clip.tags).unwrap_or_else(|_| "[]".to_string());
-            let ai_tags_json =
-                serde_json::to_string(&clip.ai_tags).unwrap_or_else(|_| "[]".to_string());
-            let remote_extras_json = clip
-                .remote_extras
-                .as_ref()
-                .filter(|m| !m.is_empty())
-                .and_then(|m| serde_json::to_string(m).ok());
-            let source_extras_json = clip
-                .source_extras
-                .as_ref()
-                .filter(|m| !m.is_empty())
-                .and_then(|m| serde_json::to_string(m).ok());
-            let image_thumb = thumbnail_for_clip(clip);
-            let changed = tx.execute(
-                "UPDATE clips
-                 SET kind = ?2,
-                     text_content = ?3,
-                     image_bytes = ?4,
-                     image_thumb = ?5,
-                     source_app = ?6,
-                     source_address = ?7,
-                     source_changed_at_ms = ?8,
-                     source_extras_json = ?9,
-                     pinned = ?10,
-                     pinned_at_ms = CASE WHEN ?10 != 0 THEN MAX(?18, ?11) ELSE ?11 END,
-                     bookmarked = ?12,
-                     bookmarked_at_ms = CASE WHEN ?12 != 0 THEN MAX(?18, ?13) ELSE ?13 END,
-                     tags_json = ?14,
-                     tags_at_ms = CASE WHEN ?14 != '[]' THEN MAX(?18, ?15) ELSE ?15 END,
-                     ocr_text = ?16,
-                     search_index = ?17,
-                     ai_tags_json = ?19,
-                     ai_title = ?20,
-                     ai_enriched_at_ms = ?21,
-                     is_truncated = ?22,
-                     original_size_bytes = ?23,
-                     has_rich_content = ?24,
-                     has_rich_file = CASE WHEN remote_files_json IS NOT NULL AND ?25 != 0 THEN 1 ELSE 0 END,
-                     device_origin = ?26,
-                     remote_extras_json = ?27,
-                     deleted_at_ms = NULL,
-                     undo_until_ms = NULL,
-                     timestamp_ms = MAX(?18, timestamp_ms + 1, COALESCE(deleted_at_ms, 0) + 1),
-                     modified_at_ms = MAX(?18, modified_at_ms + 1, COALESCE(deleted_at_ms, 0) + 1),
-                     needs_sync = 1
-                 WHERE id = ?1 AND deleted_at_ms IS NOT NULL",
-                params![
-                    clip.id,
-                    clip.kind.as_str(),
-                    clip.text_content,
-                    clip.image_bytes,
-                    image_thumb,
-                    clip.source_app,
-                    clip.source_address,
-                    clip.source_changed_at_ms,
-                    source_extras_json,
-                    i32::from(clip.pinned),
-                    clip.pinned_at_ms,
-                    i32::from(clip.bookmarked),
-                    clip.bookmarked_at_ms,
-                    tags_json,
-                    clip.tags_at_ms,
-                    clip.ocr_text,
-                    clip.search_index,
-                    now,
-                    ai_tags_json,
-                    clip.ai_title,
-                    clip.ai_enriched_at_ms,
-                    i32::from(clip.is_truncated),
-                    clip.original_size_bytes,
-                    i32::from(clip.has_rich_content),
-                    i32::from(clip.has_rich_file),
-                    clip.device_origin,
-                    remote_extras_json,
-                ],
-            )?;
-            restored += changed;
-        }
+    pub fn pending_clip_undo(&self) -> Result<(i64, Option<i64>), rusqlite::Error> {
+        self.conn.query_row(
+            "SELECT COUNT(*), MAX(undo_until_ms) FROM clips WHERE undo_until_ms > ?1",
+            params![now_millis()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+    }
+
+    pub fn restore_clips(&self) -> Result<usize, rusqlite::Error> {
+        let requested_at = now_millis();
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let restored = tx.execute(
+            "UPDATE clips SET deleted_at_ms = NULL, undo_until_ms = NULL, explicit_delete = 0
+             WHERE undo_until_ms > ?1",
+            params![requested_at],
+        )?;
         tx.commit()?;
         Ok(restored)
     }
 
-    pub fn commit_deleted_clips(
-        &self,
-        ids: &[String],
-        active_scope: Option<&str>,
-    ) -> Result<(), rusqlite::Error> {
-        if ids.is_empty() {
-            return Ok(());
-        }
-        let tx = self.conn.unchecked_transaction()?;
-        for id in ids {
-            if active_scope.is_none() {
-                tx.execute(
-                    "DELETE FROM clips
-                     WHERE id = ?1
-                       AND deleted_at_ms IS NOT NULL
-                       AND remote_position IS NULL
-                       AND (account_scope IS NULL OR account_scope = '')",
-                    params![id],
-                )?;
-            }
-            tx.execute(
-                "UPDATE clips
-                 SET text_content = NULL,
-                     image_bytes = NULL,
-                     image_thumb = NULL,
-                     source_app = NULL,
-                     source_address = NULL,
-                     ocr_text = NULL,
-                     search_index = NULL,
-                     ai_tags_json = '[]',
-                     ai_title = NULL,
-                     ai_enriched_at_ms = NULL,
-                     has_rich_content = 0,
-                     has_rich_file = 0,
-                     undo_until_ms = NULL
-                 WHERE id = ?1 AND deleted_at_ms IS NOT NULL",
-                params![id],
-            )?;
-        }
-        tx.commit()?;
-        Ok(())
+    pub fn next_clip_delete_deadline(&self) -> Result<Option<i64>, rusqlite::Error> {
+        self.conn.query_row("SELECT MIN(undo_until_ms) FROM clips", [], |row| row.get(0))
     }
 
-    pub fn clear_all_clips(&self, active_scope: Option<&str>) -> Result<usize, rusqlite::Error> {
+    pub fn finalize_expired_clip_deletes(&self) -> Result<usize, rusqlite::Error> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         let now = now_millis();
-        let tx = self.conn.unchecked_transaction()?;
-
-        // Delete unsynced purely local clips outright so no bytes remain on disk.
-        tx.execute(
+        let discarded = tx.execute(
             "DELETE FROM clips
-             WHERE deleted_at_ms IS NULL
-               AND remote_position IS NULL
-               AND (account_scope IS NULL OR account_scope = '')",
-            [],
+             WHERE undo_until_ms <= ?1 AND remote_position IS NULL AND upload_scope IS NULL",
+            params![now],
         )?;
-
-        // Scrub payloads and emit durable tombstones for synced clips.
-        let tombstoned = tx.execute(
-            "UPDATE clips
-             SET deleted_at_ms = MAX(?1, modified_at_ms + 1),
-                 modified_at_ms = MAX(?1, modified_at_ms + 1),
-                 text_content = NULL,
-                 image_bytes = NULL,
-                 image_thumb = NULL,
-                 source_app = NULL,
-                 source_address = NULL,
-                 ocr_text = NULL,
-                 search_index = NULL,
-                 ai_tags_json = '[]',
-                 ai_title = NULL,
-                 ai_enriched_at_ms = NULL,
-                 pinned = 0,
-                 bookmarked = 0,
-                 tags_json = '[]',
-                 has_rich_content = 0,
-                 has_rich_file = 0,
-                 undo_until_ms = NULL,
-                 needs_sync = CASE WHEN ?2 IS NOT NULL OR remote_position IS NOT NULL THEN 1 ELSE 0 END
-             WHERE deleted_at_ms IS NULL",
-            params![now, active_scope],
-        )?;
-
-        // Scrub undo payloads that existing tombstones still hold.
-        tx.execute(
-            "UPDATE clips
-             SET text_content = NULL,
-                 image_bytes = NULL,
-                 image_thumb = NULL,
-                 source_app = NULL,
-                 source_address = NULL,
-                 ocr_text = NULL,
-                 search_index = NULL,
-                 ai_tags_json = '[]',
-                 ai_title = NULL,
-                 ai_enriched_at_ms = NULL,
-                 undo_until_ms = NULL
-             WHERE deleted_at_ms IS NOT NULL",
-            [],
+        let finalized = tx.execute(
+            &format!("UPDATE clips SET {SCRUB_CLIP}, undo_until_ms = NULL, needs_sync = 1,
+                           deleted_at_ms = MAX(?1, deleted_at_ms),
+                           modified_at_ms = MAX(?1, modified_at_ms, deleted_at_ms)
+                      WHERE undo_until_ms <= ?1"),
+            params![now],
         )?;
         tx.commit()?;
-        let _ = self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
-        Ok(tombstoned)
+        Ok(discarded + finalized)
+    }
+
+    pub fn checkpoint_clip_deletions(&self) -> Result<bool, rusqlite::Error> {
+        self.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+            Ok(row.get::<_, i32>(0)? == 0)
+        })
+    }
+
+    pub fn clear_all_clips(&self) -> Result<usize, rusqlite::Error> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let now = now_millis();
+        let discarded = tx.execute(
+            "DELETE FROM clips WHERE deleted_at_ms IS NULL
+               AND remote_position IS NULL AND upload_scope IS NULL",
+            [],
+        )?;
+        let tombstoned = tx.execute(
+            &format!("UPDATE clips SET {SCRUB_CLIP}, explicit_delete = 1, needs_sync = 1,
+                           deleted_at_ms = MAX(?1, timestamp_ms, modified_at_ms, pinned_at_ms, bookmarked_at_ms, tags_at_ms),
+                           modified_at_ms = MAX(?1, timestamp_ms, modified_at_ms, pinned_at_ms, bookmarked_at_ms, tags_at_ms)
+                      WHERE deleted_at_ms IS NULL"),
+            params![now],
+        )?;
+        tx.commit()?;
+        Ok(discarded + tombstoned)
     }
 
     pub fn count_clips_older_than(&self, cutoff_ms: i64) -> Result<usize, rusqlite::Error> {
@@ -1225,7 +1098,7 @@ impl Storage {
                AND (tags_json IS NULL OR tags_json = '[]' OR tags_json = '')
                AND deleted_at_ms IS NULL
                AND remote_position IS NULL
-               AND (account_scope IS NULL OR account_scope = '')
+               AND upload_scope IS NULL
                AND id NOT IN (
                    SELECT id FROM clips
                    WHERE pinned = 0
@@ -1238,27 +1111,16 @@ impl Storage {
             params![limit as i64],
         )?;
         let tombstoned_synced = tx.execute(
-            "UPDATE clips
+            &format!("UPDATE clips
              SET deleted_at_ms = timestamp_ms,
                  modified_at_ms = MAX(modified_at_ms, timestamp_ms) + 1,
-                 text_content = NULL,
-                 image_bytes = NULL,
-                 image_thumb = NULL,
-                 source_app = NULL,
-                 source_address = NULL,
-                 ocr_text = NULL,
-                 search_index = NULL,
-                 ai_tags_json = '[]',
-                 ai_title = NULL,
-                 ai_enriched_at_ms = NULL,
-                 has_rich_content = 0,
-                 has_rich_file = 0,
+                 {SCRUB_CLIP},
                  needs_sync = 1
              WHERE pinned = 0
                AND bookmarked = 0
                AND (tags_json IS NULL OR tags_json = '[]' OR tags_json = '')
                AND deleted_at_ms IS NULL
-               AND (remote_position IS NOT NULL OR (account_scope IS NOT NULL AND account_scope != ''))
+               AND (remote_position IS NOT NULL OR upload_scope IS NOT NULL)
                AND id NOT IN (
                    SELECT id FROM clips
                    WHERE pinned = 0
@@ -1267,7 +1129,7 @@ impl Storage {
                      AND deleted_at_ms IS NULL
                    ORDER BY timestamp_ms DESC
                    LIMIT ?1
-               )",
+               )"),
             params![limit as i64],
         )?;
         tx.commit()?;
@@ -1283,34 +1145,23 @@ impl Storage {
                AND (tags_json IS NULL OR tags_json = '[]' OR tags_json = '')
                AND deleted_at_ms IS NULL
                AND remote_position IS NULL
-               AND (account_scope IS NULL OR account_scope = '')
+               AND upload_scope IS NULL
                AND timestamp_ms < ?1",
             params![cutoff_ms],
         )?;
         // Age retention dates each synced tombstone at the clip's own timestamp, so a remote protection can still win.
         let tombstoned_synced = tx.execute(
-            "UPDATE clips
+            &format!("UPDATE clips
              SET deleted_at_ms = timestamp_ms,
                  modified_at_ms = MAX(modified_at_ms, timestamp_ms) + 1,
-                 text_content = NULL,
-                 image_bytes = NULL,
-                 image_thumb = NULL,
-                 source_app = NULL,
-                 source_address = NULL,
-                 ocr_text = NULL,
-                 search_index = NULL,
-                 ai_tags_json = '[]',
-                 ai_title = NULL,
-                 ai_enriched_at_ms = NULL,
-                 has_rich_content = 0,
-                 has_rich_file = 0,
+                 {SCRUB_CLIP},
                  needs_sync = 1
              WHERE pinned = 0
                AND bookmarked = 0
                AND (tags_json IS NULL OR tags_json = '[]' OR tags_json = '')
                AND deleted_at_ms IS NULL
-               AND (remote_position IS NOT NULL OR (account_scope IS NOT NULL AND account_scope != ''))
-               AND timestamp_ms < ?1",
+               AND (remote_position IS NOT NULL OR upload_scope IS NOT NULL)
+               AND timestamp_ms < ?1"),
             params![cutoff_ms],
         )?;
         tx.commit()?;
@@ -1331,83 +1182,153 @@ impl Storage {
             )
     }
 
-    pub fn list_dirty_clips(&self) -> Result<Vec<ClipItem>, rusqlite::Error> {
-        let now = now_millis();
+    pub fn list_dirty_clip_ids(&self, scope: &str) -> Result<Vec<String>, rusqlite::Error> {
         let mut stmt = self.conn.prepare(&format!(
-            "SELECT {CLIP_COLUMNS}
-             FROM clips
-             WHERE needs_sync = 1
-               AND NOT (deleted_at_ms IS NOT NULL AND undo_until_ms IS NOT NULL AND undo_until_ms > ?1)
+            "SELECT id FROM clips WHERE needs_sync = 1 AND undo_until_ms IS NULL
+               AND {CLIP_SYNC_SCOPE} AND {ACTIVE_SYNC_SCOPE} = ?1
              ORDER BY modified_at_ms ASC"
         ))?;
-        let rows = stmt.query_map(params![now], row_to_clip)?;
-        let mut items = Vec::new();
-        for row in rows {
-            items.push(row?);
-        }
-        Ok(items)
+        stmt.query_map(params![scope], |row| row.get(0))?.collect()
     }
 
-    pub fn set_clip_account_scope(
+    pub fn clip_for_upload(&self, scope: &str, id: &str) -> Result<Option<ClipItem>, rusqlite::Error> {
+        self.conn.query_row(
+            &format!("SELECT {CLIP_COLUMNS} FROM clips WHERE id = ?2 AND needs_sync = 1
+                       AND undo_until_ms IS NULL AND {CLIP_SYNC_SCOPE} AND {ACTIVE_SYNC_SCOPE} = ?1"),
+            params![scope, id],
+            row_to_clip,
+        ).optional()
+    }
+
+    pub fn claim_clip_upload(
         &self,
-        clip_id: &str,
-        account_scope: &str,
-    ) -> Result<(), rusqlite::Error> {
-        self.conn.execute(
-            "UPDATE clips
-             SET account_scope = ?2
-             WHERE id = ?1 AND (account_scope IS NULL OR account_scope = '')",
-            params![clip_id, account_scope],
+        scope: &str,
+        clip: &ClipItem,
+    ) -> Result<Option<bool>, rusqlite::Error> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let claim = tx.query_row(
+            &format!("SELECT remote_position IS NULL AND upload_scope IS NULL AND deleted_at_ms IS NULL
+                      FROM clips WHERE id = ?2 AND modified_at_ms = ?3 AND remote_position IS ?4
+                        AND deleted_at_ms IS ?5 AND undo_until_ms IS NULL AND needs_sync = 1
+                        AND {CLIP_SYNC_SCOPE} AND {ACTIVE_SYNC_SCOPE} = ?1"),
+            params![
+                scope,
+                clip.id,
+                clip.modified_at_ms,
+                clip.remote_position.map(sqlite_position).transpose()?,
+                clip.deleted_at_ms,
+            ],
+            |row| row.get::<_, bool>(0),
+        ).optional()?;
+        if claim == Some(true) {
+            tx.execute("UPDATE clips SET upload_scope = ?1 WHERE id = ?2", params![scope, clip.id])?;
+        }
+        tx.commit()?;
+        Ok(claim)
+    }
+
+    pub fn release_clip_upload(&self, scope: &str, id: &str) -> Result<(), rusqlite::Error> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        tx.execute(
+            "DELETE FROM clips WHERE id = ?2 AND upload_scope = ?1 AND remote_position IS NULL
+               AND deleted_at_ms IS NOT NULL AND undo_until_ms IS NULL",
+            params![scope, id],
         )?;
+        tx.execute(
+            "UPDATE clips SET upload_scope = NULL
+             WHERE id = ?2 AND upload_scope = ?1 AND remote_position IS NULL",
+            params![scope, id],
+        )?;
+        tx.commit()
+    }
+
+    pub fn acknowledge_live_clip(
+        &self,
+        scope: &str,
+        clip: &ClipItem,
+        position: u64,
+        files: &BTreeMap<String, FileDescriptor>,
+    ) -> Result<(), rusqlite::Error> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let files_json = serde_json::to_string(files)
+            .map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
+        let acknowledged = tx.execute(
+            "UPDATE clips SET remote_position = ?3, remote_files_json = ?4, account_scope = ?1,
+                              upload_scope = NULL,
+                              needs_sync = CASE
+                                  WHEN modified_at_ms = ?5 AND (deleted_at_ms IS NULL OR undo_until_ms IS NOT NULL)
+                                  THEN 0 ELSE needs_sync END
+             WHERE id = ?2 AND (account_scope = ?1 OR upload_scope = ?1)
+               AND IFNULL(remote_position, 0) < ?3",
+            params![scope, clip.id, sqlite_position(position)?, files_json, clip.modified_at_ms],
+        )?;
+        if acknowledged != 0 {
+            queue_clip_file_deletions(
+                &tx, scope, &clip.id,
+                clip.remote_files.values().filter(|previous| {
+                    !files.values().any(|current| current.id == previous.id)
+                }),
+            )?;
+        }
+        tx.commit()
+    }
+
+    pub fn acknowledge_clip_delete(&self, scope: &str, clip: &ClipItem) -> Result<(), rusqlite::Error> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let deleted = tx.execute(
+            "DELETE FROM clips WHERE id = ?2 AND account_scope = ?1 AND deleted_at_ms = ?3
+               AND remote_position IS ?4 AND undo_until_ms IS NULL",
+            params![
+                scope,
+                clip.id,
+                clip.deleted_at_ms,
+                clip.remote_position.map(sqlite_position).transpose()?,
+            ],
+        )?;
+        if deleted != 0 {
+            queue_clip_file_deletions(&tx, scope, &clip.id, clip.remote_files.values())?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
-    pub fn mark_clip_synced(
+    pub fn reconcile_clip_conflict(
         &self,
-        clip_id: &str,
-        uploaded_modified_at_ms: i64,
-        remote_position: u64,
-        remote_files: &BTreeMap<String, FileDescriptor>,
-        account_scope: &str,
-        was_tombstone: bool,
+        scope: &str,
+        remote: &ClipItem,
+        complete: bool,
     ) -> Result<(), rusqlite::Error> {
-        let files_json = if remote_files.is_empty() {
-            None
-        } else {
-            serde_json::to_string(remote_files).ok()
-        };
-        if was_tombstone {
-            let now = now_millis();
-            self.conn.execute(
-                "UPDATE clips
-                 SET remote_position = ?2,
-                     remote_files_json = NULL,
-                     has_rich_file = 0,
-                     account_scope = ?3,
-                     text_content = CASE WHEN deleted_at_ms IS NOT NULL AND (undo_until_ms IS NULL OR undo_until_ms <= ?5) THEN NULL ELSE text_content END,
-                     image_bytes = CASE WHEN deleted_at_ms IS NOT NULL AND (undo_until_ms IS NULL OR undo_until_ms <= ?5) THEN NULL ELSE image_bytes END,
-                     image_thumb = CASE WHEN deleted_at_ms IS NOT NULL AND (undo_until_ms IS NULL OR undo_until_ms <= ?5) THEN NULL ELSE image_thumb END,
-                     needs_sync = CASE WHEN modified_at_ms = ?4 THEN 0 ELSE needs_sync END
-                 WHERE id = ?1",
-                params![clip_id, remote_position as i64, account_scope, uploaded_modified_at_ms, now],
-            )?;
-        } else {
-            self.conn.execute(
-                "UPDATE clips
-                 SET remote_position = ?2,
-                     remote_files_json = ?3,
-                     account_scope = ?4,
-                     needs_sync = CASE WHEN modified_at_ms = ?5 THEN 0 ELSE needs_sync END
-                 WHERE id = ?1",
-                params![
-                    clip_id,
-                    remote_position as i64,
-                    files_json,
-                    account_scope,
-                    uploaded_modified_at_ms,
-                ],
-            )?;
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        if sync_scope_is_active(&tx, scope)? {
+            reconcile_remote_clip(&tx, scope, remote, complete)?;
         }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn clip_delete_is_explicit(&self, id: &str) -> Result<bool, rusqlite::Error> {
+        self.conn.query_row(
+            "SELECT explicit_delete = 1 AND undo_until_ms IS NULL FROM clips WHERE id = ?1",
+            params![id],
+            |row| row.get(0),
+        ).optional().map(|explicit| explicit.unwrap_or(false))
+    }
+
+    pub fn pending_clip_file_deletions(&self, scope: &str) -> Result<Vec<String>, rusqlite::Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id FROM clip_files_to_delete WHERE account_scope = ?1 AND NOT EXISTS (
+                 SELECT 1 FROM clips WHERE clips.id = clip_files_to_delete.clip_id
+                     AND undo_until_ms IS NOT NULL
+             )",
+        )?;
+        stmt.query_map(params![scope], |row| row.get(0))?.collect()
+    }
+
+    pub fn acknowledge_clip_file_deletion(&self, scope: &str, id: &str) -> Result<(), rusqlite::Error> {
+        self.conn.execute(
+            "DELETE FROM clip_files_to_delete WHERE account_scope = ?1 AND id = ?2",
+            params![scope, id],
+        )?;
         Ok(())
     }
 
@@ -1543,8 +1464,8 @@ impl Storage {
     }
 
     pub fn prepare_account_scope(&self, new_scope: &str) -> Result<bool, rusqlite::Error> {
-        let previous: Option<String> = self
-            .conn
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let previous: Option<String> = tx
             .query_row(
                 "SELECT value FROM sync_state WHERE key = 'active_account_scope'",
                 [],
@@ -1553,13 +1474,13 @@ impl Storage {
             .optional()?;
         let switched =
             matches!(previous.as_deref(), Some(old) if !old.is_empty() && old != new_scope);
-        let tx = self.conn.unchecked_transaction()?;
         if switched {
             if let Some(old_scope) = previous.as_deref() {
                 tx.execute("DELETE FROM devices WHERE account_scope = ?1 OR account_scope = ''", params![old_scope])?;
                 tx.execute("DELETE FROM sync_retries WHERE account_scope = ?1", params![old_scope])?;
                 tx.execute(
-                    "DELETE FROM clips WHERE account_scope = ?1 OR (remote_position IS NOT NULL AND (account_scope IS NULL OR account_scope = ''))",
+                    "DELETE FROM clips WHERE deleted_at_ms IS NULL AND remote_position IS NOT NULL
+                       AND COALESCE(NULLIF(account_scope, ''), ?1) = ?1",
                     params![old_scope],
                 )?;
                 tx.execute(
@@ -1579,8 +1500,13 @@ impl Storage {
         }
         // Mark any pre-existing unsynced local live clips/snippets for upload to the active account.
         tx.execute(
-            "UPDATE clips SET needs_sync = 1, account_scope = ?1
-             WHERE deleted_at_ms IS NULL AND remote_position IS NULL AND (account_scope IS NULL OR account_scope = '')",
+            "UPDATE clips SET needs_sync = 1
+             WHERE remote_position IS NULL AND (deleted_at_ms IS NULL OR undo_until_ms IS NOT NULL)",
+            [],
+        )?;
+        tx.execute(
+            "UPDATE clips SET account_scope = ?1 WHERE remote_position IS NOT NULL
+               AND (account_scope IS NULL OR account_scope = '')",
             params![new_scope],
         )?;
         tx.execute(
@@ -1618,7 +1544,11 @@ impl Storage {
         let mut stmt = self.conn.prepare(
             "SELECT collection, id, position, reason
              FROM sync_retries
-             WHERE account_scope = ?1
+             WHERE account_scope = ?1 AND NOT (
+                 collection = 'clips' AND EXISTS (
+                     SELECT 1 FROM clips WHERE clips.id = sync_retries.id AND undo_until_ms IS NOT NULL
+                 )
+             )
              ORDER BY position ASC",
         )?;
         let rows = stmt.query_map(params![scope], |row| {
@@ -1710,30 +1640,26 @@ impl Storage {
         resolved_retries: &[(String, String)],
         next_bookmark: Option<u64>,
     ) -> Result<(usize, usize), rusqlite::Error> {
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !sync_scope_is_active(&tx, scope)? {
+            return Ok((0, 0));
+        }
         let mut updated_count = 0usize;
         let mut deleted_count = 0usize;
 
-        for incoming in clips {
-            let mut remote = incoming.clone();
-            remote.account_scope = Some(scope.to_string());
-            let merged = if let Some(existing) = get_clip_tx(&tx, &remote.id)? {
-                let mut m = existing.merge_with(&remote);
-                m.needs_sync = clip_differs_from_remote(&m, &remote) || existing.needs_sync;
-                if !clip_differs_from_remote(&m, &remote) {
-                    m.needs_sync = false;
-                }
-                m
-            } else {
-                remote.needs_sync = false;
-                remote
-            };
-            if merged.is_deleted() {
-                deleted_count += 1;
-            } else {
-                updated_count += 1;
+        for (collection, id) in resolved_retries {
+            tx.execute(
+                "DELETE FROM sync_retries WHERE account_scope = ?1 AND collection = ?2 AND id = ?3",
+                params![scope, collection, id],
+            )?;
+        }
+
+        for remote in clips {
+            match reconcile_remote_clip(&tx, scope, remote, true)? {
+                Some(true) => deleted_count += 1,
+                Some(false) => updated_count += 1,
+                None => {}
             }
-            upsert_clip_tx(&tx, &merged)?;
         }
 
         for incoming in snippets {
@@ -1760,13 +1686,6 @@ impl Storage {
                     changed_at = excluded.changed_at,
                     account_scope = excluded.account_scope",
                 params![id_hex, name, platform, *changed_at as i64, scope],
-            )?;
-        }
-
-        for (collection, id) in resolved_retries {
-            tx.execute(
-                "DELETE FROM sync_retries WHERE account_scope = ?1 AND collection = ?2 AND id = ?3",
-                params![scope, collection, id],
             )?;
         }
 
@@ -1856,6 +1775,31 @@ fn migrate_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
         )?;
     }
 
+    if !clip_cols.contains("upload_scope") {
+        let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+        tx.execute_batch(
+            "ALTER TABLE clips ADD COLUMN upload_scope TEXT;
+             ALTER TABLE clips ADD COLUMN explicit_delete INTEGER NOT NULL DEFAULT 0;
+             UPDATE clips SET upload_scope = NULLIF(account_scope, ''), account_scope = NULL
+             WHERE remote_position IS NULL;"
+        )?;
+        tx.execute(
+            "UPDATE clips SET explicit_delete = 1
+             WHERE deleted_at_ms IS NOT NULL AND (undo_until_ms IS NOT NULL OR deleted_at_ms > timestamp_ms)",
+            [],
+        )?;
+        tx.execute(
+            "DELETE FROM clips WHERE deleted_at_ms IS NOT NULL AND undo_until_ms IS NULL
+               AND (needs_sync = 0 OR (remote_position IS NULL AND upload_scope IS NULL))",
+            [],
+        )?;
+        tx.execute(
+            &format!("UPDATE clips SET {SCRUB_CLIP} WHERE deleted_at_ms IS NOT NULL AND undo_until_ms IS NULL"),
+            [],
+        )?;
+        tx.commit()?;
+    }
+
     let snippet_cols = table_columns(conn, "snippets")?;
     let snippet_migrations = [
         ("created_at_ms", "ALTER TABLE snippets ADD COLUMN created_at_ms INTEGER NOT NULL DEFAULT 0"),
@@ -1919,9 +1863,97 @@ fn get_clip_conn(conn: &Connection, id: &str) -> Result<Option<ClipItem>, rusqli
     stmt.query_row(params![id], row_to_clip).optional()
 }
 
-fn get_clip_tx(tx: &Transaction<'_>, id: &str) -> Result<Option<ClipItem>, rusqlite::Error> {
-    let mut stmt = tx.prepare(&format!("SELECT {CLIP_COLUMNS} FROM clips WHERE id = ?1"))?;
-    stmt.query_row(params![id], row_to_clip).optional()
+fn sqlite_position(position: u64) -> Result<i64, rusqlite::Error> {
+    i64::try_from(position).map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))
+}
+
+fn sync_scope_is_active(conn: &Connection, scope: &str) -> Result<bool, rusqlite::Error> {
+    conn.query_row(
+        &format!("SELECT {ACTIVE_SYNC_SCOPE} IS ?1"),
+        params![scope],
+        |row| row.get(0),
+    )
+}
+
+fn queue_clip_file_deletions<'a>(
+    tx: &Transaction<'_>,
+    scope: &str,
+    clip_id: &str,
+    files: impl Iterator<Item = &'a FileDescriptor>,
+) -> Result<(), rusqlite::Error> {
+    for file in files {
+        tx.execute(
+            "INSERT OR IGNORE INTO clip_files_to_delete (account_scope, id, clip_id) VALUES (?1, ?2, ?3)",
+            params![scope, file.id, clip_id],
+        )?;
+    }
+    Ok(())
+}
+
+fn reconcile_remote_clip(
+    tx: &Transaction<'_>,
+    scope: &str,
+    incoming: &ClipItem,
+    complete: bool,
+) -> Result<Option<bool>, rusqlite::Error> {
+    let mut remote = incoming.clone();
+    remote.account_scope = Some(scope.to_string());
+    let Some(local) = get_clip_conn(tx, &remote.id)? else {
+        if remote.is_deleted() || !complete {
+            return Ok(None);
+        }
+        upsert_clip_exec(tx, &remote)?;
+        return Ok(Some(false));
+    };
+    let (undo_until, explicit_delete, upload_scope): (Option<i64>, bool, Option<String>) = tx.query_row(
+        "SELECT undo_until_ms, explicit_delete, upload_scope FROM clips WHERE id = ?1",
+        params![remote.id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    let owner = local.account_scope.as_deref().or(upload_scope.as_deref());
+    if owner.is_some_and(|owner| owner != scope) || local.remote_position >= remote.remote_position {
+        return Ok(None);
+    }
+
+    if undo_until.is_some() {
+        tx.execute(
+            "INSERT INTO sync_retries (account_scope, collection, id, position, reason)
+             VALUES (?1, 'clips', ?2, ?3, 'Waiting for clip undo')
+             ON CONFLICT(account_scope, collection, id) DO UPDATE SET position = MAX(position, excluded.position)",
+            params![scope, remote.id, remote.remote_position.map(sqlite_position).transpose()?],
+        )?;
+        return Ok(None);
+    }
+
+    let mut merged = if explicit_delete && !remote.is_deleted() {
+        let mut deleted = local.clone();
+        let remote_clock = remote.modified_at_ms
+            .max(remote.timestamp_ms)
+            .max(remote.protection_clock_ms());
+        let stamp = deleted.modified_at_ms.max(remote_clock.saturating_add(1));
+        deleted.deleted_at_ms = Some(stamp);
+        deleted.modified_at_ms = stamp;
+        deleted.remote_position = remote.remote_position;
+        deleted.account_scope = remote.account_scope.clone();
+        queue_clip_file_deletions(
+            tx, scope, &deleted.id,
+            deleted.remote_files.values().filter(|previous| {
+                !remote.remote_files.values().any(|current| current.id == previous.id)
+            }),
+        )?;
+        deleted.remote_files = remote.remote_files.clone();
+        deleted
+    } else {
+        local.merge_with(&remote)
+    };
+    merged.needs_sync = clip_differs_from_remote(&merged, &remote);
+    if merged.is_deleted() && !merged.needs_sync {
+        queue_clip_file_deletions(tx, scope, &merged.id, merged.remote_files.values())?;
+        tx.execute("DELETE FROM clips WHERE id = ?1", params![merged.id])?;
+    } else {
+        upsert_clip_exec(tx, &merged)?;
+    }
+    Ok(Some(merged.is_deleted()))
 }
 
 fn get_snippet_tx(tx: &Transaction<'_>, id: &str) -> Result<Option<SnippetItem>, rusqlite::Error> {
@@ -1931,10 +1963,6 @@ fn get_snippet_tx(tx: &Transaction<'_>, id: &str) -> Result<Option<SnippetItem>,
 
 fn upsert_clip_conn(conn: &Connection, clip: &ClipItem) -> Result<(), rusqlite::Error> {
     upsert_clip_exec(conn, clip)
-}
-
-fn upsert_clip_tx(tx: &Transaction<'_>, clip: &ClipItem) -> Result<(), rusqlite::Error> {
-    upsert_clip_exec(tx, clip)
 }
 
 fn thumbnail_for_clip(clip: &ClipItem) -> Option<Vec<u8>> {
@@ -2000,21 +2028,9 @@ fn upsert_clip_exec(conn: &Connection, clip: &ClipItem) -> Result<(), rusqlite::
          )
          ON CONFLICT(id) DO UPDATE SET
             kind = excluded.kind,
-            text_content = CASE
-                WHEN excluded.deleted_at_ms IS NOT NULL AND clips.undo_until_ms IS NOT NULL AND clips.undo_until_ms > ?34
-                THEN COALESCE(excluded.text_content, clips.text_content)
-                ELSE excluded.text_content
-            END,
-            image_bytes = CASE
-                WHEN excluded.deleted_at_ms IS NOT NULL AND clips.undo_until_ms IS NOT NULL AND clips.undo_until_ms > ?34
-                THEN COALESCE(excluded.image_bytes, clips.image_bytes)
-                ELSE excluded.image_bytes
-            END,
-            image_thumb = CASE
-                WHEN excluded.deleted_at_ms IS NOT NULL AND clips.undo_until_ms IS NOT NULL AND clips.undo_until_ms > ?34
-                THEN COALESCE(excluded.image_thumb, clips.image_thumb)
-                ELSE excluded.image_thumb
-            END,
+            text_content = excluded.text_content,
+            image_bytes = excluded.image_bytes,
+            image_thumb = excluded.image_thumb,
             source_app = excluded.source_app,
             source_address = excluded.source_address,
             source_changed_at_ms = excluded.source_changed_at_ms,
@@ -2041,9 +2057,9 @@ fn upsert_clip_exec(conn: &Connection, clip: &ClipItem) -> Result<(), rusqlite::
             source_extras_json = excluded.source_extras_json,
             remote_position = COALESCE(excluded.remote_position, clips.remote_position),
             deleted_at_ms = excluded.deleted_at_ms,
-            undo_until_ms = CASE WHEN excluded.deleted_at_ms IS NULL THEN NULL ELSE clips.undo_until_ms END,
             needs_sync = excluded.needs_sync,
-            account_scope = COALESCE(excluded.account_scope, clips.account_scope)",
+            account_scope = COALESCE(excluded.account_scope, clips.account_scope),
+            upload_scope = CASE WHEN excluded.remote_position IS NOT NULL THEN NULL ELSE clips.upload_scope END",
         params![
             clip.id,
             clip.kind.as_str(),
@@ -2072,13 +2088,12 @@ fn upsert_clip_exec(conn: &Connection, clip: &ClipItem) -> Result<(), rusqlite::
             clip.device_origin,
             remote_files_json,
             remote_extras_json,
-            clip.remote_position.map(|p| p as i64),
+            clip.remote_position.map(sqlite_position).transpose()?,
             clip.deleted_at_ms,
             i32::from(clip.needs_sync),
             clip.account_scope,
             source_extras_json,
             image_thumb,
-            now_millis(),
         ],
     )?;
     Ok(())
@@ -2249,7 +2264,7 @@ fn row_to_snippet(row: &rusqlite::Row<'_>) -> Result<SnippetItem, rusqlite::Erro
     })
 }
 
-pub fn clip_differs_from_remote(merged: &ClipItem, remote: &ClipItem) -> bool {
+fn clip_differs_from_remote(merged: &ClipItem, remote: &ClipItem) -> bool {
     if merged.deleted_at_ms != remote.deleted_at_ms {
         return true;
     }

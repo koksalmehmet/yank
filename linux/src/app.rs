@@ -41,6 +41,7 @@ const SYNC_POLL_WAIT_SECONDS: u64 = 20;
 const SYNC_RECONNECT_BACKOFF_SECONDS: u64 = 5;
 const PAIRING_POLL_INTERVAL_SECONDS: u64 = 2;
 const PRUNE_MIN_DELAY_MS: u64 = 1_000;
+const CLIP_DELETE_RETRY_DELAY: Duration = Duration::from_secs(1);
 const PRUNE_MAX_DELAY_MS: u64 = 3_600_000;
 
 #[derive(Debug, Clone)]
@@ -156,6 +157,7 @@ pub struct AppContext {
     sync_worker: Rc<RefCell<Option<SyncWorkerHandle>>>,
     pairing_join_task: Rc<RefCell<Option<tokio::task::JoinHandle<()>>>>,
     prune_timer: Rc<RefCell<Option<glib::SourceId>>>,
+    clip_delete_timer: Rc<RefCell<Option<glib::SourceId>>>,
     sync_ui_tx: tokio::sync::mpsc::UnboundedSender<SyncUiMessage>,
     portal_tx: tokio::sync::mpsc::UnboundedSender<PortalEvent>,
     launcher: Rc<RefCell<Option<LauncherWindow>>>,
@@ -277,13 +279,8 @@ impl AppContext {
     }
 
     fn clear_clipboard_history_now(&self, show_window_toast: bool) -> Result<bool, String> {
-        let active_scope = self
-            .sync_session
-            .borrow()
-            .as_ref()
-            .map(SyncSession::account_scope);
-        let synced = active_scope.is_some();
-        if let Err(err) = self.storage.borrow().clear_all_clips(active_scope.as_deref()) {
+        let synced = self.has_active_sync();
+        if let Err(err) = self.storage.borrow().clear_all_clips() {
             eprintln!("yank: could not clear clipboard history: {err}");
             let msg = format!("Could not clear history: {err}");
             if show_window_toast {
@@ -291,14 +288,9 @@ impl AppContext {
             }
             return Err(msg);
         }
-        if let Some(cb) = self.clipboard_win.borrow().as_ref() {
-            cb.invalidate_pending_undo();
-            cb.refresh();
-        }
+        self.refresh_clip_history();
         self.wake_sync();
-        if let Some(l) = self.launcher.borrow().as_ref() {
-            l.refresh_if_visible();
-        }
+        self.finalize_clip_deletions();
         if show_window_toast {
             self.toast_active_window(if synced {
                 "Clipboard history cleared on all devices"
@@ -364,13 +356,72 @@ impl AppContext {
                 self.confirm_clear_clipboard_history(parent.as_ref(), None);
             }
             CommandId::Quit => {
-                if let Some(cb) = self.clipboard_win.borrow().as_ref() {
-                    cb.commit_pending_undo();
-                }
                 self.stop_sync_worker();
                 let _ = self.bg_hold.borrow_mut().take();
                 self.app.quit();
             }
+        }
+    }
+
+    pub fn refresh_clip_history(&self) {
+        if let Some(cb) = self.clipboard_win.borrow().as_ref() {
+            cb.refresh();
+        }
+        if let Some(l) = self.launcher.borrow().as_ref() {
+            l.refresh_if_visible();
+        }
+    }
+
+    fn finalize_clip_deletions(&self) {
+        let result = self.storage.borrow().finalize_expired_clip_deletes();
+        if let Some(cb) = self.clipboard_win.borrow().as_ref() {
+            cb.refresh_undo_toast();
+        }
+        match result {
+            Ok(count) => {
+                if count != 0 {
+                    self.wake_sync();
+                }
+                match self.storage.borrow().checkpoint_clip_deletions() {
+                    Ok(true) => self.schedule_clip_deletions(),
+                    Ok(false) => self.set_clip_delete_timer(Some(CLIP_DELETE_RETRY_DELAY)),
+                    Err(err) => {
+                        eprintln!("yank: could not checkpoint deleted clips: {err}");
+                        self.set_clip_delete_timer(Some(CLIP_DELETE_RETRY_DELAY));
+                    }
+                }
+            }
+            Err(err) => {
+                eprintln!("yank: could not finalize expired clip deletions: {err}");
+                self.set_clip_delete_timer(Some(CLIP_DELETE_RETRY_DELAY));
+            }
+        }
+    }
+
+    pub fn schedule_clip_deletions(&self) {
+        let delay = match self.storage.borrow().next_clip_delete_deadline() {
+            Ok(deadline) => deadline.map(|at| {
+                Duration::from_millis(at.saturating_sub(now_millis()).max(0) as u64)
+            }),
+            Err(err) => {
+                eprintln!("yank: could not read clip deletion deadline: {err}");
+                Some(CLIP_DELETE_RETRY_DELAY)
+            }
+        };
+        self.set_clip_delete_timer(delay);
+    }
+
+    fn set_clip_delete_timer(&self, delay: Option<Duration>) {
+        if let Some(timer) = self.clip_delete_timer.borrow_mut().take() {
+            timer.remove();
+        }
+        if let Some(delay) = delay {
+            let this = self.clone();
+            let timer = glib::timeout_add_local_once(delay, move || {
+                this.clip_delete_timer.borrow_mut().take();
+                this.finalize_clip_deletions();
+            });
+            *self.clip_delete_timer.borrow_mut() = Some(timer);
         }
     }
 
@@ -1143,18 +1194,19 @@ impl AppContext {
         persistence: SyncPersistence,
         start_worker: bool,
     ) {
-        self.stop_sync_worker();
         let scope = session.account_scope();
-
-        if let Ok(switched) = self.storage.borrow().prepare_account_scope(&scope)
-            && switched
-        {
-            if let Some(cb) = self.clipboard_win.borrow().as_ref() {
-                cb.refresh();
+        let switched = match self.storage.borrow().prepare_account_scope(&scope) {
+            Ok(switched) => switched,
+            Err(err) => {
+                let message = format!("Could not use the sync account: {err}");
+                eprintln!("yank: {message}");
+                self.toast_active_window(&message);
+                return;
             }
-            if let Some(l) = self.launcher.borrow().as_ref() {
-                l.refresh_if_visible();
-            }
+        };
+        self.stop_sync_worker();
+        if switched {
+            self.refresh_clip_history();
         }
 
         if let SyncPersistence::SessionOnly(_) = &persistence {
@@ -1780,9 +1832,14 @@ async fn run_sync_worker(
 
         let mut halt = false;
         // Retry records whose file download or decryption failed.
-        let pending_retries = Storage::open(&db_path)
-            .and_then(|s| s.list_sync_retries(&scope))
-            .unwrap_or_default();
+        let pending_retries = match Storage::open(&db_path).and_then(|store| store.list_sync_retries(&scope)) {
+            Ok(retries) => retries,
+            Err(err) => {
+                eprintln!("yank: could not read sync retries: {err}");
+                halt = true;
+                Vec::new()
+            }
+        };
         if !pending_retries.is_empty() {
             match session.retry_failed_records(&pending_retries).await {
                 Ok((r_clips, r_snips, r_devs, resolved, still_failed)) => {
@@ -1794,19 +1851,23 @@ async fn run_sync_worker(
                         .iter()
                         .map(|d| (d.id_hex.clone(), d.name.clone(), d.platform.clone(), d.changed_at))
                         .collect();
-                    if let Ok(mut store) = Storage::open(&db_path)
-                        && let Ok((u, d)) = store.apply_pull_batch(
-                            &scope,
-                            &r_clips,
-                            &r_snips,
-                            &dev_rows,
-                            &still_failed,
-                            &resolved,
-                            None,
-                        )
-                    {
-                        total_updated += u;
-                        total_deleted += d;
+                    match Storage::open(&db_path).and_then(|mut store| store.apply_pull_batch(
+                        &scope,
+                        &r_clips,
+                        &r_snips,
+                        &dev_rows,
+                        &still_failed,
+                        &resolved,
+                        None,
+                    )) {
+                        Ok((u, d)) => {
+                            total_updated += u;
+                            total_deleted += d;
+                        }
+                        Err(err) => {
+                            eprintln!("yank: could not commit sync retries: {err}");
+                            halt = true;
+                        }
                     }
                 }
                 Err(err) => match report_pass_end(&tx, my_gen, &err) {
@@ -1830,16 +1891,23 @@ async fn run_sync_worker(
         // Upload dirty clips, including tombstones, oldest change first.
         let mut upload_errors = 0usize;
         if !halt {
-            let dirty_clips = Storage::open(&db_path)
-                .and_then(|s| s.list_dirty_clips())
-                .unwrap_or_default();
-            for clip in dirty_clips {
+            let dirty_clips = match Storage::open(&db_path)
+                .and_then(|store| store.list_dirty_clip_ids(&scope))
+            {
+                Ok(ids) => ids,
+                Err(err) => {
+                    upload_errors += 1;
+                    eprintln!("yank: could not load clips for upload: {err}");
+                    Vec::new()
+                }
+            };
+            for id in dirty_clips {
                 if active_gen.load(Ordering::SeqCst) != my_gen {
                     return;
                 }
-                if let Err(err) = session.upload_clip(&clip, &db_path).await {
+                if let Err(err) = session.upload_clip(&id, &db_path).await {
                     upload_errors += 1;
-                    eprintln!("yank: clip upload deferred for {}: {err}", clip.id);
+                    eprintln!("yank: clip upload deferred for {id}: {err}");
                     match report_pass_end(&tx, my_gen, &err) {
                         PassAction::Return => return,
                         PassAction::Pause => {
@@ -1853,6 +1921,16 @@ async fn run_sync_worker(
                         PassAction::Continue => {}
                     }
                 }
+            }
+        }
+
+        if !halt && let Err(err) = session.delete_pending_clip_files(&db_path).await {
+            upload_errors += 1;
+            eprintln!("yank: deleted clip file cleanup deferred: {err}");
+            match report_pass_end(&tx, my_gen, &err) {
+                PassAction::Return => return,
+                PassAction::Pause => halt = true,
+                PassAction::Continue => {}
             }
         }
 
@@ -2015,6 +2093,7 @@ pub fn run_application() -> glib::ExitCode {
             sync_worker: Rc::new(RefCell::new(None)),
             pairing_join_task: Rc::new(RefCell::new(None)),
             prune_timer: Rc::new(RefCell::new(None)),
+            clip_delete_timer: Rc::new(RefCell::new(None)),
             sync_ui_tx,
             portal_tx: portal_tx.clone(),
             launcher: Rc::new(RefCell::new(None)),
@@ -2267,6 +2346,7 @@ pub fn run_application() -> glib::ExitCode {
             });
         }
 
+        ctx.finalize_clip_deletions();
         ctx.prune_expired_clips();
         *ctx_startup.borrow_mut() = Some(ctx);
     });
