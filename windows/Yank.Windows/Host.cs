@@ -860,14 +860,14 @@ internal sealed class Host
 
         var clips = _pendingDeletedClips.OrderBy(item => item.Created).ToArray();
         var snippets = _pendingDeletedSnippets.ToArray();
-        _pendingDeletedClips.Clear();
-        _pendingDeletedSnippets.Clear();
         var baseTime = NowMillis();
+        var deviceOrigin = clips.Length > 0 ? SyncCrypto.Hex(Database.DeviceId()) : "";
+        var restoredClips = new ClipRecord[clips.Length];
         for (var i = 0; i < clips.Length; i++)
         {
             var item = clips[i];
             var restoredAt = baseTime + i;
-            var restored = new ClipRecord
+            restoredClips[i] = new ClipRecord
             {
                 Id = SyncCrypto.Hex(SyncCrypto.Random(SyncCrypto.IdSize)),
                 Kind = item.Kind,
@@ -893,28 +893,38 @@ internal sealed class Host
                 AiTagsJson = item.AiTagsJson,
                 AiTitle = item.AiTitle,
                 AiEnrichedAt = item.AiEnrichedAt,
-                DeviceOrigin = SyncCrypto.Hex(Database.DeviceId()),
+                DeviceOrigin = deviceOrigin,
                 SourceJson = item.SourceJson,
                 ExtrasJson = item.ExtrasJson,
                 FromInbox = item.FromInbox,
                 InboxSource = item.InboxSource,
             };
-            Database.SaveLocalClip(restored, ActiveScope);
         }
 
+        var restoredSnippets = new SnippetRecord[snippets.Length];
         for (var i = 0; i < snippets.Length; i++)
         {
-            var snapshot = snippets[i];
+            var restored = snippets[i].Clone();
             var restoredAt = NowMillis();
-            snapshot.Deleted = false;
-            snapshot.DeletedChangedAt = restoredAt;
-            snapshot.NameChangedAt = restoredAt;
-            snapshot.TextChangedAt = restoredAt;
-            snapshot.KeywordChangedAt = restoredAt;
-            Database.SaveLocalSnippet(snapshot, ActiveScope);
+            restored.Deleted = false;
+            restored.DeletedChangedAt = restoredAt;
+            restored.NameChangedAt = restoredAt;
+            restored.TextChangedAt = restoredAt;
+            restored.KeywordChangedAt = restoredAt;
+            restoredSnippets[i] = restored;
         }
 
-        AfterLocalChange();
+        Database.SaveLocalBatch(restoredClips, restoredSnippets, ActiveScope);
+        _pendingDeletedClips.Clear();
+        _pendingDeletedSnippets.Clear();
+        try
+        {
+            AfterLocalChange();
+        }
+        catch (Exception ex)
+        {
+            Log.Write("Undo refresh", ex);
+        }
     }
 
     public void TogglePin(Entry entry)
@@ -965,10 +975,28 @@ internal sealed class Host
         }
 
         var action = _undo;
-        _undo = null;
-        _undoScope = UndoScope.None;
-        _hud.Hide();
-        action?.Invoke();
+        if (action is null)
+        {
+            return;
+        }
+
+        try
+        {
+            action();
+        }
+        catch (Exception ex)
+        {
+            Log.Write("Undo", ex);
+            _hud.ShowUndoError("Could not undo.");
+            return;
+        }
+
+        if (ReferenceEquals(_undo, action))
+        {
+            _undo = null;
+            _undoScope = UndoScope.None;
+            _hud.Hide();
+        }
     }
 
     private void DropUndo()

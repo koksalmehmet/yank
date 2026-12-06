@@ -3,7 +3,6 @@
 
 use crate::app::AppContext;
 use crate::commands::CommandId;
-use crate::source_watch::PasteTarget;
 use crate::storage::{ClipItem, ClipKind, SnippetItem, format_compact_age, now_millis};
 use crate::sync::models::ShareExpiryChoice;
 use crate::ui::{
@@ -25,14 +24,12 @@ const PANEL_HEIGHT_TALL: i32 = 620;
 const PREVIEW_WIDTH: i32 = 300;
 const TOAST_TIMEOUT_SECONDS: u32 = 4;
 const UNDO_TOAST_TIMEOUT_SECONDS: u32 = 10;
-const UNDO_WINDOW_MS: i64 = 10_000;
 const PASTE_DELAY_MS: u64 = 80;
 const CLIP_PAGE_SIZE: usize = 100;
 
 #[derive(Default)]
 struct PendingClipUndo {
-    clips: Vec<ClipItem>,
-    timer: Option<glib::SourceId>,
+    deadline: Option<i64>,
     toast: Option<adw::Toast>,
 }
 
@@ -70,7 +67,6 @@ pub struct ClipboardWindow {
     visible_clips: Rc<RefCell<Vec<ClipItem>>>,
     row_targets: Rc<RefCell<Vec<RowTarget>>>,
     pending_undo: Rc<RefCell<PendingClipUndo>>,
-    paste_target: Rc<RefCell<Option<PasteTarget>>>,
     ctx: AppContext,
 }
 
@@ -243,7 +239,6 @@ impl ClipboardWindow {
             visible_clips: Rc::new(RefCell::new(Vec::new())),
             row_targets: Rc::new(RefCell::new(Vec::new())),
             pending_undo: Rc::new(RefCell::new(PendingClipUndo::default())),
-            paste_target: Rc::new(RefCell::new(None)),
             ctx,
         };
         cb_win.wire_events();
@@ -257,22 +252,14 @@ impl ClipboardWindow {
     pub fn show(&self) {
         self.close_popover();
         self.loaded_limit.set(CLIP_PAGE_SIZE);
-        let can_paste = self.ctx.clipboard.can_auto_paste();
-        if !self.window.is_visible() {
-            let target = if can_paste {
-                self.ctx.clipboard.active_paste_target()
-            } else {
-                None
-            };
-            *self.paste_target.borrow_mut() = target;
-        }
-        self.paste_lbl.set_text(if can_paste {
+        self.paste_lbl.set_text(if self.ctx.clipboard.can_auto_paste() {
             "Paste"
         } else {
             "Copy"
         });
         self.ctx.capture_clipboard_now();
         self.refresh();
+        self.refresh_undo_toast();
         self.window.present();
         self.filter_entry.grab_focus();
     }
@@ -297,46 +284,6 @@ impl ClipboardWindow {
             toast.connect_button_clicked(move |_| cb());
         }
         self.toast_overlay.add_toast(toast);
-    }
-
-    pub fn invalidate_pending_undo(&self) {
-        let (timer, toast) = {
-            let mut state = self.pending_undo.borrow_mut();
-            state.clips.clear();
-            (state.timer.take(), state.toast.take())
-        };
-        if let Some(src) = timer {
-            src.remove();
-        }
-        if let Some(t) = toast {
-            t.dismiss();
-        }
-    }
-
-    pub fn commit_pending_undo(&self) {
-        let (ids, timer, toast) = {
-            let mut state = self.pending_undo.borrow_mut();
-            let ids: Vec<String> = state.clips.drain(..).map(|c| c.id).collect();
-            (ids, state.timer.take(), state.toast.take())
-        };
-        if let Some(src) = timer {
-            src.remove();
-        }
-        if let Some(t) = toast {
-            t.dismiss();
-        }
-        if !ids.is_empty() {
-            let active_scope = self.ctx.active_sync_scope();
-            match self
-                .ctx
-                .storage
-                .borrow()
-                .commit_deleted_clips(&ids, active_scope.as_deref())
-            {
-                Ok(()) => self.ctx.wake_sync(),
-                Err(err) => eprintln!("yank: could not finalize deleted clips: {err}"),
-            }
-        }
     }
 
     pub fn refresh(&self) {
@@ -554,7 +501,7 @@ impl ClipboardWindow {
             if ctrl
                 && !shift
                 && (key == gdk::Key::z || key == gdk::Key::Z)
-                && !this.pending_undo.borrow().clips.is_empty()
+                && this.pending_undo.borrow().deadline.is_some_and(|at| at > now_millis())
                 && this.filter_entry.text().is_empty()
             {
                 this.undo_pending_deletions();
@@ -785,20 +732,10 @@ impl ClipboardWindow {
             return;
         }
         if self.ctx.clipboard.can_auto_paste() {
-            let expected_target = self.paste_target.borrow_mut().take();
-            if expected_target.is_none() {
-                let msg = if plain {
-                    "Copied as plain text — press Ctrl+V"
-                } else {
-                    "Copied — press Ctrl+V"
-                };
-                self.show_toast(msg, None);
-                return;
-            }
             self.window.set_visible(false);
             let ctx = self.ctx.clone();
             glib::timeout_add_local_once(Duration::from_millis(PASTE_DELAY_MS), move || {
-                if !ctx.clipboard.send_paste_keystroke(expected_target.as_ref()) {
+                if !ctx.clipboard.send_paste_keystroke() {
                     let note = gtk4::gio::Notification::new("Yank");
                     note.set_body(Some("Copied — press Ctrl+V"));
                     ctx.app.send_notification(Some("paste-fallback"), &note);
@@ -844,130 +781,93 @@ impl ClipboardWindow {
     }
 
     fn undo_pending_deletions(&self) {
-        let (snapshots, timer, toast) = {
-            let mut state = self.pending_undo.borrow_mut();
-            let snapshots: Vec<ClipItem> = state.clips.drain(..).collect();
-            (snapshots, state.timer.take(), state.toast.take())
-        };
-        if let Some(src) = timer {
-            src.remove();
-        }
-        if let Some(t) = toast {
-            t.dismiss();
-        }
-        if snapshots.is_empty() {
-            return;
-        }
-        match self.ctx.storage.borrow().restore_clips(&snapshots) {
-            Ok(restored) if restored > 0 => {
-                self.ctx.wake_sync();
-                self.ctx.schedule_next_prune();
-                self.refresh();
+        let result = self.ctx.storage.borrow().restore_clips();
+        match result {
+            Ok(restored) => {
+                self.refresh_undo_toast();
+                self.ctx.schedule_clip_deletions();
+                if restored != 0 {
+                    self.ctx.wake_sync();
+                    self.ctx.schedule_next_prune();
+                    self.ctx.refresh_clip_history();
+                } else {
+                    self.show_toast("Undo expired", None);
+                }
             }
-            Ok(_) => {}
             Err(err) => {
-                eprintln!("yank: undo delete failed: {err}");
-                self.show_toast(&format!("Could not restore clip: {err}"), None);
+                eprintln!("yank: could not restore deleted clips: {err}");
+                self.show_toast("Could not restore clips", None);
+                let toast = self.pending_undo.borrow_mut().toast.take();
+                if let Some(toast) = toast {
+                    toast.dismiss();
+                }
+                let this = self.clone();
+                glib::idle_add_local_once(move || this.refresh_undo_toast());
             }
         }
     }
 
     fn delete_clip_with_undo(&self, clip_idx: usize) {
-        let Some(listed) = self.visible_clips.borrow().get(clip_idx).cloned() else {
+        let Some(id) = self.visible_clips.borrow().get(clip_idx).map(|clip| clip.id.clone()) else {
             return;
         };
-        let clip = match self.ctx.storage.borrow().get_clip(&listed.id) {
-            Ok(Some(full)) if !full.is_deleted() => full,
-            Ok(_) => {
-                self.refresh();
-                return;
+        let result = self.ctx.storage.borrow().mark_clip_deleted(&id);
+        match result {
+            Ok(changed) => {
+                if changed {
+                    self.ctx.schedule_clip_deletions();
+                    self.refresh_undo_toast();
+                }
+                self.ctx.refresh_clip_history();
             }
             Err(err) => {
-                eprintln!("yank: could not load clip before deleting: {err}");
-                self.show_toast(&format!("Could not delete clip: {err}"), None);
+                eprintln!("yank: could not delete clip: {err}");
+                self.show_toast("Could not delete clip", None);
+            }
+        }
+    }
+
+    pub fn refresh_undo_toast(&self) {
+        let (count, deadline) = match self.ctx.storage.borrow().pending_clip_undo() {
+            Ok(pending) => pending,
+            Err(err) => {
+                eprintln!("yank: could not read pending clip undo: {err}");
                 return;
             }
         };
-        let now = now_millis();
-        let undo_until = now.saturating_add(UNDO_WINDOW_MS);
-        if let Err(err) = self
-            .ctx
-            .storage
-            .borrow()
-            .mark_clip_deleted(&clip.id, now, undo_until)
-        {
-            eprintln!("yank: could not delete clip: {err}");
-            self.show_toast(&format!("Could not delete clip: {err}"), None);
+        let existing = {
+            let mut state = self.pending_undo.borrow_mut();
+            state.deadline = deadline;
+            if deadline.is_some() { state.toast.clone() } else { state.toast.take() }
+        };
+        if deadline.is_none() {
+            if let Some(toast) = existing {
+                toast.dismiss();
+            }
             return;
         }
 
-        let batch_ids: Vec<String> = {
-            let mut state = self.pending_undo.borrow_mut();
-            if let Some(pos) = state.clips.iter().position(|c| c.id == clip.id) {
-                state.clips[pos] = clip;
-            } else {
-                state.clips.push(clip);
-            }
-            state.clips.iter().map(|c| c.id.clone()).collect()
-        };
-        if batch_ids.len() > 1
-            && let Err(err) = self
-                .ctx
-                .storage
-                .borrow()
-                .extend_clip_undo_window(&batch_ids, undo_until)
-        {
-            eprintln!("yank: could not extend clip undo window: {err}");
-        }
-
-        self.refresh();
-
-        let title = if batch_ids.len() == 1 {
-            "Clip deleted".to_string()
-        } else {
-            format!("{} clips deleted", batch_ids.len())
-        };
-
-        let prev_timer = self.pending_undo.borrow_mut().timer.take();
-        if let Some(src) = prev_timer {
-            src.remove();
-        }
-
-        let this_exp = self.clone();
-        let new_timer = glib::timeout_add_local_once(
-            Duration::from_secs(u64::from(UNDO_TOAST_TIMEOUT_SECONDS)),
-            move || {
-                this_exp.commit_pending_undo();
-            },
-        );
-        self.pending_undo.borrow_mut().timer = Some(new_timer);
-
-        let existing_toast = self.pending_undo.borrow().toast.clone();
-        if let Some(toast) = existing_toast {
+        let title = if count == 1 { "Clip deleted".to_string() } else { format!("{count} clips deleted") };
+        if let Some(toast) = existing {
             toast.set_title(&title);
-        } else {
-            let toast = adw::Toast::new(&title);
-            toast.set_timeout(0);
-            toast.set_priority(adw::ToastPriority::High);
-            toast.set_button_label(Some("Undo"));
-            {
-                let this_undo = self.clone();
-                toast.connect_button_clicked(move |_| {
-                    this_undo.undo_pending_deletions();
-                });
-            }
-            {
-                let pending_ref = self.pending_undo.clone();
-                toast.connect_dismissed(move |dismissed| {
-                    let mut state = pending_ref.borrow_mut();
-                    if state.toast.as_ref() == Some(dismissed) {
-                        state.toast = None;
-                    }
-                });
-            }
-            self.pending_undo.borrow_mut().toast = Some(toast.clone());
-            self.toast_overlay.add_toast(toast);
+            return;
         }
+
+        let toast = adw::Toast::new(&title);
+        toast.set_timeout(0);
+        toast.set_priority(adw::ToastPriority::High);
+        toast.set_button_label(Some("Undo"));
+        let this = self.clone();
+        toast.connect_button_clicked(move |_| this.undo_pending_deletions());
+        let pending = self.pending_undo.clone();
+        toast.connect_dismissed(move |dismissed| {
+            let mut state = pending.borrow_mut();
+            if state.toast.as_ref() == Some(dismissed) {
+                state.toast = None;
+            }
+        });
+        self.pending_undo.borrow_mut().toast = Some(toast.clone());
+        self.toast_overlay.add_toast(toast);
     }
 
     fn close_popover(&self) {

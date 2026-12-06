@@ -145,6 +145,12 @@ private sealed interface SnippetClipboardResult {
     data class Unavailable(val message: String) : SnippetClipboardResult
 }
 
+private enum class SnippetInsertOutcome {
+    INSERTED,
+    INSERTED_WITHOUT_CURSOR_PLACEMENT,
+    FAILED,
+}
+
 private enum class KeyboardFilter(val label: String) {
     ALL("All"),
     PINNED("Pinned"),
@@ -270,11 +276,16 @@ class YankInputMethodService :
                                 if (isInsertSessionValid(lockGen, editorGen, expectedPackage, expectedInputType, expectedFieldId) &&
                                     expansion.fullText.isNotEmpty()
                                 ) {
-                                    if (insertExpansion(expansion)) {
-                                        onResult(true, null)
-                                    } else {
-                                        Log.w(IME_TAG, "InputConnection rejected snippet text commit")
-                                        onResult(false, "Could not insert snippet")
+                                    when (insertExpansion(expansion)) {
+                                        SnippetInsertOutcome.INSERTED -> onResult(true, null)
+                                        SnippetInsertOutcome.INSERTED_WITHOUT_CURSOR_PLACEMENT -> {
+                                            Log.w(IME_TAG, "Snippet inserted, but cursor position could not be placed")
+                                            onResult(false, "Snippet inserted; cursor could not be placed")
+                                        }
+                                        SnippetInsertOutcome.FAILED -> {
+                                            Log.w(IME_TAG, "InputConnection rejected snippet text commit")
+                                            onResult(false, "Could not insert snippet")
+                                        }
                                     }
                                 }
                             }
@@ -429,36 +440,38 @@ class YankInputMethodService :
         return committed
     }
 
-    private fun insertExpansion(expansion: SnippetExpansion): Boolean {
-        val connection = currentInputConnection ?: return false
+    private fun insertExpansion(expansion: SnippetExpansion): SnippetInsertOutcome {
+        val connection = currentInputConnection ?: return SnippetInsertOutcome.FAILED
         val committed = when {
             expansion.afterCursor.isEmpty() -> connection.commitText(expansion.beforeCursor, 1)
             expansion.beforeCursor.isEmpty() -> connection.commitText(expansion.afterCursor, 0)
             else -> connection.commitText(expansion.fullText, 1)
         }
-        if (!committed) return false
-        if (expansion.beforeCursor.isNotEmpty() && expansion.afterCursor.isNotEmpty()) {
-            placeCursorBeforeSuffix(connection, expansion.afterCursor)
-        }
+        if (!committed) return SnippetInsertOutcome.FAILED
         app.appLockManager.revokeKeyboardPaste()
-        return true
+        if (expansion.beforeCursor.isNotEmpty() && expansion.afterCursor.isNotEmpty()) {
+            if (!placeCursorBeforeSuffix(connection, expansion.afterCursor)) {
+                return SnippetInsertOutcome.INSERTED_WITHOUT_CURSOR_PLACEMENT
+            }
+        }
+        return SnippetInsertOutcome.INSERTED
     }
 
-    private fun placeCursorBeforeSuffix(connection: InputConnection, suffix: String) {
-        if (suffix.isEmpty()) return
+    private fun placeCursorBeforeSuffix(connection: InputConnection, suffix: String): Boolean {
+        if (suffix.isEmpty()) return true
         val request = ExtractedTextRequest()
         val doubled = suffix.length.toLong() * 2L
         request.hintMaxChars = if (doubled > Int.MAX_VALUE) Int.MAX_VALUE else doubled.toInt()
         request.hintMaxLines = suffix.count { it == '\n' } + 1
-        val extracted = connection.getExtractedText(request, 0) ?: return
+        val extracted = connection.getExtractedText(request, 0) ?: return false
         val selection = extracted.selectionEnd
-        if (extracted.selectionStart != selection || selection < suffix.length) return
-        val text = extracted.text ?: return
+        if (extracted.selectionStart != selection || selection < suffix.length) return false
+        val text = extracted.text ?: return false
         val suffixStart = selection - suffix.length
-        if (suffixStart < 0 || selection > text.length) return
-        if (text.subSequence(suffixStart, selection).toString() != suffix) return
+        if (suffixStart < 0 || selection > text.length) return false
+        if (text.subSequence(suffixStart, selection).toString() != suffix) return false
         val absolute = extracted.startOffset + suffixStart
-        connection.setSelection(absolute, absolute)
+        return connection.setSelection(absolute, absolute)
     }
 
     private fun openYankToUnlock() {

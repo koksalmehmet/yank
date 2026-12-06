@@ -929,7 +929,11 @@ fun SettingsScreen(
                         pendingLimitConfirm = null
                         scope.launch {
                             try {
-                                repository.pruneHistory(settings.retention, chosen)
+                                if (!repository.pruneHistory(settings.retention, chosen)) {
+                                    performYankHaptic(view, hapticsEnabled, YankHaptic.REJECT)
+                                    showCapsule("Could not apply history limit", isError = true)
+                                    return@launch
+                                }
                                 settingsStore.setHistoryLimit(chosen)
                                 performYankHaptic(view, hapticsEnabled, YankHaptic.CONFIRM)
                             } catch (cancelled: CancellationException) {
@@ -1008,7 +1012,11 @@ fun SettingsScreen(
                         pendingRetentionConfirm = null
                         scope.launch {
                             try {
-                                repository.pruneHistory(chosen, settings.historyLimit)
+                                if (!repository.pruneHistory(chosen, settings.historyLimit)) {
+                                    performYankHaptic(view, hapticsEnabled, YankHaptic.REJECT)
+                                    showCapsule("Could not apply retention limit", isError = true)
+                                    return@launch
+                                }
                                 settingsStore.setRetention(chosen)
                                 performYankHaptic(view, hapticsEnabled, YankHaptic.CONFIRM)
                             } catch (cancelled: CancellationException) {

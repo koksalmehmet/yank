@@ -354,56 +354,70 @@ class ClipRepository(
     suspend fun commitPendingDeleteMany(ids: Set<String>): Boolean = withContext(Dispatchers.IO) {
         if (ids.isEmpty()) return@withContext false
         val activeAccount = activeAccountProvider()
-        database.withTransaction {
+        val (anySyncedDelete, filesToDelete) = database.withTransaction {
             val now = System.currentTimeMillis()
-            var anySyncedDelete = false
+            var syncedDelete = false
+            val candidateImages = linkedSetOf<String>()
+            val candidateTexts = linkedSetOf<String>()
             for (id in ids) {
                 val clip = clipDao.getById(id) ?: continue
                 if (clip.pendingDeleteAtMs == null || clip.deletedAtMs != null) continue
-                if (finalizeDeleteUnlocked(clip, activeAccount, now)) {
-                    anySyncedDelete = true
+                if (finalizeDeleteUnlocked(clip, activeAccount, now, candidateImages, candidateTexts)) {
+                    syncedDelete = true
                 }
             }
-            anySyncedDelete
+            syncedDelete to collectUnreferencedFiles(candidateImages, candidateTexts)
         }
+        deleteFiles(filesToDelete)
+        anySyncedDelete
     }
 
     suspend fun commitAllPendingDeletes(): Boolean = withContext(Dispatchers.IO) {
         val activeAccount = activeAccountProvider()
-        database.withTransaction {
+        val (anySyncedDelete, filesToDelete) = database.withTransaction {
             val pending = clipDao.getPendingDeletes()
-            var anySyncedDelete = false
+            var syncedDelete = false
             val now = System.currentTimeMillis()
+            val candidateImages = linkedSetOf<String>()
+            val candidateTexts = linkedSetOf<String>()
             for (clip in pending) {
-                if (finalizeDeleteUnlocked(clip, activeAccount, now)) {
-                    anySyncedDelete = true
+                if (finalizeDeleteUnlocked(clip, activeAccount, now, candidateImages, candidateTexts)) {
+                    syncedDelete = true
                 }
             }
-            anySyncedDelete
+            syncedDelete to collectUnreferencedFiles(candidateImages, candidateTexts)
         }
+        deleteFiles(filesToDelete)
+        anySyncedDelete
     }
 
     suspend fun clearAllHistory(clearAtMs: Long = System.currentTimeMillis()): Boolean = withContext(Dispatchers.IO) {
         val activeAccount = activeAccountProvider()
-        database.withTransaction {
+        val (anySyncedDelete, filesToDelete) = database.withTransaction {
             val allLive = clipDao.getAllNonDeletedClips()
-            var anySyncedDelete = false
+            var syncedDelete = false
+            val candidateImages = linkedSetOf<String>()
+            val candidateTexts = linkedSetOf<String>()
             for (clip in allLive) {
-                if (finalizeDeleteUnlocked(clip, activeAccount, clearAtMs)) {
-                    anySyncedDelete = true
+                if (finalizeDeleteUnlocked(clip, activeAccount, clearAtMs, candidateImages, candidateTexts)) {
+                    syncedDelete = true
                 }
             }
-            anySyncedDelete
+            syncedDelete to collectUnreferencedFiles(candidateImages, candidateTexts)
         }
+        deleteFiles(filesToDelete)
+        anySyncedDelete
     }
 
     private suspend fun finalizeDeleteUnlocked(
         clip: ClipEntity,
         activeAccount: String?,
         nowMs: Long,
+        candidateImages: MutableSet<String>,
+        candidateTexts: MutableSet<String>,
     ): Boolean {
-        clip.imageFilename?.let { removeUnreferencedImageFile(it, clip.id) }
-        clip.textFilename?.let { removeUnreferencedTextFile(it, clip.id) }
+        clip.imageFilename?.let(candidateImages::add)
+        clip.textFilename?.let(candidateTexts::add)
         if (activeAccount != null && clip.syncAccountId == activeAccount) {
             val newestClock = maxOf(
                 clip.timestampMs,
@@ -436,6 +450,28 @@ class ClipRepository(
         } else {
             clipDao.deleteById(clip.id)
             return false
+        }
+    }
+
+    private suspend fun collectUnreferencedFiles(
+        imageFilenames: Set<String>,
+        textFilenames: Set<String>,
+    ): List<File> = buildList {
+        for (filename in imageFilenames) {
+            if (clipDao.countImageFilenameReferences(filename, "") == 0) {
+                add(imageFileFor(filename))
+            }
+        }
+        for (filename in textFilenames) {
+            if (clipDao.countTextFilenameReferences(filename, "") == 0) {
+                add(textFileFor(filename))
+            }
+        }
+    }
+
+    private fun deleteFiles(files: List<File>) {
+        for (file in files) {
+            file.delete()
         }
     }
 
@@ -485,30 +521,35 @@ class ClipRepository(
     suspend fun pruneHistory(
         retention: RetentionPeriod,
         historyLimit: HistoryClipLimit? = null,
-    ) = withContext(Dispatchers.IO) {
-        try {
+    ): Boolean = withContext(Dispatchers.IO) {
+        val filesToDelete = try {
             database.withTransaction {
+                val candidateImages = linkedSetOf<String>()
+                val candidateTexts = linkedSetOf<String>()
                 if (retention.days > 0) {
                     val cutoffMs = System.currentTimeMillis() - retention.days.toLong() * MILLIS_PER_DAY
                     val expired = clipDao.getClipsOlderThan(cutoffMs).filterNot(::isProtected)
                     for (clip in expired) {
+                        clip.imageFilename?.let(candidateImages::add)
+                        clip.textFilename?.let(candidateTexts::add)
                         clipDao.deleteById(clip.id)
-                        clip.imageFilename?.let { removeUnreferencedImageFile(it, clip.id) }
-                        clip.textFilename?.let { removeUnreferencedTextFile(it, clip.id) }
                     }
                 }
                 if (historyLimit != null && historyLimit.count > 0) {
                     val overflow = unprotectedLiveClipsNewestFirst().drop(historyLimit.count)
                     for (clip in overflow) {
+                        clip.imageFilename?.let(candidateImages::add)
+                        clip.textFilename?.let(candidateTexts::add)
                         clipDao.deleteById(clip.id)
-                        clip.imageFilename?.let { removeUnreferencedImageFile(it, clip.id) }
-                        clip.textFilename?.let { removeUnreferencedTextFile(it, clip.id) }
                     }
                 }
+                collectUnreferencedFiles(candidateImages, candidateTexts)
             }
         } catch (_: UnreadableClipTagsException) {
-            return@withContext
+            return@withContext false
         }
+        deleteFiles(filesToDelete)
+        true
     }
 
     private class UnreadableClipTagsException : Exception("Clip tags could not be read")

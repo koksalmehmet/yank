@@ -29,7 +29,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -55,6 +57,7 @@ import java.io.IOException
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 enum class ShareExpiryOption(
     val label: String,
@@ -174,6 +177,7 @@ class SyncEngine(
 
     @Volatile
     private var activeOutgoingPairing: ActiveOutgoingPairing? = null
+    private val pairingJoinGeneration = AtomicLong(0L)
     private val reportedUnopenableInboxIds = HashSet<String>()
     @Volatile
     private var serverEndedAccount = false
@@ -322,6 +326,12 @@ class SyncEngine(
         runSyncUnlocked()
     }
 
+    fun beginPairingJoin(): Long = pairingJoinGeneration.incrementAndGet()
+
+    fun cancelPairingJoin() {
+        pairingJoinGeneration.incrementAndGet()
+    }
+
     suspend fun startPairingJoin(rawAddress: String, pairingCode: String): PairingRequestState {
         val address = parseAddress(rawAddress).canonical
         val now = System.currentTimeMillis() / 1000L
@@ -330,12 +340,14 @@ class SyncEngine(
         return request
     }
 
-    suspend fun pollPairingJoin(request: PairingRequestState): Boolean = syncMutex.withLock {
+    suspend fun pollPairingJoin(request: PairingRequestState, generation: Long): Boolean = syncMutex.withLock {
+        if (generation != pairingJoinGeneration.get()) return false
         val nowBefore = System.currentTimeMillis() / 1000L
         if (nowBefore >= request.expiresAt) {
             throw PairingExpiredException("Pairing code expired. Ask for a new code.")
         }
         val responses = http.fetchPairingMessages(request.serverAddress, request.pairingIdHex, "response")
+        if (generation != pairingJoinGeneration.get()) return false
         val nowAfter = System.currentTimeMillis() / 1000L
         if (nowAfter >= request.expiresAt) {
             throw PairingExpiredException("Pairing code expired. Ask for a new code.")
@@ -347,9 +359,11 @@ class SyncEngine(
         val seed = SyncCrypto.openPairingResponse(responses.first(), request, nowAfter)
         val keys = SyncCrypto.deriveAccountKeys(seed)
         signInAndCheckMarker(request.serverAddress, keys)
+        currentCoroutineContext().ensureActive()
+        val requestHashB64 = Base64.getEncoder().encodeToString(request.requestHash)
+        if (generation != pairingJoinGeneration.get()) return false
         serverEndedAccount = false
 
-        val requestHashB64 = Base64.getEncoder().encodeToString(request.requestHash)
         vault.saveAccount(
             serverAddress = request.serverAddress,
             seed = seed,
