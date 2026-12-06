@@ -917,7 +917,14 @@ internal sealed class Host
         Database.SaveLocalBatch(restoredClips, restoredSnippets, ActiveScope);
         _pendingDeletedClips.Clear();
         _pendingDeletedSnippets.Clear();
-        AfterLocalChange();
+        try
+        {
+            AfterLocalChange();
+        }
+        catch (Exception ex)
+        {
+            Log.Write("Undo refresh", ex);
+        }
     }
 
     public void TogglePin(Entry entry)
