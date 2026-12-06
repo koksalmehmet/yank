@@ -157,12 +157,25 @@ export class ClipStoreService {
 
   constructor() {
     if (typeof window !== 'undefined') {
-      window.addEventListener('pagehide', () => {
+      window.addEventListener('pagehide', (event) => {
+        if (event.persisted) {
+          if (this.pendingBatchTimer !== null) {
+            clearTimeout(this.pendingBatchTimer);
+            this.pendingBatchTimer = null;
+          }
+          return;
+        }
         this.pageUnloading = true;
         this.flushPendingDeletesSync();
       });
-      window.addEventListener('pageshow', () => {
+      window.addEventListener('pageshow', (event) => {
         this.pageUnloading = false;
+        if (event.persisted) {
+          const latest = [...this.pendingDeletesState().values()].at(-1);
+          if (latest) {
+            this.restartBatchDeleteTimer(latest.deletedAt);
+          }
+        }
         this.retrySync();
       });
       window.addEventListener('online', () => {
@@ -314,7 +327,7 @@ export class ClipStoreService {
     const next = new Map(this.pendingDeletesState());
     next.set(clip.id, entry);
     this.pendingDeletesState.set(next);
-    this.restartBatchDeleteTimer();
+    this.restartBatchDeleteTimer(deletedAt);
     void this.prepareKeepaliveDelete(entry, gen, owner);
   }
 
@@ -328,13 +341,18 @@ export class ClipStoreService {
       this.pendingBatchTimer = null;
     }
     const restored: ClipEntry[] = [];
+    const clips = this.clipsMap();
+    const committing = this.committingDeleteIdsState();
     for (const entry of current.values()) {
       entry.fireKeepalive = null;
       entry.keepaliveFileDeletes = [];
-      restored.push(entry.clip);
+      const clip = clips.get(entry.clip.id);
+      if (clip?.deletedAt === null && !committing.has(clip.id)) {
+        restored.push(clip);
+      }
     }
     this.pendingDeletesState.set(new Map());
-    this.lastRestoredClipIdState.set(restored[restored.length - 1].id);
+    this.lastRestoredClipIdState.set(restored.at(-1)?.id ?? null);
     return restored;
   }
 
@@ -373,14 +391,20 @@ export class ClipStoreService {
     return Promise.allSettled([...existingTasks, detachedBatch]).then(() => undefined);
   }
 
-  private restartBatchDeleteTimer(): void {
+  private restartBatchDeleteTimer(deletedAt: number): void {
     if (this.pendingBatchTimer !== null) {
       clearTimeout(this.pendingBatchTimer);
+    }
+    const remaining = deletedAt + deleteUndoWindowMs - Date.now();
+    if (remaining <= 0) {
+      this.pendingBatchTimer = null;
+      void this.commitPendingBatch();
+      return;
     }
     this.pendingBatchTimer = setTimeout(() => {
       this.pendingBatchTimer = null;
       void this.commitPendingBatch();
-    }, deleteUndoWindowMs);
+    }, remaining);
   }
 
   private flushPendingDeletesSync(): void {

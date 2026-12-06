@@ -3,6 +3,7 @@
 
 import { Injectable, inject } from '@angular/core';
 import { base64UrlEncode, toBuffer } from '../crypto/bytes';
+import type { StoredGrant } from '../crypto/device-store';
 import {
   ChangePage,
   ClientGrant,
@@ -154,13 +155,26 @@ export class SyncApiService {
     }
   }
 
-  async revokeGrantDetached(detached: DetachedAccountAuth, grantId: string): Promise<void> {
+  async revokeGrantDetached(
+    detached: DetachedAccountAuth,
+    grantId: string,
+    stored: StoredGrant | null
+  ): Promise<void> {
     if (!isHexId(grantId)) {
       throw new Error('Invalid grant id');
     }
-    const response = await this.sendDetached(detached, 'DELETE', `/v1/grants/${grantId}`, {});
+    const path = `/v1/grants/${grantId}`;
+    const response = await this.sendDetached(detached, 'DELETE', path, {});
     if (!response.ok && response.status !== 404) {
-      throw await readApiError(response);
+      const error = await readApiError(response);
+      if (error.status !== 401 || error.code !== 'unauthorized' || stored?.grantId !== grantId) {
+        throw error;
+      }
+      const accessToken = await this.grants.refreshDetachedAccessToken(detached.serverOrigin, stored);
+      const retry = await this.sendDetached({ ...detached, accessToken }, 'DELETE', path, {});
+      if (!retry.ok && retry.status !== 404) {
+        throw await readApiError(retry);
+      }
     }
   }
 

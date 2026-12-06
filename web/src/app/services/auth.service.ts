@@ -45,6 +45,7 @@ const insecureSignInMessage = 'Sign in needs HTTPS, or HTTP on this computer.';
 const framedPageMessage = 'Open Yank in its own browser tab to sign in.';
 const returnRouteStorageKey = 'yank.returnRoute';
 const allowedReturnRoutes: ReadonlySet<string> = new Set(['/history', '/libraries', '/devices']);
+const pendingWritesBeforeRevokeMs = 5_000;
 
 export function sanitizeReturnRoute(url: string | null | undefined): string | null {
   if (!url) {
@@ -633,12 +634,12 @@ export class AuthService {
     if (active && notifyTabs) {
       this.announceSignOut(active.serverOrigin, active.grantId, clearOidc);
     }
-    let fallbackToken: string | null = null;
-    if (active && revokeOnServer && !detached) {
+    let revokeGrant: StoredGrant | null = null;
+    if (active && revokeOnServer) {
       try {
         const stored = await this.grants.current(active.serverOrigin);
         if (stored && stored.grantId === active.grantId) {
-          fallbackToken = stored.accessToken;
+          revokeGrant = stored;
         }
       } catch (err) {
         console.warn('Could not read the stored sign-in before revoking.', err);
@@ -654,23 +655,35 @@ export class AuthService {
     if (active && revokeOnServer) {
       const origin = active.serverOrigin;
       const grantId = active.grantId;
-      const revokeAuth =
-        detached ?? (fallbackToken ? { serverOrigin: origin, accessToken: fallbackToken, oidcToken } : null);
+      const revokeAuth = revokeGrant
+        ? { serverOrigin: origin, accessToken: revokeGrant.accessToken, oidcToken }
+        : detached;
       void (async () => {
         if (afterPendingWrites) {
+          let timer: ReturnType<typeof setTimeout> | undefined;
           try {
-            await afterPendingWrites;
-          } catch (err) {
-            console.warn('Could not finish pending writes before revoking session.', err);
+            await Promise.race([
+              afterPendingWrites,
+              new Promise<void>((resolve) => {
+                timer = setTimeout(() => {
+                  console.warn('Timed out waiting for pending writes before revoking session.');
+                  resolve();
+                }, pendingWritesBeforeRevokeMs);
+              }),
+            ]);
+          } catch {
+            console.warn('Could not finish pending writes before revoking session.');
+          } finally {
+            clearTimeout(timer);
           }
         }
         if (!revokeAuth) {
           return;
         }
         try {
-          await this.api.revokeGrantDetached(revokeAuth, grantId);
-        } catch (err) {
-          console.warn('Could not end the web session on the server.', err);
+          await this.api.revokeGrantDetached(revokeAuth, grantId, revokeGrant);
+        } catch {
+          console.warn('Could not end the web session on the server.');
         }
       })();
     }
