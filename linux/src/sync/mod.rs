@@ -706,10 +706,12 @@ impl SyncSession {
                 return Ok(());
             };
             if clip.is_deleted() && clip.remote_position.is_none() {
-                // A missing record does not rule out a first write whose response was lost.
                 match self.client.get_record(&self.keys, "clips", id).await {
                     Ok(current) => self.reconcile_clip_record(db_path, &scope, &current).await?,
-                    Err(SyncApiError::Status { status: 404, .. }) => return Ok(()),
+                    Err(SyncApiError::Status { status: 404, .. }) => {
+                        store.release_clip_upload(&scope, id)?;
+                        return Ok(());
+                    }
                     Err(err) => return Err(err.into()),
                 }
                 continue;
@@ -812,14 +814,24 @@ impl SyncSession {
     pub async fn delete_pending_clip_files(&self, db_path: &Path) -> Result<(), SyncError> {
         let scope = self.account_scope();
         let store = Storage::open(db_path)?;
+        let mut deferred = None;
         for id in store.pending_clip_file_deletions(&scope)? {
-            match decode_fixed_b64::<ID_SIZE>(&id) {
-                Ok(bytes) => self.client.delete_file(&self.keys, &hex::encode(bytes)).await?,
-                Err(err) => eprintln!("yank: invalid deleted clip file identifier: {err}"),
+            let result = match decode_fixed_b64::<ID_SIZE>(&id) {
+                Ok(bytes) => self.client.delete_file(&self.keys, &hex::encode(bytes)).await,
+                Err(err) => {
+                    eprintln!("yank: invalid deleted clip file identifier: {err}");
+                    Ok(())
+                }
+            };
+            let result = result.map_err(SyncError::from).and_then(|()| {
+                store.acknowledge_clip_file_deletion(&scope, &id).map_err(SyncError::from)
+            });
+            if let Err(err) = result {
+                eprintln!("yank: could not finish deleting a clip attachment: {err}");
+                deferred.get_or_insert(err);
             }
-            store.acknowledge_clip_file_deletion(&scope, &id)?;
         }
-        Ok(())
+        deferred.map_or(Ok(()), Err)
     }
 
     async fn prepare_live_clip_envelope(

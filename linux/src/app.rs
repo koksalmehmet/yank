@@ -356,7 +356,7 @@ impl AppContext {
                 self.confirm_clear_clipboard_history(parent.as_ref(), None);
             }
             CommandId::Quit => {
-                self.stop_sync_worker();
+                drop(self.stop_sync_worker());
                 let _ = self.bg_hold.borrow_mut().take();
                 self.app.quit();
             }
@@ -373,7 +373,7 @@ impl AppContext {
     }
 
     fn finalize_clip_deletions(&self) {
-        let result = self.storage.borrow().finalize_expired_clip_deletes();
+        let result = self.storage.borrow().finalize_expired_clip_deletes(self.sync_configured());
         if let Some(cb) = self.clipboard_win.borrow().as_ref() {
             cb.refresh_undo_toast();
         }
@@ -429,7 +429,7 @@ impl AppContext {
         let Some(max_clips) = self.settings.borrow().history_limit.max_clips() else {
             return;
         };
-        match self.storage.borrow().prune_excess_clips(max_clips) {
+        match self.storage.borrow().prune_excess_clips(max_clips, self.sync_configured()) {
             Ok(pruned) => {
                 if pruned > 0 {
                     self.wake_sync();
@@ -453,7 +453,7 @@ impl AppContext {
         let max_age = self.settings.borrow().retention.max_age_millis();
         if let Some(max_age) = max_age {
             let cutoff = now_millis().saturating_sub(max_age);
-            match self.storage.borrow().prune_older_than(cutoff) {
+            match self.storage.borrow().prune_older_than(cutoff, self.sync_configured()) {
                 Ok(pruned) => pruned_total += pruned,
                 Err(err) => {
                     eprintln!("yank: could not prune expired clips: {err}");
@@ -504,6 +504,11 @@ impl AppContext {
         self.sync_session.borrow().is_some()
     }
 
+    fn sync_configured(&self) -> bool {
+        let settings = self.settings.borrow();
+        settings.sync_mode == SyncMode::SelfHosted && !settings.sync_account_id_hex.is_empty()
+    }
+
     pub fn active_sync_scope(&self) -> Option<String> {
         self.sync_session
             .borrow()
@@ -515,14 +520,16 @@ impl AppContext {
         self.sync_status.borrow().clone()
     }
 
-    fn stop_sync_worker(&self) {
+    fn stop_sync_worker(&self) -> Option<tokio::task::JoinHandle<()>> {
         self.sync_generation.fetch_add(1, Ordering::SeqCst);
-        if let Some(worker) = self.sync_worker.borrow_mut().take() {
+        let worker = self.sync_worker.borrow_mut().take().map(|worker| {
             worker.handle.abort();
-        }
+            worker.handle
+        });
         if let Some(join_task) = self.pairing_join_task.borrow_mut().take() {
             join_task.abort();
         }
+        worker
     }
 
     pub fn disconnect_sync(&self) {
@@ -551,7 +558,12 @@ impl AppContext {
             "gone" | "moved"
         );
 
-        self.stop_sync_worker();
+        if let Some(worker) = self.stop_sync_worker()
+            && let Err(err) = self.runtime.block_on(worker)
+            && !err.is_cancelled()
+        {
+            eprintln!("yank: sync worker stopped unexpectedly during disconnect");
+        }
         if !server_ended {
             if let Some(session) = revoke_session {
                 self.runtime.block_on(session.revoke_own_grant());
@@ -576,6 +588,7 @@ impl AppContext {
             s.sync_stopped.clear();
             s.sync_successor.clear();
         });
+        self.finalize_clip_deletions();
         self.runtime.spawn(async move {
             let _ = secret_store::delete_seed(old_server.as_deref(), old_account.as_deref(), epoch)
                 .await;
@@ -1204,7 +1217,7 @@ impl AppContext {
                 return;
             }
         };
-        self.stop_sync_worker();
+        drop(self.stop_sync_worker());
         if switched {
             self.refresh_clip_history();
         }
@@ -2117,7 +2130,7 @@ pub fn run_application() -> glib::ExitCode {
             clipboard.on_clip_captured(move |_clip| {
                 let max_clips = ctx_cap.settings.borrow().history_limit.max_clips();
                 if let Some(max_clips) = max_clips
-                    && let Err(err) = ctx_cap.storage.borrow().prune_excess_clips(max_clips)
+                    && let Err(err) = ctx_cap.storage.borrow().prune_excess_clips(max_clips, ctx_cap.sync_configured())
                 {
                     eprintln!("yank: could not apply the history limit: {err}");
                 }
