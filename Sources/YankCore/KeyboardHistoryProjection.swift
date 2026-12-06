@@ -8,6 +8,15 @@ extension ClipboardItem {
     /// True when `textContent` is only a preview of the clip's text: the full text lives in a blob
     /// file the keyboard never reads, or was too large to keep at all.
     var holdsOnlyPreview: Bool { isTruncated || isFileBacked }
+
+    static func newest(in items: some Sequence<ClipboardItem>) -> ClipboardItem? {
+        items.lazy.filter { !$0.isDeleted }.max { $0.timestamp < $1.timestamp }
+    }
+
+    var snippetClipboardText: String? {
+        guard type == .text, !holdsOnlyPreview, let textContent, !textContent.isEmpty else { return nil }
+        return textContent
+    }
 }
 
 /// A bounded, read-only view of canonical history for the keyboard extension. The DTO carries
@@ -99,11 +108,18 @@ struct KeyboardHistoryProjection: Codable, Sendable {
         }
     }
 
+    private struct NewestClip: Codable, Sendable {
+        let id: UUID
+        let timestamp: Date
+        let protectedID: UUID?
+    }
+
     private struct Payload: Codable {
         let version: Int
         let generatedAt: Date
         /// Absent in files written before hour windows; read as no window.
         let retentionMinutes: Int?
+        let newestClip: NewestClip?
         let items: [ProjectedItem]
     }
 
@@ -117,6 +133,7 @@ struct KeyboardHistoryProjection: Codable, Sendable {
     let generatedAt: Date
     /// The auto-delete window when the projection was written; `0` keeps every clip.
     let retentionMinutes: Int
+    private let newestClip: NewestClip?
     private let projectedItems: [ProjectedItem]
     private var encodedByteLimit: Int
 
@@ -130,9 +147,26 @@ struct KeyboardHistoryProjection: Codable, Sendable {
 
     /// `items` without the unprotected clips older than the window at `now`.
     static func live(_ items: [ClipboardItem], retentionMinutes: Int, now: Date) -> [ClipboardItem] {
-        guard retentionMinutes > 0 else { return items }
-        let cutoff = now.addingTimeInterval(-Double(retentionMinutes) * 60)
+        guard let cutoff = retentionCutoff(minutes: retentionMinutes, now: now) else { return items }
         return items.filter { $0.isProtected || $0.timestamp >= cutoff }
+    }
+
+    private static func retentionCutoff(minutes: Int, now: Date) -> Date? {
+        guard minutes > 0 else { return nil }
+        return now.addingTimeInterval(-Double(minutes) * 60)
+    }
+
+    func snippetClipboardText(now: Date = .now) -> String? {
+        guard let newestClip else { return nil }
+        let id: UUID?
+        if let cutoff = Self.retentionCutoff(minutes: retentionMinutes, now: now),
+           newestClip.timestamp < cutoff {
+            id = newestClip.protectedID
+        } else {
+            id = newestClip.id
+        }
+        guard let id else { return nil }
+        return projectedItems.first { $0.id == id }?.clipboardItem.snippetClipboardText
     }
 
     init(
@@ -147,6 +181,15 @@ struct KeyboardHistoryProjection: Codable, Sendable {
         self.generatedAt = generatedAt
         self.retentionMinutes = max(0, retentionMinutes)
         self.encodedByteLimit = max(0, maxEncodedBytes)
+        let newestClip = ClipboardItem.newest(in: items).map { latest in
+            NewestClip(
+                id: latest.id,
+                timestamp: latest.timestamp,
+                protectedID: latest.isProtected ? latest.id
+                    : ClipboardItem.newest(in: items.lazy.filter(\.isProtected))?.id
+            )
+        }
+        self.newestClip = newestClip
 
         let candidateLimit = max(0, maxCandidates)
         let itemLimit = max(0, maxItems)
@@ -155,6 +198,7 @@ struct KeyboardHistoryProjection: Codable, Sendable {
             version: version,
             generatedAt: generatedAt,
             retentionMinutes: self.retentionMinutes,
+            newestClip: newestClip,
             items: []
         )
         var encodedBytes = (try? encoder.encode(emptyPayload).count) ?? Int.max
@@ -167,7 +211,7 @@ struct KeyboardHistoryProjection: Codable, Sendable {
                   projected.count < itemLimit,
                   encodedBytes < encodedByteLimit else { break }
             consideredCandidates += 1
-            guard !item.isDeleted, let text = item.textContent else { continue }
+            guard !item.isDeleted, item.type == .text, let text = item.textContent else { continue }
             let candidate = ProjectedItem(item: item, textContent: text)
             guard let candidateBytes = try? encoder.encode(candidate).count else { continue }
             let separatorBytes = projected.isEmpty ? 0 : 1
@@ -187,6 +231,7 @@ struct KeyboardHistoryProjection: Codable, Sendable {
         self.version = payload.version
         self.generatedAt = payload.generatedAt
         self.retentionMinutes = max(0, payload.retentionMinutes ?? 0)
+        self.newestClip = payload.newestClip
         self.projectedItems = payload.items
         self.encodedByteLimit = encodedByteLimit
     }
@@ -250,6 +295,7 @@ struct KeyboardHistoryProjection: Codable, Sendable {
             version: version,
             generatedAt: generatedAt,
             retentionMinutes: retentionMinutes,
+            newestClip: newestClip,
             items: projectedItems
         )
     }

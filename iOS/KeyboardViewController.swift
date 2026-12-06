@@ -691,7 +691,16 @@ final class KeyboardViewController: UIInputViewController {
                 return
             }
             let template = LauncherSnippetTemplate(snippet.text)
-            let clipboard = template.usesClipboard ? self.latestInsertableText : ""
+            let clipboard: String
+            if template.usesClipboard {
+                guard let text = self.latestInsertableText else {
+                    self.showOpenNotice("The latest clip isn’t available as text.")
+                    return
+                }
+                clipboard = text
+            } else {
+                clipboard = ""
+            }
             let result = template.expand(clipboard: clipboard, now: .now, locale: .current, timeZone: .current)
             guard !result.text.isEmpty else { return }
             let document = self.textDocumentProxy
@@ -704,9 +713,16 @@ final class KeyboardViewController: UIInputViewController {
         return tile
     }
 
-    private var latestInsertableText: String {
-        items.lazy.filter { $0.type == .text && !$0.holdsOnlyPreview && $0.textContent != nil }
-            .max { $0.timestamp < $1.timestamp }?.textContent ?? ""
+    private var latestInsertableText: String? {
+        guard let appGroup else { return nil }
+        let url = appGroup.keyboardProjectionURL
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        do {
+            return try KeyboardHistoryProjection.load(from: url).snippetClipboardText()
+        } catch {
+            Self.log.error("Failed to read the latest clip for a keyboard snippet.")
+            return nil
+        }
     }
 
     // MARK: - Bottom keys
