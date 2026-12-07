@@ -22,6 +22,7 @@ import com.thepatientzero.yank.data.PendingFileRemovalEntity
 import com.thepatientzero.yank.data.QuicklinkEntity
 import com.thepatientzero.yank.data.RetentionPeriod
 import com.thepatientzero.yank.data.SavedFields
+import com.thepatientzero.yank.data.SavedFileStore
 import com.thepatientzero.yank.data.SettingsStore
 import com.thepatientzero.yank.data.SnippetEntity
 import com.thepatientzero.yank.data.StagedUploadEntity
@@ -201,6 +202,10 @@ class SyncEngine(
     private val deviceDao = database.syncDeviceDao()
     private val stagedUploadDao = database.stagedUploadDao()
     private val pendingFileRemovalDao = database.pendingFileRemovalDao()
+    private val savedItemDao = database.savedItemDao()
+    private val noticeDao = database.noticeDao()
+    private val savedSync = SavedCollectionSync(this, database, http, SavedFileStore(context.filesDir))
+    private val noticesSync = NoticesCollectionSync(this, database, http)
     private val syncMutex = Mutex()
     private val pairingMutex = Mutex()
     private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -858,6 +863,8 @@ class SyncEngine(
                     clipDao.clearSyncMetadataForLiveAccountClips(oldAccountId)
                     snippetDao.detachFromAccount(oldAccountId)
                     quicklinkDao.detachFromAccount(oldAccountId)
+                    savedItemDao.detachFromAccount(oldAccountId)
+                    noticeDao.deleteForAccount(oldAccountId)
                     deviceDao.deleteForAccount(oldAccountId)
                     stagedUploadDao.deleteForAccount(oldAccountId)
                     pendingFileRemovalDao.deleteForAccount(oldAccountId)
@@ -1179,6 +1186,10 @@ class SyncEngine(
 
             repository.migrateProtectedClipsToSaved()
             if (pushDirtySaved(config, info)) hadRecordIssues = true
+            if (savedSync.pushDirty(config, info)) hadRecordIssues = true
+            noticesSync.deleteExpired(config, System.currentTimeMillis())
+            if (noticesSync.pushDirty(config, info)) hadRecordIssues = true
+            showNotices(config)
 
             val pushIssues = pushDirtyClips(config, info, unavailable)
             if (pushIssues) hadRecordIssues = true
@@ -1526,6 +1537,8 @@ class SyncEngine(
                 val local = quicklinkDao.getById(entry.id) ?: return true
                 local.syncAccountId != config.accountIdHex || local.syncPosition < entry.position
             }
+            COLLECTION_SAVED -> savedSync.needsFetch(config, entry)
+            COLLECTION_NOTICES -> noticesSync.needsFetch(config, entry)
             COLLECTION_SETTINGS -> settingsStore.syncedSettingsPosition < entry.position
             COLLECTION_DEVICES -> {
                 val local = deviceDao.getById(config.accountIdHex, entry.id) ?: return true
@@ -1570,7 +1583,7 @@ class SyncEngine(
         return hadIssues to inboxCount
     }
 
-    private suspend fun applyRemoteRecord(
+    internal suspend fun applyRemoteRecord(
         config: StoredSyncConfig,
         info: ServerInfo,
         remote: RemoteRecord,
@@ -1616,6 +1629,11 @@ class SyncEngine(
                 }
                 COLLECTION_QUICKLINKS -> {
                     mergeRemoteQuicklink(config.accountIdHex, remote.id, remote.position, item)
+                    true
+                }
+                COLLECTION_SAVED -> savedSync.mergeRemote(config, info, remote.id, remote.position, item, filesObj)
+                COLLECTION_NOTICES -> {
+                    noticesSync.mergeRemote(config, remote.id, remote.position, item)
                     true
                 }
                 COLLECTION_SETTINGS -> {
@@ -3032,7 +3050,7 @@ class SyncEngine(
             throw cancelled
         } catch (error: SyncHttpException) {
             if (isFatalSyncHttpError(error)) throw error
-            if (error.errorCode == QUOTA_EXCEEDED_CODE) serverOutOfSpace = true
+            noteUploadFailure(error)
             Log.w(TAG, "Saved upload failed for $collection/$idHex: ${error.message}")
             return false
         } catch (error: Exception) {
@@ -3114,7 +3132,7 @@ class SyncEngine(
                 throw cancelled
             } catch (error: SyncHttpException) {
                 if (isFatalSyncHttpError(error)) throw error
-                if (error.errorCode == QUOTA_EXCEEDED_CODE) serverOutOfSpace = true
+                noteUploadFailure(error)
                 if (error.statusCode == 413 && error.errorCode != QUOTA_EXCEEDED_CODE) {
                     markClipRejectedForLimits(clip.id, clip.localRevision, info)
                 }
@@ -3384,7 +3402,7 @@ class SyncEngine(
         )
     }
 
-    private suspend fun ensureFileDescriptorForUpload(
+    internal suspend fun ensureFileDescriptorForUpload(
         config: StoredSyncConfig,
         info: ServerInfo,
         clipId: String,
@@ -3476,7 +3494,7 @@ class SyncEngine(
         }
     }
 
-    private suspend fun downloadAndOpenFileToTemp(
+    internal suspend fun downloadAndOpenFileToTemp(
         config: StoredSyncConfig,
         info: ServerInfo,
         descriptor: FileDescriptor,
@@ -3525,7 +3543,7 @@ class SyncEngine(
         }
     }
 
-    private fun stagedSealedFile(fileIdHex: String): File =
+    internal fun stagedSealedFile(fileIdHex: String): File =
         File(repository.stagingDirectory(), "staged_$fileIdHex.bin")
 
     private fun shouldDownloadRemoteCapture(local: ClipEntity?, remote: ParsedClipRecord): Boolean {
@@ -3851,7 +3869,19 @@ class SyncEngine(
         else -> error.message ?: "Can't reach the server"
     }
 
-    private fun isFatalSyncHttpError(error: SyncHttpException): Boolean {
+    /** Remembers that the server turned a write away because the account is full, to say so when the sync ends. */
+    internal fun noteUploadFailure(error: SyncHttpException) {
+        if (error.errorCode == QUOTA_EXCEEDED_CODE) serverOutOfSpace = true
+    }
+
+    /** Puts the notices from other devices that are still current on the screen, once each. */
+    private suspend fun showNotices(config: StoredSyncConfig) {
+        for (notice in noticesSync.toShow(config, System.currentTimeMillis())) {
+            if (NoticeNotifier.show(context, notice)) noticesSync.markShown(notice)
+        }
+    }
+
+    internal fun isFatalSyncHttpError(error: SyncHttpException): Boolean {
         return error.accountGone ||
             (error.statusCode == 400 && error.errorCode in setOf("invalid_grant", "invalid_dpop_proof", "use_dpop_nonce")) ||
             error.statusCode in setOf(401, 403, 429) ||
@@ -3880,7 +3910,7 @@ class SyncEngine(
         }.toSet()
     }
 
-    private fun parseFileDescriptor(obj: JsonObject?): FileDescriptor? {
+    internal fun parseFileDescriptor(obj: JsonObject?): FileDescriptor? {
         if (obj == null) return null
         val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: return null
         val key = obj["key"]?.jsonPrimitive?.contentOrNull ?: return null
@@ -3931,10 +3961,14 @@ class SyncEngine(
         /** The largest history limit older readers know. They read "Keep clips for" from the retention fields. */
         private const val PUBLISHED_HISTORY_LIMIT = 1000
         private const val COLLECTION_DEVICES = "devices"
+        private const val COLLECTION_SAVED = SavedCollectionSync.COLLECTION
+        private const val COLLECTION_NOTICES = NoticesCollectionSync.COLLECTION
         private val SYNCED_COLLECTIONS = setOf(
             COLLECTION_CLIPS,
             COLLECTION_SNIPPETS,
             COLLECTION_QUICKLINKS,
+            COLLECTION_SAVED,
+            COLLECTION_NOTICES,
             COLLECTION_SETTINGS,
             COLLECTION_DEVICES,
         )

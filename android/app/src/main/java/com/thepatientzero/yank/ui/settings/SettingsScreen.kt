@@ -3,12 +3,16 @@
 
 package com.thepatientzero.yank.ui.settings
 
+import android.Manifest
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import android.util.Log
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -48,6 +52,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.thepatientzero.yank.BuildConfig
 import com.thepatientzero.yank.data.ClipRepository
 import com.thepatientzero.yank.data.PendingDeleteController
@@ -56,6 +62,7 @@ import com.thepatientzero.yank.data.SettingsStore
 import com.thepatientzero.yank.data.YankSettings
 import com.thepatientzero.yank.security.AppLockAvailability
 import com.thepatientzero.yank.security.AppLockManager
+import com.thepatientzero.yank.sync.NoticeNotifier
 import com.thepatientzero.yank.sync.SyncEngine
 import com.thepatientzero.yank.sync.SyncUiState
 import com.thepatientzero.yank.ui.components.GroupCard
@@ -125,6 +132,18 @@ fun SettingsScreen(
     var showRetentionDialog by remember { mutableStateOf(false) }
     var showClearDialog by remember { mutableStateOf(false) }
     var showAutoClearDialog by remember { mutableStateOf(false) }
+    var noticesOn by remember { mutableStateOf(NoticeNotifier.canNotify(context)) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { noticesOn = NoticeNotifier.canNotify(context) }
+
+    fun openNoticeSettings() {
+        context.startActivity(
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
+        )
+    }
+
+    val noticePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) noticesOn = NoticeNotifier.canNotify(context) else openNoticeSettings()
+    }
     var showAbout by remember { mutableStateOf(false) }
     var pendingRetentionConfirm by remember { mutableStateOf<PendingRetentionConfirmation?>(null) }
     var appLockProblem by remember { mutableStateOf<AppLockProblem?>(null) }
@@ -271,6 +290,18 @@ fun SettingsScreen(
                         value = if (isYankKeyboardEnabled(context)) "On" else "Off",
                         showChevron = true,
                         onClick = { context.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) },
+                    )
+                    GroupRow(
+                        title = "Notices from your devices",
+                        value = if (noticesOn) "On" else "Off",
+                        showChevron = true,
+                        onClick = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !noticesOn) {
+                                noticePermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                openNoticeSettings()
+                            }
+                        },
                     )
                     GroupRow(
                         title = "Require screen lock",

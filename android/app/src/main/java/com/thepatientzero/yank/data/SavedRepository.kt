@@ -1,0 +1,267 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package com.thepatientzero.yank.data
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.room.withTransaction
+import com.thepatientzero.yank.sync.SyncCrypto
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonPrimitive
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.security.MessageDigest
+
+/** What came of saving a file. */
+sealed interface SaveFileResult {
+    /** The file is a Saved item now. */
+    data class Saved(val item: SavedItemEntity) : SaveFileResult
+
+    /** A live record with the same content exists, so nothing changed. */
+    data class AlreadySaved(val item: SavedItemEntity) : SaveFileResult
+
+    data class Failed(val message: String) : SaveFileResult
+}
+
+/**
+ * The notes, pages, meetings and files of Saved on this phone. Every change is written as a new field value with a later
+ * change time and marks the record for the next sync. Text and link items stay with [ClipRepository].
+ */
+class SavedRepository(
+    private val context: Context,
+    private val database: YankDatabase,
+    private val activeAccountProvider: () -> String?,
+    private val stagingDirectory: () -> File,
+    private val deviceName: String,
+) {
+    private val dao = database.savedItemDao()
+    val files = SavedFileStore(context.filesDir)
+
+    fun observeLive(): Flow<List<SavedItemEntity>> = dao.observeLive()
+
+    fun observe(id: String): Flow<SavedItemEntity?> = dao.observeById(id)
+
+    suspend fun get(id: String): SavedItemEntity? = withContext(Dispatchers.IO) { dao.getById(id) }
+
+    private fun newId(): String = SyncCrypto.hexEncode(SyncCrypto.randomBytes(SyncCrypto.ID_LENGTH))
+
+    private suspend fun insert(record: SavedRecord): SavedItemEntity {
+        val entity = SavedItemEntity.of(record, activeAccountProvider().orEmpty(), filesJson = null, syncPosition = 0L, dirty = true)
+        dao.upsert(entity)
+        return entity
+    }
+
+    /** Applies [change] to a live record and marks it for upload. Null when the record is gone. */
+    private suspend fun change(id: String, change: (SavedRecord, Long) -> SavedRecord): SavedItemEntity? =
+        withContext(Dispatchers.IO) { database.withTransaction { changeInTransaction(id, change) } }
+
+    private suspend fun changeInTransaction(id: String, change: (SavedRecord, Long) -> SavedRecord): SavedItemEntity? {
+        val current = dao.getById(id)?.takeIf { !it.deleted } ?: return null
+        val record = current.record() ?: return null
+        val next = change(record, System.currentTimeMillis())
+        if (next == record) return current
+        val entity = SavedItemEntity.of(next, current.syncAccountId, current.filesJson, current.syncPosition, dirty = true)
+        dao.upsert(entity)
+        return entity
+    }
+
+    // Notes
+
+    /** Starts a note. Its name is its first line until the person names it. */
+    suspend fun createNote(text: String, group: String? = null): SavedItemEntity? = withContext(Dispatchers.IO) {
+        if (text.toByteArray(Charsets.UTF_8).size > SavedRecord.MAX_NOTE_BYTES) return@withContext null
+        val now = System.currentTimeMillis()
+        val record = SavedRecord.note(newId(), text, now, group = group, deviceOrigin = null, deviceName = deviceName)
+        database.withTransaction { insert(record) }
+    }
+
+    /** Changes a note's text. Null when the text is too long or the note is gone. */
+    suspend fun updateNoteText(id: String, text: String): SavedItemEntity? {
+        if (text.toByteArray(Charsets.UTF_8).size > SavedRecord.MAX_NOTE_BYTES) return null
+        return change(id) { record, now -> record.withText(text, now) }
+    }
+
+    // Every kind
+
+    suspend fun rename(id: String, name: String): SavedItemEntity? =
+        change(id) { record, now -> record.withName(name.trim().take(SavedRecord.MAX_NAME_CHARACTERS), now) }
+
+    suspend fun setGroup(id: String, group: String?): SavedItemEntity? = change(id) { record, now -> record.withGroup(group, now) }
+
+    suspend fun setKeyword(id: String, keyword: String?): SavedItemEntity? =
+        change(id) { record, now -> record.withKeyword(keyword, now) }
+
+    /** Removes an item. The record stays as a deletion until it has synced. Returns what it was, for Undo. */
+    suspend fun delete(id: String): SavedRecord? = withContext(Dispatchers.IO) {
+        database.withTransaction {
+            val current = dao.getById(id)?.takeIf { !it.deleted } ?: return@withTransaction null
+            val record = current.record() ?: return@withTransaction null
+            val removed = record.deleted(System.currentTimeMillis())
+            dao.upsert(SavedItemEntity.of(removed, current.syncAccountId, current.filesJson, current.syncPosition, dirty = true))
+            record
+        }
+    }
+
+    /** Puts a removed item back, as a new generation of the record. */
+    suspend fun restore(original: SavedRecord): SavedItemEntity? = withContext(Dispatchers.IO) {
+        database.withTransaction {
+            val current = dao.getById(original.id) ?: return@withTransaction null
+            val record = current.record() ?: return@withTransaction null
+            val restored = record.restoredFrom(original, System.currentTimeMillis())
+            val entity = SavedItemEntity.of(restored, current.syncAccountId, current.filesJson, current.syncPosition, dirty = true)
+            dao.upsert(entity)
+            entity
+        }
+    }
+
+    // Pages
+
+    /**
+     * Saves a page: its address, title and readable text. A page of the same address that is already saved is updated
+     * instead of added again. Text over 2 MiB is not kept; the page keeps its address only.
+     */
+    suspend fun savePage(address: String, title: String, readableText: String?, group: String? = null): SavedItemEntity? =
+        withContext(Dispatchers.IO) {
+            if (address.length > SavedRecord.MAX_ADDRESS_CHARACTERS) return@withContext null
+            val textBytes = readableText?.takeIf { it.isNotBlank() }?.toByteArray(Charsets.UTF_8)
+                ?.takeIf { it.size <= SavedRecord.MAX_PAGE_TEXT_BYTES }
+            database.withTransaction {
+                val existing = dao.findLivePage(address)
+                val saved = if (existing == null) {
+                    val record = SavedRecord.page(
+                        id = newId(),
+                        address = address,
+                        title = title,
+                        hasText = textBytes != null,
+                        nowMs = System.currentTimeMillis(),
+                        group = group,
+                        deviceName = deviceName,
+                    )
+                    insert(record)
+                } else {
+                    changeInTransaction(existing.id) { record, now ->
+                        record.with(SavedRecord.TITLE, JsonPrimitive(title.take(SavedRecord.MAX_TITLE_CHARACTERS)), now)
+                            .with(SavedRecord.HAS_TEXT, JsonPrimitive(textBytes != null), now)
+                    } ?: return@withTransaction null
+                }
+                if (textBytes != null) files.write(saved.id, SavedRecord.FILE_TEXT, textBytes)
+                saved
+            }
+        }
+
+    /** The readable text of a page, or null when this phone does not hold it. */
+    suspend fun pageText(id: String): String? = withContext(Dispatchers.IO) {
+        val file = files.fileFor(id, SavedRecord.FILE_TEXT)
+        if (file.isFile) file.readText(Charsets.UTF_8) else null
+    }
+
+    /** Remembers the sentence where read aloud stopped. */
+    suspend fun setReadIndex(id: String, index: Int): SavedItemEntity? = change(id) { record, now -> record.withReadIndex(index, now) }
+
+    // Files
+
+    /**
+     * Saves a file from [source]: copied here, hashed, and written as a `file` record. A live record with the same content
+     * is returned unchanged. [kept] is true for a Saved file and false for a file clip.
+     */
+    suspend fun saveFile(source: Uri, origin: String, kept: Boolean, group: String? = null): SaveFileResult =
+        withContext(Dispatchers.IO) {
+            val resolver = context.contentResolver
+            val name = displayNameOf(source) ?: DEFAULT_FILE_NAME
+            val mime = resolver.getType(source).orEmpty()
+            val staged = File(stagingDirectory(), "saved_${newId()}.tmp")
+            try {
+                val digest = MessageDigest.getInstance("SHA-256")
+                var size = 0L
+                val input = resolver.openInputStream(source) ?: return@withContext SaveFileResult.Failed("Could not read the file.")
+                input.use { stream ->
+                    FileOutputStream(staged).use { output ->
+                        val buffer = ByteArray(COPY_BUFFER_BYTES)
+                        while (true) {
+                            val read = stream.read(buffer)
+                            if (read < 0) break
+                            digest.update(buffer, 0, read)
+                            output.write(buffer, 0, read)
+                            size += read
+                        }
+                    }
+                }
+                val sha = SyncCrypto.hexEncode(digest.digest())
+                database.withTransaction {
+                    dao.findLiveFile(sha)?.let { return@withTransaction SaveFileResult.AlreadySaved(it) }
+                    val record = SavedRecord.file(
+                        id = newId(),
+                        fileName = name,
+                        mimeType = mime,
+                        size = size,
+                        sha256 = sha,
+                        origin = origin,
+                        kept = kept,
+                        nowMs = System.currentTimeMillis(),
+                        group = group,
+                        deviceName = deviceName,
+                    )
+                    val saved = insert(record)
+                    files.receive(staged, record.id, SavedRecord.FILE_CONTENT)
+                    SaveFileResult.Saved(saved)
+                }
+            } catch (error: IOException) {
+                SaveFileResult.Failed("Could not read the file.")
+            } finally {
+                staged.delete()
+            }
+        }
+
+    /** Makes a file clip a Saved file, so "Keep clips for" no longer deletes it. */
+    suspend fun keepFile(id: String): SavedItemEntity? =
+        change(id) { record, now -> record.with(SavedRecord.KEPT, JsonPrimitive(true), now) }
+
+    private fun displayNameOf(uri: Uri): String? {
+        val fromProvider = runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }.getOrNull()
+        return (fromProvider ?: uri.lastPathSegment)?.takeIf { it.isNotBlank() }?.substringAfterLast('/')
+    }
+
+    // Retention
+
+    /** How many file clips "Keep clips for" would delete with this window. Saved files stay. */
+    suspend fun countFileClipsOlderThan(cutoffMs: Long): Int = withContext(Dispatchers.IO) { dao.countFileClipsOlderThan(cutoffMs) }
+
+    /** Deletes the file clips older than [cutoffMs]. Saved files stay. */
+    suspend fun pruneFileClips(cutoffMs: Long) {
+        withContext(Dispatchers.IO) {
+            database.withTransaction {
+                for (clip in dao.getFileClipsOlderThan(cutoffMs)) remove(clip)
+            }
+        }
+    }
+
+    /** Deletes every file clip, as when the person clears the history. Saved files stay. */
+    suspend fun deleteAllFileClips() {
+        withContext(Dispatchers.IO) {
+            database.withTransaction {
+                for (clip in dao.getFileClipsOlderThan(Long.MAX_VALUE)) remove(clip)
+            }
+        }
+    }
+
+    private suspend fun remove(entity: SavedItemEntity) {
+        val record = entity.record() ?: return
+        val removed = record.deleted(System.currentTimeMillis())
+        dao.upsert(SavedItemEntity.of(removed, entity.syncAccountId, entity.filesJson, entity.syncPosition, dirty = true))
+        files.deleteAll(entity.id)
+    }
+
+    private companion object {
+        const val DEFAULT_FILE_NAME = "File"
+        const val COPY_BUFFER_BYTES = 64 * 1024
+    }
+}
