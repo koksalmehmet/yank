@@ -31,6 +31,13 @@ pub const TAG_SIZE: usize = 16;
 pub const COMMITMENT_SIZE: usize = 13;
 pub const FILE_CHUNK_SIZE: usize = 1 << 20;
 pub const PAIRING_WINDOW_SECONDS: u64 = 600;
+/// An account key is a chain of at most this many 20-byte keys, one per epoch.
+pub const KEY_CHAIN_MAX_KEYS: usize = 16;
+/// Capability bit of a code that starts pairing 2: the same six digits on both devices, nothing typed.
+pub const PAIRING_V2_CAPABILITY: u8 = 0x02;
+/// Capability bit of a code that a new device shows for an existing device to scan.
+pub const PAIRING_SCANNED_CAPABILITY: u8 = 0x04;
+pub const DEVICE_LABEL_MAX_BYTES: usize = 64;
 pub const FIXED_RECORD_ID: [u8; ID_SIZE] = [0u8; ID_SIZE];
 pub const FIXED_RECORD_ID_HEX: &str = "00000000000000000000000000000000";
 
@@ -46,6 +53,7 @@ const RECORD_OKM_LEN: usize = KEY_SIZE + NONCE_SIZE;
 const XWING_HPKE_SUITE_ID: [u8; 10] = [b'H', b'P', b'K', b'E', 0x64, 0x7a, 0x00, 0x01, 0x00, 0x02];
 const CAPABILITY_CLASSICAL: u8 = 0x00;
 const CAPABILITY_HYBRID: u8 = 0x01;
+const PAIRING_VALID_CAPABILITY_MASK: u8 = 0x07;
 const MLKEM_PUBLIC_SIZE: usize = 1184;
 const MLKEM_CIPHERTEXT_SIZE: usize = 1088;
 const MLKEM_SEED_SIZE: usize = 64;
@@ -55,9 +63,17 @@ const PAIRING_CODE_CHARS: usize = 25;
 const CLASSICAL_REQUEST_SIZE: usize = 1 + NONCE_SIZE + KEY_SIZE + TAG_SIZE;
 const HYBRID_REQUEST_PLAINTEXT: usize = 4 + KEY_SIZE + 4 + MLKEM_PUBLIC_SIZE;
 const HYBRID_REQUEST_SIZE: usize = 1 + NONCE_SIZE + HYBRID_REQUEST_PLAINTEXT + TAG_SIZE;
-const SEED_PLAINTEXT_SIZE: usize = 4 + SEED_SIZE + 4 + 8;
-const CLASSICAL_HPKE_SIZE: usize = KEY_SIZE + SEED_PLAINTEXT_SIZE + TAG_SIZE;
-const HYBRID_SEALED_SIZE: usize = KEY_SIZE + MLKEM_CIPHERTEXT_SIZE + SEED_PLAINTEXT_SIZE + TAG_SIZE;
+const SEED_PLAINTEXT_OVERHEAD: usize = 4 + 4 + 8;
+const CLASSICAL_SEALED_OVERHEAD: usize = KEY_SIZE + SEED_PLAINTEXT_OVERHEAD + TAG_SIZE;
+const HYBRID_SEED_OVERHEAD: usize = SEED_PLAINTEXT_OVERHEAD + TAG_SIZE;
+const EXPIRY_SIZE: usize = 8;
+const EPOCH_SIZE: usize = 4;
+const PAIRING_PLATFORM_MAX_BYTES: usize = 32;
+const PAIRING_HELLO_FIELDS: usize = 6;
+const PAIRING_CHECK_BYTES: usize = 4;
+const PAIRING_CHECK_MODULUS: u32 = 1_000_000;
+const PAIRING_CHECK_DIGITS: usize = 6;
+const MAX_KEY_WRAP_BYTES: usize = 512;
 const HYBRID_OKM_LEN: usize = KEY_SIZE + NONCE_SIZE;
 const PAIRING_EXPORTER_CONTEXT: &[u8] = b"yank-sync/1/pairing-pq";
 
@@ -84,6 +100,11 @@ pub enum CryptoError {
     CommitmentMismatch,
     InvalidFrame,
     InboxNeedsAnotherDevice,
+    UnsupportedCapability,
+    ScannedCode,
+    InvalidHello,
+    InvalidAck,
+    InvalidKeyWrap,
 }
 
 impl fmt::Display for CryptoError {
@@ -105,6 +126,11 @@ impl fmt::Display for CryptoError {
             Self::CommitmentMismatch => "sender key did not match pairing code",
             Self::InvalidFrame => "malformed framed payload",
             Self::InboxNeedsAnotherDevice => "another device can import this inbox item",
+            Self::UnsupportedCapability => "this code cannot be used on this device",
+            Self::ScannedCode => "Scan this code with Yank on a device that is already set up.",
+            Self::InvalidHello => "the other device sent an invalid request",
+            Self::InvalidAck => "the other device did not prove it holds the code",
+            Self::InvalidKeyWrap => "the new account key could not be checked",
         };
         f.write_str(msg)
     }
@@ -114,12 +140,17 @@ impl std::error::Error for CryptoError {}
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct AccountKeys {
+    /// The first key of the chain: the recovery key of an account that never changed its key.
     pub seed: [u8; SEED_SIZE],
+    /// The whole key chain, oldest key first: 20 to 320 bytes.
+    pub chain: Vec<u8>,
     pub account_id: [u8; ID_SIZE],
     pub authority_key: [u8; KEY_SIZE],
     pub data_key: [u8; KEY_SIZE],
     pub inbox_key: [u8; KEY_SIZE],
     pub xwing_seed: [u8; KEY_SIZE],
+    /// The data keys of earlier epochs, newest first. They still open the records written under them.
+    pub retired_data_keys: Vec<[u8; KEY_SIZE]>,
 }
 
 impl fmt::Debug for AccountKeys {
@@ -131,6 +162,11 @@ impl fmt::Debug for AccountKeys {
 }
 
 impl AccountKeys {
+    /// Every data key, newest first.
+    pub fn data_keys(&self) -> impl Iterator<Item = &[u8; KEY_SIZE]> {
+        std::iter::once(&self.data_key).chain(self.retired_data_keys.iter())
+    }
+
     pub fn account_header(&self) -> String {
         hex::encode(self.account_id)
     }
@@ -230,6 +266,7 @@ pub struct PairingKeys {
     pub pairing_id: [u8; ID_SIZE],
     pub request_key: [u8; KEY_SIZE],
     pub response_key: [u8; KEY_SIZE],
+    pub ack_key: [u8; KEY_SIZE],
 }
 
 impl fmt::Debug for PairingKeys {
@@ -266,6 +303,33 @@ impl PairingOffer {
     pub fn compact_pairing_code(&self) -> String {
         self.pairing_code.replace('-', "")
     }
+
+    /// True for a code that starts pairing 2: nothing is typed, and the six digits are compared.
+    pub fn is_pairing2(&self) -> bool {
+        is_pairing2(self.capability)
+    }
+}
+
+pub fn is_pairing2(capability: u8) -> bool {
+    capability & PAIRING_V2_CAPABILITY != 0
+}
+
+fn is_scanned_code(capability: u8) -> bool {
+    capability & PAIRING_SCANNED_CAPABILITY != 0
+}
+
+fn is_hybrid(capability: u8) -> bool {
+    capability & CAPABILITY_HYBRID != 0
+}
+
+/// Only the ML-KEM, pairing 2 and scanned-code bits are known, and the scanned-code bit needs the pairing 2 bit.
+fn require_pairing_capability(capability: u8) -> Result<(), CryptoError> {
+    if capability & !PAIRING_VALID_CAPABILITY_MASK != 0
+        || (is_scanned_code(capability) && !is_pairing2(capability))
+    {
+        return Err(CryptoError::UnsupportedCapability);
+    }
+    Ok(())
 }
 
 #[derive(Clone)]
@@ -295,6 +359,45 @@ impl fmt::Debug for PairingRequestState {
             .field("confirmation", &self.confirmation)
             .field("server_address", &self.server_address)
             .field("expires", &self.expires)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A device that answered a pairing code: the person picks one of these to add.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairingHello {
+    pub request_hash: [u8; KEY_SIZE],
+    pub public_key: [u8; KEY_SIZE],
+    pub mlkem_public: Vec<u8>,
+    pub thumbprint: [u8; KEY_SIZE],
+    pub wrap_key: [u8; KEY_SIZE],
+    pub name: String,
+    pub platform: String,
+}
+
+/// The host's answer to the hello the person picked, and the six digits it shows beside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairingAck {
+    pub message: Vec<u8>,
+    pub digits: String,
+}
+
+struct PairingProof {
+    mac: [u8; KEY_SIZE],
+    digits: String,
+}
+
+/// The long-term X25519 key pair of one device. Only the public key leaves the device.
+#[derive(Clone)]
+pub struct DeviceWrapKeys {
+    pub private_key: [u8; KEY_SIZE],
+    pub public_key: [u8; KEY_SIZE],
+}
+
+impl fmt::Debug for DeviceWrapKeys {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DeviceWrapKeys")
+            .field("public_key", &self.public_key)
             .finish_non_exhaustive()
     }
 }
@@ -608,6 +711,30 @@ fn unframe(data: &[u8], expected_lengths: &[usize]) -> Result<Vec<Vec<u8>>, Cryp
     Ok(parts)
 }
 
+/// Splits `count` length-prefixed fields of any size and refuses anything left over.
+fn read_frame(data: &[u8], count: usize) -> Result<Vec<Vec<u8>>, CryptoError> {
+    let mut offset = 0usize;
+    let mut parts = Vec::with_capacity(count);
+    for _ in 0..count {
+        let length_end = offset.checked_add(4).filter(|end| *end <= data.len());
+        let Some(length_end) = length_end else {
+            return Err(CryptoError::InvalidFrame);
+        };
+        let len = u32::from_be_bytes([data[offset], data[offset + 1], data[offset + 2], data[offset + 3]])
+            as usize;
+        let field_end = length_end.checked_add(len).filter(|end| *end <= data.len());
+        let Some(field_end) = field_end else {
+            return Err(CryptoError::InvalidFrame);
+        };
+        parts.push(data[length_end..field_end].to_vec());
+        offset = field_end;
+    }
+    if offset != data.len() {
+        return Err(CryptoError::InvalidFrame);
+    }
+    Ok(parts)
+}
+
 pub fn sha256(data: &[u8]) -> [u8; KEY_SIZE] {
     let digest = Sha256::digest(data);
     let mut out = [0u8; KEY_SIZE];
@@ -714,7 +841,31 @@ fn x25519_shared_secret(
     Ok(bytes)
 }
 
-pub fn derive_account_keys(seed: &[u8; SEED_SIZE]) -> Result<AccountKeys, CryptoError> {
+pub fn is_key_chain_size(len: usize) -> bool {
+    (SEED_SIZE..=SEED_SIZE * KEY_CHAIN_MAX_KEYS).contains(&len) && len % SEED_SIZE == 0
+}
+
+/// Derives the keys of a key chain. The account id, inbox key and X-Wing seed stay with the first key; the
+/// authority key and the data key follow the last one. A chain of one key behaves as a single seed always did.
+pub fn derive_account_keys(chain: &[u8]) -> Result<AccountKeys, CryptoError> {
+    if !is_key_chain_size(chain.len()) {
+        return Err(CryptoError::InvalidLength);
+    }
+    let links: Vec<&[u8]> = chain.chunks_exact(SEED_SIZE).collect();
+    let mut keys = derive_seed_keys(links[0])?;
+    keys.chain = chain.to_vec();
+    if let Some((last, earlier)) = links.split_last().filter(|(_, earlier)| !earlier.is_empty()) {
+        let newest = derive_seed_keys(last)?;
+        keys.authority_key = newest.authority_key;
+        keys.data_key = newest.data_key;
+        for link in earlier.iter().rev() {
+            keys.retired_data_keys.push(derive_seed_keys(link)?.data_key);
+        }
+    }
+    Ok(keys)
+}
+
+fn derive_seed_keys(seed: &[u8]) -> Result<AccountKeys, CryptoError> {
     let prk = hkdf_extract(b"yank-sync/1/seed", seed);
     let account_id_vec = hkdf_expand(&prk, &frame(&[b"yank-sync/1/account-id"]), ID_SIZE)?;
     let authority_key_vec = hkdf_expand(&prk, &frame(&[b"yank-sync/1/authority-key"]), KEY_SIZE)?;
@@ -723,12 +874,14 @@ pub fn derive_account_keys(seed: &[u8; SEED_SIZE]) -> Result<AccountKeys, Crypto
     let xwing_seed_vec = hkdf_expand(&prk, &frame(&[b"yank-sync/1/inbox-xwing-seed"]), KEY_SIZE)?;
 
     Ok(AccountKeys {
-        seed: *seed,
+        seed: slice_to_array(seed)?,
+        chain: seed.to_vec(),
         account_id: slice_to_array(&account_id_vec)?,
         authority_key: slice_to_array(&authority_key_vec)?,
         data_key: slice_to_array(&data_key_vec)?,
         inbox_key: slice_to_array(&inbox_key_vec)?,
         xwing_seed: slice_to_array(&xwing_seed_vec)?,
+        retired_data_keys: Vec::new(),
     })
 }
 
@@ -848,6 +1001,12 @@ fn hmac_sha256(key: &[u8], message: &[u8]) -> Result<[u8; KEY_SIZE], CryptoError
     Ok(out)
 }
 
+/// Compares two secrets without stopping at the first difference.
+pub fn constant_time_equals(left: &[u8], right: &[u8]) -> bool {
+    left.len() == right.len()
+        && left.iter().zip(right).fold(0u8, |difference, (a, b)| difference | (a ^ b)) == 0
+}
+
 pub fn padded_length(json_len: usize) -> usize {
     let n = 4 + json_len;
     let step = if n <= PADDING_LINEAR_MAX {
@@ -916,7 +1075,27 @@ pub fn seal_record(
     })
 }
 
-pub fn open_record(
+/// Opens a record with the newest data key that fits, so records written before a key change still open.
+pub fn open_record_for_account(
+    write_salt: &[u8; KEY_SIZE],
+    ciphertext: &[u8],
+    keys: &AccountKeys,
+    collection: &str,
+    record_id: &[u8; ID_SIZE],
+) -> Result<Vec<u8>, CryptoError> {
+    let mut failure = None;
+    for data_key in keys.data_keys() {
+        match open_record(write_salt, ciphertext, &keys.account_id, data_key, collection, record_id) {
+            Ok(plain) => return Ok(plain),
+            Err(err) => {
+                failure.get_or_insert(err);
+            }
+        }
+    }
+    Err(failure.unwrap_or(CryptoError::DecryptionFailed))
+}
+
+fn open_record(
     write_salt: &[u8; KEY_SIZE],
     ciphertext: &[u8],
     account_id: &[u8; ID_SIZE],
@@ -1465,6 +1644,7 @@ fn pairing_commitment(
     random: &[u8; ID_SIZE],
     capability: u8,
 ) -> Result<[u8; COMMITMENT_SIZE], CryptoError> {
+    require_pairing_capability(capability)?;
     let hash = sha256(&frame(&[
         b"yank-sync/1/pairing-commit",
         sender_public,
@@ -1479,9 +1659,7 @@ fn encode_pairing_code(
     commitment: &[u8; COMMITMENT_SIZE],
     capability: u8,
 ) -> Result<String, CryptoError> {
-    if capability > CAPABILITY_HYBRID {
-        return Err(CryptoError::InvalidCodeCheck);
-    }
+    require_pairing_capability(capability)?;
     let body = bits_to_chars(commitment, 20);
     let capability_char = CROCKFORD_ALPHABET[usize::from(capability)] as char;
     let check_hash = sha256(&frame(&[
@@ -1497,9 +1675,7 @@ fn decode_pairing_code(text: &str) -> Result<([u8; COMMITMENT_SIZE], u8), Crypto
     let digits = read_digits(text, PAIRING_CODE_CHARS)?;
     let commitment = slice_to_array(&pack_digits(&digits[..20]))?;
     let capability = digits[20];
-    if capability > CAPABILITY_HYBRID {
-        return Err(CryptoError::InvalidCodeCheck);
-    }
+    require_pairing_capability(capability)?;
     let check_hash = sha256(&frame(&[
         b"yank-sync/1/pairing-check",
         &commitment,
@@ -1517,10 +1693,12 @@ fn derive_pairing_keys(commitment: &[u8; COMMITMENT_SIZE]) -> Result<PairingKeys
     let pairing_id = hkdf_expand(&prk, &frame(&[b"yank-sync/1/pairing-id"]), ID_SIZE)?;
     let request_key = hkdf_expand(&prk, &frame(&[b"yank-sync/1/pairing-request-key"]), KEY_SIZE)?;
     let response_key = hkdf_expand(&prk, &frame(&[b"yank-sync/1/pairing-response-key"]), KEY_SIZE)?;
+    let ack_key = hkdf_expand(&prk, &frame(&[b"yank-sync/1/pairing-ack-envelope-key"]), KEY_SIZE)?;
     Ok(PairingKeys {
         pairing_id: slice_to_array(&pairing_id)?,
         request_key: slice_to_array(&request_key)?,
         response_key: slice_to_array(&response_key)?,
+        ack_key: slice_to_array(&ack_key)?,
     })
 }
 
@@ -1550,19 +1728,27 @@ fn encode_confirmation(
     encode_checked_code(&bits, 12, "confirm-check", 1)
 }
 
+/// The capability bits of a pairing code, which decide whether it starts pairing 1 or pairing 2.
+pub fn pairing_code_capability(code: &str) -> Result<u8, CryptoError> {
+    decode_pairing_code(code).map(|(_, capability)| capability)
+}
+
 pub fn create_pairing_offer(
     server_address: &str,
     now_seconds: u64,
+    pairing2: bool,
 ) -> Result<PairingOffer, CryptoError> {
     let normalized = normalize_server_address(server_address)?;
     let sender_private = random_bytes::<KEY_SIZE>();
     let random = random_bytes::<ID_SIZE>();
     let sender_public = x25519_public_from_private(&sender_private);
-    let capability = if mlkem_works() {
+    let hybrid_bit = if mlkem_works() {
         CAPABILITY_HYBRID
     } else {
         CAPABILITY_CLASSICAL
     };
+    let pairing2_bit = if pairing2 { PAIRING_V2_CAPABILITY } else { 0 };
+    let capability = hybrid_bit | pairing2_bit;
     let commitment = pairing_commitment(&sender_public, &random, capability)?;
     let pairing_code = encode_pairing_code(&commitment, capability)?;
     let keys = derive_pairing_keys(&commitment)?;
@@ -1583,40 +1769,88 @@ pub fn create_pairing_request(
     server_address: &str,
     now_seconds: u64,
 ) -> Result<PairingRequestState, CryptoError> {
+    start_pairing_request(code, server_address, now_seconds, false, |keys, recipient_public, mlkem_public, server| {
+        let nonce = random_bytes::<NONCE_SIZE>();
+        let (plaintext, aad_label): (Vec<u8>, &[u8]) = if mlkem_public.is_empty() {
+            (recipient_public.to_vec(), b"yank-sync/1/pairing-request")
+        } else {
+            (
+                frame(&[recipient_public, mlkem_public]),
+                b"yank-sync/1/pairing-request-pq",
+            )
+        };
+        let aad = frame(&[aad_label, &keys.pairing_id, server.as_bytes()]);
+        let message = seal_pairing_envelope(&keys.request_key, &nonce, &plaintext, &aad)?;
+        let confirmation = encode_confirmation(&keys.pairing_id, server, recipient_public, mlkem_public);
+        Ok((message, confirmation))
+    })
+}
+
+/// The device that joins is who it says it is: the fields of the hello of pairing 2.
+pub struct HelloIdentity<'a> {
+    pub thumbprint: &'a [u8; KEY_SIZE],
+    pub platform: &'a str,
+    pub name: &'a str,
+    pub wrap_key: &'a [u8; KEY_SIZE],
+}
+
+/// The hello of pairing 2: the guest's keys, the thumbprint of its DPoP key, its platform, its name and its wrap key.
+pub fn create_pairing_hello(
+    code: &str,
+    server_address: &str,
+    now_seconds: u64,
+    identity: &HelloIdentity<'_>,
+) -> Result<PairingRequestState, CryptoError> {
+    if !(1..=PAIRING_PLATFORM_MAX_BYTES).contains(&identity.platform.len())
+        || !(1..=DEVICE_LABEL_MAX_BYTES).contains(&identity.name.len())
+    {
+        return Err(CryptoError::InvalidHello);
+    }
+    start_pairing_request(code, server_address, now_seconds, true, |keys, recipient_public, mlkem_public, server| {
+        let nonce = random_bytes::<NONCE_SIZE>();
+        let plaintext = frame(&[
+            recipient_public,
+            mlkem_public,
+            identity.thumbprint,
+            identity.platform.as_bytes(),
+            identity.name.as_bytes(),
+            identity.wrap_key,
+        ]);
+        let aad = frame(&[b"yank-sync/1/pairing-hello", &keys.pairing_id, server.as_bytes()]);
+        Ok((seal_pairing_envelope(&keys.request_key, &nonce, &plaintext, &aad)?, String::new()))
+    })
+}
+
+type SealedPairingRequest = (Vec<u8>, String);
+
+/// `seal` returns the message to post and the typed confirmation, which is empty in pairing 2.
+fn start_pairing_request(
+    code: &str,
+    server_address: &str,
+    now_seconds: u64,
+    pairing2: bool,
+    seal: impl FnOnce(&PairingKeys, &[u8; KEY_SIZE], &[u8], &str) -> Result<SealedPairingRequest, CryptoError>,
+) -> Result<PairingRequestState, CryptoError> {
     let normalized = normalize_server_address(server_address)?;
     let (commitment, capability) = decode_pairing_code(code)?;
+    if is_scanned_code(capability) {
+        return Err(CryptoError::ScannedCode);
+    }
+    if is_pairing2(capability) != pairing2 {
+        return Err(CryptoError::UnsupportedCapability);
+    }
     let recipient_private = random_bytes::<KEY_SIZE>();
-    let nonce = random_bytes::<NONCE_SIZE>();
     let keys = derive_pairing_keys(&commitment)?;
     let recipient_public = x25519_public_from_private(&recipient_private);
-    let (mlkem_seed, mlkem_public) = if capability == CAPABILITY_HYBRID && mlkem_works() {
+    let (mlkem_seed, mlkem_public) = if is_hybrid(capability) && mlkem_works() {
         let seed = random_bytes::<MLKEM_SEED_SIZE>();
         let public_key = mlkem_public_key(&seed)?;
         (seed.to_vec(), public_key)
     } else {
         (Vec::new(), Vec::new())
     };
-    let (plaintext, aad_label): (Vec<u8>, &[u8]) = if mlkem_public.is_empty() {
-        (recipient_public.to_vec(), b"yank-sync/1/pairing-request")
-    } else {
-        (
-            frame(&[&recipient_public, &mlkem_public]),
-            b"yank-sync/1/pairing-request-pq",
-        )
-    };
-    let aad = frame(&[aad_label, &keys.pairing_id, normalized.as_bytes()]);
-    let ct = aes_gcm_seal(&keys.request_key, &nonce, &plaintext, &aad)?;
-    let mut message = Vec::with_capacity(1 + NONCE_SIZE + ct.len());
-    message.push(PROTOCOL_VERSION);
-    message.extend_from_slice(&nonce);
-    message.extend_from_slice(&ct);
+    let (message, confirmation) = seal(&keys, &recipient_public, &mlkem_public, &normalized)?;
     let request_hash = sha256(&message);
-    let confirmation = encode_confirmation(
-        &keys.pairing_id,
-        &normalized,
-        &recipient_public,
-        &mlkem_public,
-    );
     Ok(PairingRequestState {
         recipient_private,
         recipient_public,
@@ -1631,6 +1865,20 @@ pub fn create_pairing_request(
         server_address: normalized,
         expires: now_seconds + PAIRING_WINDOW_SECONDS,
     })
+}
+
+fn seal_pairing_envelope(
+    key: &[u8; KEY_SIZE],
+    nonce: &[u8; NONCE_SIZE],
+    plaintext: &[u8],
+    aad: &[u8],
+) -> Result<Vec<u8>, CryptoError> {
+    let ct = aes_gcm_seal(key, nonce, plaintext, aad)?;
+    let mut message = Vec::with_capacity(1 + NONCE_SIZE + ct.len());
+    message.push(PROTOCOL_VERSION);
+    message.extend_from_slice(nonce);
+    message.extend_from_slice(&ct);
+    Ok(message)
 }
 
 pub fn open_pairing_request_for_offer(
@@ -1653,7 +1901,7 @@ pub fn open_pairing_request_for_offer(
         let recipient_public: [u8; KEY_SIZE] = slice_to_array(&pk)?;
         (recipient_public, Vec::new())
     } else if request_message.len() == HYBRID_REQUEST_SIZE {
-        if offer.capability != CAPABILITY_HYBRID || !mlkem_works() {
+        if !is_hybrid(offer.capability) || !mlkem_works() {
             return Err(CryptoError::InvalidKey);
         }
         let plaintext = open_pairing_envelope(
@@ -1690,8 +1938,11 @@ pub fn create_pairing_response(
     recipient_public: &[u8; KEY_SIZE],
     mlkem_public: &[u8],
     request_hash: &[u8; KEY_SIZE],
-    seed: &[u8; SEED_SIZE],
+    chain: &[u8],
 ) -> Result<Vec<u8>, CryptoError> {
+    if !is_key_chain_size(chain.len()) {
+        return Err(CryptoError::InvalidLength);
+    }
     let sealed = if mlkem_public.is_empty() {
         let info = frame(&[
             b"yank-sync/1/pairing-seed",
@@ -1703,14 +1954,14 @@ pub fn create_pairing_response(
         ]);
         let expiry_bytes = offer.expires.to_be_bytes();
         hpke_auth_seal(
-            &frame(&[seed, &expiry_bytes]),
+            &frame(&[chain, &expiry_bytes]),
             recipient_public,
             &offer.sender_private,
             &info,
             &[],
         )?
     } else {
-        seal_hybrid_pairing(offer, recipient_public, mlkem_public, request_hash, seed)?
+        seal_hybrid_pairing(offer, recipient_public, mlkem_public, request_hash, chain)?
     };
     seal_pairing_outer(offer, recipient_public, request_hash, &sealed)
 }
@@ -1759,7 +2010,7 @@ pub fn open_pairing_response(
     response_bytes: &[u8],
     request: &PairingRequestState,
     now_seconds: u64,
-) -> Result<[u8; SEED_SIZE], CryptoError> {
+) -> Result<Vec<u8>, CryptoError> {
     if now_seconds >= request.expires {
         return Err(CryptoError::PairingExpired);
     }
@@ -1781,12 +2032,273 @@ pub fn open_pairing_response(
     }
 }
 
+/// Opens a hello posted to this offer's code. Anything else in the mailbox is refused.
+pub fn open_pairing_hello(offer: &PairingOffer, message: &[u8]) -> Result<PairingHello, CryptoError> {
+    if !offer.is_pairing2() || is_scanned_code(offer.capability) {
+        return Err(CryptoError::UnsupportedCapability);
+    }
+    let plaintext = open_pairing_envelope(
+        message,
+        &offer.keys.request_key,
+        &frame(&[
+            b"yank-sync/1/pairing-hello",
+            &offer.keys.pairing_id,
+            offer.server_address.as_bytes(),
+        ]),
+    )?;
+    let fields = read_frame(&plaintext, PAIRING_HELLO_FIELDS)?;
+    let mlkem_allowed = fields[1].len() == MLKEM_PUBLIC_SIZE && is_hybrid(offer.capability) && mlkem_works();
+    let platform_length = fields[3].len();
+    let name_length = fields[4].len();
+    if fields[0].len() != KEY_SIZE
+        || fields[2].len() != KEY_SIZE
+        || fields[5].len() != KEY_SIZE
+        || (!fields[1].is_empty() && !mlkem_allowed)
+        || !(1..=PAIRING_PLATFORM_MAX_BYTES).contains(&platform_length)
+        || !(1..=DEVICE_LABEL_MAX_BYTES).contains(&name_length)
+    {
+        return Err(CryptoError::InvalidHello);
+    }
+    let platform = String::from_utf8(fields[3].clone()).map_err(|_| CryptoError::InvalidHello)?;
+    let name = String::from_utf8(fields[4].clone()).map_err(|_| CryptoError::InvalidHello)?;
+    Ok(PairingHello {
+        request_hash: sha256(message),
+        public_key: slice_to_array(&fields[0])?,
+        mlkem_public: fields[1].clone(),
+        thumbprint: slice_to_array(&fields[2])?,
+        wrap_key: slice_to_array(&fields[5])?,
+        name,
+        platform,
+    })
+}
+
+/// The host answers the hello the person picked. Both devices compute the same six digits from it.
+pub fn create_pairing_ack(offer: &PairingOffer, hello: &PairingHello) -> Result<PairingAck, CryptoError> {
+    let shared = x25519_shared_secret(&offer.sender_private, &hello.public_key)?;
+    let transcript = pairing_transcript(
+        &offer.keys.pairing_id,
+        &offer.server_address,
+        &offer.sender_public,
+        &hello.public_key,
+        &hello.mlkem_public,
+        &hello.request_hash,
+        offer.capability,
+    );
+    let proof = pairing_proof(&shared, &transcript)?;
+    let aad = frame(&[
+        b"yank-sync/1/pairing-ack",
+        &offer.keys.pairing_id,
+        offer.server_address.as_bytes(),
+        &hello.request_hash,
+    ]);
+    let nonce = random_bytes::<NONCE_SIZE>();
+    let plaintext = frame(&[&offer.sender_public, &offer.random, &proof.mac]);
+    let sealed = aes_gcm_seal(&offer.keys.ack_key, &nonce, &plaintext, &aad)?;
+    let mut message = Vec::with_capacity(1 + NONCE_SIZE + sealed.len());
+    message.push(PROTOCOL_VERSION);
+    message.extend_from_slice(&nonce);
+    message.extend_from_slice(&sealed);
+    Ok(PairingAck {
+        message,
+        digits: proof.digits,
+    })
+}
+
+/// The digits for the guest once the mailbox holds the host's answer to its hello, or None while no answer
+/// is there. An answer from a key that the code does not name, or with a wrong proof, is an error.
+pub fn open_pairing_ack(
+    request: &PairingRequestState,
+    responses: &[Vec<u8>],
+) -> Result<Option<String>, CryptoError> {
+    let aad = frame(&[
+        b"yank-sync/1/pairing-ack",
+        &request.keys.pairing_id,
+        request.server_address.as_bytes(),
+        &request.request_hash,
+    ]);
+    for message in responses {
+        let Ok(payload) = open_pairing_envelope(message, &request.keys.ack_key, &aad) else {
+            continue;
+        };
+        let fields = unframe(&payload, &[KEY_SIZE, ID_SIZE, KEY_SIZE])?;
+        let host_public: [u8; KEY_SIZE] = slice_to_array(&fields[0])?;
+        let random: [u8; ID_SIZE] = slice_to_array(&fields[1])?;
+        if pairing_commitment(&host_public, &random, request.capability)? != request.commitment {
+            return Err(CryptoError::CommitmentMismatch);
+        }
+        let transcript = pairing_transcript(
+            &request.keys.pairing_id,
+            &request.server_address,
+            &host_public,
+            &request.recipient_public,
+            &request.mlkem_public,
+            &request.request_hash,
+            request.capability,
+        );
+        let shared = x25519_shared_secret(&request.recipient_private, &host_public)?;
+        let proof = pairing_proof(&shared, &transcript)?;
+        if !constant_time_equals(&proof.mac, &fields[2]) {
+            return Err(CryptoError::InvalidAck);
+        }
+        return Ok(Some(proof.digits));
+    }
+    Ok(None)
+}
+
+fn pairing_transcript(
+    pairing_id: &[u8; ID_SIZE],
+    server_address: &str,
+    host_public: &[u8; KEY_SIZE],
+    guest_public: &[u8; KEY_SIZE],
+    mlkem_public: &[u8],
+    request_hash: &[u8; KEY_SIZE],
+    capability: u8,
+) -> Vec<u8> {
+    frame(&[
+        b"yank-sync/1/pairing-transcript",
+        pairing_id,
+        server_address.as_bytes(),
+        host_public,
+        guest_public,
+        mlkem_public,
+        request_hash,
+        &[capability],
+    ])
+}
+
+fn pairing_proof(shared: &[u8; KEY_SIZE], transcript: &[u8]) -> Result<PairingProof, CryptoError> {
+    let prk = hkdf_extract(b"yank-sync/1/pairing-ack", shared);
+    let mac_key_bytes = hkdf_expand(&prk, &frame(&[b"yank-sync/1/pairing-ack-key", transcript]), KEY_SIZE)?;
+    let mac = hkdf_extract(&mac_key_bytes, &frame(&[b"yank-sync/1/pairing-ack-mac", transcript]));
+    let check = hkdf_expand(
+        &prk,
+        &frame(&[b"yank-sync/1/pairing-check-digits", transcript]),
+        PAIRING_CHECK_BYTES,
+    )?;
+    let check_bytes: [u8; PAIRING_CHECK_BYTES] = slice_to_array(&check)?;
+    let number = u32::from_be_bytes(check_bytes) % PAIRING_CHECK_MODULUS;
+    Ok(PairingProof {
+        mac,
+        digits: format!("{number:0width$}", width = PAIRING_CHECK_DIGITS),
+    })
+}
+
+/// The wrap key pair of a device: X25519 from its 20-byte secret, which never leaves the device.
+pub fn device_wrap_keys(secret: &[u8; SEED_SIZE]) -> Result<DeviceWrapKeys, CryptoError> {
+    let prk = hkdf_extract(b"yank-sync/1/device-wrap", secret);
+    let private = hkdf_expand(&prk, &frame(&[b"yank-sync/1/device-wrap-key"]), KEY_SIZE)?;
+    let private_key: [u8; KEY_SIZE] = slice_to_array(&private)?;
+    Ok(DeviceWrapKeys {
+        public_key: x25519_public_from_private(&private_key),
+        private_key,
+    })
+}
+
+/// The proof, under the account's data key, that a device with this wrap key belongs to the account.
+pub fn device_mac(
+    data_key: &[u8; KEY_SIZE],
+    account_id: &[u8; ID_SIZE],
+    thumbprint: &[u8; KEY_SIZE],
+    wrap_key: &[u8; KEY_SIZE],
+    name: &str,
+    kind: &str,
+) -> Result<[u8; KEY_SIZE], CryptoError> {
+    hmac_sha256(
+        data_key,
+        &frame(&[
+            b"yank-sync/1/device-mac",
+            account_id,
+            thumbprint,
+            wrap_key,
+            name.as_bytes(),
+            kind.as_bytes(),
+        ]),
+    )
+}
+
+/// The id the server keeps for a device in place of its name: it joins the encrypted device list to the server's.
+pub fn device_ref(device_id: &[u8; ID_SIZE]) -> [u8; KEY_SIZE] {
+    sha256(&frame(&[b"yank-sync/1/device-ref", device_id]))
+}
+
+fn key_wrap_info(
+    account_id: &[u8; ID_SIZE],
+    epoch: u32,
+    recipient_public: &[u8; KEY_SIZE],
+    sender_public: &[u8; KEY_SIZE],
+) -> Vec<u8> {
+    frame(&[
+        b"yank-sync/1/key-wrap",
+        account_id,
+        &epoch.to_be_bytes(),
+        recipient_public,
+        sender_public,
+    ])
+}
+
+/// Opens the key chain another device sealed to this device's wrap key for `epoch`. The sealed text holds the
+/// epoch and the whole chain, which has `min(epoch + 1, 16)` keys.
+pub fn open_key_wrap(
+    wrapped: &[u8],
+    epoch: u32,
+    account_id: &[u8; ID_SIZE],
+    recipient: &DeviceWrapKeys,
+    sender_public: &[u8; KEY_SIZE],
+) -> Result<Vec<u8>, CryptoError> {
+    if wrapped.len() > MAX_KEY_WRAP_BYTES {
+        return Err(CryptoError::InvalidKeyWrap);
+    }
+    let info = key_wrap_info(account_id, epoch, &recipient.public_key, sender_public);
+    let plaintext = hpke_auth_open(wrapped, &recipient.private_key, sender_public, &info, &info)?;
+    let mut fields = read_frame(&plaintext, 2)?;
+    let epoch_bytes: [u8; EPOCH_SIZE] = slice_to_array(&fields[0])?;
+    let chain = fields.swap_remove(1);
+    let key_count = usize::try_from(epoch)
+        .unwrap_or(usize::MAX)
+        .saturating_add(1)
+        .min(KEY_CHAIN_MAX_KEYS);
+    if u32::from_be_bytes(epoch_bytes) != epoch || chain.len() != key_count * SEED_SIZE {
+        return Err(CryptoError::InvalidKeyWrap);
+    }
+    Ok(chain)
+}
+
+/// Where this device's own newest key sits in a chain it was sent: the position of the key whose data key vouches
+/// for the sender. The chain must start with the same first key, hold that key before its last place, and only
+/// keys this device holds before it, in the same order.
+pub fn key_wrap_anchor(held_chain: &[u8], chain: &[u8]) -> Result<usize, CryptoError> {
+    let held: Vec<&[u8]> = held_chain.chunks_exact(SEED_SIZE).collect();
+    let sent: Vec<&[u8]> = chain.chunks_exact(SEED_SIZE).collect();
+    let (newest, earlier) = held.split_last().ok_or(CryptoError::InvalidKeyWrap)?;
+    let position = sent
+        .iter()
+        .position(|key| constant_time_equals(key, newest))
+        .ok_or(CryptoError::InvalidKeyWrap)?;
+    let mut remaining = earlier.iter();
+    let order_kept = sent[..position]
+        .iter()
+        .all(|key| remaining.any(|known| constant_time_equals(known, key)));
+    if position + 1 >= sent.len() || !constant_time_equals(sent[0], held[0]) || !order_kept {
+        return Err(CryptoError::InvalidKeyWrap);
+    }
+    Ok(position)
+}
+
 fn open_classical_pairing_seed(
     payload: &[u8],
     request: &PairingRequestState,
     now_seconds: u64,
-) -> Result<[u8; SEED_SIZE], CryptoError> {
-    let parts = unframe(payload, &[KEY_SIZE, ID_SIZE, CLASSICAL_HPKE_SIZE])?;
+) -> Result<Vec<u8>, CryptoError> {
+    let parts = read_frame(payload, 3)?;
+    if parts[0].len() != KEY_SIZE
+        || parts[1].len() != ID_SIZE
+        || !parts[2]
+            .len()
+            .checked_sub(CLASSICAL_SEALED_OVERHEAD)
+            .is_some_and(is_key_chain_size)
+    {
+        return Err(CryptoError::InvalidLength);
+    }
     let sender_public: [u8; KEY_SIZE] = slice_to_array(&parts[0])?;
     let random: [u8; ID_SIZE] = slice_to_array(&parts[1])?;
     let computed = pairing_commitment(&sender_public, &random, request.capability)?;
@@ -1815,9 +2327,17 @@ fn open_hybrid_pairing_seed(
     payload: &[u8],
     request: &PairingRequestState,
     now_seconds: u64,
-) -> Result<[u8; SEED_SIZE], CryptoError> {
-    let parts = unframe(payload, &[KEY_SIZE, ID_SIZE, HYBRID_SEALED_SIZE])
-        .map_err(|_| CryptoError::CommitmentMismatch)?;
+) -> Result<Vec<u8>, CryptoError> {
+    let parts = read_frame(payload, 3).map_err(|_| CryptoError::CommitmentMismatch)?;
+    if parts[0].len() != KEY_SIZE
+        || parts[1].len() != ID_SIZE
+        || !parts[2]
+            .len()
+            .checked_sub(KEY_SIZE + MLKEM_CIPHERTEXT_SIZE + HYBRID_SEED_OVERHEAD)
+            .is_some_and(is_key_chain_size)
+    {
+        return Err(CryptoError::CommitmentMismatch);
+    }
     let sender_public: [u8; KEY_SIZE] =
         slice_to_array(&parts[0]).map_err(|_| CryptoError::CommitmentMismatch)?;
     let random: [u8; ID_SIZE] =
@@ -1878,10 +2398,9 @@ fn seal_hybrid_pairing(
     recipient_public: &[u8; KEY_SIZE],
     mlkem_public: &[u8],
     request_hash: &[u8; KEY_SIZE],
-    seed: &[u8; SEED_SIZE],
+    chain: &[u8],
 ) -> Result<Vec<u8>, CryptoError> {
-    if offer.capability != CAPABILITY_HYBRID || !mlkem_works() || mlkem_public.len() != MLKEM_PUBLIC_SIZE
-    {
+    if !is_hybrid(offer.capability) || !mlkem_works() || mlkem_public.len() != MLKEM_PUBLIC_SIZE {
         return Err(CryptoError::InvalidKey);
     }
     let info = frame(&[
@@ -1913,11 +2432,11 @@ fn seal_hybrid_pairing(
     let key = Wiped(key);
     let nonce = Wiped(nonce);
     let expiry_bytes = offer.expires.to_be_bytes();
-    let mut seed_plain = frame(&[seed, &expiry_bytes]);
+    let mut seed_plain = frame(&[chain, &expiry_bytes]);
     let seed_ct = aes_gcm_seal(&key, &nonce, &seed_plain, &aad);
     wipe(&mut seed_plain);
     let seed_ct = seed_ct?;
-    let mut sealed = Vec::with_capacity(HYBRID_SEALED_SIZE);
+    let mut sealed = Vec::with_capacity(KEY_SIZE + MLKEM_CIPHERTEXT_SIZE + seed_ct.len());
     sealed.extend_from_slice(&enc);
     sealed.extend_from_slice(&mlkem_ct);
     sealed.extend_from_slice(&seed_ct);
@@ -1967,14 +2486,16 @@ fn hybrid_seed_material(
     ))
 }
 
-fn seed_from_plaintext(plaintext: &[u8], now_seconds: u64) -> Result<[u8; SEED_SIZE], CryptoError> {
-    let inner = unframe(plaintext, &[SEED_SIZE, 8])?;
-    let seed: [u8; SEED_SIZE] = slice_to_array(&inner[0])?;
-    let expiry_bytes: [u8; 8] = slice_to_array(&inner[1])?;
+fn seed_from_plaintext(plaintext: &[u8], now_seconds: u64) -> Result<Vec<u8>, CryptoError> {
+    let mut inner = read_frame(plaintext, 2)?;
+    if !is_key_chain_size(inner[0].len()) || inner[1].len() != EXPIRY_SIZE {
+        return Err(CryptoError::InvalidLength);
+    }
+    let expiry_bytes: [u8; EXPIRY_SIZE] = slice_to_array(&inner[1])?;
     if now_seconds >= u64::from_be_bytes(expiry_bytes) {
         return Err(CryptoError::PairingExpired);
     }
-    Ok(seed)
+    Ok(inner.swap_remove(0))
 }
 
 fn mlkem_works() -> bool {

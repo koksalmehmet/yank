@@ -53,7 +53,7 @@ pub enum LauncherAction {
     CopySnippet { content: String },
     CopyText { text: String, feedback: String },
     RunCommand { command: CommandId },
-    WebSearch { url: String },
+    OpenAddress { url: String },
 }
 
 #[derive(Debug, Clone)]
@@ -271,7 +271,7 @@ fn build_search_results(
         title_mono: false,
         secondary_mono: false,
         icon: RowIcon::Named("web-browser-symbolic".to_string()),
-        action: LauncherAction::WebSearch { url },
+        action: LauncherAction::OpenAddress { url },
         score: 0,
         primary_verb: "Search",
         saved: false,
@@ -297,11 +297,16 @@ fn matched_saved_items(query: &str, snippets: &[SnippetItem]) -> Vec<LauncherIte
         {
             let mut filled = snippet.clone();
             filled.title = snippet.title.replace(QUERY_BLANK, argument);
-            filled.content = snippet.content.replace(QUERY_BLANK, argument);
+            filled.content = if snippet.opens_address() {
+                snippet.content.replace(QUERY_BLANK, &url_encode(argument))
+            } else {
+                snippet.content.replace(QUERY_BLANK, argument)
+            };
             items.push(snippet_to_item(&filled, ResultGroup::Saved, KEYWORD_MATCH_SCORE));
             continue;
         }
-        let score = match_score(&q_lower, &snippet.title, &[keyword, &snippet.content]);
+        let group = snippet.group.as_deref().unwrap_or("");
+        let score = match_score(&q_lower, &snippet.title, &[keyword, group, &snippet.content]);
         if score > 0 {
             items.push(snippet_to_item(snippet, ResultGroup::Saved, score));
         }
@@ -489,6 +494,7 @@ fn clip_to_item(
 }
 
 fn snippet_to_item(snippet: &SnippetItem, group: ResultGroup, score: i32) -> LauncherItem {
+    let opens = snippet.opens_address();
     LauncherItem {
         item_key: format!("snippet:{}", snippet.id),
         group,
@@ -499,12 +505,18 @@ fn snippet_to_item(snippet: &SnippetItem, group: ResultGroup, score: i32) -> Lau
         },
         title_mono: false,
         secondary_mono: true,
-        icon: RowIcon::Named("text-x-generic-symbolic".to_string()),
-        action: LauncherAction::CopySnippet {
-            content: snippet.content.clone(),
+        icon: RowIcon::Named(if opens { "web-browser-symbolic" } else { "text-x-generic-symbolic" }.to_string()),
+        action: if opens {
+            LauncherAction::OpenAddress {
+                url: snippet.content.replace(QUERY_BLANK, ""),
+            }
+        } else {
+            LauncherAction::CopySnippet {
+                content: snippet.content.clone(),
+            }
         },
         score,
-        primary_verb: "Paste",
+        primary_verb: if opens { "Open" } else { "Paste" },
         saved: true,
     }
 }

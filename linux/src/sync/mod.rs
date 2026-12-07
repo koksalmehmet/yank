@@ -3,28 +3,33 @@
 
 pub mod client;
 pub mod crypto;
+pub mod key_chain;
+pub mod links;
 pub mod models;
+pub mod pairing;
 pub mod secret_store;
 
+use crate::config::RetentionDays;
 use crate::storage::{
-    ClipItem, ClipKind, SnippetItem, Storage, SyncRetryRecord,
+    ClipItem, ClipKind, SavedKind, SnippetItem, Storage, SyncRetryRecord,
     snippet_differs_from_remote,
 };
 use crate::sync::client::{SyncApiError, SyncClient};
 use crate::sync::crypto::{
     AccountKeys, CryptoError, FIXED_RECORD_ID, FIXED_RECORD_ID_HEX, FileDescriptor, ID_SIZE,
-    InboxPlaintext, KEY_SIZE, PROTOCOL_VERSION, PairingOffer, PairingRequestState, SEED_SIZE,
-    OpenedPairingRequest, SealedRecord, SharePayload, create_pairing_offer, create_pairing_request,
+    InboxPlaintext, KEY_SIZE, OpenedPairingRequest, PROTOCOL_VERSION, PairingOffer,
+    PairingRequestState, SealedRecord, SharePayload, create_pairing_offer, create_pairing_request,
     create_pairing_response, decode_recovery_key, derive_account_keys, encode_recovery_key,
-    inbox_attachment_id, open_file, open_inbox_item, open_pairing_request_for_offer,
-    open_pairing_response, open_record, seal_file,
+    inbox_attachment_id, is_pairing2, open_file, open_inbox_item, open_pairing_request_for_offer,
+    open_pairing_response, open_record_for_account, pairing_code_capability, seal_file,
     seal_record, seal_share, sealed_file_size, sha256,
 };
 use crate::sync::models::{
     AccountMarker, ClipAnnotationClocks, ClipSourceWire, ClipWire, DeviceField, DeviceRecordWire,
-    LiveClipWire, RecordEnvelope, RemoteRecord, SHARE_LINK_DAYS, ServerInfo,
-    SnippetFieldWire, SnippetWire,
+    LiveClipWire, RecordEnvelope, RemoteRecord, SHARE_LINK_DAYS, ServerDeviceList, ServerInfo,
+    SettingsWire, SnippetFieldWire, SnippetWire,
 };
+use crate::sync::secret_store::SecretStoreError;
 use base64::{
     Engine as _,
     engine::general_purpose::{STANDARD as BASE64_STANDARD, URL_SAFE_NO_PAD},
@@ -38,6 +43,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const INLINE_TEXT_LIMIT: usize = 50_000;
 const PREVIEW_CHARS: usize = 500;
 const CONFLICT_RETRIES: usize = 3;
+/// The largest history limit that builds before "Keep clips for" understand. The count limit is no longer chosen.
+const PUBLISHED_HISTORY_LIMIT: i64 = 1000;
+const KNOWN_HISTORY_LIMITS: [i64; 3] = [100, 500, 1000];
+const MINUTES_PER_DAY: i64 = 24 * 60;
+const SETTINGS_COLLECTION: &str = "settings";
+const SETTINGS_KNOWN_KEYS: [&str; 4] = ["historyLimit", "retentionMinutes", "retentionDays", "updatedAt"];
 const DEVICE_NAME_MAX_BYTES: usize = 64;
 const SECONDS_PER_DAY: i64 = 24 * 60 * 60;
 const DEVICES_CURSOR_START: &str = "clips/ffffffffffffffffffffffffffffffff";
@@ -54,6 +65,8 @@ pub enum SyncError {
     IncompleteClip(String),
     Serialization(String),
     Database(rusqlite::Error),
+    SecretStore(SecretStoreError),
+    KeyChain(&'static str),
 }
 
 impl fmt::Display for SyncError {
@@ -75,6 +88,8 @@ impl fmt::Display for SyncError {
             Self::IncompleteClip(msg) => write!(f, "incomplete clip content: {msg}"),
             Self::Serialization(msg) => write!(f, "sync record encoding error: {msg}"),
             Self::Database(err) => write!(f, "sync database error: {err}"),
+            Self::SecretStore(err) => write!(f, "{err}"),
+            Self::KeyChain(msg) => f.write_str(msg),
         }
     }
 }
@@ -90,6 +105,12 @@ impl From<CryptoError> for SyncError {
 impl From<SyncApiError> for SyncError {
     fn from(value: SyncApiError) -> Self {
         Self::Api(value)
+    }
+}
+
+impl From<SecretStoreError> for SyncError {
+    fn from(value: SecretStoreError) -> Self {
+        Self::SecretStore(value)
     }
 }
 
@@ -110,6 +131,15 @@ pub struct SyncSession {
     reported_unopenable_inbox: Arc<Mutex<HashSet<String>>>,
 }
 
+/// Where a device that is joining an account has got to.
+#[derive(Debug)]
+pub enum PairingJoin {
+    Waiting,
+    /// The other device answered. Both devices show these six digits, and the person compares them.
+    Check(String),
+    Joined(Box<SyncSession>),
+}
+
 #[derive(Debug, Clone)]
 pub struct SyncedDevice {
     pub id: [u8; ID_SIZE],
@@ -120,9 +150,20 @@ pub struct SyncedDevice {
     pub request_hash: Option<[u8; KEY_SIZE]>,
 }
 
+/// The settings record as the server holds it.
+#[derive(Debug, Clone)]
+pub struct RemoteRetention {
+    pub json: String,
+    pub position: u64,
+    pub updated_at: i64,
+    /// The choice, when the record names a history limit this build knows and a window.
+    pub days: Option<u32>,
+}
+
 #[derive(Debug, Clone)]
 pub struct SyncPullOutcome {
     pub clips: Vec<ClipItem>,
+    pub retention: Option<RemoteRetention>,
     pub snippets: Vec<SnippetItem>,
     pub devices: Vec<SyncedDevice>,
     pub failed_retries: Vec<SyncRetryRecord>,
@@ -232,15 +273,15 @@ pub async fn revoke_on_disconnect(
 }
 
 impl SyncSession {
-    pub fn from_seed(
+    pub fn from_chain(
         server_address: &str,
-        seed: [u8; SEED_SIZE],
+        chain: &[u8],
         device_id: [u8; ID_SIZE],
         device_name: String,
     ) -> Result<Self, SyncError> {
         let client = SyncClient::new(server_address)?;
         client.remember_device_name(&device_name);
-        let keys = derive_account_keys(&seed)?;
+        let keys = derive_account_keys(chain)?;
         Ok(Self {
             client,
             keys,
@@ -274,6 +315,10 @@ impl SyncSession {
         encode_recovery_key(&self.keys.seed)
     }
 
+    pub async fn list_devices(&self) -> Result<ServerDeviceList, SyncError> {
+        Ok(self.client.list_devices(&self.keys).await?)
+    }
+
     pub async fn refresh_server_info(&mut self) -> Result<ServerInfo, SyncError> {
         let info = self.client.get_info().await?;
         if !info.versions.contains(&PROTOCOL_VERSION) {
@@ -288,9 +333,9 @@ impl SyncSession {
         enrol_token: &str,
         device_id: [u8; ID_SIZE],
         device_name: String,
-        seed: [u8; SEED_SIZE],
+        chain: &[u8],
     ) -> Result<Self, SyncError> {
-        let mut session = Self::from_seed(server_address, seed, device_id, device_name)?;
+        let mut session = Self::from_chain(server_address, chain, device_id, device_name)?;
         let _ = session.refresh_server_info().await;
         match session.client.create_account(&session.keys, enrol_token).await {
             Ok(()) => Ok(session),
@@ -310,7 +355,7 @@ impl SyncSession {
         device_name: String,
     ) -> Result<Self, SyncError> {
         let seed = decode_recovery_key(recovery_key)?;
-        let mut session = Self::from_seed(server_address, seed, device_id, device_name)?;
+        let mut session = Self::from_chain(server_address, &seed, device_id, device_name)?;
         let _ = session.refresh_server_info().await;
         session
             .client
@@ -329,9 +374,15 @@ impl SyncSession {
     pub async fn start_pairing_join(
         server_address: &str,
         pairing_code: &str,
+        device_name: &str,
     ) -> Result<PairingRequestState, SyncError> {
         let client = SyncClient::new(server_address)?;
-        let state = create_pairing_request(pairing_code, client.base_url(), now_unix_seconds())?;
+        let now = now_unix_seconds();
+        let state = if is_pairing2(pairing_code_capability(pairing_code)?) {
+            pairing::create_hello(&client, pairing_code, device_name, now).await?
+        } else {
+            create_pairing_request(pairing_code, client.base_url(), now)?
+        };
         client
             .post_pairing_request(&hex::encode(state.keys.pairing_id), &state.message)
             .await?;
@@ -342,7 +393,7 @@ impl SyncSession {
         request: &PairingRequestState,
         device_id: [u8; ID_SIZE],
         device_name: String,
-    ) -> Result<Option<Self>, SyncError> {
+    ) -> Result<PairingJoin, SyncError> {
         let now = now_unix_seconds();
         if now >= request.expires {
             return Err(SyncError::Crypto(CryptoError::PairingExpired));
@@ -354,17 +405,39 @@ impl SyncSession {
         if now_unix_seconds() >= request.expires {
             return Err(SyncError::Crypto(CryptoError::PairingExpired));
         }
-        if messages.is_empty() {
-            return Ok(None);
+        let mut raw = Vec::with_capacity(messages.len());
+        for encoded in &messages {
+            raw.push(
+                URL_SAFE_NO_PAD
+                    .decode(encoded)
+                    .map_err(|_| SyncError::PairingResponseConflict)?,
+            );
         }
-        if messages.len() > 1 {
-            return Err(SyncError::PairingResponseConflict);
-        }
-        let raw = URL_SAFE_NO_PAD
-            .decode(&messages[0])
-            .map_err(|_| SyncError::PairingResponseConflict)?;
-        let seed = open_pairing_response(&raw, request, now_unix_seconds())?;
-        let mut session = Self::from_seed(&request.server_address, seed, device_id, device_name)?;
+        let chain = if is_pairing2(request.capability) {
+            match pairing::read_hello_answer(request, &raw)? {
+                pairing::HelloAnswer::Waiting => return Ok(PairingJoin::Waiting),
+                pairing::HelloAnswer::Check(digits) => return Ok(PairingJoin::Check(digits)),
+                pairing::HelloAnswer::Seed(chain) => chain,
+            }
+        } else {
+            match raw.as_slice() {
+                [] => return Ok(PairingJoin::Waiting),
+                [response] => open_pairing_response(response, request, now_unix_seconds())?,
+                _ => return Err(SyncError::PairingResponseConflict),
+            }
+        };
+        let session = Self::finish_join(request, &chain, device_id, device_name).await?;
+        Ok(PairingJoin::Joined(Box::new(session)))
+    }
+
+    /// Signs in with the key chain a pairing delivered, checks that it opens the account and publishes this device.
+    async fn finish_join(
+        request: &PairingRequestState,
+        chain: &[u8],
+        device_id: [u8; ID_SIZE],
+        device_name: String,
+    ) -> Result<Self, SyncError> {
+        let mut session = Self::from_chain(&request.server_address, chain, device_id, device_name)?;
         let _ = session.refresh_server_info().await;
         session
             .client
@@ -379,13 +452,14 @@ impl SyncSession {
         session
             .publish_device_record(Some(&request.request_hash))
             .await?;
-        Ok(Some(session))
+        Ok(session)
     }
 
     pub fn create_add_device_offer(&self) -> Result<PairingOffer, SyncError> {
         Ok(create_pairing_offer(
             self.client.base_url(),
             now_unix_seconds(),
+            self.server_info.supports_pairing_2(),
         )?)
     }
 
@@ -401,7 +475,6 @@ impl SyncSession {
             return Err(SyncError::Crypto(CryptoError::PairingExpired));
         }
         let pairing_id_hex = hex::encode(offer.keys.pairing_id);
-        let scope = self.account_scope();
 
         let normalized_input = normalize_code_input(typed_confirmation);
         let messages = self
@@ -428,13 +501,39 @@ impl SyncSession {
         let Some(opened) = matched else {
             return Ok(None);
         };
-        let req_hash_hex = hex::encode(opened.request_hash);
+        let response = self.claim_pairing_response(
+            offer,
+            &opened.recipient_public,
+            &opened.mlkem_public,
+            &opened.request_hash,
+            db_path,
+        )?;
+        self.post_claimed_response(offer, &response).await?;
+        Ok(Some(opened.request_hash))
+    }
 
+    /// Records the code as used for exactly one new device and returns the sealed key chain for it. Asking again
+    /// for the same device returns the same bytes; asking for another device is refused.
+    fn claim_pairing_response(
+        &self,
+        offer: &PairingOffer,
+        recipient_public: &[u8; KEY_SIZE],
+        mlkem_public: &[u8],
+        request_hash: &[u8; KEY_SIZE],
+        db_path: &Path,
+    ) -> Result<Vec<u8>, SyncError> {
+        let now = now_unix_seconds();
+        if now >= offer.expires {
+            return Err(SyncError::Crypto(CryptoError::PairingExpired));
+        }
+        let pairing_id_hex = hex::encode(offer.keys.pairing_id);
+        let scope = self.account_scope();
+        let req_hash_hex = hex::encode(request_hash);
         let store = Storage::open(db_path)
             .map_err(|err| SyncError::Serialization(format!("database error: {err}")))?;
         let _ = store.prune_expired_pairing_offers(now);
 
-        let response = if let Some(claimed) = store
+        if let Some(claimed) = store
             .get_claimed_pairing_offer(&pairing_id_hex, &scope)
             .map_err(|err| SyncError::Serialization(err.to_string()))?
         {
@@ -444,36 +543,41 @@ impl SyncSession {
             if claimed.request_hash_hex != req_hash_hex {
                 return Err(SyncError::PairingAlreadyUsed);
             }
-            URL_SAFE_NO_PAD
+            return URL_SAFE_NO_PAD
                 .decode(&claimed.response_b64)
-                .map_err(|_| SyncError::Serialization("corrupt saved pairing response".to_string()))?
-        } else {
-            let created = create_pairing_response(
-                offer,
-                &opened.recipient_public,
-                &opened.mlkem_public,
-                &opened.request_hash,
-                &self.keys.seed,
-            )?;
-            store
-                .claim_pairing_offer(
-                    &pairing_id_hex,
-                    &scope,
-                    offer.expires,
-                    &req_hash_hex,
-                    &URL_SAFE_NO_PAD.encode(&created),
-                )
-                .map_err(|err| SyncError::Serialization(err.to_string()))?;
-            created
-        };
+                .map_err(|_| SyncError::Serialization("corrupt saved pairing response".to_string()));
+        }
+        let created = create_pairing_response(
+            offer,
+            recipient_public,
+            mlkem_public,
+            request_hash,
+            &self.keys.chain,
+        )?;
+        store
+            .claim_pairing_offer(
+                &pairing_id_hex,
+                &scope,
+                offer.expires,
+                &req_hash_hex,
+                &URL_SAFE_NO_PAD.encode(&created),
+            )
+            .map_err(|err| SyncError::Serialization(err.to_string()))?;
+        Ok(created)
+    }
 
+    async fn post_claimed_response(
+        &self,
+        offer: &PairingOffer,
+        response: &[u8],
+    ) -> Result<(), SyncError> {
         if now_unix_seconds() >= offer.expires {
             return Err(SyncError::Crypto(CryptoError::PairingExpired));
         }
         self.client
-            .post_pairing_response(&pairing_id_hex, &response)
+            .post_pairing_response(&hex::encode(offer.keys.pairing_id), response)
             .await?;
-        Ok(Some(opened.request_hash))
+        Ok(())
     }
 
     /// Polls the `devices` collection until another device publishes a verified record carrying `request_hash`.
@@ -538,11 +642,10 @@ impl SyncSession {
         let ct = URL_SAFE_NO_PAD
             .decode(&record.ciphertext)
             .map_err(|_| SyncError::NoAccountForRecoveryKey)?;
-        let plain = open_record(
+        let plain = open_record_for_account(
             &salt,
             &ct,
-            &self.keys.account_id,
-            &self.keys.data_key,
+            &self.keys,
             "account",
             &FIXED_RECORD_ID,
         )
@@ -1001,49 +1104,39 @@ impl SyncSession {
         let id_bytes = decode_hex_id(&initial_snippet.id)?;
         let scope = self.account_scope();
         let mut working = initial_snippet.clone();
+        let collection = working.kind.collection();
         let mut base_position = working.remote_position;
 
         for _ in 0..CONFLICT_RETRIES {
-            let wire = if working.deleted {
-                SnippetWire {
-                    created_at: working.created_at_ms,
-                    name: SnippetFieldWire {
-                        value: String::new(),
-                        changed_at: working.title_changed_at_ms,
-                    },
-                    keyword: SnippetFieldWire {
-                        value: None,
-                        changed_at: working.keyword_changed_at_ms,
-                    },
-                    text: SnippetFieldWire {
-                        value: String::new(),
-                        changed_at: working.content_changed_at_ms,
-                    },
-                    deleted: SnippetFieldWire {
-                        value: true,
-                        changed_at: working.deleted_changed_at_ms,
-                    },
-                }
-            } else {
-                SnippetWire {
-                    created_at: working.created_at_ms,
-                    name: SnippetFieldWire {
-                        value: working.title.clone(),
-                        changed_at: working.title_changed_at_ms,
-                    },
-                    keyword: SnippetFieldWire {
-                        value: working.keyword.clone().filter(|k| !k.is_empty()),
-                        changed_at: working.keyword_changed_at_ms,
-                    },
-                    text: SnippetFieldWire {
-                        value: working.content.clone(),
-                        changed_at: working.content_changed_at_ms,
-                    },
-                    deleted: SnippetFieldWire {
-                        value: false,
-                        changed_at: working.deleted_changed_at_ms,
-                    },
-                }
+            let live = !working.deleted;
+            let content_field = SnippetFieldWire {
+                value: if live { working.content.clone() } else { String::new() },
+                changed_at: working.content_changed_at_ms,
+            };
+            let (text, address) = match working.kind {
+                SavedKind::Text => (Some(content_field), None),
+                SavedKind::Link => (None, Some(content_field)),
+            };
+            let wire = SnippetWire {
+                created_at: working.created_at_ms,
+                name: SnippetFieldWire {
+                    value: if live { working.title.clone() } else { String::new() },
+                    changed_at: working.title_changed_at_ms,
+                },
+                keyword: Some(SnippetFieldWire {
+                    value: working.keyword.clone().filter(|k| live && !k.is_empty()),
+                    changed_at: working.keyword_changed_at_ms,
+                }),
+                group: Some(SnippetFieldWire {
+                    value: working.group.clone().filter(|g| live && !g.is_empty()),
+                    changed_at: working.group_changed_at_ms,
+                }),
+                text,
+                address,
+                deleted: SnippetFieldWire {
+                    value: !live,
+                    changed_at: working.deleted_changed_at_ms,
+                },
             };
 
             let mut item_val = serde_json::to_value(&wire)
@@ -1065,7 +1158,7 @@ impl SyncSession {
                 &json,
                 &self.keys.account_id,
                 &self.keys.data_key,
-                "snippets",
+                collection,
                 &id_bytes,
             )?;
             if (sealed.ciphertext.len() as u64) > self.server_info.max_record_bytes {
@@ -1076,7 +1169,7 @@ impl SyncSession {
                 .client
                 .put_record(
                     &self.keys,
-                    "snippets",
+                    collection,
                     &working.id,
                     &sealed.write_salt,
                     sealed.ciphertext,
@@ -1459,9 +1552,16 @@ impl SyncSession {
         let mut snippets = Vec::new();
         let mut devices = Vec::new();
         let mut failed_retries = Vec::new();
+        let mut retention: Option<RemoteRetention> = None;
 
         for rec in &page.records {
             match rec.collection.as_str() {
+                SETTINGS_COLLECTION => match self.decode_settings_record(rec) {
+                    DecodeResult::Ready(remote) => retention = Some(remote),
+                    DecodeResult::Failed(reason) => {
+                        eprintln!("yank: settings record skipped: {reason}");
+                    }
+                },
                 "clips" => match self.decode_clip_record(rec).await {
                     DecodeResult::Ready(clip) => clips.push(clip),
                     DecodeResult::Failed(reason) => {
@@ -1473,7 +1573,7 @@ impl SyncSession {
                         });
                     }
                 },
-                "snippets" => match self.decode_snippet_record(rec) {
+                "snippets" | "quicklinks" => match self.decode_snippet_record(rec) {
                     DecodeResult::Ready(snippet) => snippets.push(snippet),
                     DecodeResult::Failed(reason) => {
                         failed_retries.push(SyncRetryRecord {
@@ -1501,6 +1601,7 @@ impl SyncSession {
 
         Ok(SyncPullOutcome {
             clips,
+            retention,
             snippets,
             devices,
             failed_retries,
@@ -1569,7 +1670,7 @@ impl SyncSession {
                         });
                     }
                 },
-                "snippets" => match self.decode_snippet_record(&rec) {
+                "snippets" | "quicklinks" => match self.decode_snippet_record(&rec) {
                     DecodeResult::Ready(snippet) => {
                         snippets.push(snippet);
                         resolved.push((retry.collection.clone(), retry.id.clone()));
@@ -1687,11 +1788,10 @@ impl SyncSession {
             Ok(bytes) => bytes,
             Err(err) => return DecodeResult::Failed(format!("invalid ciphertext encoding: {err}")),
         };
-        let plain = match open_record(
+        let plain = match open_record_for_account(
             &salt,
             &ct,
-            &self.keys.account_id,
-            &self.keys.data_key,
+            &self.keys,
             &rec.collection,
             &id_bytes,
         ) {
@@ -1828,11 +1928,10 @@ impl SyncSession {
             Ok(bytes) => bytes,
             Err(err) => return DecodeResult::Failed(format!("invalid ciphertext encoding: {err}")),
         };
-        let plain = match open_record(
+        let plain = match open_record_for_account(
             &salt,
             &ct,
-            &self.keys.account_id,
-            &self.keys.data_key,
+            &self.keys,
             &rec.collection,
             &id_bytes,
         ) {
@@ -1846,27 +1945,49 @@ impl SyncSession {
         if envelope.v != PROTOCOL_VERSION || !envelope.files.is_empty() {
             return DecodeResult::Failed("invalid snippet envelope".to_string());
         }
+        let Some(kind) = SavedKind::of_collection(&rec.collection) else {
+            return DecodeResult::Failed("not a Saved collection".to_string());
+        };
         let extras = extract_snippet_extras(&envelope.item);
         let wire = match serde_json::from_value::<SnippetWire>(envelope.item) {
             Ok(w) => w,
             Err(err) => return DecodeResult::Failed(format!("invalid snippet JSON: {err}")),
         };
+        let content = match kind {
+            SavedKind::Text => wire.text,
+            SavedKind::Link => wire.address,
+        };
+        let Some(content) = content else {
+            return DecodeResult::Failed("saved item has no content".to_string());
+        };
+        let keyword = wire.keyword.unwrap_or(SnippetFieldWire {
+            value: None,
+            changed_at: 0,
+        });
+        let group = wire.group.unwrap_or(SnippetFieldWire {
+            value: None,
+            changed_at: 0,
+        });
         if wire.deleted.value
             && (!wire.name.value.is_empty()
-                || wire.keyword.value.is_some()
-                || !wire.text.value.is_empty())
+                || keyword.value.is_some()
+                || group.value.is_some()
+                || !content.value.is_empty())
         {
             return DecodeResult::Failed("deleted snippet retained content".to_string());
         }
         DecodeResult::Ready(SnippetItem {
             id: rec.id.clone(),
+            kind,
             created_at_ms: wire.created_at,
             title: wire.name.value,
             title_changed_at_ms: wire.name.changed_at,
-            keyword: wire.keyword.value.filter(|k| !k.is_empty()),
-            keyword_changed_at_ms: wire.keyword.changed_at,
-            content: wire.text.value,
-            content_changed_at_ms: wire.text.changed_at,
+            keyword: keyword.value.filter(|k| !k.is_empty()),
+            keyword_changed_at_ms: keyword.changed_at,
+            group: group.value.filter(|g| !g.is_empty()),
+            group_changed_at_ms: group.changed_at,
+            content: content.value,
+            content_changed_at_ms: content.changed_at,
             deleted: wire.deleted.value,
             deleted_changed_at_ms: wire.deleted.changed_at,
             remote_position: Some(rec.position),
@@ -1876,15 +1997,186 @@ impl SyncSession {
         })
     }
 
+    fn decode_settings_record(&self, rec: &RemoteRecord) -> DecodeResult<RemoteRetention> {
+        let id_bytes = match decode_hex_id(&rec.id) {
+            Ok(id) => id,
+            Err(err) => return DecodeResult::Failed(format!("invalid settings id: {err}")),
+        };
+        let salt = match decode_fixed_b64::<KEY_SIZE>(&rec.salt) {
+            Ok(s) => s,
+            Err(err) => return DecodeResult::Failed(format!("invalid record salt: {err}")),
+        };
+        let ct = match URL_SAFE_NO_PAD.decode(&rec.ciphertext) {
+            Ok(bytes) => bytes,
+            Err(err) => return DecodeResult::Failed(format!("invalid ciphertext encoding: {err}")),
+        };
+        let plain = match open_record_for_account(
+            &salt,
+            &ct,
+            &self.keys,
+            &rec.collection,
+            &id_bytes,
+        ) {
+            Ok(p) => p,
+            Err(err) => return DecodeResult::Failed(format!("settings decrypt failed: {err}")),
+        };
+        let envelope = match serde_json::from_slice::<RecordEnvelope>(&plain) {
+            Ok(env) => env,
+            Err(err) => return DecodeResult::Failed(format!("invalid envelope JSON: {err}")),
+        };
+        if envelope.v != PROTOCOL_VERSION || !envelope.files.is_empty() {
+            return DecodeResult::Failed("invalid settings envelope".to_string());
+        }
+        let json = match serde_json::to_string(&envelope.item) {
+            Ok(json) => json,
+            Err(err) => return DecodeResult::Failed(format!("invalid settings JSON: {err}")),
+        };
+        let wire = match serde_json::from_value::<SettingsWire>(envelope.item) {
+            Ok(w) => w,
+            Err(err) => return DecodeResult::Failed(format!("invalid settings JSON: {err}")),
+        };
+        let minutes = match (wire.retention_days, wire.retention_minutes) {
+            (Some(days), _) if days < 0 => None,
+            (Some(days), Some(minutes))
+                if minutes >= 0 && (minutes + MINUTES_PER_DAY - 1) / MINUTES_PER_DAY == days =>
+            {
+                Some(minutes)
+            }
+            (Some(days), _) => days.checked_mul(MINUTES_PER_DAY),
+            (None, _) => None,
+        };
+        let days = minutes
+            .filter(|_| KNOWN_HISTORY_LIMITS.contains(&wire.history_limit))
+            .map(|m| RetentionDays::from_minutes(m).days());
+        DecodeResult::Ready(RemoteRetention {
+            json,
+            position: rec.position,
+            updated_at: wire.updated_at,
+            days,
+        })
+    }
+
+    /// Publishes the "Keep clips for" choice when it was made here after the record the server holds.
+    pub async fn upload_settings(&self, db_path: &Path) -> Result<bool, SyncError> {
+        let scope = self.account_scope();
+        let open = || Storage::open(db_path).map_err(|err| SyncError::Serialization(err.to_string()));
+        let (days, chosen_at) = open()?.keep_for_state();
+        let Some(days) = days.filter(|_| chosen_at > 0) else {
+            return Ok(false);
+        };
+        let mut ignore_stored_position = false;
+
+        for _ in 0..CONFLICT_RETRIES {
+            let remote = open()?.remote_keep_for(&scope);
+            let remote_item = remote
+                .as_ref()
+                .and_then(|(json, _)| serde_json::from_str::<serde_json::Value>(json).ok());
+            let remote_stamp = remote_item
+                .as_ref()
+                .and_then(|item| item.get("updatedAt"))
+                .and_then(serde_json::Value::as_i64);
+            if remote_stamp.is_some_and(|stamp| stamp >= chosen_at) {
+                return Ok(false);
+            }
+            let base_position = remote
+                .as_ref()
+                .map(|(_, position)| *position)
+                .filter(|position| *position > 0 && !ignore_stored_position);
+
+            let wire = SettingsWire {
+                history_limit: PUBLISHED_HISTORY_LIMIT,
+                retention_minutes: Some(i64::from(days) * MINUTES_PER_DAY),
+                retention_days: Some(i64::from(days)),
+                updated_at: chosen_at,
+            };
+            let mut item_val = serde_json::to_value(&wire)
+                .map_err(|err| SyncError::Serialization(err.to_string()))?;
+            if let Some(serde_json::Value::Object(previous)) = &remote_item {
+                let extras: serde_json::Map<String, serde_json::Value> = previous
+                    .iter()
+                    .filter(|(key, _)| !SETTINGS_KNOWN_KEYS.contains(&key.as_str()))
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect();
+                merge_json_extras(&mut item_val, &extras);
+            }
+            let item_json = serde_json::to_string(&item_val)
+                .map_err(|err| SyncError::Serialization(err.to_string()))?;
+            let envelope = RecordEnvelope {
+                v: PROTOCOL_VERSION,
+                files: BTreeMap::new(),
+                item: item_val,
+            };
+            let json = serde_json::to_vec(&envelope)
+                .map_err(|err| SyncError::Serialization(err.to_string()))?;
+            let sealed = seal_record(
+                &json,
+                &self.keys.account_id,
+                &self.keys.data_key,
+                SETTINGS_COLLECTION,
+                &FIXED_RECORD_ID,
+            )?;
+            if (sealed.ciphertext.len() as u64) > self.server_info.max_record_bytes {
+                return Err(SyncError::RecordTooLarge);
+            }
+
+            match self
+                .client
+                .put_record(
+                    &self.keys,
+                    SETTINGS_COLLECTION,
+                    FIXED_RECORD_ID_HEX,
+                    &sealed.write_salt,
+                    sealed.ciphertext,
+                    base_position,
+                )
+                .await
+            {
+                Ok(position) => {
+                    open()?
+                        .store_remote_keep_for(&scope, &item_json, position, None)
+                        .map_err(|err| SyncError::Serialization(err.to_string()))?;
+                    return Ok(true);
+                }
+                Err(SyncApiError::Status {
+                    status: 412,
+                    conflict_record,
+                    ..
+                }) => {
+                    let Some(current) = conflict_record else {
+                        ignore_stored_position = true;
+                        continue;
+                    };
+                    match self.decode_settings_record(&current) {
+                        DecodeResult::Ready(remote) => {
+                            open()?
+                                .store_remote_keep_for(
+                                    &scope,
+                                    &remote.json,
+                                    remote.position,
+                                    remote.days.map(|days| (days, remote.updated_at)),
+                                )
+                                .map_err(|err| SyncError::Serialization(err.to_string()))?;
+                        }
+                        DecodeResult::Failed(reason) => return Err(SyncError::Serialization(reason)),
+                    }
+                }
+                Err(err) => return Err(SyncError::Api(err)),
+            }
+        }
+
+        Err(SyncError::Serialization(
+            "too many version conflicts while uploading settings".to_string(),
+        ))
+    }
+
     fn decode_device_wire(&self, rec: &RemoteRecord) -> Option<DeviceRecordWire> {
         let id_bytes = decode_hex_id(&rec.id).ok()?;
         let salt = decode_fixed_b64::<KEY_SIZE>(&rec.salt).ok()?;
         let ct = URL_SAFE_NO_PAD.decode(&rec.ciphertext).ok()?;
-        let plain = open_record(
+        let plain = open_record_for_account(
             &salt,
             &ct,
-            &self.keys.account_id,
-            &self.keys.data_key,
+            &self.keys,
             &rec.collection,
             &id_bytes,
         )
@@ -2294,7 +2586,7 @@ fn extract_clip_extras(
 fn extract_snippet_extras(
     item: &serde_json::Value,
 ) -> Option<serde_json::Map<String, serde_json::Value>> {
-    const KNOWN: &[&str] = &["createdAt", "name", "keyword", "text", "deleted"];
+    const KNOWN: &[&str] = &["createdAt", "name", "keyword", "group", "text", "address", "deleted"];
     let obj = item.as_object()?;
     let mut extras = serde_json::Map::new();
     for (k, v) in obj {

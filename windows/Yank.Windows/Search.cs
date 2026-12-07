@@ -24,6 +24,20 @@ internal static class SavedText
 
     public static bool HasQueryBlank(string body) => body.Contains(QueryBlank, StringComparison.Ordinal);
 
+    /// A link is one word with a scheme and "://" that forms an address. Anything else is text.
+    public static SavedKind KindOf(string content)
+    {
+        var trimmed = content.Trim();
+        var isAddress = trimmed.Contains("://", StringComparison.Ordinal)
+            && !trimmed.Any(char.IsWhiteSpace)
+            && Uri.TryCreate(trimmed.Replace(QueryBlank, "query", StringComparison.Ordinal), UriKind.Absolute, out _);
+        return isAddress ? SavedKind.Link : SavedKind.Text;
+    }
+
+    /// A link always opens. Text items written before links existed that hold a web address with a blank open too.
+    public static bool Opens(SnippetRecord item) =>
+        item.Kind == SavedKind.Link || (HasQueryBlank(item.Body) && IsWebAddress(item.Body));
+
     public static bool IsWebAddress(string text) =>
         text.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || text.StartsWith("http://", StringComparison.OrdinalIgnoreCase);
 
@@ -283,18 +297,17 @@ internal static class PanelSearch
     private static Entry FromSnippet(Library library, SnippetRecord snippet, string argument)
     {
         var usage = Use(library, "snippet:" + snippet.Id);
-        var blank = SavedText.HasQueryBlank(snippet.Body);
         return new Entry
         {
             Id = "snippet:" + snippet.Id,
             Kind = EntryKind.Snippet,
             Group = ResultGroup.Snippets,
             Title = argument.Length > 0 ? SavedText.Fill(snippet.Name, argument, forAddress: false) : snippet.Name,
-            Icon = blank && SavedText.IsWebAddress(snippet.Body) ? RowIcon.Globe : RowIcon.Text,
+            Icon = SavedText.Opens(snippet) ? RowIcon.Globe : RowIcon.Text,
             Keyword = string.IsNullOrEmpty(snippet.Keyword) ? "" : ";" + snippet.Keyword,
             Argument = argument,
             Payload = snippet.Id,
-            Keywords = [snippet.Keyword, snippet.Body],
+            Keywords = [snippet.Keyword, snippet.Group, snippet.Body],
             Usage = usage?.Weight ?? 0,
             LastUsed = usage?.LastUsed ?? 0,
         };

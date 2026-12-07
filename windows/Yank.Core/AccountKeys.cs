@@ -11,44 +11,81 @@ namespace Yank.Core;
 
 public sealed class AccountKeys
 {
-    public required byte[] Seed { get; init; }
+    public const int MaxChainKeys = 16;
+
+    public required byte[] Chain { get; init; }
     public required byte[] AccountId { get; init; }
     public required byte[] AuthorityKey { get; init; }
     public required byte[] AuthorityPublic { get; init; }
-    public required byte[] DataKey { get; init; }
+
+    /// <summary>The data key of every key in the chain, by position, oldest first. The last one seals records.</summary>
+    public required IReadOnlyList<byte[]> DataKeys { get; init; }
     public required byte[] PushKey { get; init; }
     public required byte[] InboxScalar { get; init; }
     public required byte[] InboxPublic { get; init; }
     public required byte[] XWingSeed { get; init; }
-    public required string RecoveryKey { get; init; }
 
-    public static AccountKeys FromSeed(ReadOnlySpan<byte> seed)
+    public int KeyCount => DataKeys.Count;
+    public byte[] DataKey => DataKeys[^1];
+
+    public static bool IsChainSize(int length) =>
+        length >= SyncCrypto.SeedSize && length <= SyncCrypto.SeedSize * MaxChainKeys && length % SyncCrypto.SeedSize == 0;
+
+    /// <summary>How many keys the chain of an epoch holds: all of them up to 16, then the first key and the newest 15.</summary>
+    public static int KeysInChain(int epoch) => Math.Min(epoch + 1, MaxChainKeys);
+
+    /// <summary>The key at one position of a chain.</summary>
+    public static byte[] KeyOf(ReadOnlySpan<byte> chain, int position) =>
+        chain.Slice(position * SyncCrypto.SeedSize, SyncCrypto.SeedSize).ToArray();
+
+    /// <summary>The chain after one more rotation. A full chain keeps its first key and drops the one after it.</summary>
+    public static byte[] ChainAfter(ReadOnlySpan<byte> chain, ReadOnlySpan<byte> newKey)
     {
-        if (seed.Length != SyncCrypto.SeedSize)
+        if (!IsChainSize(chain.Length) || newKey.Length != SyncCrypto.SeedSize)
         {
-            throw new ArgumentException("An account seed is 20 bytes.", nameof(seed));
+            throw new ArgumentException("The key chain or the new key has the wrong length.");
         }
 
-        var seedBytes = seed.ToArray();
-        var prk = SyncCrypto.Extract(SyncCrypto.Label("seed"), seedBytes);
-        var accountId = SyncCrypto.Expand(prk, SyncCrypto.Frame(SyncCrypto.Label("account-id")), SyncCrypto.IdSize);
-        var authority = SyncCrypto.Expand(prk, SyncCrypto.Frame(SyncCrypto.Label("authority-key")), SyncCrypto.KeySize);
-        var dataKey = SyncCrypto.Expand(prk, SyncCrypto.Frame(SyncCrypto.Label("data-key")), SyncCrypto.KeySize);
-        var pushKey = SyncCrypto.Expand(prk, SyncCrypto.Frame(SyncCrypto.Label("push-key")), SyncCrypto.KeySize);
-        var inbox = SyncCrypto.Expand(prk, SyncCrypto.Frame(SyncCrypto.Label("inbox-key")), SyncCrypto.KeySize);
-        var xwingSeed = SyncCrypto.Expand(prk, SyncCrypto.Frame(SyncCrypto.Label("inbox-xwing-seed")), SyncCrypto.KeySize);
+        return chain.Length < SyncCrypto.SeedSize * MaxChainKeys
+            ? SyncCrypto.Concat(chain.ToArray(), newKey.ToArray())
+            : SyncCrypto.Concat(chain[..SyncCrypto.SeedSize].ToArray(), chain[(SyncCrypto.SeedSize * 2)..].ToArray(), newKey.ToArray());
+    }
+
+    /// <summary>
+    /// The account id, push key, inbox key and X-Wing seed come from the first key; the authority key and the
+    /// data key of the newest epoch come from the last. A stored 20-byte seed is a chain of one key.
+    /// </summary>
+    public static AccountKeys FromChain(ReadOnlySpan<byte> chain)
+    {
+        if (!IsChainSize(chain.Length))
+        {
+            throw new ArgumentException("An account key chain is 20 to 320 bytes in steps of 20.", nameof(chain));
+        }
+
+        var chainBytes = chain.ToArray();
+        var keyCount = chainBytes.Length / SyncCrypto.SeedSize;
+        var first = SyncCrypto.Extract(SyncCrypto.Label("seed"), KeyOf(chainBytes, 0));
+        var last = SyncCrypto.Extract(SyncCrypto.Label("seed"), KeyOf(chainBytes, keyCount - 1));
+        var dataKeys = new List<byte[]>(keyCount);
+        for (var position = 0; position < keyCount; position++)
+        {
+            var epochPrk = SyncCrypto.Extract(SyncCrypto.Label("seed"), KeyOf(chainBytes, position));
+            dataKeys.Add(SyncCrypto.Expand(epochPrk, SyncCrypto.Frame(SyncCrypto.Label("data-key")), SyncCrypto.KeySize));
+        }
+
+        var authority = SyncCrypto.Expand(last, SyncCrypto.Frame(SyncCrypto.Label("authority-key")), SyncCrypto.KeySize);
+        var inbox = SyncCrypto.Expand(first, SyncCrypto.Frame(SyncCrypto.Label("inbox-key")), SyncCrypto.KeySize);
         return new AccountKeys
         {
-            Seed = seedBytes,
-            AccountId = accountId,
+            Chain = chainBytes,
+            AccountId = SyncCrypto.Expand(first, SyncCrypto.Frame(SyncCrypto.Label("account-id")), SyncCrypto.IdSize),
             AuthorityKey = authority,
             AuthorityPublic = SyncCrypto.X25519Public(authority),
-            DataKey = dataKey,
-            PushKey = pushKey,
+            DataKeys = dataKeys,
+            PushKey = SyncCrypto.Expand(first, SyncCrypto.Frame(SyncCrypto.Label("push-key")), SyncCrypto.KeySize),
             InboxScalar = inbox,
             InboxPublic = SyncCrypto.X25519Public(inbox),
-            XWingSeed = xwingSeed,
-            RecoveryKey = FormatRecovery(seedBytes),
+            XWingSeed = SyncCrypto.Expand(first, SyncCrypto.Frame(SyncCrypto.Label("inbox-xwing-seed")), SyncCrypto.KeySize),
         };
     }
 
@@ -60,7 +97,11 @@ public sealed class AccountKeys
         return SyncCrypto.Concat([SyncCrypto.Version], InboxPublic, length, xwing, new byte[2]);
     }
 
-    public byte[] AuthorityProof(ReadOnlySpan<byte> serverPublic, ReadOnlySpan<byte> challengeId, ReadOnlySpan<byte> jkt, string serverAddress)
+    public byte[] AuthorityProof(ReadOnlySpan<byte> serverPublic, ReadOnlySpan<byte> challengeId, ReadOnlySpan<byte> jkt, string serverAddress) =>
+        AuthorityProofFor(AuthorityKey, AccountId, serverPublic, challengeId, jkt, serverAddress);
+
+    /// <summary>The proof of holding an authority key; the recovery key signs in with its own authority key.</summary>
+    public static byte[] AuthorityProofFor(ReadOnlySpan<byte> authorityKey, ReadOnlySpan<byte> accountId, ReadOnlySpan<byte> serverPublic, ReadOnlySpan<byte> challengeId, ReadOnlySpan<byte> jkt, string serverAddress)
     {
         if (serverPublic.Length != SyncCrypto.KeySize || challengeId.Length != SyncCrypto.IdSize || jkt.Length != SyncCrypto.KeySize)
         {
@@ -72,51 +113,19 @@ public sealed class AccountKeys
             throw new ArgumentException("The authority proof needs the server address.", nameof(serverAddress));
         }
 
-        var shared = SyncCrypto.X25519Agree(AuthorityKey, serverPublic);
+        var shared = SyncCrypto.X25519Agree(authorityKey, serverPublic);
         var prk = SyncCrypto.Extract(Encoding.ASCII.GetBytes("yank-sync/1/authority-proof"), shared);
         var proofKey = SyncCrypto.Expand(prk, SyncCrypto.Frame(SyncCrypto.Label("authority-proof-key")), SyncCrypto.KeySize);
         var message = SyncCrypto.Frame(
             SyncCrypto.Label("authority-proof"),
-            AccountId,
+            accountId.ToArray(),
             challengeId.ToArray(),
             jkt.ToArray(),
             Encoding.ASCII.GetBytes(serverAddress));
         return HMACSHA256.HashData(proofKey, message);
     }
 
-    public static AccountKeys CreateNew() => FromSeed(SyncCrypto.Random(SyncCrypto.SeedSize));
-
-    public static AccountKeys FromRecoveryKey(string text)
-    {
-        var bits = SyncCrypto.CharsToBits(text);
-        if (bits.Length < SyncCrypto.SeedSize)
-        {
-            throw new FormatException("That recovery key is too short.");
-        }
-
-        var seed = bits[..SyncCrypto.SeedSize];
-        var keys = FromSeed(seed);
-        if (!string.Equals(Normalize(keys.RecoveryKey), Normalize(text), StringComparison.Ordinal))
-        {
-            throw new FormatException("That recovery key does not match its check characters.");
-        }
-
-        return keys;
-    }
-
-    public static string FormatRecovery(ReadOnlySpan<byte> seed)
-    {
-        var check = SyncCrypto.Sha256(SyncCrypto.Frame(SyncCrypto.Label("recovery-check"), seed.ToArray()));
-        return SyncCrypto.Group4(SyncCrypto.BitsToChars(seed, 32) + SyncCrypto.BitsToChars(check, 4));
-    }
-
-    private static string Normalize(string text) => text
-        .Replace("-", "", StringComparison.Ordinal)
-        .Replace(" ", "", StringComparison.Ordinal)
-        .ToUpperInvariant()
-        .Replace('O', '0')
-        .Replace('I', '1')
-        .Replace('L', '1');
+    public static AccountKeys CreateNew() => FromChain(SyncCrypto.Random(SyncCrypto.SeedSize));
 }
 
 public static class ServerAddress

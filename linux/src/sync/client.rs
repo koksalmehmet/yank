@@ -2,10 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use crate::sync::crypto::{
-    AccountKeys, CryptoError, DeviceSigningKey, ID_SIZE, KEY_SIZE, authority_proof, dpop_proof,
-    normalize_server_address,
+    AccountKeys, CryptoError, DEVICE_LABEL_MAX_BYTES, DeviceSigningKey, ID_SIZE, KEY_SIZE,
+    authority_proof, dpop_proof, normalize_server_address,
 };
-use crate::sync::models::{ChangePage, InboxPage, RecordIndexPage, RemoteRecord, ServerInfo};
+use crate::sync::models::{
+    ApproveDeviceBody, ChangePage, InboxPage, RecordIndexPage, RemoteRecord, ServerDeviceList,
+    ServerInfo, ServerSelfWrap, WrapKeyBody,
+};
 use crate::sync::secret_store::{self, SecretStoreError, StoredGrant};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
@@ -25,8 +28,8 @@ const CONNECT_TIMEOUT_SECONDS: u64 = 10;
 const REFRESH_WINDOW_SECONDS: u64 = 30;
 const MAX_RETRY_AFTER_SECONDS: u64 = 60;
 const MAX_EXPIRES_IN_SECONDS: i64 = 86_400;
-const DEVICE_LABEL_MAX_BYTES: usize = 64;
 const FORM_CONTENT_TYPE: &str = "application/x-www-form-urlencoded";
+const DEVICE_NOT_APPROVED_CODE: &str = "device-not-approved";
 const AUTHORITY_GRANT: &str = "urn:yank:params:oauth:grant-type:authority";
 
 #[derive(Debug, Clone)]
@@ -148,6 +151,9 @@ impl fmt::Display for SyncApiError {
                 successor: Some(next),
                 ..
             } => write!(f, "account moved to {next} — pair this device again"),
+            Self::Status { status: 403, code, .. } if code == DEVICE_NOT_APPROVED_CODE => {
+                f.write_str("This computer isn't approved yet. Approve it on a device you already use.")
+            }
             Self::Status { status, code, .. } => write!(f, "server returned {status} ({code})"),
             Self::Decode(msg) => write!(f, "invalid server response: {msg}"),
             Self::Unreachable => f.write_str("could not reach server"),
@@ -484,6 +490,70 @@ impl SyncClient {
             )
             .await?;
         parse_json(&raw)
+    }
+
+    pub async fn list_devices(&self, keys: &AccountKeys) -> Result<ServerDeviceList, SyncApiError> {
+        let raw = self
+            .account_request(Method::GET, keys, "/v1/devices", None, Vec::new(), None)
+            .await?;
+        parse_json(&raw)
+    }
+
+    /// Registers this device's wrap key, so a later key change can be sealed to it.
+    pub async fn set_wrap_key(
+        &self,
+        keys: &AccountKeys,
+        body: &WrapKeyBody,
+    ) -> Result<(), SyncApiError> {
+        self.send_json(Method::POST, keys, "/v1/devices/wrap-key", body).await
+    }
+
+    /// Approves a device that has just paired, with the wrap key and mac that the hello carried.
+    pub async fn approve_device(
+        &self,
+        keys: &AccountKeys,
+        body: &ApproveDeviceBody,
+    ) -> Result<(), SyncApiError> {
+        self.send_json(Method::POST, keys, "/v1/devices/approve", body).await
+    }
+
+    /// The new key chain a rotation sealed for this device, or None when none is waiting.
+    pub async fn fetch_self_wrap(&self, keys: &AccountKeys) -> Result<Option<ServerSelfWrap>, SyncApiError> {
+        let raw = self
+            .account_request(Method::GET, keys, "/v1/devices/self/wrap", None, Vec::new(), None)
+            .await?;
+        if raw.status == 404 && !is_html_response(&raw) {
+            return Ok(None);
+        }
+        parse_json(&raw).map(Some)
+    }
+
+    pub async fn acknowledge_self_wrap(&self, keys: &AccountKeys) -> Result<(), SyncApiError> {
+        let raw = self
+            .account_request(Method::DELETE, keys, "/v1/devices/self/wrap", None, Vec::new(), None)
+            .await?;
+        ensure_success(&raw)
+    }
+
+    async fn send_json(
+        &self,
+        method: Method,
+        keys: &AccountKeys,
+        path: &str,
+        payload: &impl serde::Serialize,
+    ) -> Result<(), SyncApiError> {
+        let body = serde_json::to_vec(payload).map_err(|err| SyncApiError::Decode(err.to_string()))?;
+        let raw = self
+            .account_request(
+                method,
+                keys,
+                path,
+                None,
+                vec![("Content-Type", "application/json".to_string())],
+                Some(body),
+            )
+            .await?;
+        ensure_success(&raw)
     }
 
     pub async fn put_file(
@@ -1216,8 +1286,13 @@ impl SyncClient {
     }
 
     async fn thumbprint_hex(&self) -> Result<String, SyncApiError> {
+        Ok(hex::encode(self.device_thumbprint().await?))
+    }
+
+    /// The SHA-256 thumbprint of this device's DPoP key, which the server names the device by.
+    pub async fn device_thumbprint(&self) -> Result<[u8; KEY_SIZE], SyncApiError> {
         let key = self.device_key().await?;
-        Ok(hex::encode(key.thumbprint().map_err(crypto_err)?))
+        key.thumbprint().map_err(crypto_err)
     }
 
     fn remembered_label(&self) -> Result<String, SyncApiError> {
@@ -1355,7 +1430,7 @@ fn is_yank_auth_error(raw: &RawResponse, code: &str) -> bool {
     }
     match raw.status {
         401 => matches!(code, "unauthorized" | "invalid_dpop_proof" | "oidc-required"),
-        403 => code == "forbidden",
+        403 => code == "forbidden" || code == DEVICE_NOT_APPROVED_CODE,
         _ => false,
     }
 }
@@ -1485,7 +1560,8 @@ fn valid_device_name(name: &str) -> bool {
         && name.chars().all(|ch| ch >= ' ' && ch != '\u{7f}')
 }
 
-fn device_label(raw: &str) -> String {
+/// The name this device goes by on the server: printable, at most 64 bytes.
+pub fn device_label(raw: &str) -> String {
     let cleaned: String = raw
         .trim()
         .chars()

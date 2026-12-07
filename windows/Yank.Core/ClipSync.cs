@@ -12,11 +12,15 @@ public static class ClipSync
 {
     public const string Clips = "clips";
     public const string Snippets = "snippets";
+    public const string Quicklinks = "quicklinks";
+    public const string Settings = "settings";
     public const string Devices = "devices";
     public const string Account = "account";
     public static readonly byte[] FixedId = new byte[SyncCrypto.IdSize];
 
     public static string AccountMarker() => "{\"v\":1}";
+
+    public static string CollectionOf(SavedKind kind) => kind == SavedKind.Link ? Quicklinks : Snippets;
 
     public static void VerifyMarkerRecord(StoredRecord record, AccountKeys keys)
     {
@@ -25,7 +29,7 @@ public static class ClipSync
             throw new FormatException("The account marker record is invalid.");
         }
 
-        var json = Sealing.OpenRecord(keys.DataKey, keys.AccountId, Account, FixedId, record.Salt, record.Ciphertext);
+        var json = Sealing.OpenRecord(keys, Account, FixedId, record.Salt, record.Ciphertext);
         var node = JsonNode.Parse(json) as JsonObject ?? throw new FormatException("The account marker is empty.");
         var version = node["v"]?.GetValue<int>() ?? throw new FormatException("The account marker is missing its version.");
         if (version != SyncCrypto.Version)
@@ -650,7 +654,7 @@ public static class ClipWire
 
 public static class SnippetWire
 {
-    private static readonly HashSet<string> KnownSnippetKeys = ["createdAt", "name", "keyword", "text", "deleted"];
+    private static readonly HashSet<string> KnownSnippetKeys = ["createdAt", "name", "keyword", "group", "text", "address", "deleted"];
     private static readonly HashSet<string> KnownFieldKeys = ["value", "changedAt"];
 
     public static JsonObject EncodeItem(SnippetRecord snippet)
@@ -658,6 +662,8 @@ public static class SnippetWire
         var nameValue = snippet.Deleted ? "" : snippet.Name;
         var textValue = snippet.Deleted ? "" : snippet.Body;
         JsonNode? keywordValue = snippet.Deleted || string.IsNullOrEmpty(snippet.Keyword) ? null : JsonValue.Create(snippet.Keyword);
+        JsonNode? groupValue = snippet.Deleted || string.IsNullOrEmpty(snippet.Group) ? null : JsonValue.Create(snippet.Group);
+        var contentKey = snippet.Kind == SavedKind.Link ? "address" : "text";
 
         var root = new JsonObject
         {
@@ -672,7 +678,12 @@ public static class SnippetWire
                 ["changedAt"] = snippet.KeywordChangedAt,
                 ["value"] = keywordValue,
             },
-            ["text"] = new JsonObject
+            ["group"] = new JsonObject
+            {
+                ["changedAt"] = snippet.GroupChangedAt,
+                ["value"] = groupValue,
+            },
+            [contentKey] = new JsonObject
             {
                 ["changedAt"] = snippet.TextChangedAt,
                 ["value"] = textValue,
@@ -692,7 +703,7 @@ public static class SnippetWire
         return root;
     }
 
-    public static SnippetRecord DecodeItem(string idHex, JsonObject itemObj, IReadOnlyDictionary<string, SyncFileDescriptor> files)
+    public static SnippetRecord DecodeItem(string idHex, JsonObject itemObj, IReadOnlyDictionary<string, SyncFileDescriptor> files, SavedKind kind)
     {
         if (files.Count != 0)
         {
@@ -702,10 +713,11 @@ public static class SnippetWire
         var createdAt = itemObj["createdAt"]?.GetValue<long>() ?? throw new FormatException("Snippet is missing createdAt.");
         var (name, nameAt) = ReadStringField(itemObj, "name");
         var (keyword, keywordAt) = ReadOptionalStringField(itemObj, "keyword");
-        var (text, textAt) = ReadStringField(itemObj, "text");
+        var (group, groupAt) = ReadOptionalStringField(itemObj, "group");
+        var (text, textAt) = ReadStringField(itemObj, kind == SavedKind.Link ? "address" : "text");
         var (deleted, deletedAt) = ReadBoolField(itemObj, "deleted");
 
-        if (deleted && (name.Length > 0 || keyword.Length > 0 || text.Length > 0))
+        if (deleted && (name.Length > 0 || keyword.Length > 0 || group.Length > 0 || text.Length > 0))
         {
             throw new FormatException("A deleted snippet must clear its content.");
         }
@@ -713,6 +725,7 @@ public static class SnippetWire
         return new SnippetRecord
         {
             Id = idHex,
+            Kind = kind,
             CreatedAt = createdAt,
             Name = name,
             NameChangedAt = nameAt,
@@ -720,6 +733,8 @@ public static class SnippetWire
             TextChangedAt = textAt,
             Keyword = keyword,
             KeywordChangedAt = keywordAt,
+            Group = group,
+            GroupChangedAt = groupAt,
             Deleted = deleted,
             DeletedChangedAt = deletedAt,
             ExtrasJson = ExtractExtras(itemObj),
@@ -766,6 +781,7 @@ public static class SnippetWire
             merged.CreatedAt = createdAt;
             merged.NameChangedAt = Math.Max(local.NameChangedAt, remote.NameChangedAt);
             merged.KeywordChangedAt = Math.Max(local.KeywordChangedAt, remote.KeywordChangedAt);
+            merged.GroupChangedAt = Math.Max(local.GroupChangedAt, remote.GroupChangedAt);
             merged.TextChangedAt = Math.Max(local.TextChangedAt, remote.TextChangedAt);
             merged.ApplyTombstone(merged.DeletedChangedAt);
         }
@@ -773,10 +789,12 @@ public static class SnippetWire
         {
             var (name, nameAt) = MergeString(local.Name, local.NameChangedAt, remote.Name, remote.NameChangedAt);
             var (keyword, keywordAt) = MergeOptionalString(local.Keyword, local.KeywordChangedAt, remote.Keyword, remote.KeywordChangedAt);
+            var (group, groupAt) = MergeOptionalString(local.Group, local.GroupChangedAt, remote.Group, remote.GroupChangedAt);
             var (text, textAt) = MergeString(local.Body, local.TextChangedAt, remote.Body, remote.TextChangedAt);
             merged = new SnippetRecord
             {
                 Id = local.Id,
+                Kind = remote.Kind,
                 CreatedAt = createdAt,
                 Name = name,
                 NameChangedAt = nameAt,
@@ -784,6 +802,8 @@ public static class SnippetWire
                 TextChangedAt = textAt,
                 Keyword = keyword,
                 KeywordChangedAt = keywordAt,
+                Group = group,
+                GroupChangedAt = groupAt,
                 Deleted = false,
                 DeletedChangedAt = remote.DeletedChangedAt,
                 ExtrasJson = remote.ExtrasJson ?? local.ExtrasJson,
@@ -805,7 +825,12 @@ public static class SnippetWire
 
     private static (string Value, long ChangedAt) ReadOptionalStringField(JsonObject obj, string key)
     {
-        var field = obj[key] as JsonObject ?? throw new FormatException("Snippet is missing " + key + ".");
+        if (obj[key] is null)
+        {
+            return ("", 0);
+        }
+
+        var field = obj[key] as JsonObject ?? throw new FormatException("Snippet field " + key + " is not an object.");
         var value = field["value"]?.GetValue<string>() ?? "";
         var changedAt = field["changedAt"]?.GetValue<long>() ?? throw new FormatException("Snippet field " + key + " is missing changedAt.");
         return (value, changedAt);
@@ -998,11 +1023,11 @@ public sealed record SyncDeviceRecord(
 
         var nameObj = obj["name"] as JsonObject ?? throw new FormatException("Device record is missing name.");
         var name = nameObj["value"]?.GetValue<string>() ?? throw new FormatException("Device name is missing.");
-        var nameAt = nameObj["changedAt"]?.GetValue<ulong>() ?? throw new FormatException("Device name changedAt is missing.");
+        var nameAt = Seconds(nameObj["changedAt"]?.GetValue<ulong>()) ?? throw new FormatException("Device name changedAt is missing.");
 
         var platformObj = obj["platform"] as JsonObject ?? throw new FormatException("Device record is missing platform.");
         var platform = platformObj["value"]?.GetValue<string>() ?? throw new FormatException("Device platform is missing.");
-        var platformAt = platformObj["changedAt"]?.GetValue<ulong>() ?? throw new FormatException("Device platform changedAt is missing.");
+        var platformAt = Seconds(platformObj["changedAt"]?.GetValue<ulong>()) ?? throw new FormatException("Device platform changedAt is missing.");
 
         var pushObj = obj["pushHandle"] as JsonObject ?? throw new FormatException("Device record is missing pushHandle.");
         var pushText = pushObj["value"]?.GetValue<string>();
@@ -1012,7 +1037,7 @@ public sealed record SyncDeviceRecord(
             throw new FormatException("Device pushHandle has the wrong length.");
         }
 
-        var pushAt = pushObj["changedAt"]?.GetValue<ulong>() ?? throw new FormatException("Device pushHandle changedAt is missing.");
+        var pushAt = Seconds(pushObj["changedAt"]?.GetValue<ulong>()) ?? throw new FormatException("Device pushHandle changedAt is missing.");
 
         var hashObj = obj["requestHash"] as JsonObject ?? throw new FormatException("Device record is missing requestHash.");
         var hashText = hashObj["value"]?.GetValue<string>();
@@ -1022,18 +1047,25 @@ public sealed record SyncDeviceRecord(
             throw new FormatException("Device requestHash has the wrong length.");
         }
 
-        var hashAt = hashObj["changedAt"]?.GetValue<ulong>() ?? throw new FormatException("Device requestHash changedAt is missing.");
+        var hashAt = Seconds(hashObj["changedAt"]?.GetValue<ulong>()) ?? throw new FormatException("Device requestHash changedAt is missing.");
 
         bool? receivesClips = null;
         ulong? receivesAt = null;
         if (obj["receivesClips"] is JsonObject recObj)
         {
             receivesClips = recObj["value"]?.GetValue<bool>() ?? false;
-            receivesAt = recObj["changedAt"]?.GetValue<ulong>() ?? 0;
+            receivesAt = Seconds(recObj["changedAt"]?.GetValue<ulong>()) ?? 0;
         }
 
         return new SyncDeviceRecord(id, name, nameAt, platform, platformAt, pushHandle, pushAt, requestHash, hashAt, receivesClips, receivesAt);
     }
+
+    private const ulong MillisecondThreshold = 100_000_000_000;
+    private const ulong MillisecondsPerSecond = 1000;
+
+    /// <summary>Another client may write a device record time in milliseconds; a value of 1e11 or more is read as one.</summary>
+    private static ulong? Seconds(ulong? value) =>
+        value is { } time && time >= MillisecondThreshold ? time / MillisecondsPerSecond : value;
 
     public SyncDeviceRecord Merge(SyncDeviceRecord other)
     {
@@ -1091,7 +1123,7 @@ public sealed record SyncDeviceRecord(
 
 public sealed record SyncPassResult(int Pulled, int Pushed, int InboxImported, IReadOnlyList<string> Issues);
 
-public sealed class SyncEngine
+public sealed partial class SyncEngine
 {
     private const long InventoryIntervalSeconds = 7 * 24 * 60 * 60;
     private const int MaxConflictAttempts = 3;
@@ -1193,7 +1225,7 @@ public sealed class SyncEngine
                     continue;
                 }
 
-                var remotePlain = Sealing.OpenRecord(_client.Keys.DataKey, _client.Keys.AccountId, ClipSync.Devices, _deviceId, ex.ConflictRecord.Salt, ex.ConflictRecord.Ciphertext);
+                var remotePlain = Sealing.OpenRecord(_client.Keys, ClipSync.Devices, _deviceId, ex.ConflictRecord.Salt, ex.ConflictRecord.Ciphertext);
                 var remoteEnv = SyncRecordEnvelope.Decode(remotePlain);
                 var remoteDevice = SyncDeviceRecord.DecodeItem(deviceIdHex, remoteEnv.Item, remoteEnv.Files);
                 var remoteDigest = SyncCrypto.Hex(SyncCrypto.Sha256(remoteEnv.Encode()));
@@ -1358,6 +1390,18 @@ public sealed class SyncEngine
             }
         }
 
+        try
+        {
+            if (await PushRetentionAsync(info, cancellationToken).ConfigureAwait(false))
+            {
+                pushed++;
+            }
+        }
+        catch (Exception ex) when (IsItemLevelFailure(ex))
+        {
+            issues.Add("Settings: " + ex.Message);
+        }
+
         await DeleteRemovedFilesAsync(cancellationToken).ConfigureAwait(false);
         return new SyncPassResult(pulled, pushed, inboxImported, issues);
     }
@@ -1373,7 +1417,7 @@ public sealed class SyncEngine
             var page = await _client.ListRecords(cursor, cancellationToken).ConfigureAwait(false);
             foreach (var entry in page.Records)
             {
-                if (entry.Collection is not (ClipSync.Clips or ClipSync.Snippets or ClipSync.Devices))
+                if (entry.Collection is not (ClipSync.Clips or ClipSync.Snippets or ClipSync.Quicklinks or ClipSync.Settings or ClipSync.Devices))
                 {
                     continue;
                 }
@@ -1436,7 +1480,7 @@ public sealed class SyncEngine
 
             foreach (var record in page.Records)
             {
-                if (record.Collection is not (ClipSync.Clips or ClipSync.Snippets or ClipSync.Devices))
+                if (record.Collection is not (ClipSync.Clips or ClipSync.Snippets or ClipSync.Quicklinks or ClipSync.Settings or ClipSync.Devices))
                 {
                     continue;
                 }
@@ -1692,10 +1736,11 @@ public sealed class SyncEngine
     {
         var idBytes = SyncCrypto.FromHex(snapshot.Id);
         var current = snapshot;
+        var collection = ClipSync.CollectionOf(snapshot.Kind);
 
         for (var attempt = 0; attempt < MaxConflictAttempts; attempt++)
         {
-            var recordState = _database.GetSyncRecordState(_scope, ClipSync.Snippets, current.Id);
+            var recordState = _database.GetSyncRecordState(_scope, collection, current.Id);
             var itemObj = SnippetWire.EncodeItem(current);
             var envelope = new SyncRecordEnvelope(itemObj, new Dictionary<string, SyncFileDescriptor>());
             var envelopeBytes = envelope.Encode();
@@ -1703,7 +1748,7 @@ public sealed class SyncEngine
 
             if (recordState is not null && string.Equals(recordState.EnvelopeDigest, envelopeDigest, StringComparison.Ordinal))
             {
-                _database.CommitSnippetUpload(_scope, current.Id, current.LocalRevision, recordState.RemotePosition, envelopeDigest);
+                _database.CommitSnippetUpload(_scope, collection, current.Id, current.LocalRevision, recordState.RemotePosition, envelopeDigest);
                 return false;
             }
 
@@ -1714,20 +1759,20 @@ public sealed class SyncEngine
             }
 
             var salt = SyncCrypto.Random(SyncCrypto.KeySize);
-            var ciphertext = Sealing.SealRecord(_client.Keys.DataKey, _client.Keys.AccountId, ClipSync.Snippets, idBytes, salt, envelopeBytes);
+            var ciphertext = Sealing.SealRecord(_client.Keys.DataKey, _client.Keys.AccountId, collection, idBytes, salt, envelopeBytes);
             ulong? basedOn = recordState is { RemotePosition: > 0 } ? recordState.RemotePosition : null;
 
             try
             {
-                var position = await _client.PutRecord(ClipSync.Snippets, idBytes, salt, ciphertext, basedOn, cancellationToken).ConfigureAwait(false);
-                _database.CommitSnippetUpload(_scope, current.Id, current.LocalRevision, position, envelopeDigest);
+                var position = await _client.PutRecord(collection, idBytes, salt, ciphertext, basedOn, cancellationToken).ConfigureAwait(false);
+                _database.CommitSnippetUpload(_scope, collection, current.Id, current.LocalRevision, position, envelopeDigest);
                 return true;
             }
             catch (SyncException ex) when (ex.Status == 412)
             {
                 if (ex.ConflictRecord is null)
                 {
-                    _database.SaveSyncRecordState(_scope, ClipSync.Snippets, current.Id, new SyncRecordState(0, "", "{}", "", ""));
+                    _database.SaveSyncRecordState(_scope, collection, current.Id, new SyncRecordState(0, "", "{}", "", ""));
                     current = _database.FindSnippet(current.Id) ?? current;
                     continue;
                 }
@@ -1736,7 +1781,7 @@ public sealed class SyncEngine
                     && SyncCrypto.FixedTimeEquals(ex.ConflictRecord.Salt, salt)
                     && SyncCrypto.FixedTimeEquals(ex.ConflictRecord.Ciphertext, ciphertext))
                 {
-                    _database.CommitSnippetUpload(_scope, current.Id, current.LocalRevision, ex.ConflictRecord.Position, envelopeDigest);
+                    _database.CommitSnippetUpload(_scope, collection, current.Id, current.LocalRevision, ex.ConflictRecord.Position, envelopeDigest);
                     return true;
                 }
 
@@ -2069,7 +2114,7 @@ public sealed class SyncEngine
         HashSet<string> referenced;
         try
         {
-            var plain = Sealing.OpenRecord(_client.Keys.DataKey, _client.Keys.AccountId, ClipSync.Clips, clipIdBytes, record.Salt, record.Ciphertext);
+            var plain = Sealing.OpenRecord(_client.Keys, ClipSync.Clips, clipIdBytes, record.Salt, record.Ciphertext);
             var envelope = SyncRecordEnvelope.Decode(plain);
             referenced = new HashSet<string>(envelope.Files.Values.Select(descriptor => descriptor.IdHex), StringComparer.Ordinal);
         }
@@ -2268,9 +2313,15 @@ public sealed class SyncEngine
             return true;
         }
 
-        if (record.Collection == ClipSync.Snippets)
+        if (record.Collection is ClipSync.Snippets or ClipSync.Quicklinks)
         {
             ApplyRemoteSnippetRecord(record);
+            return true;
+        }
+
+        if (record.Collection == ClipSync.Settings)
+        {
+            ApplyRemoteRetention(record);
             return true;
         }
 
@@ -2291,7 +2342,7 @@ public sealed class SyncEngine
         }
 
         var idBytes = SyncCrypto.FromHex(record.Id);
-        var plain = Sealing.OpenRecord(_client.Keys.DataKey, _client.Keys.AccountId, ClipSync.Clips, idBytes, record.Salt, record.Ciphertext);
+        var plain = Sealing.OpenRecord(_client.Keys, ClipSync.Clips, idBytes, record.Salt, record.Ciphertext);
         var envelope = SyncRecordEnvelope.Decode(plain);
         var digest = SyncCrypto.Hex(SyncCrypto.Sha256(envelope.Encode()));
 
@@ -2378,13 +2429,15 @@ public sealed class SyncEngine
     private (SnippetRecord Merged, bool KeepDirty) ApplyRemoteSnippetRecord(StoredRecord record)
     {
         var idBytes = SyncCrypto.FromHex(record.Id);
-        var plain = Sealing.OpenRecord(_client.Keys.DataKey, _client.Keys.AccountId, ClipSync.Snippets, idBytes, record.Salt, record.Ciphertext);
+        var plain = Sealing.OpenRecord(_client.Keys, record.Collection, idBytes, record.Salt, record.Ciphertext);
         var envelope = SyncRecordEnvelope.Decode(plain);
         var digest = SyncCrypto.Hex(SyncCrypto.Sha256(envelope.Encode()));
-        var remoteSnippet = SnippetWire.DecodeItem(record.Id, envelope.Item, envelope.Files);
+        var kind = record.Collection == ClipSync.Quicklinks ? SavedKind.Link : SavedKind.Text;
+        var remoteSnippet = SnippetWire.DecodeItem(record.Id, envelope.Item, envelope.Files, kind);
         var keepDirtyResult = false;
         var merged = _database.CommitSnippetMerge(
             _scope,
+            record.Collection,
             record.Id,
             latestLocal =>
             {
@@ -2400,7 +2453,7 @@ public sealed class SyncEngine
     private void TryStoreRemoteDevice(StoredRecord record)
     {
         var idBytes = SyncCrypto.FromHex(record.Id);
-        var plain = Sealing.OpenRecord(_client.Keys.DataKey, _client.Keys.AccountId, ClipSync.Devices, idBytes, record.Salt, record.Ciphertext);
+        var plain = Sealing.OpenRecord(_client.Keys, ClipSync.Devices, idBytes, record.Salt, record.Ciphertext);
         var envelope = SyncRecordEnvelope.Decode(plain);
         var device = SyncDeviceRecord.DecodeItem(record.Id, envelope.Item, envelope.Files);
         var digest = SyncCrypto.Hex(SyncCrypto.Sha256(envelope.Encode()));
