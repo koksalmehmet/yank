@@ -126,6 +126,10 @@ class SyncKeyChain(
         val recoveryData = list.recoveryData ?: throw SyncCryptoException(RECOVERY_NOT_TRUSTED)
 
         val epoch = list.epoch + 1
+        // A full chain slides: the key after the first is dropped, and the records only it opens are written again first.
+        val slides = keys.seed.size == SyncCrypto.SEED_LENGTH * SyncCrypto.KEY_CHAIN_MAX_KEYS
+        val resealed = HashMap<String, Long>()
+        if (slides) resealDroppedRecords(address, keys, resealed)
         val chain = SyncCrypto.nextChain(keys.seed, SyncCrypto.randomBytes(SyncCrypto.SEED_LENGTH))
         val newKeys = SyncCrypto.deriveAccountKeys(chain)
         val sender = ServerWrapSender(
@@ -175,6 +179,8 @@ class SyncKeyChain(
                 ),
             )
         }
+        // The second pass fetches only the records that were added or changed since the first.
+        if (slides) resealDroppedRecords(address, keys, resealed)
         val rotation = ServerRotation(
             from = list.epoch,
             to = epoch,
@@ -190,6 +196,77 @@ class SyncKeyChain(
         http.rotateAccount(address, keys, rotation)
         vault.saveChain(chain)
         return dropped.map { it.name }
+    }
+
+    /**
+     * A chain of 16 keys drops the key after the first one at the next rotation, and with it that key's data key.
+     * This writes every record that only that data key opens again under the newest data key, before the rotation
+     * is sent. The pass keeps no state on disk: after a crash it starts again, and a record it already wrote back
+     * opens under the newest key and is left alone. [settled] holds the position of each record seen to be safe,
+     * so a second pass fetches only records that were added or changed since. A record that another device writes
+     * under the dropped key after the last pass, or that opens under no key, is unreadable once the key is gone; a
+     * device that holds its plaintext writes it again at its next sync.
+     */
+    private suspend fun resealDroppedRecords(address: String, keys: AccountKeys, settled: MutableMap<String, Long>) {
+        // The data keys run newest first, so the key after the first one is the second from the end.
+        val droppedIndex = keys.dataKeys.size - 2
+        var after: String? = null
+        do {
+            val page = http.listRecords(address, keys, after)
+            for (entry in page.records) {
+                val name = entry.collection + "/" + entry.id
+                if (settled[name] == entry.position) continue
+                val position = resealIfSealedUnderDroppedKey(address, keys, entry, droppedIndex)
+                if (position != null) settled[name] = position else settled.remove(name)
+            }
+            after = if (page.more) page.next else null
+        } while (after != null)
+    }
+
+    /**
+     * Writes the record back under the newest data key if only the dropped key opens it. Returns the position the
+     * record has afterwards, or null if it is gone, was changed by another device meanwhile or opens under no key.
+     */
+    private suspend fun resealIfSealedUnderDroppedKey(
+        address: String,
+        keys: AccountKeys,
+        entry: RecordInventoryEntry,
+        droppedIndex: Int,
+    ): Long? {
+        val record = try {
+            http.getRecord(address, keys, entry.collection, entry.id)
+        } catch (error: SyncHttpException) {
+            if (error.statusCode == HTTP_NOT_FOUND) return null
+            throw error
+        }
+        val (recordId, salt, ciphertext) = try {
+            Triple(
+                SyncCrypto.hexDecode(record.id),
+                SyncCrypto.base64UrlDecode(record.salt),
+                SyncCrypto.base64UrlDecode(record.ciphertext),
+            )
+        } catch (error: SyncCryptoException) {
+            return null
+        }
+        for ((index, dataKey) in keys.dataKeys.withIndex()) {
+            val plain = try {
+                SyncCrypto.openRecord(salt, ciphertext, keys.accountId, dataKey, record.collection, recordId)
+            } catch (error: SyncCryptoException) {
+                continue
+            }
+            try {
+                if (index != droppedIndex) return record.position
+                val sealed = SyncCrypto.sealRecord(plain, keys.accountId, keys.dataKey, record.collection, recordId)
+                return try {
+                    http.putRecord(address, keys, record.collection, record.id, sealed.writeSalt, sealed.ciphertext, record.position)
+                } catch (error: SyncHttpException) {
+                    if (error.statusCode == HTTP_PRECONDITION_FAILED || error.statusCode == HTTP_CONFLICT) null else throw error
+                }
+            } finally {
+                plain.fill(0)
+            }
+        }
+        return null
     }
 
     /**
@@ -413,6 +490,9 @@ class SyncKeyChain(
         private const val NOT_CONNECTED = "Sync is not connected."
         private const val KEY_CHANGE_RACE = "Another device is changing the account key. Try again in a moment."
         private const val RECOVERY_HANDLE_LENGTH = 16
+        private const val HTTP_NOT_FOUND = 404
+        private const val HTTP_CONFLICT = 409
+        private const val HTTP_PRECONDITION_FAILED = 412
         private const val PAIR_AGAIN = "This device missed too many changes of the account key. Pair it again."
         private const val RECOVERY_NOT_TRUSTED = "The recovery key data on the server could not be checked."
         private const val REMOVE_OWN_DEVICE = "This device cannot remove itself."
