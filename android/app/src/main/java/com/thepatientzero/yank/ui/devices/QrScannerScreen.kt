@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
-package com.thepatientzero.yank.ui.sync
+package com.thepatientzero.yank.ui.devices
 
-import android.app.Activity
 import android.Manifest
+import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
@@ -21,28 +21,28 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -54,9 +54,18 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -70,11 +79,12 @@ import com.google.mlkit.vision.common.InputImage
 import com.thepatientzero.yank.BuildConfig
 import com.thepatientzero.yank.sync.SyncCrypto
 import com.thepatientzero.yank.sync.SyncServerAddress
+import com.thepatientzero.yank.ui.components.YankToast
 import com.thepatientzero.yank.ui.theme.LocalYankColors
 import com.thepatientzero.yank.ui.theme.YankControlTarget
 import com.thepatientzero.yank.ui.theme.YankRadius
 import com.thepatientzero.yank.ui.theme.YankSpace
-import com.thepatientzero.yank.ui.theme.YankTypeScale
+import com.thepatientzero.yank.ui.theme.YankType
 import kotlinx.coroutines.delay
 import java.util.concurrent.Executors
 
@@ -83,10 +93,15 @@ data class ScannedPairingQr(
     val pairingCode: String,
 )
 
+private const val PAIRING_LINK_PREFIX = "yank-pair:"
+
+/** The text the QR code and the copied link carry. */
+fun pairingLink(serverAddress: String, pairingCode: String): String =
+    "$PAIRING_LINK_PREFIX$serverAddress#${pairingCode.replace("-", "")}"
+
 fun parsePairingQrPayload(raw: String): ScannedPairingQr? {
-    val prefix = "yank-pair:"
-    if (!raw.startsWith(prefix)) return null
-    val rest = raw.removePrefix(prefix)
+    if (!raw.startsWith(PAIRING_LINK_PREFIX)) return null
+    val rest = raw.removePrefix(PAIRING_LINK_PREFIX)
     val hashIndex = rest.indexOf('#')
     if (hashIndex <= 0 || hashIndex >= rest.lastIndex) return null
     val rawAddress = rest.substring(0, hashIndex)
@@ -104,17 +119,28 @@ fun parsePairingQrPayload(raw: String): ScannedPairingQr? {
 
 private const val QR_SCANNER_TAG = "YankQrScanner"
 private const val INVALID_CODE_CLEAR_MS = 2500L
+private val FRAME_SIZE = 280.dp
+private val FRAME_CORNER = 24.dp
+private val FRAME_STROKE = 3.dp
+private const val FRAME_TOP_FRACTION = 0.296f
+private val HINT_ABOVE_FRAME = 80.dp
+private const val DIM_ALPHA = 0.55f
+private const val PASTE_BUTTON_ALPHA = 0.16f
+private val PASTE_BOTTOM = 48.dp
+private val TOAST_ABOVE_PASTE = 72.dp
+private val TOP_BAR_HEIGHT = 52.dp
 
+/** The camera screen of the Add device boards: scan the code on the other device, or paste its link. */
 @OptIn(ExperimentalGetImage::class)
-@kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun QrScannerScreen(
     onScanned: (ScannedPairingQr) -> Unit,
+    onPasteLink: () -> Unit,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val yankColors = LocalYankColors.current
+    val colors = LocalYankColors.current
 
     var hasPermission by remember {
         mutableStateOf(
@@ -173,102 +199,68 @@ fun QrScannerScreen(
         }
     }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.surface,
-        topBar = {
-            TopAppBar(
-                title = { Text("Scan QR code") },
-                navigationIcon = {
-                    IconButton(onClick = onClose) {
-                        Icon(Icons.Outlined.Close, contentDescription = "Close")
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                ),
-            )
-        },
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-        ) {
-            if (!hasPermission) {
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .padding(YankSpace.xxxl),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(YankSpace.lg),
-                ) {
-                    Text(
-                        text = if (permanentlyDenied) {
-                            "Camera access is turned off for Yank. Allow it in Android Settings, or type the pairing code."
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black),
+    ) {
+        if (!hasPermission) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(YankSpace.s5),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(YankSpace.s4),
+            ) {
+                Text(
+                    text = if (permanentlyDenied) {
+                        "Camera access is off for Yank. Allow it in Android Settings, or paste the link."
+                    } else {
+                        "Allow camera access to scan, or paste the link."
+                    },
+                    fontSize = YankType.body,
+                    color = Color.White,
+                    textAlign = TextAlign.Center,
+                )
+                Button(
+                    onClick = {
+                        if (permanentlyDenied) {
+                            val settingsIntent = Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.fromParts("package", context.packageName, null),
+                            )
+                            runCatching { context.startActivity(settingsIntent) }
+                                .onFailure { error ->
+                                    Log.w(QR_SCANNER_TAG, "Unable to open app settings: ${error.message}")
+                                }
                         } else {
-                            "Allow camera access to scan, or type the pairing code."
-                        },
-                        fontSize = YankTypeScale.input,
-                        textAlign = TextAlign.Center,
-                    )
-                    Button(
-                        onClick = {
-                            if (permanentlyDenied) {
-                                val settingsIntent = Intent(
-                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                    Uri.fromParts("package", context.packageName, null),
-                                )
-                                runCatching { context.startActivity(settingsIntent) }
-                                    .onFailure { error ->
-                                        Log.w(QR_SCANNER_TAG, "Unable to open app settings: ${error.message}")
-                                    }
-                            } else {
-                                permissionRequested = true
-                                launcher.launch(Manifest.permission.CAMERA)
-                            }
-                        },
-                        shape = RoundedCornerShape(YankRadius.md),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = yankColors.accentFill,
-                            contentColor = yankColors.onAccentFill,
-                        ),
-                        modifier = Modifier.heightIn(min = YankControlTarget.touch),
-                    ) {
-                        Text(
-                            text = if (permanentlyDenied) "Open settings" else "Allow camera",
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                    TextButton(onClick = onClose) {
-                        Text("Type code instead")
-                    }
-                }
-            } else if (cameraError != null) {
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .padding(YankSpace.xxxl),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(YankSpace.lg),
+                            permissionRequested = true
+                            launcher.launch(Manifest.permission.CAMERA)
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.accent,
+                        contentColor = colors.accentInk,
+                    ),
+                    modifier = Modifier.heightIn(min = YankControlTarget.touch),
                 ) {
                     Text(
-                        text = cameraError.orEmpty(),
-                        fontSize = YankTypeScale.input,
-                        textAlign = TextAlign.Center,
+                        text = if (permanentlyDenied) "Open settings" else "Allow camera",
+                        fontWeight = FontWeight.SemiBold,
                     )
-                    Button(
-                        onClick = onClose,
-                        shape = RoundedCornerShape(YankRadius.md),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = yankColors.accentFill,
-                            contentColor = yankColors.onAccentFill,
-                        ),
-                        modifier = Modifier.heightIn(min = YankControlTarget.touch),
-                    ) {
-                        Text("Type code instead", fontWeight = FontWeight.SemiBold)
-                    }
                 }
-            } else {
+            }
+        } else if (cameraError != null) {
+            Text(
+                text = cameraError.orEmpty(),
+                fontSize = YankType.body,
+                color = Color.White,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(YankSpace.s5),
+            )
+        } else {
                 val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
                 val scanner = remember {
                     BarcodeScanning.getClient(
@@ -371,7 +363,7 @@ fun QrScannerScreen(
                                 } catch (error: Exception) {
                                     if (!cameraState.disposed) {
                                         Log.w(QR_SCANNER_TAG, "Camera unavailable for QR scanning: ${error.message}", error)
-                                        cameraError = "Camera is unavailable. Type the pairing code instead."
+                                        cameraError = "Camera is unavailable. Paste the link instead."
                                     }
                                 }
                             },
@@ -381,24 +373,91 @@ fun QrScannerScreen(
                     },
                 )
 
-                if (showInvalidCode) {
-                    Surface(
-                        shape = RoundedCornerShape(YankRadius.lg),
-                        color = MaterialTheme.colorScheme.surface,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .padding(YankSpace.xxl),
-                    ) {
-                        Text(
-                            text = "That is not a Yank pairing code.",
-                            fontSize = YankTypeScale.input,
-                            modifier = Modifier.padding(YankSpace.xl),
-                        )
-                    }
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val frameTop = maxHeight * FRAME_TOP_FRACTION
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen },
+                ) {
+                    val frameSize = FRAME_SIZE.toPx()
+                    val corner = CornerRadius(FRAME_CORNER.toPx())
+                    val topLeft = Offset((size.width - frameSize) / 2f, frameTop.toPx())
+                    drawRect(Color.Black.copy(alpha = DIM_ALPHA))
+                    drawRoundRect(
+                        color = Color.Black,
+                        topLeft = topLeft,
+                        size = Size(frameSize, frameSize),
+                        cornerRadius = corner,
+                        blendMode = BlendMode.Clear,
+                    )
+                    drawRoundRect(
+                        color = Color.White,
+                        topLeft = topLeft,
+                        size = Size(frameSize, frameSize),
+                        cornerRadius = corner,
+                        style = Stroke(width = FRAME_STROKE.toPx()),
+                    )
                 }
+                Text(
+                    text = "Scan the code on your other device",
+                    fontSize = YankType.body,
+                    color = Color.White,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = frameTop - HINT_ABOVE_FRAME),
+                )
             }
         }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .height(TOP_BAR_HEIGHT)
+                .padding(start = YankSpace.s4, end = YankSpace.s2),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "Add device",
+                fontSize = YankType.body,
+                fontWeight = FontWeight.SemiBold,
+                color = Color.White,
+            )
+            IconButton(onClick = onClose) {
+                Icon(Icons.Outlined.Close, contentDescription = "Close", tint = Color.White)
+            }
+        }
+
+        Button(
+            onClick = onPasteLink,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = Color.White.copy(alpha = PASTE_BUTTON_ALPHA),
+                contentColor = Color.White,
+            ),
+            shape = RoundedCornerShape(YankRadius.group),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .fillMaxWidth()
+                .padding(start = YankSpace.s5, end = YankSpace.s5, bottom = PASTE_BOTTOM)
+                .heightIn(min = YankControlTarget.touch),
+        ) {
+            Text("Paste link", fontSize = YankType.body, fontWeight = FontWeight.SemiBold)
+        }
+
+        YankToast(
+            visible = showInvalidCode,
+            label = "That is not a Yank code",
+            nonce = invalidCodeNonce,
+            isError = true,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = PASTE_BOTTOM + TOAST_ABOVE_PASTE),
+        )
     }
 }
 
