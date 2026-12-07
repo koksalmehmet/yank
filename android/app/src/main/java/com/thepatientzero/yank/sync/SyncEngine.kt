@@ -217,6 +217,10 @@ class SyncEngine(
     @Volatile
     private var serverEndedAccount = false
 
+    /** True when the server turned a write away because the account is full, during the sync that is running. */
+    @Volatile
+    private var serverOutOfSpace = false
+
     private fun initialState(): SyncUiState {
         val webClient = vault.loadWebClientAddress()
         val config = vault.loadConfig() ?: return SyncUiState(webClientAddress = webClient)
@@ -1139,6 +1143,7 @@ class SyncEngine(
             }
 
             val unavailable = mutableSetOf<String>()
+            serverOutOfSpace = false
             var hadRecordIssues = false
             var reportedUnopenable = false
             val nowMs = System.currentTimeMillis()
@@ -1193,6 +1198,7 @@ class SyncEngine(
             serverEndedAccount = false
             val notices = ArrayList<String>(2)
             if (reportedUnopenable) notices.add(InboxNeedsAnotherDeviceException.MESSAGE)
+            if (serverOutOfSpace) notices.add(OUT_OF_SPACE_MESSAGE)
             if (hadRecordIssues) notices.add("Some records could not sync. Yank will try again.")
             _state.value = _state.value.copy(
                 isSyncing = false,
@@ -2148,7 +2154,8 @@ class SyncEngine(
     }
 
     private fun mergeRemoteSettings(position: Long, item: JsonObject) {
-        val updatedAt = item["updatedAt"]?.jsonPrimitive?.longOrNull ?: return
+        // An absent or zero stamp is no opinion about retention: the other fields still merge.
+        val updatedAt = item["updatedAt"]?.jsonPrimitive?.longOrNull ?: 0L
         val remote = RetentionPeriod.fromSyncedWindow(
             minutes = item["retentionMinutes"]?.jsonPrimitive?.longOrNull,
             days = item["retentionDays"]?.jsonPrimitive?.longOrNull,
@@ -2156,6 +2163,7 @@ class SyncEngine(
         if (remote != null && updatedAt > settingsStore.settings.value.retentionChosenAtMs) {
             settingsStore.applySyncedRetention(remote, updatedAt)
         }
+        settingsStore.applySyncedFields(item)
         settingsStore.rememberSyncedSettings(position, json.encodeToString(JsonObject.serializer(), item))
     }
 
@@ -2175,21 +2183,34 @@ class SyncEngine(
         }
     }
 
-    /** Publishes "Keep clips for" when the person chose it after the stamp of the record on the server. */
+    /**
+     * Publishes "Keep clips for" and the other settings fields that the person chose after what the record on the
+     * server holds. A phone that never chose the retention publishes the largest history limit, a zero stamp and no
+     * retention keys, which every reader takes as no opinion.
+     */
     private suspend fun pushSettings(config: StoredSyncConfig) {
         repeat(SETTINGS_PUSH_ATTEMPTS) {
             val local = settingsStore.settings.value
             val remoteItem = parseJsonObjectOrEmpty(settingsStore.syncedSettingsItemJson)
             val remoteUpdatedAt = remoteItem["updatedAt"]?.jsonPrimitive?.longOrNull ?: 0L
-            if (local.retentionChosenAtMs <= 0L || local.retentionChosenAtMs <= remoteUpdatedAt) return
-            val item = JsonObject(
-                remoteItem + mapOf(
-                    "historyLimit" to JsonPrimitive(PUBLISHED_HISTORY_LIMIT),
-                    "retentionMinutes" to JsonPrimitive(local.retention.minutes),
-                    "retentionDays" to JsonPrimitive(local.retention.days),
-                    "updatedAt" to JsonPrimitive(local.retentionChosenAtMs),
-                ),
-            )
+            val publishRetention = local.retentionChosenAtMs > 0L && local.retentionChosenAtMs > remoteUpdatedAt
+            val newerFields = settingsStore.syncedFields.all().filterKeys { key ->
+                settingsStore.syncedFields.beatsRemote(key, remoteItem[key] as? JsonObject)
+            }
+            if (!publishRetention && newerFields.isEmpty()) return
+            val published = linkedMapOf<String, JsonElement>()
+            published.putAll(remoteItem)
+            if (publishRetention) {
+                published["historyLimit"] = JsonPrimitive(PUBLISHED_HISTORY_LIMIT)
+                published["retentionMinutes"] = JsonPrimitive(local.retention.minutes)
+                published["retentionDays"] = JsonPrimitive(local.retention.days)
+                published["updatedAt"] = JsonPrimitive(local.retentionChosenAtMs)
+            } else if ("updatedAt" !in published) {
+                published["historyLimit"] = JsonPrimitive(PUBLISHED_HISTORY_LIMIT)
+                published["updatedAt"] = JsonPrimitive(0L)
+            }
+            published.putAll(newerFields)
+            val item = JsonObject(published)
             val envelope = JsonObject(
                 mapOf(
                     "v" to JsonPrimitive(1),
@@ -3011,6 +3032,7 @@ class SyncEngine(
             throw cancelled
         } catch (error: SyncHttpException) {
             if (isFatalSyncHttpError(error)) throw error
+            if (error.errorCode == QUOTA_EXCEEDED_CODE) serverOutOfSpace = true
             Log.w(TAG, "Saved upload failed for $collection/$idHex: ${error.message}")
             return false
         } catch (error: Exception) {
@@ -3092,7 +3114,8 @@ class SyncEngine(
                 throw cancelled
             } catch (error: SyncHttpException) {
                 if (isFatalSyncHttpError(error)) throw error
-                if (error.statusCode == 413) {
+                if (error.errorCode == QUOTA_EXCEEDED_CODE) serverOutOfSpace = true
+                if (error.statusCode == 413 && error.errorCode != QUOTA_EXCEEDED_CODE) {
                     markClipRejectedForLimits(clip.id, clip.localRevision, info)
                 }
                 Log.w(TAG, "Clip upload failed for ${clip.id}: ${error.message}")
@@ -3822,6 +3845,7 @@ class SyncEngine(
             error.errorCode == "oidc-required" -> "This server requires a separate sign-in."
             error.errorCode == DEVICE_NOT_APPROVED_CODE -> DEVICE_NOT_APPROVED_MESSAGE
             error.statusCode == 401 -> "This device is no longer authorised."
+            error.errorCode == QUOTA_EXCEEDED_CODE -> OUT_OF_SPACE_MESSAGE
             else -> "Sync error (${error.errorCode})"
         }
         else -> error.message ?: "Can't reach the server"
@@ -3900,6 +3924,10 @@ class SyncEngine(
         private const val PLATFORM_WEB = "web"
         private const val SETTINGS_PUSH_ATTEMPTS = 3
 
+        /** The server's answer to a write when the account is full. */
+        const val QUOTA_EXCEEDED_CODE = "quota-exceeded"
+        const val OUT_OF_SPACE_MESSAGE = "Your server is out of space."
+
         /** The largest history limit older readers know. They read "Keep clips for" from the retention fields. */
         private const val PUBLISHED_HISTORY_LIMIT = 1000
         private const val COLLECTION_DEVICES = "devices"
@@ -3943,6 +3971,10 @@ class SyncEngine(
             if (clientHost.isEmpty() || apiHost.isEmpty()) return false
             return apiHost == clientHost || apiHost.endsWith(".$clientHost")
         }
+
+        /** Whether [left] sorts after [right] by its UTF-8 bytes, the tie-break of every record merge. */
+        fun utf8Greater(left: String, right: String): Boolean =
+            java.util.Arrays.compareUnsigned(left.toByteArray(Charsets.UTF_8), right.toByteArray(Charsets.UTF_8)) > 0
 
         fun canonicalJson(element: JsonElement): String {
             return when (element) {
