@@ -7,8 +7,8 @@ use crate::app::{
 use crate::commands::{COMMAND_CATALOGUE, CommandId, PreferencesPageId};
 use crate::config::{PANEL_COMMAND, RetentionDays, SyncMode};
 use crate::storage::now_millis;
-use crate::sync::crypto::{PairingHello, PairingOffer, normalize_server_address};
-use crate::sync::links::{SyncLink, pairing_link, parse_link};
+use crate::sync::crypto::{PairingHello, PairingOffer};
+use crate::sync::links::{SyncLink, pairing_link, parse_link, parse_recovery_note, recovery_note};
 use crate::sync::now_unix_seconds;
 use crate::ui::{
     format_countdown, format_grouped_code, hold_confirm_button, key_cap_group, qr_code_widget,
@@ -34,13 +34,9 @@ const ADD_DEVICE_SETUP_PAGE: &str = "setup";
 const ADD_DEVICE_CHECK_PAGE: &str = "check";
 const ADD_DEVICE_QR_SIZE: i32 = 180;
 const HELLO_POLL_SECONDS: u64 = 2;
-/// The positions of the ways to connect: one invite link, one pairing link, or the recovery key.
-const INVITE_METHOD: u32 = 0;
-const PAIRING_METHOD: u32 = 1;
-const RECOVERY_METHOD: u32 = 2;
 const JOIN_TYPE_TITLE: &str = "Confirmation";
 const JOIN_COMPARE_TITLE: &str = "Check that it shows the same number";
-const CONNECT_TITLE: &str = "Connect";
+const NOT_A_CONNECT_LINK: &str = "That is not an invite link, a pairing link or a saved recovery key.";
 const REMOVE_DEVICE_BODY: &str = "It stops syncing. Your other devices keep working.";
 const REMOVE_MAKES_RECOVERY_KEY: &str = "Yank also makes your recovery key. Save it when it appears.";
 const RECOVERY_KEY_KEPT: &str = "Your recovery key was made. Save it.";
@@ -378,6 +374,7 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
         .title("Server")
         .text(&ctx.settings.borrow().sync_server_address)
         .build();
+    addr_row.set_editable(false);
 
     let status_row = adw::ActionRow::builder()
         .title("Status")
@@ -389,29 +386,13 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
     server_group.add(&status_row);
     page.add(&server_group);
 
-    let connect_group = adw::PreferencesGroup::builder().title(CONNECT_TITLE).build();
-
-    let method_model = gtk4::StringList::new(&["Invite link", "Pairing link", "Recovery key"]);
-    let method_row = adw::ComboRow::builder()
-        .title("Method")
-        .model(&method_model)
-        .selected(0)
+    let connect_group = adw::PreferencesGroup::builder()
+        .title(INVITE_TITLE)
+        .description(INVITE_HINT)
         .build();
-    connect_group.add(&method_row);
 
     let invite_row = adw::EntryRow::builder().title("Invite link").build();
     connect_group.add(&invite_row);
-
-    let pair_row = adw::EntryRow::builder()
-        .title("Pairing link")
-        .visible(false)
-        .build();
-    connect_group.add(&pair_row);
-
-    let recovery_row = adw::PasswordEntryRow::new();
-    recovery_row.set_title("Recovery key");
-    recovery_row.set_visible(false);
-    connect_group.add(&recovery_row);
 
     let connect_error_row = adw::ActionRow::builder()
         .title("Could not connect")
@@ -589,41 +570,9 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
         });
     }
 
-    let apply_method_fields: Rc<dyn Fn(u32)> = {
-        let pair_r = pair_row.clone();
-        let rec_r = recovery_row.clone();
-        let addr_r = addr_row.clone();
-        let submit_b = submit_btn.clone();
-        let err_r = connect_error_row.clone();
-        let confirm_r = pair_confirm_row.clone();
-        let invite_r = invite_row.clone();
-        let group_r = connect_group.clone();
-        Rc::new(move |idx| {
-            pair_r.set_visible(idx == PAIRING_METHOD);
-            rec_r.set_visible(idx == RECOVERY_METHOD);
-            addr_r.set_visible(idx == RECOVERY_METHOD);
-            invite_r.set_visible(idx == INVITE_METHOD);
-            let invite_selected = idx == INVITE_METHOD;
-            group_r.set_title(if invite_selected { INVITE_TITLE } else { CONNECT_TITLE });
-            group_r.set_description(if invite_selected { Some(INVITE_HINT) } else { None });
-            err_r.set_visible(false);
-            if idx != PAIRING_METHOD {
-                confirm_r.set_visible(false);
-            }
-            submit_b.set_label(if idx == RECOVERY_METHOD { "Continue" } else { "Connect" });
-        })
-    };
-    {
-        let apply = apply_method_fields.clone();
-        method_row.connect_selected_notify(move |row| {
-            apply(row.selected());
-        });
-    }
-
     let apply_sync_visibility: Rc<dyn Fn(bool)> = {
         let ctx_v = ctx.clone();
         let addr_r = addr_row.clone();
-        let method_r = method_row.clone();
         let status_r = status_row.clone();
         let conn_g = connect_group.clone();
         let dev_g = devices_group.clone();
@@ -631,8 +580,7 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
         let refresh_recovery = refresh_recovery.clone();
         Rc::new(move |self_hosted: bool| {
             let connected = self_hosted && ctx_v.has_active_sync();
-            addr_r.set_visible(connected || (self_hosted && method_r.selected() == RECOVERY_METHOD));
-            addr_r.set_editable(!connected);
+            addr_r.set_visible(connected);
             status_r.set_visible(connected);
             conn_g.set_visible(self_hosted && !connected);
             dev_g.set_visible(connected);
@@ -649,10 +597,6 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
 
     {
         let ctx_sub = ctx.clone();
-        let method_r = method_row.clone();
-        let addr_r = addr_row.clone();
-        let pair_r = pair_row.clone();
-        let rec_r = recovery_row.clone();
         let invite_r = invite_row.clone();
         let err_r = connect_error_row.clone();
         let confirm_r = pair_confirm_row.clone();
@@ -666,23 +610,11 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
             if busy.get() {
                 return;
             }
-            let server = addr_r.text().trim().to_string();
             err_r.set_visible(false);
-            match method_r.selected() {
-                PAIRING_METHOD => {
-                    let (server, code) = match parse_link(pair_r.text().trim()) {
-                        Some(SyncLink::Pairing(link)) => (link.server_address, link.code),
-                        Some(SyncLink::Invite(_)) => {
-                            err_r.set_subtitle("That is an invite link. Choose Invite link to use it.");
-                            err_r.set_visible(true);
-                            return;
-                        }
-                        None => {
-                            err_r.set_subtitle("That is not a pairing link.");
-                            err_r.set_visible(true);
-                            return;
-                        }
-                    };
+            let pasted = invite_r.text().to_string();
+            match (parse_recovery_note(&pasted), parse_link(&pasted)) {
+                (None, Some(SyncLink::Pairing(link))) => {
+                    let (server, code) = (link.server_address, link.code);
                     busy.set(true);
                     btn.set_sensitive(false);
                     btn.set_label("Connecting…");
@@ -744,12 +676,7 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
                         },
                     );
                 }
-                INVITE_METHOD => {
-                    let Some(SyncLink::Invite(invite)) = parse_link(invite_r.text().trim()) else {
-                        err_r.set_subtitle("That is not an invite link.");
-                        err_r.set_visible(true);
-                        return;
-                    };
+                (None, Some(SyncLink::Invite(invite))) => {
                     busy.set(true);
                     btn.set_sensitive(false);
                     btn.set_label("Connecting…");
@@ -766,16 +693,15 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
                         ),
                     );
                 }
-                _ => {
-                    let key = rec_r.text().trim().to_string();
-                    if server.is_empty() || key.is_empty() {
-                        err_r.set_subtitle("Enter the server address and recovery key.");
-                        err_r.set_visible(true);
-                        return;
-                    }
+                (None, None) => {
+                    err_r.set_subtitle(NOT_A_CONNECT_LINK);
+                    err_r.set_visible(true);
+                }
+                (Some(note), _) => {
+                    let (server, key) = (note.server_address, note.key);
                     busy.set(true);
                     btn.set_sensitive(false);
-                    btn.set_label("Recovering…");
+                    btn.set_label("Connecting…");
                     let btn_c = btn.clone();
                     let busy_c = busy.clone();
                     let err_c = err_r.clone();
@@ -784,7 +710,7 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
                     ctx_sub.join_with_recovery(server, key, move |res| {
                         busy_c.set(false);
                         btn_c.set_sensitive(true);
-                        btn_c.set_label("Continue");
+                        btn_c.set_label("Connect");
                         match res {
                             Ok(SyncPersistence::Durable) => {
                                 vis_c(true);
@@ -1071,11 +997,11 @@ fn show_recovery_key_sheet(
     copy_btn.set_valign(gtk4::Align::Start);
     let copy_recovery_action: Rc<dyn Fn()> = {
         let ctx_c = ctx.clone();
-        let key_str = recovery_key.to_string();
+        let note = recovery_note(&ctx.settings.borrow().sync_server_address, recovery_key);
         let err_l = copy_err;
         let btn_c = copy_btn.clone();
         Rc::new(move || {
-            if ctx_c.clipboard.copy_sensitive_text(&key_str) {
+            if ctx_c.clipboard.copy_sensitive_text(&note) {
                 err_l.set_visible(false);
                 btn_c.set_label("Copied");
                 let btn_reset = btn_c.clone();
