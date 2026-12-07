@@ -83,8 +83,6 @@ internal sealed partial class Host
     private readonly object _pendingSeedGate = new();
     private PairingOffer? _offer;
     private CancellationTokenSource? _pairing;
-    private DispatcherTimer? _awakeTimer;
-    private TimeSpan? _awakeFor;
     private Action? _undo;
     private UndoScope _undoScope;
     private const int ToastTitleChars = 40;
@@ -175,6 +173,7 @@ internal sealed partial class Host
         _hud = new HudWindow();
         _hud.Expired += DropUndo;
         _notifier = new Notifier(this, _queue);
+        RestoreLeftoverLid();
         _panel = new PanelWindow(this);
         _menu = new MenuWindow(this);
         _yank = new YankWindow(this);
@@ -465,9 +464,8 @@ internal sealed partial class Host
         _pairing?.Cancel();
         _syncCts?.Cancel();
         _debounce.Stop();
-        _awakeTimer?.Stop();
         Lock.Stop();
-        Native.SetThreadExecutionState(Native.EsContinuous);
+        EndAwake();
         foreach (var id in new[] { HotkeyPanel, HotkeySettings, HotkeyPastePlain })
         {
             Native.UnregisterHotKey(_hook.Handle, id);
@@ -739,6 +737,12 @@ internal sealed partial class Host
                 break;
             case "allowSleep":
                 AllowSleep();
+                break;
+            case "keepAwakeForAgents":
+                KeepAwakeForAgents();
+                break;
+            case "keepAwakeUntilCommand":
+                ShowAwakeSettings();
                 break;
             default:
                 if (!TryRunLayout(commandId))
@@ -2236,35 +2240,6 @@ internal sealed partial class Host
         }
     }
 
-    private void KeepAwake(TimeSpan? duration)
-    {
-        Native.SetThreadExecutionState(Native.EsContinuous | Native.EsSystemRequired | Native.EsDisplayRequired);
-        _awakeFor = duration;
-        _awakeTimer?.Stop();
-        if (duration is null)
-        {
-            ShowHud("Awake until turned off.", undo: false);
-            return;
-        }
-
-        _awakeTimer = new DispatcherTimer { Interval = duration.Value };
-        _awakeTimer.Tick += (_, _) =>
-        {
-            _awakeTimer?.Stop();
-            Native.SetThreadExecutionState(Native.EsContinuous);
-            _notifier.Show("Awake ended", [new ToastAction { Title = "Keep awake", Id = "awake" }, new ToastAction { Title = "Allow sleep", Id = "sleep" }]);
-        };
-        _awakeTimer.Start();
-        ShowHud("Awake.", undo: false);
-    }
-
-    private void AllowSleep()
-    {
-        _awakeTimer?.Stop();
-        Native.SetThreadExecutionState(Native.EsContinuous);
-        ShowHud("Sleep is allowed.", undo: false);
-    }
-
     private async Task CreateAccountAsync(string inviteLink)
     {
         if (SyncBusy)
@@ -2901,6 +2876,7 @@ internal sealed partial class Host
         Paused = Database.GetSetting(KeyPaused) == "1";
         StartWithWindows = Database.GetSetting(KeyStartup) == "1";
         ForgetSecrets = Database.GetSetting(KeyForgetSecrets) != "0";
+        LoadAwakeSettings();
         ShowInTray = Database.GetSetting(KeyShowInTray) != "0";
         LoadRetention();
 

@@ -10,7 +10,7 @@ using Windows.System;
 
 namespace Yank.Windows;
 
-internal sealed class YankWindow
+internal sealed partial class YankWindow
 {
     private const string PasteLinkName = "Link the other device shows";
     private const string ConnectFieldName = "Invite link";
@@ -44,6 +44,7 @@ internal sealed class YankWindow
         History,
         Devices,
         Commands,
+        Awake,
     }
 
     private const string UpToDate = "Up to date";
@@ -57,6 +58,7 @@ internal sealed class YankWindow
         (Place.History, "History", ""),
         (Place.Devices, "Devices", ""),
         (Place.Commands, "Commands", ""),
+        (Place.Awake, "Keep awake", "\uE706"),
     ];
 
     private readonly Host _host;
@@ -320,6 +322,7 @@ internal sealed class YankWindow
             Place.History => HistoryPage(),
             Place.Devices => DevicesPage(),
             Place.Commands => CommandsPage(),
+            Place.Awake => AwakePage(),
             _ => GeneralPage(),
         };
         page.Margin = new Thickness(PagePadding, Space.Xl, 0, PagePadding);
@@ -411,6 +414,9 @@ internal sealed class YankWindow
         _host.ForgetSecrets ? "1" : "0",
         _host.AutoClearSeconds.ToString(CultureInfo.InvariantCulture),
         _host.CleanLinks ? "1" : "0",
+        _host.AwakeStatus,
+        _host.LidClosedWorks ? "1" : "0",
+        _host.TellPhoneWhenAwakeEnds ? "1" : "0",
         _host.EmailOn ? "1" : "0",
         _host.EmailBusy ? "1" : "0",
         string.Join(',', _host.OtherTokens.Select(static token => token.Id)),

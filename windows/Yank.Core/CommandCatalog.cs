@@ -27,6 +27,8 @@ public static class CommandCatalog
         new("awakeOneHour", "Keep awake for 1 hour", ["awake", "sleep", "caffeinate"], ""),
         new("awakeThreeHours", "Keep awake for 3 hours", ["awake", "sleep", "caffeinate"], ""),
         new("awakeUntilOff", "Keep awake until turned off", ["awake", "sleep", "caffeinate"], ""),
+        new("keepAwakeForAgents", "Keep awake while an agent runs", ["awake", "sleep", "agent", "claude", "codex", "caffeinate"], ""),
+        new("keepAwakeUntilCommand", "Keep awake until a command ends…", ["awake", "sleep", "command", "program", "wait", "caffeinate"], ""),
         new("allowSleep", "Allow sleep", ["awake", "sleep"], ""),
         new("leftHalf", "Left half", ["window", "snap", "layout", "left", "half"], ""),
         new("rightHalf", "Right half", ["window", "snap", "layout", "right", "half"], ""),
