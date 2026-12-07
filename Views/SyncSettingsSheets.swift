@@ -293,7 +293,9 @@ struct SyncRecoveryKeySheet: View {
                 cancelButton.frame(maxWidth: .infinity, alignment: .trailing)
             } else {
                 Group {
-                    Text("It is the only way back if you lose every device. Yank shows it once.")
+                    Text(afterKeyChange
+                         ? "Your recovery key changed. Save the new one."
+                         : "It is the only way back if you lose every device. Yank shows it once.")
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     SyncCodeText(label: "Recovery key", code: key, groupsPerLine: Self.groupsPerLine, pointSize: 22, lineHeight: 32)
@@ -381,8 +383,15 @@ struct SyncChangeAccountKeySheet: View {
     }
 }
 
+extension SyncServerDevice {
+    /// A device with no wrap key cannot receive a new account key, so removing another device leaves it behind.
+    var needsPairingAfterKeyChange: Bool { wrapKey == nil || mac == nil }
+}
+
 struct SyncRemoveDeviceSheet: View {
     let name: String
+    /// Devices on an old version, which cannot get the new key and must pair again afterwards.
+    let pairAgain: [String]
     let busy: Bool
     let cancel: () -> Void
     let confirm: () -> Void
@@ -392,6 +401,10 @@ struct SyncRemoveDeviceSheet: View {
             Text("It stops syncing. Yank changes the account key, and your other devices keep working.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            if !pairAgain.isEmpty {
+                Text("\(ListFormatter.localizedString(byJoining: pairAgain)) \(pairAgain.count == 1 ? "is" : "are") on an old version and must pair again.")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
                 Spacer()
                 Button("Cancel", action: cancel)

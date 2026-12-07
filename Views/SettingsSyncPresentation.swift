@@ -41,7 +41,8 @@ extension YankSyncSettings {
             )
         } else if let device = state.removingDevice {
             SyncRemoveDeviceSheet(
-                name: device.name, busy: syncController?.isBusy == true,
+                name: device.name, pairAgain: devicesToPairAgain(removing: device),
+                busy: syncController?.isBusy == true,
                 cancel: { state.removingDevice = nil },
                 confirm: { remove(device) }
             )
@@ -156,6 +157,12 @@ extension YankSyncSettings {
             await controller.changeKey()
             state.startingKeyChange = false
         }
+    }
+
+    private func devicesToPairAgain(removing removed: SyncServerDevice) -> [String] {
+        (syncController?.serverDevices?.devices ?? [])
+            .filter { $0.id != removed.id && !$0.current && $0.needsPairingAfterKeyChange }
+            .map(\.name)
     }
 
     private func remove(_ device: SyncServerDevice) {
