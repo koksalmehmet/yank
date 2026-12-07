@@ -1,11 +1,14 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
-use crate::app::{AddDeviceProgress, AppContext, ListedDevice, SyncPersistence};
+use crate::app::{
+    AddDeviceProgress, AppContext, JoinStep, ListedDevice, PairingApproval, SyncPersistence,
+};
 use crate::commands::{COMMAND_CATALOGUE, CommandId, PreferencesPageId};
 use crate::config::{PANEL_COMMAND, RetentionDays, SyncMode};
 use crate::storage::now_millis;
-use crate::sync::crypto::{PairingOffer, normalize_server_address};
+use crate::sync::crypto::{PairingHello, PairingOffer, normalize_server_address};
+use crate::sync::links::{SyncLink, pairing_link, parse_link};
 use crate::sync::now_unix_seconds;
 use crate::sync::secret_store::{
     CustomHeader, MAX_CUSTOM_HEADERS, StoredHeaders, validate_custom_header,
@@ -27,6 +30,17 @@ use std::time::Duration;
 const SETTINGS_WIDTH: i32 = 740;
 const SETTINGS_HEIGHT: i32 = 520;
 const WAITING_FOR_DEVICE: &str = "Waiting for the other device";
+const ADD_DEVICE_SETUP_PAGE: &str = "setup";
+const ADD_DEVICE_CHECK_PAGE: &str = "check";
+const ADD_DEVICE_QR_SIZE: i32 = 180;
+const HELLO_POLL_SECONDS: u64 = 2;
+/// The position of "Invite link" among the ways to connect.
+const INVITE_METHOD: u32 = 3;
+const JOIN_TYPE_TITLE: &str = "Confirmation";
+const JOIN_COMPARE_TITLE: &str = "Check that it shows the same number";
+const CONNECT_TITLE: &str = "Connect";
+const INVITE_TITLE: &str = "Connect to your Yank server";
+const INVITE_HINT: &str = "Whoever runs the server sends this link. It works once.";
 /// Commands that already have a page or a control of their own are not listed again on Commands.
 const COMMANDS_WITH_OWN_CONTROL: [CommandId; 5] = [
     CommandId::OpenPreferences,
@@ -416,9 +430,14 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
     let headers_section = HeadersSection::new(ctx, dialog, &addr_row);
     page.add(&headers_section.group);
 
-    let connect_group = adw::PreferencesGroup::builder().title("Connect").build();
+    let connect_group = adw::PreferencesGroup::builder().title(CONNECT_TITLE).build();
 
-    let method_model = gtk4::StringList::new(&["New account", "Join with a code", "Use recovery key"]);
+    let method_model = gtk4::StringList::new(&[
+        "New account",
+        "Join with a code",
+        "Use recovery key",
+        "Invite link",
+    ]);
     let method_row = adw::ComboRow::builder()
         .title("Method")
         .model(&method_model)
@@ -440,6 +459,9 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
     recovery_row.set_title("Recovery key");
     recovery_row.set_visible(false);
     connect_group.add(&recovery_row);
+
+    let invite_row = adw::EntryRow::builder().title("Invite link").visible(false).build();
+    connect_group.add(&invite_row);
 
     let connect_error_row = adw::ActionRow::builder()
         .title("Could not connect")
@@ -579,9 +601,14 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
         let ctx_add = ctx.clone();
         let dlg = dialog.clone();
         let refresh_devs = rebuild_devices.clone();
-        add_device_row.connect_activated(move |_| match ctx_add.start_add_device_offer() {
-            Ok(offer) => show_add_device_sheet(&dlg, &ctx_add, offer, refresh_devs.clone()),
-            Err(err) => dlg.add_toast(adw::Toast::new(&err)),
+        add_device_row.connect_activated(move |_| {
+            let ctx_sheet = ctx_add.clone();
+            let dlg_sheet = dlg.clone();
+            let refresh_sheet = refresh_devs.clone();
+            ctx_add.start_add_device_offer(move |res| match res {
+                Ok(offer) => show_add_device_sheet(&dlg_sheet, &ctx_sheet, offer, refresh_sheet),
+                Err(err) => dlg_sheet.add_toast(adw::Toast::new(&err)),
+            });
         });
     }
 
@@ -592,10 +619,16 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
         let submit_b = submit_btn.clone();
         let err_r = connect_error_row.clone();
         let confirm_r = pair_confirm_row.clone();
+        let invite_r = invite_row.clone();
+        let group_r = connect_group.clone();
         Rc::new(move |idx| {
             enrol_r.set_visible(idx == 0);
             pair_r.set_visible(idx == 1);
             rec_r.set_visible(idx == 2);
+            invite_r.set_visible(idx == INVITE_METHOD);
+            let invite_selected = idx == INVITE_METHOD;
+            group_r.set_title(if invite_selected { INVITE_TITLE } else { CONNECT_TITLE });
+            group_r.set_description(if invite_selected { Some(INVITE_HINT) } else { None });
             err_r.set_visible(false);
             if idx != 1 {
                 confirm_r.set_visible(false);
@@ -603,6 +636,7 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
             submit_b.set_label(match idx {
                 1 => "Join",
                 2 => "Use recovery key",
+                INVITE_METHOD => "Connect",
                 _ => "Create account",
             });
         })
@@ -652,8 +686,10 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
         let enrol_r = enrol_row.clone();
         let pair_r = pair_row.clone();
         let rec_r = recovery_row.clone();
+        let invite_r = invite_row.clone();
         let err_r = connect_error_row.clone();
         let confirm_r = pair_confirm_row.clone();
+        let copy_confirm_btn = copy_confirm_btn.clone();
         let confirm_code = pair_confirm_code.clone();
         let confirm_timer = pair_confirm_timer.clone();
         let dlg = dialog.clone();
@@ -676,35 +712,34 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
                     busy.set(true);
                     btn.set_sensitive(false);
                     btn.set_label("Creating account…");
-                    let btn_c = btn.clone();
-                    let busy_c = busy.clone();
-                    let err_c = err_r.clone();
-                    let dlg_res = dlg.clone();
-                    let ctx_cb = ctx_sub.clone();
-                    let vis_c = apply_vis.clone();
-                    ctx_sub.enroll_account(server, token, move |res| {
-                        busy_c.set(false);
-                        btn_c.set_sensitive(true);
-                        btn_c.set_label("Create account");
-                        match res {
-                            Ok((recovery_key, persistence)) => {
-                                vis_c(true);
-                                if let SyncPersistence::SessionOnly(reason) = persistence {
-                                    dlg_res.add_toast(adw::Toast::new(&format!(
-                                        "Session-only connection — keyring unavailable ({reason})"
-                                    )));
-                                }
-                                show_recovery_key_sheet(&dlg_res, &ctx_cb, &recovery_key);
-                            }
-                            Err(err) => {
-                                err_c.set_subtitle(&err);
-                                err_c.set_visible(true);
-                            }
-                        }
-                    });
+                    ctx_sub.enroll_account(
+                        server,
+                        token,
+                        enrollment_handler(
+                            btn,
+                            &busy,
+                            &err_r,
+                            &dlg,
+                            &ctx_sub,
+                            &apply_vis,
+                            "Create account",
+                        ),
+                    );
                 }
                 1 => {
-                    let code = pair_r.text().trim().to_string();
+                    let typed = pair_r.text().trim().to_string();
+                    let (server, code) = match parse_link(&typed) {
+                        Some(SyncLink::Pairing(link)) => {
+                            addr_r.set_text(&link.server_address);
+                            (link.server_address, link.code)
+                        }
+                        Some(SyncLink::Invite(_)) => {
+                            err_r.set_subtitle("That is an invite link. Choose Invite link to use it.");
+                            err_r.set_visible(true);
+                            return;
+                        }
+                        None => (server, typed),
+                    };
                     if server.is_empty() || code.is_empty() {
                         err_r.set_subtitle("Enter a server address and pairing code.");
                         err_r.set_visible(true);
@@ -717,6 +752,7 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
                     let busy_conf = busy.clone();
                     let err_conf = err_r.clone();
                     let stat_conf = confirm_r.clone();
+                    let copy_conf = copy_confirm_btn.clone();
                     let code_slot = confirm_code.clone();
                     let timer_slot = confirm_timer.clone();
                     let btn_done = btn.clone();
@@ -730,38 +766,8 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
                         server,
                         code,
                         move |res| match res {
-                            Ok((confirmation, expires)) => {
-                                *code_slot.borrow_mut() = confirmation.clone();
-                                let (_, countdown) = format_countdown(expires, now_unix_seconds());
-                                stat_conf.set_subtitle(&format!(
-                                    "{confirmation} · expires in {countdown}"
-                                ));
-                                stat_conf.set_visible(true);
-                                if let Some(prev) = timer_slot.borrow_mut().take() {
-                                    prev.remove();
-                                }
-                                let stat_tick = stat_conf.downgrade();
-                                let timer_tick = timer_slot.clone();
-                                let conf_text = confirmation;
-                                let src = glib::timeout_add_local(Duration::from_secs(1), move || {
-                                    let Some(row) = stat_tick.upgrade() else {
-                                        let _ = timer_tick.borrow_mut().take();
-                                        return glib::ControlFlow::Break;
-                                    };
-                                    let (rem, formatted) =
-                                        format_countdown(expires, now_unix_seconds());
-                                    if rem == 0 {
-                                        let _ = timer_tick.borrow_mut().take();
-                                        row.set_subtitle(&format!("{conf_text} · expired"));
-                                        glib::ControlFlow::Break
-                                    } else {
-                                        row.set_subtitle(&format!(
-                                            "{conf_text} · expires in {formatted}"
-                                        ));
-                                        glib::ControlFlow::Continue
-                                    }
-                                });
-                                *timer_slot.borrow_mut() = Some(src);
+                            Ok(step) => {
+                                show_join_step(&stat_conf, &copy_conf, &code_slot, &timer_slot, step);
                             }
                             Err(err) => {
                                 busy_conf.set(false);
@@ -798,6 +804,29 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
                                 }
                             }
                         },
+                    );
+                }
+                INVITE_METHOD => {
+                    let Some(SyncLink::Invite(invite)) = parse_link(invite_r.text().trim()) else {
+                        err_r.set_subtitle("That is not an invite link.");
+                        err_r.set_visible(true);
+                        return;
+                    };
+                    addr_r.set_text(&invite.server_address);
+                    busy.set(true);
+                    btn.set_sensitive(false);
+                    btn.set_label("Connecting…");
+                    ctx_sub.enroll_with_invite(
+                        invite,
+                        enrollment_handler(
+                            btn,
+                            &busy,
+                            &err_r,
+                            &dlg,
+                            &ctx_sub,
+                            &apply_vis,
+                            "Connect",
+                        ),
                     );
                 }
                 _ => {
@@ -1413,6 +1442,144 @@ fn show_recovery_key_sheet(
     sheet.present(Some(parent));
 }
 
+/// What happens when an account was made, from a token or from an invite link: the recovery key is shown once.
+fn enrollment_handler(
+    btn: &gtk4::Button,
+    busy: &Rc<Cell<bool>>,
+    error_row: &adw::ActionRow,
+    dialog: &adw::PreferencesDialog,
+    ctx: &AppContext,
+    apply_visibility: &Rc<dyn Fn(bool)>,
+    idle_label: &'static str,
+) -> impl FnOnce(Result<(String, SyncPersistence), String>) + 'static + use<> {
+    let btn = btn.clone();
+    let busy = busy.clone();
+    let error_row = error_row.clone();
+    let dialog = dialog.clone();
+    let ctx = ctx.clone();
+    let apply_visibility = apply_visibility.clone();
+    move |res| {
+        busy.set(false);
+        btn.set_sensitive(true);
+        btn.set_label(idle_label);
+        match res {
+            Ok((recovery_key, persistence)) => {
+                apply_visibility(true);
+                if let SyncPersistence::SessionOnly(reason) = persistence {
+                    dialog.add_toast(adw::Toast::new(&format!(
+                        "Session-only connection — keyring unavailable ({reason})"
+                    )));
+                }
+                show_recovery_key_sheet(&dialog, &ctx, &recovery_key);
+            }
+            Err(err) => {
+                error_row.set_subtitle(&err);
+                error_row.set_visible(true);
+            }
+        }
+    }
+}
+
+/// Shows what a device joining with a code is waiting for, with the time that is left.
+fn show_join_step(
+    row: &adw::ActionRow,
+    copy_btn: &gtk4::Button,
+    copy_slot: &RefCell<String>,
+    timer_slot: &Rc<RefCell<Option<glib::SourceId>>>,
+    step: JoinStep,
+) {
+    let (title, lead, copyable, expires) = match step {
+        JoinStep::Type { code, expires } => (JOIN_TYPE_TITLE, code.clone(), code, expires),
+        JoinStep::Waiting { expires } => (WAITING_FOR_DEVICE, String::new(), String::new(), expires),
+        JoinStep::Compare { digits, expires } => (
+            JOIN_COMPARE_TITLE,
+            format_check_digits(&digits),
+            String::new(),
+            expires,
+        ),
+    };
+    row.set_title(title);
+    copy_btn.set_visible(!copyable.is_empty());
+    *copy_slot.borrow_mut() = copyable;
+    row.set_visible(true);
+    let (_, countdown) = format_countdown(expires, now_unix_seconds());
+    row.set_subtitle(&join_subtitle(&lead, Some(&countdown)));
+    if let Some(prev) = timer_slot.borrow_mut().take() {
+        prev.remove();
+    }
+    let row_weak = row.downgrade();
+    let timer_tick = timer_slot.clone();
+    let src = glib::timeout_add_local(Duration::from_secs(1), move || {
+        let Some(row) = row_weak.upgrade() else {
+            let _ = timer_tick.borrow_mut().take();
+            return glib::ControlFlow::Break;
+        };
+        let (remaining, countdown) = format_countdown(expires, now_unix_seconds());
+        if remaining == 0 {
+            let _ = timer_tick.borrow_mut().take();
+            row.set_subtitle(&join_subtitle(&lead, None));
+            glib::ControlFlow::Break
+        } else {
+            row.set_subtitle(&join_subtitle(&lead, Some(&countdown)));
+            glib::ControlFlow::Continue
+        }
+    });
+    *timer_slot.borrow_mut() = Some(src);
+}
+
+fn join_subtitle(lead: &str, countdown: Option<&str>) -> String {
+    let rest = match countdown {
+        Some(left) => format!("expires in {left}"),
+        None => "expired".to_string(),
+    };
+    if lead.is_empty() {
+        rest
+    } else {
+        format!("{lead} · {rest}")
+    }
+}
+
+/// The six digits that both devices show, in two groups of three.
+fn format_check_digits(digits: &str) -> String {
+    let characters: Vec<char> = digits.chars().collect();
+    let (first, second) = characters.split_at(characters.len().div_ceil(2));
+    format!(
+        "{} {}",
+        first.iter().collect::<String>(),
+        second.iter().collect::<String>()
+    )
+}
+
+/// The parts of the add-device sheet that change while a code is offered and a device is picked.
+#[derive(Clone)]
+struct AddDeviceWidgets {
+    instruction: gtk4::Label,
+    qr_slot: gtk4::Box,
+    code_row: gtk4::Box,
+    code_label: gtk4::Label,
+    copy_link: gtk4::Button,
+    candidates: gtk4::ListBox,
+    expiry: gtk4::Label,
+    confirm_entry: gtk4::Entry,
+    approve: gtk4::Button,
+    new_code: gtk4::Button,
+    stack: gtk4::Stack,
+    check_title: gtk4::Label,
+    check_digits: gtk4::Label,
+    add_picked: gtk4::Button,
+    state: gtk4::Label,
+}
+
+/// What the sheet knows about the devices that answered the code and the one the person picked.
+#[derive(Default)]
+struct HelloState {
+    shown: RefCell<Vec<PairingHello>>,
+    picked: RefCell<Option<PairingHello>>,
+    poll_in_flight: Cell<bool>,
+    pick_in_flight: Cell<bool>,
+    poll_error_shown: Cell<bool>,
+}
+
 fn show_add_device_sheet(
     parent: &adw::PreferencesDialog,
     ctx: &AppContext,
@@ -1437,17 +1604,19 @@ fn show_add_device_sheet(
     let current_offer = Rc::new(RefCell::new(initial_offer));
     let abort_slot: Rc<RefCell<Option<tokio::task::AbortHandle>>> = Rc::new(RefCell::new(None));
     let timer_slot: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+    let poll_slot: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+    let hellos = Rc::new(HelloState::default());
 
-    let instruction = gtk4::Label::new(Some(
-        "Scan it with Yank on the other device, or enter the code there.",
-    ));
+    let setup = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+
+    let instruction = gtk4::Label::new(None);
     instruction.set_wrap(true);
     instruction.set_xalign(0.0);
-    bx.append(&instruction);
+    setup.append(&instruction);
 
     let qr_slot = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     qr_slot.set_halign(gtk4::Align::Center);
-    bx.append(&qr_slot);
+    setup.append(&qr_slot);
 
     let code_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     code_row.set_halign(gtk4::Align::Center);
@@ -1475,33 +1644,57 @@ fn show_add_device_sheet(
     }
     code_row.append(&code_lbl);
     code_row.append(&copy_code_btn);
-    bx.append(&code_row);
+    setup.append(&code_row);
+
+    let copy_link_btn = gtk4::Button::with_label("Copy link");
+    copy_link_btn.set_halign(gtk4::Align::Center);
+    {
+        let ctx_cp = ctx.clone();
+        let offer_ref = current_offer.clone();
+        let parent_t = parent.clone();
+        copy_link_btn.connect_clicked(move |btn| {
+            let link = {
+                let offer = offer_ref.borrow();
+                pairing_link(&offer.server_address, &offer.compact_pairing_code())
+            };
+            if ctx_cp.clipboard.copy_sensitive_text(&link) {
+                btn.set_label("Copied");
+                let btn_reset = btn.clone();
+                glib::timeout_add_local_once(Duration::from_secs(2), move || {
+                    btn_reset.set_label("Copy link");
+                });
+            } else {
+                parent_t.add_toast(adw::Toast::new("Could not copy link"));
+            }
+        });
+    }
+    setup.append(&copy_link_btn);
+
+    let candidates = gtk4::ListBox::new();
+    candidates.add_css_class("boxed-list");
+    candidates.set_selection_mode(gtk4::SelectionMode::None);
+    candidates.update_property(&[gtk4::accessible::Property::Label("Devices that answered")]);
+    candidates.set_visible(false);
+    setup.append(&candidates);
 
     let expiry_lbl = gtk4::Label::new(None);
     expiry_lbl.add_css_class("yank-row-secondary");
     expiry_lbl.set_halign(gtk4::Align::Center);
-    bx.append(&expiry_lbl);
+    setup.append(&expiry_lbl);
 
     let confirm_entry = gtk4::Entry::builder()
         .placeholder_text("Number on the other device")
         .build();
-    bx.append(&confirm_entry);
-
-    let state_lbl = gtk4::Label::new(None);
-    state_lbl.add_css_class("yank-row-secondary");
-    state_lbl.set_wrap(true);
-    state_lbl.set_halign(gtk4::Align::Center);
-    state_lbl.set_visible(false);
-    bx.append(&state_lbl);
+    setup.append(&confirm_entry);
 
     let approve_btn = gtk4::Button::with_label("Add device");
     approve_btn.add_css_class("suggested-action");
     approve_btn.add_css_class("yank-primary-btn");
-    bx.append(&approve_btn);
+    setup.append(&approve_btn);
 
     let new_code_btn = gtk4::Button::with_label("New code");
     new_code_btn.set_visible(false);
-    bx.append(&new_code_btn);
+    setup.append(&new_code_btn);
 
     let cancel_btn = gtk4::Button::with_label("Cancel");
     {
@@ -1510,43 +1703,190 @@ fn show_add_device_sheet(
             sheet_c.close();
         });
     }
-    bx.append(&cancel_btn);
+    setup.append(&cancel_btn);
+
+    let check = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    let check_title = gtk4::Label::new(None);
+    check_title.add_css_class("title-2");
+    check_title.set_wrap(true);
+    check_title.set_xalign(0.0);
+    check.append(&check_title);
+    let check_body = gtk4::Label::new(Some("Check that it shows the same number."));
+    check_body.set_wrap(true);
+    check_body.set_xalign(0.0);
+    check.append(&check_body);
+    let check_digits = gtk4::Label::new(None);
+    check_digits.add_css_class("title-1");
+    check_digits.add_css_class("yank-code-mono");
+    check_digits.set_selectable(false);
+    check_digits.set_halign(gtk4::Align::Center);
+    check.append(&check_digits);
+    let check_actions = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    check_actions.set_homogeneous(true);
+    let dont_add_btn = gtk4::Button::with_label("Don’t add");
+    {
+        let sheet_c = sheet.clone();
+        dont_add_btn.connect_clicked(move |_| {
+            sheet_c.close();
+        });
+    }
+    let add_picked_btn = gtk4::Button::with_label("Add device");
+    add_picked_btn.add_css_class("suggested-action");
+    add_picked_btn.add_css_class("yank-primary-btn");
+    check_actions.append(&dont_add_btn);
+    check_actions.append(&add_picked_btn);
+    check.append(&check_actions);
+
+    let stack = gtk4::Stack::new();
+    stack.add_named(&setup, Some(ADD_DEVICE_SETUP_PAGE));
+    stack.add_named(&check, Some(ADD_DEVICE_CHECK_PAGE));
+    bx.append(&stack);
+
+    let state_lbl = gtk4::Label::new(None);
+    state_lbl.add_css_class("yank-row-secondary");
+    state_lbl.set_wrap(true);
+    state_lbl.set_halign(gtk4::Align::Center);
+    state_lbl.set_visible(false);
+    bx.append(&state_lbl);
+
+    let widgets = AddDeviceWidgets {
+        instruction,
+        qr_slot,
+        code_row,
+        code_label: code_lbl,
+        copy_link: copy_link_btn,
+        candidates,
+        expiry: expiry_lbl,
+        confirm_entry,
+        approve: approve_btn,
+        new_code: new_code_btn,
+        stack,
+        check_title,
+        check_digits,
+        add_picked: add_picked_btn,
+        state: state_lbl,
+    };
+
+    let pick: Rc<dyn Fn(PairingHello)> = {
+        let ctx_k = ctx.clone();
+        let offer_k = current_offer.clone();
+        let w_k = widgets.clone();
+        let state_k = hellos.clone();
+        Rc::new(move |hello: PairingHello| {
+            if state_k.pick_in_flight.replace(true) {
+                return;
+            }
+            w_k.candidates.set_sensitive(false);
+            let offer = offer_k.borrow().clone();
+            let w_done = w_k.clone();
+            let state_done = state_k.clone();
+            let chosen = hello.clone();
+            ctx_k.show_pairing_check(offer, hello, move |res| match res {
+                Ok(digits) => {
+                    w_done
+                        .check_title
+                        .set_text(&format!("Add “{}”?", chosen.name));
+                    w_done.check_digits.set_text(&format_check_digits(&digits));
+                    w_done.state.set_visible(false);
+                    *state_done.picked.borrow_mut() = Some(chosen);
+                    w_done.stack.set_visible_child_name(ADD_DEVICE_CHECK_PAGE);
+                }
+                Err(err) => {
+                    state_done.pick_in_flight.set(false);
+                    w_done.candidates.set_sensitive(true);
+                    w_done.state.set_text(&err);
+                    w_done.state.set_visible(true);
+                }
+            });
+        })
+    };
+
+    let poll_hellos: Rc<dyn Fn()> = {
+        let ctx_p = ctx.clone();
+        let offer_ref = current_offer.clone();
+        let w = widgets.clone();
+        let state = hellos.clone();
+        Rc::new(move || {
+            if state.pick_in_flight.get() || state.poll_in_flight.replace(true) {
+                return;
+            }
+            let offer = offer_ref.borrow().clone();
+            let w_done = w.clone();
+            let state_done = state.clone();
+            let pick_done = pick.clone();
+            ctx_p.poll_pairing_hellos(offer, move |res| {
+                state_done.poll_in_flight.set(false);
+                if state_done.pick_in_flight.get() {
+                    return;
+                }
+                match res {
+                    Ok(found) => {
+                        if state_done.poll_error_shown.replace(false) {
+                            w_done.state.set_visible(false);
+                        }
+                        show_candidates(&w_done.candidates, &state_done, found, &pick_done);
+                    }
+                    Err(err) => {
+                        state_done.poll_error_shown.set(true);
+                        w_done.state.set_text(&err);
+                        w_done.state.set_visible(true);
+                    }
+                }
+            });
+        })
+    };
 
     let load_offer: Rc<dyn Fn(PairingOffer)> = {
         let offer_slot = current_offer.clone();
-        let qr_box = qr_slot.clone();
-        let code_l = code_lbl.clone();
-        let code_r = code_row.clone();
-        let exp_l = expiry_lbl.clone();
-        let entry_c = confirm_entry.clone();
-        let app_b = approve_btn.clone();
-        let new_b = new_code_btn.clone();
-        let stat_l = state_lbl.clone();
+        let w = widgets.clone();
         let timers = timer_slot.clone();
+        let polls = poll_slot.clone();
+        let state = hellos.clone();
+        let poll_once = poll_hellos.clone();
         Rc::new(move |offer: PairingOffer| {
-            let qr_payload = format!(
-                "yank-pair:{}#{}",
-                offer.server_address,
-                offer.compact_pairing_code()
-            );
+            let pairing2 = offer.is_pairing2();
+            let qr_payload = if pairing2 {
+                pairing_link(&offer.server_address, &offer.compact_pairing_code())
+            } else {
+                format!(
+                    "yank-pair:{}#{}",
+                    offer.server_address,
+                    offer.compact_pairing_code()
+                )
+            };
             let expires = offer.expires;
-            while let Some(child) = qr_box.first_child() {
-                qr_box.remove(&child);
+            while let Some(child) = w.qr_slot.first_child() {
+                w.qr_slot.remove(&child);
             }
-            qr_box.append(&qr_code_widget(&qr_payload, 180));
-            qr_box.set_visible(true);
-            code_l.set_text(&offer.pairing_code);
-            code_r.set_visible(true);
-            entry_c.set_text("");
-            entry_c.set_visible(true);
-            app_b.set_visible(true);
-            app_b.set_sensitive(true);
-            new_b.set_visible(false);
-            stat_l.set_visible(false);
+            w.qr_slot.append(&qr_code_widget(&qr_payload, ADD_DEVICE_QR_SIZE));
+            w.qr_slot.set_visible(true);
+            w.instruction.set_text(if pairing2 {
+                "Scan it with Yank on the other device, or open the link there."
+            } else {
+                "Scan it with Yank on the other device, or enter the code there."
+            });
+            w.code_label.set_text(&offer.pairing_code);
+            w.code_row.set_visible(!pairing2);
+            w.confirm_entry.set_text("");
+            w.confirm_entry.set_visible(!pairing2);
+            w.approve.set_visible(!pairing2);
+            w.approve.set_sensitive(true);
+            w.copy_link.set_visible(pairing2);
+            w.candidates.remove_all();
+            w.candidates.set_visible(false);
+            w.candidates.set_sensitive(true);
+            w.new_code.set_visible(false);
+            w.state.set_visible(false);
+            w.stack.set_visible_child_name(ADD_DEVICE_SETUP_PAGE);
+            state.shown.borrow_mut().clear();
+            *state.picked.borrow_mut() = None;
+            state.poll_in_flight.set(false);
+            state.pick_in_flight.set(false);
+            state.poll_error_shown.set(false);
             *offer_slot.borrow_mut() = offer;
 
             let (rem, formatted) = format_countdown(expires, now_unix_seconds());
-            exp_l.set_text(&if rem == 0 {
+            w.expiry.set_text(&if rem == 0 {
                 "Expired".to_string()
             } else {
                 format!("{WAITING_FOR_DEVICE} · expires in {formatted}")
@@ -1555,40 +1895,41 @@ fn show_add_device_sheet(
             if let Some(prev) = timers.borrow_mut().take() {
                 prev.remove();
             }
-            let exp_w = exp_l.downgrade();
-            let qr_w = qr_box.downgrade();
-            let code_w = code_r.downgrade();
-            let entry_w = entry_c.downgrade();
-            let app_w = app_b.downgrade();
-            let new_w = new_b.downgrade();
+            if let Some(prev) = polls.borrow_mut().take() {
+                prev.remove();
+            }
+            if pairing2 {
+                let poll_again = poll_once.clone();
+                let src = glib::timeout_add_local(Duration::from_secs(HELLO_POLL_SECONDS), move || {
+                    poll_again();
+                    glib::ControlFlow::Continue
+                });
+                *polls.borrow_mut() = Some(src);
+                poll_once();
+            }
+            let tick = w.clone();
             let timer_tick = timers.clone();
+            let poll_tick = polls.clone();
             let src = glib::timeout_add_local(Duration::from_secs(1), move || {
-                let Some(lbl) = exp_w.upgrade() else {
-                    let _ = timer_tick.borrow_mut().take();
-                    return glib::ControlFlow::Break;
-                };
                 let (rem, formatted) = format_countdown(expires, now_unix_seconds());
                 if rem == 0 {
                     let _ = timer_tick.borrow_mut().take();
-                    lbl.set_text("Expired");
-                    if let Some(w) = qr_w.upgrade() {
-                        w.set_visible(false);
+                    if let Some(poll) = poll_tick.borrow_mut().take() {
+                        poll.remove();
                     }
-                    if let Some(w) = code_w.upgrade() {
-                        w.set_visible(false);
-                    }
-                    if let Some(w) = entry_w.upgrade() {
-                        w.set_visible(false);
-                    }
-                    if let Some(w) = app_w.upgrade() {
-                        w.set_visible(false);
-                    }
-                    if let Some(w) = new_w.upgrade() {
-                        w.set_visible(true);
-                    }
+                    tick.expiry.set_text("Expired");
+                    tick.qr_slot.set_visible(false);
+                    tick.code_row.set_visible(false);
+                    tick.confirm_entry.set_visible(false);
+                    tick.approve.set_visible(false);
+                    tick.copy_link.set_visible(false);
+                    tick.candidates.set_visible(false);
+                    tick.new_code.set_visible(true);
+                    tick.stack.set_visible_child_name(ADD_DEVICE_SETUP_PAGE);
                     glib::ControlFlow::Break
                 } else {
-                    lbl.set_text(&format!("{WAITING_FOR_DEVICE} · expires in {formatted}"));
+                    tick.expiry
+                        .set_text(&format!("{WAITING_FOR_DEVICE} · expires in {formatted}"));
                     glib::ControlFlow::Continue
                 }
             });
@@ -1602,19 +1943,24 @@ fn show_add_device_sheet(
     {
         let ctx_n = ctx.clone();
         let load_n = load_offer.clone();
-        let state_n = state_lbl.clone();
-        new_code_btn.connect_clicked(move |_| match ctx_n.start_add_device_offer() {
-            Ok(fresh) => load_n(fresh),
-            Err(err) => {
-                state_n.set_text(&err);
-                state_n.set_visible(true);
-            }
+        let state_n = widgets.state.clone();
+        widgets.new_code.connect_clicked(move |_| {
+            let load_fresh = load_n.clone();
+            let state_err = state_n.clone();
+            ctx_n.start_add_device_offer(move |res| match res {
+                Ok(fresh) => load_fresh(fresh),
+                Err(err) => {
+                    state_err.set_text(&err);
+                    state_err.set_visible(true);
+                }
+            });
         });
     }
 
     {
         let abort_on_close = abort_slot.clone();
         let timer_on_close = timer_slot.clone();
+        let poll_on_close = poll_slot.clone();
         sheet.connect_closed(move |_| {
             if let Some(handle) = abort_on_close.borrow_mut().take() {
                 handle.abort();
@@ -1622,49 +1968,50 @@ fn show_add_device_sheet(
             if let Some(src) = timer_on_close.borrow_mut().take() {
                 src.remove();
             }
+            if let Some(src) = poll_on_close.borrow_mut().take() {
+                src.remove();
+            }
         });
     }
 
-    {
+    let start_approval: Rc<dyn Fn(PairingApproval)> = {
         let ctx_a = ctx.clone();
         let offer_ref = current_offer;
-        let entry_c = confirm_entry;
         let sheet_c = sheet.clone();
         let parent_t = parent.clone();
-        let state_l = state_lbl;
+        let w = widgets.clone();
         let abort_ref = abort_slot;
-        let btn_ref = approve_btn.clone();
         let paired_cb = on_paired;
-        approve_btn.connect_clicked(move |_| {
-            let typed = entry_c.text().trim().to_string();
-            if typed.is_empty() {
-                return;
-            }
+        Rc::new(move |approval: PairingApproval| {
             if let Some(prev) = abort_ref.borrow_mut().take() {
                 prev.abort();
             }
-            btn_ref.set_sensitive(false);
-            state_l.set_text("Checking confirmation…");
-            state_l.set_visible(true);
+            w.approve.set_sensitive(false);
+            w.add_picked.set_sensitive(false);
+            w.state.set_text(match approval {
+                PairingApproval::Typed(_) => "Checking confirmation…",
+                PairingApproval::Hello(_) => "Adding device…",
+            });
+            w.state.set_visible(true);
 
             let offer_c = offer_ref.borrow().clone();
             let sheet_done = sheet_c.clone();
             let parent_done = parent_t.clone();
-            let state_cb = state_l.clone();
-            let btn_cb = btn_ref.clone();
+            let w_cb = w.clone();
             let abort_done = abort_ref.clone();
             let on_paired_cb = paired_cb.clone();
 
-            let handle = ctx_a.approve_add_device(offer_c, typed, move |progress| match progress {
+            let handle = ctx_a.approve_add_device(offer_c, approval, move |progress| match progress {
                 AddDeviceProgress::WaitingForDevice => {
-                    state_cb.set_text("Approval sent — waiting for new device to finish joining…");
-                    state_cb.set_visible(true);
+                    w_cb.state
+                        .set_text("Approval sent — waiting for new device to finish joining…");
+                    w_cb.state.set_visible(true);
                 }
                 AddDeviceProgress::NoMatchYet => {
                     let _ = abort_done.borrow_mut().take();
-                    btn_cb.set_sensitive(true);
-                    state_cb.set_text("No matching confirmation yet");
-                    state_cb.set_visible(true);
+                    w_cb.approve.set_sensitive(true);
+                    w_cb.state.set_text("No matching confirmation yet");
+                    w_cb.state.set_visible(true);
                 }
                 AddDeviceProgress::Paired(dev) => {
                     let _ = abort_done.borrow_mut().take();
@@ -1678,17 +2025,75 @@ fn show_add_device_sheet(
                 }
                 AddDeviceProgress::Failed(err) => {
                     let _ = abort_done.borrow_mut().take();
-                    btn_cb.set_sensitive(true);
-                    state_cb.set_text(&err);
-                    state_cb.set_visible(true);
+                    w_cb.approve.set_sensitive(true);
+                    w_cb.add_picked.set_sensitive(true);
+                    w_cb.state.set_text(&err);
+                    w_cb.state.set_visible(true);
                     parent_done.add_toast(adw::Toast::new(&format!("Pairing failed: {err}")));
                 }
             });
             *abort_ref.borrow_mut() = handle;
+        })
+    };
+
+    {
+        let approve_typed = start_approval.clone();
+        let entry_c = widgets.confirm_entry.clone();
+        widgets.approve.connect_clicked(move |_| {
+            let typed = entry_c.text().trim().to_string();
+            if typed.is_empty() {
+                return;
+            }
+            approve_typed(PairingApproval::Typed(typed));
+        });
+    }
+
+    {
+        let approve_picked = start_approval;
+        let state = hellos;
+        widgets.add_picked.connect_clicked(move |_| {
+            if let Some(hello) = state.picked.borrow().clone() {
+                approve_picked(PairingApproval::Hello(Box::new(hello)));
+            }
         });
     }
 
     wrapper.append(&bx);
     sheet.set_child(Some(&wrapper));
     sheet.present(Some(parent));
+}
+
+/// Lists the devices that answered the code. The list is rebuilt only when a device came or went.
+fn show_candidates(
+    list: &gtk4::ListBox,
+    state: &HelloState,
+    found: Vec<PairingHello>,
+    pick: &Rc<dyn Fn(PairingHello)>,
+) {
+    let unchanged = {
+        let shown = state.shown.borrow();
+        shown.len() == found.len()
+            && shown
+                .iter()
+                .zip(&found)
+                .all(|(known, next)| known.request_hash == next.request_hash)
+    };
+    if unchanged {
+        return;
+    }
+    list.remove_all();
+    for hello in &found {
+        let row = adw::ActionRow::builder()
+            .title(hello.name.as_str())
+            .subtitle(platform_label(&hello.platform))
+            .use_markup(false)
+            .activatable(true)
+            .build();
+        let pick_row = pick.clone();
+        let chosen = hello.clone();
+        row.connect_activated(move |_| pick_row(chosen.clone()));
+        list.append(&row);
+    }
+    list.set_visible(!found.is_empty());
+    *state.shown.borrow_mut() = found;
 }

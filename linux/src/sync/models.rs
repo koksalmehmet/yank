@@ -22,7 +22,16 @@ pub struct ServerInfo {
 impl ServerInfo {
     /// A server without this feature never rotates the account key, so devices cannot be removed one by one.
     pub fn rotates_keys(&self) -> bool {
-        self.features.iter().any(|feature| feature == "key-rotation")
+        self.has_feature("key-rotation")
+    }
+
+    /// A server without this feature cannot carry pairing 2, so a new device is added with the typed code.
+    pub fn supports_pairing_2(&self) -> bool {
+        self.has_feature("pairing-2")
+    }
+
+    fn has_feature(&self, name: &str) -> bool {
+        self.features.iter().any(|feature| feature == name)
     }
 }
 
@@ -67,6 +76,45 @@ pub struct ServerDeviceList {
     pub recovery: bool,
     #[serde(default)]
     pub devices: Vec<ServerDevice>,
+}
+
+/// The device that rotated the key, as the server hands it to a device that has a wrap waiting. `macs` holds its
+/// device mac under the data key of each key of the new chain except the newest, in the order of the chain.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerWrapSender {
+    pub thumbprint: String,
+    pub wrap_key: String,
+    pub macs: Vec<String>,
+    pub name: String,
+    pub kind: String,
+}
+
+/// The new key chain that a rotation sealed for this device.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ServerSelfWrap {
+    pub epoch: u32,
+    pub sender: ServerWrapSender,
+    pub wrapped: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WrapKeyBody {
+    pub wrap_key: String,
+    pub mac: String,
+    pub r#ref: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApproveDeviceBody {
+    pub thumbprint: String,
+    pub name: String,
+    pub kind: String,
+    pub request_hash: String,
+    pub wrap_key: String,
+    pub mac: String,
 }
 
 impl Default for ServerInfo {

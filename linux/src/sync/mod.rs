@@ -3,7 +3,10 @@
 
 pub mod client;
 pub mod crypto;
+pub mod key_chain;
+pub mod links;
 pub mod models;
+pub mod pairing;
 pub mod secret_store;
 
 use crate::config::RetentionDays;
@@ -14,18 +17,19 @@ use crate::storage::{
 use crate::sync::client::{SyncApiError, SyncClient};
 use crate::sync::crypto::{
     AccountKeys, CryptoError, FIXED_RECORD_ID, FIXED_RECORD_ID_HEX, FileDescriptor, ID_SIZE,
-    InboxPlaintext, KEY_SIZE, PROTOCOL_VERSION, PairingOffer, PairingRequestState, SEED_SIZE,
-    OpenedPairingRequest, SealedRecord, SharePayload, create_pairing_offer, create_pairing_request,
+    InboxPlaintext, KEY_SIZE, OpenedPairingRequest, PROTOCOL_VERSION, PairingOffer,
+    PairingRequestState, SealedRecord, SharePayload, create_pairing_offer, create_pairing_request,
     create_pairing_response, decode_recovery_key, derive_account_keys, encode_recovery_key,
-    inbox_attachment_id, open_file, open_inbox_item, open_pairing_request_for_offer,
-    open_pairing_response, open_record, seal_file,
+    inbox_attachment_id, is_pairing2, open_file, open_inbox_item, open_pairing_request_for_offer,
+    open_pairing_response, open_record_for_account, pairing_code_capability, seal_file,
     seal_record, seal_share, sealed_file_size, sha256,
 };
 use crate::sync::models::{
     AccountMarker, ClipAnnotationClocks, ClipSourceWire, ClipWire, DeviceField, DeviceRecordWire,
-    LiveClipWire, RecordEnvelope, RemoteRecord, SHARE_LINK_DAYS, ServerInfo,
-    ServerDeviceList, SettingsWire, SnippetFieldWire, SnippetWire,
+    LiveClipWire, RecordEnvelope, RemoteRecord, SHARE_LINK_DAYS, ServerDeviceList, ServerInfo,
+    SettingsWire, SnippetFieldWire, SnippetWire,
 };
+use crate::sync::secret_store::SecretStoreError;
 use base64::{
     Engine as _,
     engine::general_purpose::{STANDARD as BASE64_STANDARD, URL_SAFE_NO_PAD},
@@ -61,6 +65,8 @@ pub enum SyncError {
     IncompleteClip(String),
     Serialization(String),
     Database(rusqlite::Error),
+    SecretStore(SecretStoreError),
+    KeyChain(&'static str),
 }
 
 impl fmt::Display for SyncError {
@@ -82,6 +88,8 @@ impl fmt::Display for SyncError {
             Self::IncompleteClip(msg) => write!(f, "incomplete clip content: {msg}"),
             Self::Serialization(msg) => write!(f, "sync record encoding error: {msg}"),
             Self::Database(err) => write!(f, "sync database error: {err}"),
+            Self::SecretStore(err) => write!(f, "{err}"),
+            Self::KeyChain(msg) => f.write_str(msg),
         }
     }
 }
@@ -100,6 +108,12 @@ impl From<SyncApiError> for SyncError {
     }
 }
 
+impl From<SecretStoreError> for SyncError {
+    fn from(value: SecretStoreError) -> Self {
+        Self::SecretStore(value)
+    }
+}
+
 impl From<rusqlite::Error> for SyncError {
     fn from(value: rusqlite::Error) -> Self {
         Self::Database(value)
@@ -115,6 +129,15 @@ pub struct SyncSession {
     pub server_info: ServerInfo,
     pub pending_setup: bool,
     reported_unopenable_inbox: Arc<Mutex<HashSet<String>>>,
+}
+
+/// Where a device that is joining an account has got to.
+#[derive(Debug)]
+pub enum PairingJoin {
+    Waiting,
+    /// The other device answered. Both devices show these six digits, and the person compares them.
+    Check(String),
+    Joined(Box<SyncSession>),
 }
 
 #[derive(Debug, Clone)]
@@ -250,15 +273,15 @@ pub async fn revoke_on_disconnect(
 }
 
 impl SyncSession {
-    pub fn from_seed(
+    pub fn from_chain(
         server_address: &str,
-        seed: [u8; SEED_SIZE],
+        chain: &[u8],
         device_id: [u8; ID_SIZE],
         device_name: String,
     ) -> Result<Self, SyncError> {
         let client = SyncClient::new(server_address)?;
         client.remember_device_name(&device_name);
-        let keys = derive_account_keys(&seed)?;
+        let keys = derive_account_keys(chain)?;
         Ok(Self {
             client,
             keys,
@@ -310,9 +333,9 @@ impl SyncSession {
         enrol_token: &str,
         device_id: [u8; ID_SIZE],
         device_name: String,
-        seed: [u8; SEED_SIZE],
+        chain: &[u8],
     ) -> Result<Self, SyncError> {
-        let mut session = Self::from_seed(server_address, seed, device_id, device_name)?;
+        let mut session = Self::from_chain(server_address, chain, device_id, device_name)?;
         let _ = session.refresh_server_info().await;
         match session.client.create_account(&session.keys, enrol_token).await {
             Ok(()) => Ok(session),
@@ -332,7 +355,7 @@ impl SyncSession {
         device_name: String,
     ) -> Result<Self, SyncError> {
         let seed = decode_recovery_key(recovery_key)?;
-        let mut session = Self::from_seed(server_address, seed, device_id, device_name)?;
+        let mut session = Self::from_chain(server_address, &seed, device_id, device_name)?;
         let _ = session.refresh_server_info().await;
         session
             .client
@@ -351,9 +374,15 @@ impl SyncSession {
     pub async fn start_pairing_join(
         server_address: &str,
         pairing_code: &str,
+        device_name: &str,
     ) -> Result<PairingRequestState, SyncError> {
         let client = SyncClient::new(server_address)?;
-        let state = create_pairing_request(pairing_code, client.base_url(), now_unix_seconds())?;
+        let now = now_unix_seconds();
+        let state = if is_pairing2(pairing_code_capability(pairing_code)?) {
+            pairing::create_hello(&client, pairing_code, device_name, now).await?
+        } else {
+            create_pairing_request(pairing_code, client.base_url(), now)?
+        };
         client
             .post_pairing_request(&hex::encode(state.keys.pairing_id), &state.message)
             .await?;
@@ -364,7 +393,7 @@ impl SyncSession {
         request: &PairingRequestState,
         device_id: [u8; ID_SIZE],
         device_name: String,
-    ) -> Result<Option<Self>, SyncError> {
+    ) -> Result<PairingJoin, SyncError> {
         let now = now_unix_seconds();
         if now >= request.expires {
             return Err(SyncError::Crypto(CryptoError::PairingExpired));
@@ -376,17 +405,39 @@ impl SyncSession {
         if now_unix_seconds() >= request.expires {
             return Err(SyncError::Crypto(CryptoError::PairingExpired));
         }
-        if messages.is_empty() {
-            return Ok(None);
+        let mut raw = Vec::with_capacity(messages.len());
+        for encoded in &messages {
+            raw.push(
+                URL_SAFE_NO_PAD
+                    .decode(encoded)
+                    .map_err(|_| SyncError::PairingResponseConflict)?,
+            );
         }
-        if messages.len() > 1 {
-            return Err(SyncError::PairingResponseConflict);
-        }
-        let raw = URL_SAFE_NO_PAD
-            .decode(&messages[0])
-            .map_err(|_| SyncError::PairingResponseConflict)?;
-        let seed = open_pairing_response(&raw, request, now_unix_seconds())?;
-        let mut session = Self::from_seed(&request.server_address, seed, device_id, device_name)?;
+        let chain = if is_pairing2(request.capability) {
+            match pairing::read_hello_answer(request, &raw)? {
+                pairing::HelloAnswer::Waiting => return Ok(PairingJoin::Waiting),
+                pairing::HelloAnswer::Check(digits) => return Ok(PairingJoin::Check(digits)),
+                pairing::HelloAnswer::Seed(chain) => chain,
+            }
+        } else {
+            match raw.as_slice() {
+                [] => return Ok(PairingJoin::Waiting),
+                [response] => open_pairing_response(response, request, now_unix_seconds())?,
+                _ => return Err(SyncError::PairingResponseConflict),
+            }
+        };
+        let session = Self::finish_join(request, &chain, device_id, device_name).await?;
+        Ok(PairingJoin::Joined(Box::new(session)))
+    }
+
+    /// Signs in with the key chain a pairing delivered, checks that it opens the account and publishes this device.
+    async fn finish_join(
+        request: &PairingRequestState,
+        chain: &[u8],
+        device_id: [u8; ID_SIZE],
+        device_name: String,
+    ) -> Result<Self, SyncError> {
+        let mut session = Self::from_chain(&request.server_address, chain, device_id, device_name)?;
         let _ = session.refresh_server_info().await;
         session
             .client
@@ -401,13 +452,14 @@ impl SyncSession {
         session
             .publish_device_record(Some(&request.request_hash))
             .await?;
-        Ok(Some(session))
+        Ok(session)
     }
 
     pub fn create_add_device_offer(&self) -> Result<PairingOffer, SyncError> {
         Ok(create_pairing_offer(
             self.client.base_url(),
             now_unix_seconds(),
+            self.server_info.supports_pairing_2(),
         )?)
     }
 
@@ -423,7 +475,6 @@ impl SyncSession {
             return Err(SyncError::Crypto(CryptoError::PairingExpired));
         }
         let pairing_id_hex = hex::encode(offer.keys.pairing_id);
-        let scope = self.account_scope();
 
         let normalized_input = normalize_code_input(typed_confirmation);
         let messages = self
@@ -450,13 +501,39 @@ impl SyncSession {
         let Some(opened) = matched else {
             return Ok(None);
         };
-        let req_hash_hex = hex::encode(opened.request_hash);
+        let response = self.claim_pairing_response(
+            offer,
+            &opened.recipient_public,
+            &opened.mlkem_public,
+            &opened.request_hash,
+            db_path,
+        )?;
+        self.post_claimed_response(offer, &response).await?;
+        Ok(Some(opened.request_hash))
+    }
 
+    /// Records the code as used for exactly one new device and returns the sealed key chain for it. Asking again
+    /// for the same device returns the same bytes; asking for another device is refused.
+    fn claim_pairing_response(
+        &self,
+        offer: &PairingOffer,
+        recipient_public: &[u8; KEY_SIZE],
+        mlkem_public: &[u8],
+        request_hash: &[u8; KEY_SIZE],
+        db_path: &Path,
+    ) -> Result<Vec<u8>, SyncError> {
+        let now = now_unix_seconds();
+        if now >= offer.expires {
+            return Err(SyncError::Crypto(CryptoError::PairingExpired));
+        }
+        let pairing_id_hex = hex::encode(offer.keys.pairing_id);
+        let scope = self.account_scope();
+        let req_hash_hex = hex::encode(request_hash);
         let store = Storage::open(db_path)
             .map_err(|err| SyncError::Serialization(format!("database error: {err}")))?;
         let _ = store.prune_expired_pairing_offers(now);
 
-        let response = if let Some(claimed) = store
+        if let Some(claimed) = store
             .get_claimed_pairing_offer(&pairing_id_hex, &scope)
             .map_err(|err| SyncError::Serialization(err.to_string()))?
         {
@@ -466,36 +543,41 @@ impl SyncSession {
             if claimed.request_hash_hex != req_hash_hex {
                 return Err(SyncError::PairingAlreadyUsed);
             }
-            URL_SAFE_NO_PAD
+            return URL_SAFE_NO_PAD
                 .decode(&claimed.response_b64)
-                .map_err(|_| SyncError::Serialization("corrupt saved pairing response".to_string()))?
-        } else {
-            let created = create_pairing_response(
-                offer,
-                &opened.recipient_public,
-                &opened.mlkem_public,
-                &opened.request_hash,
-                &self.keys.seed,
-            )?;
-            store
-                .claim_pairing_offer(
-                    &pairing_id_hex,
-                    &scope,
-                    offer.expires,
-                    &req_hash_hex,
-                    &URL_SAFE_NO_PAD.encode(&created),
-                )
-                .map_err(|err| SyncError::Serialization(err.to_string()))?;
-            created
-        };
+                .map_err(|_| SyncError::Serialization("corrupt saved pairing response".to_string()));
+        }
+        let created = create_pairing_response(
+            offer,
+            recipient_public,
+            mlkem_public,
+            request_hash,
+            &self.keys.chain,
+        )?;
+        store
+            .claim_pairing_offer(
+                &pairing_id_hex,
+                &scope,
+                offer.expires,
+                &req_hash_hex,
+                &URL_SAFE_NO_PAD.encode(&created),
+            )
+            .map_err(|err| SyncError::Serialization(err.to_string()))?;
+        Ok(created)
+    }
 
+    async fn post_claimed_response(
+        &self,
+        offer: &PairingOffer,
+        response: &[u8],
+    ) -> Result<(), SyncError> {
         if now_unix_seconds() >= offer.expires {
             return Err(SyncError::Crypto(CryptoError::PairingExpired));
         }
         self.client
-            .post_pairing_response(&pairing_id_hex, &response)
+            .post_pairing_response(&hex::encode(offer.keys.pairing_id), response)
             .await?;
-        Ok(Some(opened.request_hash))
+        Ok(())
     }
 
     /// Polls the `devices` collection until another device publishes a verified record carrying `request_hash`.
@@ -560,11 +642,10 @@ impl SyncSession {
         let ct = URL_SAFE_NO_PAD
             .decode(&record.ciphertext)
             .map_err(|_| SyncError::NoAccountForRecoveryKey)?;
-        let plain = open_record(
+        let plain = open_record_for_account(
             &salt,
             &ct,
-            &self.keys.account_id,
-            &self.keys.data_key,
+            &self.keys,
             "account",
             &FIXED_RECORD_ID,
         )
@@ -1707,11 +1788,10 @@ impl SyncSession {
             Ok(bytes) => bytes,
             Err(err) => return DecodeResult::Failed(format!("invalid ciphertext encoding: {err}")),
         };
-        let plain = match open_record(
+        let plain = match open_record_for_account(
             &salt,
             &ct,
-            &self.keys.account_id,
-            &self.keys.data_key,
+            &self.keys,
             &rec.collection,
             &id_bytes,
         ) {
@@ -1848,11 +1928,10 @@ impl SyncSession {
             Ok(bytes) => bytes,
             Err(err) => return DecodeResult::Failed(format!("invalid ciphertext encoding: {err}")),
         };
-        let plain = match open_record(
+        let plain = match open_record_for_account(
             &salt,
             &ct,
-            &self.keys.account_id,
-            &self.keys.data_key,
+            &self.keys,
             &rec.collection,
             &id_bytes,
         ) {
@@ -1931,11 +2010,10 @@ impl SyncSession {
             Ok(bytes) => bytes,
             Err(err) => return DecodeResult::Failed(format!("invalid ciphertext encoding: {err}")),
         };
-        let plain = match open_record(
+        let plain = match open_record_for_account(
             &salt,
             &ct,
-            &self.keys.account_id,
-            &self.keys.data_key,
+            &self.keys,
             &rec.collection,
             &id_bytes,
         ) {
@@ -2095,11 +2173,10 @@ impl SyncSession {
         let id_bytes = decode_hex_id(&rec.id).ok()?;
         let salt = decode_fixed_b64::<KEY_SIZE>(&rec.salt).ok()?;
         let ct = URL_SAFE_NO_PAD.decode(&rec.ciphertext).ok()?;
-        let plain = open_record(
+        let plain = open_record_for_account(
             &salt,
             &ct,
-            &self.keys.account_id,
-            &self.keys.data_key,
+            &self.keys,
             &rec.collection,
             &id_bytes,
         )
