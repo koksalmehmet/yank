@@ -27,7 +27,7 @@ struct FirstRunSetupView: View {
 
     private let steps: [LocalizedStringKey] = [
         "Open Settings, then **Keyboards**",
-        "Turn on **Yank** and **Allow Full Access**",
+        "Turn on **Yank**, and **Allow Full Access** to dictate",
         "Come back and try it below"
     ]
 
