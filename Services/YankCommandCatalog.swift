@@ -14,7 +14,6 @@ enum YankCommandID: String, Sendable {
     case draftReplies
     case packContext
     case askScreen
-    case newPrompt
     case awakeOneHour
     case awakeThreeHours
     case awakeIndefinitely
@@ -406,14 +405,6 @@ enum YankCommandCatalog {
             keywords: ["screen", "window", "ask", "capture", "image"],
             tool: .launcher,
             launcher: YankCommand.Row(provider: "screenAsk", name: "askScreen", subtitle: "Type a question after it")
-        ),
-        .init(
-            .newPrompt,
-            "New prompt",
-            "quote.bubble",
-            keywords: ["prompt", "template", "variable", "saved prompt"],
-            tool: .launcher,
-            launcher: YankCommand.Row(provider: "prompts", name: "newPrompt")
         ),
         .init(
             .awakeOneHour,

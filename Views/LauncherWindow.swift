@@ -251,7 +251,6 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
             onMakeTool: { [weak self] in self?.makeToolFromPlan() },
             onResumeDoPlan: { [weak self] in self?.resumeDoPlan(skipping: false) },
             onSkipDoPlan: { [weak self] in self?.resumeDoPlan(skipping: true) },
-            onSendPrompt: { [weak self] in self?.model.sendFilledPrompt() },
             onDoPlanFrame: { [weak self] frame in self?.doPlanFrame = frame }
         ).environment(\.keycapFeedback, eventMonitor.keycapFeedback))
         host.safeAreaRegions = []
@@ -577,7 +576,7 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func handleScroll(_ event: NSEvent, in window: NSWindow) -> Bool {
-        guard model.doPlan == nil, model.toneCard == nil, !model.agentCard else { return false }
+        guard model.doPlan == nil, model.toneCard == nil else { return false }
         let endPhases: NSEvent.Phase = [.ended, .cancelled]
         if !event.phase.intersection(endPhases).isEmpty || !event.momentumPhase.intersection(endPhases).isEmpty {
             dismissalSwipe = nil
@@ -670,13 +669,6 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
             }
             return false
         }
-        if model.agentCard {
-            if modifiers.isEmpty, key == kVK_Escape {
-                model.dismissAgentCard()
-                return true
-            }
-            return false
-        }
         if pressTask != nil {
             if isReturn, modifiers.isEmpty { return true }
             cancelPress()
@@ -690,7 +682,7 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
         if modifiers.isEmpty, key == kVK_Escape {
             if model.closeActions() {
                 updateActionsPanel()
-            } else if !canceled, !model.cancelDraft(), !model.clearMarks(), !model.dismissReplyDrafts(), !model.dismissTranslationResult(),
+            } else if !canceled, !model.cancelFill(), !model.cancelDraft(), !model.clearMarks(), !model.dismissReplyDrafts(), !model.dismissTranslationResult(),
                       !model.leaveSourceSelection(), !model.dismissForgetMemoryAppPicker(),
                       !selectWholeQuery(in: keyWindow), !model.dismissHistoryAsk(),
                       !model.dismissAIResult(),
@@ -930,6 +922,10 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
             return
         }
         guard model.canRun(action, for: item) else { return }
+        if model.fill != nil {
+            submitFill()
+            return
+        }
         if action == .allowCalendarAccess || action == .addReminder {
             guard !hidesForAction else { return }
             cancelAction()
@@ -957,10 +953,6 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
             return
         }
         if model.handleAIAction(action, for: item) { return }
-        if item.id.provider == LauncherPromptList.provider, item.id.name != YankCommandID.newPrompt.rawValue {
-            model.beginSavedPrompt(item.id.name)
-            return
-        }
         if runBuiltInTool(action, for: item) { return }
         if case let .setting(setting) = item.content {
             dismiss()
@@ -1006,6 +998,7 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
         default: break
         }
         if let managed = LauncherManagedAction(action, for: item) {
+            if case .saved = managed, model.beginFill(for: item, action: action) { return }
             runManagedAction(managed, action: action, for: item)
             return
         }
@@ -1165,8 +1158,6 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
                 return true
             }
             model.askAboutScreen(question)
-        case .newPrompt:
-            model.beginNewPrompt()
         default:
             return false
         }
@@ -1501,6 +1492,13 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
             }
         }
         if managed.hidesLauncher { hideForAction(then: perform) } else { perform() }
+    }
+
+    private func submitFill() {
+        guard let done = model.submitFill() else { return }
+        runManagedAction(
+            .saved(done.saved, paste: done.action == .paste, fills: done.values), action: done.action, for: done.item
+        )
     }
 
     private func runConfirmedSystemCommand(_ confirmation: LauncherConfirmation.Target) {

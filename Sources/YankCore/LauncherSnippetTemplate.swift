@@ -150,7 +150,11 @@ public struct LauncherSnippetTemplate: Sendable {
         return names
     }
 
-    public func expand(clipboard: String, now: Date, locale: Locale, timeZone: TimeZone) -> Expansion {
+    /// `selection` and `fills` replace {selection} and the {name} fill-ins. Without them those stay as typed.
+    public func expand(
+        clipboard: String, now: Date, locale: Locale, timeZone: TimeZone,
+        selection: String? = nil, fills: [String: String] = [:]
+    ) -> Expansion {
         var output = ""
         var caretIndex: Int?
         for part in parts {
@@ -159,10 +163,10 @@ public struct LauncherSnippetTemplate: Sendable {
             case .clipboard: output += clipboard
             case .cursor:
                 if caretIndex == nil { caretIndex = output.count }
-            case .selection: output += "{selection}"
+            case .selection: output += selection ?? "{selection}"
             case .app: output += "{app}"
             case .url: output += "{url}"
-            case let .fillIn(name): output += "{\(name)}"
+            case let .fillIn(name): output += fills[name] ?? "{\(name)}"
             case .date, .time, .formattedDate:
                 output += Self.formatted(part, now: now, locale: locale, timeZone: timeZone)
             }

@@ -25,7 +25,6 @@ struct LauncherView: View {
     let onMakeTool: () -> Void
     let onResumeDoPlan: () -> Void
     let onSkipDoPlan: () -> Void
-    let onSendPrompt: () -> Void
     let onDoPlanFrame: (CGRect) -> Void
 
     @FocusState private var focusedSearchRequest: Int?
@@ -57,8 +56,6 @@ struct LauncherView: View {
                 planCard(plan)
             } else if let tone = model.toneCard {
                 toneCard(tone)
-            } else if let composer = model.promptComposer {
-                promptCard(composer)
             } else if let open = model.draft {
                 draftEditor(open)
             } else {
@@ -74,7 +71,7 @@ struct LauncherView: View {
                     revealedRequest = model.openRequest
                 }
             }
-            if model.doPlan == nil, model.promptComposer == nil, showsFooter {
+            if model.doPlan == nil, showsFooter {
                 VStack(spacing: 0) {
                     LauncherRule()
                     footer
@@ -116,14 +113,6 @@ struct LauncherView: View {
     }
 
     @ViewBuilder
-    private func promptCard(_ composer: PromptComposer) -> some View {
-        LauncherPromptCard(
-            composer: composer, modelName: model.tokenModelName,
-            onTitle: { model.setPromptTitle($0) }, onBody: { model.setPromptBody($0) },
-            onField: { model.setPromptField($0, value: $1) },
-            onSave: { model.saveNewPrompt() }, onSend: onSendPrompt
-        )
-    }
 
     @ViewBuilder
     private func draftEditor(_ open: LauncherLibraryDraft) -> some View {
@@ -152,7 +141,7 @@ struct LauncherView: View {
     private func observingFocus(_ view: some View) -> some View {
         view
         .onChange(of: model.openRequest, initial: true) { _, request in
-            guard model.isOpen, model.draft == nil, model.toneCard == nil, !model.agentCard else { return }
+            guard model.isOpen, model.draft == nil, model.toneCard == nil else { return }
             focusedSearchRequest = request
         }
         .onChange(of: model.isOpen) { _, isOpen in
@@ -163,9 +152,6 @@ struct LauncherView: View {
         }
         .onChange(of: model.toneCard != nil) { _, hasTone in
             if hasTone { focusedSearchRequest = nil } else { focusSearch() }
-        }
-        .onChange(of: model.agentCard) { _, card in
-            if card { focusedSearchRequest = nil } else { focusSearch() }
         }
         .onChange(of: model.draft != nil) { _, hasDraft in
             if !hasDraft { focusSearch() }
@@ -202,7 +188,7 @@ struct LauncherView: View {
         Task { @MainActor in
             await Task.yield()
             guard model.isOpen, model.openRequest == request,
-                  model.draft == nil, model.doPlan == nil, model.toneCard == nil, !model.agentCard,
+                  model.draft == nil, model.doPlan == nil, model.toneCard == nil,
                   model.selection.actionIndex == nil else { return }
             focusedSearchRequest = request
         }
@@ -210,7 +196,9 @@ struct LauncherView: View {
 
     private var searchField: some View {
         let sourceSelection = model.sourceSelectionPreview
-        let placeholder = if sourceSelection != nil {
+        let placeholder = if let fill = model.fill {
+            "Fill “\(fill.currentName)”"
+        } else if sourceSelection != nil {
             "Filter actions"
         } else if model.pickingForgetMemoryApp {
             "Filter apps"
@@ -227,6 +215,9 @@ struct LauncherView: View {
             if let link = model.queryLink {
                 searchPill(link.name)
             }
+            if let fill = model.fill {
+                searchPill(fill.saved.name)
+            }
             if let sourceSelection {
                 searchPill("Selection", preview: sourceSelection)
                     .accessibilityElement(children: .ignore)
@@ -235,7 +226,7 @@ struct LauncherView: View {
                     .transition(reduceMotion ? .identity : .scale(scale: LauncherLayout.selectionPillOpeningScale, anchor: .leading)
                         .combined(with: .offset(x: -Space.md)).combined(with: .opacity))
             }
-            TextField(placeholder, text: model.queryLink == nil ? $model.query : $model.linkQuery,
+            TextField(placeholder, text: searchText,
                       prompt: Text(placeholder).foregroundStyle(Color.yankTextTertiarySelected))
                 .textFieldStyle(.plain)
                 .font(.system(size: LauncherLayout.fieldType))
@@ -245,6 +236,11 @@ struct LauncherView: View {
         .padding(.horizontal, Space.xl)
         .frame(height: LauncherLayout.searchHeight)
         .animation(reduceMotion ? nil : .spring(duration: LauncherLayout.transitionDuration), value: sourceSelection)
+    }
+
+    private var searchText: Binding<String> {
+        if model.fill != nil { return $model.fillText }
+        return model.queryLink == nil ? $model.query : $model.linkQuery
     }
 
     private func searchPill(_ label: String, preview: String? = nil) -> some View {
