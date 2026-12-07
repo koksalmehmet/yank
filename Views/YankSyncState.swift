@@ -12,13 +12,20 @@ final class YankSyncState {
     let appStatus: AppStatus
     let store: ClipboardStore
 
-    var syncForm = SyncSetupForm()
+    var showAddDevice = false
+    var showConnect = false
+    var connectText = ""
+    var connectProblem: String?
+    var showICloudAdd = false
+    /// What to open once a route change from the Add device step has finished.
+    var afterRoute: YankAddDeviceChoice?
     var pendingSyncRoute: SyncRoute?
     var syncRouteChanging = false
     var showChangeAccountKey = false
-    var showAddDevice = false
+    var removingDevice: SyncServerDevice?
+    /// The device that asked to join, once this Mac answered it.
+    var pairingChosen: SyncPairingCandidate?
     var deferredRecoveryKeyAccount: Data?
-    var headersAddress: SyncServerAddress?
     var showNewToken = false
     var showNewLibrary = false
     var showJoinLibrary = false
@@ -28,17 +35,9 @@ final class YankSyncState {
     var pendingRemoveMember: (library: SharedSnippetLibrary, member: SyncLibraryMember)?
     var startingKeyChange = false
     var waitingClipsExpanded = false
+    @ObservationIgnored let hud = YankActionHUD()
     @ObservationIgnored private var pendingDeleteCommit: Task<Void, Never>?
     @ObservationIgnored private var pendingDelete: PendingDeletion?
-
-    #if DEBUG
-    @ObservationIgnored var debugActions = YankDebugSyncActions()
-    var fixtureRoute: SyncRoute?
-    var fixtureDidLoad = false
-    var fixtureSheetDismissed = false
-    var fixturePairingMismatch = false
-    var fixturePairingExpiry: Date?
-    #endif
 
     init(manager: SettingsManager, appStatus: AppStatus, store: ClipboardStore) {
         self.manager = manager
@@ -67,25 +66,24 @@ final class YankSyncState {
         }
     }
 
-    var route: SyncRoute {
-        #if DEBUG
-        if let fixture = DebugSyncSettings.fixture { return fixtureRoute ?? fixture.syncRoute }
-        #endif
-        return manager.syncRoute
-    }
+    var route: SyncRoute { manager.syncRoute }
 
     func didClose() {
-        syncForm.credential = ""
-        syncForm.confirmation = ""
+        connectText = ""
+        connectProblem = nil
     }
 
     func closeWindow() {
         didClose()
         if !syncRouteChanging { pendingSyncRoute = nil }
-        showChangeAccountKey = false
         showAddDevice = false
+        showConnect = false
+        showICloudAdd = false
+        afterRoute = nil
+        showChangeAccountKey = false
+        removingDevice = nil
+        pairingChosen = nil
         deferredRecoveryKeyAccount = nil
-        headersAddress = nil
         showNewToken = false
         showNewLibrary = false
         showJoinLibrary = false

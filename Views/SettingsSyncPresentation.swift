@@ -8,21 +8,21 @@ extension YankSyncState {
         if let pendingSyncRoute {
             return SyncSwitchRouteSheet.title(from: route, to: pendingSyncRoute)
         }
+        if let removingDevice { return "Remove \(removingDevice.name)?" }
         if showChangeAccountKey { return SyncChangeAccountKeySheet.title }
-        if headersAddress != nil { return "Headers" }
+        if showAddDevice { return "What are you adding?" }
+        if showConnect { return "Connect to your Yank server" }
+        if showICloudAdd { return "iPhone, iPad or another Mac" }
         if showNewToken { return "New token" }
         if showNewLibrary { return "New library" }
         if showJoinLibrary, let controller, case .active = controller.accountStatus { return "Join library" }
         if let invite = libraryInviteLink { return "Invite to \(invite.libraryName)" }
         if let library = pendingLeaveLibrary { return library.isLocalCopy ? "Delete library" : "Leave library" }
         if pendingRemoveMember != nil { return "Remove member" }
-        #if DEBUG
-        if !fixtureSheetDismissed, let title = DebugSyncSettings.fixture?.sheetTitle { return title }
-        #endif
         guard route == .yourServer, let controller else { return nil }
         if recoveryKeyToShow != nil { return "Save your recovery key" }
         if startingKeyChange || controller.keyChange != nil { return "Changing the Account Key" }
-        if controller.pairingConfirmation != nil { return "Add this Mac" }
+        if controller.pairingConfirmation != nil || controller.pairingCheck != nil { return "Add this Mac" }
         if controller.pairingOffer != nil { return "Add device" }
         return nil
     }
@@ -34,13 +34,31 @@ extension YankSyncSettings {
         if let pendingSyncRoute = state.pendingSyncRoute {
             SyncSwitchRouteSheet(
                 source: syncRoute, destination: pendingSyncRoute,
-                cancel: { if !state.syncRouteChanging { state.pendingSyncRoute = nil } },
+                cancel: { if !state.syncRouteChanging { state.pendingSyncRoute = nil; state.afterRoute = nil } },
                 confirm: { applySyncRoute(pendingSyncRoute) }
+            )
+        } else if let device = state.removingDevice {
+            SyncRemoveDeviceSheet(
+                name: device.name, canChangeKey: canChangeAccountKey, busy: syncController?.isBusy == true,
+                cancel: { state.removingDevice = nil },
+                confirm: { remove(device, alsoChangeKey: $0) }
             )
         } else if state.showChangeAccountKey {
             SyncChangeAccountKeySheet(cancel: { state.showChangeAccountKey = false }, confirm: beginKeyChange)
-        } else if let address = state.headersAddress, let controller = syncController {
-            SyncHeadersEditor(controller: controller, address: address, close: { state.headersAddress = nil })
+        } else if state.showAddDevice {
+            YankAddDeviceSheet(
+                onCancel: { state.showAddDevice = false },
+                onContinue: { continueAddingDevice($0) }
+            )
+        } else if state.showConnect {
+            SyncConnectSheet(
+                text: $state.connectText, problem: state.connectProblem ?? syncController?.setupIssue?.message,
+                busy: syncController?.isBusy == true,
+                back: { state.showConnect = false; state.showAddDevice = true },
+                connect: connect
+            )
+        } else if state.showICloudAdd {
+            SyncICloudAddSheet(done: { state.showICloudAdd = false })
         } else if state.showNewToken, let controller = syncController {
             SyncNewTokenSheet(
                 serverAddress: displayAddress(controller.serverAddress),
@@ -111,22 +129,18 @@ extension YankSyncSettings {
                 }
             )
         } else {
-            #if DEBUG
-            if let fixture = DebugSyncSettings.fixture, fixture.sheetTitle != nil, !state.fixtureSheetDismissed {
-                fixtureSheet(fixture)
-            } else {
-                liveServerSheet
-            }
-            #else
-            liveServerSheet
-            #endif
+            serverSheet
         }
+    }
+
+    private var canChangeAccountKey: Bool {
+        if case .active(_, false) = syncController?.accountStatus { return true }
+        return false
     }
 
     func beginKeyChange() {
         state.showChangeAccountKey = false
-        guard let controller = syncController else { return }
-        guard case .active(_, false) = controller.accountStatus else { return }
+        guard let controller = syncController, canChangeAccountKey else { return }
         state.startingKeyChange = true
         Task {
             await controller.changeKey()
@@ -134,8 +148,19 @@ extension YankSyncSettings {
         }
     }
 
+    private func remove(_ device: SyncServerDevice, alsoChangeKey: Bool) {
+        guard let controller = syncController else { return }
+        Task {
+            let removed = await controller.removeDevice(id: device.id, alsoChangeKey: alsoChangeKey)
+            state.removingDevice = nil
+            if removed {
+                state.hud.show(.init(message: "\(device.name) removed"), on: NSApp.keyWindow?.screen)
+            }
+        }
+    }
+
     @ViewBuilder
-    private var liveServerSheet: some View {
+    private var serverSheet: some View {
         if syncRoute == .yourServer, let controller = syncController {
             if let key = state.recoveryKeyToShow {
                 SyncRecoveryKeySheet(address: displayAddress(controller.serverAddress), key: key.text,
@@ -158,337 +183,35 @@ extension YankSyncSettings {
                 }
             } else if state.startingKeyChange {
                 SyncKeyChangeSheet(status: "Preparing…", progress: 0)
-            } else if let join = controller.pairingConfirmation {
-                SyncJoinSheet(confirmation: join.text, expires: Date(timeIntervalSince1970: Double(join.expires)),
-                              cancel: { Task { await controller.cancelPairing() } })
+            } else if controller.pairingConfirmation != nil || controller.pairingCheck != nil {
+                SyncJoinSheet(
+                    confirmation: controller.pairingConfirmation?.text,
+                    check: controller.pairingCheck,
+                    expires: controller.pairingConfirmation.map { Date(timeIntervalSince1970: Double($0.expires)) },
+                    cancel: { Task { await controller.cancelPairing() } }
+                )
             } else if let offer = controller.pairingOffer {
                 SyncAddDeviceSheet(
-                    address: offer.address.text, code: offer.code,
+                    link: offer.link,
                     expires: Date(timeIntervalSince1970: Double(offer.expires)),
-                    confirmation: $state.syncForm.confirmation,
-                    mismatch: Binding(get: { controller.pairingMismatch }, set: { if !$0 { controller.clearPairingMismatch() } }),
+                    candidate: state.pairingChosen,
+                    check: controller.hostPairingCheck,
+                    mismatch: controller.pairingMismatch,
                     busy: controller.isBusy, approved: controller.pairingApproved,
                     cancel: { Task { await controller.cancelPairing() } },
-                    regenerate: { Task { await controller.startAddingDevice() } },
-                    confirm: { Task { await controller.confirmAddingDevice(state.syncForm.confirmation) } }
+                    regenerate: { Task { await controller.startAddingDevice(pairing2: true) } },
+                    confirm: { Task { await controller.confirmPairingCheck() } }
                 )
                 .id(offer.expires)
+                .task(id: controller.pairingCandidates.first?.id) { await answerFirstRequest(controller) }
             }
         }
+    }
+
+    /// The same six digits on both devices are what protects the pairing, so answering the first request is safe.
+    private func answerFirstRequest(_ controller: ServerSyncController) async {
+        guard controller.hostPairingCheck == nil, let candidate = controller.pairingCandidates.first else { return }
+        state.pairingChosen = candidate
+        await controller.acceptPairingRequest(candidate.id)
     }
 }
-
-#if DEBUG
-extension YankSyncSettings {
-    func dismissFixtureSheet() {
-        state.fixtureSheetDismissed = true
-    }
-
-    func loadFixtureForm(_ fixture: DebugSyncFixture) {
-        guard let codes = fixture.codes else { return }
-        state.syncForm.address = switch fixture {
-        case .addressWithoutScheme: "sync.example.org"
-        case .addressError: "http://sync.example.org"
-        case .invalidAddressError: "sync.example.org/path"
-        default: DebugSyncFixture.server
-        }
-        switch fixture {
-        case .routeJoin, .pairingCodeError, .join, .joinNoAnswer, .settingsNarrow, .joinNarrow:
-            state.syncForm.way = .joinWithCode
-            state.syncForm.credential = fixture == .pairingCodeError ? DebugSyncCodes.mistyped(codes.pairing) : codes.pairing
-        case .routeRecovery, .recoveryKeyError, .noAccountError:
-            state.syncForm.way = .useRecoveryKey
-            state.syncForm.credential = fixture == .recoveryKeyError ? DebugSyncCodes.mistyped(codes.recovery) : codes.recovery
-        default:
-            state.syncForm.credential = "enrol-8f31c2d7"
-        }
-        switch fixture {
-        case .addressError:
-            state.syncForm.issue = .httpsRequired
-        case .invalidAddressError:
-            state.syncForm.issue = .invalidAddress
-        case .offlineError:
-            state.syncForm.issue = .offline
-        case .unreachableError:
-            state.syncForm.issue = .unreachable
-        case .tokenError:
-            state.syncForm.issue = .init(field: .token, message: "That enrolment token was not accepted.")
-        case .pairingCodeError:
-            state.syncForm.issue = .init(field: .pairingCode, message: "That pairing code has a mistyped character.")
-        case .recoveryKeyError:
-            state.syncForm.issue = .init(field: .recoveryKey, message: "That recovery key has a mistyped character.")
-        case .noAccountError:
-            state.syncForm.issue = .init(field: .recoveryKey, message: "No account found for this key on this server.")
-        case .addDevice, .addDeviceExpired:
-            state.syncForm.confirmation = codes.confirmation
-        case .addDeviceExpiring:
-            state.fixturePairingExpiry = .now.addingTimeInterval(15)
-        case .addDeviceMismatch:
-            state.syncForm.confirmation = DebugSyncCodes.mistyped(codes.confirmation)
-            state.fixturePairingMismatch = true
-        case .icloudWaiting:
-            state.waitingClipsExpanded = true
-        default:
-            break
-        }
-    }
-
-    func validateFixtureForm() {
-        let sync = YankSync(primitives: AppleSyncPrimitives())
-        do { _ = try ServerSyncSetupIssue.parseAddress(state.syncForm.address) }
-        catch {
-            state.syncForm.issue = error
-            return
-        }
-        switch DebugSyncSettings.fixture {
-        case .offlineError:
-            state.syncForm.issue = .offline
-            return
-        case .unreachableError:
-            state.syncForm.issue = .unreachable
-            return
-        default:
-            break
-        }
-        switch state.syncForm.way {
-        case .newAccount:
-            state.syncForm.issue = .init(field: .token, message: "That enrolment token was not accepted.")
-        case .joinWithCode:
-            do {
-                _ = try sync.readPairingCode(state.syncForm.credential)
-                state.syncForm.issue = .unreachable
-            } catch {
-                state.syncForm.issue = .init(field: .pairingCode, message: "That pairing code has a mistyped character.")
-            }
-        case .useRecoveryKey:
-            do {
-                _ = try sync.readRecoveryKey(state.syncForm.credential)
-                state.syncForm.issue = .init(field: .recoveryKey, message: "No account found for this key on this server.")
-            } catch {
-                state.syncForm.issue = .init(field: .recoveryKey, message: "That recovery key has a mistyped character.")
-            }
-        }
-    }
-
-    func fixtureConnectedSection(_ fixture: DebugSyncFixture) -> some View {
-        connectedServer(
-            address: fixture == .longValues
-                ? "https://clipboard-sync-for-the-long-text-layout.internal.example.org:8443" : DebugSyncFixture.server,
-            status: { _ in YankSyncPresentation.status(
-                fixture == .problem ? .failed(.http(.badGateway)) : .waiting,
-                lastSynced: DebugSyncFixture.now.addingTimeInterval(-120), now: DebugSyncFixture.now,
-                locale: Locale(identifier: "en_US")
-            ) },
-            devices: [
-                (Data([0]), "This Mac", nil),
-                (Data([1]), "Deniz’s iPhone", .iOS),
-                (Data([2]), fixture == .longValues
-                    ? "Rotterdam Studio Shared Workstation at the Reception and Shipping Desk" : "Office PC", .windows)
-            ]
-        )
-    }
-
-    var fixtureWaitingClips: some View {
-        waitingDisclosure(2) {
-            waitingClipRow(name: "Meeting notes, Friday 14 Nov", reason: "Its saved data is damaged and can’t be uploaded",
-                           keep: {}, delete: {})
-            waitingClipRow(name: "Image", reason: "Its saved file is missing on this device", keep: {}, delete: {})
-            Button(SyncCopy.keepAllOnDevice) {}
-                .buttonStyle(.bordered)
-        }
-    }
-
-    @ViewBuilder
-    private func fixtureSheet(_ fixture: DebugSyncFixture) -> some View {
-        if let codes = fixture.codes {
-            let now = DebugSyncFixture.now
-            switch fixture {
-            case .switchICloud, .switchServer:
-                SyncSwitchRouteSheet(source: fixture == .switchICloud ? .icloud : .yourServer, destination: .off,
-                                     cancel: dismissFixtureSheet, confirm: { applySyncRoute(.off) })
-            case .addDevice, .addDeviceExpired, .addDeviceExpiring, .addDeviceMismatch:
-                let clock = fixture == .addDeviceExpiring || state.fixturePairingExpiry != nil ? nil : now
-                SyncAddDeviceSheet(
-                    address: DebugSyncFixture.server, code: codes.pairing,
-                    expires: state.fixturePairingExpiry ?? now.addingTimeInterval(fixture == .addDeviceExpired ? 0 : 582),
-                    now: clock,
-                    confirmation: $state.syncForm.confirmation, mismatch: $state.fixturePairingMismatch, busy: false,
-                    cancel: dismissFixtureSheet, regenerate: {
-                        state.syncForm.confirmation = ""
-                        state.fixturePairingMismatch = false
-                        state.fixturePairingExpiry = .now.addingTimeInterval(582)
-                    },
-                    confirm: {
-                        let sync = YankSync(primitives: AppleSyncPrimitives())
-                        do {
-                            let entered = try sync.readCode(state.syncForm.confirmation, characters: 12,
-                                                            checkLabel: "confirm-check", checkCount: 1)
-                            let expected = try sync.readCode(codes.confirmation, characters: 12,
-                                                             checkLabel: "confirm-check", checkCount: 1)
-                            state.fixturePairingMismatch = entered != expected
-                        } catch {
-                            state.fixturePairingMismatch = true
-                        }
-                        if !state.fixturePairingMismatch { dismissFixtureSheet() }
-                    }
-                )
-            case .join, .joinNarrow, .joinNoAnswer:
-                SyncJoinSheet(confirmation: codes.confirmation,
-                              expires: now.addingTimeInterval(fixture == .joinNoAnswer ? 0 : 552), now: now,
-                              cancel: dismissFixtureSheet)
-            case .recoveryKey, .recoveryReopened, .recoveryNarrow:
-                SyncRecoveryKeySheet(address: DebugSyncFixture.server, key: codes.recovery,
-                                     cancel: dismissFixtureSheet, confirm: dismissFixtureSheet)
-            case .removeDevice:
-                SyncChangeAccountKeySheet(cancel: dismissFixtureSheet, confirm: dismissFixtureSheet)
-            case .keyProgress:
-                SyncKeyChangeSheet(status: "Encrypting 1,204 of 3,870 items", progress: 1204.0 / 3870,
-                                   action: .init(title: "Cancel", perform: dismissFixtureSheet))
-            case .keyRetired:
-                SyncKeyChangeSheet(status: "Finishing…", progress: 1)
-            case .keyFailed:
-                SyncKeyChangeFailureSheet(close: dismissFixtureSheet)
-            default:
-                EmptyView()
-            }
-        }
-    }
-}
-
-private extension DebugSyncFixture {
-    var sheetTitle: String? {
-        switch self {
-        case .switchICloud: SyncSwitchRouteSheet.title(from: .icloud, to: .off)
-        case .switchServer: SyncSwitchRouteSheet.title(from: .yourServer, to: .off)
-        case .addDevice, .addDeviceExpired, .addDeviceExpiring, .addDeviceMismatch: "Add device"
-        case .join, .joinNarrow, .joinNoAnswer: "Add this Mac"
-        case .recoveryKey, .recoveryReopened, .recoveryNarrow: "Save your recovery key"
-        case .removeDevice: SyncChangeAccountKeySheet.title
-        case .keyProgress, .keyRetired, .keyFailed: "Changing the Account Key"
-        default: nil
-        }
-    }
-}
-#endif
-
-#if DEBUG
-struct YankDebugSyncActions {
-    struct Setup {
-        let way: SyncWay
-        let address: String
-        let credential: String
-    }
-
-    enum Press: String {
-        case syncNow, addDevice, removeDevice, changeKey, savedIt, rejoin, turnOff
-    }
-
-    var setup: Setup?
-    var press: Press?
-    var confirmation: String?
-
-    init(arguments: [String] = ProcessInfo.processInfo.arguments) {
-        if let index = arguments.firstIndex(of: "-YankDebugSyncSetup"), arguments.count - index >= 4 {
-            let way: SyncWay? = switch arguments[index + 1] {
-            case "new": .newAccount
-            case "join": .joinWithCode
-            case "recovery": .useRecoveryKey
-            default: nil
-            }
-            if let way { setup = Setup(way: way, address: arguments[index + 2], credential: arguments[index + 3]) }
-        }
-        if let index = arguments.firstIndex(of: "-YankDebugSyncPress"), arguments.indices.contains(index + 1) {
-            press = Press(rawValue: arguments[index + 1])
-        }
-        if let index = arguments.firstIndex(of: "-YankDebugSyncConfirm"), arguments.indices.contains(index + 1) {
-            confirmation = arguments[index + 1]
-        }
-    }
-}
-
-extension YankSyncSettings {
-    struct DebugSyncAvailability: Equatable {
-        let route: SyncRoute
-        let account: SyncAccountStatus?
-        let busy: Bool
-        let sheet: String?
-        let offerExpiry: UInt64?
-    }
-
-    var debugSyncAvailability: DebugSyncAvailability {
-        DebugSyncAvailability(route: syncRoute, account: syncController?.accountStatus,
-                              busy: state.syncRouteChanging || syncController?.isBusy == true,
-                              sheet: state.sheetTitle, offerExpiry: syncController?.pairingOffer?.expires)
-    }
-
-    func runDebugSyncActions() {
-        let availability = debugSyncAvailability
-        guard !DebugSyncSettings.usesFixture, !availability.busy else { return }
-        if let setup = state.debugActions.setup, let controller = syncController {
-            if availability.sheet == nil && syncRoute != .yourServer {
-                chooseSyncRoute(.yourServer)
-                return
-            }
-            if state.pendingSyncRoute == .yourServer {
-                applySyncRoute(.yourServer)
-                return
-            }
-            if availability.sheet == nil && syncRoute == .yourServer, !state.appStatus.hasServerSyncAccount {
-                state.debugActions.setup = nil
-                if case .needsPairingAgain = controller.accountStatus { rejoinServer(address: controller.serverAddress) }
-                changeSyncWay(setup.way)
-                state.syncForm.address = setup.address
-                state.syncForm.addressWasEdited = true
-                state.syncForm.credential = setup.credential
-                submitSyncForm()
-                return
-            }
-        }
-
-        if let controller = syncController, let offer = controller.pairingOffer,
-           let confirmation = state.debugActions.confirmation,
-           !confirmation.isEmpty, Date(timeIntervalSince1970: Double(offer.expires)) > .now {
-            state.debugActions.confirmation = nil
-            state.syncForm.confirmation = confirmation
-            controller.clearPairingMismatch()
-            Task { await controller.confirmAddingDevice(confirmation) }
-            return
-        }
-
-        guard let press = state.debugActions.press, let action = debugSyncAction(for: press) else { return }
-        state.debugActions.press = nil
-        Task {
-            do {
-                try await Task.sleep(for: .milliseconds(300))
-            } catch {
-                return
-            }
-            action()
-        }
-    }
-
-    private func debugSyncAction(for press: YankDebugSyncActions.Press) -> (() -> Void)? {
-        if state.sheetTitle != nil {
-            if press == .turnOff, let route = state.pendingSyncRoute { return { applySyncRoute(route) } }
-            if press == .changeKey, state.showChangeAccountKey { return beginKeyChange }
-            if press == .savedIt, let controller = syncController, controller.recoveryKey != nil {
-                return { Task { await controller.confirmRecoveryKey() } }
-            }
-            return nil
-        }
-
-        if press == .syncNow && syncRoute == .icloud {
-            return { NotificationCenter.default.post(name: .yankSyncNowRequested, object: nil) }
-        }
-        guard syncRoute == .yourServer, let controller = syncController else { return nil }
-        switch (press, controller.accountStatus) {
-        case (.syncNow, .active): return controller.syncNow
-        case (.addDevice, .active): return { Task { await controller.startAddingDevice() } }
-        case (.removeDevice, .active): return { state.showChangeAccountKey = true }
-        case (.rejoin, .needsPairingAgain): return { rejoinServer(address: controller.serverAddress) }
-        case (.turnOff, .needsPairingAgain): return { applySyncRoute(.off) }
-        default: return nil
-        }
-    }
-}
-#endif

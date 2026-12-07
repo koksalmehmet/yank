@@ -25,12 +25,6 @@ struct YankSyncSettings: View {
             .scrollContentBackground(.hidden)
             .contentMargins(.horizontal, 0, for: .scrollContent)
             .font(.system(size: TypeScale.body))
-            .sheet(isPresented: $state.showAddDevice) {
-                YankAddDeviceSheet(
-                    onCancel: { state.showAddDevice = false },
-                    onContinue: { continueAddingDevice($0) }
-                )
-            }
             .task(id: SearchRequest(setting: setting, request: request)) {
                 guard let setting, !setting.isEmpty else {
                     highlighted = nil
@@ -48,24 +42,13 @@ struct YankSyncSettings: View {
                 } catch is CancellationError {
                     return
                 } catch {
-                    Log.app.error("Could not finish the Sync settings highlight.")
+                    Log.app.error("Could not finish the Devices settings highlight.")
                 }
                 highlighted = nil
             }
         }
         .onDisappear { state.didClose() }
-        .onChange(of: syncController?.pairingOffer?.code) { _, _ in state.syncForm.confirmation = "" }
-        .onAppear(perform: populateSyncForm)
-        .onChange(of: syncController?.serverAddress) { _, address in fillKnownServerAddress(address) }
-        .onChange(of: syncSetupIssue, initial: true) { _, issue in
-            if let issue { focusSetupIssue(issue) }
-        }
         .onChange(of: state.controller?.accountStatus) { previous, current in
-            if case .active(_, false) = current {
-                state.syncForm.credential = ""
-                state.syncForm.addressWasEdited = false
-                state.syncForm.readdingMac = false
-            }
             guard case .joining = previous, case .active = current, let id = state.controller?.deviceID else { return }
             state.noticeArrival([id], local: true)
         }
@@ -82,9 +65,6 @@ struct YankSyncSettings: View {
                 .modifier(SyncActionErrorAlert(state: state, presentingOnSheet: true))
         }
         .modifier(SyncActionErrorAlert(state: state, presentingOnSheet: false))
-        #if DEBUG
-        .onChange(of: debugSyncAvailability, initial: true) { _, _ in runDebugSyncActions() }
-        #endif
     }
 
     @ViewBuilder
