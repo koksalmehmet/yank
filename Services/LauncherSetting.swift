@@ -7,7 +7,7 @@ enum LauncherSetting: String, CaseIterable {
     case login, icon, launcher, caret, appLock, appLockTimeout
     case expire, apps, capture, forgetPrivateClips, privateClipLifetime, clearHistory, forgetApp, forgetTimeRange
     case ai, aiHideSecrets, aiAddress, aiModel, aiKey, aiRemoveKeys, translateTo, askHistory, mcpAgents
-    case openFolder, integrations, appSort
+    case openFolder, integrations
     case recoveryKey, syncStatus, waitingClips, addDevice, removeDevice, openWeb, paste
 
     /// The settings the four Settings pages still show.
@@ -44,7 +44,6 @@ enum LauncherSetting: String, CaseIterable {
         case .aiKey: "API key"
         case .aiRemoveKeys: "Remove saved API keys"
         case .integrations: "What Yank searches"
-        case .appSort: "Sort apps"
         case .recoveryKey: "Recovery key"
         case .syncStatus: "Status"
         case .waitingClips: "Waiting clips"
@@ -82,7 +81,6 @@ enum LauncherSetting: String, CaseIterable {
         case .aiKey: ["ai", "api key", "credentials"]
         case .aiRemoveKeys: ["AI credentials", "keychain"]
         case .integrations: ["search sources", "tools", "apps", "files", "extensions"]
-        case .appSort: ["sort", "order", "apps"]
         case .recoveryKey: ["recover", "encryption", "key"]
         case .syncStatus: ["failure", "error", "last synced"]
         case .waitingClips: ["held clips", "pending sync"]
@@ -108,7 +106,7 @@ enum LauncherSetting: String, CaseIterable {
         case .recoveryKey, .syncStatus, .waitingClips, .addDevice, .removeDevice, .openWeb:
             .devices
         case .ai, .aiHideSecrets, .aiAddress, .aiModel, .aiKey, .aiRemoveKeys, .translateTo, .askHistory, .mcpAgents,
-             .integrations, .openFolder, .appSort:
+             .integrations, .openFolder:
             .commands
         }
     }

@@ -88,7 +88,7 @@ struct LauncherLibraryDraft {
         }
     }
 
-    /// Saves the item and returns its identifier, which changes when the content turns from text into a link or back.
+    /// Saves the item and returns its identifier. An existing item keeps its identifier and its kind.
     @discardableResult
     func save(in library: inout LauncherLibrary, now: Date) throws(LauncherLibraryError) -> UUID {
         try library.saveItem(id: id, name: name, keyword: keyword, content: content, group: group, now: now)
