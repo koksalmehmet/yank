@@ -484,6 +484,8 @@ final class IOSCloudSyncController {
     }
 
     static let containerID = "iCloud.com.thepatientzero.yank"
+    /// How this install names its platform in the Apple Account's device records.
+    static let applePlatform = "iOS"
     private static let transientRetryDelayNanoseconds: UInt64 = 10_000_000_000
     private static let accountIdentityDefaultsKey = "cloudkit.accountIdentity.\(containerID)"
 
@@ -505,6 +507,8 @@ final class IOSCloudSyncController {
 
     @ObservationIgnored private var container: ContainerHandle?
     @ObservationIgnored private var sync: CloudKitSyncService?
+    /// The devices on this Apple Account, as of the last sync pass. Read it again after the status changes.
+    var appleDevices: [SyncAppleDevice] { sync?.appleDevices ?? [] }
     /// Assign the service before starting it so retries reuse the instance. Pull and push require a successful start.
     @ObservationIgnored private var syncStarted = false
     @ObservationIgnored private var operation: (id: UUID, task: Task<IOSSyncRunOutcome, Never>)?
@@ -539,7 +543,11 @@ final class IOSCloudSyncController {
                 database: database,
                 settingsStore: settingsStore
             )
-            service.enableEncryptionRollout(deviceID: DeviceIdentity.current, statusReporter: store)
+            service.enableEncryptionRollout(
+                deviceID: DeviceIdentity.current,
+                device: SyncAppleDeviceDescription(name: UIDevice.current.name, platform: IOSCloudSyncController.applePlatform),
+                statusReporter: store
+            )
             return service
         },
         makeRecoveryTriggers: @escaping @MainActor (

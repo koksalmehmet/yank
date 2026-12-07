@@ -32,13 +32,14 @@ var (
 )
 
 // serverFeatures names the draft 14 additions a client may rely on after reading /v1/info.
-var serverFeatures = []string{"pairing-2", "devices", "enrol-invites"}
+var serverFeatures = []string{"pairing-2", "devices", "enrol-invites", "key-rotation"}
 
 type Server struct {
 	cfg                Config
 	store              *diskStore
 	enrolHash          [32]byte
 	enrolInvites       *inviteStore
+	recoveries         *recoveryIndex
 	webClient          string
 	logger             *log.Logger
 	now                func() time.Time
@@ -85,6 +86,10 @@ func New(cfg Config, logger *log.Logger) (*Server, error) {
 	if err != nil {
 		return nil, errors.Join(errDisk, err)
 	}
+	recoveries, err := openRecoveryIndex(store.root)
+	if err != nil {
+		return nil, errors.Join(errDisk, err)
+	}
 	nowFn := time.Now
 	started := nowFn().Truncate(time.Second)
 	publicAddress, err := configuredPublicAddress(cfg)
@@ -109,7 +114,7 @@ func New(cfg Config, logger *log.Logger) (*Server, error) {
 	enrolHash := sha256.Sum256([]byte(cfg.EnrolToken))
 	cfg.EnrolToken = ""
 	return &Server{
-		cfg: cfg, store: store, enrolHash: enrolHash, enrolInvites: enrolInvites, webClient: webClient,
+		cfg: cfg, store: store, enrolHash: enrolHash, enrolInvites: enrolInvites, recoveries: recoveries, webClient: webClient,
 		logger: logger, now: nowFn, mailbox: newMailbox(cfg), limits: newLimiters(cfg),
 		relay: relay, uploads: make(chan struct{}, maxConcurrentUploads),
 		webOrigins: webOrigins, webOriginSet: webOriginSet,
@@ -192,8 +197,20 @@ func matchRoute(r *http.Request) route {
 		return route{name: "list-devices"}
 	case "POST /v1/devices/approve":
 		return route{name: "approve-device"}
-	case "POST /v1/devices/gate":
-		return route{name: "gate-devices"}
+	case "POST /v1/devices/wrap-key":
+		return route{name: "set-wrap-key"}
+	case "GET /v1/devices/self/wrap":
+		return route{name: "get-self-wrap"}
+	case "DELETE /v1/devices/self/wrap":
+		return route{name: "ack-self-wrap"}
+	case "POST /v1/account/rotate":
+		return route{name: "rotate-account"}
+	case "POST /v1/recovery":
+		return route{name: "set-recovery"}
+	case "POST /v1/recovery/fetch":
+		return route{name: "recovery-fetch"}
+	case "POST /v1/recovery/replace":
+		return route{name: "replace-recovery"}
 	case "GET /v1/changes":
 		return route{name: "changes"}
 	case "GET /v1/records":
@@ -264,15 +281,6 @@ func matchRoute(r *http.Request) route {
 				return route{name: "delete-share", key: recordKey{ID: rest}}
 			}
 		}
-	}
-	if rest, found := strings.CutPrefix(r.URL.Path, "/v1/devices/"); found && r.Method == http.MethodPost {
-		if id, approve := strings.CutSuffix(rest, "/approve"); approve && id != "" && !strings.Contains(id, "/") {
-			return route{name: "approve-pending-device", key: recordKey{ID: id}}
-		}
-	}
-	if id, found := strings.CutPrefix(r.URL.Path, "/v1/devices/"); found &&
-		r.Method == http.MethodDelete && id != "" && !strings.Contains(id, "/") {
-		return route{name: "delete-device", key: recordKey{ID: id}}
 	}
 	if id, found := strings.CutPrefix(r.URL.Path, "/v1/grants/"); found &&
 		r.Method == http.MethodDelete && id != "" && !strings.Contains(id, "/") {
@@ -434,6 +442,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, route route) {
 	case "passkey-login-finish":
 		s.passkeyLoginFinish(w, r)
 		return
+	case "recovery-fetch":
+		if hasOrigin(r) && !s.allowOIDC(w, r, oidcNeedUnbound, "", [32]byte{}) {
+			return
+		}
+		s.recoveryFetch(w, r)
+		return
 	case "pairing-request", "pairing-response", "pairing-fetch":
 		if hasOrigin(r) && !s.allowOIDC(w, r, oidcNeedUnbound, "", [32]byte{}) {
 			return
@@ -458,7 +472,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, route route) {
 	switch route.name {
 	case "freeze-account", "move-account", "copy-files", "push", "put-inbox-key":
 		class = accessAccount
-	case "list-inbox-tokens", "create-inbox-token", "delete-inbox-token", "approve-device", "approve-pending-device", "gate-devices", "delete-device",
+	case "list-inbox-tokens", "create-inbox-token", "delete-inbox-token", "approve-device",
+		"set-wrap-key", "ack-self-wrap", "rotate-account", "set-recovery", "replace-recovery",
 		"passkey-register-begin", "passkey-register-finish", "update-passkey-seed", "delete-passkey":
 		class = accessAccountBrowser
 	}
@@ -521,12 +536,18 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, route route) {
 		s.listDevices(w, caller)
 	case "approve-device":
 		s.approveDevice(w, r, a)
-	case "approve-pending-device":
-		s.approvePending(w, a, route.key.ID)
-	case "gate-devices":
-		s.gateDevices(w, a)
-	case "delete-device":
-		s.removeDevice(w, caller, route.key.ID)
+	case "set-wrap-key":
+		s.setWrapKey(w, r, caller)
+	case "get-self-wrap":
+		s.selfWrap(w, caller)
+	case "ack-self-wrap":
+		s.ackWrap(w, caller)
+	case "rotate-account":
+		s.rotate(w, r, caller)
+	case "set-recovery":
+		s.setRecovery(w, r, a)
+	case "replace-recovery":
+		s.replaceRecovery(w, r, a)
 	case "list-passkeys":
 		s.listPasskeys(w, r, a)
 	case "passkey-register-begin":

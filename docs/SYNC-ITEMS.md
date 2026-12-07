@@ -4,7 +4,8 @@ This describes the application collections carried inside the encrypted record e
 [the sync protocol](SYNC-PROTOCOL.md). The envelope is
 `{"v":1,"item":{…},"files":{…}}`. The item has no separate version key.
 Date values are signed JSON integers in milliseconds since 1970 UTC. Writers round to the nearest
-millisecond, with ties away from zero. All field names are case sensitive. Optional keys may be
+millisecond, with ties away from zero. A reader treats an integer below 100000000000 as a time in seconds, so
+that a writer that stored seconds is read correctly. All field names are case sensitive. Optional keys may be
 omitted or null. An empty string, false and zero are values.
 
 Clips, snippets and quicklinks use their existing UUID as the record ID. Use the 16 bytes in

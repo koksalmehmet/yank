@@ -19,6 +19,7 @@ struct ClipboardDependencies {
 @MainActor
 final class ClipboardController {
     static let cloudContainerID = "iCloud.com.thepatientzero.yank"
+    private static let applePlatform = "macOS"
 
     private let dependencies: ClipboardDependencies
     private var clipboardWatcher: ClipboardWatcher?
@@ -109,37 +110,6 @@ final class ClipboardController {
             }
         )
 
-        // Off by default — clips can hold secrets; see `SettingsManager.spotlightIndexingEnabled`.
-        SpotlightIndexer.setAppLockEnabled(dependencies.settings.appLockEnabled)
-        if dependencies.settings.spotlightIndexingEnabled && !dependencies.settings.appLockEnabled {
-            SpotlightIndexer.index(store.items)
-        } else {
-            SpotlightIndexer.clear()
-        }
-        observerTokens.append(
-            NotificationCenter.default.addObserver(forName: .yankLocalStoreDidChange,
-                                                   object: store, queue: .main) { [weak self] _ in
-                Task { @MainActor in
-                    guard let self,
-                          self.dependencies.settings.spotlightIndexingEnabled,
-                          !self.dependencies.settings.appLockEnabled else { return }
-                    SpotlightIndexer.schedule(self.store.items)
-                }
-            }
-        )
-        observerTokens.append(
-            NotificationCenter.default.addObserver(forName: .yankSpotlightIndexingChanged,
-                                                   object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in
-                    guard let self else { return }
-                    if self.dependencies.settings.spotlightIndexingEnabled && !self.dependencies.settings.appLockEnabled {
-                        SpotlightIndexer.index(self.store.items)
-                    } else {
-                        SpotlightIndexer.clear()
-                    }
-                }
-            }
-        )
         observerTokens.append(
             NotificationCenter.default.addObserver(forName: .yankAppLockDidLock,
                                                    object: nil, queue: .main) { [weak self] _ in
@@ -181,7 +151,9 @@ final class ClipboardController {
             NotificationCenter.default.addObserver(forName: .yankSyncStatusChanged,
                                                    object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor in
-                    self?.updateTooltip()
+                    guard let self else { return }
+                    self.updateTooltip()
+                    self.dependencies.appStatus.appleDevices = self.cloudSync?.appleDevices ?? []
                 }
             }
         )
@@ -576,7 +548,11 @@ final class ClipboardController {
                 launcherStore: self.launcherModel,
                 memoryStore: self.historyMemory
             )
-            sync.enableEncryptionRollout(deviceID: DeviceIdentity.current, statusReporter: self.store)
+            sync.enableEncryptionRollout(
+                deviceID: DeviceIdentity.current,
+                device: SyncAppleDeviceDescription(name: ThisMac.name, platform: Self.applePlatform),
+                statusReporter: self.store
+            )
             self.cloudSync = sync
             self.cloudSyncDidStart = false
             self.startCloudSync(sync)
@@ -725,6 +701,7 @@ final class ClipboardController {
             recoveryTriggers = nil
         }
         cloudSync = nil
+        dependencies.appStatus.appleDevices = []
         cloudSyncDidStart = false
         NSApp.unregisterForRemoteNotifications()
         if let reason {

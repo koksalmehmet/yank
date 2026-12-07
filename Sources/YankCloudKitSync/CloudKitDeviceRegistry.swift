@@ -27,6 +27,19 @@ enum CloudKitDeviceRegistry {
         /// Last-seen time of each entry in `olderOrigins`, same order. Absent in records written by
         /// builds that publish only the identifiers.
         static let olderOriginSeen = "olderOriginSeen"
+        /// What the device calls itself and when it last reported, for the Devices list.
+        static let deviceName = "deviceName"
+        static let devicePlatform = "devicePlatform"
+        static let lastSeenAt = "lastSeenAt"
+    }
+
+    /// How the Devices list treats the records.
+    enum Listing {
+        /// A device record is rewritten for its last-seen time at most this often, because every write wakes
+        /// every other device.
+        static let seenRefreshInterval: TimeInterval = 60 * 60
+        /// A device not heard from for this long is no longer listed.
+        static let staleAfter: TimeInterval = 90 * 24 * 60 * 60
     }
 
     /// The fields a device publishes about itself. The record name is the device identifier; the
@@ -38,6 +51,10 @@ enum CloudKitDeviceRegistry {
         /// When each origin in `olderOrigins` was last active, same order. May be shorter than
         /// `olderOrigins` (or empty) when the record comes from a build that did not publish times.
         var olderOriginSeen: [Date] = []
+        /// What the device calls itself and when it last reported. Nil in records from builds that do not say.
+        var name: String?
+        var platform: String?
+        var lastSeenAt: Date?
 
         /// When `origin` was last active according to this record, if the record says.
         func lastSeen(of origin: String) -> Date? {
@@ -53,6 +70,18 @@ enum CloudKitDeviceRegistry {
                 && Self.milliseconds(sweepCompletedAt) == Self.milliseconds(other.sweepCompletedAt)
                 && Set(olderOrigins) == Set(other.olderOrigins)
                 && olderOrigins.allSatisfy { Self.milliseconds(lastSeen(of: $0)) == Self.milliseconds(other.lastSeen(of: $0)) }
+                && name == other.name
+                && platform == other.platform
+                && Self.sameSeen(lastSeenAt, other.lastSeenAt)
+        }
+
+        /// Last-seen times within one refresh interval count as the same, so a record is not rewritten on every look.
+        private static func sameSeen(_ lhs: Date?, _ rhs: Date?) -> Bool {
+            switch (lhs, rhs) {
+            case (nil, nil): true
+            case (let left?, let right?): abs(left.timeIntervalSince(right)) < Listing.seenRefreshInterval
+            default: false
+            }
         }
 
         private static func milliseconds(_ date: Date?) -> Int64? {
@@ -91,6 +120,9 @@ enum CloudKitDeviceRegistry {
         record[Key.olderOriginSeen] = publishedCount > 0 && content.olderOriginSeen.count >= publishedCount
             ? Array(content.olderOriginSeen.prefix(publishedCount))
             : nil
+        record[Key.deviceName] = content.name
+        record[Key.devicePlatform] = content.platform
+        record[Key.lastSeenAt] = content.lastSeenAt
         return record
     }
 
@@ -104,7 +136,10 @@ enum CloudKitDeviceRegistry {
                 encryptedOnlySince: record[Key.encryptedOnlySince] as? Date,
                 sweepCompletedAt: record[Key.sweepCompletedAt] as? Date,
                 olderOrigins: record[Key.olderOrigins] as? [String] ?? [],
-                olderOriginSeen: record[Key.olderOriginSeen] as? [Date] ?? []
+                olderOriginSeen: record[Key.olderOriginSeen] as? [Date] ?? [],
+                name: record[Key.deviceName] as? String,
+                platform: record[Key.devicePlatform] as? String,
+                lastSeenAt: record[Key.lastSeenAt] as? Date
             )
         )
     }

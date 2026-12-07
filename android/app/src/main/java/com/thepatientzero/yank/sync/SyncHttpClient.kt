@@ -46,6 +46,9 @@ internal class AccountGenerationElement(val generation: Long) : AbstractCoroutin
 /** `GET /v1/info` lists this when the server runs pairing 2. */
 const val FEATURE_PAIRING_2 = "pairing-2"
 
+/** `GET /v1/info` lists this when the server changes the account key on removal and holds a recovery key apart. */
+const val FEATURE_KEY_ROTATION = "key-rotation"
+
 /** The answer of a gated account to a device that no existing device approved. */
 const val DEVICE_NOT_APPROVED_CODE = "device-not-approved"
 const val DEVICE_NOT_APPROVED_MESSAGE = "This phone isn't approved yet. Approve it on a device you already use."
@@ -67,11 +70,103 @@ data class ServerDevice(
     val name: String,
     val kind: String,
     val current: Boolean = false,
+    /** SHA-256 of the pairing request that admitted the device, as base64url. */
+    val requestHash: String? = null,
+    /** The device's key thumbprint, its wrap key and the mac that vouches for them, as base64url. */
+    val thumbprint: String? = null,
+    val wrapKey: String? = null,
+    val mac: String? = null,
+    /** True while the device has not collected the wrap of the newest account key. */
+    val wrapPending: Boolean = false,
+    /** When the server last saw the device, in seconds since 1970; 0 when it never did. */
+    val lastSeenAt: Long = 0L,
 )
 
 @Serializable
 data class ServerDeviceList(
+    /** Once true, the server signs in only devices that an existing device approved. */
+    val gated: Boolean = false,
+    /** How many times the account key has changed. */
+    val epoch: Int = 0,
+    /** True once the account has a recovery key that is separate from its account key. */
+    val recovery: Boolean = false,
     val devices: List<ServerDevice> = emptyList(),
+)
+
+@Serializable
+private data class ApproveDeviceBody(
+    val thumbprint: String,
+    val name: String,
+    val kind: String,
+    val requestHash: String? = null,
+    val wrapKey: String,
+    val mac: String,
+)
+
+@Serializable
+private data class WrapKeyBody(
+    val wrapKey: String,
+    val mac: String,
+    val ref: String,
+)
+
+@Serializable
+private data class RecoveryHandleBody(
+    val handle: String,
+)
+
+/** The recovery data of one key epoch, as the server stores it (unpadded base64url). */
+@Serializable
+data class ServerRecovery(
+    val handle: String,
+    val key: String,
+    val blob: String,
+)
+
+/** The entry of the device that wrapped a key, as the receiving device checks it. */
+@Serializable
+data class ServerWrapSender(
+    val thumbprint: String,
+    val wrapKey: String,
+    val mac: String,
+    val name: String,
+    val kind: String,
+)
+
+/** One device that stays through a rotation: its new mac and, unless it rotates, the new key wrapped to it. */
+@Serializable
+data class ServerRotationWrap(
+    val id: String,
+    val wrapKey: String,
+    val mac: String,
+    val sender: ServerWrapSender? = null,
+    val wrapped: String,
+)
+
+@Serializable
+data class ServerRotation(
+    val from: Int,
+    val to: Int,
+    val remove: String,
+    val authority: String,
+    val recovery: ServerRecovery,
+    val wraps: List<ServerRotationWrap>,
+    val drop: List<String>,
+)
+
+/** A wrap of a new account key, addressed to this device. */
+@Serializable
+data class ServerSelfWrap(
+    val epoch: Int,
+    val sender: ServerWrapSender,
+    val wrapped: String,
+)
+
+@Serializable
+data class ServerRecoveryBlob(
+    val account: String,
+    val epoch: Int,
+    val blob: String,
 )
 
 @Serializable
@@ -82,7 +177,9 @@ data class ServerInfo(
     val maxWaitSeconds: Int = 30,
     val push: Boolean = false,
     val features: List<String> = emptyList(),
-)
+) {
+    val rotatesKeys: Boolean get() = FEATURE_KEY_ROTATION in features
+}
 
 @Serializable
 data class RemoteRecord(
@@ -258,7 +355,11 @@ class SyncHttpClient(
         }
     }
 
-    suspend fun signIn(serverAddress: String, keys: AccountKeys) {
+    /**
+     * Signs this device in. With [recoveryAuthorityKey] the proof is made with the recovery key's authority
+     * key and sent with `recovery=1`, which a server accepts from a device that holds the recovery key.
+     */
+    suspend fun signIn(serverAddress: String, keys: AccountKeys, recoveryAuthorityKey: ByteArray? = null) {
         val generation = boundGeneration()
         val name = SyncCrypto.deviceLabel(deviceName())
         singleFlight(keys.accountHeader) {
@@ -268,6 +369,7 @@ class SyncHttpClient(
                 name = name,
                 accountGone = false,
                 generation = generation,
+                recoveryAuthorityKey = recoveryAuthorityKey,
             )
         }
     }
@@ -513,19 +615,102 @@ class SyncHttpClient(
         return decodeJson(ServerDeviceList.serializer(), response.body)
     }
 
-    /** Admits the DPoP key of a device that is about to join, so a gated account signs it in. */
-    suspend fun approveDevice(serverAddress: String, keys: AccountKeys, thumbprint: ByteArray, name: String) {
-        val payload =
-            """{"thumbprint":"${SyncCrypto.base64UrlEncode(thumbprint)}","name":${escapeJsonString(name)},"kind":"app"}"""
-                .toByteArray(Charsets.UTF_8)
-        val response = account(
+    /**
+     * Admits the DPoP key of a device that is about to join, with the wrap key and mac that let a later key
+     * change reach it. Do this before the device signs in.
+     */
+    suspend fun approveDevice(
+        serverAddress: String,
+        keys: AccountKeys,
+        thumbprint: ByteArray,
+        name: String,
+        kind: String,
+        requestHash: ByteArray?,
+        wrapKey: ByteArray,
+        mac: ByteArray,
+    ) {
+        val payload = json.encodeToString(
+            ApproveDeviceBody.serializer(),
+            ApproveDeviceBody(
+                thumbprint = SyncCrypto.base64UrlEncode(thumbprint),
+                name = name,
+                kind = kind,
+                requestHash = requestHash?.let(SyncCrypto::base64UrlEncode),
+                wrapKey = SyncCrypto.base64UrlEncode(wrapKey),
+                mac = SyncCrypto.base64UrlEncode(mac),
+            ),
+        ).toByteArray(Charsets.UTF_8)
+        expectNoContent(sendJson(serverAddress, keys, "POST", "/v1/devices/approve", payload))
+    }
+
+    /** Records this device's own wrap key and the mac an approving device made for it. */
+    suspend fun setWrapKey(serverAddress: String, keys: AccountKeys, wrapKey: ByteArray, mac: ByteArray, ref: ByteArray) {
+        val payload = json.encodeToString(
+            WrapKeyBody.serializer(),
+            WrapKeyBody(
+                wrapKey = SyncCrypto.base64UrlEncode(wrapKey),
+                mac = SyncCrypto.base64UrlEncode(mac),
+                ref = SyncCrypto.base64UrlEncode(ref),
+            ),
+        ).toByteArray(Charsets.UTF_8)
+        expectNoContent(sendJson(serverAddress, keys, "POST", "/v1/devices/wrap-key", payload))
+    }
+
+    /** The wrap of the newest account key addressed to this device, or null when none waits. */
+    suspend fun fetchWrap(serverAddress: String, keys: AccountKeys): ServerSelfWrap? {
+        val response = account(method = "GET", serverAddress = serverAddress, path = "/v1/devices/self/wrap", keys = keys)
+        if (response.status == 404) return null
+        ensureOk(response.status, response.body)
+        return decodeJson(ServerSelfWrap.serializer(), response.body)
+    }
+
+    suspend fun acknowledgeWrap(serverAddress: String, keys: AccountKeys) {
+        val response = account(method = "DELETE", serverAddress = serverAddress, path = "/v1/devices/self/wrap", keys = keys)
+        if (response.status != 204 && response.status != 404) throw parseError(response.status, response.body)
+    }
+
+    /** Changes the account to its next key epoch in one step. */
+    suspend fun rotateAccount(serverAddress: String, keys: AccountKeys, rotation: ServerRotation) {
+        val payload = json.encodeToString(ServerRotation.serializer(), rotation).toByteArray(Charsets.UTF_8)
+        expectNoContent(sendJson(serverAddress, keys, "POST", "/v1/account/rotate", payload))
+    }
+
+    /** Stores the first recovery data of an account that has none. An account that has some already is left as it is. */
+    suspend fun setRecovery(serverAddress: String, keys: AccountKeys, recovery: ServerRecovery) {
+        val payload = json.encodeToString(ServerRecovery.serializer(), recovery).toByteArray(Charsets.UTF_8)
+        val response = sendJson(serverAddress, keys, "POST", "/v1/recovery", payload)
+        if (response.status == 409) return
+        expectNoContent(response)
+    }
+
+    /** The recovery blob filed under a recovery handle, or null for an unknown handle. Needs no sign-in. */
+    suspend fun fetchRecoveryBlob(serverAddress: String, handle: ByteArray): ServerRecoveryBlob? {
+        val payload = json.encodeToString(
+            RecoveryHandleBody.serializer(),
+            RecoveryHandleBody(SyncCrypto.base64UrlEncode(handle)),
+        ).toByteArray(Charsets.UTF_8)
+        val response = execute(
             method = "POST",
+            url = "$serverAddress/v1/recovery/fetch",
+            headers = mapOf("Content-Type" to "application/json"),
+            body = payload,
+        )
+        if (response.status == 404) return null
+        ensureOk(response.status, response.body)
+        return decodeJson(ServerRecoveryBlob.serializer(), response.body)
+    }
+
+    private suspend fun sendJson(serverAddress: String, keys: AccountKeys, method: String, path: String, payload: ByteArray): RawHttp =
+        account(
+            method = method,
             serverAddress = serverAddress,
-            path = "/v1/devices/approve",
+            path = path,
             keys = keys,
             extraHeaders = mapOf("Content-Type" to "application/json"),
             body = payload,
         )
+
+    private fun expectNoContent(response: RawHttp) {
         if (response.status != 204) throw parseError(response.status, response.body)
     }
 
@@ -533,17 +718,6 @@ class SyncHttpClient(
     suspend fun deviceKeyThumbprint(serverAddress: String): ByteArray = withContext(Dispatchers.IO) {
         val (x, y) = deviceKeys.coordinates(serverAddress)
         SyncCrypto.jwkThumbprint(x, y)
-    }
-
-    /** Ends one device on the server. A device that is already gone counts as removed; the asking device gets 409. */
-    suspend fun removeDevice(serverAddress: String, keys: AccountKeys, deviceId: String) {
-        val response = account(
-            method = "DELETE",
-            serverAddress = serverAddress,
-            path = "/v1/devices/$deviceId",
-            keys = keys,
-        )
-        if (response.status != 204 && response.status != 404) throw parseError(response.status, response.body)
     }
 
     suspend fun listInboxTokens(serverAddress: String, keys: AccountKeys): List<InboxTokenInfo> {
@@ -875,15 +1049,16 @@ class SyncHttpClient(
         name: String,
         accountGone: Boolean,
         generation: Long,
+        recoveryAuthorityKey: ByteArray? = null,
     ): StoredGrant {
         val label = SyncCrypto.deviceLabel(name)
         try {
-            return signInOnce(serverAddress, keys, label, generation)
+            return signInOnce(serverAddress, keys, label, generation, recoveryAuthorityKey)
         } catch (error: SyncHttpException) {
             if (!isInvalidGrant(error)) throw error
         }
         try {
-            return signInOnce(serverAddress, keys, label, generation)
+            return signInOnce(serverAddress, keys, label, generation, recoveryAuthorityKey)
         } catch (error: SyncHttpException) {
             if (isInvalidGrant(error) && accountGone) {
                 throw SyncHttpException(statusCode = 400, errorCode = "invalid_grant", accountGone = true)
@@ -897,6 +1072,7 @@ class SyncHttpClient(
         keys: AccountKeys,
         name: String,
         generation: Long,
+        recoveryAuthorityKey: ByteArray? = null,
     ): StoredGrant {
         if (serverAddress.any { it.code > 0x7f }) throw SyncCryptoException("Server address must be ASCII")
         val challenge = executeNonce(
@@ -924,7 +1100,7 @@ class SyncHttpClient(
         val proof = withContext(Dispatchers.IO) {
             val (x, y) = deviceKeys.coordinates(serverAddress)
             SyncCrypto.authorityProof(
-                authorityKey = keys.authorityKey,
+                authorityKey = recoveryAuthorityKey ?: keys.authorityKey,
                 serverPublicKey = serverKey,
                 accountId = keys.accountId,
                 challengeId = challengeId,
@@ -944,6 +1120,7 @@ class SyncHttpClient(
                 "proof" to SyncCrypto.base64UrlEncode(proof),
                 "name" to name,
                 "kind" to "app",
+                *(if (recoveryAuthorityKey != null) arrayOf("recovery" to "1") else emptyArray()),
             ),
         )
         if (token.status != 200) throw parseError(token.status, token.body)

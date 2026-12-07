@@ -8,6 +8,7 @@ import SwiftUI
 struct IOSSyncSettingsPage: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @FocusState private var focusedField: ServerSyncSetupIssue.Field?
 
     let store: ClipStore
@@ -27,6 +28,11 @@ struct IOSSyncSettingsPage: View {
     @State private var editingAddress = false
     @State private var headersAddress: SyncServerAddress?
     @State private var dialog = IOSSyncDialog()
+    @State private var appleDevices: [SyncAppleDevice] = []
+
+    private static let unreachableAfter: TimeInterval = 3 * 24 * 60 * 60
+    private static let upToDate = "Up to date"
+    private static let removeMessage = "It stops syncing. Yank changes the account key, and your other devices keep working."
 
     private var server: ServerSyncController? { runtime?.serverSync }
 
@@ -146,8 +152,37 @@ struct IOSSyncSettingsPage: View {
                 scanned: applyScannedCode
             )
         }
+        .confirmationDialog(
+            dialog.removingDevice.map { "Remove \($0.name)?" } ?? "",
+            isPresented: Binding(get: { dialog.removingDevice != nil }, set: { if !$0 { dialog.removingDevice = nil } }),
+            titleVisibility: .visible,
+            presenting: dialog.removingDevice
+        ) { device in
+            Button("Remove", role: .destructive) { remove(device) }
+            Button("Cancel", role: .cancel) {}
+        } message: { device in
+            let pairAgain = devicesToPairAgain(removing: device)
+            if pairAgain.isEmpty {
+                Text(Self.removeMessage)
+            } else {
+                Text("\(Self.removeMessage) \(ListFormatter.localizedString(byJoining: pairAgain)) will need to pair again.")
+            }
+        }
+        .confirmationDialog(
+            "Make a new recovery key?",
+            isPresented: Binding(get: { dialog.makingRecoveryKey }, set: { dialog.makingRecoveryKey = $0 }),
+            titleVisibility: .visible
+        ) {
+            Button("Make new key") { Task { await server?.makeNewRecoveryKey() } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The old one stops working.")
+        }
         .transaction { if reduceMotion { $0.disablesAnimations = true } }
         .onAppear(perform: initializeForm)
+        .onAppear(perform: refreshAppleDevices)
+        .onChange(of: store.syncStatus) { _, _ in refreshAppleDevices() }
+        .onChange(of: scenePhase) { _, phase in if phase == .active { refreshAppleDevices() } }
         .onChange(of: serverRouteReady) { _, ready in
             if ready, let queuedRoute = dialog.queuedRoute { selectRoute(queuedRoute) }
         }
@@ -234,6 +269,13 @@ struct IOSSyncSettingsPage: View {
         } footer: {
             if let encryption = iCloudEncryption {
                 Text(SyncCopy.encryption(encryption))
+            }
+        }
+
+        let others = appleDevices.filter { !$0.isCurrent }
+        if !others.isEmpty {
+            Section("Devices") {
+                ForEach(others) { device in appleDeviceRow(device) }
             }
         }
 
@@ -444,11 +486,33 @@ struct IOSSyncSettingsPage: View {
                     .disabled(busy)
             }
         } else {
-            if !devices.isEmpty {
+            if let list = server?.serverDevices {
+                Section {
+                    ForEach(list.devices.sorted(by: Self.listOrder)) { device in
+                        serverDeviceRow(device)
+                    }
+                    ForEach(otherAppleDevices(besides: list.devices)) { device in
+                        appleDeviceRow(device)
+                    }
+                } header: {
+                    Text("Devices")
+                } footer: {
+                    if let notice = dialog.removalNotice { Text(notice) }
+                }
+                .task(id: server?.devices.map(\.id)) { await server?.refreshServerDevices() }
+            } else if !devices.isEmpty {
                 Section("Devices") {
                     ForEach(devices) { device in
                         LabeledContent(device.name, value: device.kind)
                     }
+                }
+            }
+
+            if let server {
+                Section {
+                    LabeledContent("Recovery key", value: recoveryKeyStatus(server))
+                    Button("Make a new one…") { dialog.makingRecoveryKey = true }
+                        .disabled(accountBusy || recoveryKeyIsUnsaved(server))
                 }
             }
 
@@ -693,6 +757,95 @@ struct IOSSyncSettingsPage: View {
 
     private func removeDevice() {
         dialog.removing = true
+    }
+
+    /// Apple devices on this Apple Account that are not already listed as server devices.
+    private func otherAppleDevices(besides server: [SyncServerDevice]) -> [SyncAppleDevice] {
+        SyncDeviceRow.merged(server: server, apple: appleDevices).compactMap { row in
+            guard case .apple(let device) = row, !device.isCurrent else { return nil }
+            return device
+        }
+    }
+
+    /// An Apple device cannot be removed from Yank, so its row says how it signed in where Remove would be.
+    private func appleDeviceRow(_ device: SyncAppleDevice) -> some View {
+        VStack(alignment: .leading, spacing: Space.xxs) {
+            Text(device.name)
+            Text(SyncAppleDevice.note)
+                .font(.yank(.footnote))
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func recoveryKeyIsUnsaved(_ server: ServerSyncController) -> Bool {
+        if case .active(_, true) = server.accountStatus { return true }
+        return false
+    }
+
+    private func recoveryKeyStatus(_ server: ServerSyncController) -> String {
+        if recoveryKeyIsUnsaved(server) { return "Not saved yet" }
+        guard let setAt = server.serverDevices?.recoverySetAt else { return "Saved" }
+        let date = Date(timeIntervalSince1970: TimeInterval(setAt)).formatted(.dateTime.day().month(.abbreviated))
+        return "Saved \(date)"
+    }
+
+    private func refreshAppleDevices() {
+        appleDevices = runtime?.syncController.appleDevices ?? []
+    }
+
+    /// Devices that cannot get the new key, so they pair again after this one is removed.
+    private func devicesToPairAgain(removing removed: SyncServerDevice) -> [String] {
+        (server?.serverDevices?.devices ?? [])
+            .filter { $0.id != removed.id && SyncListedDevice($0, record: nil).needsToPairAgainAfterRemoval }
+            .map(\.name)
+    }
+
+    private static func listOrder(_ first: SyncServerDevice, _ second: SyncServerDevice) -> Bool {
+        if first.current != second.current { return first.current }
+        return first.name.localizedStandardCompare(second.name) == .orderedAscending
+    }
+
+    private func serverDeviceRow(_ device: SyncServerDevice) -> some View {
+        HStack(spacing: Space.md) {
+            VStack(alignment: .leading, spacing: Space.xxs) {
+                Text(device.current ? IOSDeviceWords.thisDevice : device.name)
+                Text(serverDeviceDetail(device))
+                    .font(.yank(.footnote))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: Space.md)
+            if !device.current {
+                Menu {
+                    Button("Remove", role: .destructive) { dialog.removingDevice = device }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .frame(minWidth: ControlTarget.touch, minHeight: ControlTarget.touch)
+                        .contentShape(Rectangle())
+                }
+                .disabled(accountBusy)
+                .accessibilityLabel("Actions for \(device.name)")
+            }
+        }
+    }
+
+    private func serverDeviceDetail(_ device: SyncServerDevice) -> String {
+        if device.current { return server?.status == .syncing ? SyncCopy.syncingHeadline : Self.upToDate }
+        let lastSeen = Date(timeIntervalSince1970: TimeInterval(device.lastUsedAt))
+        guard Date.now.timeIntervalSince(lastSeen) > Self.unreachableAfter else { return Self.upToDate }
+        return "Can’t reach it since \(lastSeen.formatted(.dateTime.day().month(.abbreviated)))"
+    }
+
+    private func remove(_ device: SyncServerDevice) {
+        guard let server else { return }
+        dialog.removalNotice = nil
+        Task {
+            guard let mustPairAgain = await server.removeDevice(device.id) else { return }
+            var notice = "\(device.name) removed"
+            if !mustPairAgain.isEmpty {
+                notice += ". \(ListFormatter.localizedString(byJoining: mustPairAgain)) will need to pair again."
+            }
+            dialog.removalNotice = notice
+        }
     }
 
     private func turnOff() {
@@ -1104,6 +1257,9 @@ private final class IOSSyncDialog {
     var pendingRoute: SyncRoute?
     var queuedRoute: SyncRoute?
     var removing = false
+    var removingDevice: SyncServerDevice?
+    var makingRecoveryKey = false
+    var removalNotice: String?
     var routeError: String?
     var scanning = false
     var scanUnavailable = false

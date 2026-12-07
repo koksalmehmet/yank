@@ -8,6 +8,7 @@ import Testing
 @Suite(.enabled(if: TestBackend.primitives != nil))
 struct Pairing2Tests {
     private let thumbprint = Data(repeating: 7, count: 32)
+    private let wrapKey = Data(repeating: 9, count: 32)
 
     @Test func hostAndGuestShowTheSameDigits() throws {
         let sync = YankSync(primitives: try #require(TestBackend.primitives))
@@ -16,7 +17,7 @@ struct Pairing2Tests {
         #expect(try sync.isPairing2Code(offer.code))
         let profile = try SyncDeviceProfile(name: "Pixel", platform: .android)
         let request = try sync.makePairing2Request(code: offer.code, address: address, now: 1010, profile: profile,
-                                                   thumbprint: thumbprint)
+                                                   thumbprint: thumbprint, wrapKey: wrapKey)
         #expect(request.isPairing2)
         #expect(request.confirmation.isEmpty)
 
@@ -24,6 +25,7 @@ struct Pairing2Tests {
         #expect(hellos.map(\.name) == ["Pixel"])
         #expect(hellos.map(\.platform) == [.android])
         #expect(hellos.map(\.thumbprint) == [thumbprint])
+        #expect(hellos.map(\.wrapKey) == [wrapKey])
 
         let ack = try sync.makePairingAck(for: hellos[0], offer: offer, now: 1030)
         let check = try #require(try sync.openPairingAck([ack.message], request: request, now: 1040))
@@ -47,9 +49,9 @@ struct Pairing2Tests {
         let other = try sync.makePairingOffer(address: address, now: 1000, pairing2: true)
         let profile = try SyncDeviceProfile(name: "Pixel", platform: .android)
         let request = try sync.makePairing2Request(code: offer.code, address: address, now: 1010, profile: profile,
-                                                   thumbprint: thumbprint)
+                                                   thumbprint: thumbprint, wrapKey: wrapKey)
         let stranger = try sync.makePairing2Request(code: other.code, address: address, now: 1010, profile: profile,
-                                                    thumbprint: thumbprint)
+                                                    thumbprint: thumbprint, wrapKey: wrapKey)
         #expect(try sync.pairingHellos([stranger.message], offer: offer, now: 1020).isEmpty)
 
         let hello = try #require(try sync.pairingHellos([stranger.message], offer: other, now: 1020).first)
@@ -69,12 +71,12 @@ struct Pairing2Tests {
         #expect(scanner.pairingID == shown.pairingID)
         #expect(throws: SyncError.invalidCode) {
             try sync.makePairing2Request(code: shown.code, address: address, now: 1005,
-                                         profile: SyncDeviceProfile(name: "Pixel", platform: .android), thumbprint: Data(count: 32))
+                                         profile: SyncDeviceProfile(name: "Pixel", platform: .android), thumbprint: Data(count: 32), wrapKey: Data(count: 32))
         }
 
         func hello(publicKey: Data, random: Data) throws -> Data {
             let plaintext = try Wire.frame([publicKey, Data(), Data(repeating: 7, count: 32), Data("web".utf8),
-                                            Data("Firefox".utf8), random])
+                                            Data("Firefox".utf8), Data(repeating: 9, count: 32), random])
             let aad = try Wire.labeled("pairing-hello", scanner.pairingID, address.bytes)
             return try sync.sealPairingEnvelope(plaintext, key: scanner.keys.request,
                                                 nonce: sync.crypto.randomBytes(count: Wire.nonceSize), aad: aad)

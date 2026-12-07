@@ -200,9 +200,13 @@ extension SyncAccountCoordinator {
             let access = try await activeAccess()
             try await requireWritable(access)
             let kind: SyncDeviceKind = chosen.hello.platform == .web ? .browser : .app
+            let mac = try sync.deviceMac(dataKey: access.keys.dataKey, accountID: access.keys.accountID,
+                                         thumbprint: chosen.hello.thumbprint, wrapKey: chosen.hello.wrapKey,
+                                         name: chosen.hello.name, kind: kind)
             try await access.client.approveDevice(access.keys, thumbprint: chosen.hello.thumbprint,
                                                   name: chosen.hello.name, kind: kind,
-                                                  requestHash: chosen.hello.requestHash)
+                                                  requestHash: chosen.hello.requestHash,
+                                                  wrapKey: chosen.hello.wrapKey, mac: mac)
             let response = try sync.makePairingResponse(seed: access.seed, approval: chosen.approval, now: clock())
             guard try await access.state.claimPairingCode(pairing.offer.pairingID,
                                                          deadline: pairing.offer.expires, now: clock()) else {
@@ -238,9 +242,11 @@ extension SyncAccountCoordinator {
             try prepareForPairing()
             let request: PairingRequest
             if try sync.isPairing2Code(code) {
-                let thumbprint = try await client(at: address).deviceThumbprint()
+                let pairingClient = client(at: address)
+                let thumbprint = try await pairingClient.deviceThumbprint()
+                let wrapKey = try await wrapKeyPair(pairingClient).publicKey
                 request = try sync.makePairing2Request(code: code, address: address, now: now, profile: profile,
-                                                       thumbprint: thumbprint)
+                                                       thumbprint: thumbprint, wrapKey: wrapKey)
             } else {
                 request = try sync.makePairingRequest(code: code, address: address, now: now)
             }

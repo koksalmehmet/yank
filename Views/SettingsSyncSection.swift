@@ -53,6 +53,7 @@ extension YankSyncSettings {
         let store = state.store
         Section {
             deviceRow(name: ThisMac.name, detail: store.syncStatus.devicesLine, isThisMac: true, device: nil, busy: false)
+            ForEach(otherAppleDevices(besides: [])) { appleDeviceRow($0) }
             if case .failed(let message) = store.syncStatus {
                 syncStatusRow(SyncCopy.problemHeadline,
                               reason: [message, SyncCopy.pathHint(for: store.syncFailureKind)].compactMap { $0 }.joined(separator: "\n"),
@@ -95,6 +96,7 @@ extension YankSyncSettings {
             } else {
                 deviceRow(name: ThisMac.name, detail: thisMacDetail(controller), isThisMac: true, device: nil, busy: busy)
             }
+            ForEach(otherAppleDevices(besides: controller.serverDevices?.devices ?? [])) { appleDeviceRow($0) }
             let sync = YankSyncPresentation.status(controller.status, lastSynced: controller.lastSynced, now: .now)
             if sync.isProblem {
                 syncStatusRow(sync.headline, reason: controller.statusMessage ?? sync.reason,
@@ -113,17 +115,25 @@ extension YankSyncSettings {
             syncRow(.recoveryKey) {
                 LabeledContent("Recovery key") {
                     HStack(spacing: Space.md) {
-                        Text(recoveryKeyUnconfirmed ? "Not saved yet" : "Saved").foregroundStyle(.secondary)
+                        Text(recoveryKeyStatus(controller)).foregroundStyle(.secondary)
                         if recoveryKeyUnconfirmed {
                             Button("Save it…") { state.deferredRecoveryKeyAccount = nil }
                                 .disabled(controller.recoveryKey == nil || busy)
                         } else {
-                            Button("Make a new one…") { state.showChangeAccountKey = true }
-                                .disabled(busy)
+                            Button("Make a new one…") { makeNewRecoveryKey(controller) }
+                                .disabled(busy || controller.recoveryKey != nil)
                         }
                     }
                     .buttonStyle(.bordered)
                 }
+            }
+            syncRow(.inboxTokens) {
+                Toggle("Send to Yank by email", isOn: Binding(
+                    get: { controller.emailSwitchIsOn },
+                    set: { setEmailSwitch(controller, on: $0) }
+                ))
+                .focused($syncFocus, equals: .inboxTokens)
+                .disabled(busy || state.emailSwitching || controller.inboxTokensLoading)
             }
             syncRow(.server) {
                 LabeledContent("Server") {
@@ -136,7 +146,7 @@ extension YankSyncSettings {
                 }
             }
         }
-        inboxTokensSection(controller: controller, busy: busy)
+        otherTokensSection(controller: controller, busy: busy)
         sharedLibrariesSection(controller: controller, busy: busy)
     }
 
@@ -186,6 +196,27 @@ extension YankSyncSettings {
                     .disabled(busy)
                     .accessibilityLabel("Actions for \(name)")
                 }
+            }
+        }
+    }
+
+    /// Apple devices that sync through this Apple Account and are not already listed as server devices.
+    private func otherAppleDevices(besides server: [SyncServerDevice]) -> [SyncAppleDevice] {
+        SyncDeviceRow.merged(server: server, apple: state.appStatus.appleDevices).compactMap { row in
+            guard case .apple(let device) = row, !device.isCurrent else { return nil }
+            return device
+        }
+    }
+
+    /// An Apple device cannot be removed from Yank, so its row says how it signed in where Remove would be.
+    private func appleDeviceRow(_ device: SyncAppleDevice) -> some View {
+        syncRow {
+            VStack(alignment: .leading, spacing: Space.xxs) {
+                Text(device.name).lineLimit(1).help(device.name)
+                Text(SyncAppleDevice.note)
+                    .font(.system(size: TypeScale.caption))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
         }
     }
@@ -303,6 +334,43 @@ extension YankSyncSettings {
         }
     }
 
+    /// The new key shows in the save sheet; the old one stops working as soon as it is made.
+    private func makeNewRecoveryKey(_ controller: ServerSyncController) {
+        state.deferredRecoveryKeyAccount = nil
+        Task { await controller.makeNewRecoveryKey() }
+    }
+
+    private func recoveryKeyStatus(_ controller: ServerSyncController) -> String {
+        if recoveryKeyUnconfirmed { return "Not saved yet" }
+        guard let saved = controller.serverDevices?.recoverySetAt else { return "Saved" }
+        let date = Date(timeIntervalSince1970: TimeInterval(saved)).formatted(.dateTime.day().month(.abbreviated))
+        return "Saved \(date)"
+    }
+
+    private func setEmailSwitch(_ controller: ServerSyncController, on: Bool) {
+        guard !state.emailSwitching else { return }
+        guard on else {
+            state.showTurnOffEmail = true
+            return
+        }
+        state.emailSwitching = true
+        Task {
+            let address = "\(displayAddress(controller.serverAddress))/v1/inbox/email"
+            state.emailKeys = await controller.turnOnEmailSwitch(address: address)
+            state.emailSwitching = false
+        }
+    }
+
+    func turnOffEmail(_ controller: ServerSyncController) {
+        guard !state.emailSwitching else { return }
+        state.emailSwitching = true
+        Task {
+            _ = await controller.turnOffEmailSwitch()
+            state.emailSwitching = false
+            state.showTurnOffEmail = false
+        }
+    }
+
     func displayAddress(_ address: String) -> String {
         guard let port = address.lastIndex(of: ":") else { return address }
         let suffix = address[port...]
@@ -315,9 +383,9 @@ extension YankSyncSettings {
     // MARK: Pieces
 
     @ViewBuilder
-    private func inboxTokensSection(controller: ServerSyncController, busy: Bool) -> some View {
+    private func otherTokensSection(controller: ServerSyncController, busy: Bool) -> some View {
         Section {
-            ForEach(controller.inboxTokens) { token in
+            ForEach(controller.inboxTokens.filter { !EmailSwitch.owns($0) }) { token in
                 syncRow {
                     HStack(spacing: Space.md) {
                         VStack(alignment: .leading, spacing: Space.xxs) {
@@ -337,15 +405,14 @@ extension YankSyncSettings {
                     }
                 }
             }
-            syncRow(.inboxTokens) {
+            syncRow {
                 Button("New token…") { state.showNewToken = true }
                     .buttonStyle(.bordered)
-                    .focused($syncFocus, equals: .inboxTokens)
                     .frame(maxWidth: .infinity, alignment: .trailing)
                     .disabled(busy)
             }
         } header: {
-            Text("Send to Yank by email").font(.system(size: TypeScale.caption, weight: .semibold))
+            Text("Other tokens").font(.system(size: TypeScale.caption, weight: .semibold))
         }
         .task(id: controller.accountStatus) {
             await controller.refreshInboxTokens()

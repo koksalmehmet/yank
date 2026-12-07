@@ -76,8 +76,6 @@ final class HubController: NSObject {
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(menuBarVisibilityChanged),
                            name: .yankMenuBarVisibilityChanged, object: nil)
-        center.addObserver(self, selector: #selector(refreshGlyph),
-                           name: .yankMenuBarIconStyleChanged, object: nil)
         center.addObserver(self, selector: #selector(didCapture), name: .yankDidCapture, object: nil)
         center.addObserver(self, selector: #selector(refreshGlyph), name: .yankUpdateStateChanged, object: nil)
         center.addObserver(self, selector: #selector(evaluateSyncAttention), name: .yankSyncStatusChanged, object: nil)

@@ -137,9 +137,6 @@ final class SettingsManager {
     var soundEffectsEnabled: Bool = false
     var soundEffectChoice: SoundEffectChoice = .defaultChoice
 
-    /// Whether captured clips are pushed into system-wide Core Spotlight. Off by default —
-    /// clipboard history can hold secrets, so system-wide indexing is opt-in.
-    var spotlightIndexingEnabled: Bool = false
     private(set) var rememberClipSources = true
     private(set) var askYourHistory = true
     private(set) var rememberWorkedOnText = true
@@ -236,7 +233,6 @@ final class SettingsManager {
         self.soundEffectChoice =
             SoundEffectChoice(rawValue: defaults.string(forKey: soundEffectChoiceKey) ?? "")
             ?? .defaultChoice
-        self.spotlightIndexingEnabled = defaults.bool(forKey: SettingsKeys.spotlightIndexing)
         self.rememberClipSources = defaults.object(forKey: rememberClipSourcesKey) as? Bool ?? true
         // Two switches became one; if either was off, history memory stays off.
         let remembersWorkedOnText = defaults.object(forKey: rememberWorkedOnTextKey) as? Bool ?? true
@@ -248,10 +244,6 @@ final class SettingsManager {
         )
         self.themeID = defaults.string(forKey: SettingsKeys.themeID) ?? SettingsDefaults.themeID
         self.appLockEnabled = defaults.bool(forKey: SettingsKeys.appLockEnabled)
-        if self.appLockEnabled && self.spotlightIndexingEnabled {
-            self.spotlightIndexingEnabled = false
-            defaults.set(false, forKey: SettingsKeys.spotlightIndexing)
-        }
         let storedLockTimeout = defaults.object(forKey: SettingsKeys.appLockTimeoutSeconds) as? Int
         self.appLockTimeout = AppLockTimeout(storedSeconds: storedLockTimeout)
         self.launcherIntegrations = defaults.dictionary(forKey: launcherIntegrationsKey) as? [String: Bool] ?? [:]
@@ -272,7 +264,6 @@ final class SettingsManager {
         rememberClipSources = true
         soundEffectsEnabled = false
         hapticFeedbackEnabled = true
-        spotlightIndexingEnabled = false
         for key in Self.removedSettingKeys { defaults.removeObject(forKey: key) }
         save()
     }
@@ -297,7 +288,6 @@ final class SettingsManager {
         defaults.set(hapticFeedbackEnabled, forKey: hapticFeedbackKey)
         defaults.set(soundEffectsEnabled, forKey: soundEffectsKey)
         defaults.set(soundEffectChoice.rawValue, forKey: soundEffectChoiceKey)
-        defaults.set(spotlightIndexingEnabled, forKey: SettingsKeys.spotlightIndexing)
         defaults.set(askYourHistory, forKey: askYourHistoryKey)
         defaults.set(rememberWorkedOnText, forKey: rememberWorkedOnTextKey)
         defaults.set(syncRoute.rawValue, forKey: SettingsKeys.syncRoute)
@@ -317,12 +307,6 @@ final class SettingsManager {
         NotificationCenter.default.post(name: .yankMenuBarVisibilityChanged, object: nil)
     }
 
-    func setMenuBarIconStyle(_ value: MenuBarIconStyle) {
-        menuBarIconStyle = value
-        save()
-        NotificationCenter.default.post(name: .yankMenuBarIconStyleChanged, object: nil)
-    }
-
     func setCapturePaused(_ value: Bool) {
         guard value != capturePaused else { return }
         capturePaused = value
@@ -340,15 +324,8 @@ final class SettingsManager {
 
     func setAppLockEnabled(_ value: Bool) {
         appLockEnabled = value
-        let clearedSpotlight = value && spotlightIndexingEnabled
-        if clearedSpotlight {
-            spotlightIndexingEnabled = false
-        }
         save()
         AppLockController.shared.applySettings(enabled: value, timeout: appLockTimeout)
-        if clearedSpotlight {
-            NotificationCenter.default.post(name: .yankSpotlightIndexingChanged, object: nil)
-        }
     }
 
     func setAppLockTimeout(_ value: AppLockTimeout) {

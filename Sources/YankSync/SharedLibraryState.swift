@@ -241,7 +241,7 @@ extension SyncAccountCoordinator {
 
     private func decodeLibraryRecord(_ record: SealedSyncRecord, libraryID: Data,
                                      access: SyncAccountAccess) throws(SyncError) -> LibraryMembership {
-        let json = try sync.openRecord(record, accountID: access.keys.accountID, dataKey: access.keys.dataKey,
+        let json = try sync.openRecord(record, accountID: access.keys.accountID, dataKeys: access.keys.dataKeys,
                                        collection: .libraries, recordID: libraryID)
         let membership: LibraryMembership
         do { membership = try JSONDecoder().decode(LibraryMembership.self, from: json) }

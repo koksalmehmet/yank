@@ -101,6 +101,10 @@ data class SyncDeviceEntry(
     val isCurrentDevice: Boolean,
     /** True when idHex is the server's id for the device, so the server can end it. */
     val canRemove: Boolean = false,
+    /** When the server last saw the device, in seconds since 1970; 0 when unknown. */
+    val lastSeenAtSeconds: Long = 0L,
+    /** The device cannot take a new account key, so removing another device makes it pair again. */
+    val needsPairAgain: Boolean = false,
 )
 
 data class SyncUiState(
@@ -114,6 +118,8 @@ data class SyncUiState(
     val statusText: String = "Off",
     val errorMessage: String? = null,
     val pendingRecoveryKey: String? = null,
+    /** The pending recovery key replaces an earlier one, because the account key changed. */
+    val recoveryKeyChanged: Boolean = false,
     val devices: List<SyncDeviceEntry> = emptyList(),
 )
 
@@ -194,6 +200,7 @@ class SyncEngine(
     private val pairingMutex = Mutex()
     private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val json = Json { ignoreUnknownKeys = true }
+    private val keyChain = SyncKeyChain(http, vault)
 
     private val _state = MutableStateFlow(initialState())
     val state: StateFlow<SyncUiState> = _state.asStateFlow()
@@ -216,13 +223,13 @@ class SyncEngine(
             accountIdShort = config.accountIdHex.take(8),
             lastSyncedAtMs = config.lastSyncedAtMs,
             statusText = if (config.lastSyncedAtMs > 0L) "Synced" else "Connected",
-            pendingRecoveryKey = if (!config.recoveryKeyConfirmed) {
-                SyncCrypto.encodeRecoveryKey(config.accountKeys.seed)
-            } else {
-                null
-            },
+            pendingRecoveryKey = pendingRecoveryText(config),
+            recoveryKeyChanged = config.recoveryKeyChanged,
         )
     }
+
+    private fun pendingRecoveryText(config: StoredSyncConfig): String? =
+        if (config.recoveryKeyConfirmed) null else config.pendingRecovery?.let(SyncCrypto::encodeRecoveryKey)
 
     suspend fun loadPersistedDevices() {
         val config = vault.loadConfig() ?: return
@@ -238,13 +245,36 @@ class SyncEngine(
         }
     }
 
-    /** Ends one device. The others keep their keys and stay signed in. */
-    suspend fun removeDevice(deviceId: String) {
+    /**
+     * Removes one device and changes the account key, so the removed device cannot sign in again. The other
+     * devices keep working and collect the new key at their next sync. Returns the names of devices that could
+     * not take the new key and must pair again. The new recovery key waits for the person in the state.
+     */
+    suspend fun removeDevice(deviceId: String): List<String> = syncMutex.withLock {
         val started = vault.beginAccountWork() ?: throw IllegalStateException("Sync is not connected.")
         withContext(AccountGenerationElement(started.second)) {
-            http.removeDevice(started.first.serverAddress, started.first.accountKeys, deviceId)
-            _state.value = _state.value.copy(devices = loadDeviceEntries(started.first))
+            val config = started.first
+            check(http.getInfo(config.serverAddress).rotatesKeys) { REMOVAL_NEEDS_NEWER_SERVER }
+            val toPairAgain = try {
+                keyChain.removeDevice(config, deviceId)
+            } catch (error: SyncHttpException) {
+                throw IllegalStateException(removalFailureMessage(error), error)
+            }
+            val changed = vault.loadConfig() ?: throw IllegalStateException("Sync is not connected.")
+            _state.value = _state.value.copy(
+                pendingRecoveryKey = pendingRecoveryText(changed),
+                recoveryKeyChanged = changed.recoveryKeyChanged,
+                devices = loadDeviceEntries(changed),
+            )
+            toPairAgain
         }
+    }
+
+    private fun removalFailureMessage(error: SyncHttpException): String = when (error.errorCode) {
+        "epoch-mismatch" -> "Another device changed the account key at the same time. Try again."
+        "devices-mismatch" -> "The device list changed while Yank was working. Try again."
+        "current-device" -> "This device cannot remove itself."
+        else -> syncFailureMessage(error)
     }
 
     fun isConnected(): Boolean = vault.loadConfig() != null
@@ -331,7 +361,10 @@ class SyncEngine(
 
         adoptOfflineClipsIntoAccount(keys.accountHeader)
 
-        val recoveryKey = SyncCrypto.encodeRecoveryKey(keys.seed)
+        // On a server that changes the key on removal the recovery key is its own secret; on an older one it is the account key.
+        val created = vault.loadConfig() ?: throw IllegalStateException("Could not save the account key before creating it.")
+        val recoveryBytes = if (info.rotatesKeys) keyChain.establishRecovery(created) else null
+        val recoveryKey = SyncCrypto.encodeRecoveryKey(recoveryBytes ?: keys.seed)
         _state.value = SyncUiState(
             connected = true,
             serverAddress = address,
@@ -349,9 +382,12 @@ class SyncEngine(
 
     suspend fun recoverAccount(rawAddress: String, recoveryKeyInput: String) = syncMutex.withLock {
         val address = parseAddress(rawAddress).canonical
-        val seed = SyncCrypto.decodeRecoveryKey(recoveryKeyInput)
+        val typed = SyncCrypto.decodeRecoveryKey(recoveryKeyInput)
+        // A recovery key that is its own secret opens the chain on the server; an older account's key is the chain.
+        val recovered = if (http.getInfo(address).rotatesKeys) keyChain.recoveredChain(address, typed) else null
+        val seed = recovered?.chain ?: typed
         val keys = SyncCrypto.deriveAccountKeys(seed)
-        signInAndCheckMarker(address, keys)
+        signInAndCheckMarker(address, keys, recovered?.authorityKey)
         serverEndedAccount = false
 
         vault.saveAccount(
@@ -395,6 +431,7 @@ class SyncEngine(
                 thumbprint = http.deviceKeyThumbprint(address),
                 platform = PLATFORM_ANDROID,
                 name = SyncCrypto.deviceLabel(repository.deviceName),
+                wrapKey = vault.wrapKeys().publicKey,
             )
         } else {
             SyncCrypto.createPairingRequest(pairingCode, address, now)
@@ -609,8 +646,26 @@ class SyncEngine(
                 }
                 return PairingApprovalResult.WaitingForDevice
             }
+            val kind = if (hello.platform == PLATFORM_WEB) SERVER_KIND_BROWSER else SERVER_KIND_APP
+            val mac = SyncCrypto.deviceMac(
+                dataKey = config.accountKeys.dataKey,
+                accountId = config.accountKeys.accountId,
+                thumbprint = hello.thumbprint,
+                wrapKey = hello.wrapKey,
+                name = hello.name,
+                kind = kind,
+            )
             withContext(AccountGenerationElement(started.second)) {
-                http.approveDevice(config.serverAddress, config.accountKeys, hello.thumbprint, hello.name)
+                http.approveDevice(
+                    serverAddress = config.serverAddress,
+                    keys = config.accountKeys,
+                    thumbprint = hello.thumbprint,
+                    name = hello.name,
+                    kind = kind,
+                    requestHash = hello.requestHash,
+                    wrapKey = hello.wrapKey,
+                    mac = mac,
+                )
             }
             postApprovedResponse(
                 base = active,
@@ -717,7 +772,7 @@ class SyncEngine(
 
     fun confirmRecoveryKeySaved() {
         vault.markRecoveryConfirmed()
-        _state.value = _state.value.copy(pendingRecoveryKey = null)
+        _state.value = _state.value.copy(pendingRecoveryKey = null, recoveryKeyChanged = false)
     }
 
     suspend fun importLocalClipsToCurrentAccount(): Int = syncMutex.withLock {
@@ -1068,6 +1123,14 @@ class SyncEngine(
                 throw IllegalStateException("This version of Yank cannot sync with your server.")
             }
 
+            if (info.rotatesKeys && keyChain.maintain(config)) {
+                config = vault.loadConfig() ?: return@withContext
+                _state.value = _state.value.copy(
+                    pendingRecoveryKey = pendingRecoveryText(config),
+                    recoveryKeyChanged = config.recoveryKeyChanged,
+                )
+            }
+
             if (config.pendingMarkerWrite) {
                 writeAccountMarker(config.serverAddress, config.accountKeys)
                 vault.markMarkerWritten()
@@ -1228,9 +1291,9 @@ class SyncEngine(
         }
     }
 
-    private suspend fun signInAndCheckMarker(address: String, keys: AccountKeys) {
+    private suspend fun signInAndCheckMarker(address: String, keys: AccountKeys, recoveryAuthorityKey: ByteArray? = null) {
         try {
-            http.signIn(address, keys)
+            http.signIn(address, keys, recoveryAuthorityKey)
         } catch (error: SyncHttpException) {
             if (error.errorCode == "oidc-required") {
                 throw IllegalStateException("This server requires a separate sign-in.")
@@ -1273,11 +1336,10 @@ class SyncEngine(
     }
 
     private fun openAndValidateMarker(record: RemoteRecord, keys: AccountKeys) {
-        val plain = SyncCrypto.openRecord(
+        val plain = SyncCrypto.openRecordForAccount(
             writeSalt = SyncCrypto.base64UrlDecode(record.salt),
             ciphertext = SyncCrypto.base64UrlDecode(record.ciphertext),
-            accountId = keys.accountId,
-            dataKey = keys.dataKey,
+            keys = keys,
             collection = COLLECTION_ACCOUNT,
             recordId = SyncCrypto.FIXED_RECORD_ID,
         )
@@ -1529,11 +1591,10 @@ class SyncEngine(
                 Log.w(TAG, "Record ${remote.collection}/${remote.id} exceeds maxRecordBytes")
                 return false
             }
-            SyncCrypto.openRecord(
+            SyncCrypto.openRecordForAccount(
                 writeSalt = SyncCrypto.base64UrlDecode(remote.salt),
                 ciphertext = ciphertext,
-                accountId = config.accountKeys.accountId,
-                dataKey = config.accountKeys.dataKey,
+                keys = config.accountKeys,
                 collection = remote.collection,
                 recordId = recordId,
             )
@@ -2232,8 +2293,8 @@ class SyncEngine(
     }
 
     private suspend fun loadDeviceEntries(config: StoredSyncConfig): List<SyncDeviceEntry> {
-        val listed = try {
-            http.listDevices(config.serverAddress, config.accountKeys)
+        val (rotatesKeys, listed) = try {
+            http.getInfo(config.serverAddress).rotatesKeys to http.listDevices(config.serverAddress, config.accountKeys)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -2247,7 +2308,9 @@ class SyncEngine(
                 name = device.name,
                 platform = if (device.kind == SERVER_KIND_BROWSER) PLATFORM_WEB else platformsByName[device.name].orEmpty(),
                 isCurrentDevice = device.current,
-                canRemove = !device.current,
+                canRemove = !device.current && rotatesKeys,
+                lastSeenAtSeconds = device.lastSeenAt,
+                needsPairAgain = rotatesKeys && !device.current && (device.wrapKey == null || device.wrapPending),
             )
         }
     }
@@ -2793,11 +2856,10 @@ class SyncEngine(
         record: RemoteRecord,
     ): Set<String>? {
         return try {
-            val plain = SyncCrypto.openRecord(
+            val plain = SyncCrypto.openRecordForAccount(
                 writeSalt = SyncCrypto.base64UrlDecode(record.salt),
                 ciphertext = SyncCrypto.base64UrlDecode(record.ciphertext),
-                accountId = config.accountKeys.accountId,
-                dataKey = config.accountKeys.dataKey,
+                keys = config.accountKeys,
                 collection = COLLECTION_CLIPS,
                 recordId = idBytes,
             )
@@ -3626,7 +3688,7 @@ class SyncEngine(
             accountIdShort = keys.accountHeader.take(8),
             statusText = "Sync problem",
             errorMessage = syncFailureMessage(error),
-            pendingRecoveryKey = SyncCrypto.encodeRecoveryKey(keys.seed),
+            pendingRecoveryKey = vault.loadConfig()?.let(::pendingRecoveryText) ?: SyncCrypto.encodeRecoveryKey(keys.seed),
         )
     }
 
@@ -3723,6 +3785,7 @@ class SyncEngine(
         private const val COLLECTION_SNIPPETS = "snippets"
         private const val COLLECTION_QUICKLINKS = "quicklinks"
         private const val COLLECTION_SETTINGS = "settings"
+        private const val REMOVAL_NEEDS_NEWER_SERVER = "This server cannot change the account key. Update it to remove a device."
         private const val DEVICE_CLOCK_SECONDS_LIMIT = 100_000_000_000L
         private const val MILLIS_PER_SECOND = 1000L
         private const val PLATFORM_ANDROID = "android"
@@ -3731,6 +3794,7 @@ class SyncEngine(
         private const val SCANNED_CODE_OTHER_SERVER = "That code is for a different server."
         private const val ANOTHER_DEVICE_ANSWERED = "Another device is already being added. Start again with a new code."
         private const val SERVER_KIND_BROWSER = "browser"
+        private const val SERVER_KIND_APP = "app"
         private const val PLATFORM_WEB = "web"
         private const val SETTINGS_PUSH_ATTEMPTS = 3
 

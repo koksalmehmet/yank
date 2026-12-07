@@ -26,7 +26,7 @@ public actor WindowsSyncSeedVault: SyncSeedVault {
     }
 
     public func store(_ seed: Data, for accountID: Data) throws(SyncError) {
-        guard seed.count == Wire.seedSize else { throw .invalidLength }
+        guard Wire.isKeyChainSize(seed.count) else { throw .invalidLength }
         let name = try seedName(accountID)
         let protected = try transform(seed, protecting: true)
         guard try withVaultDirectory(directory, { path throws(SyncError) in
@@ -195,7 +195,7 @@ private func transform(_ bytes: Data, protecting: Bool) throws(SyncError) -> Dat
     guard succeeded else { throw .inputOutput }
 
     let outputSize = Int(output.cbData)
-    let validSize = protecting ? outputSize > 0 : outputSize == Wire.seedSize
+    let validSize = protecting ? outputSize > 0 : Wire.isKeyChainSize(outputSize)
     guard let pointer = output.pbData else {
         throw !protecting && !validSize ? .invalidLength : .inputOutput
     }

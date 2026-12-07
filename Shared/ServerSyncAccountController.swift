@@ -81,6 +81,8 @@ final class ServerSyncController {
     private(set) var pairingApproved = false
     private(set) var recoveryKey: SyncRecoveryPresentation?
     private(set) var recoveryKeyFromKeyChange = false
+    private var lastKeyCheck = Date.distantPast
+    private static let keyCheckInterval: TimeInterval = 60
     private(set) var keyChange: ServerSyncKeyChangePresentation?
     private(set) var inboxArrivalPulse = 0
     #if os(macOS)
@@ -717,8 +719,9 @@ final class ServerSyncController {
                     ? "An item couldn’t sync because it exceeds your server’s size limit."
                     : "Some records could not sync. Yank will try again."
             }
+            if await collectKeys(coordinator, id: id) { return }
             do {
-                let next = try await coordinator.listDevices()
+                let next = try await coordinator.approvedDevices()
                 guard engineID == id else { return }
                 if devices != next { devices = next }
                 #if os(macOS)
@@ -749,6 +752,36 @@ final class ServerSyncController {
             } else {
                 Log.app.warning("Sync item issue for \(issue.id.collection.rawValue, privacy: .public)/\(Wire.hex(issue.id.id), privacy: .public): \(String(describing: issue.error), privacy: .public)")
             }
+        }
+    }
+
+    /// Collects a new account key that another device made for this one, at most once a minute. When the key
+    /// changed the engine restarts, so it seals and opens with the new key. Returns true in that case.
+    private func collectKeys(_ coordinator: SyncAccountCoordinator, id: UUID) async -> Bool {
+        guard Date().timeIntervalSince(lastKeyCheck) >= Self.keyCheckInterval else { return false }
+        lastKeyCheck = Date()
+        do throws(SyncAccountError) {
+            guard try await coordinator.collectKeyRotation(), engineID == id else { return false }
+        } catch .needsPairingAgain(let retirement) {
+            if engineID == id { applyRetirement(retirement) }
+            return false
+        } catch .busy, .accountOperationPending, .cancelled {
+            return false
+        } catch {
+            Log.app.warning("Could not check for a new account key.")
+            return false
+        }
+        Task { [self] in await restartEngine(coordinator) }
+        return true
+    }
+
+    private func restartEngine(_ coordinator: SyncAccountCoordinator) async {
+        await stopEngine()?.value
+        do throws(SyncAccountError) {
+            try await refreshAccount(coordinator)
+            try await startEngine(coordinator)
+        } catch {
+            if lifecycle.canRun, !Task.isCancelled { reportAccountFailure(error) }
         }
     }
 
@@ -931,6 +964,65 @@ extension ServerSyncController {
     private func isWaitingForHost(_ coordinator: SyncAccountCoordinator) async -> Bool {
         if pairingConfirmation != nil || pairingCheck != nil { return true }
         return await coordinator.incomingPairing != nil
+    }
+
+    /// Removes one device and changes the account key. Returns the names of devices that must pair again, or nil
+    /// when it failed. The new recovery key is then in `recoveryKey` until the person confirms it.
+    @discardableResult
+    func removeDevice(_ id: String) async -> [String]? {
+        guard let coordinator = account?.coordinator, case .active = accountStatus, keyChange == nil else { return nil }
+        let removed = await runAction(returning: nil, reportsInterruption: false) { [self] () async -> [String]? in
+            guard lifecycle.canRun, !Task.isCancelled else { return nil }
+            await stopEngine()?.value
+            var mustPairAgain: [String]?
+            do throws(SyncAccountError) {
+                let result = try await coordinator.removeDevice(id: id)
+                assignRecoveryKey(result.recoveryKey, fromKeyChange: true)
+                mustPairAgain = result.devicesToPairAgain
+            } catch {
+                if lifecycle.canRun, !Task.isCancelled { actionError = Self.deviceFailureMessage(error, whenRemoving: true) }
+            }
+            do throws(SyncAccountError) {
+                try await refreshAccount(coordinator)
+                try await startEngine(coordinator)
+            } catch {
+                if lifecycle.canRun, !Task.isCancelled { reportAccountFailure(error) }
+            }
+            return mustPairAgain
+        }
+        if removed != nil { await refreshServerDevices() }
+        return removed
+    }
+
+    /// Makes a new recovery key for this account without changing the account key; the old recovery key stops
+    /// working. Returns whether it worked. The new key is then in `recoveryKey` until the person confirms it.
+    @discardableResult
+    func makeNewRecoveryKey() async -> Bool {
+        guard let coordinator = account?.coordinator, case .active = accountStatus, keyChange == nil,
+              recoveryKey == nil else { return false }
+        return await runAction(returning: false, reportsInterruption: false) { [self] in
+            guard lifecycle.canRun, !Task.isCancelled else { return false }
+            do throws(SyncAccountError) {
+                let key = try await coordinator.makeNewRecoveryKey()
+                assignRecoveryKey(key)
+            } catch {
+                if lifecycle.canRun, !Task.isCancelled { actionError = Self.newRecoveryKeyFailureMessage(error) }
+                return false
+            }
+            await refreshServerDevices()
+            return true
+        }
+    }
+
+    private static func newRecoveryKeyFailureMessage(_ error: SyncAccountError) -> String {
+        switch error {
+        case .keyRotationUnsupported:
+            "This server can’t make a new recovery key."
+        case .http(.network), .http(.unreachable):
+            "Can’t reach this server. Check the connection."
+        default:
+            "Yank couldn’t make a new recovery key. Try again."
+        }
     }
 
     private func connect(address value: String, field: ServerSyncSetupIssue.Field,
@@ -2536,26 +2628,6 @@ extension ServerSyncController {
             guard !stopped, !Task.isCancelled else { return }
             actionError = Self.deviceFailureMessage(error, whenRemoving: false)
         }
-    }
-
-    /// Ends one device. `alsoChangeKey` is for a lost or stolen device: every other device then pairs again.
-    @discardableResult
-    func removeDevice(id: String, alsoChangeKey: Bool) async -> Bool {
-        guard let coordinator = account?.coordinator, case .active = accountStatus, keyChange == nil else { return false }
-        let removed = await runAction(returning: false) { [self] in
-            do throws(SyncAccountError) {
-                _ = try await coordinator.removeDevice(id: id)
-                return true
-            } catch {
-                guard !stopped, !Task.isCancelled else { return false }
-                actionError = Self.deviceFailureMessage(error, whenRemoving: true)
-                return false
-            }
-        }
-        guard removed else { return false }
-        await refreshServerDevices()
-        if alsoChangeKey { await changeKey() }
-        return true
     }
 
     private static func deviceFailureMessage(_ error: SyncAccountError, whenRemoving: Bool) -> String {

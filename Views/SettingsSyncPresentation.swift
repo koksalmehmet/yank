@@ -14,6 +14,8 @@ extension YankSyncState {
         if showConnect { return "Connect to your Yank server" }
         if showICloudAdd { return "iPhone, iPad or another Mac" }
         if showNewToken { return "New token" }
+        if showTurnOffEmail { return SyncTurnOffEmailSheet.title }
+        if emailKeys != nil { return "Send to Yank by email" }
         if showNewLibrary { return "New library" }
         if showJoinLibrary, let controller, case .active = controller.accountStatus { return "Join library" }
         if let invite = libraryInviteLink { return "Invite to \(invite.libraryName)" }
@@ -39,9 +41,10 @@ extension YankSyncSettings {
             )
         } else if let device = state.removingDevice {
             SyncRemoveDeviceSheet(
-                name: device.name, canChangeKey: canChangeAccountKey, busy: syncController?.isBusy == true,
+                name: device.name, pairAgain: devicesToPairAgain(removing: device),
+                busy: syncController?.isBusy == true,
                 cancel: { state.removingDevice = nil },
-                confirm: { remove(device, alsoChangeKey: $0) }
+                confirm: { remove(device) }
             )
         } else if state.showChangeAccountKey {
             SyncChangeAccountKeySheet(cancel: { state.showChangeAccountKey = false }, confirm: beginKeyChange)
@@ -65,6 +68,14 @@ extension YankSyncSettings {
                 create: { name, kind in await controller.createInboxToken(name: name, kind: kind) },
                 close: { state.showNewToken = false }
             )
+        } else if state.showTurnOffEmail, let controller = syncController {
+            SyncTurnOffEmailSheet(
+                busy: state.emailSwitching,
+                cancel: { state.showTurnOffEmail = false },
+                confirm: { turnOffEmail(controller) }
+            )
+        } else if let keys = state.emailKeys {
+            SyncEmailKeysSheet(keys: keys, close: { state.emailKeys = nil })
         } else if state.showNewLibrary, let controller = syncController {
             SyncNewLibrarySheet(
                 create: { name in await controller.createSharedLibrary(name: name) != nil },
@@ -148,14 +159,22 @@ extension YankSyncSettings {
         }
     }
 
-    private func remove(_ device: SyncServerDevice, alsoChangeKey: Bool) {
+    private func devicesToPairAgain(removing removed: SyncServerDevice) -> [String] {
+        (syncController?.serverDevices?.devices ?? [])
+            .filter { $0.id != removed.id && SyncListedDevice($0, record: nil).needsToPairAgainAfterRemoval }
+            .map(\.name)
+    }
+
+    private func remove(_ device: SyncServerDevice) {
         guard let controller = syncController else { return }
         Task {
-            let removed = await controller.removeDevice(id: device.id, alsoChangeKey: alsoChangeKey)
+            let mustPairAgain = await controller.removeDevice(device.id)
             state.removingDevice = nil
-            if removed {
-                state.hud.show(.init(message: "\(device.name) removed"), on: NSApp.keyWindow?.screen)
-            }
+            guard let mustPairAgain else { return }
+            let message = mustPairAgain.isEmpty
+                ? "\(device.name) removed"
+                : "\(device.name) removed · \(ListFormatter.localizedString(byJoining: mustPairAgain)) will need to pair again"
+            state.hud.show(.init(message: message), on: NSApp.keyWindow?.screen)
         }
     }
 

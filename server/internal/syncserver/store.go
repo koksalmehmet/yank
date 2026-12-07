@@ -54,7 +54,11 @@ type accountState struct {
 	InboxKey         []byte           `json:"inboxKey,omitempty"`
 	Gated            bool             `json:"gated,omitempty"`
 	Devices          []approvedDevice `json:"devices,omitempty"`
-	Pending          []pendingDevice  `json:"pending,omitempty"`
+	// Epoch counts key rotations; Recovery is the recovery data of the current epoch.
+	Epoch    int             `json:"epoch,omitempty"`
+	Recovery *recoveryRecord `json:"recovery,omitempty"`
+	// RecoverySetAt is when the recovery data was last set: at account creation, a rotation or a replacement.
+	RecoverySetAt time.Time `json:"recoverySetAt,omitzero"`
 }
 
 type movedError struct{ successor string }

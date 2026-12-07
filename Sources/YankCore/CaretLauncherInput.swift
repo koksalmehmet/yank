@@ -5,7 +5,6 @@ import Foundation
 
 enum CaretLauncherInput {
     static let trigger: Character = ";"
-    static let resultLimit = 3
     static func allowsTrigger(after preceding: String?) -> Bool {
         guard let preceding else { return false }
         guard let last = preceding.last else { return true }

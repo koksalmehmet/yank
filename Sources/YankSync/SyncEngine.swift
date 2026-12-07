@@ -675,7 +675,7 @@ public actor SyncEngine {
             let sealed = try record.sealedRecord()
             if UInt64(sealed.ciphertext.count) > info.maxRecordBytes { throw SyncEngineError.recordTooLarge }
             envelope = try SyncRecordEnvelope(bytes: sync.openRecord(sealed, accountID: keys.accountID,
-                dataKey: keys.dataKey, collection: id.collection, recordID: id.id))
+                dataKeys: keys.dataKeys, collection: id.collection, recordID: id.id))
             digest = try sync.crypto.sha256(envelope.encoded())
         } catch let error as SyncError { throw .record(error) }
         catch let error as SyncEngineError { throw error }

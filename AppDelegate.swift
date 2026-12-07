@@ -10,6 +10,8 @@ import Darwin
 final class AppStatus {
     var hotkeyRegistrationFailed = false
     var serverSync: ServerSyncController?
+    /// The other Apple devices on this Apple Account, as the sync last read them.
+    var appleDevices: [SyncAppleDevice] = []
     var mcpServer: MCPServerController?
     var hasServerSyncAccount: Bool {
         switch serverSync?.accountStatus {
@@ -89,8 +91,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     #if DEBUG
     private var noteFixture: FloatingNoteController?
     #endif
-    /// Spotlight requests received during a cold launch wait for the clipboard controller.
-    private var pendingSpotlightClipID: UUID?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if !DebugSyncSettings.usesFixture, startCloudKitBackfillCommandIfRequested() {
@@ -168,7 +168,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             #endif
             defer {
                 pendingYankReopen = false
-                pendingSpotlightClipID = nil
             }
             #if DEBUG
             if let place = DebugYankWindow.place {
@@ -177,15 +176,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             if DebugLauncherSimulation.opensAtLaunchAndStaysOpen { return }
             #endif
-            if let clipID = pendingSpotlightClipID {
-                clipboard.openPanel(focusing: clipID)
-            }
-            if pendingYankReopen || (settings.pendingYankSetup != nil && pendingSpotlightClipID == nil) {
+            if pendingYankReopen || settings.pendingYankSetup != nil {
                 openYankWindow()
             }
         }
 
         guard !DebugSyncSettings.usesFixture else { return }
+        Task { await RemovedFeatureCleanup.run(defaults: .standard) }
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(3))
             UpdateService.shared.checkOnLaunchIfNeeded()
@@ -230,20 +227,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func application(_ application: NSApplication, didReceiveRemoteNotification userInfo: [String: Any]) {
         clipboardController?.handleRemoteChange()
-    }
-
-    func application(
-        _ application: NSApplication,
-        continue userActivity: NSUserActivity,
-        restorationHandler: @escaping ([any NSUserActivityRestoring]) -> Void
-    ) -> Bool {
-        guard let clipID = SpotlightActivity.clipID(from: userActivity) else { return false }
-        if let clipboardController {
-            clipboardController.openPanel(focusing: clipID)
-        } else {
-            pendingSpotlightClipID = clipID
-        }
-        return true
     }
 
     func application(_ application: NSApplication, didFailToRegisterForRemoteNotificationsWithError error: any Error) {

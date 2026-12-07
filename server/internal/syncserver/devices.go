@@ -11,10 +11,6 @@ import (
 	"time"
 )
 
-// deviceRecoveryDelay is how long a device that proves it holds the account seed waits before a
-// gated account admits it. Any approved device can deny it in that time.
-const deviceRecoveryDelay = 24 * time.Hour
-
 // approvedDevice is a device key that an existing device admitted to the account. Once an account
 // is gated, the authority sign-in issues a grant only to an approved key, so a removed device
 // that still knows the seed cannot sign in again with a key of its own.
@@ -27,21 +23,19 @@ type approvedDevice struct {
 	// Ref is the SHA-256 of the pairing request that admitted the device, as unpadded base64url. The
 	// device's own entry in the encrypted device list carries the same hash.
 	Ref string `json:"ref,omitempty"`
+	// WrapKey is the device's long-term X25519 public key and Mac the approving device's mac over it, which
+	// the server cannot compute. A rotation wraps the new key to WrapKey. Wrap is the pending delivery.
+	WrapKey []byte      `json:"wrapKey,omitempty"`
+	Mac     []byte      `json:"mac,omitempty"`
+	Wrap    *deviceWrap `json:"wrap,omitempty"`
 }
 
-// pendingDevice is a device that signed in with the account seed on a gated account and waits to
-// be admitted or denied.
-type pendingDevice struct {
-	ID          string    `json:"id"`
-	Thumb       [32]byte  `json:"thumb"`
-	Name        string    `json:"name"`
-	Kind        string    `json:"kind"`
-	RequestedAt time.Time `json:"requestedAt"`
-}
-
-type devicePendingResponse struct {
-	Error       string `json:"error"`
-	AvailableAt int64  `json:"availableAt"`
+// approval is what an approving device says about the device it admits.
+type approval struct {
+	// ID is the id of a new entry. It is the id of the device's grant, so a device keeps one id from its first
+	// sign-in on. Empty for a device that has not signed in yet, which gets a fresh one.
+	ID, Name, Kind, Ref string
+	WrapKey, Mac        []byte
 }
 
 type approveDeviceRequest struct {
@@ -49,24 +43,35 @@ type approveDeviceRequest struct {
 	Name        string `json:"name"`
 	Kind        string `json:"kind"`
 	RequestHash string `json:"requestHash,omitempty"`
+	WrapKey     string `json:"wrapKey,omitempty"`
+	Mac         string `json:"mac,omitempty"`
 }
 
 type deviceView struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Kind       string `json:"kind"`
-	CreatedAt  int64  `json:"createdAt"`
-	LastUsedAt int64  `json:"lastUsedAt"`
-	Current    bool   `json:"current"`
-	// Pending marks a device that waits to be admitted. AvailableAt is when the server admits it.
-	Pending     bool   `json:"pending,omitempty"`
-	AvailableAt int64  `json:"availableAt,omitempty"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Kind        string `json:"kind"`
+	CreatedAt   int64  `json:"createdAt"`
+	LastUsedAt  int64  `json:"lastUsedAt"`
+	// LastSeenAt is the last authenticated request of the device, in seconds, written at most once an hour.
+	LastSeenAt  int64  `json:"lastSeenAt"`
+	Current     bool   `json:"current"`
 	RequestHash string `json:"requestHash,omitempty"`
+	Thumbprint  string `json:"thumbprint,omitempty"`
+	WrapKey     string `json:"wrapKey,omitempty"`
+	Mac         string `json:"mac,omitempty"`
+	// WrapPending is true while the device has not collected its wrap of the newest key.
+	WrapPending bool `json:"wrapPending,omitempty"`
 }
 
 type deviceList struct {
-	Gated   bool         `json:"gated"`
-	Devices []deviceView `json:"devices"`
+	Gated bool `json:"gated"`
+	// Epoch counts key rotations. Recovery is true once the account has a recovery key of its own.
+	Epoch    int  `json:"epoch"`
+	Recovery bool `json:"recovery"`
+	// RecoverySetAt is when the recovery key was last set, in seconds; absent for an account without one.
+	RecoverySetAt int64        `json:"recoverySetAt,omitempty"`
+	Devices       []deviceView `json:"devices"`
 }
 
 func (a *account) deviceByThumb(thumb [32]byte) (int, bool) {
@@ -78,35 +83,6 @@ func (a *account) deviceByThumb(thumb [32]byte) (int, bool) {
 	return 0, false
 }
 
-func (a *account) pendingByThumb(thumb [32]byte) (int, bool) {
-	for i, device := range a.state.Pending {
-		if subtle.ConstantTimeCompare(device.Thumb[:], thumb[:]) == 1 {
-			return i, true
-		}
-	}
-	return 0, false
-}
-
-func (a *account) pendingByID(id string) (int, bool) {
-	for i, device := range a.state.Pending {
-		if device.ID == id {
-			return i, true
-		}
-	}
-	return 0, false
-}
-
-// withoutPending returns the pending list without the entry for this key.
-func (a *account) withoutPending(thumb [32]byte) []pendingDevice {
-	kept := make([]pendingDevice, 0, len(a.state.Pending))
-	for _, device := range a.state.Pending {
-		if subtle.ConstantTimeCompare(device.Thumb[:], thumb[:]) != 1 {
-			kept = append(kept, device)
-		}
-	}
-	return kept
-}
-
 func (a *account) deviceByID(id string) (int, bool) {
 	for i, device := range a.state.Devices {
 		if device.ID == id {
@@ -116,9 +92,16 @@ func (a *account) deviceByID(id string) (int, bool) {
 	return 0, false
 }
 
-// deviceApproved reports whether this key may sign in. An account that is not gated admits every key.
+// gateEnforced reports whether sign-in needs an approved key. The gate counts only once the account has
+// a recovery key of its own, so that an account whose only recovery key is its account key can still be
+// recovered from a new device.
+func (a *account) gateEnforced() bool {
+	return a.state.Gated && a.state.Recovery != nil
+}
+
+// deviceApproved reports whether this key may sign in. An account without an enforced gate admits every key.
 func (a *account) deviceApproved(thumb [32]byte) bool {
-	if !a.state.Gated {
+	if !a.gateEnforced() {
 		return true
 	}
 	_, ok := a.deviceByThumb(thumb)
@@ -126,29 +109,36 @@ func (a *account) deviceApproved(thumb [32]byte) bool {
 }
 
 // approveLocked adds or renames the approved device for a key. The caller holds a.mu.
-func (a *account) approveLocked(thumb [32]byte, name, kind, ref string, now time.Time) error {
+func (a *account) approveLocked(thumb [32]byte, ap approval, now time.Time) error {
 	state := a.state
 	state.Devices = slices.Clone(a.state.Devices)
-	state.Pending = a.withoutPending(thumb)
 	if index, ok := a.deviceByThumb(thumb); ok {
-		state.Devices[index].Name = name
-		state.Devices[index].Kind = kind
-		if ref != "" {
-			state.Devices[index].Ref = ref
+		state.Devices[index].Name = ap.Name
+		state.Devices[index].Kind = ap.Kind
+		if ap.Ref != "" {
+			state.Devices[index].Ref = ap.Ref
+		}
+		if ap.WrapKey != nil {
+			state.Devices[index].WrapKey = ap.WrapKey
+			state.Devices[index].Mac = ap.Mac
 		}
 		return a.saveState(state)
 	}
 	if len(state.Devices) >= maxGrants {
 		return errFull
 	}
-	id, err := freshID(func(id string) bool {
-		_, taken := a.deviceByID(id)
-		return taken
-	})
-	if err != nil {
-		return err
+	id := ap.ID
+	if _, taken := a.deviceByID(id); id == "" || taken {
+		fresh, err := freshID(func(id string) bool {
+			_, taken := a.deviceByID(id)
+			return taken
+		})
+		if err != nil {
+			return err
+		}
+		id = fresh
 	}
-	state.Devices = append(state.Devices, approvedDevice{ID: id, Thumb: thumb, Name: name, Kind: kind, ApprovedAt: now, Ref: ref})
+	state.Devices = append(state.Devices, approvedDevice{ID: id, Thumb: thumb, Name: ap.Name, Kind: ap.Kind, ApprovedAt: now, Ref: ap.Ref, WrapKey: ap.WrapKey, Mac: ap.Mac})
 	return a.saveState(state)
 }
 
@@ -162,7 +152,7 @@ func (a *account) gateLocked(now time.Time) error {
 		if _, ok := a.deviceByThumb(grant.thumb); ok {
 			continue
 		}
-		if err := a.approveLocked(grant.thumb, grant.name, grant.kind, "", grant.created); err != nil {
+		if err := a.approveLocked(grant.thumb, approval{ID: grant.id, Name: grant.name, Kind: grant.kind}, grant.created); err != nil {
 			return err
 		}
 	}
@@ -172,38 +162,6 @@ func (a *account) gateLocked(now time.Time) error {
 	state := a.state
 	state.Gated = true
 	return a.saveState(state)
-}
-
-// recoverLocked handles a sign-in with the account seed from a key no device approved. The seed
-// proof already passed, so this is either a new device of the person who lost every device or a
-// device that was removed and still holds the seed; the server cannot tell them apart, so it makes
-// the device wait and lets any approved device deny it. It reports whether the device is admitted
-// now, and when it will be. The caller holds a.mu.
-func (a *account) recoverLocked(thumb [32]byte, name, kind string, now time.Time) (admitted bool, availableAt time.Time, err error) {
-	if index, ok := a.pendingByThumb(thumb); ok {
-		availableAt = a.state.Pending[index].RequestedAt.Add(deviceRecoveryDelay)
-		if now.Before(availableAt) {
-			return false, availableAt, nil
-		}
-		return true, availableAt, a.approveLocked(thumb, name, kind, "", now)
-	}
-	if len(a.state.Pending) >= maxGrants {
-		return false, time.Time{}, errFull
-	}
-	id, err := freshID(func(id string) bool {
-		_, taken := a.pendingByID(id)
-		return taken
-	})
-	if err != nil {
-		return false, time.Time{}, err
-	}
-	state := a.state
-	state.Pending = append(slices.Clone(a.state.Pending),
-		pendingDevice{ID: id, Thumb: thumb, Name: name, Kind: kind, RequestedAt: now})
-	if err := a.saveState(state); err != nil {
-		return false, time.Time{}, err
-	}
-	return false, now.Add(deviceRecoveryDelay), nil
 }
 
 func validThumbprint(text string) ([32]byte, bool) {
@@ -230,27 +188,8 @@ func (s *Server) approveDevice(w http.ResponseWriter, r *http.Request, a *accoun
 		fail(w, http.StatusBadRequest, "bad-request")
 		return
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	now := s.now()
-	if err := a.check(now, true); err != nil {
-		storeError(w, err)
-		return
-	}
-	if err := a.approveLocked(thumb, input.Name, input.Kind, input.RequestHash, now); err != nil {
-		if errors.Is(err, errFull) {
-			slowDown(w, time.Minute)
-			return
-		}
-		storeError(w, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
-// approvePending admits a device that waits after a sign-in with the account seed, at once.
-func (s *Server) approvePending(w http.ResponseWriter, a *account, id string) {
-	if !validID(id) {
+	wrapKey, mac, wrapOK := decodeWrapPair(input.WrapKey, input.Mac)
+	if !wrapOK {
 		fail(w, http.StatusBadRequest, "bad-request")
 		return
 	}
@@ -261,32 +200,11 @@ func (s *Server) approvePending(w http.ResponseWriter, a *account, id string) {
 		storeError(w, err)
 		return
 	}
-	index, ok := a.pendingByID(id)
-	if !ok {
-		fail(w, http.StatusNotFound, "not-found")
-		return
-	}
-	device := a.state.Pending[index]
-	if err := a.approveLocked(device.Thumb, device.Name, device.Kind, "", now); err != nil {
+	if err := a.approveLocked(thumb, approval{Name: input.Name, Kind: input.Kind, Ref: input.RequestHash, WrapKey: wrapKey, Mac: mac}, now); err != nil {
 		if errors.Is(err, errFull) {
 			slowDown(w, time.Minute)
 			return
 		}
-		storeError(w, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
-func (s *Server) gateDevices(w http.ResponseWriter, a *account) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	now := s.now()
-	if err := a.check(now, true); err != nil {
-		storeError(w, err)
-		return
-	}
-	if err := a.gateLocked(now); err != nil {
 		storeError(w, err)
 		return
 	}
@@ -305,16 +223,23 @@ func (s *Server) listDevices(w http.ResponseWriter, c caller) {
 		storeError(w, err)
 		return
 	}
-	page := deviceList{Gated: a.state.Gated, Devices: []deviceView{}}
+	page := deviceList{Gated: a.gateEnforced(), Epoch: a.state.Epoch, Recovery: a.state.Recovery != nil, Devices: []deviceView{}}
+	if !a.state.RecoverySetAt.IsZero() {
+		page.RecoverySetAt = a.state.RecoverySetAt.Unix()
+	}
 	listed := make(map[[32]byte]struct{}, len(a.state.Devices))
 	for _, device := range a.state.Devices {
 		listed[device.Thumb] = struct{}{}
 		view := deviceView{
 			ID: device.ID, Name: device.Name, Kind: device.Kind, CreatedAt: device.ApprovedAt.Unix(),
-			RequestHash: device.Ref, Current: subtle.ConstantTimeCompare(device.Thumb[:], c.grant.thumb[:]) == 1,
+			RequestHash: device.Ref, Thumbprint: binaryEncoding.EncodeToString(device.Thumb[:]),
+			WrapKey: encodeOptional(device.WrapKey), Mac: encodeOptional(device.Mac), WrapPending: device.Wrap != nil, Current: subtle.ConstantTimeCompare(device.Thumb[:], c.grant.thumb[:]) == 1,
 		}
-		if grant, ok := a.grantByThumb(device.Thumb); ok && grant.refreshLive(now) {
-			view.LastUsedAt = grant.lastUsed.Unix()
+		if grant, ok := a.grantByThumb(device.Thumb); ok {
+			view.LastSeenAt = grant.lastUsed.Unix()
+			if grant.refreshLive(now) {
+				view.LastUsedAt = view.LastSeenAt
+			}
 		}
 		page.Devices = append(page.Devices, view)
 	}
@@ -324,66 +249,11 @@ func (s *Server) listDevices(w http.ResponseWriter, c caller) {
 		}
 		page.Devices = append(page.Devices, deviceView{
 			ID: grant.id, Name: grant.name, Kind: grant.kind, CreatedAt: grant.created.Unix(),
-			LastUsedAt: grant.lastUsed.Unix(), Current: grant.id == c.grant.id,
-		})
-	}
-	for _, device := range a.state.Pending {
-		page.Devices = append(page.Devices, deviceView{
-			ID: device.ID, Name: device.Name, Kind: device.Kind, CreatedAt: device.RequestedAt.Unix(),
-			Pending: true, AvailableAt: device.RequestedAt.Add(deviceRecoveryDelay).Unix(),
+			LastUsedAt: grant.lastUsed.Unix(), LastSeenAt: grant.lastUsed.Unix(), Current: grant.id == c.grant.id,
 		})
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	respond(w, http.StatusOK, page)
-}
-
-// removeDevice ends one device: its grant and tokens, its passkey and its approval. Every other
-// device keeps its key and its grant. The id of a pending device denies it instead.
-func (s *Server) removeDevice(w http.ResponseWriter, c caller, id string) {
-	if !validID(id) {
-		fail(w, http.StatusBadRequest, "bad-request")
-		return
-	}
-	a := c.account
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	now := s.now()
-	if err := a.check(now, true); err != nil {
-		storeError(w, err)
-		return
-	}
-	if index, ok := a.pendingByID(id); ok {
-		state := a.state
-		state.Pending = slices.Delete(slices.Clone(a.state.Pending), index, index+1)
-		if err := a.saveState(state); err != nil {
-			storeError(w, err)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	var thumb [32]byte
-	if index, ok := a.deviceByID(id); ok {
-		thumb = a.state.Devices[index].Thumb
-	} else if grant, ok := a.grantByID(id); ok {
-		thumb = grant.thumb
-	} else {
-		fail(w, http.StatusNotFound, "not-found")
-		return
-	}
-	if subtle.ConstantTimeCompare(thumb[:], c.grant.thumb[:]) == 1 {
-		fail(w, http.StatusConflict, "current-device")
-		return
-	}
-	if err := a.gateLocked(now); err != nil {
-		storeError(w, err)
-		return
-	}
-	if err := s.endDeviceLocked(a, thumb, now); err != nil {
-		storeError(w, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) endDeviceLocked(a *account, thumb [32]byte, now time.Time) error {

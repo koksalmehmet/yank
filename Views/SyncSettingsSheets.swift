@@ -293,17 +293,14 @@ struct SyncRecoveryKeySheet: View {
                 cancelButton.frame(maxWidth: .infinity, alignment: .trailing)
             } else {
                 Group {
-                    Text("It is the only way back if you lose every device. Yank shows it once.")
+                    Text(afterKeyChange
+                         ? "Your recovery key changed. Save the new one."
+                         : "It is the only way back if you lose every device. Yank shows it once.")
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     SyncCodeText(label: "Recovery key", code: key, groupsPerLine: Self.groupsPerLine, pointSize: 22, lineHeight: 32)
                         .padding(Space.sm)
                         .background(.background, in: RoundedRectangle(cornerRadius: Radius.sm))
-                    if afterKeyChange {
-                        Text(SyncCopy.keyChangeLibraries)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
                     HStack(alignment: .top, spacing: Space.sm) {
                         Button(copiedAt == nil ? "Copy" : "Copied", action: copy)
                             .onKeyPress(.return, phases: .all) { _ in .handled }
@@ -371,6 +368,9 @@ struct SyncChangeAccountKeySheet: View {
             Text("Every other device stops syncing until you pair it again. You’ll get a new recovery key.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            Text(SyncCopy.keyChangeLibraries)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
                 Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
@@ -383,33 +383,27 @@ struct SyncChangeAccountKeySheet: View {
 
 struct SyncRemoveDeviceSheet: View {
     let name: String
-    /// Changing the account key needs a saved recovery key.
-    let canChangeKey: Bool
+    /// Devices that cannot get the new key and need to pair again afterwards.
+    let pairAgain: [String]
     let busy: Bool
     let cancel: () -> Void
-    let confirm: (_ alsoChangeKey: Bool) -> Void
-    @State private var alsoChangeKey = false
+    let confirm: () -> Void
 
     var body: some View {
         SyncSheet(title: "Remove \(name)?") {
-            Text("It stops syncing. Your other devices keep working.")
+            Text("It stops syncing. Yank changes the account key, and your other devices keep working.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            if canChangeKey {
-                Toggle("Also change the account key", isOn: $alsoChangeKey)
-                if alsoChangeKey {
-                    Text("Use this if the device was lost or stolen. Your other devices stop syncing until you add them again.")
-                        .font(.system(size: TypeScale.caption))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+            if !pairAgain.isEmpty {
+                Text("\(ListFormatter.localizedString(byJoining: pairAgain)) will need to pair again.")
+                    .fixedSize(horizontal: false, vertical: true)
             }
             HStack {
                 Spacer()
                 Button("Cancel", action: cancel)
                     .keyboardShortcut(.cancelAction)
                     .disabled(busy)
-                Button("Remove", role: .destructive) { confirm(alsoChangeKey) }
+                Button("Remove", role: .destructive, action: confirm)
                     .keyboardShortcut(.defaultAction)
                     .disabled(busy)
             }
@@ -515,6 +509,49 @@ struct SyncKeyChangeFailureSheet: View {
     }
 }
 
+/// A value shown once, with a button that copies it.
+struct SyncCopyRow: View {
+    let label: String
+    let value: String
+    var primary = true
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.xxs) {
+            Text(label)
+                .font(.system(size: TypeScale.caption, weight: .semibold))
+                .foregroundStyle(.secondary)
+            HStack(spacing: Space.sm) {
+                Text(value)
+                    .font(.system(size: TypeScale.caption, design: .monospaced))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, Space.sm)
+                    .padding(.vertical, Space.xs)
+                    .background(Color.yankSubtleFill, in: RoundedRectangle(cornerRadius: Radius.sm))
+                if primary {
+                    Button(copied ? "Copied" : "Copy", action: copy)
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityLabel("Copy \(label)")
+                } else {
+                    Button(copied ? "Copied" : "Copy", action: copy)
+                        .buttonStyle(.bordered)
+                        .accessibilityLabel("Copy \(label)")
+                }
+            }
+        }
+    }
+
+    private func copy() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(value, forType: .string)
+        copied = true
+        Feedback.emit(.capture, allowsSound: false)
+    }
+}
+
 struct SyncNewTokenSheet: View {
     let serverAddress: String
     let create: (String, SyncInboxTokenKind) async -> SyncIssuedInboxToken?
@@ -525,7 +562,6 @@ struct SyncNewTokenSheet: View {
     @State private var kind: SyncInboxTokenKind = .webhook
     @State private var creating = false
     @State private var created: SyncIssuedInboxToken?
-    @State private var copiedField: String?
 
     private var sendKeyHelp: String {
         switch kind {
@@ -541,7 +577,7 @@ struct SyncNewTokenSheet: View {
                 SyncSheet(title: "Send key created") {
                     Text("Shown once. Save it before closing.")
                         .foregroundStyle(.secondary)
-                    copyRow(label: "Send key", value: sendKey, field: "sendKey", primary: true)
+                    SyncCopyRow(label: "Send key", value: sendKey)
                     Text(sendKeyHelp)
                         .font(.system(size: TypeScale.caption))
                         .foregroundStyle(.secondary)
@@ -556,8 +592,8 @@ struct SyncNewTokenSheet: View {
                 SyncSheet(title: "Token created") {
                     Text("Shown once. Save it before closing.")
                         .foregroundStyle(.secondary)
-                    copyRow(label: "Token", value: created.token, field: "token", primary: true)
-                    copyRow(label: "Email address", value: "\(serverAddress)/v1/inbox/email", field: "address", primary: false)
+                    SyncCopyRow(label: "Token", value: created.token)
+                    SyncCopyRow(label: "Email address", value: "\(serverAddress)/v1/inbox/email", primary: false)
                     HStack {
                         Spacer()
                         Button("Done", action: close)
@@ -596,39 +632,6 @@ struct SyncNewTokenSheet: View {
             }
             .onAppear { nameFocused = true }
         }
-    }
-
-    private func copyRow(label: String, value: String, field: String, primary: Bool) -> some View {
-        VStack(alignment: .leading, spacing: Space.xxs) {
-            Text(label)
-                .font(.system(size: TypeScale.caption, weight: .semibold))
-                .foregroundStyle(.secondary)
-            HStack(spacing: Space.sm) {
-                Text(value)
-                    .font(.system(size: TypeScale.caption, design: .monospaced))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, Space.sm)
-                    .padding(.vertical, Space.xs)
-                    .background(Color.yankSubtleFill, in: RoundedRectangle(cornerRadius: Radius.sm))
-                if primary {
-                    Button(copiedField == field ? "Copied" : "Copy") { copy(value, field: field) }
-                        .buttonStyle(.borderedProminent)
-                } else {
-                    Button(copiedField == field ? "Copied" : "Copy") { copy(value, field: field) }
-                        .buttonStyle(.bordered)
-                }
-            }
-        }
-    }
-
-    private func copy(_ value: String, field: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(value, forType: .string)
-        copiedField = field
-        Feedback.emit(.capture, allowsSound: false)
     }
 
     private func submit() {

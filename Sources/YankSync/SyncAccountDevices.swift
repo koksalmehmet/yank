@@ -6,7 +6,7 @@ import Foundation
 /// One row of the device list: a device the server signs in, joined with its entry in the encrypted
 /// device list when the two can be matched.
 public struct SyncListedDevice: Equatable, Identifiable, Sendable {
-    /// The server's id. Pass it to `removeDevice`, `approvePendingDevice` or `SyncServerClient.approvePendingDevice`.
+    /// The server's id. Pass it to `removeDevice`.
     public let id: String
     public let name: String
     public let kind: SyncDeviceKind
@@ -14,46 +14,38 @@ public struct SyncListedDevice: Equatable, Identifiable, Sendable {
     public let platform: SyncDevicePlatform?
     public let receivesClips: Bool
     public let lastUsedAt: Date?
+    /// The last time the server heard from the device. A device not heard from for a day or more is not up to date.
+    public let lastSeenAt: Date?
     public let isCurrent: Bool
-    /// When set, the device waits for approval and enters at this time unless a device denies it.
-    public let pendingUntil: Date?
+    /// True for a device that cannot receive a new account key, because its app is too old or has not collected the
+    /// previous one. Removing any device then makes this one pair again: "<name> (old version) will need to pair again."
+    public let needsToPairAgainAfterRemoval: Bool
 
-    init(_ device: SyncServerDevice, records: [SyncDeviceRecord], ownID: Data) {
-        let hash = device.requestHash.flatMap { Wire.readBase64URL($0, count: Wire.keySize) }
-        let record = records.first { device.current ? $0.id == ownID : hash != nil && $0.requestHash.value == hash }
+    init(_ device: SyncServerDevice, record: SyncDeviceRecord?) {
         id = device.id
         name = record?.name.value ?? device.name
         kind = device.kind
         platform = record?.platform.value
         receivesClips = record?.receivesClips?.value ?? false
         lastUsedAt = device.lastUsedAt > 0 ? Date(timeIntervalSince1970: TimeInterval(device.lastUsedAt)) : nil
+        lastSeenAt = device.lastSeenAt > 0 ? Date(timeIntervalSince1970: TimeInterval(device.lastSeenAt)) : nil
         isCurrent = device.current
-        pendingUntil = device.pending == true ? device.availableAt.map { Date(timeIntervalSince1970: TimeInterval($0)) } : nil
+        needsToPairAgainAfterRemoval = !device.current && (device.wrapKey == nil || device.wrapPending == true)
     }
 }
 
 extension SyncAccountCoordinator {
-    /// The device list for a server account: every device the server signs in, with pending devices last.
-    /// A device that left the server is not listed, whatever its entry in the encrypted list still says.
+    /// The device list for a server account: every device the server signs in. A device that left the server is
+    /// not listed, whatever its entry in the encrypted list still says.
     public func listedDevices() async throws(SyncAccountError) -> [SyncListedDevice] {
         try begin()
         defer { end() }
         let access = try await activeAccess()
-        let list: SyncServerDeviceList
-        do { list = try await access.client.listDevices(access.keys) }
-        catch { throw .http(error) }
-        let records = await access.state.deviceRecords()
-        return list.devices.map { SyncListedDevice($0, records: records, ownID: deviceID) }
-    }
-
-    /// Admits a pending device now. Use `removeDevice` with its id to deny it.
-    public func approvePendingDevice(id: String) async throws(SyncAccountError) {
-        try begin()
-        defer { end() }
-        let access = try await activeAccess()
-        try await requireWritable(access)
-        do { try await access.client.approvePendingDevice(access.keys, id: id) }
-        catch { throw .http(error) }
+        do {
+            let list = try await access.client.listDevices(access.keys)
+            let records = await access.devices.list()
+            return try list.devices.map { SyncListedDevice($0, record: try record(for: $0, in: records)) }
+        } catch { throw .wrap(error) }
     }
 
     /// Every device signed in to the account on the server, including browsers.
@@ -65,24 +57,45 @@ extension SyncAccountCoordinator {
         catch { throw .http(error) }
     }
 
-    /// Ends one device without touching the others. With `alsoChangeKey` the account key changes
-    /// afterwards, which also locks out a lost or stolen device that kept the recovery key. The
-    /// other devices then pair again, so offer it only for a lost or stolen device.
-    public func removeDevice(id: String, alsoChangeKey: Bool = false,
-                             onProgress: @escaping @Sendable (SyncKeyChangeUpdate) async -> Void = { _ in })
-        async throws(SyncAccountError) -> SyncKeyChangeProgress? {
-        let accountID = try await endServerDevice(id)
-        guard alsoChangeKey else { return nil }
-        return try await changeAccountKey(for: accountID, onProgress: onProgress)
+    /// The devices in the encrypted device list that the server still approves. On an account that approves its
+    /// devices, a removed device is not among them although its entry cannot be deleted. Senders use this list.
+    public func approvedDevices() async throws(SyncAccountError) -> [SyncDeviceRecord] {
+        let access = try await activeAccess()
+        return try await approvedRecords(access)
     }
 
-    private func endServerDevice(_ id: String) async throws(SyncAccountError) -> Data {
-        try begin()
-        defer { end() }
-        let access = try await activeAccess()
-        try await requireWritable(access)
-        do { try await access.client.removeDevice(access.keys, id: id) }
-        catch { throw .http(error) }
-        return access.keys.accountID
+    func approvedRecords(_ access: SyncAccountAccess) async throws(SyncAccountError) -> [SyncDeviceRecord] {
+        let records = await access.devices.list()
+        guard try await serverRotatesKeys(access.client) else { return records }
+        do {
+            let list = try await access.client.listDevices(access.keys)
+            guard list.gated else { return records }
+            var approved: [SyncDeviceRecord] = []
+            for candidate in records {
+                if candidate.id == deviceID {
+                    approved.append(candidate)
+                    continue
+                }
+                for device in list.devices where !device.current {
+                    if try record(for: device, in: [candidate]) != nil {
+                        approved.append(candidate)
+                        break
+                    }
+                }
+            }
+            return approved
+        } catch { throw .wrap(error) }
+    }
+
+    /// The entry of the encrypted device list that belongs to a server device. A device is matched by the hash of
+    /// its pairing request or by the reference it set itself, and the current device by its id.
+    func record(for device: SyncServerDevice, in records: [SyncDeviceRecord]) throws(SyncError) -> SyncDeviceRecord? {
+        if device.current { return records.first { $0.id == deviceID } }
+        guard let hash = device.requestHash.flatMap({ Wire.readBase64URL($0, count: Wire.keySize) }) else { return nil }
+        for record in records {
+            if record.requestHash.value == hash { return record }
+            if try sync.deviceRef(deviceID: record.id) == hash { return record }
+        }
+        return nil
     }
 }
