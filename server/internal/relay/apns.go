@@ -32,6 +32,7 @@ const (
 	clipLifetime     = 24 * time.Hour
 	providerRefresh  = 50 * time.Minute
 	clip             = "clip"
+	notice           = "notice"
 	wake             = "wake"
 )
 
@@ -157,12 +158,16 @@ func applePayload(kind, sealed string) ([]byte, error) {
 		Alert          alert `json:"alert"`
 		MutableContent int   `json:"mutable-content"`
 	}
+	body := "A clip was sent to this device."
+	if kind == notice {
+		body = "Yank has a notice for this device."
+	}
 	return json.Marshal(struct {
 		APS  aps    `json:"aps"`
 		Yank string `json:"yank"`
 	}{
 		APS: aps{
-			Alert:          alert{Title: "Yank", Body: "A clip was sent to this device."},
+			Alert:          alert{Title: "Yank", Body: body},
 			MutableContent: 1,
 		},
 		Yank: sealed,
