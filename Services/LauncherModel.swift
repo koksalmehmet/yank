@@ -3167,8 +3167,7 @@ final class LauncherModel {
             .map { clip in
                 let title = clip.previewText.split(whereSeparator: \.isNewline).first.map(String.init) ?? "Text"
                 let source = store.clipSource(for: clip.id)
-                let detail = [source?.displayName, clip.sourceApp, clip.age(asOf: now)]
-                    .compactMap { $0 }.joined(separator: " · ")
+                let detail = [clip.deviceName, clip.age(asOf: now)].compactMap { $0 }.joined(separator: " · ")
                 var actions: [LauncherCommand.Action] = [.copy]
                 if source != nil { actions.append(.openSource) }
                 if clip.canPasteAsText {
