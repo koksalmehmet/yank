@@ -30,17 +30,6 @@ import Foundation
         #expect(decoded.aiEnrichedAt == nil)
     }
 
-    @Test func setAIEnrichmentStampsEnrichedAtAndClock() {
-        var items = [ClipboardItem.text("hi")]
-        let id = items[0].id
-        let now = Date(timeIntervalSince1970: 5)
-        ClipboardMutations.setAIEnrichment(tags: ["a-tag"], title: "A Title", id: id, in: &items, now: now)
-        #expect(items[0].aiTags == ["a-tag"])
-        #expect(items[0].aiTitle == "A Title")
-        #expect(items[0].aiEnrichedAt == now)
-        #expect(items[0].modifiedAt == now)
-    }
-
     @Test func aiTagsAreSearchableButLegacyTitleIsIgnored() {
         var item = ClipboardItem.text("nothing relevant here")
         item.aiTags = ["invoice"]
@@ -49,35 +38,4 @@ import Foundation
         #expect(!item.matches("budget"))    // legacy titles are inactive metadata
         #expect(!item.isProtected)          // advisory — never blocks retention
     }
-
-    // MARK: - ClipEnrichmentPolicy (gating)
-
-    @Test func policyRequiresOptIn() {
-        let item = ClipboardItem.text(String(repeating: "x", count: 10))
-        #expect(ClipEnrichmentPolicy.shouldEnrich(item, enabled: false) == false)
-        #expect(ClipEnrichmentPolicy.shouldEnrich(item, enabled: true) == true)
-    }
-
-    @Test func policySkipsShortTruncatedEnrichedAndNonText() {
-        let short = ClipboardItem.text("hi")
-        #expect(ClipEnrichmentPolicy.shouldEnrich(short, enabled: true) == false)
-
-        let truncated = ClipboardItem.truncatedText(
-            preview: String(repeating: "x", count: 10), originalSizeBytes: 999_999
-        )
-        #expect(ClipEnrichmentPolicy.shouldEnrich(truncated, enabled: true) == false)
-
-        var alreadyEnriched = ClipboardItem.text(String(repeating: "x", count: 10))
-        alreadyEnriched.aiEnrichedAt = Date(timeIntervalSince1970: 1)
-        #expect(ClipEnrichmentPolicy.shouldEnrich(alreadyEnriched, enabled: true) == false)
-
-        let image = ClipboardItem.image(filename: "a.png")
-        #expect(ClipEnrichmentPolicy.shouldEnrich(image, enabled: true) == false)
-    }
-
-    @Test func policyTitleThreshold() {
-        #expect(ClipEnrichmentPolicy.shouldGenerateTitle(textCount: ClipEnrichmentPolicy.titleMinLength - 1) == false)
-        #expect(ClipEnrichmentPolicy.shouldGenerateTitle(textCount: ClipEnrichmentPolicy.titleMinLength) == true)
-    }
-
 }

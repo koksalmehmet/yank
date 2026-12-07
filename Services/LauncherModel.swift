@@ -2891,8 +2891,6 @@ final class LauncherModel {
         switch typed {
         case nil:
             return nil
-        case (.emoji, _)?, (.note, _)?:
-            return nil
         case (.timer, .prompt)?:
             return timers.running.map(LauncherTextResults.runningTimer)
         case let (.timer, .text(text))?:
