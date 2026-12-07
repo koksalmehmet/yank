@@ -13,7 +13,7 @@ final class IOSDebugSyncActions {
     }
 
     enum Press: String {
-        case syncNow, addDevice, removeDevice, changeKey, savedIt, rejoin, turnOff, receiveClips
+        case syncNow, addDevice, savedIt, rejoin, turnOff, receiveClips
     }
 
     static let shared = IOSDebugSyncActions(arguments: ProcessInfo.processInfo.arguments)

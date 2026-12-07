@@ -69,7 +69,6 @@ enum DebugSyncFixture: String, CaseIterable {
     case iCloudProblem = "icloud.problem"
     case iCloudUnavailable = "icloud.unavailable"
     case addDeviceApproved = "add-device.approved"
-    case keyCancelling = "change-key.cancelling"
     #endif
     case longValues = "connected.long-values"
     case addDevice = "add-device"
@@ -78,10 +77,6 @@ enum DebugSyncFixture: String, CaseIterable {
     case addDeviceMismatch = "add-device.mismatch"
     case join
     case joinNoAnswer = "join.no-answer"
-    case removeDevice = "remove-device"
-    case keyProgress = "change-key.progress"
-    case keyRetired = "change-key.retired"
-    case keyFailed = "change-key.failed"
     case recoveryKey = "recovery-key"
     case recoveryReopened = "recovery-key.reopened"
     #if os(iOS)
@@ -108,7 +103,7 @@ enum DebugSyncFixture: String, CaseIterable {
     var isConnected: Bool {
         switch self {
         case .switchServer, .connected, .connectedNarrow, .problem, .longValues, .addDevice, .addDeviceExpired,
-             .addDeviceExpiring, .addDeviceMismatch, .removeDevice, .keyProgress, .keyRetired, .keyFailed,
+             .addDeviceExpiring, .addDeviceMismatch,
              .recoveryReopened, .recoveryNarrow:
             true
         default:
