@@ -84,6 +84,19 @@ private val TOP_BAR_HEIGHT = 52.dp
 private val TOP_BAR_SIDE = 72.dp
 private val TOAST_BOTTOM = 48.dp
 
+/** What "Empty the clipboard in" offers, in seconds. The synced value may be any number up to an hour. */
+private val AUTO_CLEAR_OPTIONS = listOf(
+    0 to "Never",
+    30 to "30 seconds",
+    60 to "1 minute",
+    300 to "5 minutes",
+    900 to "15 minutes",
+    3600 to "1 hour",
+)
+
+private fun autoClearLabel(seconds: Int): String =
+    AUTO_CLEAR_OPTIONS.firstOrNull { it.first == seconds }?.second ?: "$seconds seconds"
+
 private data class PendingRetentionConfirmation(
     val retention: RetentionPeriod,
     val deletingCount: Int,
@@ -111,6 +124,7 @@ fun SettingsScreen(
 
     var showRetentionDialog by remember { mutableStateOf(false) }
     var showClearDialog by remember { mutableStateOf(false) }
+    var showAutoClearDialog by remember { mutableStateOf(false) }
     var showAbout by remember { mutableStateOf(false) }
     var pendingRetentionConfirm by remember { mutableStateOf<PendingRetentionConfirmation?>(null) }
     var appLockProblem by remember { mutableStateOf<AppLockProblem?>(null) }
@@ -339,6 +353,29 @@ fun SettingsScreen(
                     )
                 }
 
+                GroupTitle("Clipboard")
+                GroupCard {
+                    GroupRow(
+                        title = "Clean links when copied",
+                        trailing = {
+                            YankSwitch(
+                                checked = settings.cleanLinks,
+                                onCheckedChange = {
+                                    settingsStore.setCleanLinks(it)
+                                    syncEngine.requestBackgroundSync()
+                                },
+                            )
+                        },
+                    )
+                    GroupRow(
+                        title = "Empty the clipboard in",
+                        value = autoClearLabel(settings.autoClearSeconds),
+                        showChevron = true,
+                        divider = false,
+                        onClick = { showAutoClearDialog = true },
+                    )
+                }
+
                 GroupTitle("Devices")
                 GroupCard {
                     GroupRow(
@@ -406,6 +443,43 @@ fun SettingsScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showRetentionDialog = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    if (showAutoClearDialog) {
+        AlertDialog(
+            onDismissRequest = { showAutoClearDialog = false },
+            title = { Text("Empty the clipboard in") },
+            text = {
+                Column(modifier = Modifier.selectableGroup()) {
+                    for ((seconds, label) in AUTO_CLEAR_OPTIONS) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .selectable(
+                                    selected = settings.autoClearSeconds == seconds,
+                                    role = Role.RadioButton,
+                                    onClick = {
+                                        showAutoClearDialog = false
+                                        settingsStore.setAutoClearSeconds(seconds)
+                                        syncEngine.requestBackgroundSync()
+                                        performYankHaptic(view, YankHaptic.TAP)
+                                    },
+                                ),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(YankSpace.s3),
+                        ) {
+                            RadioButton(selected = settings.autoClearSeconds == seconds, onClick = null)
+                            Text(text = label, fontSize = YankType.body, modifier = Modifier.padding(vertical = YankSpace.s3))
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAutoClearDialog = false }) {
                     Text("Cancel")
                 }
             },
