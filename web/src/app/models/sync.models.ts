@@ -165,7 +165,8 @@ export interface DeviceWrap {
 export interface DeviceWrapSender {
   readonly thumbprint: string;
   readonly wrapKey: string;
-  readonly mac: string;
+  /** The sender's device mac under the data key of each earlier epoch, oldest first. */
+  readonly macs: readonly string[];
   readonly name: string;
   readonly kind: 'app' | 'browser';
 }
@@ -180,7 +181,6 @@ export interface RotationWrap {
   readonly id: string;
   readonly wrapKey: string;
   readonly mac: string;
-  readonly sender?: DeviceWrapSender;
   readonly wrapped: string;
 }
 
@@ -190,6 +190,7 @@ export interface AccountRotation {
   readonly remove: string;
   readonly authority: string;
   readonly recovery: RotationRecovery;
+  readonly sender: DeviceWrapSender;
   readonly wraps: readonly RotationWrap[];
   readonly drop: readonly string[];
 }

@@ -796,7 +796,7 @@ function parseDeviceWrap(value: unknown): DeviceWrap {
     !isRecord(sender) ||
     typeof sender['thumbprint'] !== 'string' ||
     typeof sender['wrapKey'] !== 'string' ||
-    typeof sender['mac'] !== 'string' ||
+    !isStringArray(sender['macs']) ||
     typeof sender['name'] !== 'string' ||
     (sender['kind'] !== 'app' && sender['kind'] !== 'browser')
   ) {
@@ -808,7 +808,7 @@ function parseDeviceWrap(value: unknown): DeviceWrap {
     sender: {
       thumbprint: sender['thumbprint'],
       wrapKey: sender['wrapKey'],
-      mac: sender['mac'],
+      macs: sender['macs'],
       name: sender['name'],
       kind: sender['kind'],
     },
@@ -911,6 +911,10 @@ function parsePasskeyFinish(value: unknown): PasskeyLoginFinishResponse {
 
 function isHexId(value: unknown): value is string {
   return typeof value === 'string' && /^[0-9a-f]{32}$/.test(value);
+}
+
+function isStringArray(value: unknown): value is readonly string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string');
 }
 
 function optionalString(value: unknown): string | null {
