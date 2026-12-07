@@ -32,7 +32,7 @@ enum SavedLauncherItems {
         case .note: return "Note · \(when)"
         case .page: return [record.address.flatMap { URL(string: $0)?.host }, when].compactMap { $0 }.joined(separator: " · ")
         case .meeting: return "Meeting · \(when)"
-        case .file: return [record.size.map { ByteCountFormatter.string(fromByteCount: Int64(clamping: $0), countStyle: .file) }, when]
+        case .file: return [record.isKept ? nil : "File clip", record.size.map { ByteCountFormatter.string(fromByteCount: Int64(clamping: $0), countStyle: .file) }, when]
                 .compactMap { $0 }.joined(separator: " · ")
         }
     }

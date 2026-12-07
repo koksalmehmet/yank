@@ -842,22 +842,10 @@ final class LauncherModel {
     }
 
     private func selectedText(in app: NSRunningApplication?, captureRange: Bool = false) -> LauncherSourceSelection? {
-        guard let app, !app.isTerminated, let bundleID = app.bundleIdentifier,
-              app.processIdentifier != NSRunningApplication.current.processIdentifier,
-              !settings.excludedBundleIDs.contains(bundleID), AXIsProcessTrusted(),
-              let target = CaretLauncherTarget.application(pid: app.processIdentifier),
-              let field = AccessibilityAttributes.elementAttribute(target, kAXFocusedUIElementAttribute as CFString),
-              CaretLauncherTarget.setMessagingTimeout(for: field)
-        else { return nil }
-        var subrole: CFTypeRef?
-        let status = AXUIElementCopyAttributeValue(field, kAXSubroleAttribute as CFString, &subrole)
-        guard status == .attributeUnsupported || status == .noValue ||
-                (status == .success && (subrole as? String) != kAXSecureTextFieldSubrole),
-              let text = AccessibilityAttributes.stringAttribute(field, kAXSelectedTextAttribute as CFString),
-              !text.allSatisfy(\.isWhitespace) else { return nil }
-        let range = captureRange ? LauncherSourceSelection.selectedRange(in: field) : nil
+        guard let app, let read = SelectionReader.read(in: app, excluding: settings.excludedBundleIDs) else { return nil }
+        let range = captureRange ? LauncherSourceSelection.selectedRange(in: read.field) : nil
         return LauncherSourceSelection(
-            bundleID: bundleID, appName: app.localizedName, text: text, field: field, range: range
+            bundleID: read.bundleID, appName: app.localizedName, text: read.text, field: read.field, range: range
         )
     }
 

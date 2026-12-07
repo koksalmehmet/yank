@@ -15,6 +15,12 @@ final class SavedLibrary {
     /// The server takes files up to this size, so a bigger file is not taken in.
     static let maxFileBytes: UInt64 = 256 * 1_024 * 1_024
 
+    /// What saving did: the item that now holds it, and whether it was added or already there.
+    struct Result {
+        let record: SavedRecord
+        let isNew: Bool
+    }
+
     private struct Copied: Sendable {
         let size: UInt64
         let sha256: String
@@ -31,21 +37,25 @@ final class SavedLibrary {
 
     /// A note, as it was typed. Text that is already a note is that note.
     @discardableResult
-    func saveNote(_ text: String, group: String? = nil) throws -> SavedRecord {
+    func saveNote(_ text: String, group: String? = nil) throws -> Result {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw Failure.nothingToSave }
-        if let existing = store.records.first(where: { $0.kind == .note && $0.text == trimmed }) { return existing }
+        if let existing = store.records.first(where: { $0.kind == .note && $0.text == trimmed }) {
+            return Result(record: existing, isNew: false)
+        }
         let note = SavedRecord.note(text: String(trimmed.prefix(maxNoteCharacters(for: trimmed))), group: group,
                                     now: Date(), deviceName: ThisMac.name)
         try store.save(note)
-        return note
+        return Result(record: note, isNew: true)
     }
 
     /// A page by its address. The page is fetched here, because only the device that saves it can read it.
     @discardableResult
-    func savePage(_ address: String) async throws -> SavedRecord {
+    func savePage(_ address: String) async throws -> Result {
         let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let existing = store.records.first(where: { $0.kind == .page && $0.address == trimmed }) { return existing }
+        if let existing = store.records.first(where: { $0.kind == .page && $0.address == trimmed }) {
+            return Result(record: existing, isNew: false)
+        }
         let page: PageText.Page
         do {
             page = try await PageText.fetch(trimmed)
@@ -60,13 +70,13 @@ final class SavedLibrary {
                                       deviceName: ThisMac.name)
         if !page.text.isEmpty { try store.writeFile(Data(page.text.utf8), id: record.id, name: .text) }
         try store.save(record)
-        return record
+        return Result(record: record, isNew: true)
     }
 
     /// A file on this Mac, as a Saved file or as a file clip. A file with the same contents is the same file.
     @discardableResult
-    func takeFile(_ url: URL, id: UUID = UUID(), kept: Bool, origin: String) async throws -> SavedRecord? {
-        if let existing = store.record(id: id) { return existing }
+    func takeFile(_ url: URL, id: UUID = UUID(), kept: Bool, origin: String) async throws -> Result? {
+        if let existing = store.record(id: id) { return Result(record: existing, isNew: false) }
         let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentTypeKey])
         guard values.isRegularFile == true, let size = values.fileSize, UInt64(size) <= Self.maxFileBytes else {
             return nil
@@ -75,7 +85,7 @@ final class SavedLibrary {
         if let same = store.records.first(where: { $0.kind == .file && $0.sha256 == copy.sha256 }) {
             Self.discard(copy.temporary)
             if kept, !same.isKept { try store.update(id: same.id) { record, now in record.set(.kept, .boolean(true), now: now) } }
-            return store.record(id: same.id)
+            return store.record(id: same.id).map { Result(record: $0, isNew: false) }
         }
         do {
             try store.receiveSavedFile(at: copy.temporary, id: id, name: .content)
@@ -89,7 +99,7 @@ final class SavedLibrary {
             sha256: copy.sha256, origin: origin, kept: kept, now: Date(), deviceOrigin: nil, deviceName: ThisMac.name
         )
         try store.save(record)
-        return record
+        return Result(record: record, isNew: true)
     }
 
     // MARK: Reading

@@ -178,7 +178,8 @@ final class ClipboardController {
         )
         Task { await lid.cleanUp() }
         let commands = FeatureCommands(store: store, axPermission: dependencies.axPermission, keepAwakeForAgents: agentAwake,
-            handOff: HandOffToAgent(directory: store.blobStore.storageDirectory.appendingPathComponent("HandOff", isDirectory: true)))
+            handOff: HandOffToAgent(directory: store.blobStore.storageDirectory.appendingPathComponent("HandOff", isDirectory: true)),
+            save: savedLibrary.map(SaveCommand.init))
         featureCommands = commands
         let keys = CommandKeys { [weak commands] name in commands?.run(key: name) }
         keys.register()
@@ -192,6 +193,7 @@ final class ClipboardController {
             runYankCommand: { [weak self] command in
                 switch command {
                 case .settings: self?.openYankWindow()
+                case .note: self?.savedPanel?.newNote()
                 default: self?.featureCommands?.run(command)
                 }
             },

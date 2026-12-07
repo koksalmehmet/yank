@@ -40,7 +40,7 @@ targets:
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
         LSUIElement: true
         YankPreviewBuild: $(YANK_PREVIEW_BUILD)
-        NSAppleEventsUsageDescription: Yank uses Automation to list and run your shortcuts, list and switch browser tabs, empty the Trash, restart, shut down, or log out.
+        NSAppleEventsUsageDescription: Yank uses Automation to list and run your shortcuts, list and switch browser tabs, read the files selected in Finder, empty the Trash, restart, shut down, or log out.
         NSCalendarsFullAccessUsageDescription: Yank shows your upcoming meetings when you ask for them.
         NSHumanReadableCopyright: Copyright © 2026 koksalmehmet. Licensed under AGPL-3.0.
         NSPrincipalClass: NSApplication

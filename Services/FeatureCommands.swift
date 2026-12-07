@@ -15,16 +15,18 @@ final class FeatureCommands {
     private let axPermission: AccessibilityPermission
     let keepAwakeForAgents: KeepAwakeForAgents
     private let handOff: HandOffToAgent
+    private let save: SaveCommand?
     private let hud = YankActionHUD()
     private let screenText = LauncherScreenText()
     private var emptyLaterTask: Task<Void, Never>?
 
     init(store: ClipboardStore, axPermission: AccessibilityPermission, keepAwakeForAgents: KeepAwakeForAgents,
-         handOff: HandOffToAgent) {
+         handOff: HandOffToAgent, save: SaveCommand?) {
         self.store = store
         self.axPermission = axPermission
         self.keepAwakeForAgents = keepAwakeForAgents
         self.handOff = handOff
+        self.save = save
     }
 
     func run(_ command: YankCommandID) {
@@ -37,6 +39,7 @@ final class FeatureCommands {
         case .restoreWindow: restoreWindow()
         case .keepAwakeForAgents: keepAwakeForAgents.toggle()
         case .handOffToAgent: Task { await handOff.run() }
+        case .save: save?.run()
         default: break
         }
     }
