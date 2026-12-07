@@ -297,119 +297,6 @@ with a fixed id that the first device wrote, sealed under the data key. If the m
 or does not open, the device says that no account was found for this key on this server. It never
 creates an account by itself: creating one is a separate, deliberate choice at setup.
 
-### Removing a device: changing the account key
-
-From draft 14 no client starts this move; a device is removed by a rotation (below, "Key chain, recovery key and
-rotation"). The server still answers the requests of this section for clients that do.
-
-A device cannot be removed by itself, because every device holds the same seed. Removing one means
-changing the key. One device does it, and every step can be repeated after a crash or a lost
-answer:
-
-1. The device makes a new seed and stores it, marked as not yet in use.
-2. It asks the server to freeze the old account, naming the successor account id derived from the
-   new seed, and sends the old account's access token. The freeze records that token's key
-   thumbprint. An honest server then refuses writes of records and files, shared-library mutations
-   (creating or deleting a library, an invite, an accept, a leave, a rotation, an activation
-   and a snippet write), inbox-key registration and passkey changes, so the other devices
-   keep their new changes to themselves. Revoking a grant, signing out and refresh keep working.
-   A new grant on the frozen account is refused. Renewing a freeze that is still in force needs
-   the same key thumbprint that started it. Once the freeze has lapsed, a new freeze records the
-   thumbprint of the token that starts it. The freeze lapses after an hour unless renewed, so a
-   device that breaks down half-way does not lock the account. A freeze attempt lasts at most 24
-   hours from its first freeze, renewals included, and does not run past that time. A freeze after
-   the attempt ends is a new attempt.
-   Revoking the grant that holds the freeze ends the freeze at once. Staging a successor is
-   allowed only while the old account is frozen by that same thumbprint.
-3. It syncs one last time and stores a snapshot with the position the old account had reached.
-   The snapshot includes only the device record for the device changing the key. Other devices
-   write their own records when they join the new account with a pairing code or recovery key.
-   The snapshot does not include the `libraries` collection. Pins, pending invites and pending
-   rotations are part of that collection, so they are not in the snapshot either.
-4. It creates the new account with `POST /v1/accounts`, authorised by its access token for the old
-   account (scope `account`) instead of the enrolment token. It sends the new account id and the
-   new authority public key. The new account id is the one named at the freeze, and the token's
-   key thumbprint is the one the freeze recorded. The server records the successor as linked to
-   the old account. The account is **staged**:
-   it works like any other, but nobody else can reach it, because only this device has its seed.
-   The answer signs this device in on the successor. The device keeps its grant on the old account
-   while it builds the successor. It then signs in to the staged successor with the authority
-   grant using the new seed, and continues only when that sign-in succeeds.
-   The device uploads every record of the snapshot except the account marker, sealed under the
-   new data key, deletions included. It uploads no `libraries` record. It does not copy files until the successor already has a
-   grant bound to the same key thumbprint as the old account's access token. The copy is asked
-   with that token and names the successor. The old account must have a live freeze bound to
-   that same thumbprint, and the freeze must name that successor. The server checks the freeze,
-   the recorded link and that same-key grant in one atomic step. A file id the successor already
-   holds stays only when the bytes are identical; other bytes answer 409 `exists`. A second
-   device, with a different key, cannot copy into this successor. The device uploads any file the server turns out not to
-   have. Each record carries the hash that proves a file is the right one. It uploads the
-   successor's account marker last.
-5. It asks the server to mark the old account as moved to the new one, naming the successor and
-   the position of its snapshot, with the old account's access token. The named successor must
-   already hold its account marker, and must already have a grant bound to that token's key
-   thumbprint: the device signed in to its staged successor before this step. The old account must
-   have a live freeze bound to that same thumbprint, and the freeze must name that successor.
-   The server checks that live freeze, the recorded link, that same-key grant and the predecessor
-   position in one atomic step, so no write can slip in between. Without the account marker it
-   answers 409 `not-ready`. A failure of the freeze, the link or the grant answers 403, before
-   409 and before a position conflict. A second device, with a different key, cannot move this
-   successor. If the old account has gone past that position, because the freeze lapsed while
-   the device was interrupted, the server refuses; the device freezes the account again with the
-   same key, naming the successor, fetches what it lacks, excluding the `libraries` collection, adds it to the new account and asks
-   again. If that answer is lost, a later request that presents a token from an ended grant on
-   the old account answers 410 `moved` naming the successor, after the origin check and the DPoP
-   proof verify and before expiry or an OIDC check. A device that asked to move to its own
-   successor treats 410 naming that successor as success. If the old account is gone altogether
-   when it asks again, the new account still being there shows that the move happened, because
-   the server deletes a staged account that did not win.
-6. After the move succeeds, the device uses the new seed and shows the new recovery key until
-   the person confirms it is saved.
-
-If two devices start a key change, the first to complete step 5 wins. The other is told
-which account the old one moved to, sees that it is not its own, drops its new seed and asks to be
-paired again; its recovery key was never shown. While a freeze is in force, a device with a
-different key cannot renew it, stage a successor under it, or copy into or move to a successor
-staged under it. The server deletes a staged account when the old account moves elsewhere, or
-after seven days without step 5. When an account moves, every grant on it ends.
-
-The move carries no library and no passkey. In the same restart-safe step as the mark, the server
-removes the old account from every library it belongs to, deletes that account's passkeys, and
-does not copy membership, pins, invites, rotations or passkeys onto the successor. A library the
-old account owns becomes **closed**: read-only for the members who remain, with no invites, no
-rotation and no writes. Closing a library and fixing its final snippet generation are one atomic
-step. A snippet write that races with that step is either in that final generation or refused.
-Members may still `GET` that library's changes and snippets for 30 days after the move, and then
-the server deletes the library. A library the old account does not own is left in place with that
-account removed and `rekeyRequired` set, the same as a voluntary leave (section 14). The successor
-has no library state. Membership on it needs a fresh invite. The device that changed the key shows
-one notice that shared libraries and passkeys were not carried across. Each
-member of a closed library shows one notice that the library is closed, can be read for 30 days,
-and is then deleted.
-
-**Every other device.** A device that is told the account moved, or that its account is unknown,
-stops writing under the old key at once, remembers that across restarts, and asks to be paired
-again. After pairing it takes the new account as the truth. It uploads only the changes it made
-itself that the old server never accepted, with their files, and discards everything else it
-holds from the old account. A change counts as accepted only when the device received the
-server's answer; an unanswered one is uploaded again, which is harmless. The device does not
-carry over what it merely received, because a removed device working with a hostile server could
-have planted that. Changes that exist only on a device that is never paired again are lost. It
-does not replay an unsent library write or an unsent `libraries` record to the successor, and it drops any library cache keyed by
-the old account rather than attaching it to the new one. An
-honest server deletes a moved account after 30 days. A closed library is deleted on that same
-30-day mark, as the move's impact above says.
-
-The removed device has only the old seed. It cannot read, write or sign in to the new account. It
-can still damage the old account, or move it to an empty account of its own, until it is deleted.
-That costs at most the nuisance of pairing again, because the new account is built from a
-device's own copy. Whatever the removed device wrote before the snapshot, every catch-up fetch
-included, was written by a device that still held the key, and nothing can tell it apart from
-genuine changes. A hostile server that ignores the freeze and accepts a change after the snapshot
-causes that change to be lost, which is one more way of withholding data. Files that existed
-before the change keep their file keys, which the removed device could already derive; files
-added afterwards get keys it cannot.
-
 ### Removing one device
 
 An account on a server can ask that a device key be approved before it may sign in. Storing the first recovery
@@ -618,10 +505,8 @@ content, since the server is not trusted with any.
 | `GET /v1/info` | protocol versions and size limits; no credential |
 | `POST /v1/oauth/challenge` | ask for a sign-in challenge (section 13); a DPoP proof and a server nonce; no token |
 | `POST /v1/oauth/token` | exchange an authority proof or a refresh token for an access token (section 13); a DPoP proof and a server nonce |
-| `POST /v1/accounts` | create an account; the operator's enrolment token, or an access token of scope `account` for the account it replaces; a DPoP proof and a server nonce |
+| `POST /v1/accounts` | create an account; the operator's enrolment token or a valid invite; a DPoP proof and a server nonce |
 | `POST /v1/pairing/request`, `POST /v1/pairing/response`, `POST /v1/pairing/fetch` | the pairing messages, with the pairing id in the body; no credential; rate limited; several requests may wait under one id |
-| `POST /v1/accounts/freeze`, `POST /v1/accounts/moved` | freeze records the access token's key thumbprint and stops writes for an hour, for at most 24 hours from the first freeze; moved marks the account moved once the successor holds its account marker, removes the old account from every library, closes a library it owns, and deletes its passkeys; the old account's access token of scope `account`. Copy and moved need that freeze live, naming the same successor, and a grant on it for the same thumbprint |
-| `POST /v1/files/copy` | copy files into the successor while that freeze is live; the old account's access token of scope `account`; a file id already present must have identical bytes |
 | `GET /v1/changes?after=N&wait=S` | records after a bookmark, and how many inbox items are waiting; waits up to S seconds when there is nothing new; access token of scope `session` or `account` |
 | `GET /v1/records` | every record id with its position, for the weekly check; access token of scope `session` or `account` |
 | `PUT /v1/records/{collection}/{id}` | conditional write; access token of scope `session` or `account` |
@@ -851,7 +736,7 @@ with `DELETE /v1/shares/{id}`.
 Public responses send `Cache-Control: no-store` and `Referrer-Policy: no-referrer`, including
 errors, and are limited per address to five a second with a burst of twenty. The ciphertext is at
 most the file limit. An account has at most 256 shares. An id another account already holds
-answers 409. A freeze stops the owner creating or deleting a share. A public open still works.
+answers 409. A public open still works.
 
 ## 13. Grants, passkeys and optional OIDC
 
@@ -882,11 +767,8 @@ toward that limit. `GET /v1/grants` lists the grants of the token's account, and
 absent. It then checks scope: a `session` grant may revoke only itself, and naming another grant
 answers 403. A grant of scope `account` may revoke other grants on the account, and a browser
 grant of that scope may do so too. Revoking a grant ends its refresh token and every access token
-issued from it at once. A grant may revoke itself, which is signing out. Revoking the grant that
-holds a live freeze ends that freeze. Scope `session` may list grants. Revoking any other grant
-needs scope `account`. A freeze does not stop revocation, sign-out or refresh. A new grant
-on a frozen account answers 423 `frozen`, and the freeze is checked first, so that refusal leaves
-any existing grant in place. Issuing a grant past 64 answers 429. The server checks that limit
+issued from it at once. A grant may revoke itself, which is signing out. Scope `session` may list grants. Revoking any other grant
+needs scope `account`. Issuing a grant past 64 answers 429. The server checks that limit
 after it has ended any grant the same account and key thumbprint already had, so the replacement
 itself is not what pushes the account over the limit.
 
@@ -915,7 +797,7 @@ account. The server keeps at most 256 live access tokens per grant and drops the
 soonest when a new one would pass that. An unknown access token answers 401. Scope `session` is accepted for changes, records, files, listing and deleting inbox
 items, reading the inbox key, creating, listing and deleting shares, listing grants and revoking its own grant, listing
 passkeys, and shared snippet library operations. It is not accepted for creating an account,
-freezing, marking an account moved, copying files, push, registering an inbox key, inbox tokens, registering,
+push, registering an inbox key, inbox tokens, registering,
 updating or revoking passkeys, or revoking a grant other than its own. Anything not in the first
 list requires scope `account`.
 
@@ -1052,7 +934,7 @@ the other combination with 403 `forbidden`. Passkey sign-in always creates kind 
 may call the routes scope `session` allows. With scope `account` it
 may also manage inbox tokens, register, update or revoke passkeys, and revoke other grants on the
 account. It may not create an
-account, freeze or move an account, copy files, push, or register an inbox key. Creating an
+account, push, or register an inbox key. Creating an
 account from a browser (`POST /v1/accounts` with `Origin`) is refused with 401 `unauthorized`
 and counts as a failed sign-in. Failed sign-ins are limited per address: a burst of ten, then
 one every five seconds. A success does not reset that limit. A missing nonce does not count as a
@@ -1098,7 +980,7 @@ holds at most 32 passkeys.
   challenge. The server does not consult a signature counter for that. Accepting the assertion
   consumes the challenge. When a wrapped seed is present, issuing the grant is part of that same
   step. All authentication failures (including unknown or revoked credentials) return a uniform
-  401 `unauthorized`. A frozen account answers 423 `frozen`, and the challenge is not consumed.
+  401 `unauthorized`.
   A rejected DPoP proof answers 400 `invalid_dpop_proof`. Password-manager
   cleanup is performed only via authenticated accepted-credential reconciliation or explicit
   revocation. When a valid wrapped seed is stored, the server creates a grant of kind `browser`
@@ -1111,13 +993,6 @@ holds at most 32 passkeys.
   `account`. It replaces the session grant on the same account and key thumbprint and keeps the
   passkey association, so revoking the passkey revokes it. After a rejection, the browser clears
   the unwrapped seed before any new sign-in attempt.
-- **Account key change.** When `POST /v1/accounts/moved` retires an account, the server deletes
-  that account's passkeys. It does not move the credentials, the wrapped seeds or the PRF salts
-  to the successor. A restart of the move deletes any passkey still left on the old account and
-  still copies none of them. The successor has no passkey until someone registers one. A deleted
-  passkey answers 401 `unauthorized`, the same uniform authentication failure as any other
-  unknown credential. Signing in with the authority grant, or presenting an ended grant, on the
-  old account answers 410 `moved`, as every other request to that account does.
 - **Revocation.** `DELETE /v1/web/passkeys/{id}` atomically removes the credential, deletes its
   wrapped seed, and revokes every grant bound to that passkey, including an authority grant that
   kept the association when it replaced a session grant on the same account and key thumbprint
@@ -1447,14 +1322,12 @@ link is the invitee. Redeeming it with another of one's own accounts is that per
   the life of that membership, in order, and serves them at `GET /v1/libraries/{id}/history`.
   A box and an activation both carry `parentR`. A member that has been away walks the chain
   from its last `R`. The server does not drop entries the member has not yet accepted.
-- **Closure and account key changes.** `POST /v1/accounts/moved` does not move library state
-  (section 5). A library the old account owns becomes closed. A closed library is read-only:
+- **Closure.** A library can be closed on a server that recorded an account move in an earlier draft. A closed library is read-only:
   invites, rotations, activations, snippet writes and an owner delete answer 409 `library-closed`.
   A non-owner member may leave a closed library, and that leave answers 204 without setting
-  `rekeyRequired`. Members may still `GET`
-  changes, snippets and history for 30 days, after which the server deletes it. The successor
-  inherits no `libraries` record, pin, invite or rotation. A fresh invite is the only way onto
-  a library. The owner may delete a library that is not closed with `DELETE /v1/libraries/{id}`.
+  `rekeyRequired`. Members may still `GET` changes, snippets and history for 30 days, after which the server
+  deletes it. No request of this draft closes a library. The owner may delete a library that is not closed with
+  `DELETE /v1/libraries/{id}`.
 - **Waking clients.** `GET /v1/changes` includes a `libraries` revision number for the caller's
   account that advances whenever any library the caller belongs to changes (snippet write, member
   change, rotation, activation or deletion), waking waiting clients immediately.
@@ -1505,10 +1378,9 @@ An error is a JSON object `{"error": "<code>"}` with a matching status.
 | 409 `epoch-mismatch` | `POST /v1/account/rotate` does not name the account's next epoch |
 | 409 `devices-mismatch` | `POST /v1/account/rotate` does not name every approved device exactly once |
 | 409 `current-device` | `POST /v1/account/rotate` names the device that asked as the one to remove |
-| 403 `forbidden` | missing or wrong enrolment token, a scope or browser grant the route does not allow, a successor that is not linked or has no grant for this key, a freeze that is not live, names another successor or has another thumbprint |
+| 403 `forbidden` | missing or wrong enrolment token, a scope or browser grant the route does not allow |
 | 404 `not-found` | no such record, file, inbox item or share, or no inbox key when an item arrives |
-| 409 `exists` | the account, a file with other bytes, or a share id held by another account, already exists. A copied file id the successor already holds with other bytes is the same refusal |
-| 409 `not-ready` | `POST /v1/accounts/moved` names a successor that does not hold its account marker |
+| 409 `exists` | the account, a file with other bytes, or a share id held by another account, already exists. |
 | 409 `inbox-key-changed` | an inbox post whose keys are not the registered inbox key record |
 | 409 `inbox-key-downgrade` | a registration of the same X25519 key that drops an X-Wing key the account already registered. The stored record is unchanged |
 | 409 `rekey-required` | a library snippet write or new invite while the library waits for its owner to rotate the key, or an accept whose invite row still exists |
@@ -1517,7 +1389,6 @@ An error is a JSON object `{"error": "<code>"}` with a matching status.
 | 410 `moved` | the account was marked as moved. After the origin check and DPoP verification, this comes before expiry or OIDC. The body is `{"error":"moved","successor":"<account id>"}`. A public share answers 404 instead |
 | 412 `conflict` | the record is not at the position the write named; the answer carries the current record |
 | 413 `too-large` | over a size limit from `/v1/info`, or an inbox item that will not fit |
-| 423 `frozen` | writes are frozen, including a new grant, shared-library mutations, inbox-key registration and passkey changes. Revoking a grant, signing out and refresh still work |
 | 429 `slow-down` | rate limit, or a full inbox, token list, grant list or share list; `Retry-After` says how long |
 
 **Info.** No credential. `GET /v1/info` returns `{"versions":[1], "maxRecordBytes":N, "maxFileBytes":N,
@@ -1541,11 +1412,10 @@ the nonce limit carries `Retry-After` and no `DPoP-Nonce`; every other answer ca
   `grant_id` is 32 lowercase hex characters. The grant's scope is `account`. One account and one
   key thumbprint have at most one grant; a new grant for that pair ends the earlier one first.
   Grants whose refresh token has expired do not count toward the limit of 64, and the limit is
-  checked after that replacement. Past it, the answer is 429. A new grant on a frozen account
-  answers 423.
+  checked after that replacement. Past it, the answer is 429.
 - `POST /v1/oauth/token` with `grant_type` `refresh_token` and `refresh_token`. The DPoP
   thumbprint must be the one bound to that refresh token. Answers 200 with the same fields and no
-  `refresh_token`. Refresh works during a freeze. A revoked or unknown refresh token answers 400
+  `refresh_token`. A revoked or unknown refresh token answers 400
   `invalid_grant`. A refresh token from an ended grant on a moved account answers 410 `moved`
   with `{"error":"moved","successor":"<account id>"}` once the DPoP proof verifies, and before
   expiry or an OIDC check. The refresh grant is exempt from the OIDC gate.
@@ -1554,67 +1424,14 @@ the nonce limit carries `Retry-After` and no `DPoP-Nonce`; every other answer ca
 - `POST /v1/accounts` is form-encoded, with a DPoP proof and a server nonce. Fields are `account`
   (the new account id, 32 lowercase hex), `authority_key` (the 32-byte authority public key,
   unpadded base64url) and `name`. A new account also sends `Yank-Enrol: <the operator's token>`.
-  A staged successor sends no enrolment token and instead sends the old account's access token,
-  scope `account`. Sending the enrolment token and an access token together answers 400
-  `bad-request`. Sending neither answers 403 `forbidden`. Staging a successor is allowed only
-  while the old account is frozen by the same key thumbprint as this token. The new id must be
-  one that freeze named. A different thumbprint, or an account that is not frozen, answers 403.
-  The server records the successor as linked to the old account. More than one staged successor
-  may be linked, all under that thumbprint. The device's grant on the old account stays. The
-  issued grant has kind `app` and scope `account`. Answers 201 with the token
+  The issued grant has kind `app` and scope `account`. Answers 201 with the token
   answer from the authority grant, so the creating device is signed in. The same account id and
   the same authority public key again answers 200 and issues no new token; the device signs in
   with the authority grant. A different authority public key, or an id already in use, answers
-  409. A key the server cannot use answers 400. A request with `Origin` answers 401. An account
-  made this way from an old account is staged: the server deletes it when the old account moves
-  to another successor, or seven days after its creation if the old account has not moved to it.
-- `POST /v1/accounts/freeze` carries the old account's access token (scope `account`) and
-  `{"successor":"<32 hex>"}`. The freeze records that token's key thumbprint. Renewing a freeze
-  that is still in force needs the same thumbprint; a different one answers 403. A freeze attempt
-  lasts at most 24 hours from its first freeze, renewals included, and does not run past that
-  time. A freeze after the attempt ends, including one at that moment, is a new attempt and records the thumbprint of the token that starts it. Revoking the grant
-  that holds the freeze ends the freeze at once. The server remembers every such id until the
-  freeze lapses, at most 64 per attempt; naming a further new id answers 429 `slow-down`. An id that already belongs to another account, and is not a staged successor of
-  this one, answers 409. The freeze refuses writes for one hour from its start: records, files, inbox
-  posts and deletes, inbox-token changes, inbox-key registration, passkey registration, seed
-  updates and revocation, share creates and deletes, shared-library mutations (`POST /v1/libraries`,
-  `DELETE /v1/libraries/{id}`, invites, accept, leave, rotate, activations and snippet writes),
-  and new grants (423).
-  Revoking a grant, signing out and refresh keep working. Reads stay, and a public open of a
-  share still works. Answers 204.
-- `POST /v1/accounts/moved` carries the old account's access token (scope `account`),
-  `{"successor":"<32 hex>"}` and `If-Match: "<position>"`. The named successor must already hold
-  its account marker, the record in collection `account` whose id is 16 zero bytes, and must
-  already have a grant bound to that token's key thumbprint. The old account must have a live
-  freeze bound to that same thumbprint, and the freeze must name that successor. The server checks
-  that live freeze, the recorded link, that same-key grant and the predecessor position in one
-  atomic step. A freeze that is not live, a thumbprint that does not match, a freeze that names
-  another successor, a successor that is not linked, or a successor with no grant for this key,
-  answers 403. Without the account marker the answer is 409 `not-ready`. When more than one of
-  these fails, 403 comes before 409 `not-ready`, and that comes before 412. The newest position
-  is the highest position any record holds, or 0. It marks the old account as moved when that
-  position is the one named. Answers 204, or 412 with `{"error":"conflict","position":N}`. A
-  second device, with a different key, cannot move this successor. Moving does not carry a
-  library or a passkey. In the same restart-safe step, the server deletes every passkey on the
-  old account, removes that account from every library it belongs to, and deletes the pending
-  invites of those libraries. A library it owns is closed in that step, together with that
-  library's final snippet generation: a snippet write that races the close is in that generation
-  or is refused with 409 `library-closed`. A closed library accepts no invite, rotation, activation or
-  write. A member may still leave it, answering 204 without setting `rekeyRequired`. Its remaining members may `GET` changes, snippets and history for 30 days, and then the
-  server deletes the library. A library the old account does not own stays open, with that
-  account removed and `rekeyRequired` set, the same as a voluntary leave. Nothing is copied onto
-  the successor: no membership, no `libraries` record, no pin, no invite and no rotation. A
-  repeated move finishes whatever a crash left undone and still copies none of it. The move ends every grant on the old account. The
-  server keeps those token hashes until it deletes the account. After the origin check and DPoP
-  verification, a later request that presents one, refresh included, answers 410 `moved` with
-  `{"error":"moved","successor":"<account id>"}` before any expiry or OIDC check. An authority
-  challenge or token for the moved account answers 410 `moved` with the successor too. A proof
-  that does not verify does not receive that body. From then on every other DPoP request to the
-  old account answers the same way, a waiting `changes` request included. The device that asked
-  to move to its own successor treats 410 naming that successor as success. A public share is the
-  exception and answers 404. The server deletes the old account 30 days later. An ordinary
-  revocation deletes the hashes. A later use of an access token from it answers 401. A later use
-  of its refresh token answers 400 `invalid_grant`.
+  409. A key the server cannot use answers 400. A request with `Origin` answers 401. Sending neither the enrolment token
+  nor a valid invite answers 403 `forbidden`; sending an `Authorization` header as well answers 400 `bad-request`.
+  An account whose `movedAt` was recorded by a server of an earlier draft keeps answering 410 `moved` with its
+  successor; no request of this draft starts such a move.
 
 **Records.** Every request under this heading takes an access token of scope `session` or `account`.
 - `PUT /v1/records/{collection}/{id}` with the ciphertext as the body and the write salt in
@@ -1638,17 +1455,6 @@ the nonce limit carries `Retry-After` and no `DPoP-Nonce`; every other answer ca
 - `PUT /v1/files/{id}` stores the sealed chunks, one after another, as the body. Answers 201.
   Sending the same bytes again answers 200; other bytes answer 409.
 - `GET /v1/files/{id}` returns them and honours `Range`. `DELETE /v1/files/{id}` removes one.
-- `POST /v1/files/copy` carries the old account's access token (scope `account`) and
-  `{"successor":"<32 hex>","ids":[...]}`. The named successor must already have a grant bound to
-  that token's key thumbprint. The old account must have a live freeze bound to that same
-  thumbprint, and the freeze must name that successor. The server checks that live freeze, the recorded
-  link and that same-key grant in one atomic step. Copy has no predecessor position. It copies
-  those files from the old account into that successor and answers 200 with the ids it copied.
-  A file id the successor already holds is included when the bytes are identical, the same rule
-  as `PUT /v1/files/{id}`. Other bytes answer 409 `exists`, and the server copies none of the
-  named files. A freeze that is not live, a thumbprint that does not match, a freeze that names
-  another successor, a successor that is not linked, or a successor with no grant for this key,
-  answers 403. A second device, with a different key, cannot copy into this successor.
 
 **Pairing.** No credential. The pairing id is 32 hex characters.
 - `POST /v1/pairing/request` with `{"id","message"}` stores a request. Up to four may wait.
@@ -1729,8 +1535,7 @@ origin in `webOrigins`, may call these routes.
   32 bytes for a classical post and 1120 bytes for a hybrid post.
   Answers 201 `{"id"}`. Any other content type answers 400. A post whose keys are not the
   registered record, or a hybrid post when the record has no X-Wing key, answers 409
-  `inbox-key-changed`. An id in use answers 409 `exists`. No inbox key answers 404. A frozen
-  account answers 423. More than 1024 waiting items, or the per-token rate, answers 429.
+  `inbox-key-changed`. An id in use answers 409 `exists`. No inbox key answers 404. More than 1024 waiting items, or the per-token rate, answers 429.
 - `POST /v1/inbox/email` with an `email` inbox token and `Content-Type: message/rfc822`. The body is
   the raw RFC 822 email message. The server extracts subject, sender, plain-text body (or HTML
   converted to plain text) and up to 32 attachments whose sealed file size (`1 + len + chunks × 16`)
@@ -1738,7 +1543,7 @@ origin in `webOrigins`, may call these routes.
   (the hybrid construction when that record has an X-Wing key, and the classical construction
   when it does not), and answers 201 `{"id"}`. Messages with oversized text or attachments (counting
   sealing overhead) or more than 32 attachments answer 413 `too-large` rather than silently dropping
-  attachments. No inbox key answers 404. A frozen account answers 423. More than 1024 waiting items,
+  attachments. No inbox key answers 404. More than 1024 waiting items,
   or the per-token rate, answers 429.
 - `GET /v1/inbox?after=I&limit=L` answers 200 `{"items":[{"id","enc","ciphertext","receivedAt",
   "source","kind"}],"next","more"}`. `source` and `kind` are the name and kind of the token that
@@ -1770,8 +1575,7 @@ the caller's own takes scope `account`. Lookups stay inside the token's account.
   404, not 403. It then checks scope. A grant may delete itself. A scope `session` grant that
   names another grant in that account answers 403. A grant of scope `account` may revoke other
   grants, and a browser grant of that scope may do so too. It answers 204. It ends that grant's
-  refresh token and every access token issued from it at once. Revoking the grant that holds a
-  live freeze ends that freeze. Revoking works during a freeze. An ordinary revocation deletes
+  refresh token and every access token issued from it at once. An ordinary revocation deletes
   the token hashes. A later use of an access token from it answers 401. A later use of its
   refresh token answers 400 `invalid_grant`.
 
@@ -1798,7 +1602,7 @@ the caller's own takes scope `account`. Lookups stay inside the token's account.
   or `{"status":"pairing-required","reason":"no-prf"|"unwrapped","accountId","passkeyId","credentialId","hasPrf"}`.
   The server consumes the challenge atomically when it issues the grant. It does not consult a
   signature counter for single use. `pairing-required` consumes the challenge and issues no
-  tokens. A frozen account answers 423 and the challenge is not consumed. The `ok` answer's grant
+  tokens. The `ok` answer's grant
   has kind `browser` and scope `session`, bound to the proof's key and to the passkey. Replacing
   that grant with an authority grant on the same account and key thumbprint keeps the passkey
   association. An unknown or revoked credential answers 401 `unauthorized`. A DPoP proof this

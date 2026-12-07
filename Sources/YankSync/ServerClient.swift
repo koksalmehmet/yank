@@ -177,7 +177,6 @@ public enum SyncHTTPError: Error, Equatable, Sendable, CustomStringConvertible, 
     case epochMismatch, devicesMismatch
     case moved(successor: Data?)
     case conflict(current: SyncRemoteRecord?)
-    case moveConflict(position: UInt64)
     case rateLimited(retryAfter: UInt64?)
     case rangeNotSatisfiable, internalServer, badGateway
     case unexpectedStatus(Int), redirect, invalidRequest, invalidResponse, network, unreachable, fileIO, cancelled
@@ -207,7 +206,6 @@ public enum SyncHTTPError: Error, Equatable, Sendable, CustomStringConvertible, 
         case .devicesMismatch: "devicesMismatch"
         case .moved: "moved"
         case .conflict: "conflict"
-        case .moveConflict: "moveConflict"
         case .rateLimited: "rateLimited"
         case .rangeNotSatisfiable: "rangeNotSatisfiable"
         case .internalServer: "internalServer"
@@ -353,12 +351,6 @@ public struct SyncServerClient: Sendable {
                            body: encode(SuccessorBody(successor: Wire.hex(successor))), expecting: [204])
     }
 
-    public func move(_ account: AccountKeys, to successor: Data, at position: UInt64) async throws(SyncHTTPError) {
-        guard successor.count == Wire.idSize, successor != account.accountID else { throw .invalidRequest }
-        _ = try await send("POST", "/v1/accounts/moved", account: account, headers: ["If-Match": tag(position)],
-                           body: encode(SuccessorBody(successor: Wire.hex(successor))), expecting: [204])
-    }
-
     public func changes(_ account: AccountKeys, after: UInt64, limit: Int? = nil,
                         wait: Int = 0) async throws(SyncHTTPError) -> SyncChangePage {
         guard wait >= 0, limit.map({ $0 > 0 }) ?? true else { throw .invalidRequest }
@@ -420,17 +412,6 @@ public struct SyncServerClient: Sendable {
 
     public func deleteFile(_ account: AccountKeys, id: Data) async throws(SyncHTTPError) {
         _ = try await send("DELETE", filePath(id), account: account, expecting: [204])
-    }
-
-    public func copyFiles(_ ids: [Data], from account: AccountKeys, to successor: Data) async throws(SyncHTTPError) -> [Data] {
-        guard successor.count == Wire.idSize, successor != account.accountID, ids.allSatisfy({ $0.count == Wire.idSize })
-        else { throw .invalidRequest }
-        let body = try encode(CopyFiles(successor: Wire.hex(successor), ids: ids.map(Wire.hex)))
-        let result = try decode(FileIDs.self, await send("POST", "/v1/files/copy", account: account, body: body, expecting: [200]))
-        return try result.ids.map { id throws(SyncHTTPError) in
-            guard let bytes = Wire.readHexID(id) else { throw .invalidResponse }
-            return bytes
-        }
     }
 
     public func postPairing(_ kind: SyncPairingKind, id: Data, message: Data) async throws(SyncHTTPError) {
@@ -526,9 +507,7 @@ private extension SyncServerClient {
     struct InboxTokenCreate: Encodable { let name: String; let kind: String }
     struct ShareBody: Encodable { let id: String; let ciphertext: String; let expiresAt: UInt64; let oneView: Bool }
     struct CreatedID: Decodable { let id: String }
-    struct FileIDs: Codable { let ids: [String] }
     struct SuccessorBody: Encodable { let successor: String }
-    struct CopyFiles: Encodable { let successor: String; let ids: [String] }
     struct PairingPost: Encodable { let id: String; let message: String }
     struct PairingFetch: Encodable { let id: String; let kind: SyncPairingKind }
     struct Messages: Decodable { let messages: [String] }
@@ -541,7 +520,7 @@ internal extension SyncServerClient {
               expecting: Set<Int>) async throws(SyncHTTPError) -> Data {
         let response = try await response(for: Call(method: method, path: path, query: query, headers: headers,
                                                     body: body, timeout: timeout, account: account))
-        try SyncHTTPStatus.reject(response, expecting: expecting, move: path == "/v1/accounts/moved")
+        try SyncHTTPStatus.reject(response, expecting: expecting)
         return response.body
     }
 
@@ -620,7 +599,7 @@ private extension SyncServerClient {
 }
 
 enum SyncHTTPStatus {
-    static func reject(_ response: SyncHTTPResponse, expecting: Set<Int>, move: Bool = false) throws(SyncHTTPError) {
+    static func reject(_ response: SyncHTTPResponse, expecting: Set<Int>) throws(SyncHTTPError) {
         if expecting.contains(response.status) { return }
         if (300..<400).contains(response.status) { throw .redirect }
         let code = syncErrorCode(response.body)
@@ -648,8 +627,6 @@ enum SyncHTTPStatus {
                 Wire.readHexID($0.successor)
             }
             throw .moved(successor: successor)
-        case (412, "conflict") where move:
-            throw .moveConflict(position: try decode(Position.self, response.body).position)
         case (412, "conflict"):
             throw .conflict(current: try decode(ConflictBody.self, response.body).record)
         case (413, "too-large"): throw .tooLarge
@@ -663,7 +640,6 @@ enum SyncHTTPStatus {
     }
 
     private struct MoveFailure: Decodable { let successor: String }
-    private struct Position: Decodable { let position: UInt64 }
     private struct ConflictBody: Decodable {
         let record: SyncRemoteRecord?
         init(from decoder: any Decoder) throws {

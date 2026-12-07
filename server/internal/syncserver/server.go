@@ -187,10 +187,6 @@ func matchRoute(r *http.Request) route {
 		return route{name: "oauth-token"}
 	case "POST /v1/accounts":
 		return route{name: "create-account"}
-	case "POST /v1/accounts/freeze":
-		return route{name: "freeze-account"}
-	case "POST /v1/accounts/moved":
-		return route{name: "move-account"}
 	case "GET /v1/grants":
 		return route{name: "list-grants"}
 	case "GET /v1/devices":
@@ -215,8 +211,6 @@ func matchRoute(r *http.Request) route {
 		return route{name: "changes"}
 	case "GET /v1/records":
 		return route{name: "list-records"}
-	case "POST /v1/files/copy":
-		return route{name: "copy-files"}
 	case "POST /v1/pairing/request":
 		return route{name: "pairing-request"}
 	case "POST /v1/pairing/response":
@@ -470,7 +464,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, route route) {
 
 	class := accessSession
 	switch route.name {
-	case "freeze-account", "move-account", "copy-files", "push", "put-inbox-key":
+	case "push", "put-inbox-key":
 		class = accessAccount
 	case "list-inbox-tokens", "create-inbox-token", "delete-inbox-token", "approve-device",
 		"set-wrap-key", "ack-self-wrap", "rotate-account", "set-recovery", "replace-recovery",
@@ -486,10 +480,6 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, route route) {
 	}
 	a := caller.account
 	switch route.name {
-	case "freeze-account":
-		s.freezeAccount(w, r, a, caller.grant.thumb)
-	case "move-account":
-		s.moveAccount(w, r, a, caller.grant.thumb)
 	case "changes":
 		s.changes(w, r, caller)
 	case "list-records":
@@ -504,8 +494,6 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, route route) {
 		s.putFile(w, r, a, route.key.ID)
 	case "delete-file":
 		s.deleteFile(w, r, a, route.key.ID)
-	case "copy-files":
-		s.copyFiles(w, r, a, caller.grant.thumb)
 	case "push":
 		s.push(w, r)
 	case "get-inbox-key":
