@@ -44,6 +44,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+mod ask;
+mod hand_off;
+
 const SYNC_POLL_WAIT_SECONDS: u64 = 20;
 const SYNC_RECONNECT_BACKOFF_SECONDS: u64 = 5;
 const PAIRING_POLL_INTERVAL_SECONDS: u64 = 2;
@@ -439,6 +442,8 @@ impl AppContext {
             CommandId::Layout(placement) => self.place_front_window(placement),
             CommandId::RestoreWindow => self.restore_front_window(),
             CommandId::KeepAwakeForAgents => self.toggle_keep_awake(),
+            CommandId::Ask => self.open_ask_dialog(),
+            CommandId::HandOffToAgent => self.hand_off_to_agent(),
             CommandId::CaptureArea => self.capture_area(),
             CommandId::GrabText => self.grab_text(),
             CommandId::PickColour => self.pick_colour(),
@@ -1443,6 +1448,27 @@ impl AppContext {
             Err(tokio::sync::oneshot::error::TryRecvError::Empty) => glib::ControlFlow::Continue,
             Err(_) => glib::ControlFlow::Break,
         });
+    }
+
+    /// Runs `task` on the runtime and waits for its result on the interface thread. `None` when the runtime
+    /// stopped before the task finished.
+    async fn on_runtime<T, Fut>(&self, task: Fut) -> Option<T>
+    where
+        T: Send + 'static,
+        Fut: Future<Output = T> + Send + 'static,
+    {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.runtime.spawn(async move {
+            let _ = tx.send(task.await);
+        });
+        rx.await.ok()
+    }
+
+    /// Hides the panel, once a command that kept it open is done.
+    fn hide_panel(&self) {
+        if let Some(panel) = self.panel.borrow().as_ref() {
+            panel.widget().set_visible(false);
+        }
     }
 
     /// Runs `task` on the runtime and hands its result to `on_done` on the interface thread.

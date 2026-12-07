@@ -604,7 +604,7 @@ impl PanelWindow {
             }
             LauncherAction::RunCommand { command } => {
                 self.ctx.run_command(command);
-                if command != CommandId::PasteSeveral {
+                if !command.keeps_panel_open() {
                     self.window.set_visible(false);
                 }
             }

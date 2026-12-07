@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
+mod agent_cli;
 mod app;
 mod capture;
+mod cards;
 mod clipboard;
 mod commands;
 mod config;

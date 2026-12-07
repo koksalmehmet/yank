@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
+use crate::config::Settings;
 use crate::window_layout::Placement;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -17,6 +18,9 @@ pub enum CommandId {
     GrabText,
     PickColour,
     KeepAwakeForAgents,
+    /// Asks the agent the person chose, and shows its answer as a card.
+    Ask,
+    HandOffToAgent,
     /// Moves the window that was in front when Yank opened. Only on X11.
     Layout(Placement),
     RestoreWindow,
@@ -26,12 +30,18 @@ pub enum CommandId {
 
 impl CommandId {
     /// Whether this computer can run the command. A command it cannot run is not shown anywhere.
-    pub fn is_available(self) -> bool {
+    pub fn is_available(self, settings: &Settings) -> bool {
         match self {
+            Self::Ask => crate::agent_cli::chosen(settings).is_some(),
             Self::GrabText => crate::capture::text_recognition_available(),
             Self::Layout(_) | Self::RestoreWindow => crate::window_layout::available(),
             _ => true,
         }
+    }
+
+    /// Commands that show a window of their own over the panel, which stays open until they are done.
+    pub fn keeps_panel_open(self) -> bool {
+        matches!(self, Self::PasteSeveral | Self::Ask | Self::HandOffToAgent)
     }
 
     /// Commands that act on the window behind Yank's own, so they belong in the panel only.
@@ -122,6 +132,18 @@ pub const COMMAND_CATALOGUE: &[CommandSpec] = &[
         title: "Keep awake for agents",
         icon_name: "system-suspend-symbolic",
         keywords: &["awake", "agent", "claude", "codex", "sleep", "caffeinate", "lid"],
+    },
+    CommandSpec {
+        id: CommandId::Ask,
+        title: "Ask your agent",
+        icon_name: "dialog-question-symbolic",
+        keywords: &["ask", "agent", "claude", "codex", "question", "answer", "table"],
+    },
+    CommandSpec {
+        id: CommandId::HandOffToAgent,
+        title: "Hand off to agent",
+        icon_name: "utilities-terminal-symbolic",
+        keywords: &["agent", "claude", "codex", "hand off", "send", "terminal"],
     },
     CommandSpec {
         id: CommandId::CaptureArea,

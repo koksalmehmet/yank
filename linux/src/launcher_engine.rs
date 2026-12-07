@@ -247,7 +247,7 @@ fn build_search_results(
     }
 
     let mut matched_cmds: Vec<LauncherItem> = Vec::new();
-    for spec in COMMAND_CATALOGUE.iter().filter(|spec| spec.id.is_available()) {
+    for spec in COMMAND_CATALOGUE.iter().filter(|spec| spec.id.is_available(settings)) {
         let score = match_score(&q_lower, spec.title, spec.keywords);
         if score > 0 {
             matched_cmds.push(command_to_item(spec, settings, score));

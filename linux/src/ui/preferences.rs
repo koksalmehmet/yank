@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
+use crate::agent_cli::AgentCli;
 use crate::app::{
     AddDeviceProgress, AppContext, JoinStep, ListedDevice, PairingApproval, RecoverySummary, SyncNotice,
     SyncPersistence,
@@ -194,8 +195,52 @@ fn build_general_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
     startup_group.add(&tray_row);
     page.add(&startup_group);
     page.add(&build_keep_awake_group(ctx));
+    page.add(&build_agent_group(ctx, dialog));
 
     page
+}
+
+/// The agent Yank may ask for answers. Yank runs the person's own command and stores no key for it.
+fn build_agent_group(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder().title("AI").build();
+    let choices: [Option<AgentCli>; 3] = [None, Some(AgentCli::ClaudeCode), Some(AgentCli::Codex)];
+    let labels: Vec<&str> = choices.iter().map(|choice| choice.map_or("Off", AgentCli::title)).collect();
+    let current = AgentCli::from_program(&ctx.settings.borrow().ai_agent);
+    let row = adw::ComboRow::builder()
+        .title("Ask your own agent")
+        .model(&gtk4::StringList::new(&labels))
+        .selected(choices.iter().position(|choice| *choice == current).unwrap_or(0) as u32)
+        .build();
+    let settled = Rc::new(Cell::new(row.selected()));
+    let reverting = Rc::new(Cell::new(false));
+    {
+        let ctx_c = ctx.clone();
+        let dlg = dialog.clone();
+        row.connect_selected_notify(move |row| {
+            if reverting.get() {
+                return;
+            }
+            let Some(choice) = choices.get(row.selected() as usize).copied() else {
+                return;
+            };
+            let (row, settled, reverting, dlg, ctx_c) =
+                (row.clone(), settled.clone(), reverting.clone(), dlg.clone(), ctx_c.clone());
+            glib::spawn_future_local(async move {
+                if ctx_c.choose_agent(choice).await {
+                    settled.set(row.selected());
+                    return;
+                }
+                if let Some(agent) = choice {
+                    dlg.add_toast(adw::Toast::new(&format!("{} was not found on this computer", agent.title())));
+                }
+                reverting.set(true);
+                row.set_selected(settled.get());
+                reverting.set(false);
+            });
+        });
+    }
+    group.add(&row);
+    group
 }
 
 /// The choices for "Keep awake for agents", which is started from the panel.
@@ -481,7 +526,7 @@ fn build_commands_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw
     let group = adw::PreferencesGroup::new();
     for spec in COMMAND_CATALOGUE
         .iter()
-        .filter(|spec| spec.id.is_available()
+        .filter(|spec| spec.id.is_available(&ctx.settings.borrow())
                 && !spec.id.acts_on_front_window()
                 && !COMMANDS_WITH_OWN_CONTROL.contains(&spec.id))
     {

@@ -152,6 +152,14 @@ pub struct Settings {
     pub keep_awake_tell_phone: bool,
     /// Programs to watch besides the known agents, by file name.
     pub keep_awake_programs: Vec<String>,
+    /// The agent Yank may ask: `claude`, `codex`, or empty for none.
+    pub ai_agent: String,
+    /// The login shell's search path, found once, so an agent that needs `node` finds it.
+    pub agent_search_path: String,
+    /// Where each agent's command is, by program name, found once through the login shell.
+    pub agent_executables: std::collections::BTreeMap<String, String>,
+    /// The folder the last hand-off to an agent started in.
+    pub hand_off_folder: String,
     /// Set when an existing settings file cannot be read. A later save must not replace it.
     #[serde(skip, default)]
     persist_blocked: bool,
@@ -199,6 +207,10 @@ impl Default for Settings {
             keep_awake_lid_closed: false,
             keep_awake_tell_phone: true,
             keep_awake_programs: Vec::new(),
+            ai_agent: String::new(),
+            agent_search_path: String::new(),
+            agent_executables: std::collections::BTreeMap::new(),
+            hand_off_folder: String::new(),
             persist_blocked: false,
         }
     }
