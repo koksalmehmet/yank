@@ -2,19 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { Injectable, inject } from '@angular/core';
-import { base64UrlDecode, concatBytes, equalBytes } from '../crypto/bytes';
+import { base64UrlDecode, equalBytes } from '../crypto/bytes';
 import { deviceMac, openKeyWrap } from '../crypto/key-rotation';
 import { AccountKeys, deriveAccountKeys } from '../crypto/protocol';
 import { GrantService } from './grant.service';
 import { AccountAuth, SyncApiService } from './sync-api.service';
 import { WrapKeyService } from './wrap-key.service';
-
-/** The browser was away for more than one key change, so it cannot reach the current key from the one it holds. */
-export class KeyChainGapError extends Error {
-  constructor() {
-    super('The account key changed while this browser was away. Add this browser again.');
-  }
-}
 
 /** Opens the wrap that another device made of the account's next key, after checking every link of the chain of trust. */
 @Injectable({ providedIn: 'root' })
@@ -23,7 +16,7 @@ export class KeyChainCollector {
   private readonly grants = inject(GrantService);
   private readonly wraps = inject(WrapKeyService);
 
-  /** The key chain that includes the waiting wrap, or null when none waits. The caller acknowledges the wrap. */
+  /** The key chain of the waiting wrap, or null when none waits or it is not newer. The caller acknowledges the wrap. */
   async collect(auth: AccountAuth, keys: AccountKeys): Promise<Uint8Array<ArrayBuffer> | null> {
     const wrap = await this.api.fetchWrap(auth);
     if (!wrap) {
@@ -33,13 +26,12 @@ export class KeyChainCollector {
       await this.api.acknowledgeWrap(auth);
       return null;
     }
-    if (wrap.epoch !== keys.epoch + 1) {
-      await this.api.acknowledgeWrap(auth);
-      throw new KeyChainGapError();
-    }
     try {
       const pair = await this.wraps.pair(auth.serverOrigin);
       const senderKey = base64UrlDecode(wrap.sender.wrapKey);
+      if (wrap.sender.macs.length !== wrap.epoch) {
+        throw new Error('The new key did not come from a device of this account.');
+      }
       const senderMac = await deviceMac(
         keys.dataKey,
         keys.accountId,
@@ -48,12 +40,14 @@ export class KeyChainCollector {
         wrap.sender.name,
         wrap.sender.kind
       );
-      if (!equalBytes(senderMac, base64UrlDecode(wrap.sender.mac))) {
+      if (!equalBytes(senderMac, base64UrlDecode(wrap.sender.macs[keys.epoch]))) {
         throw new Error('The new key did not come from a device of this account.');
       }
-      const newKey = await openKeyWrap(base64UrlDecode(wrap.wrapped), wrap.epoch, keys.accountId, pair, senderKey);
-      const chain = concatBytes(keys.chain, newKey);
-      newKey.fill(0);
+      const chain = await openKeyWrap(base64UrlDecode(wrap.wrapped), wrap.epoch, keys.accountId, pair, senderKey);
+      if (!equalBytes(chain.subarray(0, keys.chain.byteLength), keys.chain)) {
+        chain.fill(0);
+        throw new Error('The new key does not continue the key this browser holds.');
+      }
       await this.checkOwnMac(auth, chain, pair.publicKeyBytes);
       return chain;
     } catch (err) {

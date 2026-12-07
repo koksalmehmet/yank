@@ -777,7 +777,7 @@ export class DevicesComponent implements OnInit {
   /** Devices that have not published a wrap key cannot receive the new account key, so they are dropped and added again. */
   addAgainNote(target: DeviceEntry): string | null {
     const names = this.devices()
-      .filter((device) => device.id !== target.id && !device.current && (device.wrapPending || !device.wrapKey || !device.mac))
+      .filter((device) => device.id !== target.id && !device.current && (!device.wrapKey || !device.mac))
       .map((device) => device.name);
     if (names.length === 0) {
       return null;

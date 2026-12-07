@@ -6,6 +6,7 @@ import { aesGcmSeal, hkdfExpand, hkdfExtract, hmacSha256, x25519PublicFromPrivat
 import {
   GCM_NONCE_SIZE,
   HpkeSender,
+  MAX_KEY_CHAIN_LENGTH,
   PROTOCOL_VERSION,
   SEED_SIZE,
   hpkeAuthOpen,
@@ -85,19 +86,19 @@ function keyWrapInfo(
   return frame(utf8Encode('yank-sync/1/key-wrap'), accountId, u32be(epoch), recipientPublicKey, senderPublicKey);
 }
 
-/** The new key of epoch `epoch`, sealed to one device by the device that rotated. */
+/** The whole key chain of epoch `epoch`, sealed to one device by the device that rotated. Any wrap catches a device up. */
 export async function sealKeyWrap(
-  key: Uint8Array,
+  chain: Uint8Array,
   epoch: number,
   accountId: Uint8Array,
   recipientPublicKey: Uint8Array,
   sender: HpkeSender
 ): Promise<Uint8Array<ArrayBuffer>> {
-  if (key.byteLength !== SEED_SIZE) {
-    throw new Error('Invalid key length');
+  if (epoch >= MAX_KEY_CHAIN_LENGTH || chain.byteLength !== SEED_SIZE * (epoch + 1)) {
+    throw new Error('Invalid key chain length');
   }
   const info = keyWrapInfo(accountId, epoch, recipientPublicKey, sender.publicKeyBytes);
-  const plain = frame(u32be(epoch), key);
+  const plain = frame(u32be(epoch), chain);
   try {
     return await hpkeAuthSeal(plain, recipientPublicKey, sender, info, info);
   } finally {
@@ -112,14 +113,17 @@ export async function openKeyWrap(
   recipient: WrapKeys,
   senderPublicKey: Uint8Array
 ): Promise<Uint8Array<ArrayBuffer>> {
+  if (epoch >= MAX_KEY_CHAIN_LENGTH) {
+    throw new Error('Invalid key wrap');
+  }
   const info = keyWrapInfo(accountId, epoch, recipient.publicKeyBytes, senderPublicKey);
   const plain = await hpkeAuthOpen(wrapped, recipient.privateKey, recipient.publicKeyBytes, senderPublicKey, info, info);
   try {
-    const [number, key] = unframe(plain, [EPOCH_FIELD_SIZE, SEED_SIZE]);
+    const [number, chain] = unframe(plain, [EPOCH_FIELD_SIZE, SEED_SIZE * (epoch + 1)]);
     if (readU32be(number, 0) !== epoch) {
       throw new Error('Invalid key wrap');
     }
-    return key.slice();
+    return chain.slice();
   } finally {
     plain.fill(0);
   }

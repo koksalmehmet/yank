@@ -13,10 +13,10 @@ import {
 } from '../crypto/key-rotation';
 import { x25519PublicFromPrivate } from '../crypto/primitives';
 import { AccountKeys, MAX_KEY_CHAIN_LENGTH, SEED_SIZE, deriveAccountKeys } from '../crypto/protocol';
-import { DeviceEntry, DeviceList, RotationWrap } from '../models/sync.models';
+import { DeviceEntry, DeviceList, DeviceWrapSender, RotationWrap } from '../models/sync.models';
 import { ActiveSession, AuthService } from './auth.service';
 import { GrantService } from './grant.service';
-import { KeyChainCollector, KeyChainGapError } from './key-chain-collector.service';
+import { KeyChainCollector } from './key-chain-collector.service';
 import { AccountAuth, SyncApiService } from './sync-api.service';
 import { WrapKeyService } from './wrap-key.service';
 
@@ -144,16 +144,7 @@ export class KeyRotationService {
   /** Takes the wrap of the next key epoch that another device made for this browser. */
   private async collectWrap(signed: Signed): Promise<void> {
     const { headers, session } = signed;
-    let chain: Uint8Array<ArrayBuffer> | null;
-    try {
-      chain = await this.collector.collect(headers, session.keys);
-    } catch (err) {
-      if (err instanceof KeyChainGapError) {
-        await this.auth.signOut(false, false, true, true, err.message);
-        return;
-      }
-      throw err;
-    }
+    const chain = await this.collector.collect(headers, session.keys);
     if (!chain) {
       return;
     }
@@ -179,7 +170,7 @@ export class KeyRotationService {
       throw new Error('The account key has changed too many times. Use Change account key in a Yank app.');
     }
     const own = list.devices.find((device) => device.current);
-    if (!own?.mac) {
+    if (!own) {
       throw new Error('This browser is not ready to change the key. Try again.');
     }
     if (own.id === removedId) {
@@ -189,14 +180,13 @@ export class KeyRotationService {
       throw new Error('That device is already gone.');
     }
     const epoch = keys.epoch + 1;
-    const newSeed = randomBytes(SEED_SIZE);
-    const chain = concatBytes(keys.chain, newSeed);
+    const chain = concatBytes(keys.chain, randomBytes(SEED_SIZE));
     const next = await deriveAccountKeys(chain);
     const ownThumbprint = await this.grants.deviceKeyThumbprint(headers.serverOrigin);
-    const sender = {
+    const sender: DeviceWrapSender = {
       thumbprint: base64UrlEncode(ownThumbprint),
       wrapKey: base64UrlEncode(pair.publicKeyBytes),
-      mac: own.mac,
+      macs: await this.senderMacs(keys, epoch, ownThumbprint, pair.publicKeyBytes, own),
       name: own.name,
       kind: deviceKind(own),
     };
@@ -219,8 +209,8 @@ export class KeyRotationService {
         wraps.push({ ...target, wrapped: '' });
         continue;
       }
-      const wrapped = await sealKeyWrap(newSeed, epoch, next.accountId, entry.wrapKey, pair);
-      wraps.push({ ...target, sender, wrapped: base64UrlEncode(wrapped) });
+      const wrapped = await sealKeyWrap(chain, epoch, next.accountId, entry.wrapKey, pair);
+      wraps.push({ ...target, wrapped: base64UrlEncode(wrapped) });
     }
     // Nobody knows this recovery key. It replaces the old one, which the removed device may hold, until a Yank app makes a new one.
     const recovery = await deriveRecoveryKeys(randomBytes(SEED_SIZE));
@@ -230,6 +220,7 @@ export class KeyRotationService {
         to: epoch,
         remove: removedId,
         authority: base64UrlEncode(await x25519PublicFromPrivate(next.authorityKey)),
+        sender,
         recovery: {
           handle: base64UrlEncode(recovery.handle),
           key: base64UrlEncode(await recoveryAuthorityPublicKey(recovery)),
@@ -239,7 +230,6 @@ export class KeyRotationService {
         drop: dropped.map((device) => device.id),
       });
     } finally {
-      newSeed.fill(0);
       recovery.wrapKey.fill(0);
       recovery.authorityKey.fill(0);
     }
@@ -247,12 +237,37 @@ export class KeyRotationService {
     return { devicesToAddAgain: dropped.map((device) => device.name), passkeyUpdated };
   }
 
-  /** The device's thumbprint and wrap key, when its mac is valid under the current data key and it has collected the last wrap. */
+  /** This device's mac under the data key of each epoch before `epoch`, so a device that missed rotations can still vouch for it. */
+  private async senderMacs(
+    keys: AccountKeys,
+    epoch: number,
+    thumbprint: Uint8Array,
+    wrapKey: Uint8Array,
+    own: DeviceEntry
+  ): Promise<string[]> {
+    const macs: string[] = [];
+    for (let index = 0; index < epoch; index++) {
+      const earlier = await deriveAccountKeys(keys.chain.slice(0, SEED_SIZE * (index + 1)));
+      try {
+        const mac = await deviceMac(earlier.dataKey, earlier.accountId, thumbprint, wrapKey, own.name, own.kind);
+        macs.push(base64UrlEncode(mac));
+      } finally {
+        earlier.chain.fill(0);
+        earlier.authorityKey.fill(0);
+        for (const dataKey of earlier.dataKeys) {
+          dataKey.fill(0);
+        }
+      }
+    }
+    return macs;
+  }
+
+  /** The device's thumbprint and wrap key, when its mac is valid under the current data key. */
   private async verifiedEntry(
     device: DeviceEntry,
     keys: AccountKeys
   ): Promise<{ readonly thumbprint: Uint8Array<ArrayBuffer>; readonly wrapKey: Uint8Array<ArrayBuffer> } | null> {
-    if (device.wrapPending || !device.thumbprint || !device.wrapKey || !device.mac) {
+    if (!device.thumbprint || !device.wrapKey || !device.mac) {
       return null;
     }
     const thumbprint = base64UrlDecode(device.thumbprint);
