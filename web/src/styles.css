@@ -1815,3 +1815,71 @@ textarea.clip-textarea::placeholder {
     scroll-behavior: auto !important;
   }
 }
+
+.form {
+  margin-top: var(--s5);
+  border-top: 0.5px solid var(--line);
+}
+
+.fr {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  min-height: 48px;
+  border-bottom: 0.5px solid var(--line);
+  font-size: var(--t-body);
+}
+
+.fr .l {
+  flex: 1;
+  min-width: 0;
+}
+
+.fr-value {
+  color: var(--text-2);
+}
+
+.fr-error {
+  margin: var(--s2) 0 0;
+}
+
+.switch {
+  position: relative;
+  flex: none;
+  width: 32px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--fill-2);
+  cursor: pointer;
+}
+
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+}
+
+.switch[aria-checked="true"] {
+  background: var(--accent);
+}
+
+.switch[aria-checked="true"]::after {
+  left: 16px;
+}
+
+.switch:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+yank-inbox-switch {
+  display: block;
+}
