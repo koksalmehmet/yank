@@ -122,12 +122,7 @@ enum SyncUiMessage {
         deleted: usize,
         snippets_changed: bool,
         inbox: usize,
-        pending_issues: usize,
         unopenable_inbox: usize,
-    },
-    Status {
-        generation: u64,
-        text: String,
     },
     Devices {
         generation: u64,
@@ -150,7 +145,6 @@ enum SyncUiMessage {
     },
     AccountHeld {
         generation: u64,
-        text: String,
         kind: String,
     },
     SetupFinished {
@@ -177,7 +171,6 @@ struct EnrollSuccess {
     persistence: SyncPersistence,
     start_worker: bool,
     hold: Option<String>,
-    status: Option<String>,
 }
 
 struct EnrollFailure {
@@ -195,10 +188,7 @@ enum PassAction {
 }
 
 enum PassOutcome {
-    Retired {
-        kind: String,
-        text: String,
-    },
+    Retired { kind: String },
     Oidc(String),
     Pause,
 }
@@ -229,7 +219,6 @@ pub struct AppContext {
     pub runtime: Arc<tokio::runtime::Runtime>,
     pub sync_session: Rc<RefCell<Option<SyncSession>>>,
     pub sync_persistence: Rc<RefCell<Option<SyncPersistence>>>,
-    pub sync_status: Rc<RefCell<String>>,
     server_devices: Rc<RefCell<Option<(ServerDeviceList, ServerInfo)>>>,
     unsaved_recovery: Rc<RefCell<Option<String>>>,
     /// The requests that set up or replace recovery data. While one is in flight, or a device list was fetched
@@ -739,7 +728,6 @@ impl AppContext {
         }
         *self.sync_session.borrow_mut() = None;
         *self.sync_persistence.borrow_mut() = None;
-        *self.sync_status.borrow_mut() = "Off".to_string();
         let removed_account = old_account.clone().unwrap_or_default();
         let epoch = secret_store::begin_account_removal(&removed_account);
         let headers_epoch = secret_store::begin_headers_removal();
@@ -950,9 +938,6 @@ impl AppContext {
                     this.update_settings(|s| {
                         s.sync_stopped = kind;
                     });
-                }
-                if let Some(text) = success.status {
-                    *this.sync_status.borrow_mut() = text;
                 }
                 if let Some(cb) = cb_opt.take() {
                     cb(Ok((success.recovery, success.persistence)));
@@ -1588,13 +1573,6 @@ impl AppContext {
         }
 
         let generation = self.sync_generation.fetch_add(1, Ordering::SeqCst) + 1;
-        *self.sync_status.borrow_mut() = match &persistence {
-            SyncPersistence::Durable => "Connected".to_string(),
-            SyncPersistence::SessionOnly(_) => {
-                "Connected (session only — keyring unavailable)".to_string()
-            }
-        };
-
         let db_path = database_path();
         let tx = self.sync_ui_tx.clone();
         let wake = Arc::new(tokio::sync::Notify::new());
@@ -1607,20 +1585,6 @@ impl AppContext {
         });
 
         *self.sync_worker.borrow_mut() = Some(SyncWorkerHandle { handle, wake });
-    }
-
-    fn format_synced_status(&self, pending_issues: usize) -> String {
-        let base = if pending_issues == 0 {
-            "Synced".to_string()
-        } else {
-            format!("Synced ({pending_issues} pending retry)")
-        };
-        match self.sync_persistence.borrow().as_ref() {
-            Some(SyncPersistence::SessionOnly(_)) => {
-                format!("{base} · session only (keyring unavailable)")
-            }
-            _ => base,
-        }
     }
 
     /// Saves text under a name and an optional keyword. Without a prefill the dialog asks for the text too.
@@ -1786,13 +1750,6 @@ fn persistence_of_stored_seed(
     }
 }
 
-fn held_status_text(stopped: &str) -> Option<String> {
-    match stopped {
-        ACCOUNT_GONE => Some("This account is gone. Pair again to continue.".to_string()),
-        _ => None,
-    }
-}
-
 fn pass_outcome(err: &SyncError) -> Option<PassOutcome> {
     let SyncError::Api(api) = err else {
         return None;
@@ -1800,7 +1757,6 @@ fn pass_outcome(err: &SyncError) -> Option<PassOutcome> {
     if api.stops_account() {
         return Some(PassOutcome::Retired {
             kind: ACCOUNT_GONE.to_string(),
-            text: err.to_string(),
         });
     }
     if api.requires_separate_sign_in() {
@@ -1818,16 +1774,13 @@ fn report_pass_end(
     err: &SyncError,
 ) -> PassAction {
     match pass_outcome(err) {
-        Some(PassOutcome::Retired { kind, text }) => {
-            let _ = tx.send(SyncUiMessage::AccountHeld {
-                generation,
-                text,
-                kind,
-            });
+        Some(PassOutcome::Retired { kind }) => {
+            eprintln!("yank: the server ended this account: {err}");
+            let _ = tx.send(SyncUiMessage::AccountHeld { generation, kind });
             PassAction::Return
         }
         Some(PassOutcome::Oidc(text)) => {
-            let _ = tx.send(SyncUiMessage::Status { generation, text });
+            eprintln!("yank: sync needs a separate sign-in: {text}");
             PassAction::Return
         }
         Some(PassOutcome::Pause) => PassAction::Pause,
@@ -2024,25 +1977,25 @@ async fn run_enroll(
             Err(err) => {
                 session.pending_setup = true;
                 match pass_outcome(&err) {
-                    Some(PassOutcome::Retired { kind, text }) => {
+                    Some(PassOutcome::Retired { kind }) => {
+                        eprintln!("yank: the server ended this account during setup: {err}");
                         let _ = tx.send(EnrollNote::Done(Ok(EnrollSuccess {
                             session,
                             recovery,
                             persistence,
                             start_worker: false,
                             hold: Some(kind),
-                            status: Some(text),
                         })));
                         return;
                     }
                     Some(PassOutcome::Oidc(text)) => {
+                        eprintln!("yank: sync needs a separate sign-in: {text}");
                         let _ = tx.send(EnrollNote::Done(Ok(EnrollSuccess {
                             session,
                             recovery,
                             persistence,
                             start_worker: false,
                             hold: None,
-                            status: Some(text),
                         })));
                         return;
                     }
@@ -2059,7 +2012,6 @@ async fn run_enroll(
         persistence,
         start_worker: true,
         hold: None,
-        status: None,
     })));
 }
 
@@ -2097,10 +2049,6 @@ async fn run_sync_worker(
                         return;
                     }
                     eprintln!("yank: account setup still pending: {err}");
-                    let _ = tx.send(SyncUiMessage::Status {
-                        generation: my_gen,
-                        text: format!("Reconnecting ({err})"),
-                    });
                     tokio::select! {
                         _ = tokio::time::sleep(Duration::from_secs(SYNC_RECONNECT_BACKOFF_SECONDS)) => {}
                         _ = wake.notified() => {}
@@ -2161,10 +2109,6 @@ async fn run_sync_worker(
             Ok(store) => store.get_sync_bookmark(&scope),
             Err(err) => {
                 eprintln!("yank: failed to read sync bookmark: {err}");
-                let _ = tx.send(SyncUiMessage::Status {
-                    generation: my_gen,
-                    text: format!("Sync paused (database error: {err})"),
-                });
                 tokio::select! {
                     _ = tokio::time::sleep(Duration::from_secs(SYNC_RECONNECT_BACKOFF_SECONDS)) => {}
                     _ = wake.notified() => {}
@@ -2191,7 +2135,6 @@ async fn run_sync_worker(
         let mut total_deleted = 0usize;
         let mut snippets_changed = false;
         let mut total_inbox = 0usize;
-        let mut inbox_issues = 0usize;
         let mut unopenable_inbox = 0usize;
         let mut more = false;
 
@@ -2203,7 +2146,6 @@ async fn run_sync_worker(
                     }
                     more = outcome.more;
                     total_inbox += outcome.inbox_arrivals;
-                    inbox_issues += outcome.inbox_issues;
                     unopenable_inbox += outcome.inbox_needs_device;
                     snippets_changed |= !outcome.snippets.is_empty();
                     let devices: Vec<(String, String, String, u64)> = outcome
@@ -2240,10 +2182,6 @@ async fn run_sync_worker(
                         }
                         Err(err) => {
                             eprintln!("yank: failed to commit pulled sync batch: {err}");
-                            let _ = tx.send(SyncUiMessage::Status {
-                                generation: my_gen,
-                                text: format!("Sync paused (database error: {err})"),
-                            });
                             tokio::select! {
                                 _ = tokio::time::sleep(Duration::from_secs(SYNC_RECONNECT_BACKOFF_SECONDS)) => {}
                                 _ = wake.notified() => {}
@@ -2257,10 +2195,7 @@ async fn run_sync_worker(
                     if report_pass_end(&tx, my_gen, &err) == PassAction::Return {
                         return;
                     }
-                    let _ = tx.send(SyncUiMessage::Status {
-                        generation: my_gen,
-                        text: format!("Reconnecting ({err})"),
-                    });
+                    eprintln!("yank: could not pull changes, trying again: {err}");
                     tokio::select! {
                         _ = tokio::time::sleep(Duration::from_secs(SYNC_RECONNECT_BACKOFF_SECONDS)) => {}
                         _ = wake.notified() => {}
@@ -2318,10 +2253,7 @@ async fn run_sync_worker(
                 Err(err) => match report_pass_end(&tx, my_gen, &err) {
                     PassAction::Return => return,
                     PassAction::Pause => {
-                        let _ = tx.send(SyncUiMessage::Status {
-                            generation: my_gen,
-                            text: format!("Reconnecting ({err})"),
-                        });
+                        eprintln!("yank: sync paused, trying again: {err}");
                         halt = true;
                     }
                     PassAction::Continue => {}
@@ -2356,10 +2288,6 @@ async fn run_sync_worker(
                     match report_pass_end(&tx, my_gen, &err) {
                         PassAction::Return => return,
                         PassAction::Pause => {
-                            let _ = tx.send(SyncUiMessage::Status {
-                                generation: my_gen,
-                                text: format!("Reconnecting ({err})"),
-                            });
                             halt = true;
                             break;
                         }
@@ -2393,10 +2321,6 @@ async fn run_sync_worker(
                     match report_pass_end(&tx, my_gen, &err) {
                         PassAction::Return => return,
                         PassAction::Pause => {
-                            let _ = tx.send(SyncUiMessage::Status {
-                                generation: my_gen,
-                                text: format!("Reconnecting ({err})"),
-                            });
                             halt = true;
                             break;
                         }
@@ -2429,11 +2353,6 @@ async fn run_sync_worker(
             continue;
         }
 
-        let retry_count = Storage::open(&db_path)
-            .map(|s| s.count_sync_retries(&scope))
-            .unwrap_or(0);
-        let pending_issues = retry_count + inbox_issues + upload_errors;
-
         let recovery_generation = recovery.generation();
         match session.list_devices().await {
             Ok(list) => {
@@ -2453,7 +2372,6 @@ async fn run_sync_worker(
             deleted: total_deleted,
             snippets_changed,
             inbox: total_inbox,
-            pending_issues,
             unopenable_inbox,
         });
 
@@ -2562,7 +2480,6 @@ pub fn run_application() -> glib::ExitCode {
             runtime: runtime.clone(),
             sync_session: Rc::new(RefCell::new(None)),
             sync_persistence: Rc::new(RefCell::new(None)),
-            sync_status: Rc::new(RefCell::new("Off".to_string())),
             server_devices: Rc::new(RefCell::new(None)),
             unsaved_recovery: Rc::new(RefCell::new(None)),
             recovery_requests: Arc::new(RecoveryActivity::default()),
@@ -2609,8 +2526,7 @@ pub fn run_application() -> glib::ExitCode {
         {
             let s = settings.borrow().clone();
             if s.pending_account_creation {
-                *ctx.sync_status.borrow_mut() =
-                    "Account creation did not finish. Try again to continue.".to_string();
+                eprintln!("yank: account creation did not finish; connect again to continue");
             } else if matches!(s.sync_mode, SyncMode::SelfHosted)
                 && !s.sync_server_address.is_empty()
                 && !s.sync_account_id_hex.is_empty()
@@ -2628,8 +2544,7 @@ pub fn run_application() -> glib::ExitCode {
                 let dev_id = s.device_id();
                 let dev_name = s.device_name;
                 let pending_setup = s.pending_setup;
-                let start_worker = held_status_text(&s.sync_stopped).is_none();
-                let held_text = held_status_text(&s.sync_stopped);
+                let start_worker = s.sync_stopped != ACCOUNT_GONE;
                 glib::timeout_add_local(Duration::from_millis(80), move || match seed_rx.try_recv() {
                     Ok(Ok(Some(seed))) => {
                         match SyncSession::from_chain(&norm_addr, &seed, dev_id, dev_name.clone()) {
@@ -2643,31 +2558,23 @@ pub fn run_application() -> glib::ExitCode {
                                         SyncPersistence::Durable,
                                         false,
                                     );
-                                    if let Some(text) = held_text.clone() {
-                                        *ctx_seed.sync_status.borrow_mut() = text;
-                                    }
                                 }
                             }
                             Ok(_) => {
-                                *ctx_seed.sync_status.borrow_mut() =
-                                    "Reconnect required — stored key does not match account"
-                                        .to_string();
+                                eprintln!("yank: reconnect required, the stored key does not match the account");
                             }
                             Err(err) => {
-                                *ctx_seed.sync_status.borrow_mut() =
-                                    format!("Reconnect required ({err})");
+                                eprintln!("yank: reconnect required: {err}");
                             }
                         }
                         glib::ControlFlow::Break
                     }
                     Ok(Ok(None)) => {
-                        *ctx_seed.sync_status.borrow_mut() =
-                            "Reconnect required — saved account key not found".to_string();
+                        eprintln!("yank: reconnect required, the saved account key was not found");
                         glib::ControlFlow::Break
                     }
                     Ok(Err(err)) => {
-                        *ctx_seed.sync_status.borrow_mut() =
-                            format!("Keyring unavailable — sign in again ({err})");
+                        eprintln!("yank: the keyring is unavailable, sign in again: {err}");
                         glib::ControlFlow::Break
                     }
                     Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {
@@ -2720,14 +2627,11 @@ pub fn run_application() -> glib::ExitCode {
                             deleted,
                             snippets_changed,
                             inbox,
-                            pending_issues,
                             unopenable_inbox,
                         } => {
                             if generation != current_gen || !ctx_s.has_active_sync() {
                                 continue;
                             }
-                            *ctx_s.sync_status.borrow_mut() =
-                                ctx_s.format_synced_status(pending_issues);
                             ctx_s.adopt_synced_retention();
                             if updated > 0 || deleted > 0 || inbox > 0 || snippets_changed {
                                 ctx_s.schedule_next_prune();
@@ -2748,12 +2652,6 @@ pub fn run_application() -> glib::ExitCode {
                                 };
                                 ctx_s.toast_active_window(&notice);
                             }
-                        }
-                        SyncUiMessage::Status { generation, text } => {
-                            if generation != current_gen || !ctx_s.has_active_sync() {
-                                continue;
-                            }
-                            *ctx_s.sync_status.borrow_mut() = text;
                         }
                         SyncUiMessage::Devices {
                             generation,
@@ -2800,21 +2698,15 @@ pub fn run_application() -> glib::ExitCode {
                             if generation != current_gen || !ctx_s.has_active_sync() {
                                 continue;
                             }
-                            *ctx_s.sync_status.borrow_mut() = message.clone();
                             ctx_s.toast_active_window(&message);
                         }
-                        SyncUiMessage::AccountHeld {
-                            generation,
-                            text,
-                            kind,
-                        } => {
+                        SyncUiMessage::AccountHeld { generation, kind } => {
                             if generation != current_gen || !ctx_s.has_active_sync() {
                                 continue;
                             }
                             ctx_s.update_settings(|s| {
                                 s.sync_stopped = kind;
                             });
-                            *ctx_s.sync_status.borrow_mut() = text;
                         }
                         SyncUiMessage::SetupFinished { generation } => {
                             if generation != current_gen || !ctx_s.has_active_sync() {

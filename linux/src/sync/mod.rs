@@ -183,7 +183,6 @@ pub struct SyncPullOutcome {
     pub devices: Vec<SyncedDevice>,
     pub failed_retries: Vec<SyncRetryRecord>,
     pub inbox_arrivals: usize,
-    pub inbox_issues: usize,
     pub inbox_needs_device: usize,
     pub next_bookmark: u64,
     pub more: bool,
@@ -1615,13 +1614,11 @@ impl SyncSession {
             .get_changes(&self.keys, after, capped_wait)
             .await?;
         let mut inbox_arrivals = 0usize;
-        let mut inbox_issues = 0usize;
         let mut inbox_needs_device = 0usize;
         if page.inbox > 0 {
             match self.import_inbox().await {
-                Ok((imported, skipped, needs_device)) => {
+                Ok((imported, _, needs_device)) => {
                     inbox_arrivals = imported;
-                    inbox_issues = skipped;
                     inbox_needs_device = needs_device;
                     if imported > 0 {
                         page = self.client.get_changes(&self.keys, after, 0).await?;
@@ -1630,7 +1627,6 @@ impl SyncSession {
                 Err(err) if is_fatal_inbox_error(&err) => return Err(err),
                 Err(err) => {
                     eprintln!("yank: inbox import deferred: {err}");
-                    inbox_issues = 1;
                 }
             }
         }
@@ -1693,7 +1689,6 @@ impl SyncSession {
             devices,
             failed_retries,
             inbox_arrivals,
-            inbox_issues,
             inbox_needs_device,
             next_bookmark: page.next,
             more: page.more,

@@ -1640,17 +1640,6 @@ impl Storage {
         Ok(out)
     }
 
-    pub fn count_sync_retries(&self, scope: &str) -> usize {
-        self.conn
-            .query_row(
-                "SELECT COUNT(*) FROM sync_retries WHERE account_scope = ?1",
-                params![scope],
-                |row| row.get::<_, i64>(0),
-            )
-            .unwrap_or(0)
-            .max(0) as usize
-    }
-
     pub fn get_claimed_pairing_offer(
         &self,
         pairing_id_hex: &str,
