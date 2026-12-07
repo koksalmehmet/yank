@@ -289,6 +289,26 @@ public struct SavedRecord: Equatable, Sendable, Identifiable {
         return merged
     }
 
+    /// This record's local changes laid over a newer remote record, after the account's records were replaced.
+    /// `changes` names the fields (by their keys) that changed here and the server has not seen.
+    public func rebasing(onto remote: Self, changes: Set<String>) -> Self {
+        let key = SavedField.deleted.rawValue
+        guard let mine = fields[key], let theirs = remote.fields[key] else { return remote }
+        if mine != theirs {
+            let wins = mine.changedAt > theirs.changedAt
+                || (mine.changedAt == theirs.changedAt && mine.value == .boolean(true))
+            return changes.contains(key) && wins ? self : remote
+        }
+        guard !isDeleted else { return remote }
+        var copy = remote
+        for name in changes where name != key {
+            guard let field = fields[name] else { continue }
+            if let other = remote.fields[name], field.changedAt < other.changedAt { continue }
+            copy.fields[name] = field
+        }
+        return copy
+    }
+
     // MARK: Reading
 
     private func field(_ field: SavedField) -> ItemJSON? {
