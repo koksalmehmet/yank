@@ -42,8 +42,9 @@ enum LauncherLayout {
     static let fullTextLineSpacing: CGFloat = 5
     static let queryTokenMaxWidth: CGFloat = 220
     static let selectionPillOpeningScale: CGFloat = 0.9
-    static let actionWidth: CGFloat = 300
-    static let actionHeight: CGFloat = 30
+    static let actionWidth: CGFloat = 248
+    static let actionHeight: CGFloat = 26
+    static let actionRadius: CGFloat = 5
     static let actionFieldHeight: CGFloat = 32
     static let actionVisibleLimit = 10
     static let coordinateSpace = "Launcher"
@@ -950,8 +951,8 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
             return
         }
         cancelAction()
-        if model.needsWritingAISetup, needsWritingAI(action, for: item) {
-            chooseWritingAI { [weak self] in self?.run(action, for: item) }
+        if model.needsWritingAISetup, let name = writingAIName(action, for: item) {
+            chooseWritingAI(for: name) { [weak self] in self?.run(action, for: item) }
             return
         }
         if case let .selectionCommand(command) = item.content {
@@ -1194,22 +1195,27 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
         return true
     }
 
-    private func needsWritingAI(_ action: LauncherCommand.Action, for item: LauncherItem) -> Bool {
-        if case let .selectionCommand(command) = item.content { return command == .fix || command == .changeTone }
-        guard action == .run, case let .builtIn(command, _) = item.content else {
-            return false
+    private func writingAIName(_ action: LauncherCommand.Action, for item: LauncherItem) -> String? {
+        if case let .selectionCommand(command) = item.content {
+            return command == .fix ? "Fix writing" : command == .changeTone ? "Change tone" : nil
         }
-        return command == .fixWriting || command == .changeTone
+        guard action == .run, case let .builtIn(command, _) = item.content else { return nil }
+        return command == .fixWriting ? "Fix writing" : command == .changeTone ? "Change tone" : nil
     }
 
-    private func chooseWritingAI(onReady: @escaping @MainActor () -> Void) {
+    private func chooseWritingAI(for name: String, onReady: @escaping @MainActor () -> Void) {
         guard let window, window.attachedSheet == nil else { return }
+        let onDevice = LauncherAISettings.Provider.onDevice
+        let own = LauncherAISettings.Provider.ownService
+        let unavailable = MacLauncherAI.unavailableReason
         let alert = NSAlert()
-        alert.messageText = "Choose AI for writing"
-        if let unavailable = MacLauncherAI.unavailableReason { alert.informativeText = unavailable }
-        let local = alert.addButton(withTitle: LauncherAISettings.Provider.onDevice.title)
-        local.isEnabled = MacLauncherAI.unavailableReason == nil
-        alert.addButton(withTitle: LauncherAISettings.Provider.ownService.title)
+        alert.messageText = "\(name) needs a model"
+        alert.informativeText = [
+            unavailable ?? "\(onDevice.title): On this Mac. Text never leaves it.",
+            "\(own.title): OpenAI-compatible address and key."
+        ].joined(separator: "\n")
+        alert.addButton(withTitle: "Use \(onDevice.title)").isEnabled = unavailable == nil
+        alert.addButton(withTitle: own.title)
         alert.addButton(withTitle: "Not now").keyEquivalent = "\u{1b}"
         let request = presentation
         alert.beginSheetModal(for: window) { [weak self] choice in

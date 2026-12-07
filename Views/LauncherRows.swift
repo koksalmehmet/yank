@@ -457,15 +457,18 @@ struct LauncherActionsPopover: View {
                     .accessibilityHidden(true)
                 Text(action.title).lineLimit(1)
                 Spacer(minLength: 0)
-                if !keys.isEmpty { LauncherKeycaps(keys: keys) }
+                if !keys.isEmpty {
+                    Text(keys.joined())
+                        .font(.system(size: TypeScale.caption))
+                        .foregroundStyle(selected ? Color.yankAmberInk : Color.secondary)
+                }
             }
             .padding(.horizontal, Space.md)
             .frame(height: LauncherLayout.actionHeight)
-            .foregroundStyle(destructive ? Color.yankDanger : Color.primary)
+            .foregroundStyle(selected ? Color.yankAmberInk : Color.primary)
             .background {
                 if selected {
-                    RoundedRectangle(cornerRadius: Radius.sm)
-                        .fill(AppTheme.active.color.opacity(LauncherLayout.selectionOpacity))
+                    RoundedRectangle(cornerRadius: LauncherLayout.actionRadius).fill(Color.yankAmber)
                 }
             }
             .contentShape(Rectangle())
@@ -655,6 +658,11 @@ struct LauncherPlanCard: View {
                     problem(message)
                 }
             case .review, .running, .failed, .cancelled:
+                if case .review = plan.phase {
+                    Text("Plan")
+                        .font(.system(size: TypeScale.body, weight: .semibold))
+                        .accessibilityAddTraits(.isHeader)
+                }
                 ForEach(Array(plan.steps.enumerated()), id: \.offset) { index, step in
                     row(step, at: index)
                         .id(index)
@@ -739,11 +747,10 @@ struct LauncherPlanCard: View {
             Image(systemName: "exclamationmark.circle.fill")
                 .foregroundStyle(Color.yankDanger)
                 .accessibilityLabel("Failed")
-        case .review where stepNeedsApproval(step):
-            Label("Needs OK", systemImage: "exclamationmark.circle")
-                .labelStyle(.titleAndIcon)
-                .font(.system(size: TypeScale.control, weight: .semibold))
-                .foregroundStyle(AppTheme.amber.foreground)
+        case .review:
+            Text(plan.isAgentApproval ? (stepNeedsApproval(step) ? "Needs OK" : "Reads") : step.action.effect.tag)
+                .font(.system(size: TypeScale.control))
+                .foregroundStyle(Color.yankTextTertiarySelected)
         default:
             EmptyView()
         }
@@ -759,10 +766,10 @@ struct LauncherPlanCard: View {
         HStack(spacing: Space.md) {
             switch plan.phase {
             case .planning, .invalid, .review:
-                Button(plan.isAgentApproval ? "Decline" : "Back", action: onBack).focused($focus, equals: .back)
+                Button(plan.isAgentApproval ? "Decline" : "Cancel", action: onBack).focused($focus, equals: .back)
                 Spacer(minLength: 0)
                 if case .review = plan.phase {
-                    Button(requiresApproval ? "Allow and run" : "Run", action: onRun)
+                    Button(plan.isAgentApproval && requiresApproval ? "Allow and run" : "Run", action: onRun)
                         .buttonStyle(.borderedProminent)
                         .tint(AppTheme.active.color)
                         .foregroundStyle(AppTheme.active.onAccent)
@@ -849,6 +856,16 @@ struct LauncherPlanCard: View {
         .controlSize(.small)
         .frame(height: LauncherLayout.footerHeight)
         .padding(.horizontal, Space.xl)
+    }
+}
+
+private extension YankActionEffect {
+    var tag: String {
+        switch self {
+        case .reads: "Reads"
+        case .changes: "Changes files"
+        case .sends: "Sends"
+        }
     }
 }
 
