@@ -472,8 +472,8 @@ struct IOSSyncSettingsPage: View {
     private func serverDeviceDetail(_ device: SyncServerDevice) -> String {
         if device.current { return thisDeviceDetail }
         guard device.isUnreachable() else { return Self.upToDate }
-        guard let lastSeen = device.lastSeen else { return "Can’t reach it" }
-        return "Can’t reach it since \(lastSeen.formatted(.dateTime.day().month(.abbreviated)))"
+        let since = device.lastSeen ?? Date(timeIntervalSince1970: TimeInterval(device.createdAt))
+        return "Can’t reach it since \(since.formatted(.dateTime.day().month(.abbreviated)))"
     }
 
     /// Apple devices on this Apple Account that are not already listed as server devices.
