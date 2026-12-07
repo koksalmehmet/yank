@@ -1136,7 +1136,7 @@ object SyncCrypto {
         if (key.size != SEED_LENGTH) throw SyncCryptoException("Invalid key length")
         val info = keyWrapInfo(accountId, epoch, recipient, sender.publicKey)
         return hpkeAuthSeal(
-            plaintext = concat(u32be(epoch), key),
+            plaintext = frame(u32be(epoch), key),
             recipientPublicKey = recipient,
             senderPrivateKey = sender.privateKey,
             info = info,
@@ -1153,10 +1153,9 @@ object SyncCrypto {
             info = info,
             aad = info,
         )
-        if (plain.size != EPOCH_LENGTH + SEED_LENGTH || readU32be(plain, 0) != epoch) {
-            throw SyncCryptoException("Invalid key wrap")
-        }
-        return plain.copyOfRange(EPOCH_LENGTH, plain.size)
+        val fields = unframe(plain, intArrayOf(EPOCH_LENGTH, SEED_LENGTH))
+        if (readU32be(fields[0], 0) != epoch) throw SyncCryptoException("Invalid key wrap")
+        return fields[1]
     }
 
     fun createPairingOffer(
