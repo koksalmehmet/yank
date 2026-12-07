@@ -257,7 +257,6 @@ targets:
       - Shared/YankWordmark.swift
       - Shared/Theme.swift
       - iOS/YankIOSDesignSystem.swift
-      - iOS/ClipSourceIconView.swift
       - iOS/AppGroupContainer.swift
       - iOS/KeyboardStatusView.swift
       - iOS/KeyboardViewController.swift
