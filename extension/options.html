@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<!-- SPDX-FileCopyrightText: 2026 koksalmehmet -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Yank: save from the browser</title>
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <main>
+      <h1>Save from the browser</h1>
+      <form id="form">
+        <label for="key">Send key</label>
+        <input id="key" type="password" autocomplete="off" spellcheck="false" required />
+        <p class="help">Make it in Devices on Yank for the web, under Save from the browser.</p>
+        <p id="status" role="status"></p>
+        <p id="error" role="alert"></p>
+        <div class="actions">
+          <button type="submit" id="save">Save</button>
+          <button type="button" id="remove" hidden>Remove key</button>
+        </div>
+      </form>
+    </main>
+    <script type="module" src="options.js"></script>
+  </body>
+</html>
