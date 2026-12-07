@@ -378,6 +378,10 @@ internal sealed partial class Host
         {
             ShowSettings();
         }
+        else if (id == HotkeyPastePlain)
+        {
+            Run("pastePlain");
+        }
     }
 
     public void OnTray(int message)
@@ -463,7 +467,7 @@ internal sealed partial class Host
         _awakeTimer?.Stop();
         Lock.Stop();
         Native.SetThreadExecutionState(Native.EsContinuous);
-        foreach (var id in new[] { HotkeyPanel, HotkeySettings })
+        foreach (var id in new[] { HotkeyPanel, HotkeySettings, HotkeyPastePlain })
         {
             Native.UnregisterHotKey(_hook.Handle, id);
         }
@@ -701,6 +705,15 @@ internal sealed partial class Host
                 break;
             case CommandCatalog.SequenceId:
                 PasteSequence();
+                break;
+            case "pastePlain":
+                PastePlainText();
+                break;
+            case "cleanLink":
+                CleanLinkOnClipboard();
+                break;
+            case "emptyClipboardSoon":
+                EmptyClipboardSoon();
                 break;
             case "grabText":
                 GrabText();
@@ -1752,7 +1765,14 @@ internal sealed partial class Host
 
     public void OnClipboard()
     {
-        if (Quitting || Environment.TickCount64 < _suppressUntil)
+        if (Quitting)
+        {
+            return;
+        }
+
+        // Every change counts, whether another app or Yank made it, so the clipboard is emptied after the chosen time.
+        ArmClipboardClear(AutoClearSeconds);
+        if (Environment.TickCount64 < _suppressUntil)
         {
             return;
         }
@@ -1891,6 +1911,7 @@ internal sealed partial class Host
                 if (!string.IsNullOrEmpty(text))
                 {
                     StoreText(source, text);
+                    CleanCopiedLink(text, sequence);
                 }
             }
         }
@@ -2980,6 +3001,11 @@ internal sealed partial class Host
         if (!TryRegister(HotkeySettings, HotkeyGesture.SettingsDefault))
         {
             Log.Write("Hotkey", new InvalidOperationException("Ctrl+, is already in use."));
+        }
+
+        if (!TryRegister(HotkeyPastePlain, HotkeyGesture.PastePlainDefault))
+        {
+            Log.Write("Hotkey", new InvalidOperationException(HotkeyGesture.PastePlainDefault.Text + " is already in use."));
         }
     }
 
