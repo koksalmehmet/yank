@@ -283,12 +283,12 @@ func (s *Server) setWrapKey(w http.ResponseWriter, r *http.Request, c caller) {
 		storeError(w, err)
 		return
 	}
-	if _, approved := a.deviceByThumb(c.grant.thumb); !approved && a.state.Gated {
+	if _, approved := a.deviceByThumb(c.grant.thumb); !approved && a.gateEnforced() {
 		fail(w, http.StatusForbidden, "forbidden")
 		return
 	}
 	// The device keeps the name and kind its approver vouched for, because the mac covers them.
-	entry := approval{Name: c.grant.name, Kind: c.grant.kind, Ref: input.Ref, WrapKey: key, Mac: tag}
+	entry := approval{ID: c.grant.id, Name: c.grant.name, Kind: c.grant.kind, Ref: input.Ref, WrapKey: key, Mac: tag}
 	if index, approved := a.deviceByThumb(c.grant.thumb); approved {
 		entry.Name, entry.Kind = a.state.Devices[index].Name, a.state.Devices[index].Kind
 		if a.state.Devices[index].Ref != "" {

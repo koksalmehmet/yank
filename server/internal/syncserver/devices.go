@@ -32,8 +32,10 @@ type approvedDevice struct {
 
 // approval is what an approving device says about the device it admits.
 type approval struct {
-	Name, Kind, Ref string
-	WrapKey, Mac    []byte
+	// ID is the id of a new entry. It is the id of the device's grant, so a device keeps one id from its first
+	// sign-in on. Empty for a device that has not signed in yet, which gets a fresh one.
+	ID, Name, Kind, Ref string
+	WrapKey, Mac        []byte
 }
 
 type approveDeviceRequest struct {
@@ -86,9 +88,16 @@ func (a *account) deviceByID(id string) (int, bool) {
 	return 0, false
 }
 
-// deviceApproved reports whether this key may sign in. An account that is not gated admits every key.
+// gateEnforced reports whether sign-in needs an approved key. The gate counts only once the account has
+// a recovery key of its own, so that an account whose only recovery key is its account key can still be
+// recovered from a new device.
+func (a *account) gateEnforced() bool {
+	return a.state.Gated && a.state.Recovery != nil
+}
+
+// deviceApproved reports whether this key may sign in. An account without an enforced gate admits every key.
 func (a *account) deviceApproved(thumb [32]byte) bool {
-	if !a.state.Gated {
+	if !a.gateEnforced() {
 		return true
 	}
 	_, ok := a.deviceByThumb(thumb)
@@ -114,12 +123,16 @@ func (a *account) approveLocked(thumb [32]byte, ap approval, now time.Time) erro
 	if len(state.Devices) >= maxGrants {
 		return errFull
 	}
-	id, err := freshID(func(id string) bool {
-		_, taken := a.deviceByID(id)
-		return taken
-	})
-	if err != nil {
-		return err
+	id := ap.ID
+	if _, taken := a.deviceByID(id); id == "" || taken {
+		fresh, err := freshID(func(id string) bool {
+			_, taken := a.deviceByID(id)
+			return taken
+		})
+		if err != nil {
+			return err
+		}
+		id = fresh
 	}
 	state.Devices = append(state.Devices, approvedDevice{ID: id, Thumb: thumb, Name: ap.Name, Kind: ap.Kind, ApprovedAt: now, Ref: ap.Ref, WrapKey: ap.WrapKey, Mac: ap.Mac})
 	return a.saveState(state)
@@ -135,7 +148,7 @@ func (a *account) gateLocked(now time.Time) error {
 		if _, ok := a.deviceByThumb(grant.thumb); ok {
 			continue
 		}
-		if err := a.approveLocked(grant.thumb, approval{Name: grant.name, Kind: grant.kind}, grant.created); err != nil {
+		if err := a.approveLocked(grant.thumb, approval{ID: grant.id, Name: grant.name, Kind: grant.kind}, grant.created); err != nil {
 			return err
 		}
 	}
@@ -221,7 +234,7 @@ func (s *Server) listDevices(w http.ResponseWriter, c caller) {
 		storeError(w, err)
 		return
 	}
-	page := deviceList{Gated: a.state.Gated, Epoch: a.state.Epoch, Recovery: a.state.Recovery != nil, Devices: []deviceView{}}
+	page := deviceList{Gated: a.gateEnforced(), Epoch: a.state.Epoch, Recovery: a.state.Recovery != nil, Devices: []deviceView{}}
 	listed := make(map[[32]byte]struct{}, len(a.state.Devices))
 	for _, device := range a.state.Devices {
 		listed[device.Thumb] = struct{}{}

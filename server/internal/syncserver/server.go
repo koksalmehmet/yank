@@ -32,7 +32,7 @@ var (
 )
 
 // serverFeatures names the draft 14 additions a client may rely on after reading /v1/info.
-var serverFeatures = []string{"pairing-2", "devices", "enrol-invites"}
+var serverFeatures = []string{"pairing-2", "devices", "enrol-invites", "key-rotation"}
 
 type Server struct {
 	cfg                Config
