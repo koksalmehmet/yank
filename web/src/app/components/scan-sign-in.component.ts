@@ -26,8 +26,11 @@ type ScanOutcome = 'paired' | 'expired' | 'stopped' | 'failed';
       } @else if (digits()) {
         <div class="confirm-block" role="status">
           <p class="confirm-code" [attr.aria-label]="'Number ' + spacedDigits()">{{ spacedDigits() }}</p>
-          <p class="confirm-caption">Confirm on your other device. It shows the same number.</p>
+          <p class="confirm-caption">
+            {{ confirmed() ? 'Waiting for your phone…' : 'Confirm on your phone. It shows the same number.' }}
+          </p>
         </div>
+        <button type="button" class="btn primary full" [disabled]="confirmed()" (click)="confirm()">They match</button>
         <button type="button" class="btn full" (click)="restart()">Cancel</button>
       } @else if (qr(); as code) {
         <yank-qr-image [code]="code" />
@@ -45,6 +48,8 @@ export class ScanSignInComponent implements OnInit, OnDestroy {
   private readonly router = inject(Router);
 
   readonly digits = signal<string | null>(null);
+  /** True once the person said the digits match; only then does the browser open the seed. */
+  readonly confirmed = signal(false);
   readonly error = signal<string | null>(null);
   readonly qr = signal<QrCode | null>(null);
 
@@ -64,6 +69,10 @@ export class ScanSignInComponent implements OnInit, OnDestroy {
     this.stop();
   }
 
+  confirm(): void {
+    this.confirmed.set(true);
+  }
+
   restart(): void {
     this.stop();
     this.begin();
@@ -72,6 +81,7 @@ export class ScanSignInComponent implements OnInit, OnDestroy {
   private begin(): void {
     this.error.set(null);
     this.digits.set(null);
+    this.confirmed.set(false);
     this.qr.set(null);
     const controller = new AbortController();
     this.abort = controller;
@@ -89,6 +99,7 @@ export class ScanSignInComponent implements OnInit, OnDestroy {
     let outcome: ScanOutcome = 'expired';
     while (outcome === 'expired' && !signal.aborted) {
       this.digits.set(null);
+      this.confirmed.set(false);
       outcome = await this.runOffer(signal);
     }
     if (outcome === 'paired') {
@@ -119,7 +130,7 @@ export class ScanSignInComponent implements OnInit, OnDestroy {
         return 'expired';
       }
       try {
-        const progress = await this.auth.pollPairing2(offer, signal);
+        const progress = await this.auth.pollPairing2(offer, this.confirmed(), signal);
         if (progress.state === 'paired') {
           return 'paired';
         }

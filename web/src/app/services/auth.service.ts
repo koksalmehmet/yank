@@ -669,7 +669,12 @@ export class AuthService {
     return { ...hello, serverOrigin };
   }
 
-  async pollPairing2(hello: BoundPairingHello, signal?: AbortSignal): Promise<PairingProgress> {
+  /**
+   * Reads what the other device has answered. The seed stays sealed until `confirmed` is true, which is only after the
+   * person compared the digits on this screen with the other device; without that, anyone who saw the code could sign
+   * this browser into their own account.
+   */
+  async pollPairing2(hello: BoundPairingHello, confirmed: boolean, signal?: AbortSignal): Promise<PairingProgress> {
     const messages = await this.fetchOpenPairing(hello, signal);
     const nowSeconds = Math.floor(Date.now() / 1000);
     let ack: PairingAck | null = null;
@@ -685,11 +690,11 @@ export class AuthService {
     if (ack === null) {
       return { state: 'waiting' };
     }
-    if (others.length === 0) {
-      return { state: 'check', digits: ack.digits };
-    }
-    if (others.length !== 1) {
+    if (others.length > 1) {
       throw new Error('Unexpected pairing response.');
+    }
+    if (others.length === 0 || !confirmed) {
+      return { state: 'check', digits: ack.digits };
     }
     const seed = await openPairingResponse(others[0], hello, nowSeconds, ack.hostPublicKey);
     await this.completePairing(hello.serverOrigin, seed, hello.requestHash);
