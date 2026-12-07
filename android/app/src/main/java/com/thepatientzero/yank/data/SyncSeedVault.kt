@@ -8,6 +8,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Log
 import com.thepatientzero.yank.sync.AccountKeys
+import com.thepatientzero.yank.sync.DeviceWrapKeys
 import com.thepatientzero.yank.sync.SyncCrypto
 import com.thepatientzero.yank.sync.SyncRequestHeader
 import com.thepatientzero.yank.sync.SyncRequestHeaders
@@ -37,6 +38,10 @@ data class StoredSyncConfig(
     val pendingDeviceRegistration: Boolean,
     val pendingRequestHashBase64: String?,
     val pendingClearHistoryAtMs: Long,
+    /** The recovery key the person has not yet confirmed saving, or null. It lives here and nowhere else. */
+    val pendingRecovery: ByteArray?,
+    /** The pending recovery key replaced an earlier one, because the account key changed. */
+    val recoveryKeyChanged: Boolean,
 ) {
     val accountIdHex: String get() = accountKeys.accountHeader
 }
@@ -108,14 +113,18 @@ class SyncSeedVault(context: Context) {
         val address = prefs.getString(KEY_SERVER_ADDRESS, null) ?: return null
         val sealedSeed = prefs.getString(KEY_SEALED_SEED, null) ?: return null
         val seed = unsealBytes(SyncCrypto.base64UrlDecode(sealedSeed))
-        if (seed.size != SyncCrypto.SEED_LENGTH) return null
+        if (!SyncCrypto.isKeyChainSize(seed.size)) return null
         val keys = SyncCrypto.deriveAccountKeys(seed)
+        val recoveryConfirmed = prefs.getBoolean(KEY_RECOVERY_CONFIRMED, false)
+        // An account whose recovery key was never separated from its account key shows that key.
+        val pendingRecovery = loadSealed(KEY_SEALED_PENDING_RECOVERY, SyncCrypto.SEED_LENGTH)
+            ?: seed.takeIf { !recoveryConfirmed && it.size == SyncCrypto.SEED_LENGTH }
         return StoredSyncConfig(
             serverAddress = address,
             accountKeys = keys,
             deviceIdHex = deviceIdHex(),
             bookmark = prefs.getLong(KEY_BOOKMARK, 0L),
-            recoveryKeyConfirmed = prefs.getBoolean(KEY_RECOVERY_CONFIRMED, false),
+            recoveryKeyConfirmed = recoveryConfirmed,
             inboxRecordRegistered = prefs.getBoolean(KEY_INBOX_RECORD_REGISTERED, false),
             inboxXWingRegistered = prefs.getBoolean(KEY_INBOX_XWING_REGISTERED, false),
             lastSyncedAtMs = prefs.getLong(KEY_LAST_SYNCED_MS, 0L),
@@ -126,6 +135,8 @@ class SyncSeedVault(context: Context) {
             pendingDeviceRegistration = prefs.getBoolean(KEY_PENDING_DEVICE_REG, false),
             pendingRequestHashBase64 = prefs.getString(KEY_PENDING_REQUEST_HASH, null),
             pendingClearHistoryAtMs = prefs.getLong(KEY_PENDING_CLEAR_HISTORY_MS, 0L),
+            pendingRecovery = pendingRecovery,
+            recoveryKeyChanged = prefs.getBoolean(KEY_RECOVERY_CHANGED, false),
         )
     }
 
@@ -134,7 +145,7 @@ class SyncSeedVault(context: Context) {
         val address = prefs.getString(KEY_SERVER_ADDRESS, null) ?: return null
         val sealedSeed = prefs.getString(KEY_SEALED_SEED, null) ?: return null
         val seed = unsealBytes(SyncCrypto.base64UrlDecode(sealedSeed))
-        if (seed.size != SyncCrypto.SEED_LENGTH) return null
+        if (!SyncCrypto.isKeyChainSize(seed.size)) return null
         return PendingAccountDraft(
             serverAddress = address,
             accountKeys = SyncCrypto.deriveAccountKeys(seed),
@@ -150,6 +161,10 @@ class SyncSeedVault(context: Context) {
                 .putString(KEY_SEALED_SEED, SyncCrypto.base64UrlEncode(sealed))
                 .putLong(KEY_BOOKMARK, 0L)
                 .putBoolean(KEY_RECOVERY_CONFIRMED, false)
+                .remove(KEY_SEALED_PENDING_RECOVERY)
+                .remove(KEY_RECOVERY_CHANGED)
+                .remove(KEY_SEALED_NEXT_CHAIN)
+                .remove(KEY_SEALED_NEXT_RECOVERY)
                 .putBoolean(KEY_INBOX_RECORD_REGISTERED, false)
                 .putBoolean(KEY_INBOX_XWING_REGISTERED, false)
                 .remove(KEY_INBOX_KEY_REGISTERED)
@@ -189,6 +204,10 @@ class SyncSeedVault(context: Context) {
                 .putString(KEY_SEALED_SEED, SyncCrypto.base64UrlEncode(sealed))
                 .putLong(KEY_BOOKMARK, 0L)
                 .putBoolean(KEY_RECOVERY_CONFIRMED, recoveryKeyConfirmed)
+                .remove(KEY_SEALED_PENDING_RECOVERY)
+                .remove(KEY_RECOVERY_CHANGED)
+                .remove(KEY_SEALED_NEXT_CHAIN)
+                .remove(KEY_SEALED_NEXT_RECOVERY)
                 .putBoolean(KEY_INBOX_RECORD_REGISTERED, false)
                 .putBoolean(KEY_INBOX_XWING_REGISTERED, false)
                 .remove(KEY_INBOX_KEY_REGISTERED)
@@ -250,7 +269,89 @@ class SyncSeedVault(context: Context) {
     }
 
     fun markRecoveryConfirmed() {
-        prefs.edit().putBoolean(KEY_RECOVERY_CONFIRMED, true).commit()
+        prefs.edit()
+            .putBoolean(KEY_RECOVERY_CONFIRMED, true)
+            .remove(KEY_SEALED_PENDING_RECOVERY)
+            .remove(KEY_RECOVERY_CHANGED)
+            .commit()
+    }
+
+    /** Keeps a new account's recovery key until the person confirms saving it. */
+    fun savePendingRecovery(recovery: ByteArray) {
+        prefs.edit()
+            .putString(KEY_SEALED_PENDING_RECOVERY, SyncCrypto.base64UrlEncode(sealBytes(recovery)))
+            .putBoolean(KEY_RECOVERY_CONFIRMED, false)
+            .remove(KEY_RECOVERY_CHANGED)
+            .commit()
+    }
+
+    /** The recovery key kept until the person confirms saving it, or null. Unlike the config, it never falls back to the account key. */
+    fun loadStoredRecovery(): ByteArray? = loadSealed(KEY_SEALED_PENDING_RECOVERY, SyncCrypto.SEED_LENGTH)
+
+    /** Forgets a recovery key that never reached the server, so the account key stays its recovery key. */
+    fun discardPendingRecovery() {
+        prefs.edit()
+            .remove(KEY_SEALED_PENDING_RECOVERY)
+            .putBoolean(KEY_RECOVERY_CONFIRMED, false)
+            .remove(KEY_RECOVERY_CHANGED)
+            .commit()
+    }
+
+    /** This device's wrap key pair. Its secret is made once and sealed by the Keystore like the account key. */
+    fun wrapKeys(): DeviceWrapKeys = synchronized(grantLock) {
+        val secret = loadSealed(KEY_SEALED_WRAP_SECRET, SyncCrypto.SEED_LENGTH) ?: SyncCrypto.randomBytes(SyncCrypto.SEED_LENGTH).also {
+            prefs.edit().putString(KEY_SEALED_WRAP_SECRET, SyncCrypto.base64UrlEncode(sealBytes(it))).commit()
+        }
+        SyncCrypto.deviceWrapKeys(secret)
+    }
+
+    /** The key chain and recovery key of a rotation that was sent and not yet seen to succeed, or null. */
+    fun loadNextRotation(): Pair<ByteArray, ByteArray>? {
+        val chain = loadSealedChain(KEY_SEALED_NEXT_CHAIN) ?: return null
+        val recovery = loadSealed(KEY_SEALED_NEXT_RECOVERY, SyncCrypto.SEED_LENGTH) ?: return null
+        return chain to recovery
+    }
+
+    fun saveNextRotation(chain: ByteArray, recovery: ByteArray) {
+        prefs.edit()
+            .putString(KEY_SEALED_NEXT_CHAIN, SyncCrypto.base64UrlEncode(sealBytes(chain)))
+            .putString(KEY_SEALED_NEXT_RECOVERY, SyncCrypto.base64UrlEncode(sealBytes(recovery)))
+            .commit()
+    }
+
+    fun discardNextRotation() {
+        prefs.edit().remove(KEY_SEALED_NEXT_CHAIN).remove(KEY_SEALED_NEXT_RECOVERY).commit()
+    }
+
+    /** The account moves to [chain]: its new recovery key waits for the person, and every record is listed again. */
+    fun completeRotation(chain: ByteArray, recovery: ByteArray) {
+        prefs.edit()
+            .putString(KEY_SEALED_SEED, SyncCrypto.base64UrlEncode(sealBytes(chain)))
+            .putString(KEY_SEALED_PENDING_RECOVERY, SyncCrypto.base64UrlEncode(sealBytes(recovery)))
+            .putBoolean(KEY_RECOVERY_CONFIRMED, false)
+            .putBoolean(KEY_RECOVERY_CHANGED, true)
+            .putBoolean(KEY_NEEDS_INVENTORY, true)
+            .remove(KEY_SEALED_NEXT_CHAIN)
+            .remove(KEY_SEALED_NEXT_RECOVERY)
+            .commit()
+    }
+
+    /** Takes a longer key chain that another device sent, and lists every record again under it. */
+    fun saveChain(chain: ByteArray) {
+        prefs.edit()
+            .putString(KEY_SEALED_SEED, SyncCrypto.base64UrlEncode(sealBytes(chain)))
+            .putBoolean(KEY_NEEDS_INVENTORY, true)
+            .commit()
+    }
+
+    private fun loadSealed(key: String, size: Int): ByteArray? {
+        val sealed = prefs.getString(key, null) ?: return null
+        return unsealBytes(SyncCrypto.base64UrlDecode(sealed)).takeIf { it.size == size }
+    }
+
+    private fun loadSealedChain(key: String): ByteArray? {
+        val sealed = prefs.getString(key, null) ?: return null
+        return unsealBytes(SyncCrypto.base64UrlDecode(sealed)).takeIf { SyncCrypto.isKeyChainSize(it.size) }
     }
 
     fun markInboxKeyRegistered(xwingRegistered: Boolean) {
@@ -399,6 +500,10 @@ class SyncSeedVault(context: Context) {
                 .remove(KEY_SEALED_SEED)
                 .remove(KEY_BOOKMARK)
                 .remove(KEY_RECOVERY_CONFIRMED)
+                .remove(KEY_SEALED_PENDING_RECOVERY)
+                .remove(KEY_RECOVERY_CHANGED)
+                .remove(KEY_SEALED_NEXT_CHAIN)
+                .remove(KEY_SEALED_NEXT_RECOVERY)
                 .remove(KEY_INBOX_KEY_REGISTERED)
                 .remove(KEY_INBOX_RECORD_REGISTERED)
                 .remove(KEY_INBOX_XWING_REGISTERED)
@@ -484,6 +589,11 @@ class SyncSeedVault(context: Context) {
         private const val KEY_SERVER_ADDRESS = "server_address"
         private const val KEY_WEB_CLIENT_ADDRESS = "web_client_address"
         private const val KEY_SEALED_SEED = "sealed_seed"
+        private const val KEY_SEALED_PENDING_RECOVERY = "sealed_pending_recovery"
+        private const val KEY_SEALED_NEXT_CHAIN = "sealed_next_chain"
+        private const val KEY_SEALED_NEXT_RECOVERY = "sealed_next_recovery"
+        private const val KEY_SEALED_WRAP_SECRET = "sealed_wrap_secret"
+        private const val KEY_RECOVERY_CHANGED = "recovery_changed"
         private const val KEY_BOOKMARK = "bookmark"
         private const val KEY_RECOVERY_CONFIRMED = "recovery_confirmed"
         private const val KEY_INBOX_KEY_REGISTERED = "inbox_key_registered"
