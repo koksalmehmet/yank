@@ -46,14 +46,16 @@ extension SyncCodeText where GroupContent == Text {
 }
 
 struct SyncPairingQRCode: View {
-    private static let side: CGFloat = 120
+    static let defaultSide: CGFloat = 120
     private static let quietModules: CGFloat = 4
     private static let generatorMargin: CGFloat = 1
     private static let context = CIContext()
 
     private let mask: CGImage?
+    private let outerSide: CGFloat
 
-    init(text: String) {
+    init(text: String, side: CGFloat = Self.defaultSide) {
+        outerSide = side
         let qr = CIFilter.qrCodeGenerator()
         qr.message = Data(text.utf8)
         qr.correctionLevel = "M"
@@ -73,7 +75,7 @@ struct SyncPairingQRCode: View {
         Group {
             if let mask {
                 let matrixSize = CGFloat(mask.width)
-                let side = Self.side * matrixSize / (matrixSize + 2 * Self.quietModules)
+                let side = outerSide * matrixSize / (matrixSize + 2 * Self.quietModules)
                 Image(decorative: mask, scale: 1)
                     .renderingMode(.template)
                     .resizable()
@@ -82,7 +84,7 @@ struct SyncPairingQRCode: View {
                     .frame(width: side, height: side)
             }
         }
-        .frame(width: Self.side, height: Self.side)
+        .frame(width: outerSide, height: outerSide)
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(.isImage)
         .accessibilityLabel("Pairing code as a QR code")
