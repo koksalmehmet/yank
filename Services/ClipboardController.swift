@@ -290,7 +290,6 @@ final class ClipboardController {
         launcherWindowController?.close()
         launcherWindowController = nil
         dependencies.hub.setPrimaryPanelProvider(nil)
-        dependencies.hub.dismissShelf()
         // Visual reset only: quitting and the update relaunch keep the saved pause.
         dependencies.hub.showCapturePaused(false)
         enrichmentService?.stop()

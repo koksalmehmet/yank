@@ -145,10 +145,6 @@ final class YankActionsExecution {
         case .listTimers:
             let lines = timerLines()
             return .text(lines.isEmpty ? "No timers are running." : lines.joined(separator: "\n"))
-        case .addToShelf:
-            return .files(try addToShelf(values.files(.files), recordUndo: recordUndo))
-        case .listShelf:
-            return .files(try listShelf())
         case .awakeOneHour, .awakeThreeHours, .awakeIndefinitely:
             guard let interval = action.command.awake, startKeepAwake(interval) else {
                 throw YankPlanError("Could not keep awake.")
@@ -164,7 +160,7 @@ final class YankActionsExecution {
             try openFile(values.text(.path))
         case .openURL:
             try openLink(values.text(.url))
-        case .settings, .openYank, .openShelf, .fixWriting, .changeTone, .draftReplies, .makeTool,
+        case .settings, .openYank, .fixWriting, .changeTone, .draftReplies, .makeTool,
              .forgetMemoryApp, .forgetMemoryToday, .forgetMemoryLastWeek, .forgetMemoryRange,
              .packContext, .askScreen, .newPrompt:
             throw YankPlanError("The model requested an unknown action.")
@@ -213,38 +209,6 @@ final class YankActionsExecution {
         case .ambiguous:
             throw YankPlanError("More than one menu item has that name. Use the full path, such as File › Save.")
         }
-    }
-
-    private func addToShelf(_ files: [URL], recordUndo: (YankUndoStep) -> Void) throws -> [URL] {
-        let sources = try paths.list(files)
-        for url in sources where !fileManager.fileExists(atPath: url.path) {
-            throw YankPlanError("A file no longer exists.")
-        }
-        let storage = try FileShelfStorage()
-        var items = try storage.load()
-        var known = Set(items.map { $0.url.standardizedFileURL.path })
-        var added: [FileShelfItem] = []
-        for url in sources where known.insert(url.standardizedFileURL.path).inserted {
-            added.append(FileShelfItem(url: url, isOwned: false))
-        }
-        guard !added.isEmpty else { throw YankPlanError("Those files are already on the shelf.") }
-        items.insert(contentsOf: added, at: 0)
-        try storage.save(items)
-        NotificationCenter.default.post(name: .yankShelfDidChange, object: nil)
-        let ids = added.map(\.id)
-        recordUndo(YankUndoStep {
-            var current = try storage.load()
-            let before = current.count
-            current.removeAll { ids.contains($0.id) }
-            guard current.count != before else { return }
-            try storage.save(current)
-            NotificationCenter.default.post(name: .yankShelfDidChange, object: nil)
-        })
-        return added.map(\.url)
-    }
-
-    private func listShelf() throws -> [URL] {
-        try FileShelfStorage().load().map(\.url)
     }
 
     private func pickColour() async throws -> String {

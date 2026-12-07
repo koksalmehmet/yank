@@ -151,11 +151,6 @@ enum ContextPackReader {
         return ContextPackPart(heading: "Frontmost", source: name, body: body)
     }
 
-    static func shelfFiles() -> [URL] {
-        let shelf = FileShelf()
-        return shelf.items.map(\.url)
-    }
-
     private static func windowTitle(of app: NSRunningApplication) -> String? {
         guard AXIsProcessTrusted() else { return nil }
         let application = AXUIElementCreateApplication(app.processIdentifier)

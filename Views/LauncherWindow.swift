@@ -1104,15 +1104,6 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
         case .awakeOneHour, .awakeThreeHours, .awakeIndefinitely, .allowSleep:
             dismiss()
             showFeedback(.init(message: model.runKeepAwake(command)))
-        case .openShelf:
-            dismiss { [weak self] in
-                guard let self else { return }
-                if hub.showShelf() {
-                    model.recordBuiltInUse(item, action: .run)
-                } else {
-                    showFeedback(.init(message: "Shelf is empty"))
-                }
-            }
         case .fixWriting:
             guard AXIsProcessTrusted() else {
                 dismiss()

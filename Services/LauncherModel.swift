@@ -4561,33 +4561,12 @@ extension LauncherModel {
         presentAgentCard()
         recordBuiltInUse(YankCommandID.packContext.command.launcherItem(), action: .run)
         contextPackToken += 1
-        let token = contextPackToken
         let app = targetApplication
         var parts: [ContextPackPart] = []
         if let selection = contextPackSelection(in: app) { parts.append(selection) }
-        let frontmost = ContextPackReader.frontmost(app: app)
-        parts.append(frontmost)
+        parts.append(ContextPackReader.frontmost(app: app))
         contextPack = ContextPackDocument(parts: parts, hideSecrets: settings.launcherAI.hideSecrets)
         refresh(resetSelection: false)
-        let shelfURLs = ContextPackReader.shelfFiles()
-        guard !shelfURLs.isEmpty else { return }
-        let frontmostID = frontmost.id
-        Task { [weak self] in
-            guard let self else { return }
-            var loadedFiles: [ContextPackPart] = []
-            for url in shelfURLs {
-                loadedFiles.append(await ContextPackReader.loadFile(at: url))
-            }
-            guard contextPackToken == token, var pack = contextPack else { return }
-            if !loadedFiles.isEmpty {
-                if let frontmostIndex = pack.parts.firstIndex(where: { $0.id == frontmostID }) {
-                    pack.parts.insert(contentsOf: loadedFiles, at: frontmostIndex)
-                } else {
-                    pack.parts.append(contentsOf: loadedFiles)
-                }
-            }
-            contextPack = pack
-        }
     }
 
     private func contextPackSelection(in app: NSRunningApplication?) -> ContextPackPart? {
