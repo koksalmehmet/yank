@@ -41,7 +41,7 @@ struct SavedListView: View {
                 ContentUnavailableView {
                     Text("Saved isn’t available")
                 } actions: {
-                    Button("Try Again", action: load)
+                    Button("Try again", action: load)
                 }
             } else if shown.isEmpty {
                 if query.isEmpty {

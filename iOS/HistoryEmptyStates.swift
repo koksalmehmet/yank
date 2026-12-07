@@ -161,7 +161,7 @@ extension HistoryView {
                 .font(.yank(.footnote))
                 .foregroundStyle(.secondary)
             if let onRetrySync {
-                Button("Try Again") {
+                Button("Try again") {
                     Task { await onRetrySync() }
                 }
                 .buttonStyle(.borderedProminent)
@@ -177,7 +177,7 @@ extension HistoryView {
                 .font(.yank(.headline))
                 .multilineTextAlignment(.center)
             if let onReviewCaptureMethods, settings.foregroundCaptureMode == .undecided {
-                Button("Set Up", action: onReviewCaptureMethods)
+                Button("Set up", action: onReviewCaptureMethods)
                     .buttonStyle(.bordered)
                     .padding(.top, Space.xs)
             }

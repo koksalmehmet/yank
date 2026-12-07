@@ -122,7 +122,7 @@ struct ICloudSignedOutBanner: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
-            Button("Use Without iCloud", action: onUseWithoutICloud)
+            Button("Use without iCloud", action: onUseWithoutICloud)
             .buttonStyle(.bordered)
             .font(.yank(.footnote, weight: .semibold))
             .frame(minHeight: ControlTarget.touch)

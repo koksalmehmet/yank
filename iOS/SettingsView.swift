@@ -367,8 +367,8 @@ private struct AboutPage: View {
             Section {
                 LabeledContent("Version", value: appVersion)
                 Link("GitHub", destination: URL(string: "https://github.com/koksalmehmet/yank")!)
-                Link("Privacy Policy", destination: YankLinks.privacyPolicy)
-                Link("Report an Issue", destination: URL(string: "https://github.com/koksalmehmet/yank/issues/new")!)
+                Link("Privacy policy", destination: YankLinks.privacyPolicy)
+                Link("Report an issue", destination: URL(string: "https://github.com/koksalmehmet/yank/issues/new")!)
             }
         }
         .navigationTitle("About Yank")
