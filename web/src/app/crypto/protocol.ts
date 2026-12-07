@@ -743,8 +743,6 @@ const CHECK_MODULUS = 1_000_000;
 
 export type PairingHelloState = PairingRequestState & {
   readonly ackKey: Uint8Array<ArrayBuffer>;
-  /** Which device made the code: the existing device (it shows the link) or this new device (it shows the QR code). */
-  readonly codeMaker: 'host' | 'guest';
 };
 
 export interface ScanOffer {
@@ -756,10 +754,9 @@ export interface ScanOffer {
 interface HelloParams {
   readonly commitment: Uint8Array<ArrayBuffer>;
   readonly capability: number;
-  readonly codeMaker: 'host' | 'guest';
   readonly keyPair: { readonly privateKey: CryptoKey; readonly publicKeyBytes: Uint8Array<ArrayBuffer> };
   /** The seventh hello field of a code that the new device made: the random bytes its code commits to. */
-  readonly random: Uint8Array<ArrayBuffer> | null;
+  readonly random: Uint8Array<ArrayBuffer>;
   readonly serverAddress: string;
   readonly nowSeconds: number;
   readonly thumbprint: Uint8Array;
@@ -796,7 +793,7 @@ async function sealHello(params: HelloParams): Promise<PairingHelloState> {
   const { seed: mlkemSeed, publicKey: mlkemPublic } = await newMlkemKeys(params.capability);
   try {
     const fields = [params.keyPair.publicKeyBytes, mlkemPublic, params.thumbprint, platformBytes, nameBytes, params.wrapKey];
-    const plaintext = frame(...(params.random ? [...fields, params.random] : fields));
+    const plaintext = frame(...fields, params.random);
     const aad = frame(utf8Encode('yank-sync/1/pairing-hello'), pairingId, utf8Encode(params.serverAddress));
     const nonce = randomBytes(GCM_NONCE_SIZE);
     const message = concatBytes(new Uint8Array([PROTOCOL_VERSION]), nonce, await aesGcmSeal(requestKey, nonce, plaintext, aad));
@@ -818,41 +815,11 @@ async function sealHello(params: HelloParams): Promise<PairingHelloState> {
       requestKey,
       responseKey,
       ackKey,
-      codeMaker: params.codeMaker,
     };
   } catch (err) {
     mlkemSeed.fill(0);
     throw err;
   }
-}
-
-/** The new device joins through a link the existing device shows. */
-export async function createPairingHello(
-  code: string,
-  serverAddress: string,
-  nowSeconds: number,
-  thumbprint: Uint8Array,
-  platform: string,
-  name: string,
-  wrapKey: Uint8Array
-): Promise<PairingHelloState> {
-  const decoded = await decodePairingCode(code, true);
-  if (!decoded.ok) {
-    throw new Error(`Invalid pairing code: ${decoded.reason}`);
-  }
-  return sealHello({
-    commitment: decoded.bytes,
-    capability: decoded.capability,
-    codeMaker: 'host',
-    keyPair: await x25519GenerateKeyPair(),
-    random: null,
-    serverAddress,
-    nowSeconds,
-    thumbprint,
-    platform,
-    name,
-    wrapKey,
-  });
 }
 
 /** The new device makes the code, which commits to its own key, and posts its hello for an existing device to scan. */
@@ -871,7 +838,6 @@ export async function createScanOffer(
   const hello = await sealHello({
     commitment,
     capability,
-    codeMaker: 'guest',
     keyPair,
     random,
     serverAddress,
@@ -915,18 +881,11 @@ export async function openPairingAck(
     return null;
   }
   let hostPublicKey: Uint8Array<ArrayBuffer>;
-  let random: Uint8Array<ArrayBuffer>;
   let mac: Uint8Array<ArrayBuffer>;
   try {
-    [hostPublicKey, random, mac] = unframe(payload, [32, 16, 32]);
+    [hostPublicKey, , mac] = unframe(payload, [32, 16, 32]);
   } catch {
     throw new Error('Sender key does not match pairing code');
-  }
-  if (hello.codeMaker === 'host') {
-    const commitment = await pairingCommitment(hostPublicKey, random, hello.capability);
-    if (!equalBytes(commitment, hello.commitment)) {
-      throw new Error('Sender key does not match pairing code');
-    }
   }
   const shared = await x25519SharedSecret(hello.privateKey, hostPublicKey);
   try {

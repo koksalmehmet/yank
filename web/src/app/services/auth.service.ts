@@ -30,7 +30,6 @@ import {
   PairingAck,
   PairingHelloState,
   PairingRequestState,
-  createPairingHello,
   createScanOffer,
   createPairingRequest,
   deriveAccountKeys,
@@ -651,16 +650,6 @@ export class AuthService {
     return 'paired';
   }
 
-  async beginPairing2(linkCode: string): Promise<BoundPairingHello> {
-    const serverOrigin = this.requireSafeSignInOrigin();
-    const serverAddress = normalizeServerAddress(serverOrigin);
-    const nowSeconds = Math.floor(Date.now() / 1000);
-    const thumbprint = await this.grants.deviceKeyThumbprint(serverOrigin);
-    const wrapKey = (await this.wrapKeys.pair(serverOrigin)).publicKeyBytes;
-    const hello = await createPairingHello(linkCode, serverAddress, nowSeconds, thumbprint, 'web', detectBrowserName(), wrapKey);
-    return this.postHello(serverOrigin, hello);
-  }
-
   async beginScanSignIn(): Promise<BoundScanOffer> {
     const serverOrigin = this.requireSafeSignInOrigin();
     const serverAddress = normalizeServerAddress(serverOrigin);
@@ -704,8 +693,7 @@ export class AuthService {
     if (others.length !== 1) {
       throw new Error('Unexpected pairing response.');
     }
-    const trustedSender = hello.codeMaker === 'guest' ? ack.hostPublicKey : undefined;
-    const seed = await openPairingResponse(others[0], hello, nowSeconds, trustedSender);
+    const seed = await openPairingResponse(others[0], hello, nowSeconds, ack.hostPublicKey);
     await this.completePairing(hello.serverOrigin, seed, hello.requestHash);
     return { state: 'paired' };
   }
