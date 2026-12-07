@@ -465,12 +465,12 @@ func (s *Server) rotate(w http.ResponseWriter, r *http.Request, c caller) {
 		fail(w, http.StatusConflict, "recovery-required")
 		return
 	}
-	if err := a.gateLocked(now); err != nil {
-		storeError(w, err)
-		return
-	}
 	if input.From != a.state.Epoch || input.To != input.From+1 || input.To > maxEpoch {
 		fail(w, http.StatusConflict, "epoch-mismatch")
+		return
+	}
+	if err := a.gateLocked(now); err != nil {
+		storeError(w, err)
 		return
 	}
 	if len(sender.Macs) != min(input.To+1, maxChainKeys)-1 {
@@ -511,15 +511,17 @@ func (s *Server) rotate(w http.ResponseWriter, r *http.Request, c caller) {
 		device.WrapKey, device.Mac, device.Wrap = plan.keys[device.ID], plan.macs[device.ID], plan.wraps[device.ID]
 		state.Devices = append(state.Devices, device)
 	}
-	if err := a.saveState(state); err != nil {
-		storeError(w, err)
-		return
-	}
+	// The removed devices lose their grants and passkeys before the new epoch is saved. A failure in between
+	// leaves the old epoch in place, so the same request can be sent again, and never leaves a removed device signed in.
 	for _, thumb := range ended {
-		if err := s.endDeviceLocked(a, thumb, now); err != nil {
+		if err := s.revokeDeviceAccessLocked(a, thumb); err != nil {
 			storeError(w, err)
 			return
 		}
+	}
+	if err := a.saveState(state); err != nil {
+		storeError(w, err)
+		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
