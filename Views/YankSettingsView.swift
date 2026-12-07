@@ -194,11 +194,11 @@ struct YankSettingsView: View {
     }
 }
 
-private struct YankSettingsHighlightKey: EnvironmentKey {
+struct YankSettingsHighlightKey: EnvironmentKey {
     static let defaultValue: String? = nil
 }
 
-private extension EnvironmentValues {
+extension EnvironmentValues {
     var yankSettingsHighlight: String? {
         get { self[YankSettingsHighlightKey.self] }
         set { self[YankSettingsHighlightKey.self] = newValue }

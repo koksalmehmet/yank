@@ -2997,7 +2997,11 @@ final class LauncherModel {
     func runSetting(_ setting: LauncherSetting) -> YankActionHUD.Feedback {
         let id = LauncherCommand.ID(provider: "settings", name: setting.rawValue)
         guard let current = setting.value(in: settings) else {
-            openYankWindowSetting(setting.place, setting.rawValue)
+            if setting == .forgetTimeRange {
+                openForgetMemoryRangeSettings()
+            } else {
+                openYankWindowSetting(setting.place, setting.rawValue)
+            }
             recordUse(of: id)
             return .init(message: "Opened \(setting.name)")
         }

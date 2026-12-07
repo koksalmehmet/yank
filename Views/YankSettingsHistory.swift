@@ -16,6 +16,7 @@ struct YankSettingsHistory: View {
     @State private var forgetRangeStart = Calendar.current.startOfDay(for: .now)
     @State private var forgetRangeEnd = Date.now
     @State private var editingExcludedApps = false
+    @Environment(\.yankSettingsHighlight) private var highlighted
 
     private var settings: SettingsManager { model.settings }
     private var store: ClipboardStore { model.store }
@@ -40,6 +41,9 @@ struct YankSettingsHistory: View {
             }
             YankSettingsGroup {
                 Button("Clear history…", role: .destructive) { model.clearHistory() }
+                    .id(LauncherSetting.clearHistory.rawValue)
+                    .listRowBackground(highlighted == LauncherSetting.clearHistory.rawValue
+                                       ? AppTheme.active.selectionFill : nil)
             }
         }
         .sheet(isPresented: $editingExcludedApps) { excludedAppsSheet }
@@ -95,7 +99,7 @@ struct YankSettingsHistory: View {
 
     private var forget: some View {
         let apps = memory.rememberedApps(in: store)
-        return YankSettingsRow("forget", title: "Forget memory") {
+        return YankSettingsRow(.forgetApp, title: "Forget memory") {
             Menu("Forget…") {
                 if !apps.isEmpty {
                     Menu("An app") {
