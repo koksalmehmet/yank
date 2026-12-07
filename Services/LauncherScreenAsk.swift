@@ -5,16 +5,9 @@ import AppKit
 @preconcurrency import ApplicationServices
 import ScreenCaptureKit
 
-struct ScreenAskWindowOption: Identifiable, Equatable, Sendable {
-    let id: CGWindowID
-    let title: String
-}
-
 struct ScreenAskCapture: @unchecked Sendable {
     let image: CGImage
     let png: Data
-    let windowID: CGWindowID
-    let windows: [ScreenAskWindowOption]
 }
 
 enum LauncherScreenAsk {
@@ -41,10 +34,7 @@ enum LauncherScreenAsk {
         }
     }
 
-    static func captureFrontWindow(
-        of app: NSRunningApplication?,
-        windowID preferredWindowID: CGWindowID? = nil
-    ) async throws -> ScreenAskCapture {
+    static func captureFrontWindow(of app: NSRunningApplication?) async throws -> ScreenAskCapture {
         guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
             Log.app.info("Screen Recording permission is required to ask about a window.")
             throw CaptureError.permission
@@ -53,7 +43,6 @@ enum LauncherScreenAsk {
             throw CaptureError.noWindow
         }
         let pid = app.processIdentifier
-        let appName = app.localizedName ?? "Window"
         let focusedHint = focusedWindowHint(for: pid)
         let frontOrder = frontToBackWindowOrder(for: pid)
         do {
@@ -66,9 +55,7 @@ enum LauncherScreenAsk {
             let pool = normalCandidates.isEmpty ? candidates : normalCandidates
             let ordered = order(pool, using: frontOrder)
             guard !ordered.isEmpty else { throw CaptureError.noWindow }
-            let chosen = chooseWindow(
-                from: ordered, preferredWindowID: preferredWindowID, focused: focusedHint
-            )
+            let chosen = chooseWindow(from: ordered, focused: focusedHint)
             let filter = SCContentFilter(desktopIndependentWindow: chosen)
             let configuration = SCStreamConfiguration()
             let pixelScale = CGFloat(filter.pointPixelScale)
@@ -79,12 +66,7 @@ enum LauncherScreenAsk {
             configuration.showsCursor = false
             let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
             guard let png = pngData(from: image) else { throw CaptureError.failed }
-            let options = ordered.enumerated().map { index, window in
-                let raw = window.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let title = raw.isEmpty ? "\(appName) \(index + 1)" : raw
-                return ScreenAskWindowOption(id: window.windowID, title: title)
-            }
-            return ScreenAskCapture(image: image, png: png, windowID: chosen.windowID, windows: options)
+            return ScreenAskCapture(image: image, png: png)
         } catch let error as CaptureError {
             throw error
         } catch {
@@ -124,12 +106,7 @@ enum LauncherScreenAsk {
         }
     }
 
-    private static func chooseWindow(
-        from ordered: [SCWindow], preferredWindowID: CGWindowID?, focused: FocusedWindowHint?
-    ) -> SCWindow {
-        if let preferredWindowID, let preferred = ordered.first(where: { $0.windowID == preferredWindowID }) {
-            return preferred
-        }
+    private static func chooseWindow(from ordered: [SCWindow], focused: FocusedWindowHint?) -> SCWindow {
         if let focused {
             if let frame = focused.frame {
                 let frameMatches = ordered.filter { framesMatch($0.frame, frame) }

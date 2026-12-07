@@ -193,9 +193,9 @@ struct YankCommand: Sendable, Identifiable {
         )
     }
 
-    func launcherItem(translationInput: String? = nil) -> LauncherItem {
+    func launcherItem(typedInput: String? = nil) -> LauncherItem {
         guard let launcher else { preconditionFailure("\(title) is not a launcher command.") }
-        let typed = builtin == .translate ? translationInput : nil
+        let typed = builtin == .translate || builtin == .askScreen ? typedInput : nil
         let label: String? = switch shortcut {
         case let .fixed(text):
             text
@@ -203,7 +203,7 @@ struct YankCommand: Sendable, Identifiable {
             nil
         }
         let content: LauncherItem.Content = if launcher.kind == .builtIn, let builtin {
-            .builtIn(builtin, translationInput: typed)
+            .builtIn(builtin, typedInput: typed)
         } else {
             .command
         }
@@ -405,7 +405,7 @@ enum YankCommandCatalog {
             "camera.viewfinder",
             keywords: ["screen", "window", "ask", "capture", "image"],
             tool: .launcher,
-            launcher: YankCommand.Row(provider: "screenAsk", name: "askScreen")
+            launcher: YankCommand.Row(provider: "screenAsk", name: "askScreen", subtitle: "Type a question after it")
         ),
         .init(
             .newPrompt,

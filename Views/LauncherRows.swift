@@ -19,6 +19,7 @@ struct LauncherRow: View {
     let showsKind: Bool
     var historyCloud: Binding<Bool>? = nil
     var historyHiddenNote: String? = nil
+    var isWorking = false
     /// Where this clip falls in a paste of several clips, or nil when it is not selected.
     var markedOrder: Int? = nil
     let onRun: () -> Void
@@ -98,7 +99,9 @@ struct LauncherRow: View {
     }
 
     @ViewBuilder private var trailing: some View {
-        if let number, commandHeld {
+        if isWorking {
+            ProgressView().controlSize(.small).accessibilityLabel("Working")
+        } else if let number, commandHeld {
             LauncherKeycaps(keys: ["⌘", String(number)])
         } else if case .webSearch = item.content {
             EmptyView()

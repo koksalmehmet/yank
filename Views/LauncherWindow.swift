@@ -251,7 +251,6 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
             onMakeTool: { [weak self] in self?.makeToolFromPlan() },
             onResumeDoPlan: { [weak self] in self?.resumeDoPlan(skipping: false) },
             onSkipDoPlan: { [weak self] in self?.resumeDoPlan(skipping: true) },
-            onAskScreen: { [weak self] in self?.model.askAboutScreen() },
             onSendPrompt: { [weak self] in self?.model.sendFilledPrompt() },
             onDoPlanFrame: { [weak self] frame in self?.doPlanFrame = frame }
         ).environment(\.keycapFeedback, eventMonitor.keycapFeedback))
@@ -1161,7 +1160,11 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
             }
             copyContext(model.packedContext())
         case .askScreen:
-            model.beginScreenAsk()
+            guard let question = input?.trimmingCharacters(in: .whitespacesAndNewlines), !question.isEmpty else {
+                model.query = "ask screen "
+                return true
+            }
+            model.askAboutScreen(question)
         case .newPrompt:
             model.beginNewPrompt()
         default:

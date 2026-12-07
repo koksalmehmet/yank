@@ -25,7 +25,6 @@ struct LauncherView: View {
     let onMakeTool: () -> Void
     let onResumeDoPlan: () -> Void
     let onSkipDoPlan: () -> Void
-    let onAskScreen: () -> Void
     let onSendPrompt: () -> Void
     let onDoPlanFrame: (CGRect) -> Void
 
@@ -58,8 +57,6 @@ struct LauncherView: View {
                 planCard(plan)
             } else if let tone = model.toneCard {
                 toneCard(tone)
-            } else if let screen = model.screenAsk {
-                screenAskCard(screen)
             } else if let composer = model.promptComposer {
                 promptCard(composer)
             } else if let open = model.draft {
@@ -77,7 +74,7 @@ struct LauncherView: View {
                     revealedRequest = model.openRequest
                 }
             }
-            if model.doPlan == nil, model.screenAsk == nil, model.promptComposer == nil, showsFooter {
+            if model.doPlan == nil, model.promptComposer == nil, showsFooter {
                 VStack(spacing: 0) {
                     LauncherRule()
                     footer
@@ -116,15 +113,6 @@ struct LauncherView: View {
         ) { selected in
             model.selectTone(selected)
         }
-    }
-
-    @ViewBuilder
-    private func screenAskCard(_ screen: ScreenAskSession) -> some View {
-        LauncherScreenAskCard(
-            session: screen, maxHeight: model.maxContentHeight, modelName: model.tokenModelName,
-            onSelectWindow: { model.selectScreenWindow($0) },
-            onQuestion: { model.setScreenQuestion($0) }, onAsk: onAskScreen
-        )
     }
 
     @ViewBuilder
@@ -438,6 +426,7 @@ struct LauncherView: View {
             showsKind: showsKind(for: item, index: index),
             historyCloud: historyCloud(for: item),
             historyHiddenNote: historyHiddenNote(for: item),
+            isWorking: model.isAskingScreen(item),
             markedOrder: model.markOrder(of: item),
             onRun: { onRun(item, item.command.defaultAction) }
         )
