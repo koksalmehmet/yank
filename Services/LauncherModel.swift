@@ -1950,7 +1950,7 @@ final class LauncherModel {
         guard !draftSaveFailed else { return }
         deletion = nil
         self.draft = nil
-        let provider = SavedItem.kind(of: draft.content) == .link
+        let provider = updated.savedItems.first { $0.id == savedID }?.kind == .link
             ? LauncherLibrary.quicklinkProvider : LauncherLibrary.snippetProvider
         refresh(resetSelection: false, selecting: .init(provider: provider, name: savedID.uuidString))
     }
