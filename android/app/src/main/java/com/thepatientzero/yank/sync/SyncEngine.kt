@@ -80,6 +80,18 @@ sealed interface PairingApprovalResult {
     data class Paired(val deviceName: String) : PairingApprovalResult
 }
 
+/** A device asking to join through this phone's code. */
+data class PairingCandidate(val id: String, val name: String, val platform: String)
+
+/** How far a phone that scanned a code has come. */
+sealed interface PairingJoinProgress {
+    data object Waiting : PairingJoinProgress
+
+    /** The other device answered and proved itself; the person compares these six digits with the ones it shows. */
+    data class Check(val digits: String) : PairingJoinProgress
+    data object Joined : PairingJoinProgress
+}
+
 class PairingExpiredException(message: String = "Pairing code expired. Start again.") : Exception(message)
 
 data class SyncDeviceEntry(
@@ -110,6 +122,9 @@ private data class ActiveOutgoingPairing(
     val approvedRequestHashBase64: String? = null,
     val approvedResponseBytes: ByteArray? = null,
     val responseSent: Boolean = false,
+    val hellos: List<PairingHello> = emptyList(),
+    val ackedHelloId: String? = null,
+    val ackDigits: String? = null,
 )
 
 private data class PreparedClipUpload(
@@ -237,6 +252,16 @@ class SyncEngine(
     fun parseAddress(raw: String): SyncServerAddress =
         SyncServerAddress.parse(raw, allowEmulatorHost = BuildConfig.DEBUG)
 
+    /** Sets up the first device of a server from its single-use invite link, so nothing is typed. */
+    suspend fun createAccountFromInvite(link: SyncInviteLink): String {
+        check(vault.loadConfig() == null) { "This device already has an account." }
+        if (link.headers.isNotEmpty()) commitRequestHeaders(link.serverAddress, link.headers)
+        link.webClientAddress?.let { address ->
+            updateWebClientAddress(address)?.let { problem -> Log.w(TAG, "Ignored the web address of the invite: $problem") }
+        }
+        return createAccount(link.serverAddress, link.token)
+    }
+
     suspend fun createAccount(rawAddress: String, enrolToken: String): String = syncMutex.withLock {
         val address = parseAddress(rawAddress).canonical
         val token = enrolToken.trim()
@@ -360,33 +385,51 @@ class SyncEngine(
     suspend fun startPairingJoin(rawAddress: String, pairingCode: String): PairingRequestState {
         val address = parseAddress(rawAddress).canonical
         val now = System.currentTimeMillis() / 1000L
-        val request = SyncCrypto.createPairingRequest(pairingCode, address, now)
+        val (_, capability) = SyncCrypto.decodePairingCode(pairingCode)
+        val request = if (SyncCrypto.isPairing2(capability)) {
+            SyncCrypto.createPairingHello(
+                code = pairingCode,
+                serverAddress = address,
+                nowSeconds = now,
+                thumbprint = http.deviceKeyThumbprint(address),
+                platform = PLATFORM_ANDROID,
+                name = SyncCrypto.deviceLabel(repository.deviceName),
+            )
+        } else {
+            SyncCrypto.createPairingRequest(pairingCode, address, now)
+        }
         http.postPairingRequest(address, request.pairingIdHex, request.message)
         return request
     }
 
-    suspend fun pollPairingJoin(request: PairingRequestState, generation: Long): Boolean = syncMutex.withLock {
-        if (generation != pairingJoinGeneration.get()) return false
+    suspend fun pollPairingJoin(request: PairingRequestState, generation: Long): PairingJoinProgress = syncMutex.withLock {
+        if (generation != pairingJoinGeneration.get()) return PairingJoinProgress.Waiting
         val nowBefore = System.currentTimeMillis() / 1000L
         if (nowBefore >= request.expiresAt) {
             throw PairingExpiredException("Pairing code expired. Ask for a new code.")
         }
         val responses = http.fetchPairingMessages(request.serverAddress, request.pairingIdHex, "response")
-        if (generation != pairingJoinGeneration.get()) return false
+        if (generation != pairingJoinGeneration.get()) return PairingJoinProgress.Waiting
         val nowAfter = System.currentTimeMillis() / 1000L
         if (nowAfter >= request.expiresAt) {
             throw PairingExpiredException("Pairing code expired. Ask for a new code.")
         }
-        if (responses.isEmpty()) return false
-        if (responses.size > 1) {
-            throw SyncCryptoException("Multiple pairing responses received")
+        if (responses.isEmpty()) return PairingJoinProgress.Waiting
+        val seedMessage = if (SyncCrypto.isPairing2(request.capability)) {
+            val digits = SyncCrypto.openPairingAck(request, responses) ?: return PairingJoinProgress.Waiting
+            if (responses.size < PAIRING_2_RESPONSES) return PairingJoinProgress.Check(digits)
+            if (responses.size > PAIRING_2_RESPONSES) throw SyncCryptoException("Multiple pairing responses received")
+            responses.last()
+        } else {
+            if (responses.size > 1) throw SyncCryptoException("Multiple pairing responses received")
+            responses.first()
         }
-        val seed = SyncCrypto.openPairingResponse(responses.first(), request, nowAfter)
+        val seed = SyncCrypto.openPairingResponse(seedMessage, request, nowAfter)
         val keys = SyncCrypto.deriveAccountKeys(seed)
         signInAndCheckMarker(request.serverAddress, keys)
         currentCoroutineContext().ensureActive()
         val requestHashB64 = Base64.getEncoder().encodeToString(request.requestHash)
-        if (generation != pairingJoinGeneration.get()) return false
+        if (generation != pairingJoinGeneration.get()) return PairingJoinProgress.Waiting
         serverEndedAccount = false
 
         vault.saveAccount(
@@ -408,13 +451,14 @@ class SyncEngine(
             statusText = "Paired",
         )
         runSyncUnlocked()
-        true
+        PairingJoinProgress.Joined
     }
 
     suspend fun startPairingOffer(): PairingOffer = pairingMutex.withLock {
         val config = vault.loadConfig() ?: throw IllegalStateException("Sync is not connected.")
         val now = System.currentTimeMillis() / 1000L
-        val offer = SyncCrypto.createPairingOffer(config.serverAddress, now)
+        val pairing2 = FEATURE_PAIRING_2 in http.getInfo(config.serverAddress).features
+        val offer = SyncCrypto.createPairingOffer(config.serverAddress, now, pairing2)
         val pairingIdHex = SyncCrypto.hexEncode(offer.pairingKeys.pairingId)
         if (vault.isPairingCodeClaimed(pairingIdHex, now)) {
             throw IllegalStateException("This pairing code was already used.")
@@ -480,31 +524,137 @@ class SyncEngine(
             }
             val selected = matches.firstOrNull() ?: return PairingApprovalResult.NoMatchingRequest
             val (raw, opened) = selected
-            val requestHash = SyncCrypto.sha256(raw)
-            val requestHashB64 = Base64.getEncoder().encodeToString(requestHash)
-            val response = SyncCrypto.createPairingResponse(
-                offer,
-                config.accountKeys.seed,
-                opened.recipientPublicKey,
-                opened.mlkemPublicKey,
-                requestHash,
+            postApprovedResponse(
+                base = ActiveOutgoingPairing(offer = offer),
+                config = config,
+                generation = generation,
+                requestHash = SyncCrypto.sha256(raw),
+                recipientPublicKey = opened.recipientPublicKey,
+                mlkemPublicKey = opened.mlkemPublicKey,
             )
-            if (!vault.claimPairingCode(pairingIdHex, offer.expiresAt, nowAfterFetch)) {
-                activeOutgoingPairing = null
-                throw IllegalStateException("This pairing code was already used or has expired.")
-            }
-            activeOutgoingPairing = ActiveOutgoingPairing(
-                offer = offer,
-                approvedRequestHashBase64 = requestHashB64,
-                approvedResponseBytes = response,
-                responseSent = false,
-            )
-            withContext(AccountGenerationElement(generation)) {
-                http.postPairingResponse(offer.serverAddress, pairingIdHex, response)
-            }
-            activeOutgoingPairing = activeOutgoingPairing?.copy(responseSent = true)
-            PairingApprovalResult.WaitingForDevice
         }
+
+    /** The devices that asked to join through a pairing 2 code, as hellos this phone could open. */
+    suspend fun pollPairingCandidates(offer: PairingOffer): List<PairingCandidate> = pairingMutex.withLock {
+        val started = vault.beginAccountWork() ?: throw IllegalStateException("Sync is not connected.")
+        val active = requireActivePairing(offer)
+        val messages = withContext(AccountGenerationElement(started.second)) {
+            http.fetchPairingMessages(offer.serverAddress, SyncCrypto.hexEncode(offer.pairingKeys.pairingId), "request")
+        }
+        val hellos = LinkedHashMap<String, PairingHello>()
+        for (raw in messages) {
+            try {
+                val hello = SyncCrypto.openPairingHello(offer, raw)
+                hellos.putIfAbsent(SyncCrypto.hexEncode(hello.requestHash), hello)
+            } catch (error: SyncCryptoException) {
+                Log.w(TAG, "Skipping unreadable pairing hello: ${error.message}")
+            }
+        }
+        activeOutgoingPairing = active.copy(hellos = hellos.values.toList())
+        hellos.map { (id, hello) -> PairingCandidate(id, hello.name, hello.platform) }
+    }
+
+    /**
+     * Answers the device the person picked and returns the six digits to show. A code gets one answer, so
+     * a second device is refused; asking again for the same device returns the same digits.
+     */
+    suspend fun showPairingCheck(offer: PairingOffer, candidateId: String): String = pairingMutex.withLock {
+        val started = vault.beginAccountWork() ?: throw IllegalStateException("Sync is not connected.")
+        val active = requireActivePairing(offer)
+        val answered = active.ackedHelloId
+        if (answered != null) {
+            if (answered != candidateId) throw IllegalStateException(ANOTHER_DEVICE_ANSWERED)
+            return checkNotNull(active.ackDigits)
+        }
+        val hello = active.hellos.firstOrNull { SyncCrypto.hexEncode(it.requestHash) == candidateId }
+            ?: throw IllegalStateException("That device is no longer asking.")
+        val ack = SyncCrypto.createPairingAck(offer, hello)
+        withContext(AccountGenerationElement(started.second)) {
+            http.postPairingResponse(offer.serverAddress, SyncCrypto.hexEncode(offer.pairingKeys.pairingId), ack.message)
+        }
+        activeOutgoingPairing = active.copy(ackedHelloId = candidateId, ackDigits = ack.digits)
+        ack.digits
+    }
+
+    /** The person saw the same digits on both devices: admit the new device's key and send it the account seed. */
+    suspend fun approvePairingCandidate(offer: PairingOffer, candidateId: String): PairingApprovalResult =
+        pairingMutex.withLock {
+            val started = vault.beginAccountWork() ?: throw IllegalStateException("Sync is not connected.")
+            val config = started.first
+            val active = requireActivePairing(offer)
+            if (active.ackedHelloId != candidateId) throw IllegalStateException("Check the number on both devices first.")
+            val hello = active.hellos.first { SyncCrypto.hexEncode(it.requestHash) == candidateId }
+            val saved = active.approvedResponseBytes
+            if (saved != null) {
+                if (!active.responseSent) {
+                    withContext(AccountGenerationElement(started.second)) {
+                        http.postPairingResponse(offer.serverAddress, SyncCrypto.hexEncode(offer.pairingKeys.pairingId), saved)
+                    }
+                    activeOutgoingPairing = active.copy(responseSent = true)
+                }
+                return PairingApprovalResult.WaitingForDevice
+            }
+            withContext(AccountGenerationElement(started.second)) {
+                http.approveDevice(config.serverAddress, config.accountKeys, hello.thumbprint, hello.name)
+            }
+            postApprovedResponse(
+                base = active,
+                config = config,
+                generation = started.second,
+                requestHash = hello.requestHash,
+                recipientPublicKey = hello.publicKey,
+                mlkemPublicKey = hello.mlkemPublicKey,
+            )
+        }
+
+    private fun requireActivePairing(offer: PairingOffer): ActiveOutgoingPairing {
+        val active = activeOutgoingPairing
+        if (active == null ||
+            !active.offer.pairingKeys.pairingId.contentEquals(offer.pairingKeys.pairingId)
+        ) {
+            throw IllegalStateException("Pairing session is no longer active.")
+        }
+        if (System.currentTimeMillis() / 1000L >= offer.expiresAt) {
+            activeOutgoingPairing = null
+            throw PairingExpiredException("Pairing code expired. Start again.")
+        }
+        return active
+    }
+
+    /** Seals the account seed for the device behind [requestHash], marks the code used and posts the answer. */
+    private suspend fun postApprovedResponse(
+        base: ActiveOutgoingPairing,
+        config: StoredSyncConfig,
+        generation: Long,
+        requestHash: ByteArray,
+        recipientPublicKey: ByteArray,
+        mlkemPublicKey: ByteArray,
+    ): PairingApprovalResult {
+        val offer = base.offer
+        val pairingIdHex = SyncCrypto.hexEncode(offer.pairingKeys.pairingId)
+        val response = SyncCrypto.createPairingResponse(
+            offer,
+            config.accountKeys.seed,
+            recipientPublicKey,
+            mlkemPublicKey,
+            requestHash,
+        )
+        if (!vault.claimPairingCode(pairingIdHex, offer.expiresAt, System.currentTimeMillis() / 1000L)) {
+            activeOutgoingPairing = null
+            throw IllegalStateException("This pairing code was already used or has expired.")
+        }
+        val approved = base.copy(
+            approvedRequestHashBase64 = Base64.getEncoder().encodeToString(requestHash),
+            approvedResponseBytes = response,
+            responseSent = false,
+        )
+        activeOutgoingPairing = approved
+        withContext(AccountGenerationElement(generation)) {
+            http.postPairingResponse(offer.serverAddress, pairingIdHex, response)
+        }
+        activeOutgoingPairing = approved.copy(responseSent = true)
+        return PairingApprovalResult.WaitingForDevice
+    }
 
     suspend fun pollPairingOfferCompletion(offer: PairingOffer): PairingApprovalResult = pairingMutex.withLock {
         val started = vault.beginAccountWork() ?: throw IllegalStateException("Sync is not connected.")
@@ -3546,6 +3696,9 @@ class SyncEngine(
         private const val COLLECTION_SNIPPETS = "snippets"
         private const val COLLECTION_QUICKLINKS = "quicklinks"
         private const val COLLECTION_SETTINGS = "settings"
+        private const val PLATFORM_ANDROID = "android"
+        private const val PAIRING_2_RESPONSES = 2
+        private const val ANOTHER_DEVICE_ANSWERED = "Another device is already being added. Start again with a new code."
         private const val SERVER_KIND_BROWSER = "browser"
         private const val PLATFORM_WEB = "web"
         private const val SETTINGS_PUSH_ATTEMPTS = 3
