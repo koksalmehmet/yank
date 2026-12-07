@@ -458,7 +458,9 @@ func (s *Server) authorityToken(w http.ResponseWriter, r *http.Request, fields m
 		s.rejectSignIn(w, r)
 		return
 	}
+	var beforeApproval *accountState
 	if !approved {
+		before := account.state
 		if err := account.approveLocked(proof.thumb, approval{Name: fields["name"], Kind: fields["kind"]}, s.now()); err != nil {
 			if fresh {
 				s.releaseOIDC(r)
@@ -471,9 +473,16 @@ func (s *Server) authorityToken(w http.ResponseWriter, r *http.Request, fields m
 			storeError(w, err)
 			return
 		}
+		beforeApproval = &before
 	}
 	issued, err := account.issueGrantLocked(s.store, fields["name"], fields["kind"], scopeAccount, "", proof.thumb, s.now(), true)
 	if err != nil {
+		if beforeApproval != nil {
+			// The device was admitted only to get this grant, so a failed grant takes the admission back.
+			if undoErr := account.saveState(*beforeApproval); undoErr != nil {
+				s.logger.Printf("could not undo a recovery sign-in approval: %v", undoErr)
+			}
+		}
 		if fresh {
 			s.releaseOIDC(r)
 		}

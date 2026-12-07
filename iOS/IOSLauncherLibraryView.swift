@@ -45,13 +45,9 @@ struct SavedListView: View {
                 }
             } else if shown.isEmpty {
                 if query.isEmpty {
-                    ContentUnavailableView {
-                        Text("Nothing saved yet")
-                    } description: {
-                        Text("Touch and hold a clip, then choose Save.")
-                    }
+                    ContentUnavailableView { Text("Save a clip. It shows up here.") }
                 } else {
-                    ContentUnavailableView.search(text: query)
+                    ContentUnavailableView { Text("No saved items match “\(query)”.") }
                 }
             } else {
                 List(shown) { item in

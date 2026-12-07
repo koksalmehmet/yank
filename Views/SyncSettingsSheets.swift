@@ -71,7 +71,7 @@ struct SyncSwitchRouteSheet: View {
         SyncSheet(title: Self.title(from: source, to: destination)) {
             Text(source == .icloud
                 ? "This Mac stops syncing through iCloud, and its clips stay on this Mac."
-                : "This Mac leaves the account. Your clips stay on this Mac. To sync again, add it with a pairing code or your recovery key.")
+                : "This Mac leaves the account. Your clips stay on this Mac. To sync again, add it from another device.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
@@ -273,7 +273,6 @@ struct SyncRecoveryKeySheet: View {
     let address: String
     let key: String
     var busy = false
-    var afterKeyChange = false
     let cancel: () -> Void
     let confirm: () -> Void
 
@@ -293,9 +292,7 @@ struct SyncRecoveryKeySheet: View {
                 cancelButton.frame(maxWidth: .infinity, alignment: .trailing)
             } else {
                 Group {
-                    Text(afterKeyChange
-                         ? "Your recovery key changed. Save the new one."
-                         : "It is the only way back if you lose every device. Yank shows it once.")
+                    Text("It is the only way back if you lose every device. Yank shows it once.")
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     SyncCodeText(label: "Recovery key", code: key, groupsPerLine: Self.groupsPerLine, pointSize: 22, lineHeight: 32)

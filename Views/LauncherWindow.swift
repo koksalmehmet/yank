@@ -1896,18 +1896,17 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
             }
             return .init(message: "Copied \(detail)", undo: undo?.afterCopy())
         }
-        if let choice = action.shareChoice {
-            let expiry = choice.expires(at: .now).map {
+        if action == .shareLink {
+            let expiry = ClipShareLink.expires(at: .now).map {
                 ", expires " + Date(timeIntervalSince1970: TimeInterval($0)).formatted(.dateTime.day().month(.abbreviated))
             } ?? ""
-            let opens = choice.oneView ? "opens once" : "opens more than once"
-            return .init(message: "Link copied · \(opens)\(expiry)", undo: undo?.afterCopy())
+            return .init(message: "Link copied · opens once\(expiry)", undo: undo?.afterCopy())
         }
         return nil
     }
 
     private func copyUndo(for action: LauncherCommand.Action) -> LauncherCopyUndo? {
-        guard action == .copy || action == LauncherAction.copyPath.commandAction || action.shareChoice != nil else { return nil }
+        guard action == .copy || action == LauncherAction.copyPath.commandAction || action == .shareLink else { return nil }
         return LauncherCopyUndo(pasteboard: .general)
     }
 

@@ -150,7 +150,7 @@ struct YankSetupView: View {
             HStack(spacing: Space.md) {
                 Text(message).foregroundStyle(Color.yankDanger)
                 if model.state == .spotlight {
-                    Button("Open Settings", action: model.freeSpotlight)
+                    Button("Open settings", action: model.freeSpotlight)
                     if model.shortcut != YankKey.optionSpace {
                         Button("Use ⌥Space", action: model.useOptionSpace)
                     }

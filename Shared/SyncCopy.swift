@@ -107,6 +107,8 @@ enum SyncCopy {
     static let inboxNeedsAnotherDevice = "Another device can import some inbox items. Yank left them waiting."
     static let tryAgain = "Try again"
 
+    static func revokeFailure(_ tokenName: String) -> String { "Could not revoke \(tokenName). Try again." }
+
     /// The count tracks records received from iCloud during this pull.
     static func receivedCount(_ count: Int) -> String {
         count == 1 ? "1 clip received" : "\(count.formatted()) clips received"
@@ -143,7 +145,7 @@ enum SyncCopy {
     static let openSettingsTitle = "Open System Settings"
     private static let storageFullPathHint = "On this Mac: System Settings, then Apple ID, then iCloud."
     #else
-    static let openSettingsTitle = "Open Settings"
+    static let openSettingsTitle = "Open settings"
     private static let storageFullPathHint = "On this iPhone: Settings, then your name, then iCloud."
     #endif
 

@@ -74,8 +74,6 @@ struct SyncAccountJournal: Codable, Sendable {
     var retiring: Data?
     var wakeTimes: [Data: [UInt64]]?
     var recoveryUnconfirmed = false
-    /// True while the unconfirmed recovery key is one that the person asked to make, not the first one of the account.
-    var recoveryChanged: Bool?
     var pairing: Pairing?
     var completedOfferDeviceID: Data?
     var completedJoinAccountID: Data?
@@ -389,10 +387,6 @@ public actor SyncAccountCoordinator {
         } catch { throw .wrap(error) }
     }
 
-    public func showsKeyChangeRecoveryNotice() -> Bool {
-        journal.recoveryUnconfirmed && journal.recoveryChanged == true
-    }
-
     public func recoveryKeyToConfirm() async throws(SyncAccountError) -> SyncRecoveryPresentation? {
         guard let account = journal.active else { return nil }
         do {
@@ -411,10 +405,7 @@ public actor SyncAccountCoordinator {
         guard journal.active?.id == accountID else { throw .noActiveAccount }
         do { try await vault.delete(for: slotID(.pendingRecovery, owner: accountID)) }
         catch { throw .wrap(error) }
-        try save {
-            $0.recoveryUnconfirmed = false
-            $0.recoveryChanged = nil
-        }
+        try save { $0.recoveryUnconfirmed = false }
     }
 
     public func makeEngine(onEvent: @escaping @Sendable (SyncEngineEvent) -> Void = { _ in })

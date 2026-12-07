@@ -5,25 +5,17 @@ import AppKit
 
 extension LauncherCommand.Action {
     private static let sendToPhonePrefix = "sendToPhone."
-    private static let shareLinkPrefix = "shareLink."
 
     @MainActor
     static func sendToPhone(_ phone: SyncDeviceRecord) -> Self {
         Self(id: sendToPhonePrefix + Wire.base64URL(phone.id), title: ClipPhoneAction.title(for: phone))
     }
 
-    static func shareLink(_ choice: ClipShareChoice) -> Self {
-        Self(id: shareLinkPrefix + choice.rawValue, title: "Share link")
-    }
+    static let shareLink = Self(id: "shareLink", title: "Share link")
 
     var phoneTarget: Data? {
         guard id.hasPrefix(Self.sendToPhonePrefix) else { return nil }
         return Wire.readBase64URL(String(id.dropFirst(Self.sendToPhonePrefix.count)), count: Wire.idSize)
-    }
-
-    var shareChoice: ClipShareChoice? {
-        guard id.hasPrefix(Self.shareLinkPrefix) else { return nil }
-        return ClipShareChoice(rawValue: String(id.dropFirst(Self.shareLinkPrefix.count)))
     }
 }
 
@@ -57,7 +49,7 @@ enum LauncherManagedAction {
     case pasteResult(String)
     case saved(SavedItem, paste: Bool)
     case sendToPhone(Data)
-    case shareLink(ClipShareChoice)
+    case shareLink
 
     init?(_ action: LauncherCommand.Action, for item: LauncherItem) {
         switch action {
@@ -93,8 +85,8 @@ enum LauncherManagedAction {
                 self = .sendToPhone(target)
                 return
             }
-            if case .clip = item.content, let choice = action.shareChoice {
-                self = .shareLink(choice)
+            if case .clip = item.content, action == .shareLink {
+                self = .shareLink
                 return
             }
             guard let transform = PasteTextTransform(rawValue: action.id) else { return nil }
@@ -132,9 +124,9 @@ enum LauncherManagedAction {
             guard result.sent else { return .sendFailed(result.message) }
             onConfirmation(result.message)
             return nil
-        case let .shareLink(choice):
+        case .shareLink:
             guard case let .clip(clip) = item.content else { return .couldNotRun }
-            let result = await ClipShareAction.share(clip, choice: choice, store: store, account: pushAccount)
+            let result = await ClipShareAction.share(clip, store: store, account: pushAccount)
             guard result.copied else { return .sendFailed(result.message) }
             return nil
         case let .transform(transform):

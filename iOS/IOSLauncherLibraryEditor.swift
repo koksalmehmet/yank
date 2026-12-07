@@ -3,7 +3,8 @@
 
 import SwiftUI
 
-/// The form behind Save and Edit: a name, an optional keyword and the text or link to keep.
+/// The form behind Save and Edit: a name and an optional keyword. The text comes from the clip or the item; only
+/// an item made from nothing asks for it.
 struct SavedDraft: Identifiable {
     let id: UUID
     let isNew: Bool
@@ -12,11 +13,14 @@ struct SavedDraft: Identifiable {
     var content: String
     private let group: String?
     private let initialKeyword: String
+    /// True when the text is already known, so the form does not ask for it.
+    let hasContent: Bool
 
     init(content: String = "") {
         id = UUID()
         isNew = true
         self.content = content
+        hasContent = !content.isEmpty
         group = nil
         initialKeyword = ""
     }
@@ -28,6 +32,7 @@ struct SavedDraft: Identifiable {
         keyword = item.keyword ?? ""
         initialKeyword = keyword
         content = item.content
+        hasContent = true
         group = item.group
     }
 
@@ -82,16 +87,18 @@ struct IOSLauncherLibraryEditor: View {
                 sectionLabel("Name")
             }
             validatedField("Keyword") {
-                TextField("Optional", text: $draft.keyword)
+                TextField(";addr", text: $draft.keyword)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
             }
-            Section {
-                TextField("Text or link", text: $draft.content, axis: .vertical)
-                    .textInputAutocapitalization(.never)
-                    .lineLimit(1...12)
-            } header: {
-                sectionLabel("Content")
+            if !draft.hasContent {
+                Section {
+                    TextField("Text or link", text: $draft.content, axis: .vertical)
+                        .textInputAutocapitalization(.never)
+                        .lineLimit(1...12)
+                } header: {
+                    sectionLabel("Content")
+                }
             }
             if let saveError {
                 Text(saveError).foregroundStyle(Color.yankDanger)
@@ -111,7 +118,7 @@ struct IOSLauncherLibraryEditor: View {
                 }
             }
         }
-        .navigationTitle(draft.isNew ? "Save" : "Edit")
+        .navigationTitle(draft.isNew ? "Save clip" : "Edit")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }

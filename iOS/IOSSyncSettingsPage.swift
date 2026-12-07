@@ -61,7 +61,7 @@ struct IOSSyncSettingsPage: View {
     private var flow: IOSSyncFlow? {
         guard let server, route == .yourServer else { return nil }
         if let key = server.recoveryKey {
-            return .recovery(address: server.serverAddress, key: key.text, afterKeyChange: server.recoveryKeyFromKeyChange)
+            return .recovery(address: server.serverAddress, key: key.text)
         }
         if let offer = server.pairingOffer, !server.pairingMatchesDigits {
             return .addDevice(address: offer.address.text, code: offer.code,
@@ -142,6 +142,16 @@ struct IOSSyncSettingsPage: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(hasSeparateRecoveryKey ? "The old one stops working." : "Your devices keep working. Yank shows the new key once.")
+        }
+        .confirmationDialog(
+            "Turn off sync with your server?",
+            isPresented: Binding(get: { dialog.confirmTurnOff }, set: { dialog.confirmTurnOff = $0 }),
+            titleVisibility: .visible
+        ) {
+            Button("Turn off sync", role: .destructive, action: turnOff)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("\(IOSDeviceWords.thisDevice) leaves the account. Your clips and saved items stay on \(IOSDeviceWords.onThisDevice). To sync again, add it from another device.")
         }
         .confirmationDialog(
             "Turn off sending by email?",
@@ -281,7 +291,7 @@ struct IOSSyncSettingsPage: View {
                         Text(token.name).lineLimit(1)
                         Spacer(minLength: Space.md)
                         Button("Revoke", role: .destructive) {
-                            Task { _ = await server.deleteInboxToken(id: token.id) }
+                            Task { _ = await server.deleteInboxToken(id: token.id, failure: SyncCopy.revokeFailure(token.name)) }
                         }
                         .buttonStyle(.borderless)
                         .disabled(accountBusy)
@@ -328,7 +338,7 @@ struct IOSSyncSettingsPage: View {
         Section {
             Button("Add \(IOSDeviceWords.onThisDevice) again", action: addDevice)
                 .disabled(accountBusy)
-            Button("Turn off sync", role: .destructive, action: turnOff)
+            Button("Turn off sync", role: .destructive) { dialog.confirmTurnOff = true }
                 .disabled(busy)
         }
     }
@@ -573,9 +583,6 @@ struct IOSSyncSettingsPage: View {
         Task {
             let address = "\(ClipShareLink.canonicalOrigin(server.serverAddress))/v1/inbox/email"
             emailKeys = await server.turnOnEmailSwitch(address: address)
-            if emailKeys == nil, server.actionError == nil {
-                dialog.routeError = "Yank couldn’t turn on sending by email. Try again."
-            }
             dialog.emailSwitching = false
         }
     }
@@ -659,6 +666,7 @@ private final class IOSSyncDialog {
     var confirmation = ""
     var removingDevice: SyncServerDevice?
     var makingRecoveryKey = false
+    var confirmTurnOff = false
     var showTurnOffEmail = false
     var emailSwitching = false
     var removalNotice: String?

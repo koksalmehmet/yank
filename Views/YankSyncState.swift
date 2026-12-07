@@ -54,16 +54,9 @@ final class YankSyncState {
     var deviceIDs: [Data] { controller?.devices.map(\.id) ?? [] }
 
     func noticeArrival(_ added: Set<Data>, local: Bool = false) {
-        guard let controller else { return }
-        if local {
-            AccessibilityNotification.Announcement("This Mac joined.").post()
-            Feedback.emit(.capture, allowsSound: false)
-        } else {
-            for device in controller.devices where added.contains(device.id) {
-                AccessibilityNotification.Announcement("\(device.name.value) joined.").post()
-                Feedback.emit(.capture, allowsSound: false)
-            }
-        }
+        guard let controller, local || controller.devices.contains(where: { added.contains($0.id) }) else { return }
+        AccessibilityNotification.Announcement("Device added").post()
+        Feedback.emit(.capture, allowsSound: false)
     }
 
     var route: SyncRoute { manager.syncRoute }

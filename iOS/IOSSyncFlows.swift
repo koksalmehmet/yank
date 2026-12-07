@@ -7,7 +7,7 @@ import SwiftUI
 enum IOSSyncFlow: Equatable {
     case addDevice(address: String, code: String, expires: Date, now: Date?, approved: Bool)
     case join(code: String, expires: Date, now: Date?)
-    case recovery(address: String, key: String, afterKeyChange: Bool)
+    case recovery(address: String, key: String)
 
     func title(deviceName: String) -> String {
         switch self {
@@ -66,8 +66,8 @@ struct IOSSyncFlowPage: View {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 join(code: code, expires: expires, now: fixedClock ?? context.date)
             }
-        case .recovery(let address, let key, let afterKeyChange):
-            recovery(address: address, key: key, afterKeyChange: afterKeyChange)
+        case .recovery(let address, let key):
+            recovery(address: address, key: key)
         }
     }
 
@@ -146,12 +146,10 @@ struct IOSSyncFlowPage: View {
         }
     }
 
-    private func recovery(address: String, key: String, afterKeyChange: Bool) -> some View {
+    private func recovery(address: String, key: String) -> some View {
         ZStack {
             IOSSyncPageLayout(centered: true) {
-                note(afterKeyChange
-                     ? "Your recovery key changed. Save the new one."
-                     : "It is the only way back if you lose every device. Yank shows it once.")
+                note("It is the only way back if you lose every device. Yank shows it once.")
                 codeText("Recovery key", code: key, groupsPerLine: 3, size: largeCodeSize)
                 note("Copying keeps it out of your history.")
                 errorLine
