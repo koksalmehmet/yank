@@ -6,18 +6,7 @@ import Foundation
 enum SyncCopy {
     static let secureStorageUnavailable = "Secure sync storage is unavailable."
     static let recoveryKeyCopiedDuration: TimeInterval = 2
-    static let sectionDescription = "Your clips can follow you across devices through your own iCloud — free, no separate Yank account needed."
-    static let optInDescription = "Off by default. When on, clips sync through your private iCloud database."
-    static let localOnlySectionDescription = "This build keeps clips on this device. iCloud sync is available in the official signed app."
-
     static let protectedClips = "Saved items are always kept."
-
-    static func backupFooter(syncEnabled: Bool) -> String {
-        let restore = syncEnabled
-            ? "When off, a restored iPhone starts without history and gets recent clips back from iCloud sync, up to your history limit."
-            : "Sync is off, so a restored iPhone would start without history."
-        return "Off by default. \(restore) iOS treats this as a request and may still include the files."
-    }
 
     static func clearHistoryTitle(syncEnabled: Bool, serverSync: Bool = false) -> String {
         if serverSync { return "Clear history across devices?" }
@@ -26,7 +15,7 @@ enum SyncCopy {
 
     static func clearHistoryMessage(syncEnabled: Bool, serverSync: Bool = false) -> String {
         if serverSync {
-            return "This permanently deletes every clip on this Mac. Clips this Mac knows about will also be deleted from other devices as they sync."
+            return "This permanently deletes every clip on this Mac. Clips this Mac knows about will also be deleted from other devices as they sync. Saved items stay."
         }
         let scope = syncEnabled
             ? "from this device and from every device signed in to your iCloud"
@@ -34,7 +23,7 @@ enum SyncCopy {
         let timing = syncEnabled
             ? " History clears on this device now. iCloud and your other devices finish clearing when they next sync; clips another device has not synced yet may remain."
             : ""
-        return "This permanently deletes every clip \(scope). This cannot be undone.\(timing)"
+        return "This permanently deletes every clip \(scope). Saved items stay. This cannot be undone.\(timing)"
     }
 
     private static func duration(minutes: Int) -> String {
@@ -44,11 +33,6 @@ enum SyncCopy {
             else if minutes % minutesPerHour == 0 { (minutes / minutesPerHour, "hour") }
             else { (minutes, "minute") }
         return count == 1 ? "1 \(unit)" : "\(count) \(unit)s"
-    }
-
-    /// Zero disables auto-delete.
-    static func retentionLabel(minutes: Int) -> String {
-        minutes == 0 ? "Never" : duration(minutes: minutes)
     }
 
     static func retentionScope(syncEnabled: Bool) -> String? {
