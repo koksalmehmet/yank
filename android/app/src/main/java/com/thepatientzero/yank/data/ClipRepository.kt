@@ -502,6 +502,9 @@ class ClipRepository(
     private fun isProtected(clip: ClipEntity): Boolean =
         clip.isPinned || clip.isBookmarked || hasTags(clip)
 
+    private suspend fun unprotectedLiveClipsNewestFirst(): List<ClipEntity> =
+        clipDao.getUnprotectedLiveClipsNewestFirst().filterNot(::isProtected)
+
     suspend fun countClipsOlderThan(retention: RetentionPeriod): Int = withContext(Dispatchers.IO) {
         if (retention.days <= 0) return@withContext 0
         val cutoffMs = System.currentTimeMillis() - retention.days.toLong() * MILLIS_PER_DAY
@@ -522,6 +525,11 @@ class ClipRepository(
                         clipDao.deleteById(clip.id)
                     }
                 }
+                for (clip in unprotectedLiveClipsNewestFirst().drop(CLIP_CEILING)) {
+                    clip.imageFilename?.let(candidateImages::add)
+                    clip.textFilename?.let(candidateTexts::add)
+                    clipDao.deleteById(clip.id)
+                }
                 collectUnreferencedFiles(candidateImages, candidateTexts)
             }
         } catch (_: UnreadableClipTagsException) {
@@ -538,6 +546,9 @@ class ClipRepository(
         const val TYPE_IMAGE = "image"
         const val INLINE_TEXT_LIMIT_BYTES = 50_000
         const val PREVIEW_TEXT_LENGTH = 500
+
+        /** The most clips kept whatever "Keep clips for" says; Saved clips do not count. */
+        const val CLIP_CEILING = 10_000
         private const val TAG = "YankClipRepository"
         private const val CLIPS_DIR_NAME = "clips"
         private const val STAGING_DIR_NAME = "sync_staging"

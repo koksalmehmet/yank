@@ -12,6 +12,7 @@ enum class RetentionPeriod(val days: Int, val label: String) {
     WEEK(7, "1 week"),
     MONTH(30, "1 month"),
     QUARTER(90, "3 months"),
+    YEAR(365, "1 year"),
     FOREVER(0, "Forever"),
     ;
 
