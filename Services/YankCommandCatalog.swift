@@ -395,7 +395,7 @@ enum YankCommandCatalog {
             .packContext,
             "Pack context",
             "square.stack.3d.up",
-            keywords: ["context", "pack", "markdown", "selection", "files"],
+            keywords: ["context", "pack", "markdown", "selection", "window"],
             tool: .launcher,
             launcher: YankCommand.Row(provider: "context", name: "packContext")
         ),

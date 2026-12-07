@@ -251,8 +251,6 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
             onMakeTool: { [weak self] in self?.makeToolFromPlan() },
             onResumeDoPlan: { [weak self] in self?.resumeDoPlan(skipping: false) },
             onSkipDoPlan: { [weak self] in self?.resumeDoPlan(skipping: true) },
-            onCopyContext: { [weak self] in self?.copyContextPack() },
-            onPasteContext: { [weak self] in self?.pasteContextPack() },
             onAskScreen: { [weak self] in self?.model.askAboutScreen() },
             onSendPrompt: { [weak self] in self?.model.sendFilledPrompt() },
             onDoPlanFrame: { [weak self] frame in self?.doPlanFrame = frame }
@@ -1154,7 +1152,14 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
             dismiss()
             model.openForgetMemoryRangeSettings()
         case .packContext:
-            model.beginContextPack()
+            guard AXIsProcessTrusted() else {
+                dismiss()
+                showFeedback(.init(message: "Allow Accessibility to pack context", action: .init(
+                    title: "Enable Accessibility", run: { [weak model] in model?.grantAccessibility() }
+                )))
+                return true
+            }
+            copyContext(model.packedContext())
         case .askScreen:
             model.beginScreenAsk()
         case .newPrompt:
@@ -1621,44 +1626,11 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
-    private func copyContextPack() {
-        guard let export = model.contextPackExport() else { return }
+    private func copyContext(_ text: String) {
         let undo = LauncherCopyUndo(pasteboard: .general)
-        let copied = PasteController.copyTextToClipboard(export.text) != nil
+        let copied = PasteController.copyTextToClipboard(text) != nil
         dismiss()
-        showFeedback(.init(message: copied ? "Copied" : "Could not copy", undo: copied ? undo?.afterCopy() : nil))
-    }
-
-    private func pasteContextPack() {
-        guard let export = model.contextPackExport() else { return }
-        let pasteAuth: AppLockController.PasteAuthorization?
-        if export.containsClips {
-            guard let authorized = AppLockController.shared.authorizePaste() else { return }
-            pasteAuth = authorized
-        } else {
-            pasteAuth = nil
-        }
-        let targetApp = previousApp
-        dismiss(preservingAuthorizedPaste: pasteAuth != nil) { [weak self] in
-            guard let self, let targetApp else { return }
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                if let pasteAuth, !pasteAuth.isValid { return }
-                let pasted = await PasteController.pasteTextResult(
-                    export.text, pasteboard: .general, isAccessibilityTrusted: AXIsProcessTrusted(),
-                    previousApp: targetApp, deferredWriteIntent: nil, requiresFrontmostTarget: true,
-                    validateTarget: { pasteAuth?.isValid ?? true },
-                    eventDispatcher: {
-                        PasteController.simulatePaste(caretOffset: 0, targetPID: targetApp.processIdentifier)
-                    }
-                )
-                if case .dispatched = pasted {
-                    self.showFeedback(.init(message: "Pasted"))
-                } else {
-                    self.showFeedback(.init(message: "Could not paste"))
-                }
-            }
-        }
+        showFeedback(.init(message: copied ? "Context copied" : "Could not copy", undo: copied ? undo?.afterCopy() : nil))
     }
 
     private func runDoPlan() {
