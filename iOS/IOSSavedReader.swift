@@ -58,7 +58,20 @@ struct ReaderText {
 struct IOSSavedReader: View {
     let recordID: UUID
     let store: IOSSavedStore
+    /// The groups in use, which the model may suggest from.
+    let groups: [String]
     @State private var text: ReaderText?
+    @State private var result: AIResult?
+    @State private var working = false
+    @State private var asking = false
+    @State private var question = ""
+
+    private struct AIResult {
+        let title: String
+        let body: String
+        let isError: Bool
+    }
+
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
 
@@ -81,6 +94,18 @@ struct IOSSavedReader: View {
                     Button { openURL(url) } label: { Label("Open original", systemImage: "arrow.up.right") }
                 }
             }
+            if text != nil, IOSLibraryAI.isAvailable {
+                ToolbarItem(placement: .secondaryAction) {
+                    Button { suggestGroup() } label: { Label("Suggest group", systemImage: "folder") }
+                        .disabled(working)
+                }
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) { actions }
+        .alert("Ask about this page", isPresented: $asking) {
+            TextField("Question", text: $question)
+            Button("Ask", action: ask)
+            Button("Cancel", role: .cancel) { question = "" }
         }
         .task(id: recordID) { load() }
     }
@@ -91,6 +116,7 @@ struct IOSSavedReader: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: Space.xl) {
                         header(for: record, text: text)
+                        if let result { resultCard(result) }
                         ForEach(text.paragraphs) { paragraph in
                             Text(paragraph.text)
                                 .font(.system(.body, design: .serif))
@@ -117,6 +143,92 @@ struct IOSSavedReader: View {
                 Spacer()
             }
             .padding(Space.xl)
+        }
+    }
+
+    @ViewBuilder private var actions: some View {
+        if text != nil, IOSLibraryAI.isAvailable {
+            HStack(spacing: Space.lg) {
+                Button("Summarise", action: summarise)
+                Button("Ask") { asking = true }
+                if working { ProgressView() }
+                Spacer()
+            }
+            .disabled(working)
+            .padding(.horizontal, Space.xl)
+            .padding(.vertical, Space.md)
+            .background(.bar)
+        }
+    }
+
+    private func resultCard(_ result: AIResult) -> some View {
+        VStack(alignment: .leading, spacing: Space.sm) {
+            Text(result.title)
+                .font(.yank(.footnote, weight: .semibold))
+                .foregroundStyle(.secondary)
+            Text(result.body)
+                .font(.yank(.body))
+                .foregroundStyle(result.isError ? Color.yankDanger : .primary)
+                .textSelection(.enabled)
+        }
+        .padding(Space.lg)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.yankQuietFill, in: RoundedRectangle(cornerRadius: IOSMetric.controlRadius, style: .continuous))
+    }
+
+    private var fullText: String {
+        text?.paragraphs.map(\.text).joined(separator: "\n\n") ?? ""
+    }
+
+    private func run(_ title: String, _ work: @escaping @Sendable () async throws(IOSLibraryAIError) -> String) {
+        working = true
+        Task {
+            defer { working = false }
+            do throws(IOSLibraryAIError) {
+                result = AIResult(title: title, body: try await work(), isError: false)
+            } catch {
+                result = AIResult(title: title, body: error.message, isError: true)
+            }
+        }
+    }
+
+    private func summarise() {
+        let source = fullText
+        run("Summary") { try await IOSLibraryAI.summary(of: source) }
+    }
+
+    private func ask() {
+        let asked = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        question = ""
+        guard !asked.isEmpty else { return }
+        let source = fullText
+        run(asked) { try await IOSLibraryAI.answer(asked, about: source) }
+    }
+
+    private func suggestGroup() {
+        let source = fullText
+        let known = groups
+        let id = recordID
+        working = true
+        Task {
+            defer { working = false }
+            let name: String?
+            do throws(IOSLibraryAIError) {
+                name = try await IOSLibraryAI.group(for: source, existing: known)
+            } catch {
+                result = AIResult(title: "Group", body: error.message, isError: true)
+                return
+            }
+            guard let name else {
+                result = AIResult(title: "Group", body: "No group fits this page.", isError: false)
+                return
+            }
+            do {
+                try store.update(id: id) { $0.setGroup(name, now: $1) }
+                result = AIResult(title: "Group", body: "Added to “\(name)”.", isError: false)
+            } catch {
+                result = AIResult(title: "Group", body: "Yank couldn’t change the group.", isError: true)
+            }
         }
     }
 

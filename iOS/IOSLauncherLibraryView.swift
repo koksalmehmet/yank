@@ -137,7 +137,7 @@ struct SavedListView: View {
         case .note(let id):
             IOSSavedNoteEditor(store: saved, noteID: id)
         case .page(let id):
-            IOSSavedReader(recordID: id, store: saved)
+            IOSSavedReader(recordID: id, store: saved, groups: groups)
         case .file(let id):
             if let record = saved.record(id: id) {
                 IOSSavedFilePreview(record: record, store: saved)
