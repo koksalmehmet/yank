@@ -50,7 +50,6 @@ data class AccountKeys(
     val inboxPublicKey: ByteArray,
     val xwingSeed: ByteArray,
     val retiredDataKeys: List<ByteArray> = emptyList(),
-    val epoch: Int = 0,
 ) {
     val dataKeys: List<ByteArray> get() = listOf(dataKey) + retiredDataKeys
     val accountHeader: String get() = SyncCrypto.hexEncode(accountId)
@@ -490,8 +489,26 @@ object SyncCrypto {
             authorityKey = last.authorityKey,
             dataKey = last.dataKey,
             retiredDataKeys = links.dropLast(1).asReversed().map { deriveSeedKeys(it).dataKey },
-            epoch = links.size - 1,
         )
+    }
+
+    /** The keys of a chain, oldest first. */
+    fun chainKeys(chain: ByteArray): List<ByteArray> {
+        if (!isKeyChainSize(chain.size)) throw SyncCryptoException("Invalid key chain length")
+        return (chain.indices step SEED_LENGTH).map { chain.copyOfRange(it, it + SEED_LENGTH) }
+    }
+
+    /** The data key of each key of a chain, oldest first. */
+    fun chainDataKeys(chain: ByteArray): List<ByteArray> = chainKeys(chain).map { deriveSeedKeys(it).dataKey }
+
+    /** How many keys the chain of epoch [epoch] holds: all of them up to 16, then the first key and the newest 15. */
+    fun keysInChain(epoch: Int): Int = minOf(epoch + 1, KEY_CHAIN_MAX_KEYS)
+
+    /** The chain after one more rotation. A full chain keeps its first key and drops the one after it. */
+    fun nextChain(chain: ByteArray, newKey: ByteArray): ByteArray {
+        if (!isKeyChainSize(chain.size) || newKey.size != SEED_LENGTH) throw SyncCryptoException("Invalid key chain length")
+        if (chain.size < SEED_LENGTH * KEY_CHAIN_MAX_KEYS) return concat(chain, newKey)
+        return concat(chain.copyOfRange(0, SEED_LENGTH), chain.copyOfRange(SEED_LENGTH * 2, chain.size), newKey)
     }
 
     private fun deriveSeedKeys(seed: ByteArray): AccountKeys {
@@ -1178,7 +1195,9 @@ object SyncCrypto {
 
     /** The whole key chain of [epoch], sealed to one device by the device that rotated the key. */
     fun sealKeyWrap(chain: ByteArray, epoch: Int, accountId: ByteArray, recipient: ByteArray, sender: DeviceWrapKeys): ByteArray {
-        if (!isKeyChainSize(chain.size) || chain.size != SEED_LENGTH * (epoch + 1)) throw SyncCryptoException("Invalid key chain length")
+        if (epoch < 1 || !isKeyChainSize(chain.size) || chain.size != SEED_LENGTH * keysInChain(epoch)) {
+            throw SyncCryptoException("Invalid key chain length")
+        }
         val info = keyWrapInfo(accountId, epoch, recipient, sender.publicKey)
         return hpkeAuthSeal(
             plaintext = frame(u32be(epoch), chain),
@@ -1189,7 +1208,7 @@ object SyncCrypto {
         )
     }
 
-    /** Opens a wrap and returns the whole chain it carries; the caller checks that the chain extends the one it holds. */
+    /** Opens a wrap and returns the whole chain it carries; the caller checks how that chain relates to the one it holds. */
     fun openKeyWrap(wrapped: ByteArray, epoch: Int, accountId: ByteArray, recipient: DeviceWrapKeys, sender: ByteArray): ByteArray {
         val info = keyWrapInfo(accountId, epoch, recipient.publicKey, sender)
         val plain = hpkeAuthOpen(
@@ -1201,8 +1220,8 @@ object SyncCrypto {
         )
         val fields = readFrame(plain, 2)
         val chain = fields[1]
-        if (fields[0].size != EPOCH_LENGTH || readU32be(fields[0], 0) != epoch ||
-            !isKeyChainSize(chain.size) || chain.size != SEED_LENGTH * (epoch + 1)
+        if (epoch < 1 || fields[0].size != EPOCH_LENGTH || readU32be(fields[0], 0) != epoch ||
+            !isKeyChainSize(chain.size) || chain.size != SEED_LENGTH * keysInChain(epoch)
         ) {
             throw SyncCryptoException("Invalid key wrap")
         }
