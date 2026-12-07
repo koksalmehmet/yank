@@ -1392,7 +1392,7 @@ public sealed partial class SyncEngine
 
         try
         {
-            if (await PushRetentionAsync(info, cancellationToken).ConfigureAwait(false))
+            if (await PushSettingsAsync(info, cancellationToken).ConfigureAwait(false))
             {
                 pushed++;
             }
