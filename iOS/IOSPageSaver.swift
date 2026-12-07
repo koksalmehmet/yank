@@ -76,6 +76,58 @@ struct IOSPageSaver {
         }
     }
 
+    /// Imports what the share sheet queued and returns how many entries became Saved items. A page that cannot
+    /// be fetched is still kept, by its address.
+    func importQueued(from inbox: IOSSavedInbox) async -> Int {
+        let entries: [IOSSavedInbox.Entry]
+        do {
+            entries = try inbox.pending()
+        } catch {
+            clipStoreLog.error("Could not read the Saved inbox.")
+            return 0
+        }
+        var imported = 0
+        for entry in entries {
+            do {
+                switch entry.kind {
+                case .page:
+                    guard let address = entry.address else { break }
+                    do throws(IOSPageSaveError) {
+                        try await save(address: address)
+                        imported += 1
+                    } catch {
+                        if error != .invalidAddress, try keepAddressOnly(address) { imported += 1 }
+                    }
+                case .file:
+                    _ = try store.addFile(
+                        at: inbox.payloadURL(for: entry), fileName: entry.fileName ?? "File",
+                        mimeType: entry.mimeType ?? "", origin: "share"
+                    )
+                    imported += 1
+                }
+            } catch {
+                clipStoreLog.error("Could not import a shared item into Saved.")
+            }
+            do {
+                try inbox.remove(entry)
+            } catch {
+                clipStoreLog.error("Could not clear an imported item from the Saved inbox.")
+            }
+        }
+        return imported
+    }
+
+    /// Keeps a page that could not be fetched as its address alone. Returns false when it is already saved.
+    private func keepAddressOnly(_ text: String) throws -> Bool {
+        try store.loadIfNeeded()
+        guard let address = Self.normalized(text),
+              !store.savedForSync.contains(where: { !$0.isDeleted && $0.kind == .page && $0.address == address })
+        else { return false }
+        try store.save(.page(address: address, title: "", hasText: false, now: IOSSavedStore.now(),
+                             deviceOrigin: DeviceIdentity.current, deviceName: IOSDeviceWords.name))
+        return true
+    }
+
     private func savePage(address: String, from file: URL, response: URLResponse, isHTML: Bool) throws -> SavedRecord {
         defer { remove(file) }
         try store.loadIfNeeded()
