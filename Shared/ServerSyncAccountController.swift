@@ -964,7 +964,7 @@ extension ServerSyncController {
     /// then in `recoveryKey` until the person confirms it.
     @discardableResult
     func changeRecoveryKey() async -> [String]? {
-        guard let coordinator = account?.coordinator, case .active = accountStatus, keyChange == nil,
+        guard let coordinator = account?.coordinator, case .active = accountStatus,
               recoveryKey == nil else { return nil }
         let changed = await runAction(returning: nil, reportsInterruption: false) { [self] () async -> [String]? in
             guard lifecycle.canRun, !Task.isCancelled else { return nil }
