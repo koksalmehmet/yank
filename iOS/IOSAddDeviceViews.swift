@@ -334,6 +334,7 @@ struct IOSAddDeviceHostView: View {
     let settings: IOSSettings
 
     @ScaledMetric(relativeTo: .largeTitle) private var checkSize = 48.0
+    @State private var scanning = false
 
     /// The board draws the code 150pt wide inside a 10pt border.
     private static let qrSide: CGFloat = 170
@@ -363,6 +364,9 @@ struct IOSAddDeviceHostView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(.systemBackground).ignoresSafeArea())
         .interactiveDismissDisabled()
+        .fullScreenCover(isPresented: $scanning) {
+            IOSApproveScanView(server: server, close: { scanning = false }, started: { scanning = false })
+        }
         .onChange(of: server.pairingApproved) { _, approved in
             if approved { IOSMotion.successFeedback(enabled: settings.hapticsEnabled) }
         }
@@ -414,6 +418,8 @@ struct IOSAddDeviceHostView: View {
                             .stroke(Color.primary.opacity(Self.qrBorderOpacity), lineWidth: Hairline.width)
                     )
                 Button("Copy link") { copy(offer.link) }
+                    .font(.yank(.body, weight: .semibold))
+                Button("Scan a code") { scanning = true }
                     .font(.yank(.body, weight: .semibold))
                 waiting(until: Date(timeIntervalSince1970: TimeInterval(offer.expires)))
             }
@@ -474,6 +480,40 @@ struct IOSAddDeviceHostView: View {
 
     private func cancel() {
         Task { await server.cancelPairing() }
+    }
+}
+
+/// Scan or paste the code a new device or a browser shows: this phone approves it after the six digits match.
+struct IOSApproveScanView: View {
+    let server: ServerSyncController
+    let close: () -> Void
+    let started: () -> Void
+
+    @State private var notice: String?
+    @State private var attempt = 0
+
+    private static let notPairingMessage = "That is not a Yank pairing code."
+
+    var body: some View {
+        IOSScanStage(notice: $notice, attempt: attempt, close: close, scanned: approve)
+    }
+
+    private func approve(_ link: IOSScannedLink) {
+        guard case .pairing(let address, let code) = link else {
+            notice = Self.notPairingMessage
+            attempt &+= 1
+            return
+        }
+        Task {
+            server.clearActionError()
+            await server.startApprovingScannedDevice(SyncPairingLink(address: address, code: code))
+            if let message = server.actionError {
+                notice = message
+                attempt &+= 1
+            } else {
+                started()
+            }
+        }
     }
 }
 
