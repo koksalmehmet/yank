@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use crate::app::{
-    AddDeviceProgress, AppContext, JoinStep, ListedDevice, PairingApproval, RecoverySummary, SyncPersistence,
+    AddDeviceProgress, AppContext, JoinStep, ListedDevice, PairingApproval, RecoverySummary, SyncNotice,
+    SyncPersistence,
 };
 use crate::commands::{COMMAND_CATALOGUE, CommandId, PreferencesPageId};
 use crate::config::{PANEL_COMMAND, RetentionDays};
@@ -51,6 +52,11 @@ const EMAIL_OFF_TITLE: &str = "Turn off sending by email?";
 const EMAIL_OFF_BODY: &str = "The email address and the webhook address stop working straight away.";
 /// Yank never keeps what a password manager marks as secret, so the row only says so.
 const FORGET_SECRETS_TITLE: &str = "Forget passwords and one-time codes";
+const SIGN_IN_NOTICE: &str = "This server requires a separate sign-in.";
+const SIGN_IN_ACTION: &str = "Sign in again";
+const RECONNECT_NOTICE: &str = "Pair this device again to reconnect to your sync server.";
+const RECONNECT_ACTION: &str = "Reconnect";
+const KEYRING_NOTICE: &str = "The keyring is unavailable, so Yank cannot reach your sync account.";
 const REMOVED_TITLE: &str = "This computer is no longer in the account.";
 const REMOVED_DETAIL: &str = "Your clips are still on this computer.";
 const TURN_OFF_TITLE: &str = "Turn off sync?";
@@ -390,6 +396,15 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
     let server_group = adw::PreferencesGroup::new();
     server_group.add(&addr_row);
 
+    let notice_group = adw::PreferencesGroup::new();
+    let notice_row = adw::ActionRow::builder().use_markup(false).build();
+    notice_row.add_css_class("warning");
+    let notice_btn = gtk4::Button::new();
+    notice_btn.set_valign(gtk4::Align::Center);
+    notice_row.add_suffix(&notice_btn);
+    notice_group.add(&notice_row);
+    page.add(&notice_group);
+
     let connect_group = adw::PreferencesGroup::builder()
         .title(INVITE_TITLE)
         .description(INVITE_HINT)
@@ -591,8 +606,33 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
         });
     }
 
+    let apply_notice: Rc<dyn Fn()> = {
+        let ctx_n = ctx.clone();
+        let group = notice_group.clone();
+        let row = notice_row.clone();
+        let button = notice_btn.clone();
+        Rc::new(move || {
+            let (text, action) = match ctx_n.sync_notice() {
+                Some(SyncNotice::SignInAgain) => (SIGN_IN_NOTICE, Some(SIGN_IN_ACTION)),
+                Some(SyncNotice::ReconnectRequired) => (RECONNECT_NOTICE, Some(RECONNECT_ACTION)),
+                Some(SyncNotice::KeyringUnavailable) => (KEYRING_NOTICE, None),
+                None => {
+                    group.set_visible(false);
+                    return;
+                }
+            };
+            row.set_title(text);
+            button.set_visible(action.is_some());
+            if let Some(label) = action {
+                button.set_label(label);
+            }
+            group.set_visible(true);
+        })
+    };
+
     let apply_sync_visibility: Rc<dyn Fn()> = {
         let ctx_v = ctx.clone();
+        let apply_notice = apply_notice.clone();
         let addr_r = addr_row.clone();
         let server_g = server_group.clone();
         let removed_g = removed_group.clone();
@@ -604,6 +644,7 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
         Rc::new(move || {
             let connected = ctx_v.has_active_sync();
             let removed = connected && ctx_v.account_removed();
+            apply_notice();
             conn_g.set_visible(!connected);
             dev_g.set_visible(connected && !removed);
             server_g.set_visible(connected);
@@ -763,12 +804,12 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
         let refresh_devs = rebuild_devices.clone();
         let refresh_recovery = refresh_recovery.clone();
         let apply_vis = apply_sync_visibility.clone();
-        let shown = Rc::new(Cell::new((ctx.has_active_sync(), ctx.account_removed())));
+        let shown = Rc::new(Cell::new((ctx.has_active_sync(), ctx.account_removed(), ctx.sync_notice())));
         glib::timeout_add_local(Duration::from_millis(500), move || {
             if addr_weak.upgrade().is_none() {
                 return glib::ControlFlow::Break;
             }
-            let state = (ctx_poll.has_active_sync(), ctx_poll.account_removed());
+            let state = (ctx_poll.has_active_sync(), ctx_poll.account_removed(), ctx_poll.sync_notice());
             if shown.replace(state) != state {
                 apply_vis();
             }
@@ -781,6 +822,22 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
     }
 
     apply_sync_visibility();
+
+    {
+        let ctx_n = ctx.clone();
+        let vis = apply_sync_visibility.clone();
+        let invite = invite_row.clone();
+        notice_btn.connect_clicked(move |_| match ctx_n.sync_notice() {
+            Some(SyncNotice::SignInAgain) => {
+                ctx_n.sign_in_again();
+                vis();
+            }
+            Some(SyncNotice::ReconnectRequired) => {
+                invite.grab_focus();
+            }
+            Some(SyncNotice::KeyringUnavailable) | None => {}
+        });
+    }
 
     {
         let ctx_a = ctx.clone();

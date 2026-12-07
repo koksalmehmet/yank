@@ -140,6 +140,28 @@ internal sealed partial class Host
         }
     }
 
+    /// <summary>Runs the action on the interface thread and finishes once it has run, so the key-chain gate stays held until then.</summary>
+    private Task RunOnUiAsync(Action action)
+    {
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!_queue.TryEnqueue(() =>
+        {
+            try
+            {
+                action();
+            }
+            finally
+            {
+                done.SetResult();
+            }
+        }))
+        {
+            done.SetResult();
+        }
+
+        return done.Task;
+    }
+
     private KeyChainSync NewKeyChain(SyncClient client, SyncEngine engine) =>
         new(client, new HostKeyChainStore(Database), engine.DeviceId, Log.Write);
 
@@ -218,20 +240,20 @@ internal sealed partial class Host
             try
             {
                 var result = await chain.RemoveDeviceAsync(id, recovery => KeepPendingRecovery(keys.AccountId, recovery), () => DiscardPendingRecovery(keys.AccountId), CancellationToken.None).ConfigureAwait(false);
-                _queue.TryEnqueue(() =>
+                await RunOnUiAsync(() =>
                 {
                     AdoptKeys(result.Keys);
                     SyncBusy = false;
                     SyncError = "";
                     ShowHud(RemovedNotice(name, result.DroppedNames), undo: false);
                     SyncNow();
-                });
+                }).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
                 Log.Write("Devices", ex);
                 var changed = !ReferenceEquals(chain.Keys, client.Keys);
-                _queue.TryEnqueue(() =>
+                await RunOnUiAsync(() =>
                 {
                     if (changed)
                     {
@@ -241,7 +263,7 @@ internal sealed partial class Host
                     SyncBusy = false;
                     SyncError = KeyErrorText(ex);
                     Changed?.Invoke();
-                });
+                }).ConfigureAwait(false);
             }
         }));
     }
@@ -266,7 +288,7 @@ internal sealed partial class Host
             try
             {
                 await chain.NewRecoveryKeyAsync(recovery => KeepPendingRecovery(keys.AccountId, recovery), CancellationToken.None).ConfigureAwait(false);
-                _queue.TryEnqueue(() =>
+                await RunOnUiAsync(() =>
                 {
                     if (!ReferenceEquals(chain.Keys, client.Keys))
                     {
@@ -275,17 +297,17 @@ internal sealed partial class Host
 
                     SyncBusy = false;
                     Changed?.Invoke();
-                });
+                }).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
                 Log.Write("Recovery", ex);
-                _queue.TryEnqueue(() =>
+                await RunOnUiAsync(() =>
                 {
                     SyncBusy = false;
                     SyncError = KeyErrorText(ex);
                     Changed?.Invoke();
-                });
+                }).ConfigureAwait(false);
             }
         }));
     }

@@ -1648,22 +1648,13 @@ internal sealed partial class Host
                     Lock.CheckIdleExpiry();
                     if (Lock.IsLocked || Lock.LockGeneration != lockGeneration)
                     {
-                        _ = Task.Run(async () =>
-                        {
-                            try
-                            {
-                                await engine.DeleteShare(created.Id, CancellationToken.None).ConfigureAwait(false);
-                            }
-                            catch (Exception ex)
-                            {
-                                Log.Write("Share", ex);
-                            }
-                        });
+                        DeleteShareQuietly(engine, created.Id);
                         return;
                     }
 
                     if (!CopyTextSafe(created.Link, excludeFromHistory: true))
                     {
+                        DeleteShareQuietly(engine, created.Id);
                         ShowHud("Could not copy the link", undo: false);
                         return;
                     }
@@ -1685,6 +1676,20 @@ internal sealed partial class Host
             }
         });
     }
+
+    /// <summary>Takes a share back from the server when its link was never handed to the person.</summary>
+    private static void DeleteShareQuietly(SyncEngine engine, byte[] id) =>
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await engine.DeleteShare(id, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Log.Write("Share", ex);
+            }
+        });
 
     public void CopyText(string text, bool excludeFromHistory)
     {

@@ -10,13 +10,14 @@ namespace Yank.Windows;
 internal static class ListFormat
 {
     private const string IcuLibrary = "icu.dll";
-    private const int ResultCapacity = 512;
+    private const int ResultCapacity = 512; // in UTF-16 units, the unit ICU counts
+    private const int TerminatorUnits = 1;
     private const int IcuSuccessLimit = 0;
 
     [DllImport(IcuLibrary, EntryPoint = "ulistfmt_open", CallingConvention = CallingConvention.Cdecl)]
     private static extern IntPtr Open([MarshalAs(UnmanagedType.LPStr)] string locale, out int status);
 
-    [DllImport(IcuLibrary, EntryPoint = "ulistfmt_format", CallingConvention = CallingConvention.Cdecl)]
+    [DllImport(IcuLibrary, EntryPoint = "ulistfmt_format", CharSet = CharSet.Unicode, CallingConvention = CallingConvention.Cdecl)]
     private static extern int Format(IntPtr formatter, IntPtr[] strings, int[] lengths, int count, [Out] char[] result, int capacity, out int status);
 
     [DllImport(IcuLibrary, EntryPoint = "ulistfmt_close", CallingConvention = CallingConvention.Cdecl)]
@@ -56,7 +57,7 @@ internal static class ListFormat
                 pointers[i] = Marshal.StringToHGlobalUni(names[i]);
             }
 
-            var result = new char[ResultCapacity];
+            var result = new char[ResultCapacity + TerminatorUnits];
             var length = Format(formatter, pointers, names.Select(static name => name.Length).ToArray(), names.Count, result, ResultCapacity, out status);
             if (status > IcuSuccessLimit)
             {
