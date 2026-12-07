@@ -11,7 +11,6 @@ struct LauncherRow: View {
     let store: ClipboardStore
     let status: String?
     let number: Int?
-    let alias: String?
     let shortcut: String?
     let selected: Bool
     /// The primary action named on the selected row, for example "Paste".
@@ -107,7 +106,7 @@ struct LauncherRow: View {
             TimelineView(.periodic(from: .now, by: 1)) { _ in metadata(timer.timeLeft) }
         } else if let keyword = item.keyword {
             metadata(";\(keyword)", monospaced: true)
-        } else if let detail = alias ?? item.command.subtitle ?? (showsKind ? item.kind : nil) {
+        } else if let detail = item.command.subtitle ?? (showsKind ? item.kind : nil) {
             metadata(detail)
         }
     }
@@ -449,7 +448,8 @@ struct LauncherActionsPopover: View {
     }
 
     private func startsGroup(_ action: LauncherCommand.Action, at index: Int) -> Bool {
-        index > 0 && model.actionQuery.isEmpty && (action == .giveKey || action == .trashFile)
+        index > 0 && model.actionQuery.isEmpty
+            && (action == .save || action == LauncherAIRewrite.fix.action || action == .delete || action == .trashFile)
     }
 
     private func row(_ action: LauncherCommand.Action, selected: Bool) -> some View {
@@ -496,12 +496,10 @@ struct LauncherActionsPopover: View {
         case .open: "arrow.up.right.square"
         case LauncherAction.showInFinder.commandAction: "folder"
         case LauncherAction.copyPath.commandAction, .copy: "document.on.document"
-        case .giveKey: "keyboard"
-        case .setAlias: "textformat"
-        case .pinResult, .unpinResult: "pin"
-        case .keepTop, .clearTop: "star"
         case .delete, .trashFile: "trash"
         case .paste: "clipboard"
+        case .pastePlain: "text.alignleft"
+        case .save: "square.and.arrow.down"
         case .edit: "pencil"
         default: "arrow.right"
         }

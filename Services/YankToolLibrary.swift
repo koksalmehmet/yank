@@ -27,7 +27,6 @@ struct YankLoadedTool: Identifiable, Equatable, Sendable {
     var isEnabled: Bool
     var approval: String?
     var key: YankToolKey?
-    var alias: String?
 
     var id: String { manifest.id }
     var approvalHash: String { YankToolApproval.digest(manifest: manifestData, entry: Data(source.utf8)) }
@@ -299,24 +298,6 @@ final class YankToolLibrary {
         if let index = tools.firstIndex(where: { $0.id == id }) { tools[index].key = nil }
         persistState()
         onChange?()
-    }
-
-    func assignAlias(_ id: String, _ alias: String?) -> String? {
-        guard tool(id) != nil else { return "That tool is no longer available." }
-        if let alias {
-            let folded = LauncherSearchText(alias).characters
-            if let owner = state.aliases.first(where: {
-                $0.key != id && LauncherSearchText($0.value).characters == folded
-            }) {
-                let name = tool(owner.key)?.manifest.name ?? "Another tool"
-                return "\(name) already uses \(alias)."
-            }
-        }
-        state.aliases[id] = alias
-        if let index = tools.firstIndex(where: { $0.id == id }) { tools[index].alias = alias }
-        persistState()
-        onChange?()
-        return nil
     }
 
     func importShared(manifestText: String, source: String) throws -> YankLoadedTool {
@@ -591,7 +572,7 @@ final class YankToolLibrary {
         return YankLoadedTool(
             manifest: manifest, directory: folder, manifestData: manifestData, source: source,
             isEnabled: state.enabled[manifest.id] != false, approval: state.approvals[manifest.id],
-            key: state.keys[manifest.id], alias: state.aliases[manifest.id]
+            key: state.keys[manifest.id]
         )
     }
 }

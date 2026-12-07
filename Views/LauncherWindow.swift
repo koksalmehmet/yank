@@ -371,12 +371,6 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
         if animatesOpen { animateAppearance(of: window, opening: true) }
     }
 
-    func recordRegisteredShortcut(_ candidate: ShortcutCandidate) -> Bool {
-        guard isPresented, window?.isKeyWindow == true, model.recordingKeyFor != nil else { return false }
-        model.recordKey(candidate)
-        return true
-    }
-
     override func close() {
         cancelPendingAgentApprovals()
         note?.close()
@@ -695,7 +689,6 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
             cancelPress()
         }
         let canceled = !isReturn || !modifiers.isEmpty ? model.cancelConfirmation() : false
-        if model.recordingKeyFor != nil { return false }
         if let editor = keyWindow.firstResponder as? NSTextView, editor.hasMarkedText() {
             model.cancelConfirmation()
             return false
@@ -803,17 +796,6 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
         }
         if modifiers == [.option, .command], letter == "c" {
             return runShortcut(LauncherAction.copyPath.commandAction)
-        }
-        if modifiers == [.shift, .command], letter == "p" {
-            return runShortcut(.pinResult) || runShortcut(.unpinResult)
-        }
-        let candidate = ShortcutCandidate(keyCode: event.keyCode, modifiers: .init(
-            shift: modifiers.contains(.shift), command: modifiers.contains(.command),
-            option: modifiers.contains(.option), control: modifiers.contains(.control)
-        ))
-        if !event.isARepeat, let item = model.item(for: candidate) {
-            run(item.command.defaultAction, for: item)
-            return true
         }
         return false
     }
@@ -983,7 +965,6 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
             return
         }
         if model.handleAIAction(action, for: item) { return }
-        if model.customize(action, for: item) { return }
         if item.id.provider == LauncherPromptList.provider, item.id.name != YankCommandID.newPrompt.rawValue {
             model.beginSavedPrompt(item.id.name)
             return
@@ -1027,7 +1008,6 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
             }
             return
         case .save, .keepClipboard, .newSnippet: model.saveAsSnippet(item); return
-        case .setAlias: model.setAlias(for: item); return
         case .enterInput: model.beginDeveloperInput(for: item); return
         case .cancelTimer: model.run(action, for: item, previousApp: previousApp); return
         case .openSource:

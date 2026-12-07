@@ -69,8 +69,6 @@ struct LauncherView: View {
                 promptCard(composer)
             } else if let open = model.draft {
                 draftEditor(open)
-            } else if let item = model.recordingKeyFor {
-                keyRecorder(for: item)
             } else {
                 searchField
                 VStack(spacing: 0) {
@@ -174,7 +172,7 @@ struct LauncherView: View {
                 get: { model.draft ?? open },
                 set: { if model.draft != nil { model.draft = $0 } }
             )
-            LauncherEditor(draft: draft, validationError: model.editorError, aliasError: model.aliasError,
+            LauncherEditor(draft: draft, validationError: model.editorError,
                            canWrite: model.canWriteDraft, saveFailed: model.draftSaveFailed,
                            availableLibraries: model.availableSharedLibraries)
                 .frame(height: min(model.maxContentHeight, LauncherLayout.editorHeight))
@@ -202,9 +200,6 @@ struct LauncherView: View {
         }
         .onChange(of: model.draft != nil) { _, hasDraft in
             if !hasDraft { focusSearch() }
-        }
-        .onChange(of: model.recordingKeyFor?.id) { _, id in
-            if id == nil { focusSearch() }
         }
         .onChange(of: model.selection.actionIndex != nil) { _, actionsOpen in
             onActionsChange()
@@ -241,7 +236,6 @@ struct LauncherView: View {
             await Task.yield()
             guard model.isOpen, model.openRequest == request,
                   model.draft == nil, model.doPlan == nil, model.toneCard == nil, !model.agentCard,
-                  model.recordingKeyFor == nil,
                   model.selection.actionIndex == nil else { return }
             focusedSearchRequest = request
         }
@@ -486,8 +480,7 @@ struct LauncherView: View {
         return LauncherRow(
             item: item, store: store, status: fixing ?? (selected ? model.pendingConfirmation?.prompt : nil) ?? failure,
             number: index < LauncherLayout.numberedLimit ? index + 1 : nil,
-            alias: model.alias(for: item),
-            shortcut: model.settingShortcut(for: item)?.displayString ?? item.shortcutLabel,
+            shortcut: item.shortcutLabel,
             selected: selected,
             hint: selected ? rowHint(for: item) : nil,
             selectionHighlight: reduceMotion || model.suppressesResultMotion ? nil : selectionHighlight,
@@ -560,7 +553,7 @@ private struct HistorySourceFade: ViewModifier {
 }
 
     private var showsFooter: Bool {
-        model.footerMeter != nil || model.recordingKeyFor != nil || model.toneCard != nil || model.draft != nil
+        model.footerMeter != nil || model.toneCard != nil || model.draft != nil
             || !model.markedClipIDs.isEmpty
     }
 
@@ -570,10 +563,7 @@ private struct HistorySourceFade: ViewModifier {
                 LauncherTokenMeter(input: meter)
             }
             Spacer(minLength: 0)
-            if model.recordingKeyFor != nil {
-                Button { model.cancelRecordingKey() } label: { hint("Cancel", keys: ["Esc"]) }
-                    .buttonStyle(.plain)
-            } else if let tone = model.toneCard {
+            if let tone = model.toneCard {
                 Button { _ = model.dismissToneCard() } label: { hint("Back", keys: ["Esc"]) }
                     .buttonStyle(.plain)
                 Button(action: onReplaceTone) { hint("Replace", keys: ["↵"]) }
@@ -609,28 +599,6 @@ private struct HistorySourceFade: ViewModifier {
             LauncherKeycaps(keys: keys)
         }
         .accessibilityElement(children: .combine)
-    }
-
-    private func keyRecorder(for item: LauncherItem) -> some View {
-        VStack(alignment: .leading, spacing: Space.md) {
-            Text(item.command.title)
-                .font(.system(size: TypeScale.input, weight: .semibold))
-            Text(model.shortcutError ?? "Press a shortcut")
-                .foregroundStyle(model.shortcutError == nil ? Color.yankTextTertiarySelected : Color.yankDanger)
-            if model.settingShortcut(for: item) != nil {
-                Button("Remove shortcut") { model.removeRecordedKey() }
-            }
-        }
-        .font(.system(size: TypeScale.body))
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(Space.xl)
-        .background {
-            KeyRecorder(isRecording: true, onRecord: { code, modifiers in
-                model.recordKey(.init(keyCode: code, modifiers: modifiers))
-            }, onConflict: { conflict in
-                if let conflict { model.shortcutError = "\(conflict) is reserved by macOS." }
-            }, onCancel: { model.cancelRecordingKey() })
-        }
     }
 }
 

@@ -508,8 +508,7 @@ final class ClipboardController {
     }
 
     private func recordRegisteredShortcut(_ shortcut: ShortcutCandidate) -> Bool {
-        launcherWindowController?.recordRegisteredShortcut(shortcut) == true
-            || dependencies.recordRegisteredShortcut(shortcut)
+        dependencies.recordRegisteredShortcut(shortcut)
     }
 
     private func configureCloudSync() {
