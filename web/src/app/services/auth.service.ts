@@ -678,7 +678,7 @@ export class AuthService {
     if (Math.floor(Date.now() / 1000) >= request.expires) {
       throw new Error('Pairing code expired.');
     }
-    const messages = await this.api.fetchPairingResponses(serverOrigin, request.pairingIdHex, signal);
+    const messages = await this.api.fetchPairing(serverOrigin, 'response', request.pairingIdHex, signal);
     return messages.map((message) => base64UrlDecode(message));
   }
 

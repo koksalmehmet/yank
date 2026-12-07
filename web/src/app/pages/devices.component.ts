@@ -3,12 +3,12 @@
 
 import { Component, OnInit, ViewEncapsulation, computed, inject, signal } from '@angular/core';
 import { Router } from '@angular/router';
+import { AddDeviceComponent } from '../components/add-device.component';
+import { InboxSwitchComponent } from '../components/inbox-switch.component';
 import { ModalDialogDirective } from '../components/modal-dialog.directive';
 import { handleRadioGroupKeydown } from '../components/radio-group';
 import { IconComponent, IconName } from '../components/icon.component';
 import { TopbarComponent } from '../components/topbar.component';
-import { base64UrlEncode, utf8Encode } from '../crypto/bytes';
-import { x25519PublicFromPrivate } from '../crypto/primitives';
 import { detectPasskeySupport, signalAcceptedPasskeys, signalUnknownPasskey } from '../crypto/passkey';
 import {
   DeviceEntry,
@@ -23,11 +23,17 @@ import { AuthService } from '../services/auth.service';
 import { ClipStoreService } from '../services/clip-store.service';
 import { ClipboardService } from '../services/clipboard.service';
 import { LibraryStoreService } from '../services/library-store.service';
+import { AccountKeys } from '../crypto/protocol';
+import { composeSendKey } from '../services/send-key';
 import { SyncApiService } from '../services/sync-api.service';
 
 const millisPerSecond = 1000;
 const tokenKinds: readonly InboxTokenKind[] = ['webhook', 'agent', 'email'];
 const inboxSendGuideUrl = 'https://github.com/koksalmehmet/yank/blob/main/server/README.md#send-to-the-inbox';
+const EMAIL_TOKEN_LABEL = 'Email bearer token (YANK_EMAIL_TOKEN)';
+const EMAIL_ADDRESS_LABEL = 'Email intake URL (POST message/rfc822)';
+const AGENT_KEY_LABEL = 'Agent send key (YANK_SEND_KEY for yank-send mcp)';
+const WEBHOOK_KEY_LABEL = 'Webhook send key (YANK_SEND_KEY)';
 const inboxEmailGuideUrl = 'https://github.com/koksalmehmet/yank/blob/main/server/README.md#email-into-the-inbox';
 
 interface CreatedTokenDisplay {
@@ -44,7 +50,7 @@ interface CreatedTokenDisplay {
 @Component({
   selector: 'yank-devices',
   standalone: true,
-  imports: [IconComponent, ModalDialogDirective, TopbarComponent],
+  imports: [AddDeviceComponent, IconComponent, InboxSwitchComponent, ModalDialogDirective, TopbarComponent],
   encapsulation: ViewEncapsulation.None,
   template: `
     <div class="app-screen">
@@ -55,6 +61,9 @@ interface CreatedTokenDisplay {
           <section class="section-block" aria-labelledby="h-devices">
             <div class="section-head">
               <h1 id="h-devices">Devices</h1>
+              @if (canRemove()) {
+                <button type="button" class="btn primary" (click)="addDeviceOpen.set(true)">Add device</button>
+              }
             </div>
             @if (devicesError(); as error) {
               <div class="section-error" role="alert">
@@ -102,6 +111,13 @@ interface CreatedTokenDisplay {
                   </div>
                 }
               }
+            </div>
+            <div class="form">
+              <yank-inbox-switch (changed)="refreshTokens()" />
+              <div class="fr">
+                <span class="l">Server</span>
+                <span class="fr-value">{{ serverHost() }}</span>
+              </div>
             </div>
           </section>
 
@@ -253,6 +269,10 @@ interface CreatedTokenDisplay {
             </form>
           </section>
         </dialog>
+      }
+
+      @if (addDeviceOpen()) {
+        <yank-add-device (added)="onDeviceAdded($event)" (closed)="addDeviceOpen.set(false)" />
       }
 
       @if (removeDeviceTarget(); as target) {
@@ -462,6 +482,7 @@ export class DevicesComponent implements OnInit {
   readonly addingPasskey = signal(false);
   readonly passkeyError = signal<string | null>(null);
   readonly passkeyNotice = signal<string | null>(null);
+  readonly addDeviceOpen = signal(false);
   readonly removeDeviceTarget = signal<DeviceEntry | null>(null);
   readonly revokePasskeyTarget = signal<PasskeySummary | null>(null);
   readonly revokePasskeyError = signal<string | null>(null);
@@ -481,6 +502,11 @@ export class DevicesComponent implements OnInit {
 
   private passkeyUserId = '';
   private openPasskeyOnReady = false;
+
+  readonly serverHost = computed(() => {
+    const origin = this.auth.session()?.serverOrigin;
+    return origin ? new URL(origin).host : '';
+  });
 
   readonly canRemove = computed(() => this.auth.session()?.scope === 'account');
 
@@ -711,6 +737,11 @@ export class DevicesComponent implements OnInit {
     const created = formatShortDate(token.created);
     const used = token.lastUsed ? `Last used ${formatRelativeUsed(token.lastUsed)}` : 'Never used';
     return `${kind} · Created ${created} · ${used}`;
+  }
+
+  onDeviceAdded(name: string): void {
+    this.announcement.set(`${name} added`);
+    void this.refreshDevices();
   }
 
   openRemoveDevice(item: DeviceEntry): void {
@@ -968,30 +999,16 @@ export class DevicesComponent implements OnInit {
       return;
     }
     const serverOrigin = headers.serverOrigin;
-    const accountHeader = session.keys.accountHeader;
     this.creating.set(true);
     this.createError.set(null);
     try {
-      let inboxPublic: string | null = null;
-      if (kind !== 'email') {
-        const inboxPrivate = new Uint8Array(session.keys.inboxKey);
-        try {
-          inboxPublic = base64UrlEncode(await x25519PublicFromPrivate(inboxPrivate));
-        } finally {
-          inboxPrivate.fill(0);
-        }
-        if (!inboxPublic) {
-          throw new Error('Sign in again, then create the token.');
-        }
-      }
       const created = await this.api.createInboxToken(headers, name, kind);
-      const display = this.createdTokenDisplay(
+      const display = await this.createdTokenDisplay(
         name,
         kind,
         created.token,
         serverOrigin,
-        accountHeader,
-        inboxPublic
+        session.keys
       );
       this.createOpen.set(false);
       this.addressCopied.set(false);
@@ -1023,38 +1040,37 @@ export class DevicesComponent implements OnInit {
     }
   }
 
-  private createdTokenDisplay(
+  private async createdTokenDisplay(
     name: string,
     kind: InboxTokenKind,
     token: string,
     serverOrigin: string,
-    accountHeader: string,
-    inboxPublic: string | null
-  ): CreatedTokenDisplay {
+    keys: AccountKeys
+  ): Promise<CreatedTokenDisplay> {
     if (kind === 'email') {
       return {
         name,
         kind,
-        secretLabel: 'Email bearer token (YANK_EMAIL_TOKEN)',
+        secretLabel: EMAIL_TOKEN_LABEL,
         token,
-        addressLabel: 'Email intake URL (POST message/rfc822)',
+        addressLabel: EMAIL_ADDRESS_LABEL,
         addressUrl: `${serverOrigin}/v1/inbox/email`,
         guideLabel: this.tokenGuideLabel(kind),
         guideUrl: this.tokenGuideUrl(kind),
       };
     }
-    if (!inboxPublic) {
-      throw new Error('Sign in again, then revoke this token and create it once more.');
-    }
-    const payload = { server: serverOrigin, account: accountHeader, token, name, kind, inboxKey: inboxPublic };
     return {
       name,
       kind,
-      secretLabel:
-        kind === 'agent'
-          ? 'Agent send key (YANK_SEND_KEY for yank-send mcp)'
-          : 'Webhook send key (YANK_SEND_KEY)',
-      token: `yank-send-key-1:${base64UrlEncode(utf8Encode(JSON.stringify(payload)))}`,
+      secretLabel: kind === 'agent' ? AGENT_KEY_LABEL : WEBHOOK_KEY_LABEL,
+      token: await composeSendKey({
+        serverOrigin,
+        accountHeader: keys.accountHeader,
+        token,
+        name,
+        kind,
+        inboxKey: keys.inboxKey,
+      }),
       addressLabel: null,
       addressUrl: null,
       guideLabel: this.tokenGuideLabel(kind),
