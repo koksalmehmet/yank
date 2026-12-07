@@ -14,6 +14,8 @@ final class IOSAppRuntime {
     let settings: IOSSettings
     let syncController: IOSCloudSyncController
     let library: IOSLauncherLibraryStore
+    let saved: IOSSavedStore
+    let notices: IOSNoticeStore
     private var libraryLoad: Task<Void, Never>?
     let serverSync: ServerSyncController?
     let serverSyncStorageError: SyncError?
@@ -63,6 +65,10 @@ final class IOSAppRuntime {
         self.settings = settings
         let library = IOSLauncherLibraryStore(container: appGroup?.container)
         self.library = library
+        let saved = IOSSavedStore(container: appGroup?.container)
+        let notices = IOSNoticeStore(container: appGroup?.container)
+        self.saved = saved
+        self.notices = notices
         self.syncController = IOSCloudSyncController(store: store, settings: settings, library: library)
         if let appGroup {
             do throws(SyncError) {
@@ -81,6 +87,12 @@ final class IOSAppRuntime {
                     }, makeLauncher: { _ in
                         try library.loadIfNeeded()
                         return library
+                    }, makeSaved: { _ in
+                        try saved.loadIfNeeded()
+                        return saved
+                    }, makeNotices: { _ in
+                        try notices.loadIfNeeded()
+                        return notices
                     }
                 )
                 self.serverSyncStorageError = nil
@@ -439,6 +451,8 @@ final class IOSAppRuntime {
         await libraryLoad?.value
         do { try await store.prepareSourcesForCloudSync() }
         catch { clipStoreLog.error("Could not prepare clip sources.") }
+        do { try notices.deleteExpired(now: Date()) }
+        catch { clipStoreLog.error("Could not delete expired notices.") }
     }
 
     private func reconcilePushRegistration() {
