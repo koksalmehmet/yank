@@ -453,7 +453,7 @@ export class DevicesComponent implements OnInit {
     if (!pk.hasPrf) {
       return 'Scan each time';
     }
-    if (pk.seedInvalidated || !pk.hasWrappedSeed) {
+    if (!pk.hasWrappedSeed) {
       return 'Scan needed once';
     }
     return null;
@@ -464,9 +464,6 @@ export class DevicesComponent implements OnInit {
     const used = pk.lastUsed ? `Last used ${formatRelativeUsed(pk.lastUsed)}` : 'Never used';
     if (!pk.hasPrf) {
       return `Needs a scan each time · Added ${added} · ${used}`;
-    }
-    if (pk.seedInvalidated) {
-      return `Account key changed · needs a scan once · Added ${added} · ${used}`;
     }
     if (!pk.hasWrappedSeed) {
       return `Needs a scan on next sign-in · Added ${added} · ${used}`;

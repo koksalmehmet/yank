@@ -71,7 +71,7 @@ export interface ActiveSession {
 
 export interface PendingPasskeyUnlock {
   readonly serverOrigin: string;
-  readonly reason: 'no-prf' | 'rotated' | 'unwrapped' | 'browser-no-prf';
+  readonly reason: 'no-prf' | 'unwrapped' | 'browser-no-prf';
   readonly accountId: string;
   readonly passkeyId: string;
   readonly credentialId: string;
@@ -618,7 +618,7 @@ export class AuthService {
           );
           await this.api.updatePasskeySeed(headers, passkey.id, wrapped.prfSalt, wrapped.wrappedSeed);
           prfWrapped = true;
-          passkey = { ...passkey, hasPrf: true, hasWrappedSeed: true, seedInvalidated: false };
+          passkey = { ...passkey, hasPrf: true, hasWrappedSeed: true };
         } catch (wrapErr) {
           console.warn('Could not store wrapped key for passkey.', wrapErr);
         } finally {
