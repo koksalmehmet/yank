@@ -78,35 +78,10 @@ final class SettingsManager {
     private(set) var launcherAppSortOrder = SettingsDefaults.launcherAppSortOrder
     private static let translationLanguageKey = "launcherTranslationLanguage"
     private(set) var translationLanguage: String? = UserDefaults.standard.string(forKey: translationLanguageKey)
-    private static let learningLanguagesKey = "launcherLearningLanguages"
-    private(set) var learningLanguages: Set<String> = Set(UserDefaults.standard.stringArray(forKey: learningLanguagesKey) ?? [])
 
     func setTranslationLanguage(_ identifier: String?) {
         translationLanguage = identifier
         defaults.set(identifier, forKey: Self.translationLanguageKey)
-    }
-
-    func setLearningLanguages(_ identifiers: Set<String>) {
-        learningLanguages = identifiers
-        defaults.set(identifiers.sorted(), forKey: Self.learningLanguagesKey)
-    }
-
-    func toggleLearningLanguage(_ identifier: String) {
-        var updated = learningLanguages
-        if updated.contains(identifier) {
-            updated.remove(identifier)
-        } else {
-            updated.insert(identifier)
-        }
-        setLearningLanguages(updated)
-    }
-
-    func isLearningLanguage(_ target: Locale.Language) -> Bool {
-        guard let code = target.languageCode?.identifier.lowercased() else { return false }
-        if code == "nl" { return true }
-        return learningLanguages.contains {
-            Locale.Language(identifier: $0).languageCode?.identifier.lowercased() == code
-        }
     }
 
     var openShortcut: ShortcutCandidate {
@@ -182,8 +157,8 @@ final class SettingsManager {
 
     var captureSettings: CaptureSettings {
         CaptureSettings(
-            historyLimit: historyLimit.rawValue,
-            retentionMinutes: retentionMinutes,
+            historyLimit: KeepFor.clipCeiling,
+            retentionMinutes: KeepFor.migrated(fromMinutes: retentionMinutes).minutes,
             minCaptureLength: minCaptureLength,
             excludedBundleIDs: excludedBundleIDs,
             privateClipLifetime: forgetPrivateClips ? privateClipLifetime : nil

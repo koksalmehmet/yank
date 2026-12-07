@@ -667,6 +667,11 @@ struct LauncherPlanCard: View {
                     row(step, at: index)
                         .id(index)
                 }
+                if case .review = plan.phase, plan.steps.contains(where: { $0.action.effect == .changes }) {
+                    Text("Undo moves them back.")
+                        .font(.system(size: TypeScale.control))
+                        .foregroundStyle(Color.yankTextTertiarySelected)
+                }
                 if backControl == .close {
                     VStack(alignment: .leading, spacing: Space.xs) {
                         if undoFinished {

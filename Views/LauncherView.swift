@@ -339,8 +339,7 @@ struct LauncherView: View {
             + (showsPausedBanner ? LauncherLayout.bannerHeight : 0)
             + (model.showsNoClipMatches ? LauncherLayout.headingHeight + LauncherLayout.noClipsHeight : 0)
             + 2 * Space.sm
-        let hasLearningPreview = model.translationLearning != nil && model.selectedItem?.isTranslationReady == true
-        let hasPreview = model.isPeeking || hasLearningPreview || model.selectedItem?.expandedText != nil
+        let hasPreview = model.isPeeking || model.selectedItem?.expandedText != nil
         let available = max(LauncherLayout.rowHeight,
                             model.maxContentHeight - (hasPreview ? LauncherLayout.previewHeight : 0))
         return VStack(spacing: 0) {
@@ -393,10 +392,7 @@ struct LauncherView: View {
                 .onGeometryChange(for: CGRect.self, of: {
                     $0.frame(in: .named(LauncherLayout.coordinateSpace))
                 }, action: onResultsViewport)
-                if let learning = model.translationLearning, model.selectedItem?.isTranslationReady == true {
-                    LauncherLearningTranslationView(state: learning)
-                        .id(learning.id)
-                } else if let item = model.selectedItem, let expanded = item.expandedText {
+                if let item = model.selectedItem, let expanded = item.expandedText {
                     if item.isRewrittenPreview {
                         ZStack {
                             previewText(expanded)
@@ -741,11 +737,26 @@ private struct LauncherResultPreview: View {
     let load: () async -> String?
     @State private var content: String?
     @State private var thumbnail: NSImage?
+    @State private var draft: String?
+    @State private var saveFailed = false
+
+    private var editableClip: ClipboardItem? {
+        guard case let .clip(clip) = item.content, clip.type == .text, content != nil else { return nil }
+        return clip
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             LauncherRule()
-            if case let .clip(clip) = item.content, clip.type == .image {
+            if draft != nil {
+                TextEditor(text: Binding(get: { draft ?? "" }, set: { draft = $0 }))
+                    .font(.system(size: TypeScale.body))
+                    .scrollContentBackground(.hidden)
+                    .padding(.horizontal, Space.lg)
+                    .padding(.vertical, Space.sm)
+                    .frame(height: LauncherLayout.previewHeight)
+                    .accessibilityLabel("Clip text")
+            } else if case let .clip(clip) = item.content, clip.type == .image {
                 ClipThumbnail(item: clip, store: store, contentMode: .fit)
                     .frame(height: LauncherLayout.previewHeight)
             } else if let thumbnail {
@@ -759,7 +770,11 @@ private struct LauncherResultPreview: View {
                 HStack(spacing: Space.md) {
                     VStack(alignment: .leading, spacing: Space.xxs) {
                         Text(item.command.title).lineLimit(1)
-                        if let detail = item.command.subtitle {
+                        if saveFailed {
+                            Text("Could not save the change.")
+                                .font(.system(size: TypeScale.caption))
+                                .foregroundStyle(Color.yankDanger)
+                        } else if let detail = item.command.subtitle {
                             Text(detail)
                                 .font(.system(size: TypeScale.caption))
                                 .foregroundStyle(Color.yankTextTertiarySelected)
@@ -767,10 +782,7 @@ private struct LauncherResultPreview: View {
                         }
                     }
                     Spacer(minLength: 0)
-                    Button("Paste", action: onPaste)
-                        .buttonStyle(.borderedProminent)
-                        .tint(Color.yankAmber)
-                        .foregroundStyle(Color.yankAmberInk)
+                    actions
                 }
                 .font(.system(size: TypeScale.body))
                 .padding(.horizontal, Space.xl)
@@ -792,6 +804,41 @@ private struct LauncherResultPreview: View {
                 content = url.path
             } else {
                 content = await load()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        if let text = draft, let clip = editableClip {
+            Button("Cancel") {
+                draft = nil
+                saveFailed = false
+            }
+            Button("Save") { save(text, in: clip) }
+                .buttonStyle(.borderedProminent)
+                .tint(Color.yankAmber)
+                .foregroundStyle(Color.yankAmberInk)
+                .disabled(text.allSatisfy(\.isWhitespace))
+        } else {
+            if editableClip != nil {
+                Button("Edit…") { draft = content }
+            }
+            Button("Paste", action: onPaste)
+                .buttonStyle(.borderedProminent)
+                .tint(Color.yankAmber)
+                .foregroundStyle(Color.yankAmberInk)
+        }
+    }
+
+    private func save(_ text: String, in clip: ClipboardItem) {
+        Task {
+            if await store.editText(text, in: clip) {
+                content = text
+                draft = nil
+                saveFailed = false
+            } else {
+                saveFailed = true
             }
         }
     }

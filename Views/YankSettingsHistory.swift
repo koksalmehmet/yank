@@ -9,7 +9,6 @@ struct YankSettingsHistory: View {
 
     private static let secondsPerDay: TimeInterval = 86_400
     private static let lastWeekDays: TimeInterval = 7
-    private static let keepChoices = [7, 30, 90, 0].map { days in days * SyncedSettings.minutesPerDay }
 
     @State private var pendingHistoryChange: PendingHistoryChange?
     @State private var pendingMemoryForget: PendingMemoryForget?
@@ -76,13 +75,10 @@ struct YankSettingsHistory: View {
     }
 
     private var keepFor: some View {
-        let current = settings.retentionMinutes
-        let choices = Self.keepChoices.contains(current) ? Self.keepChoices : [current] + Self.keepChoices
+        let current = KeepFor.migrated(fromMinutes: settings.retentionMinutes)
         return YankSettingsRow(.expire) {
             Picker(LauncherSetting.expire.name, selection: Binding(get: { current }, set: { selectRetention($0) })) {
-                ForEach(choices, id: \.self) { minutes in
-                    Text(minutes == 0 ? "Forever" : SyncCopy.retentionLabel(minutes: minutes)).tag(minutes)
-                }
+                ForEach(KeepFor.allCases, id: \.self) { Text($0.label).tag($0) }
             }
             .labelsHidden()
             .fixedSize()
@@ -135,9 +131,9 @@ struct YankSettingsHistory: View {
         .transaction { $0.disablesAnimations = true }
     }
 
-    private func selectRetention(_ value: Int) {
+    private func selectRetention(_ choice: KeepFor) {
         if settings.historyLimit != .unlimited { settings.setHistoryLimit(.unlimited) }
-        switch RetentionChange.requested(value, current: settings.retentionMinutes, items: store.items,
+        switch RetentionChange.requested(choice.minutes, current: settings.retentionMinutes, items: store.items,
                                          syncEnabled: settings.syncEnabled || serverSync, now: Date()) {
         case .unchanged: break
         case .apply(let minutes): settings.setRetentionMinutes(minutes)

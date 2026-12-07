@@ -68,6 +68,12 @@ final class ServerSyncController {
     private(set) var pairingConfirmation: SyncPairingConfirmationPresentation?
     /// Pairing 2: the six digits the host also shows.
     private(set) var pairingCheck: SyncPairingCheck?
+    /// Pairing 2, on the device that adds: the devices asking to join through the current code.
+    private(set) var pairingCandidates: [SyncPairingCandidate] = []
+    /// Pairing 2, on the device that adds: the six digits the new device shows as well.
+    private(set) var hostPairingCheck: SyncPairingCheck?
+    /// Every device signed in on the server, browsers included. Nil until it has been loaded.
+    private(set) var serverDevices: SyncServerDeviceList?
     private(set) var pairingMismatch = false
     private(set) var pairingApproved = false
     private(set) var recoveryKey: SyncRecoveryPresentation?
@@ -829,6 +835,20 @@ extension ServerSyncController {
         }
     }
 
+    /// One link from the server owner replaces the address, enrolment token, web client address and headers.
+    func connect(invite: SyncInviteLink) async {
+        if !invite.headers.isEmpty {
+            guard await saveRequestHeaders(invite.headers, for: invite.address) else {
+                actionError = "Yank couldn’t save this server’s settings. Try again."
+                return
+            }
+        }
+        if let web = invite.webClientAddress, setWebClientAddress(web) != nil {
+            Log.app.warning("Could not use the web client address from the invite.")
+        }
+        await createAccount(address: invite.address.text, enrollmentToken: invite.token)
+    }
+
     func joinWithRecoveryKey(address: String, key: String) async {
         await connect(address: address, field: .recoveryKey) { coordinator, address in
             _ = try await coordinator.recover(address: address, recoveryKey: key,
@@ -1003,7 +1023,8 @@ extension ServerSyncController {
 }
 
 extension ServerSyncController {
-    func startAddingDevice() async {
+    /// With `pairing2` the code comes with a link, the other device asks to join, and both show the same digits.
+    func startAddingDevice(pairing2: Bool = false) async {
         guard let coordinator = account?.coordinator, case .active = accountStatus,
               keyChange == nil else { return }
         await runAction(returning: ()) { [self] in
@@ -1015,8 +1036,9 @@ extension ServerSyncController {
                 }
                 clearPairing()
                 guard !Task.isCancelled else { return }
-                let offer = try await coordinator.startAddingDevice()
+                let offer = try await coordinator.startAddingDevice(pairing2: pairing2)
                 if !stopped { pairingOffer = offer }
+                if pairing2, !stopped { startCandidatePoll(coordinator) }
             } catch {
                 await reportPairingFailure(error, incoming: false, coordinator: coordinator)
             }
@@ -1114,6 +1136,8 @@ extension ServerSyncController {
         pairingOffer = nil
         pairingConfirmation = nil
         pairingCheck = nil
+        pairingCandidates = []
+        hostPairingCheck = nil
         pairingMismatch = false
         pairingApproved = false
     }
@@ -2427,5 +2451,111 @@ extension ServerSyncController {
         guard sharedLibraryStore.deleteSnippet(in: libraryID, id: id) else { return false }
         scheduleLibrarySync()
         return true
+    }
+}
+
+extension ServerSyncController {
+    private static let candidatePollSeconds: Int64 = 2
+
+    private func startCandidatePoll(_ coordinator: SyncAccountCoordinator) {
+        guard !stopped, !suspended, pairingPoll == nil else { return }
+        pairingPoll = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(Self.candidatePollSeconds)) }
+                catch { break }
+                guard let self, !self.stopped else { break }
+                do {
+                    let found = try await coordinator.pendingPairingRequests()
+                    guard !Task.isCancelled else { break }
+                    if found != self.pairingCandidates { self.pairingCandidates = found }
+                } catch {
+                    guard !Task.isCancelled else { break }
+                    let failure = SyncAccountError.wrap(error)
+                    if !Self.isRetryable(failure) {
+                        await self.reportPairingFailure(failure, incoming: false, coordinator: coordinator)
+                        break
+                    }
+                }
+            }
+            self?.pairingPoll = nil
+        }
+    }
+
+    /// Pairing 2: answers the device the person picked. Both devices then show the same digits.
+    func acceptPairingRequest(_ id: Data) async {
+        guard let coordinator = account?.coordinator, pairingOffer != nil, hostPairingCheck == nil else { return }
+        await runAction(returning: ()) { [self] in
+            await pausePairingPoll()
+            guard !Task.isCancelled else { return }
+            do throws(SyncAccountError) {
+                let check = try await coordinator.acceptPairingRequest(id)
+                if !stopped { hostPairingCheck = check }
+            } catch {
+                if Self.isRetryable(error) { startCandidatePoll(coordinator) }
+                await reportPairingFailure(error, incoming: false, coordinator: coordinator)
+            }
+        }
+    }
+
+    /// Pairing 2: the person saw the same digits on both devices.
+    func confirmPairingCheck() async {
+        guard let coordinator = account?.coordinator, hostPairingCheck != nil, !pairingApproved else { return }
+        await runAction(returning: ()) { [self] in
+            await pausePairingPoll()
+            guard !Task.isCancelled else { return }
+            do throws(SyncAccountError) {
+                let progress = try await coordinator.confirmPairingCheck()
+                try await advanceOutgoingPairing(progress, coordinator: coordinator)
+                if pairingOffer != nil { startPairingPoll(coordinator, incoming: false) }
+            } catch {
+                if Self.isRetryable(error) { startPairingPoll(coordinator, incoming: false) }
+                await reportPairingFailure(error, incoming: false, coordinator: coordinator)
+            }
+        }
+    }
+
+    func refreshServerDevices() async {
+        guard let coordinator = account?.coordinator, case .active = accountStatus else { return }
+        do throws(SyncAccountError) {
+            let list = try await coordinator.serverDevices()
+            guard !stopped, !Task.isCancelled else { return }
+            if list != serverDevices { serverDevices = list }
+        } catch {
+            guard !stopped, !Task.isCancelled else { return }
+            actionError = Self.deviceFailureMessage(error, whenRemoving: false)
+        }
+    }
+
+    /// Ends one device. `alsoChangeKey` is for a lost or stolen device: every other device then pairs again.
+    @discardableResult
+    func removeDevice(id: String, alsoChangeKey: Bool) async -> Bool {
+        guard let coordinator = account?.coordinator, case .active = accountStatus, keyChange == nil else { return false }
+        let removed = await runAction(returning: false) { [self] in
+            do throws(SyncAccountError) {
+                _ = try await coordinator.removeDevice(id: id)
+                return true
+            } catch {
+                guard !stopped, !Task.isCancelled else { return false }
+                actionError = Self.deviceFailureMessage(error, whenRemoving: true)
+                return false
+            }
+        }
+        guard removed else { return false }
+        await refreshServerDevices()
+        if alsoChangeKey { await changeKey() }
+        return true
+    }
+
+    private static func deviceFailureMessage(_ error: SyncAccountError, whenRemoving: Bool) -> String {
+        switch error {
+        case .http(.currentDevice):
+            "This is the device you are using. Remove it from another device."
+        case .http(.deviceNotApproved):
+            "This device is not approved yet. Approve it from a device that is already signed in."
+        case .http(.network), .http(.unreachable):
+            "Can’t reach this server. Check the connection."
+        default:
+            whenRemoving ? "Yank couldn’t remove that device. Try again." : "Yank couldn’t load your devices. Try again."
+        }
     }
 }
