@@ -211,21 +211,6 @@ func (s *Server) approveDevice(w http.ResponseWriter, r *http.Request, a *accoun
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) gateDevices(w http.ResponseWriter, a *account) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	now := s.now()
-	if err := a.check(now, true); err != nil {
-		storeError(w, err)
-		return
-	}
-	if err := a.gateLocked(now); err != nil {
-		storeError(w, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
 // listDevices answers with every approved device and every signed-in client that is not approved
 // (a browser that signed in with a passkey, or any client of an account that is not gated), so a
 // client reads one list either way.

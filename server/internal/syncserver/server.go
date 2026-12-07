@@ -197,8 +197,6 @@ func matchRoute(r *http.Request) route {
 		return route{name: "list-devices"}
 	case "POST /v1/devices/approve":
 		return route{name: "approve-device"}
-	case "POST /v1/devices/gate":
-		return route{name: "gate-devices"}
 	case "POST /v1/devices/wrap-key":
 		return route{name: "set-wrap-key"}
 	case "GET /v1/devices/self/wrap":
@@ -474,7 +472,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, route route) {
 	switch route.name {
 	case "freeze-account", "move-account", "copy-files", "push", "put-inbox-key":
 		class = accessAccount
-	case "list-inbox-tokens", "create-inbox-token", "delete-inbox-token", "approve-device", "gate-devices",
+	case "list-inbox-tokens", "create-inbox-token", "delete-inbox-token", "approve-device",
 		"set-wrap-key", "ack-self-wrap", "rotate-account", "set-recovery", "replace-recovery",
 		"passkey-register-begin", "passkey-register-finish", "update-passkey-seed", "delete-passkey":
 		class = accessAccountBrowser
@@ -538,8 +536,6 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, route route) {
 		s.listDevices(w, caller)
 	case "approve-device":
 		s.approveDevice(w, r, a)
-	case "gate-devices":
-		s.gateDevices(w, a)
 	case "set-wrap-key":
 		s.setWrapKey(w, r, caller)
 	case "get-self-wrap":
