@@ -42,23 +42,4 @@ public enum KeepFor: Int, CaseIterable, Codable, Sendable {
         guard minutes > 0 else { return .forever }
         return allCases.filter { $0 != .forever }.first { $0.minutes >= minutes } ?? .forever
     }
-
-    /// Whether choosing `next` after `self` could delete clips this choice keeps.
-    public func isShortened(by next: KeepFor) -> Bool {
-        guard next != self, next != .forever else { return false }
-        return self == .forever || next.minutes < minutes
-    }
-}
-
-public extension SyncedSettings {
-    /// Settings that publish a "Keep clips for" choice. The count limit is no longer chosen, so the
-    /// record carries the largest value builds that predate it understand.
-    init(keepFor: KeepFor, updatedAt: Date) {
-        self.init(historyLimit: .unlimited, retentionMinutes: keepFor.minutes, updatedAt: updatedAt)
-    }
-
-    /// The choice these settings carry, or `nil` when the record has no retention opinion.
-    var keepFor: KeepFor? {
-        retentionMinutes.map(KeepFor.migrated(fromMinutes:))
-    }
 }

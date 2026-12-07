@@ -1341,6 +1341,8 @@ extension ServerSyncController {
         case .needsPairingAgain(let retirement):
             clearPairing()
             applyRetirement(retirement)
+        case .newDeviceNeedsUpdate:
+            actionError = "Update Yank on the new device, then try again."
         case .http(.network), .http(.unreachable):
             actionError = "Can’t reach this server. Check the connection."
         case .http(.rateLimited):

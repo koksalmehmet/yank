@@ -165,6 +165,9 @@ func (a *account) gateLocked(now time.Time) error {
 			return err
 		}
 	}
+	if err := a.bindUnboundPasskeys(now); err != nil {
+		return err
+	}
 	if a.state.Gated {
 		return nil
 	}
