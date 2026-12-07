@@ -92,8 +92,7 @@ struct IOSAddDeviceView: View {
             case .pairing(let address, let code):
                 await server.joinWithCode(address: address.text, code: code)
             case .invite(let invite):
-                if !invite.headers.isEmpty { _ = await server.saveRequestHeaders(invite.headers, for: invite.address) }
-                await server.createAccount(address: invite.address.text, enrollmentToken: invite.token)
+                await server.connect(invite: invite)
             }
             guard !Task.isCancelled, case .waiting(let result) = step else { return }
             if isActive {
