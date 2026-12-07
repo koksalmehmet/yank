@@ -358,24 +358,22 @@ struct SyncRecoveryKeySheet: View {
     }
 }
 
-struct SyncChangeAccountKeySheet: View {
+struct SyncNewRecoveryKeySheet: View {
+    static let title = "Make a new recovery key?"
+
     let cancel: () -> Void
     let confirm: () -> Void
-    static let title = "Change the key for the whole account?"
 
     var body: some View {
         SyncSheet(title: Self.title) {
-            Text("Every other device stops syncing until you pair it again. You’ll get a new recovery key.")
+            Text("The old one stops working.")
                 .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Text(SyncCopy.keyChangeLibraries)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
                 Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
-                Button("Change account key", role: .destructive, action: confirm)
-                    .onKeyPress(.return, phases: .all) { _ in .handled }
+                Button("Make new key", action: confirm)
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
             }
         }
     }

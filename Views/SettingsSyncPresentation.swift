@@ -9,7 +9,7 @@ extension YankSyncState {
             return SyncSwitchRouteSheet.title(from: route, to: pendingSyncRoute)
         }
         if let removingDevice { return "Remove \(removingDevice.name)?" }
-        if showChangeAccountKey { return SyncChangeAccountKeySheet.title }
+        if showMakeNewRecoveryKey { return SyncNewRecoveryKeySheet.title }
         if showAddDevice { return "What are you adding?" }
         if showConnect { return "Connect to your Yank server" }
         if showICloudAdd { return "iPhone, iPad or another Mac" }
@@ -23,7 +23,7 @@ extension YankSyncState {
         if pendingRemoveMember != nil { return "Remove member" }
         guard route == .yourServer, let controller else { return nil }
         if recoveryKeyToShow != nil { return "Save your recovery key" }
-        if startingKeyChange || controller.keyChange != nil { return "Changing the Account Key" }
+        if controller.keyChange != nil { return "Changing the Account Key" }
         if controller.pairingConfirmation != nil || controller.pairingCheck != nil { return "Add this Mac" }
         if controller.pairingOffer != nil { return "Add device" }
         return nil
@@ -46,8 +46,8 @@ extension YankSyncSettings {
                 cancel: { state.removingDevice = nil },
                 confirm: { remove(device) }
             )
-        } else if state.showChangeAccountKey {
-            SyncChangeAccountKeySheet(cancel: { state.showChangeAccountKey = false }, confirm: beginKeyChange)
+        } else if state.showMakeNewRecoveryKey {
+            SyncNewRecoveryKeySheet(cancel: { state.showMakeNewRecoveryKey = false }, confirm: makeNewRecoveryKey)
         } else if state.showAddDevice {
             YankAddDeviceSheet(
                 onCancel: { state.showAddDevice = false },
@@ -144,19 +144,12 @@ extension YankSyncSettings {
         }
     }
 
-    private var canChangeAccountKey: Bool {
-        if case .active(_, false) = syncController?.accountStatus { return true }
-        return false
-    }
-
-    func beginKeyChange() {
-        state.showChangeAccountKey = false
-        guard let controller = syncController, canChangeAccountKey else { return }
-        state.startingKeyChange = true
-        Task {
-            await controller.changeKey()
-            state.startingKeyChange = false
-        }
+    /// The new key shows in the save sheet; the old one stops working as soon as it is made.
+    private func makeNewRecoveryKey() {
+        state.showMakeNewRecoveryKey = false
+        guard let controller = syncController else { return }
+        state.deferredRecoveryKeyAccount = nil
+        Task { await controller.makeNewRecoveryKey() }
     }
 
     private func devicesToPairAgain(removing removed: SyncServerDevice) -> [String] {
@@ -200,8 +193,6 @@ extension YankSyncSettings {
                 case .failed:
                     SyncKeyChangeFailureSheet(close: controller.dismissKeyChangeFailure)
                 }
-            } else if state.startingKeyChange {
-                SyncKeyChangeSheet(status: "Preparing…", progress: 0)
             } else if controller.pairingConfirmation != nil || controller.pairingCheck != nil {
                 SyncJoinSheet(
                     confirmation: controller.pairingConfirmation?.text,
