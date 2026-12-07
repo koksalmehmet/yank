@@ -3508,8 +3508,13 @@ class SyncEngine(
             throw SyncHttpException(statusCode = 413, errorCode = "too-large")
         }
         val fileIdHex = SyncCrypto.hexEncode(SyncCrypto.base64UrlDecode(descriptor.id))
-        val sealedTemp = File(repository.stagingDirectory(), "dl_sealed_${UUID.randomUUID()}.tmp")
+        // The sealed part keeps a fixed name so a download that broke off carries on where it stopped.
+        val sealedTemp = File(repository.stagingDirectory(), "dl_sealed_$fileIdHex.part")
+        if (sealedTemp.isFile && System.currentTimeMillis() - sealedTemp.lastModified() > PARTIAL_DOWNLOAD_MAX_AGE_MS) {
+            sealedTemp.delete()
+        }
         val plainTemp = File(repository.stagingDirectory(), "dl_plain_${UUID.randomUUID()}.tmp")
+        var opened = false
         try {
             http.downloadFileTo(
                 serverAddress = config.serverAddress,
@@ -3526,12 +3531,14 @@ class SyncEngine(
                     maxPlainBytes = maxPlainBytes,
                 )
             }
+            opened = true
             return plainTemp
         } catch (error: Exception) {
             plainTemp.delete()
             throw error
         } finally {
-            sealedTemp.delete()
+            // A part that downloaded but did not open is not worth resuming; a part cut short by the network is.
+            if (opened || sealedTemp.length() >= expectedSealedSize) sealedTemp.delete()
         }
     }
 
@@ -3874,6 +3881,18 @@ class SyncEngine(
         if (error.errorCode == QUOTA_EXCEEDED_CODE) serverOutOfSpace = true
     }
 
+    /**
+     * Fetches a file of a Saved item that sync left on the server, such as a large file, when the person opens it.
+     * Throws when sync is off or the server cannot be reached.
+     */
+    suspend fun downloadSavedFile(idHex: String, name: String) {
+        val started = vault.beginAccountWork() ?: throw IllegalStateException("Sync is not connected.")
+        withContext(AccountGenerationElement(started.second)) {
+            val config = started.first
+            savedSync.download(config, http.getInfo(config.serverAddress), idHex, name)
+        }
+    }
+
     /** Puts the notices from other devices that are still current on the screen, once each. */
     private suspend fun showNotices(config: StoredSyncConfig) {
         for (notice in noticesSync.toShow(config, System.currentTimeMillis())) {
@@ -3961,6 +3980,7 @@ class SyncEngine(
         /** The largest history limit older readers know. They read "Keep clips for" from the retention fields. */
         private const val PUBLISHED_HISTORY_LIMIT = 1000
         private const val COLLECTION_DEVICES = "devices"
+        private const val PARTIAL_DOWNLOAD_MAX_AGE_MS = 24L * 60L * 60L * 1000L
         private const val COLLECTION_SAVED = SavedCollectionSync.COLLECTION
         private const val COLLECTION_NOTICES = NoticesCollectionSync.COLLECTION
         private val SYNCED_COLLECTIONS = setOf(

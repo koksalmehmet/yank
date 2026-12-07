@@ -57,7 +57,8 @@ object ClipboardCapture {
         return extras.getBoolean(sensitiveKey, false) || extras.getBoolean(LEGACY_IS_SENSITIVE_KEY, false)
     }
 
-    fun isAllowedExternalImageUri(context: Context, uri: Uri, intentFlags: Int): Boolean {
+    /** Whether another app may hand Yank this stream: a content link it granted read access to, and not one of Yank's own. */
+    fun isAllowedExternalFileUri(context: Context, uri: Uri, intentFlags: Int): Boolean {
         if (!"content".equals(uri.scheme, ignoreCase = true)) return false
         val authority = uri.authority?.takeIf { it.isNotBlank() } ?: return false
         if ((intentFlags and Intent.FLAG_GRANT_READ_URI_PERMISSION) == 0) return false
@@ -66,6 +67,11 @@ object ClipboardCapture {
         val providerInfo = context.packageManager.resolveContentProvider(authority, 0)
         if (providerInfo != null && providerInfo.applicationInfo?.uid == Process.myUid()) return false
         if (providerInfo != null && providerInfo.packageName == context.packageName) return false
+        return true
+    }
+
+    fun isAllowedExternalImageUri(context: Context, uri: Uri, intentFlags: Int): Boolean {
+        if (!isAllowedExternalFileUri(context, uri, intentFlags)) return false
         val resolvedType = try {
             context.contentResolver.getType(uri)
         } catch (error: Exception) {

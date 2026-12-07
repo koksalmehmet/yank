@@ -121,6 +121,14 @@ class SavedRepository(
 
     // Pages
 
+    /** The saved page with this address, if there is one. */
+    suspend fun existingPage(address: String): SavedItemEntity? = withContext(Dispatchers.IO) { dao.findLivePage(address) }
+
+    /** The saved note with exactly this text, if there is one. */
+    suspend fun existingNote(text: String): SavedItemEntity? = withContext(Dispatchers.IO) {
+        dao.getAllLive().firstOrNull { it.kind == SavedRecord.KIND_NOTE && it.record()?.text == text }
+    }
+
     /**
      * Saves a page: its address, title and readable text. A page of the same address that is already saved is updated
      * instead of added again. Text over 2 MiB is not kept; the page keeps its address only.
@@ -145,8 +153,8 @@ class SavedRepository(
                     insert(record)
                 } else {
                     changeInTransaction(existing.id) { record, now ->
-                        record.with(SavedRecord.TITLE, JsonPrimitive(title.take(SavedRecord.MAX_TITLE_CHARACTERS)), now)
-                            .with(SavedRecord.HAS_TEXT, JsonPrimitive(textBytes != null), now)
+                        val titled = if (title.isBlank()) record else record.with(SavedRecord.TITLE, JsonPrimitive(title.take(SavedRecord.MAX_TITLE_CHARACTERS)), now)
+                        if (textBytes == null) titled else titled.with(SavedRecord.HAS_TEXT, JsonPrimitive(true), now)
                     } ?: return@withTransaction null
                 }
                 if (textBytes != null) files.write(saved.id, SavedRecord.FILE_TEXT, textBytes)
@@ -162,6 +170,17 @@ class SavedRepository(
 
     /** Remembers the sentence where read aloud stopped. */
     suspend fun setReadIndex(id: String, index: Int): SavedItemEntity? = change(id) { record, now -> record.withReadIndex(index, now) }
+
+    // Meetings
+
+    /** Ticks or unticks a to-do of a meeting. */
+    suspend fun setTodoDone(id: String, todoId: String, done: Boolean): SavedItemEntity? = change(id) { record, now ->
+        record.with(
+            SavedRecord.TODOS,
+            SavedRecord.todosJson(record.todos.map { if (it.id == todoId) it.copy(done = done) else it }),
+            now,
+        )
+    }
 
     // Files
 
@@ -185,9 +204,10 @@ class SavedRepository(
                         while (true) {
                             val read = stream.read(buffer)
                             if (read < 0) break
+                            size += read
+                            if (size > MAX_FILE_BYTES) return@withContext SaveFileResult.Failed(TOO_LARGE_MESSAGE)
                             digest.update(buffer, 0, read)
                             output.write(buffer, 0, read)
-                            size += read
                         }
                     }
                 }
@@ -261,6 +281,9 @@ class SavedRepository(
     }
 
     private companion object {
+        /** The most one file may hold. The server takes 256 MiB sealed, and sealing adds a little to every chunk. */
+        const val MAX_FILE_BYTES = 250L * 1024L * 1024L
+        const val TOO_LARGE_MESSAGE = "This file is larger than 250 MB, the most Yank can keep."
         const val DEFAULT_FILE_NAME = "File"
         const val COPY_BUFFER_BYTES = 64 * 1024
     }
