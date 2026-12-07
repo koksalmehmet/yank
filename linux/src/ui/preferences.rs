@@ -5,7 +5,7 @@ use crate::app::{
     AddDeviceProgress, AppContext, JoinStep, ListedDevice, PairingApproval, RecoverySummary, SyncPersistence,
 };
 use crate::commands::{COMMAND_CATALOGUE, CommandId, PreferencesPageId};
-use crate::config::{PANEL_COMMAND, RetentionDays, SyncMode};
+use crate::config::{PANEL_COMMAND, RetentionDays};
 use crate::storage::now_millis;
 use crate::sync::crypto::{PairingHello, PairingOffer};
 use crate::sync::links::{SyncLink, pairing_link, parse_link, parse_recovery_note, recovery_note};
@@ -39,9 +39,20 @@ const JOIN_TYPE_TITLE: &str = "Confirmation";
 const JOIN_COMPARE_TITLE: &str = "Check that it shows the same number";
 const NOT_A_CONNECT_LINK: &str = "That is not an invite link, a pairing link or a saved recovery key.";
 const EMAIL_SWITCH_TITLE: &str = "Send to Yank by email";
+const NEW_KEY_TITLE: &str = "Make a new recovery key?";
+const NEW_KEY_BODY: &str = "The old one stops working.";
+const NEW_KEY_ACTION: &str = "Make new key";
+const SEPARATE_KEY_TITLE: &str = "Set up a separate recovery key?";
+const SEPARATE_KEY_BODY: &str = "Your devices keep working. Yank shows the new key once.";
+const SEPARATE_KEY_ACTION: &str = "Set up";
+const EMAIL_ON_FAILED: &str = "Could not turn this on. Try again.";
+const EMAIL_OFF_FAILED: &str = "Could not turn this off. Try again.";
 const EMAIL_OFF_TITLE: &str = "Turn off sending by email?";
 const EMAIL_OFF_BODY: &str = "The email address and the webhook address stop working straight away.";
-const REVOKE_TOKEN_BODY: &str = "Whatever uses it stops working straight away.";
+const REMOVED_TITLE: &str = "This computer is no longer in the account.";
+const REMOVED_DETAIL: &str = "Your clips are still on this computer.";
+const TURN_OFF_TITLE: &str = "Turn off sync?";
+const TURN_OFF_BODY: &str = "This computer leaves the account. Your clips stay on this computer. To sync again, add it from another device or use your recovery key.";
 const REMOVE_DEVICE_BODY: &str = "It stops syncing. Your other devices keep working.";
 const REMOVE_MAKES_RECOVERY_KEY: &str = "Yank also makes your recovery key. Save it when it appears.";
 const RECOVERY_KEY_KEPT: &str = "Your recovery key was made. Save it.";
@@ -363,33 +374,13 @@ fn build_commands_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw
 fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::PreferencesPage {
     let page = page_for(PreferencesPageId::Devices);
 
-    let server_group = adw::PreferencesGroup::builder().title("Server").build();
-
-    let mode_model = gtk4::StringList::new(&["Off", "Your server"]);
-    let mode_row = adw::ComboRow::builder()
-        .title("Sync")
-        .model(&mode_model)
-        .selected(match ctx.settings.borrow().sync_mode {
-            SyncMode::Off => 0,
-            SyncMode::SelfHosted => 1,
-        })
-        .build();
-
-    let addr_row = adw::EntryRow::builder()
+    let addr_row = adw::ActionRow::builder()
         .title("Server")
-        .text(&ctx.settings.borrow().sync_server_address)
-        .build();
-    addr_row.set_editable(false);
-
-    let status_row = adw::ActionRow::builder()
-        .title("Status")
-        .subtitle(ctx.sync_status_text())
+        .subtitle(&ctx.settings.borrow().sync_server_address)
         .use_markup(false)
         .build();
-    server_group.add(&mode_row);
+    let server_group = adw::PreferencesGroup::new();
     server_group.add(&addr_row);
-    server_group.add(&status_row);
-    page.add(&server_group);
 
     let connect_group = adw::PreferencesGroup::builder()
         .title(INVITE_TITLE)
@@ -458,6 +449,22 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
 
     let refresh_recovery = build_recovery_group(ctx, dialog, &page);
     let read_tokens = build_tokens_group(ctx, dialog, &page);
+    page.add(&server_group);
+
+    let removed_group = adw::PreferencesGroup::new();
+    let removed_row = adw::ActionRow::builder()
+        .title(REMOVED_TITLE)
+        .subtitle(REMOVED_DETAIL)
+        .use_markup(false)
+        .build();
+    removed_row.add_css_class("error");
+    removed_group.add(&removed_row);
+    let add_again_row = adw::ButtonRow::builder().title("Add this computer again").build();
+    removed_group.add(&add_again_row);
+    let turn_off_row = adw::ButtonRow::builder().title("Turn off sync").build();
+    turn_off_row.add_css_class("destructive-action");
+    removed_group.add(&turn_off_row);
+    page.add(&removed_group);
 
     let rebuild_devices: Rc<dyn Fn()> = {
         let ctx_d = ctx.clone();
@@ -576,29 +583,30 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
         });
     }
 
-    let apply_sync_visibility: Rc<dyn Fn(bool)> = {
+    let apply_sync_visibility: Rc<dyn Fn()> = {
         let ctx_v = ctx.clone();
         let addr_r = addr_row.clone();
-        let status_r = status_row.clone();
+        let server_g = server_group.clone();
+        let removed_g = removed_group.clone();
         let conn_g = connect_group.clone();
         let dev_g = devices_group.clone();
         let refresh_devs = rebuild_devices.clone();
         let refresh_recovery = refresh_recovery.clone();
         let read_tokens = read_tokens.clone();
-        Rc::new(move |self_hosted: bool| {
-            let connected = self_hosted && ctx_v.has_active_sync();
-            addr_r.set_visible(connected);
-            status_r.set_visible(connected);
-            conn_g.set_visible(self_hosted && !connected);
-            dev_g.set_visible(connected);
+        Rc::new(move || {
+            let connected = ctx_v.has_active_sync();
+            let removed = connected && ctx_v.account_removed();
+            conn_g.set_visible(!connected);
+            dev_g.set_visible(connected && !removed);
+            server_g.set_visible(connected);
+            removed_g.set_visible(removed);
             refresh_recovery();
             read_tokens();
             if connected {
-                addr_r.set_text(&ctx_v.settings.borrow().sync_server_address);
-                refresh_devs();
+                addr_r.set_subtitle(&ctx_v.settings.borrow().sync_server_address);
             }
-            if !self_hosted {
-                status_r.set_subtitle("Off");
+            if connected && !removed {
+                refresh_devs();
             }
         })
     };
@@ -665,12 +673,12 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
                             match res {
                                 Ok(SyncPersistence::Durable) => {
                                     stat_done.set_visible(false);
-                                    vis_done(true);
-                                    dlg_done.add_toast(adw::Toast::new("Device paired and syncing"));
+                                    vis_done();
+                                    dlg_done.add_toast(adw::Toast::new("Device added"));
                                 }
                                 Ok(SyncPersistence::SessionOnly(reason)) => {
                                     stat_done.set_visible(false);
-                                    vis_done(true);
+                                    vis_done();
                                     dlg_done.add_toast(adw::Toast::new(&format!(
                                         "Paired for this session only — keyring unavailable ({reason})"
                                     )));
@@ -721,11 +729,11 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
                         btn_c.set_label("Connect");
                         match res {
                             Ok(SyncPersistence::Durable) => {
-                                vis_c(true);
+                                vis_c();
                                 dlg_res.add_toast(adw::Toast::new("Connected to sync server"));
                             }
                             Ok(SyncPersistence::SessionOnly(reason)) => {
-                                vis_c(true);
+                                vis_c();
                                 dlg_res.add_toast(adw::Toast::new(&format!(
                                     "Connected for this session only — keyring unavailable ({reason})"
                                 )));
@@ -742,19 +750,21 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
     }
 
     {
-        let status_weak = status_row.downgrade();
+        let addr_weak = addr_row.downgrade();
         let ctx_poll = ctx.clone();
         let refresh_devs = rebuild_devices.clone();
         let refresh_recovery = refresh_recovery.clone();
+        let apply_vis = apply_sync_visibility.clone();
+        let shown = Rc::new(Cell::new((ctx.has_active_sync(), ctx.account_removed())));
         glib::timeout_add_local(Duration::from_millis(500), move || {
-            let Some(row) = status_weak.upgrade() else {
+            if addr_weak.upgrade().is_none() {
                 return glib::ControlFlow::Break;
-            };
-            let current = ctx_poll.sync_status_text();
-            if row.subtitle().as_deref() != Some(current.as_str()) {
-                row.set_subtitle(&current);
             }
-            if ctx_poll.has_active_sync() {
+            let state = (ctx_poll.has_active_sync(), ctx_poll.account_removed());
+            if shown.replace(state) != state {
+                apply_vis();
+            }
+            if state.0 && !state.1 {
                 refresh_devs();
             }
             refresh_recovery();
@@ -762,50 +772,35 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
         });
     }
 
-    let is_self_hosted = matches!(ctx.settings.borrow().sync_mode, SyncMode::SelfHosted);
-    apply_sync_visibility(is_self_hosted);
+    apply_sync_visibility();
 
     {
-        let ctx_m = ctx.clone();
+        let ctx_a = ctx.clone();
+        let vis = apply_sync_visibility.clone();
+        let invite = invite_row.clone();
+        add_again_row.connect_activated(move |_| {
+            ctx_a.disconnect_sync();
+            vis();
+            invite.grab_focus();
+        });
+    }
+    {
+        let ctx_o = ctx.clone();
         let dlg = dialog.clone();
         let vis = apply_sync_visibility;
-        let suppress = Rc::new(Cell::new(false));
-        mode_row.connect_selected_notify(move |r| {
-            if suppress.get() {
-                return;
-            }
-            let show = r.selected() == 1;
-            if show {
-                vis(true);
-                return;
-            }
-            if !ctx_m.has_active_sync() {
-                vis(false);
-                return;
-            }
-            let alert = adw::AlertDialog::new(
-                Some("Turn off sync?"),
-                Some(
-                    "This computer leaves the account. Your clips stay on this computer. To sync again, add it from another device or use your recovery key.",
-                ),
-            );
+        turn_off_row.connect_activated(move |_| {
+            let alert = adw::AlertDialog::new(Some(TURN_OFF_TITLE), Some(TURN_OFF_BODY));
             alert.add_response("cancel", "Cancel");
             alert.add_response("confirm", "Turn off");
             alert.set_response_appearance("confirm", adw::ResponseAppearance::Destructive);
             alert.set_default_response(Some("cancel"));
             alert.set_close_response("cancel");
-            let ctx_c = ctx_m.clone();
-            let row_c = r.clone();
+            let ctx_c = ctx_o.clone();
             let vis_c = vis.clone();
-            let sup_c = suppress.clone();
             alert.connect_response(None, move |_dlg, response| {
                 if response == "confirm" {
                     ctx_c.disconnect_sync();
-                    vis_c(false);
-                } else {
-                    sup_c.set(true);
-                    row_c.set_selected(1);
-                    sup_c.set(false);
+                    vis_c();
                 }
             });
             alert.present(Some(&dlg));
@@ -820,9 +815,6 @@ const DEVICE_REACHABLE_SECONDS: i64 = 24 * 60 * 60;
 
 /// How a device row ends: "Up to date", "Can’t reach it since 4 Dec", or its platform when the server has not seen it.
 fn device_status(device: &ListedDevice, now_seconds: i64) -> String {
-    if device.needs_pair_again {
-        return "Needs to pair again".to_string();
-    }
     if device.is_this_device {
         return "Up to date".to_string();
     }
@@ -904,10 +896,10 @@ fn build_tokens_group(ctx: &AppContext, dialog: &adw::PreferencesDialog, page: &
                 let ui_done = ui.clone();
                 ctx.turn_on_email(move |res| {
                     match res {
-                        Ok(keys) => show_email_keys_sheet(&dialog_done, &ctx_done, &keys),
-                        Err(err) => {
+                        Some(keys) => show_email_keys_sheet(&dialog_done, &ctx_done, &keys),
+                        None => {
                             ui_done.set_switch(false);
-                            dialog_done.add_toast(adw::Toast::new(&err));
+                            dialog_done.add_toast(adw::Toast::new(EMAIL_ON_FAILED));
                         }
                     }
                     read_inbox_tokens(&ctx_done, &dialog_done, &ui_done);
@@ -942,9 +934,9 @@ fn confirm_email_off(dialog: &adw::PreferencesDialog, ctx: &AppContext, ui: &Tok
         let ctx_done = ctx_c.clone();
         let dialog_done = dialog_c.clone();
         let ui_done = ui_c.clone();
-        ctx_c.turn_off_email(move |res| {
-            if let Err(err) = res {
-                dialog_done.add_toast(adw::Toast::new(&err));
+        ctx_c.turn_off_email(move |turned_off| {
+            if !turned_off {
+                dialog_done.add_toast(adw::Toast::new(EMAIL_OFF_FAILED));
             }
             read_inbox_tokens(&ctx_done, &dialog_done, &ui_done);
         });
@@ -953,7 +945,7 @@ fn confirm_email_off(dialog: &adw::PreferencesDialog, ctx: &AppContext, ui: &Tok
 }
 
 fn read_inbox_tokens(ctx: &AppContext, dialog: &adw::PreferencesDialog, ui: &TokenRows) {
-    if !ctx.has_active_sync() {
+    if !ctx.has_active_sync() || ctx.account_removed() {
         ui.email_group.set_visible(false);
         ui.others.set_visible(false);
         return;
@@ -988,8 +980,13 @@ fn read_inbox_tokens(ctx: &AppContext, dialog: &adw::PreferencesDialog, ui: &Tok
                 let ctx_read = ctx_revoke.clone();
                 let dialog_read = dialog_revoke.clone();
                 let ui_read = ui_revoke.clone();
-                let read_again: Rc<dyn Fn()> = Rc::new(move || read_inbox_tokens(&ctx_read, &dialog_read, &ui_read));
-                confirm_token_revoke(&dialog_revoke, &ctx_revoke, &token, read_again);
+                let name = token.name.clone();
+                ctx_revoke.revoke_token(token.id.clone(), move |revoked| {
+                    if !revoked {
+                        dialog_read.add_toast(adw::Toast::new(&format!("Could not revoke {name}. Try again.")));
+                    }
+                    read_inbox_tokens(&ctx_read, &dialog_read, &ui_read);
+                });
             });
         }
     });
@@ -1069,40 +1066,6 @@ fn copy_field(ctx: &AppContext, label: &str, value: &str) -> gtk4::Box {
     field
 }
 
-fn confirm_token_revoke(
-    dialog: &adw::PreferencesDialog,
-    ctx: &AppContext,
-    token: &InboxToken,
-    read_again: Rc<dyn Fn()>,
-) {
-    let alert = adw::AlertDialog::new(Some(&format!("Revoke {}?", token.name)), Some(REVOKE_TOKEN_BODY));
-    alert.add_response("cancel", "Cancel");
-    alert.add_response("revoke", "Revoke");
-    alert.set_response_appearance("revoke", adw::ResponseAppearance::Destructive);
-    alert.set_default_response(Some("cancel"));
-    alert.set_close_response("cancel");
-    let ctx_c = ctx.clone();
-    let dialog_c = dialog.clone();
-    let id = token.id.clone();
-    let name = token.name.clone();
-    alert.connect_response(None, move |_dlg, response| {
-        if response != "revoke" {
-            return;
-        }
-        let dialog_done = dialog_c.clone();
-        let read_done = read_again.clone();
-        let revoked = name.clone();
-        ctx_c.revoke_token(id.clone(), move |res| {
-            match res {
-                Ok(()) => dialog_done.add_toast(adw::Toast::new(&format!("{revoked} revoked."))),
-                Err(err) => dialog_done.add_toast(adw::Toast::new(&format!("Could not revoke {revoked}: {err}"))),
-            }
-            read_done();
-        });
-    });
-    alert.present(Some(dialog));
-}
-
 /// The "Recovery key" row of the Devices page: when it was saved, and a way to make a new one.
 /// Returns what refreshes it from the last device list.
 fn build_recovery_group(ctx: &AppContext, dialog: &adw::PreferencesDialog, page: &adw::PreferencesPage) -> Rc<dyn Fn()> {
@@ -1123,7 +1086,7 @@ fn build_recovery_group(ctx: &AppContext, dialog: &adw::PreferencesDialog, page:
         let busy = busy.clone();
         Rc::new(move || {
             let summary = ctx.recovery_summary();
-            group.set_visible(ctx.has_active_sync() && summary.available);
+            group.set_visible(ctx.has_active_sync() && !ctx.account_removed() && summary.available);
             row.set_subtitle(&recovery_status(&summary));
             button.set_label(if summary.has_own { "Make a new one…" } else { "Set up a separate one…" });
             button.set_sensitive(!busy.get());
@@ -1135,17 +1098,15 @@ fn build_recovery_group(ctx: &AppContext, dialog: &adw::PreferencesDialog, page:
         let refresh = refresh.clone();
         button.connect_clicked(move |_| {
             let replace = ctx.recovery_summary().has_own;
-            if !replace {
-                make_recovery_key(&ctx, &dialog, &busy, &refresh, false);
-                return;
-            }
-            let alert = adw::AlertDialog::new(
-                Some("Make a new recovery key?"),
-                Some("The old one stops working. Yank shows the new one once."),
-            );
+            let (title, body, action, appearance) = if replace {
+                (NEW_KEY_TITLE, NEW_KEY_BODY, NEW_KEY_ACTION, adw::ResponseAppearance::Destructive)
+            } else {
+                (SEPARATE_KEY_TITLE, SEPARATE_KEY_BODY, SEPARATE_KEY_ACTION, adw::ResponseAppearance::Suggested)
+            };
+            let alert = adw::AlertDialog::new(Some(title), Some(body));
             alert.add_response("cancel", "Cancel");
-            alert.add_response("confirm", "Make a new one");
-            alert.set_response_appearance("confirm", adw::ResponseAppearance::Destructive);
+            alert.add_response("confirm", action);
+            alert.set_response_appearance("confirm", appearance);
             alert.set_default_response(Some("cancel"));
             alert.set_close_response("cancel");
             let ctx = ctx.clone();
@@ -1154,7 +1115,7 @@ fn build_recovery_group(ctx: &AppContext, dialog: &adw::PreferencesDialog, page:
             let refresh = refresh.clone();
             alert.connect_response(None, move |_, response| {
                 if response == "confirm" {
-                    make_recovery_key(&ctx, &parent, &busy, &refresh, true);
+                    make_recovery_key(&ctx, &parent, &busy, &refresh, replace);
                 }
             });
             alert.present(Some(&dialog));
@@ -1396,7 +1357,7 @@ fn enrollment_handler(
     error_row: &adw::ActionRow,
     dialog: &adw::PreferencesDialog,
     ctx: &AppContext,
-    apply_visibility: &Rc<dyn Fn(bool)>,
+    apply_visibility: &Rc<dyn Fn()>,
     idle_label: &'static str,
 ) -> impl FnOnce(Result<(String, SyncPersistence), String>) + 'static + use<> {
     let btn = btn.clone();
@@ -1411,7 +1372,7 @@ fn enrollment_handler(
         btn.set_label(idle_label);
         match res {
             Ok((recovery_key, persistence)) => {
-                apply_visibility(true);
+                apply_visibility();
                 if let SyncPersistence::SessionOnly(reason) = persistence {
                     dialog.add_toast(adw::Toast::new(&format!(
                         "Session-only connection — keyring unavailable ({reason})"
@@ -2005,15 +1966,11 @@ fn show_add_device_sheet(
                     w_cb.state.set_text("No matching confirmation yet");
                     w_cb.state.set_visible(true);
                 }
-                AddDeviceProgress::Paired(dev) => {
+                AddDeviceProgress::Paired(_) => {
                     let _ = abort_done.borrow_mut().take();
                     on_paired_cb();
                     sheet_done.close();
-                    parent_done.add_toast(adw::Toast::new(&format!(
-                        "Device paired: {} ({})",
-                        dev.name,
-                        platform_label(&dev.platform)
-                    )));
+                    parent_done.add_toast(adw::Toast::new("Device added"));
                 }
                 AddDeviceProgress::Failed(err) => {
                     let _ = abort_done.borrow_mut().take();

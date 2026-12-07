@@ -217,7 +217,6 @@ pub struct ListedDevice {
     pub is_this_device: bool,
     pub last_seen_at: i64,
     pub can_remove: bool,
-    pub needs_pair_again: bool,
 }
 
 #[derive(Clone)]
@@ -539,6 +538,11 @@ impl AppContext {
         self.sync_session.borrow().is_some()
     }
 
+    /// The server no longer knows this account. Clips stay; the person adds the computer again or turns sync off.
+    pub fn account_removed(&self) -> bool {
+        self.settings.borrow().sync_stopped == ACCOUNT_GONE
+    }
+
     fn sync_configured(&self) -> bool {
         let settings = self.settings.borrow();
         settings.sync_mode == SyncMode::SelfHosted && !settings.sync_account_id_hex.is_empty()
@@ -669,7 +673,6 @@ impl AppContext {
                 is_this_device: device.current,
                 last_seen_at: device.seen_at(),
                 can_remove: !device.current && rotates_keys,
-                needs_pair_again: rotates_keys && !device.current && device.wrap_key.is_none(),
             })
             .collect();
         devices.sort_by(|a, b| {
@@ -678,10 +681,6 @@ impl AppContext {
                 .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
         });
         Some(devices)
-    }
-
-    pub fn sync_status_text(&self) -> String {
-        self.sync_status.borrow().clone()
     }
 
     fn stop_sync_worker(&self) -> Option<tokio::task::JoinHandle<()>> {
@@ -1222,38 +1221,39 @@ impl AppContext {
         );
     }
 
-    /// Turns "Send to Yank by email" on. The keys it returns are shown once and kept nowhere.
-    pub fn turn_on_email<F: FnOnce(Result<EmailKeys, String>) + 'static>(&self, on_done: F) {
+    /// Turns "Send to Yank by email" on. The keys it returns are shown once and kept nowhere. None when it failed.
+    pub fn turn_on_email<F: FnOnce(Option<EmailKeys>) + 'static>(&self, on_done: F) {
         let Some(session) = self.sync_session.borrow().clone() else {
-            on_done(Err(NOT_CONNECTED_MESSAGE.to_string()));
+            on_done(None);
             return;
         };
         self.run_background(
             async move { session.turn_on_email().await },
-            move |res| on_done(res.map_err(token_error)),
+            move |res| on_done(logged("turn on sending by email", res)),
         );
     }
 
-    /// Turns it off: only the tokens the switch made are removed.
-    pub fn turn_off_email<F: FnOnce(Result<(), String>) + 'static>(&self, on_done: F) {
+    /// Turns it off: only the tokens the switch made are removed. False when it failed.
+    pub fn turn_off_email<F: FnOnce(bool) + 'static>(&self, on_done: F) {
         let Some(session) = self.sync_session.borrow().clone() else {
-            on_done(Err(NOT_CONNECTED_MESSAGE.to_string()));
+            on_done(false);
             return;
         };
         self.run_background(
             async move { session.turn_off_email().await },
-            move |res| on_done(res.map_err(token_error)),
+            move |res| on_done(logged("turn off sending by email", res).is_some()),
         );
     }
 
-    pub fn revoke_token<F: FnOnce(Result<(), String>) + 'static>(&self, id: String, on_done: F) {
+    /// Revokes one inbox token. False when it failed.
+    pub fn revoke_token<F: FnOnce(bool) + 'static>(&self, id: String, on_done: F) {
         let Some(session) = self.sync_session.borrow().clone() else {
-            on_done(Err(NOT_CONNECTED_MESSAGE.to_string()));
+            on_done(false);
             return;
         };
         self.run_background(
             async move { session.revoke_token(&id).await },
-            move |res| on_done(res.map_err(token_error)),
+            move |res| on_done(logged("revoke an inbox token", res).is_some()),
         );
     }
 
@@ -1886,13 +1886,15 @@ impl Drop for RecoveryRequest {
     }
 }
 
-const TOO_MANY_REQUESTS: u16 = 429;
-const TOO_MANY_TOKENS_MESSAGE: &str = "Too many inbox tokens. Revoke one before creating another.";
-
-fn token_error(err: SyncError) -> String {
-    match err {
-        SyncError::Api(crate::sync::client::SyncApiError::Status { status: TOO_MANY_REQUESTS, .. }) => TOO_MANY_TOKENS_MESSAGE.to_string(),
-        other => other.to_string(),
+/// The result of an inbox token request, or None after the failure has been written to the log. The person is
+/// told in the same words whatever the server said.
+fn logged<T>(what: &str, res: Result<T, SyncError>) -> Option<T> {
+    match res {
+        Ok(value) => Some(value),
+        Err(err) => {
+            eprintln!("yank: could not {what}: {err}");
+            None
+        }
     }
 }
 
@@ -2788,7 +2790,7 @@ pub fn run_application() -> glib::ExitCode {
                                     .unwrap_or_default();
                                 ctx_s.toast_active_window(&format!("Link copied · opens once, expires {expires}"));
                             } else {
-                                ctx_s.toast_active_window("Could not copy share link");
+                                ctx_s.toast_active_window("Could not copy the link");
                             }
                         }
                         SyncUiMessage::Error {
