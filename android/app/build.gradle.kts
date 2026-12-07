@@ -11,6 +11,7 @@ plugins {
 android {
     namespace = "com.thepatientzero.yank"
     compileSdk = 37
+    ndkVersion = "27.2.12479018"
 
     defaultConfig {
         applicationId = "com.thepatientzero.yank"
@@ -18,6 +19,22 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "1.0.0"
+        // The speech engine is built for 64-bit ARM phones only. Other devices still run the app; the dictation
+        // controls say the engine is not on this device (SpeechEngine.isAvailable).
+        externalNativeBuild {
+            cmake {
+                abiFilters += "arm64-v8a"
+                arguments += listOf("-DANDROID_STL=c++_static", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON")
+                targets += "yankspeech"
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
 
     buildTypes {

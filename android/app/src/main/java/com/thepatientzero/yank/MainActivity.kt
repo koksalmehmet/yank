@@ -62,6 +62,7 @@ import com.thepatientzero.yank.ui.onboarding.FirstRunScreen
 import com.thepatientzero.yank.ui.saved.NEW_NOTE_ID
 import com.thepatientzero.yank.ui.saved.SavedItemScreen
 import com.thepatientzero.yank.ui.settings.SettingsScreen
+import com.thepatientzero.yank.ui.speech.SpeechScreen
 import com.thepatientzero.yank.ui.theme.LocalReduceMotion
 import com.thepatientzero.yank.ui.theme.LocalYankColors
 import com.thepatientzero.yank.ui.theme.YankControlTarget
@@ -224,7 +225,17 @@ class MainActivity : FragmentActivity() {
                                         syncState = syncState,
                                         onBack = { navController.popBackStack() },
                                         onOpenDevices = { navController.navigate(ROUTE_DEVICES) },
+                                        onOpenSpeech = { navController.navigate(ROUTE_SPEECH) },
                                         onAddDevice = { navController.navigate(ROUTE_ADD_DEVICE) },
+                                    )
+                                }
+
+                                composable(ROUTE_SPEECH) {
+                                    SpeechScreen(
+                                        settings = settings,
+                                        settingsStore = app.settingsStore,
+                                        models = app.speech.models,
+                                        onBack = { navController.popBackStack() },
                                     )
                                 }
 
@@ -405,6 +416,7 @@ class MainActivity : FragmentActivity() {
         private const val ROUTE_SAVED = "saved"
         private const val ARG_SAVED_ID = "id"
         private const val ROUTE_SETTINGS = "settings"
+        private const val ROUTE_SPEECH = "speech"
         private const val ROUTE_DEVICES = "devices"
         private const val ROUTE_ADD_DEVICE = "add_device"
         private const val ROUTE_RECOVERY_KEY = "recovery_key"
