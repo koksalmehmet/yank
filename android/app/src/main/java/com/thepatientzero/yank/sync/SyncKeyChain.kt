@@ -281,10 +281,12 @@ class SyncKeyChain(
     }
 
     /**
-     * Opens a wrap and returns its chain, or null when the chain holds nothing newer than this device's newest
-     * key. The sender is checked by position: its mac under the data key of the key where this device's newest
-     * key sits in the new chain must match what that key makes over the sender's entry. A chain that no longer
-     * holds this device's newest key left it more than a dozen rotations behind, so it pairs again.
+     * Opens a wrap and returns its chain, or null when it is to be acknowledged and ignored: a chain that does not
+     * start with this account's first key, which only a holder of the account's seed could make, or one that holds
+     * nothing newer than this device's newest key, such as a wrap sent again. Only then does a newest key that
+     * the chain lacks mean that this device left more than a dozen rotations behind, so it pairs again. The sender
+     * is checked by position: its mac under the data key of the key where this device's newest key sits in the new
+     * chain must match what that key makes over the sender's entry.
      */
     private fun openSentWrap(wrap: ServerSelfWrap, keys: AccountKeys, pair: DeviceWrapKeys): ByteArray? {
         val thumbprint = decodeFixed(wrap.sender.thumbprint, SyncCrypto.KEY_LENGTH)
@@ -293,6 +295,8 @@ class SyncKeyChain(
         val chain = SyncCrypto.openKeyWrap(SyncCrypto.base64UrlDecode(wrap.wrapped), wrap.epoch, keys.accountId, pair, senderKey)
         val received = SyncCrypto.chainKeys(chain)
         val held = SyncCrypto.chainKeys(keys.seed)
+        if (!MessageDigest.isEqual(received.first(), held.first())) return null
+        if (received.all { key -> held.any { MessageDigest.isEqual(it, key) } }) return null
         if (wrap.sender.macs.size != received.size - 1) throw SyncCryptoException("Invalid key wrap sender")
         val position = received.indexOfFirst { it.contentEquals(held.last()) }
         if (position < 0) throw IllegalStateException(PAIR_AGAIN)
