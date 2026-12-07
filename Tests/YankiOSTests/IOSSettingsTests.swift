@@ -85,29 +85,6 @@ struct IOSSettingsTests {
 
     @Test("Capture-choice presentation and session deferral are mode-gated")
     func foregroundCapturePresentation() {
-        #expect(
-            IOSForegroundCaptureMode.decisionChoices == [.automatic, .explicitOnly]
-        )
-        #expect(
-            IOSForegroundCaptureMode.settingsChoices
-                == [.undecided, .automatic, .explicitOnly]
-        )
-        #expect(IOSForegroundCaptureMode.undecided.choiceTitle == "Ask Next Time")
-        #expect(
-            IOSForegroundCaptureMode.automatic.choiceTitle == "Check When Yank Opens"
-        )
-        #expect(
-            IOSForegroundCaptureMode.explicitOnly.choiceTitle
-                == "Only When I Ask"
-        )
-        #expect(
-            IOSForegroundCaptureMode.automatic.choiceDescription
-                .contains("becomes active")
-        )
-        #expect(
-            IOSForegroundCaptureMode.explicitOnly.choiceDescription
-                .contains("keyboard remains read-only")
-        )
         var session = IOSForegroundCaptureDisclosureSession()
         #expect(session.presentation(for: .undecided) == .prompt)
         #expect(session.presentation(for: .automatic) == .hidden)
@@ -196,18 +173,6 @@ struct IOSSettingsTests {
         #expect(reloaded.confirmedCaptureMethods == Set(IOSCaptureMethod.allCases))
         #expect(reloaded.captureSetupCompleted)
         #expect(IOSSettings(defaults: defaults).captureSetupCompleted)
-    }
-
-    @Test("Capture setup names a zero-method completion as a deferral")
-    func captureSetupCompletionTitleMatchesSelection() {
-        #expect(
-            CaptureSetupCopy.completionActionTitle(confirmedMethodCount: 0)
-                == "Skip for Now"
-        )
-        #expect(
-            CaptureSetupCopy.completionActionTitle(confirmedMethodCount: 1)
-                == "Continue"
-        )
     }
 
     @Test("Successful capture evidence confirms only the methods that were used")

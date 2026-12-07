@@ -6,7 +6,6 @@ import SwiftUI
 struct LauncherEditor: View {
     @Binding var draft: LauncherLibraryDraft
     let validationError: LauncherLibraryError?
-    let aliasError: String?
     let canWrite: Bool
     let saveFailed: Bool
     var availableLibraries: [(id: UUID, name: String)] = []
@@ -37,13 +36,10 @@ struct LauncherEditor: View {
 
             VStack(alignment: .leading, spacing: Space.lg) {
                 switch draft.kind {
-                case .alias:
-                    singleLine(.alias, text: $draft.content)
-                    Spacer(minLength: 0)
                 case .text:
                     if draft.isNew && !availableLibraries.isEmpty {
                         VStack(alignment: .leading, spacing: Space.sm) {
-                            Text("Library")
+                            Text("Group")
                                 .font(.system(size: TypeScale.caption))
                                 .foregroundStyle(Color.yankTextTertiary)
                                 .accessibilityHidden(true)
@@ -55,7 +51,7 @@ struct LauncherEditor: View {
                                     }
                                 }
                             }
-                            .accessibilityLabel("Library")
+                            .accessibilityLabel("Group")
                         }
                     }
                     singleLine(.name, text: $draft.name)
@@ -161,9 +157,6 @@ struct LauncherEditor: View {
     }
 
     private var saveStatus: String {
-        if case .alias = draft.kind {
-            return saveFailed ? "Could not save the alias." : "Aliases are unavailable."
-        }
         return saveFailed ? "Could not save the launcher library." : "The launcher library is unavailable."
     }
 
@@ -199,7 +192,6 @@ struct LauncherEditor: View {
     }
 
     private func error(for field: LauncherLibraryDraft.Field) -> String? {
-        if field == .alias { return aliasError }
         return switch (field, validationError) {
         case let (.keyword, .keywordInUse(name)):
             "\(name) already uses \(draft.keyword.trimmingCharacters(in: .whitespacesAndNewlines))."

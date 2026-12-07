@@ -49,48 +49,6 @@ public struct LauncherSnippetTemplate: Sendable {
         }
     }
 
-    public struct PromptToken: Equatable, Sendable {
-        public enum Kind: Equatable, Sendable {
-            case text(String)
-            case date
-            case time
-            case formattedDate(String)
-            case clipboard
-            case selection
-            case app
-            case url
-            case fillIn(String)
-        }
-
-        public let kind: Kind
-    }
-
-    public struct PromptValues: Sendable {
-        public var selection: String
-        public var clipboard: String
-        public var app: String
-        public var url: String
-        public var fills: [String: String]
-        public var now: Date
-        public var locale: Locale
-        public var timeZone: TimeZone
-
-        public init(
-            selection: String = "", clipboard: String = "", app: String = "", url: String = "",
-            fills: [String: String] = [:], now: Date = .now, locale: Locale = .current,
-            timeZone: TimeZone = .current
-        ) {
-            self.selection = selection
-            self.clipboard = clipboard
-            self.app = app
-            self.url = url
-            self.fills = fills
-            self.now = now
-            self.locale = locale
-            self.timeZone = timeZone
-        }
-    }
-
     private let parts: [Part]
 
     public init(_ text: String) {
@@ -124,33 +82,28 @@ public struct LauncherSnippetTemplate: Sendable {
 
     public var usesClipboard: Bool { parts.contains(.clipboard) }
 
-    public var promptTokens: [PromptToken] {
-        parts.map { part in
-            let kind: PromptToken.Kind = switch part {
-            case let .literal(text): .text(text)
-            case .date: .date
-            case .time: .time
-            case let .formattedDate(format): .formattedDate(format)
-            case .clipboard: .clipboard
-            case .cursor: .text("{cursor}")
-            case .selection: .selection
-            case .app: .app
-            case .url: .url
-            case let .fillIn(name): .fillIn(name)
-            }
-            return PromptToken(kind: kind)
-        }
-    }
+    public var usesSelection: Bool { parts.contains(.selection) }
 
     public var fillInNames: [String] {
         var names: [String] = []
-        for token in promptTokens {
-            if case let .fillIn(name) = token.kind, !names.contains(name) { names.append(name) }
+        for part in parts {
+            let name: String
+            switch part {
+            case let .fillIn(fillIn): name = fillIn
+            case .url: name = "url"
+            default: continue
+            }
+            if !names.contains(name) { names.append(name) }
         }
         return names
     }
 
-    public func expand(clipboard: String, now: Date, locale: Locale, timeZone: TimeZone) -> Expansion {
+    /// `selection` and `app` replace {selection} and {app}. `fills` replace the fill-ins, which are the
+    /// {name} placeholders and {url}. Without them those stay as typed.
+    public func expand(
+        clipboard: String, now: Date, locale: Locale, timeZone: TimeZone,
+        selection: String? = nil, app: String? = nil, fills: [String: String] = [:]
+    ) -> Expansion {
         var output = ""
         var caretIndex: Int?
         for part in parts {
@@ -159,32 +112,15 @@ public struct LauncherSnippetTemplate: Sendable {
             case .clipboard: output += clipboard
             case .cursor:
                 if caretIndex == nil { caretIndex = output.count }
-            case .selection: output += "{selection}"
-            case .app: output += "{app}"
-            case .url: output += "{url}"
-            case let .fillIn(name): output += "{\(name)}"
+            case .selection: output += selection ?? "{selection}"
+            case .app: output += app ?? "{app}"
+            case .url: output += fills["url"] ?? "{url}"
+            case let .fillIn(name): output += fills[name] ?? "{\(name)}"
             case .date, .time, .formattedDate:
                 output += Self.formatted(part, now: now, locale: locale, timeZone: timeZone)
             }
         }
         return Expansion(text: output, caretOffset: caretIndex.map { output.count - $0 } ?? 0)
-    }
-
-    public func expandPrompt(_ values: PromptValues) -> String {
-        promptTokens.map { token in
-            switch token.kind {
-            case let .text(text): text
-            case .date: Self.formatted(.date, now: values.now, locale: values.locale, timeZone: values.timeZone)
-            case .time: Self.formatted(.time, now: values.now, locale: values.locale, timeZone: values.timeZone)
-            case let .formattedDate(format):
-                Self.formatted(.formattedDate(format), now: values.now, locale: values.locale, timeZone: values.timeZone)
-            case .clipboard: values.clipboard
-            case .selection: values.selection
-            case .app: values.app
-            case .url: values.url
-            case let .fillIn(name): values.fills[name] ?? ""
-            }
-        }.joined()
     }
 
     private static func formatted(_ part: Part, now: Date, locale: Locale, timeZone: TimeZone) -> String {

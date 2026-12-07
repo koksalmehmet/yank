@@ -3,12 +3,6 @@
 
 import SwiftUI
 
-enum CaptureSetupCopy {
-    static func completionActionTitle(confirmedMethodCount: Int) -> String {
-        confirmedMethodCount == 0 ? "Skip for Now" : "Continue"
-    }
-}
-
 struct FirstRunSections: OptionSet, Equatable, Identifiable {
     let rawValue: Int
     var id: Int { rawValue }
@@ -125,10 +119,10 @@ struct FirstRunSetupView: View {
         }
     }
 
-    /// Clipboard capture stays on request until the owner of the phone picks another mode in Settings.
+    /// Clips are saved from the clipboard until the owner of the phone turns on Pause in Settings.
     private func finish(setupDone: Bool) {
         if sections.contains(.clipboard) && settings.foregroundCaptureMode == .undecided && !settings.storageUnavailable {
-            settings.setForegroundCaptureMode(.explicitOnly)
+            settings.setForegroundCaptureMode(.automatic)
         }
         onFinish(setupDone && sections.contains(.methods))
     }
@@ -161,7 +155,7 @@ extension HistoryView {
                 .font(.yank(.footnote))
                 .foregroundStyle(.secondary)
             if let onRetrySync {
-                Button("Try Again") {
+                Button("Try again") {
                     Task { await onRetrySync() }
                 }
                 .buttonStyle(.borderedProminent)
@@ -173,38 +167,39 @@ extension HistoryView {
 
     var readyEmptyState: some View {
         EmptyStateView(glyphOpacity: 0.85) {
-            Text("No clips yet")
+            Text(emptyMessage)
                 .font(.yank(.headline))
-            Text(emptyNextStep)
-                .font(.yank(.subheadline))
-                .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
             if let onReviewCaptureMethods, settings.foregroundCaptureMode == .undecided {
-                Button("Set Up", action: onReviewCaptureMethods)
+                Button("Set up", action: onReviewCaptureMethods)
                     .buttonStyle(.bordered)
                     .padding(.top, Space.xs)
             }
         }
     }
 
-    private var emptyNextStep: String {
+    private var emptyMessage: String {
         switch settings.foregroundCaptureMode {
         case .automatic:
-            "Copy something, then open Yank."
+            "Copy something. It shows up here."
         case .explicitOnly:
-            "Use Save to Yank in Share, or Save Clipboard."
+            "Paused. New copies are not kept."
         case .undecided:
             "Set up how Yank saves clips."
         }
     }
 
     var noMatchesState: some View {
-        ContentUnavailableView.search(text: query)
+        EmptyStateView(glyphOpacity: 0.85) {
+            Text("No clips match “\(appliedQuery)”.")
+                .font(.yank(.headline))
+                .multilineTextAlignment(.center)
+        }
     }
 
     var pendingDeleteState: some View {
         EmptyStateView {
-            Text("Clip deleted")
+            Text(IOSDeletedClipWords.message(for: store.pendingDeletion?.items ?? []))
                 .font(.yank(.headline))
         }
     }

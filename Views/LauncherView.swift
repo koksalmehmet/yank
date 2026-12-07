@@ -25,12 +25,7 @@ struct LauncherView: View {
     let onMakeTool: () -> Void
     let onResumeDoPlan: () -> Void
     let onSkipDoPlan: () -> Void
-    let onCopyContext: () -> Void
-    let onPasteContext: () -> Void
-    let onAskScreen: () -> Void
-    let onSendPrompt: () -> Void
     let onDoPlanFrame: (CGRect) -> Void
-    let searchEditor: () -> NSTextView?
 
     @FocusState private var focusedSearchRequest: Int?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -61,16 +56,8 @@ struct LauncherView: View {
                 planCard(plan)
             } else if let tone = model.toneCard {
                 toneCard(tone)
-            } else if let pack = model.contextPack {
-                contextPackCard(pack)
-            } else if let screen = model.screenAsk {
-                screenAskCard(screen)
-            } else if let composer = model.promptComposer {
-                promptCard(composer)
             } else if let open = model.draft {
                 draftEditor(open)
-            } else if let item = model.recordingKeyFor {
-                keyRecorder(for: item)
             } else {
                 searchField
                 VStack(spacing: 0) {
@@ -84,8 +71,7 @@ struct LauncherView: View {
                     revealedRequest = model.openRequest
                 }
             }
-            if model.doPlan == nil, model.contextPack == nil, model.screenAsk == nil,
-               model.promptComposer == nil, showsFooter {
+            if model.doPlan == nil, showsFooter {
                 VStack(spacing: 0) {
                     LauncherRule()
                     footer
@@ -127,36 +113,6 @@ struct LauncherView: View {
     }
 
     @ViewBuilder
-    private func contextPackCard(_ pack: ContextPackDocument) -> some View {
-        LauncherContextPackCard(
-            document: pack, clips: model.contextClipChoices(), maxHeight: model.maxContentHeight,
-            modelName: model.tokenModelName,
-            onHideSecrets: { model.setContextHideSecrets($0) },
-            onRemove: { model.removeContextPart($0) },
-            onAddClip: { model.addContextClip($0) },
-            onAddFiles: { model.addContextFiles() },
-            onCopy: onCopyContext, onPaste: onPasteContext
-        )
-    }
-
-    @ViewBuilder
-    private func screenAskCard(_ screen: ScreenAskSession) -> some View {
-        LauncherScreenAskCard(
-            session: screen, maxHeight: model.maxContentHeight, modelName: model.tokenModelName,
-            onSelectWindow: { model.selectScreenWindow($0) },
-            onQuestion: { model.setScreenQuestion($0) }, onAsk: onAskScreen
-        )
-    }
-
-    @ViewBuilder
-    private func promptCard(_ composer: PromptComposer) -> some View {
-        LauncherPromptCard(
-            composer: composer, modelName: model.tokenModelName,
-            onTitle: { model.setPromptTitle($0) }, onBody: { model.setPromptBody($0) },
-            onField: { model.setPromptField($0, value: $1) },
-            onSave: { model.saveNewPrompt() }, onSend: onSendPrompt
-        )
-    }
 
     @ViewBuilder
     private func draftEditor(_ open: LauncherLibraryDraft) -> some View {
@@ -174,7 +130,7 @@ struct LauncherView: View {
                 get: { model.draft ?? open },
                 set: { if model.draft != nil { model.draft = $0 } }
             )
-            LauncherEditor(draft: draft, validationError: model.editorError, aliasError: model.aliasError,
+            LauncherEditor(draft: draft, validationError: model.editorError,
                            canWrite: model.canWriteDraft, saveFailed: model.draftSaveFailed,
                            availableLibraries: model.availableSharedLibraries)
                 .frame(height: min(model.maxContentHeight, LauncherLayout.editorHeight))
@@ -185,7 +141,7 @@ struct LauncherView: View {
     private func observingFocus(_ view: some View) -> some View {
         view
         .onChange(of: model.openRequest, initial: true) { _, request in
-            guard model.isOpen, model.draft == nil, model.toneCard == nil, !model.agentCard else { return }
+            guard model.isOpen, model.draft == nil, model.toneCard == nil else { return }
             focusedSearchRequest = request
         }
         .onChange(of: model.isOpen) { _, isOpen in
@@ -197,14 +153,8 @@ struct LauncherView: View {
         .onChange(of: model.toneCard != nil) { _, hasTone in
             if hasTone { focusedSearchRequest = nil } else { focusSearch() }
         }
-        .onChange(of: model.agentCard) { _, card in
-            if card { focusedSearchRequest = nil } else { focusSearch() }
-        }
         .onChange(of: model.draft != nil) { _, hasDraft in
             if !hasDraft { focusSearch() }
-        }
-        .onChange(of: model.recordingKeyFor?.id) { _, id in
-            if id == nil { focusSearch() }
         }
         .onChange(of: model.selection.actionIndex != nil) { _, actionsOpen in
             onActionsChange()
@@ -222,12 +172,10 @@ struct LauncherView: View {
 
     private func observingRefreshes(_ view: some View) -> some View {
         view
-        .onChange(of: model.scope) { focusSearch() }
         .onChange(of: model.queryLink?.id) { focusSearch() }
         .onChange(of: model.clipChangeToken) { model.refreshClips() }
         .onChange(of: model.clipSources) { model.refreshClips() }
         .onChange(of: model.pendingClipDeletion) { model.refreshClips() }
-        .onChange(of: model.snippetClipboardText) { model.refreshSnippetClipboard() }
         .onChange(of: AppLockController.shared.isLocked) { _, locked in
             model.handleAppLockChanged(locked: locked)
         }
@@ -240,33 +188,25 @@ struct LauncherView: View {
         Task { @MainActor in
             await Task.yield()
             guard model.isOpen, model.openRequest == request,
-                  model.draft == nil, model.doPlan == nil, model.toneCard == nil, !model.agentCard,
-                  model.recordingKeyFor == nil,
+                  model.draft == nil, model.doPlan == nil, model.toneCard == nil,
                   model.selection.actionIndex == nil else { return }
             focusedSearchRequest = request
         }
     }
 
     private var searchField: some View {
-        let prefix = model.prefixPill?.kind
         let sourceSelection = model.sourceSelectionPreview
-        let placeholder = if sourceSelection != nil {
+        let placeholder = if let fill = model.fill {
+            "Fill “\(fill.currentName)”"
+        } else if sourceSelection != nil {
             "Filter actions"
         } else if model.pickingForgetMemoryApp {
             "Filter apps"
         } else if model.queryLink != nil {
             "Query"
         } else {
-            switch model.scope {
-            case .all: "Search"
-            case .clips: "Search clips"
-            case .snippets, .quicklinks: "Search Saved"
-            }
+            "Search"
         }
-        let searchText = Binding(
-            get: { model.searchFieldText },
-            set: { model.editSearchField($0, editor: searchEditor) }
-        )
         return HStack(spacing: Space.lg) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: LauncherLayout.fieldType))
@@ -275,11 +215,8 @@ struct LauncherView: View {
             if let link = model.queryLink {
                 searchPill(link.name)
             }
-            if let prefix {
-                searchPill(prefix.label)
-                    .accessibilityLabel("\(prefix.label) mode")
-                    .accessibilityAddTraits(.isSelected)
-                    .transition(reduceMotion ? .identity : .offset(x: -Space.md).combined(with: .opacity))
+            if let fill = model.fill {
+                searchPill(fill.saved.name)
             }
             if let sourceSelection {
                 searchPill("Selection", preview: sourceSelection)
@@ -289,28 +226,21 @@ struct LauncherView: View {
                     .transition(reduceMotion ? .identity : .scale(scale: LauncherLayout.selectionPillOpeningScale, anchor: .leading)
                         .combined(with: .offset(x: -Space.md)).combined(with: .opacity))
             }
-            TextField(placeholder, text: model.queryLink == nil ? searchText : $model.linkQuery,
+            TextField(placeholder, text: searchText,
                       prompt: Text(placeholder).foregroundStyle(Color.yankTextTertiarySelected))
                 .textFieldStyle(.plain)
                 .font(.system(size: LauncherLayout.fieldType))
                 .focused($focusedSearchRequest, equals: model.openRequest)
                 .accessibilityAddTraits(.isSearchField)
-            if sourceSelection == nil, model.queryLink == nil, !model.pickingForgetMemoryApp,
-               model.availableScopes.count > 1 {
-                Picker("Search scope", selection: Binding(get: { model.scope }, set: { model.selectScope($0) })) {
-                    ForEach(model.availableScopes, id: \.self) { scope in
-                        Text(scope.rawValue.capitalized).tag(scope)
-                    }
-                }
-                .labelsHidden()
-                .fixedSize()
-                .controlSize(.small)
-            }
         }
         .padding(.horizontal, Space.xl)
         .frame(height: LauncherLayout.searchHeight)
-        .animation(reduceMotion ? nil : .spring(duration: LauncherLayout.transitionDuration), value: prefix)
         .animation(reduceMotion ? nil : .spring(duration: LauncherLayout.transitionDuration), value: sourceSelection)
+    }
+
+    private var searchText: Binding<String> {
+        if model.fill != nil { return $model.fillText }
+        return model.queryLink == nil ? $model.query : $model.linkQuery
     }
 
     private func searchPill(_ label: String, preview: String? = nil) -> some View {
@@ -415,8 +345,7 @@ struct LauncherView: View {
     private var showsPausedBanner: Bool { model.showsStart && model.capturePaused }
 
     private var emptyMessage: String {
-        if model.isLoadingEmoji { return "Loading…" }
-        return model.query.isEmpty ? "Copy something. It shows up here." : "No matches for “\(model.query)”"
+        model.query.isEmpty ? "Copy something. It shows up here." : "No clips match “\(model.query)”."
     }
 
     private func groupHeading(_ title: String) -> some View {
@@ -486,14 +415,14 @@ struct LauncherView: View {
         return LauncherRow(
             item: item, store: store, status: fixing ?? (selected ? model.pendingConfirmation?.prompt : nil) ?? failure,
             number: index < LauncherLayout.numberedLimit ? index + 1 : nil,
-            alias: model.alias(for: item),
-            shortcut: model.settingShortcut(for: item)?.displayString ?? item.shortcutLabel,
+            shortcut: item.shortcutLabel,
             selected: selected,
             hint: selected ? rowHint(for: item) : nil,
             selectionHighlight: reduceMotion || model.suppressesResultMotion ? nil : selectionHighlight,
             showsKind: showsKind(for: item, index: index),
             historyCloud: historyCloud(for: item),
             historyHiddenNote: historyHiddenNote(for: item),
+            isWorking: model.isAskingScreen(item),
             markedOrder: model.markOrder(of: item),
             onRun: { onRun(item, item.command.defaultAction) }
         )
@@ -560,7 +489,7 @@ private struct HistorySourceFade: ViewModifier {
 }
 
     private var showsFooter: Bool {
-        model.footerMeter != nil || model.recordingKeyFor != nil || model.toneCard != nil || model.draft != nil
+        model.footerMeter != nil || model.toneCard != nil || model.draft != nil
             || !model.markedClipIDs.isEmpty
     }
 
@@ -570,10 +499,7 @@ private struct HistorySourceFade: ViewModifier {
                 LauncherTokenMeter(input: meter)
             }
             Spacer(minLength: 0)
-            if model.recordingKeyFor != nil {
-                Button { model.cancelRecordingKey() } label: { hint("Cancel", keys: ["Esc"]) }
-                    .buttonStyle(.plain)
-            } else if let tone = model.toneCard {
+            if let tone = model.toneCard {
                 Button { _ = model.dismissToneCard() } label: { hint("Back", keys: ["Esc"]) }
                     .buttonStyle(.plain)
                 Button(action: onReplaceTone) { hint("Replace", keys: ["↵"]) }
@@ -609,89 +535,6 @@ private struct HistorySourceFade: ViewModifier {
             LauncherKeycaps(keys: keys)
         }
         .accessibilityElement(children: .combine)
-    }
-
-    private func keyRecorder(for item: LauncherItem) -> some View {
-        VStack(alignment: .leading, spacing: Space.md) {
-            Text(item.command.title)
-                .font(.system(size: TypeScale.input, weight: .semibold))
-            Text(model.shortcutError ?? "Press a shortcut")
-                .foregroundStyle(model.shortcutError == nil ? Color.yankTextTertiarySelected : Color.yankDanger)
-            if model.settingShortcut(for: item) != nil {
-                Button("Remove shortcut") { model.removeRecordedKey() }
-            }
-        }
-        .font(.system(size: TypeScale.body))
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(Space.xl)
-        .background {
-            KeyRecorder(isRecording: true, onRecord: { code, modifiers in
-                model.recordKey(.init(keyCode: code, modifiers: modifiers))
-            }, onConflict: { conflict in
-                if let conflict { model.shortcutError = "\(conflict) is reserved by macOS." }
-            }, onCancel: { model.cancelRecordingKey() })
-        }
-    }
-}
-
-enum LauncherSearchPrefix: Character {
-    case snippets = ";"
-    case calculate = "="
-    case commands = ">"
-    case emoji = ":"
-    case ask = "?"
-
-    static func match(in query: String) -> (kind: Self, end: String.Index)? {
-        let leading = query.drop(while: \.isWhitespace)
-        guard let marker = leading.first, let kind = Self(rawValue: marker) else { return nil }
-        return (kind, leading.index(after: leading.startIndex))
-    }
-
-    var label: String {
-        switch self {
-        case .snippets: "Saved"
-        case .calculate: "Calculate"
-        case .commands: "Commands"
-        case .emoji: "Emoji"
-        case .ask: "Ask"
-        }
-    }
-}
-
-extension LauncherModel {
-    fileprivate var prefixPill: (kind: LauncherSearchPrefix, end: String.Index)? {
-        guard scope == .all, queryLink == nil, !isInSelectionMode,
-              let prefix = LauncherSearchPrefix.match(in: query) else { return nil }
-        if prefix.kind == .emoji && !isEmojiSearch { return nil }
-        return prefix
-    }
-
-    fileprivate var searchFieldText: String {
-        guard let prefixPill else { return query }
-        return String(query[prefixPill.end...])
-    }
-
-    fileprivate func editSearchField(_ text: String, editor searchEditor: () -> NSTextView?) {
-        if let prefixPill {
-            query = String(query[..<prefixPill.end]) + text
-            return
-        }
-        query = text
-        guard let prefixPill, let editor = searchEditor(), editor.isFieldEditor, !editor.hasMarkedText(),
-              editor.string == text else { return }
-        let prefixRange = NSRange(text.startIndex..<prefixPill.end, in: text)
-        let selection = editor.selectedRange()
-        editor.insertText("", replacementRange: prefixRange)
-        guard selection.location != NSNotFound else { return }
-        let start = max(0, selection.location - prefixRange.length)
-        let end = max(start, NSMaxRange(selection) - prefixRange.length)
-        editor.setSelectedRange(NSRange(location: start, length: end - start))
-    }
-
-    func removePrefixPillIfEmpty() -> Bool {
-        guard let prefixPill, prefixPill.end == query.endIndex else { return false }
-        query = ""
-        return true
     }
 }
 

@@ -88,9 +88,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var pendingYankReopen = false
     private var pendingToolImport: String?
     private var pendingLibraryInvite: String?
-    #if DEBUG
-    private var noteFixture: FloatingNoteController?
-    #endif
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if !DebugSyncSettings.usesFixture, startCloudKitBackfillCommandIfRequested() {
@@ -99,15 +96,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         NSApp.setActivationPolicy(.accessory)
         installMainMenu()
-
-        #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-YankDebugNoteFixture") {
-            let note = FloatingNoteController(text: "Send the draft\nPick up the keys\nBook the train")
-            noteFixture = note
-            note.showWindow(nil)
-            return
-        }
-        #endif
 
         // Restore staged update state before the hub registers its observers.
         if !DebugSyncSettings.usesFixture {
@@ -195,7 +183,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        hub?.commitPendingShelfRemovals()
         SyncRecoveryKeyPasteboard.clearIfCurrent()
         Self.terminate(store: clipboardStore, controller: clipboardController)
     }

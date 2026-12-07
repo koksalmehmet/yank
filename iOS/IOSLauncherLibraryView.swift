@@ -18,6 +18,7 @@ struct SavedListView: View {
     @Environment(\.openURL) private var openURL
 
     private struct Deletion {
+        let id = UUID()
         let name: String
         let removal: SavedRemoval
     }
@@ -40,7 +41,7 @@ struct SavedListView: View {
                 ContentUnavailableView {
                     Text("Saved isn’t available")
                 } actions: {
-                    Button("Try Again", action: load)
+                    Button("Try again", action: load)
                 }
             } else if shown.isEmpty {
                 if query.isEmpty {
@@ -65,7 +66,7 @@ struct SavedListView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let deletion {
-                UndoDeleteBanner(message: "\(deletion.name) deleted", onUndo: undo, onDismiss: { self.deletion = nil })
+                UndoDeleteBanner(message: "Deleted “\(deletion.name)”", onUndo: undo, onDismiss: { self.deletion = nil })
             }
         }
         .sheet(item: $quicklinkQuery) { pending in
@@ -73,6 +74,15 @@ struct SavedListView: View {
                 .presentationDetents([.medium])
         }
         .task { load() }
+        .task(id: deletion?.id) {
+            guard let deleted = deletion?.id else { return }
+            do {
+                try await Task.sleep(for: .seconds(PendingDeletePolicy.undoWindowSeconds))
+            } catch {
+                return
+            }
+            if deletion?.id == deleted { withAnimation(IOSMotion.state(reduceMotion)) { deletion = nil } }
+        }
     }
 
     @ViewBuilder private func menu(for item: SavedItem) -> some View {
@@ -116,6 +126,7 @@ struct SavedListView: View {
         let template = LauncherSnippetTemplate(source)
         var clipboard = ""
         if template.usesClipboard {
+            let visibleClips = PendingDeletePolicy.visibleItems(history.items, pending: history.pendingDeletion)
             guard let text = ClipboardItem.newest(in: visibleClips)?.snippetClipboardText else {
                 announce("The latest clip isn’t available as text.", true)
                 return
@@ -144,7 +155,7 @@ struct SavedListView: View {
             }
             try library.replaceLibraryForSync(current)
             withAnimation(IOSMotion.state(reduceMotion)) { deletion = Deletion(name: item.name, removal: removal) }
-            UIAccessibility.post(notification: .announcement, argument: "\(item.name) deleted. Double tap Undo to restore.")
+            UIAccessibility.post(notification: .announcement, argument: "Deleted “\(item.name)”. Double tap Undo to restore.")
         } catch {
             announce("Yank couldn’t delete this.", true)
         }

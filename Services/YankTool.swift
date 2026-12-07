@@ -3,9 +3,9 @@
 
 struct YankTool: Identifiable, Sendable {
     enum ID: String, Hashable, Sendable {
-        case clipboard, launcher, applications, files, snippets, quicklinks, calc, emoji, timers, note
+        case clipboard, launcher, applications, files, snippets, quicklinks, calc, timers
         case windows, menus, define, dev, system, shortcuts, scripts, bookmarks, tabs, calendar, reminders, ai
-        case screenText, colourPicker, translate, keepAwake, shelf, writing
+        case screenText, colourPicker, translate, keepAwake, writing
 
         var isAvailable: Bool {
             if self == .translate {
@@ -41,18 +41,15 @@ struct YankTool: Identifiable, Sendable {
         .init(.launcher, "Launcher", providers: []),
         .init(.applications, "Applications"),
         .init(.files, "Files"),
-        .init(.shelf, "Shelf"),
         .init(.snippets, "Snippets"),
         .init(.quicklinks, "Quicklinks"),
         .init(.calc, "Calculator", providers: ["calculator"]),
-        .init(.emoji, "Emoji"),
         .init(.timers, "Timers", permissions: [.notifications], providers: ["timer"]),
         .init(.screenText, "Grab Text"),
         .init(.colourPicker, "Pick Colour"),
         .init(.translate, "Translate", permissions: [.accessibility]),
         .init(.writing, "Writing helpers", permissions: [.accessibility]),
         .init(.keepAwake, "Keep Awake"),
-        .init(.note, "Floating note"),
         .init(.windows, "Window commands", permissions: [.accessibility], providers: ["windows", "switchWindows"]),
         .init(.menus, "Menu search", permissions: [.accessibility], providers: ["menu"]),
         .init(.define, "Dictionary"),

@@ -9,13 +9,11 @@ enum YankCommandID: String, Sendable {
     case grabText
     case pickColour
     case translate
-    case openShelf
     case fixWriting
     case changeTone
     case draftReplies
     case packContext
     case askScreen
-    case newPrompt
     case awakeOneHour
     case awakeThreeHours
     case awakeIndefinitely
@@ -43,8 +41,6 @@ enum YankCommandID: String, Sendable {
     case expandSnippet
     case startTimer
     case listTimers
-    case addToShelf
-    case listShelf
     case openFile
     case openURL
 }
@@ -128,7 +124,6 @@ struct YankCommand: Sendable, Identifiable {
             || builtin == .listEvents
             || builtin == .listReminders
             || builtin == .expandSnippet
-            || builtin == .listShelf
     }
 
     fileprivate init(
@@ -197,9 +192,9 @@ struct YankCommand: Sendable, Identifiable {
         )
     }
 
-    func launcherItem(translationInput: String? = nil) -> LauncherItem {
+    func launcherItem(typedInput: String? = nil) -> LauncherItem {
         guard let launcher else { preconditionFailure("\(title) is not a launcher command.") }
-        let typed = builtin == .translate ? translationInput : nil
+        let typed = builtin == .translate || builtin == .askScreen ? typedInput : nil
         let label: String? = switch shortcut {
         case let .fixed(text):
             text
@@ -207,7 +202,7 @@ struct YankCommand: Sendable, Identifiable {
             nil
         }
         let content: LauncherItem.Content = if launcher.kind == .builtIn, let builtin {
-            .builtIn(builtin, translationInput: typed)
+            .builtIn(builtin, typedInput: typed)
         } else {
             .command
         }
@@ -279,8 +274,6 @@ enum YankCommandCatalog {
         .expandSnippet,
         .startTimer,
         .listTimers,
-        .addToShelf,
-        .listShelf,
         .awakeOneHour,
         .awakeThreeHours,
         .awakeIndefinitely,
@@ -357,15 +350,6 @@ enum YankCommandCatalog {
             output: .text
         ),
         .init(
-            .openShelf,
-            "Open shelf",
-            "tray",
-            keywords: ["shelf", "file shelf", "drop", "staged files"],
-            tool: .shelf,
-            launcher: YankCommand.Row(provider: YankTool.ID.shelf.rawValue, name: "openShelf"),
-            menu: YankCommand.Menu(title: "Shelf")
-        ),
-        .init(
             .fixWriting,
             "Fix",
             "text.badge.checkmark",
@@ -410,7 +394,7 @@ enum YankCommandCatalog {
             .packContext,
             "Pack context",
             "square.stack.3d.up",
-            keywords: ["context", "pack", "markdown", "selection", "files"],
+            keywords: ["context", "pack", "markdown", "selection", "window"],
             tool: .launcher,
             launcher: YankCommand.Row(provider: "context", name: "packContext")
         ),
@@ -420,15 +404,7 @@ enum YankCommandCatalog {
             "camera.viewfinder",
             keywords: ["screen", "window", "ask", "capture", "image"],
             tool: .launcher,
-            launcher: YankCommand.Row(provider: "screenAsk", name: "askScreen")
-        ),
-        .init(
-            .newPrompt,
-            "New prompt",
-            "quote.bubble",
-            keywords: ["prompt", "template", "variable", "saved prompt"],
-            tool: .launcher,
-            launcher: YankCommand.Row(provider: "prompts", name: "newPrompt")
+            launcher: YankCommand.Row(provider: "screenAsk", name: "askScreen", subtitle: "Type a question after it")
         ),
         .init(
             .awakeOneHour,
@@ -699,24 +675,6 @@ enum YankCommandCatalog {
             tool: .timers,
             detail: "List the timers Yank is running.",
             output: .text
-        ),
-        .init(
-            .addToShelf,
-            "Add to shelf",
-            "tray",
-            tool: .shelf,
-            detail: "Add files from the home folder to the shelf.",
-            inputs: [.files: .init(.files)],
-            output: .files,
-            effect: .changes
-        ),
-        .init(
-            .listShelf,
-            "List shelf",
-            "tray",
-            tool: .shelf,
-            detail: "List the files on the shelf.",
-            output: .files
         ),
         .init(
             .openFile,

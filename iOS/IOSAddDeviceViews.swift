@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import SwiftUI
-import UniformTypeIdentifiers
 
 /// Joining a server account and restoring from a recovery key both need this iPhone on the server route.
 @MainActor
@@ -92,8 +91,7 @@ struct IOSAddDeviceView: View {
             case .pairing(let address, let code):
                 await server.joinWithCode(address: address.text, code: code)
             case .invite(let invite):
-                if !invite.headers.isEmpty { _ = await server.saveRequestHeaders(invite.headers, for: invite.address) }
-                await server.createAccount(address: invite.address.text, enrollmentToken: invite.token)
+                await server.connect(invite: invite)
             }
             guard !Task.isCancelled, case .waiting(let result) = step else { return }
             if isActive {
@@ -336,8 +334,8 @@ struct IOSAddDeviceHostView: View {
     let settings: IOSSettings
 
     @ScaledMetric(relativeTo: .largeTitle) private var checkSize = 48.0
+    @State private var scanning = false
 
-    private static let linkPasteboardExpiry: TimeInterval = 120
     /// The board draws the code 150pt wide inside a 10pt border.
     private static let qrSide: CGFloat = 170
     private static let qrRadius: CGFloat = 10
@@ -366,6 +364,9 @@ struct IOSAddDeviceHostView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(.systemBackground).ignoresSafeArea())
         .interactiveDismissDisabled()
+        .fullScreenCover(isPresented: $scanning) {
+            IOSApproveScanView(server: server, close: { scanning = false }, started: { scanning = false })
+        }
         .onChange(of: server.pairingApproved) { _, approved in
             if approved { IOSMotion.successFeedback(enabled: settings.hapticsEnabled) }
         }
@@ -417,6 +418,8 @@ struct IOSAddDeviceHostView: View {
                             .stroke(Color.primary.opacity(Self.qrBorderOpacity), lineWidth: Hairline.width)
                     )
                 Button("Copy link") { copy(offer.link) }
+                    .font(.yank(.body, weight: .semibold))
+                Button("Scan a code") { scanning = true }
                     .font(.yank(.body, weight: .semibold))
                 waiting(until: Date(timeIntervalSince1970: TimeInterval(offer.expires)))
             }
@@ -471,11 +474,7 @@ struct IOSAddDeviceHostView: View {
 
     /// The link carries the pairing code, so it stays out of pasteboard history and expires.
     private func copy(_ link: String) {
-        UIPasteboard.general.setItems([[
-            UTType.plainText.identifier: link,
-            ConcealedPasteboardType.concealed: "",
-            ConcealedPasteboardType.transient: ""
-        ]], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(Self.linkPasteboardExpiry)])
+        IOSConcealedPasteboard.copy(link)
         AccessibilityNotification.Announcement("Copied").post()
     }
 
@@ -484,7 +483,7 @@ struct IOSAddDeviceHostView: View {
     }
 }
 
-/// Scan a code: approve a new device or browser that shows a code.
+/// Scan or paste the code a new device or a browser shows: this phone approves it after the six digits match.
 struct IOSApproveScanView: View {
     let server: ServerSyncController
     let close: () -> Void
@@ -518,7 +517,7 @@ struct IOSApproveScanView: View {
     }
 }
 
-/// The camera for the scan screens: it asks for access first and falls back to pasting the link.
+/// The camera for the Add device screen: it asks for access first and falls back to pasting the link.
 private struct IOSScanStage: View {
     @Binding var notice: String?
     let attempt: Int

@@ -175,7 +175,7 @@ private struct YankWindowRoot: View {
         .tint(AppTheme.active.color)
         .background {
             KeyRecorder(
-                isRecording: model.recording != nil,
+                isRecording: model.recording,
                 onRecord: { (keyCode: UInt16, modifiers: HotkeyModifiers) in
                     model.record(ShortcutCandidate(keyCode: keyCode, modifiers: modifiers))
                 },

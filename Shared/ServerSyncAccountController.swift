@@ -167,8 +167,12 @@ final class ServerSyncController {
         }
     }
 
+    /// Where a share link opens. Without an address from an invite link or the settings, the server is taken to serve
+    /// the web client itself.
     var webClientOriginForLinks: String? {
-        guard !webClientAddress.isEmpty else { return nil }
+        guard !webClientAddress.isEmpty else {
+            return serverAddress.isEmpty ? nil : ClipShareLink.canonicalOrigin(serverAddress)
+        }
         if !serverAddress.isEmpty && ClipShareLink.apiHostCoveredByClient(
             webClientOrigin: webClientAddress, serverAddress: serverAddress
         ) {

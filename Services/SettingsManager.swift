@@ -6,21 +6,6 @@ import Foundation
 import ServiceManagement
 import Observation
 
-/// How the menu bar icon is drawn. Local to this Mac and never synced.
-enum MenuBarIconStyle: String, CaseIterable, Hashable, Identifiable, Sendable {
-    /// The full-colour brand mark.
-    case color
-    /// A single-colour mark that follows the menu bar's text colour.
-    case plain
-
-    var id: String { rawValue }
-
-    /// The saved style, or the colour default when nothing valid is saved.
-    static func initialStyle(storedRawValue: String?) -> MenuBarIconStyle {
-        storedRawValue.flatMap(MenuBarIconStyle.init(rawValue:)) ?? .color
-    }
-}
-
 @MainActor
 @Observable
 final class SettingsManager {
@@ -53,9 +38,7 @@ final class SettingsManager {
     private let excludedBundleIDsKey = "excludedBundleIDs"
     private let minCaptureLengthKey = "minCaptureLength"
     private let showMenuBarIconKey = "showMenuBarIcon"
-    private let menuBarIconStyleKey = "menuBarIconStyle"
     private let capturePausedKey = "capturePaused"
-    private let aiTaggingEnabledKey = "aiTaggingEnabled"
     private let rememberClipSourcesKey = "rememberClipSources"
     private let askYourHistoryKey = "askYourHistory"
     private let rememberWorkedOnTextKey = "rememberWorkedOnText"
@@ -76,7 +59,6 @@ final class SettingsManager {
     var hotkeyKeyCode: UInt16
     private(set) var caretLauncherEnabled = false
     private(set) var mcpServerEnabled = false
-    private(set) var launcherAppSortOrder = SettingsDefaults.launcherAppSortOrder
     private static let translationLanguageKey = "launcherTranslationLanguage"
     private(set) var translationLanguage: String? = UserDefaults.standard.string(forKey: translationLanguageKey)
 
@@ -114,12 +96,10 @@ final class SettingsManager {
     /// Hiding the menu bar icon leaves the global hotkey active.
     var showMenuBarIcon: Bool = true
 
-    var menuBarIconStyle: MenuBarIconStyle = .color
 
     /// The capture pause is device-local and survives relaunch.
     private(set) var capturePaused: Bool = false
 
-    var aiTaggingEnabled: Bool = false
 
     var cleanPasteMode: CleanPasteMode = .off
     var cleanPasteApps: Set<String> = []
@@ -193,8 +173,6 @@ final class SettingsManager {
         defaults.removeObject(forKey: launcherShortcutKey)
         self.caretLauncherEnabled = defaults.bool(forKey: caretLauncherEnabledKey)
         self.mcpServerEnabled = defaults.bool(forKey: mcpServerEnabledKey)
-        self.launcherAppSortOrder = defaults.string(forKey: SettingsKeys.launcherAppSortOrder)
-            .flatMap(LauncherAppSortOrder.init(rawValue:)) ?? SettingsDefaults.launcherAppSortOrder
 
         self.launchAtLogin = SMAppService.mainApp.status == .enabled
         
@@ -209,7 +187,17 @@ final class SettingsManager {
         let hasCaptureDefaults = defaults.object(forKey: excludedBundleIDsKey) != nil
         let hasPriorInstall = hasCaptureDefaults || savedKeyCode != nil || hadLauncherShortcut
         pendingYankSetup = Self.setupKind(in: defaults, hasPriorInstall: hasPriorInstall)
-        if pendingYankSetup == .fresh { defaults.set(true, forKey: Self.pendingFirstRunKey) }
+        if pendingYankSetup == .fresh {
+            defaults.set(true, forKey: Self.pendingFirstRunKey)
+            if defaults.object(forKey: SettingsKeys.retentionMinutes) == nil {
+                self.syncedHistoryLimit = SyncedHistoryLimit(
+                    historyLimit: syncedHistoryLimit.historyLimit,
+                    retentionMinutes: KeepFor.defaultChoice.minutes,
+                    updatedAt: syncedHistoryLimit.updatedAt
+                )
+                defaults.set(KeepFor.defaultChoice.minutes, forKey: SettingsKeys.retentionMinutes)
+            }
+        }
         if !hasCaptureDefaults {
             self.excludedBundleIDs = Set(suggestedExclusions.map(\.bundleID))
             defaults.set(Array(excludedBundleIDs).sorted(), forKey: excludedBundleIDsKey)
@@ -218,11 +206,7 @@ final class SettingsManager {
         }
         self.minCaptureLength = defaults.integer(forKey: minCaptureLengthKey)
         self.showMenuBarIcon = defaults.object(forKey: showMenuBarIconKey) as? Bool ?? true
-        self.menuBarIconStyle = MenuBarIconStyle.initialStyle(
-            storedRawValue: defaults.string(forKey: menuBarIconStyleKey)
-        )
         self.capturePaused = defaults.bool(forKey: capturePausedKey)
-        self.aiTaggingEnabled = defaults.bool(forKey: aiTaggingEnabledKey)
         self.cleanPasteMode = CleanPasteMode(rawValue: defaults.string(forKey: cleanPasteModeKey) ?? "") ?? .off
         self.cleanPasteApps = Set(defaults.stringArray(forKey: cleanPasteAppsKey) ?? [])
         self.smartPaste = defaults.object(forKey: smartPasteKey) as? Bool ?? true
@@ -256,7 +240,6 @@ final class SettingsManager {
 
     /// The Settings pages no longer offer these, so each goes back to the value the product now fixes.
     private func moveRemovedSettings() {
-        aiTaggingEnabled = false
         cleanPasteMode = .always
         cleanPasteApps = []
         smartPaste = true
@@ -277,9 +260,7 @@ final class SettingsManager {
         defaults.set(minCaptureLength, forKey: minCaptureLengthKey)
         defaults.set(retentionMinutes, forKey: SettingsKeys.retentionMinutes)
         defaults.set(showMenuBarIcon, forKey: showMenuBarIconKey)
-        defaults.set(menuBarIconStyle.rawValue, forKey: menuBarIconStyleKey)
         defaults.set(capturePaused, forKey: capturePausedKey)
-        defaults.set(aiTaggingEnabled, forKey: aiTaggingEnabledKey)
         defaults.set(cleanPasteMode.rawValue, forKey: cleanPasteModeKey)
         defaults.set(cleanPasteApps.sorted(), forKey: cleanPasteAppsKey)
         defaults.set(smartPaste, forKey: smartPasteKey)
@@ -438,7 +419,6 @@ final class SettingsManager {
         Self.migrateLegacyRetention(&syncedHistoryLimit, in: defaults)
         if launchAtLogin { toggleLaunchAtLogin(false) }
         showMenuBarIcon = true
-        menuBarIconStyle = .color
         capturePaused = false
         hapticFeedbackEnabled = true
         soundEffectChoice = .defaultChoice
@@ -489,11 +469,6 @@ final class SettingsManager {
             excludedBundleIDs.remove(bundleID)
         }
         save()
-    }
-
-    func setLauncherAppSortOrder(_ order: LauncherAppSortOrder) {
-        launcherAppSortOrder = order
-        defaults.set(order.rawValue, forKey: SettingsKeys.launcherAppSortOrder)
     }
 
     func setCaretLauncherEnabled(_ enabled: Bool) {

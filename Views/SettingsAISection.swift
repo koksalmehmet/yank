@@ -35,6 +35,12 @@ struct SettingsAISection: View {
                 YankSettingsRow(.aiRemoveKeys) {
                     Button("Remove…", role: .destructive) { confirmKeyRemoval = true }
                         .accessibilityLabel("Remove saved API keys")
+                        .alert("Remove Saved API Keys?", isPresented: $confirmKeyRemoval) {
+                            Button("Cancel", role: .cancel) {}
+                            Button("Remove Keys", role: .destructive, action: removeSavedKeys)
+                        } message: {
+                            Text("This removes saved Launcher AI keys for all service addresses on this Mac.")
+                        }
                 }
             }
             if let keyRemovalMessage {
@@ -43,12 +49,6 @@ struct SettingsAISection: View {
                         AccessibilityNotification.Announcement(message).post()
                     }
             }
-        }
-        .alert("Remove Saved API Keys?", isPresented: $confirmKeyRemoval) {
-            Button("Cancel", role: .cancel) {}
-            Button("Remove Keys", role: .destructive, action: removeSavedKeys)
-        } message: {
-            Text("This removes saved Launcher AI keys for all service addresses on this Mac.")
         }
     }
 

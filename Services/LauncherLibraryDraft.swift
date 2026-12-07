@@ -7,13 +7,11 @@ struct LauncherLibraryDraft {
     enum Kind: Equatable {
         case text
         case link
-        case alias(LauncherCommand.ID)
 
         var symbol: String {
             switch self {
             case .text: ClipKind.note.glyph
             case .link: "link"
-            case .alias: "tag"
             }
         }
     }
@@ -23,7 +21,6 @@ struct LauncherLibraryDraft {
         case keyword = "Keyword"
         case text = "Text"
         case link = "Link"
-        case alias = "Alias"
     }
 
     let kind: Kind
@@ -68,7 +65,6 @@ struct LauncherLibraryDraft {
         switch kind {
         case .text: showsContent ? [.name, .keyword, .text] : [.name, .keyword]
         case .link: [.name, .keyword, .link]
-        case .alias: [.alias]
         }
     }
 
@@ -76,17 +72,14 @@ struct LauncherLibraryDraft {
         switch kind {
         case .text: isNew ? "Save clip" : "Edit saved item"
         case .link: isNew ? "Save link" : "Edit saved item"
-        case .alias: "Set alias"
         }
     }
 
     var hasRequiredFields: Bool {
-        if case .alias = kind { return true }
-        return !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !content.allSatisfy(\.isWhitespace)
+        !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !content.allSatisfy(\.isWhitespace)
     }
 
     func validate(in library: LauncherLibrary) throws(LauncherLibraryError) {
-        if case .alias = kind { return }
         var scratch = library
         if kind == .text, libraryID != nil {
             try scratch.saveSnippet(id: id, name: name, keyword: keyword, text: content, group: group, now: .now)
@@ -95,7 +88,7 @@ struct LauncherLibraryDraft {
         }
     }
 
-    /// Saves the item and returns its identifier, which changes when the content turns from text into a link or back.
+    /// Saves the item and returns its identifier. An existing item keeps its identifier and its kind.
     @discardableResult
     func save(in library: inout LauncherLibrary, now: Date) throws(LauncherLibraryError) -> UUID {
         try library.saveItem(id: id, name: name, keyword: keyword, content: content, group: group, now: now)

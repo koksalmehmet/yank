@@ -3,6 +3,7 @@
 
 import Accessibility
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum IOSSyncColors {
     static let ink = Color.yankDynamic(light: YankInk.surface.dark, dark: YankInk.surface.light)
@@ -18,6 +19,20 @@ enum IOSSyncColors {
 
     static func line(_ contrast: ColorSchemeContrast) -> CGFloat {
         contrast == .increased ? 1 : Hairline.width
+    }
+}
+
+/// Puts a secret on the pasteboard for this device only, out of pasteboard history, and lets it expire.
+@MainActor
+enum IOSConcealedPasteboard {
+    private static let lifetime: TimeInterval = 120
+
+    static func copy(_ text: String) {
+        UIPasteboard.general.setItems([[
+            UTType.plainText.identifier: text,
+            ConcealedPasteboardType.concealed: "",
+            ConcealedPasteboardType.transient: ""
+        ]], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(lifetime)])
     }
 }
 

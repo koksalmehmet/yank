@@ -27,6 +27,13 @@ extension LauncherCommand.Action {
     }
 }
 
+/// What a Saved text item's placeholders fill with. Anything left nil stays as typed.
+struct SavedTextContext: Sendable {
+    var selection: String?
+    var app: String?
+    var fills: [String: String] = [:]
+}
+
 enum LauncherManagedAction {
     enum Failure {
         case couldNotRun
@@ -56,7 +63,7 @@ enum LauncherManagedAction {
         switch action {
         case .paste:
             switch item.content {
-            case let .emoji(text), let .aiResult(.ready(text)), let .translationResult(.ready(text)),
+            case let .aiResult(.ready(text)), let .translationResult(.ready(text)),
                  let .selectionTextResult(.some(text), _), let .replyDraft(.ready(text, _)):
                 self = .pasteResult(text)
             case let .historyAnswer(text) where !text.isEmpty:
@@ -69,7 +76,7 @@ enum LauncherManagedAction {
             }
         case .copy:
             switch item.content {
-            case let .emoji(text), let .aiResult(.ready(text)), let .translationResult(.ready(text)),
+            case let .aiResult(.ready(text)), let .translationResult(.ready(text)),
                  let .selectionTextResult(.some(text), _), let .replyDraft(.ready(text, _)):
                 self = .copyResult(text)
             case let .historyAnswer(text) where !text.isEmpty:
@@ -113,7 +120,7 @@ enum LauncherManagedAction {
     @MainActor
     func run(
         for item: LauncherItem, store: ClipboardStore, settings: SettingsManager, axPermission: AccessibilityPermission,
-        previousApp: NSRunningApplication?, pushAccount: ServerSyncController?,
+        previousApp: NSRunningApplication?, pushAccount: ServerSyncController?, context: SavedTextContext,
         validateTarget: (@MainActor () -> Bool)? = nil,
         onConfirmation: (String) -> Void
     ) async -> Failure? {
@@ -134,11 +141,12 @@ enum LauncherManagedAction {
             guard let auth = AppLockController.shared.authorizePaste() else { return .couldNotRun }
             let pasteboard = NSPasteboard.general
             let intent = PasteController.deferredWriteCoordinator.begin(for: pasteboard)
-            guard let input = await Self.textInput(for: item, store: store, settings: settings),
+            guard let input = await Self.textInput(for: item, context: context, store: store, settings: settings),
                   !Task.isCancelled, auth.isValid else { return .couldNotRun }
             let locale = Locale.current
             let text = await Task.detached(priority: .userInitiated) {
                 transform.changedText(input.text, hasNonPlainContent: input.hasNonPlainContent, locale: locale)
+                    ?? (transform == .plainText ? input.text : nil)
             }.value
             guard !Task.isCancelled, auth.isValid, let text, !text.isEmpty else { return .couldNotRun }
             return await Self.paste(text, pasteboard: pasteboard, intent: intent,
@@ -171,7 +179,7 @@ enum LauncherManagedAction {
             guard let auth = AppLockController.shared.authorizePaste() else { return .couldNotRun }
             let pasteboard = NSPasteboard.general
             let intent = PasteController.deferredWriteCoordinator.begin(for: pasteboard)
-            let expansion = await Self.expand(saved.content, store: store, settings: settings)
+            let expansion = await Self.expand(saved.content, context: context, store: store, settings: settings)
             guard !Task.isCancelled, auth.isValid else { return .couldNotRun }
             guard let expansion else { return .clipboardUnavailable }
             guard !expansion.text.isEmpty else { return .emptySnippet }
@@ -218,7 +226,8 @@ enum LauncherManagedAction {
 
     @MainActor
     static func expand(
-        _ text: String, store: ClipboardStore, settings: SettingsManager
+        _ text: String, context: SavedTextContext = SavedTextContext(),
+        store: ClipboardStore, settings: SettingsManager
     ) async -> LauncherSnippetTemplate.Expansion? {
         let template = LauncherSnippetTemplate(text)
         let now = Date.now
@@ -236,7 +245,10 @@ enum LauncherManagedAction {
                 }
             }
         }
-        return template.expand(clipboard: clipboard, now: now, locale: locale, timeZone: timeZone)
+        return template.expand(
+            clipboard: clipboard, now: now, locale: locale, timeZone: timeZone,
+            selection: context.selection, app: context.app, fills: context.fills
+        )
     }
 
     struct TextInput: Sendable {
@@ -245,7 +257,10 @@ enum LauncherManagedAction {
     }
 
     @MainActor
-    static func textInput(for item: LauncherItem, store: ClipboardStore, settings: SettingsManager) async -> TextInput? {
+    static func textInput(
+        for item: LauncherItem, context: SavedTextContext = SavedTextContext(),
+        store: ClipboardStore, settings: SettingsManager
+    ) async -> TextInput? {
         switch item.content {
         case let .clip(clip):
             guard let text = await store.pasteAsTextContent(for: clip) else { return nil }
@@ -259,7 +274,9 @@ enum LauncherManagedAction {
             }
             return TextInput(text: text, hasNonPlainContent: hasNonPlainContent)
         case let .saved(saved) where saved.kind == .text:
-            guard let expansion = await expand(saved.content, store: store, settings: settings) else { return nil }
+            guard let expansion = await expand(saved.content, context: context, store: store, settings: settings) else {
+                return nil
+            }
             return TextInput(text: expansion.text, hasNonPlainContent: false)
         default:
             return nil

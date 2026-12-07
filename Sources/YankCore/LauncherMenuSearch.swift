@@ -72,7 +72,7 @@ enum LauncherMenuSearch {
             commands.append(LauncherCommand(
                 id: .init(provider: LauncherPrefix.menu.rawValue, name: item.name),
                 title: item.title, subtitle: nil, keywords: [],
-                defaultAction: .run, otherActions: [], hasStableIdentity: false
+                defaultAction: .run, otherActions: []
             ))
         }
         var registry = LauncherCommandRegistry()

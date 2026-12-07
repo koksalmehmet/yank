@@ -98,7 +98,6 @@ final class YankWindowModel {
         launcher.toolLibrary.review.deny()
         hud.dismiss()
         stopRecording()
-        launcher.cancelRecordingKey()
         setup = nil
         registration = .missing
         error = nil
@@ -132,7 +131,6 @@ final class YankWindowModel {
     func toggleRecording() {
         let wasRecording = recording
         stopRecording()
-        launcher.cancelRecordingKey()
         if !wasRecording { recording = true }
     }
 
@@ -144,7 +142,6 @@ final class YankWindowModel {
 
     func cancelRecording() {
         stopRecording()
-        launcher.cancelRecordingKey()
     }
 
     func updateModifiers(_ modifiers: HotkeyModifiers) {
@@ -166,10 +163,6 @@ final class YankWindowModel {
             } else {
                 record(candidate)
             }
-            return true
-        }
-        if launcher.recordingKeyFor != nil, setup == nil {
-            launcher.recordKey(candidate)
             return true
         }
         return false

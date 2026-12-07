@@ -25,7 +25,6 @@ final class ClipboardController {
     private var clipboardWatcher: ClipboardWatcher?
     private var launcherWindowController: LauncherWindowController?
     private var caretLauncherWatcher: CaretLauncherWatcher?
-    private var enrichmentService: ClipEnrichmentService?
     private var historyMemory: HistoryMemory?
     private var cloudSync: CloudKitSyncService?
     private(set) weak var launcherModel: LauncherModel?
@@ -97,6 +96,7 @@ final class ClipboardController {
         if dependencies.settings.capturePaused { watcher.pause() }
         if !DebugSyncSettings.usesFixture { watcher.startWatching() }
         clipboardWatcher = watcher
+        dependencies.hub.onFilesDropped = { [weak watcher] urls in await watcher?.captureDroppedFiles(urls) ?? false }
 
         observerTokens.append(
             NotificationCenter.default.addObserver(forName: .yankCaptureSettingsChanged,
@@ -220,19 +220,6 @@ final class ClipboardController {
 
         configureSyncServices(launcher: launcher)
 
-        let enrichment = ClipEnrichmentService(store: store, settings: dependencies.settings)
-        enrichmentService = enrichment
-        if dependencies.settings.aiTaggingEnabled { enrichment.start() }
-        observerTokens.append(
-            NotificationCenter.default.addObserver(forName: .yankAITaggingChanged,
-                                                   object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in
-                    guard let self, let enrichment = self.enrichmentService else { return }
-                    if self.dependencies.settings.aiTaggingEnabled { enrichment.start() } else { enrichment.stop() }
-                }
-            }
-        )
-
         dependencies.hub.setPrimaryPanelProvider { [weak self] in self?.makePrimaryPanel() }
         dependencies.hub.showCapturePaused(watcher.isPaused)
         observerTokens.append(
@@ -290,11 +277,8 @@ final class ClipboardController {
         launcherWindowController?.close()
         launcherWindowController = nil
         dependencies.hub.setPrimaryPanelProvider(nil)
-        dependencies.hub.dismissShelf()
         // Visual reset only: quitting and the update relaunch keep the saved pause.
         dependencies.hub.showCapturePaused(false)
-        enrichmentService?.stop()
-        enrichmentService = nil
     }
 
     // MARK: - App lifecycle and sync
@@ -508,8 +492,7 @@ final class ClipboardController {
     }
 
     private func recordRegisteredShortcut(_ shortcut: ShortcutCandidate) -> Bool {
-        launcherWindowController?.recordRegisteredShortcut(shortcut) == true
-            || dependencies.recordRegisteredShortcut(shortcut)
+        dependencies.recordRegisteredShortcut(shortcut)
     }
 
     private func configureCloudSync() {
@@ -735,8 +718,7 @@ final class ClipboardController {
         HubSyncSummary(
             status: store.syncStatus,
             failureKind: store.syncFailureKind,
-            waitingCount: store.visibleWaitingClips.count,
-            clipsReceived: store.syncClipsReceived
+            waitingCount: store.visibleWaitingClips.count
         )
     }
 

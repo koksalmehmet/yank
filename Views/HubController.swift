@@ -20,7 +20,6 @@ final class HubController: NSObject {
     }
 
     struct IconState: Equatable {
-        let style: MenuBarIconStyle
         let paused: Bool
         let updateText: String?
         let syncProblem: Bool
@@ -41,12 +40,10 @@ final class HubController: NSObject {
     private let footer: HubAppFooter
     private let settings: SettingsManager
     private let attentionDot = CALayer()
-    private lazy var shelf = FileShelf()
-    private var shelfPanel: FileShelfPanel?
-    private var shelfDropView: FileShelfDropView?
-    private let shelfHUD = YankActionHUD()
-    private var shelfDropHighlighted = false
     private var primaryPanelProvider: (@MainActor () -> HubPrimaryPanel?)?
+    /// Makes clips from files dropped on the icon and says whether any was saved.
+    var onFilesDropped: (@MainActor ([URL]) async -> Bool)?
+    private var dropView: MenuBarDropView?
     private var capturePaused: Bool
     private var shortcutProblem = false
     private var renderedGlyphState: IconState?
@@ -79,9 +76,6 @@ final class HubController: NSObject {
         center.addObserver(self, selector: #selector(didCapture), name: .yankDidCapture, object: nil)
         center.addObserver(self, selector: #selector(refreshGlyph), name: .yankUpdateStateChanged, object: nil)
         center.addObserver(self, selector: #selector(evaluateSyncAttention), name: .yankSyncStatusChanged, object: nil)
-        center.addObserver(self, selector: #selector(shelfSettingChanged(_:)),
-                           name: SettingsManager.toolDidChange, object: nil)
-        center.addObserver(self, selector: #selector(shelfItemsChanged), name: .yankShelfDidChange, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(accessibilityChanged),
             name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil
@@ -139,53 +133,6 @@ final class HubController: NSObject {
               let button = statusItem.button, let window = button.window,
               !button.bounds.isEmpty else { return nil }
         return window.convertToScreen(button.convert(button.bounds, to: nil))
-    }
-
-    @discardableResult
-    func showShelf() -> Bool { presentShelf(takeFocus: true) }
-
-    func dismissShelf() { shelfPanel?.dismiss() }
-
-    private func presentShelf(takeFocus: Bool) -> Bool {
-        guard settings.isToolEnabled(.shelf) else { return false }
-        let panel = shelfPanel ?? FileShelfPanel(shelf: shelf)
-        shelfPanel = panel
-        return panel.show(at: statusItemAnchorFrame(), takeFocus: takeFocus)
-    }
-
-    private func shelfDropFinished(accepted: Bool) {
-        guard settings.isToolEnabled(.shelf) else { return }
-        if accepted {
-            Feedback.emit(.capture)
-            dipGlyph()
-            _ = presentShelf(takeFocus: false)
-        } else {
-            shelfHUD.show(.init(message: "Could not add to the Shelf"), on: statusItem.button?.window?.screen)
-        }
-    }
-
-    @objc private func shelfItemsChanged() { shelf.reload() }
-
-    func commitPendingShelfRemovals() {
-        shelf.commitPendingRemovals()
-    }
-
-    @objc private func shelfSettingChanged(_ notification: Notification) {
-        guard notification.object as? YankTool.ID == .shelf else { return }
-        updateShelfDropView()
-        if !settings.isToolEnabled(.shelf) { shelfPanel?.dismiss() }
-    }
-
-    private func updateShelfDropView() {
-        let enabled = settings.isToolEnabled(.shelf) && settings.showMenuBarIcon
-        if enabled, shelfDropView == nil, let button = statusItem.button {
-            shelfDropView = FileShelfDropView(
-                button: button, shelf: shelf,
-                onHover: { [weak self] highlighted in self?.setShelfDropHighlight(highlighted) },
-                onDrop: { [weak self] accepted in self?.shelfDropFinished(accepted: accepted) }
-            )
-        }
-        shelfDropView?.setEnabled(enabled)
     }
 
     func prepareCopyFeedback<Label: View>(
@@ -397,8 +344,6 @@ final class HubController: NSObject {
         if !settings.showMenuBarIcon { stopCopyFlight() }
         finishGlyphDip()
         statusItem.isVisible = settings.showMenuBarIcon
-        updateShelfDropView()
-        if !settings.showMenuBarIcon { shelfPanel?.dismiss() }
         refreshTimer()
         refreshAttentionDot()
     }
@@ -408,8 +353,6 @@ final class HubController: NSObject {
         stopCopyFlight()
         attentionDot.removeAnimation(forKey: Metrics.pulseKey)
         finishGlyphDip()
-        shelfDropView?.stopGlowAnimation()
-        shelfPanel?.stopOpeningAnimation()
     }
 
     @objc private func evaluateSyncAttention() {
@@ -452,7 +395,7 @@ final class HubController: NSObject {
     }
 
     @objc private func refreshGlyph() {
-        let state = IconState(style: settings.menuBarIconStyle, paused: capturePaused,
+        let state = IconState(paused: capturePaused,
                               updateText: footer.updateAttention(), syncProblem: syncAttentionShown,
                               shortcutProblem: shortcutProblem)
         if renderedGlyphState != state {
@@ -463,7 +406,6 @@ final class HubController: NSObject {
             statusItem.button?.image = glyph
             updateAccessibilityLabel()
             refreshAttentionDot()
-            if shelfDropHighlighted { liftShelfGlyph() }
         }
         applyTooltip()
     }
@@ -496,29 +438,8 @@ final class HubController: NSObject {
         if !capturePaused, copyFlight == nil { dipGlyph() }
     }
 
-    private func setShelfDropHighlight(_ highlighted: Bool) {
-        shelfDropHighlighted = highlighted
-        if highlighted {
-            liftShelfGlyph()
-        } else {
-            finishGlyphDip()
-        }
-    }
-
-    private func liftShelfGlyph() {
-        guard let button = statusItem.button,
-              let frame = button.cell?.imageRect(forBounds: button.bounds),
-              let glyphView = floatingGlyph(in: button, at: frame) else { return }
-        let dy = button.isFlipped ? -Metrics.dipDistance : Metrics.dipDistance
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = MotionDuration.state
-            context.timingFunction = Self.motionTiming
-            glyphView.animator().setFrameOrigin(frame.offsetBy(dx: 0, dy: dy).origin)
-        }
-    }
-
     private func dipGlyph() {
-        guard !shelfDropHighlighted, let button = statusItem.button,
+        guard let button = statusItem.button,
               let frame = button.cell?.imageRect(forBounds: button.bounds) else { return }
         let dy = button.isFlipped ? Metrics.dipDistance : -Metrics.dipDistance
         guard let glyphView = floatingGlyph(in: button, at: frame.offsetBy(dx: 0, dy: dy)) else { return }
@@ -578,25 +499,36 @@ final class HubController: NSObject {
         button.action = #selector(handleClick(_:))
         button.target = self
         button.sendAction(on: [.leftMouseDown, .rightMouseUp])
-        updateShelfDropView()
+        dropView = MenuBarDropView(button: button) { [weak self] urls in self?.acceptDroppedFiles(urls) ?? false }
+    }
+
+    /// Capture Pause also stops drops, so Pause stays the one control for what Yank keeps.
+    private func acceptDroppedFiles(_ urls: [URL]) -> Bool {
+        guard !capturePaused, let onFilesDropped else { return false }
+        Task {
+            if await onFilesDropped(urls) {
+                Feedback.emit(.capture)
+                dipGlyph()
+            }
+        }
+        return true
     }
 
     private static let colorGlyph = NSImage(named: "BrandGlyph")
-    private static let plainGlyph = NSImage(named: "BrandGlyphPlain")
     private static let outlineGlyph = NSImage(named: "BrandGlyphOutline")
     private static let glyphCanvas = NSSize(width: Metrics.glyphSize.width,
                                             height: Metrics.glyphSize.height + 2 * Metrics.dipDistance)
     private static let emptyGlyph = NSImage(size: glyphCanvas, flipped: false) { _ in true }
 
     static func glyph(for state: IconState) -> NSImage {
-        let source = state.paused ? outlineGlyph : (state.style == .plain ? plainGlyph : colorGlyph)
+        let source = state.paused ? outlineGlyph : colorGlyph
         let glyph = NSImage(size: glyphCanvas, flipped: false) { (rect: NSRect) -> Bool in
             let frame = NSRect(origin: NSPoint(x: rect.minX, y: rect.minY + Metrics.dipDistance),
                                size: Metrics.glyphSize)
             source?.draw(in: frame, from: .zero, operation: .sourceOver, fraction: state.paused ? 0.5 : 1)
             return true
         }
-        glyph.isTemplate = state.paused || state.style == .plain
+        glyph.isTemplate = state.paused
         glyph.accessibilityDescription = state.accessibilityDescription
         return glyph
     }
@@ -612,10 +544,7 @@ final class HubController: NSObject {
         showsFirstRunMenuHint = false
         applyTooltip()
         let target = NSWorkspace.shared.frontmostApplication
-        let shelfCount = settings.isToolEnabled(.shelf) ? shelf.items.count : nil
-        let menu = HubStatusMenu.make(panel: panel, footer: footer, pasteTarget: target, shelfCount: shelfCount) { [weak self] in
-            Task { @MainActor in self?.showShelf() }
-        }
+        let menu = HubStatusMenu.make(panel: panel, footer: footer, pasteTarget: target)
         let leading = sender.userInterfaceLayoutDirection == .leftToRight
         let x = sender.bounds.maxX - (leading ? menu.size.width : 0)
         let y = sender.isFlipped ? sender.bounds.maxY : sender.bounds.minY

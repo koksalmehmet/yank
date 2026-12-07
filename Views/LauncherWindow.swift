@@ -206,7 +206,6 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
     private var selectionShortcut = LauncherSelectionShortcut()
     private var presentation = 0
     private var previousApp: NSRunningApplication?
-    private var note: FloatingNoteController?
     private var activeAgentApproval: PendingAgentApproval?
     private var queuedAgentApprovals: [PendingAgentApproval] = []
 
@@ -252,12 +251,7 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
             onMakeTool: { [weak self] in self?.makeToolFromPlan() },
             onResumeDoPlan: { [weak self] in self?.resumeDoPlan(skipping: false) },
             onSkipDoPlan: { [weak self] in self?.resumeDoPlan(skipping: true) },
-            onCopyContext: { [weak self] in self?.copyContextPack() },
-            onPasteContext: { [weak self] in self?.pasteContextPack() },
-            onAskScreen: { [weak self] in self?.model.askAboutScreen() },
-            onSendPrompt: { [weak self] in self?.model.sendFilledPrompt() },
-            onDoPlanFrame: { [weak self] frame in self?.doPlanFrame = frame },
-            searchEditor: { [weak self] in self?.window?.firstResponder as? NSTextView }
+            onDoPlanFrame: { [weak self] frame in self?.doPlanFrame = frame }
         ).environment(\.keycapFeedback, eventMonitor.keycapFeedback))
         host.safeAreaRegions = []
         host.sizingOptions = []
@@ -330,7 +324,6 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
     @objc private func toolChanged(_ notification: Notification) {
         guard let id = notification.object as? YankTool.ID else { return }
         if id == .launcher, !model.isToolEnabled(.launcher) { dismiss() }
-        if id == .note, !model.isToolEnabled(.note) { note?.close() }
         if (id == .launcher || id == .screenText), !model.isToolEnabled(id) { screenText.cancel() }
         if id == .colourPicker, !model.isToolEnabled(id), !isPresented { cancelAction() }
         model.toolChanged(id)
@@ -371,15 +364,8 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
         if animatesOpen { animateAppearance(of: window, opening: true) }
     }
 
-    func recordRegisteredShortcut(_ candidate: ShortcutCandidate) -> Bool {
-        guard isPresented, window?.isKeyWindow == true, model.recordingKeyFor != nil else { return false }
-        model.recordKey(candidate)
-        return true
-    }
-
     override func close() {
         cancelPendingAgentApprovals()
-        note?.close()
         screenText.cancel()
         model.stopKeepAwake()
         hud.dismiss()
@@ -590,7 +576,7 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func handleScroll(_ event: NSEvent, in window: NSWindow) -> Bool {
-        guard model.doPlan == nil, model.toneCard == nil, !model.agentCard else { return false }
+        guard model.doPlan == nil, model.toneCard == nil else { return false }
         let endPhases: NSEvent.Phase = [.ended, .cancelled]
         if !event.phase.intersection(endPhases).isEmpty || !event.momentumPhase.intersection(endPhases).isEmpty {
             dismissalSwipe = nil
@@ -683,19 +669,11 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
             }
             return false
         }
-        if model.agentCard {
-            if modifiers.isEmpty, key == kVK_Escape {
-                model.dismissAgentCard()
-                return true
-            }
-            return false
-        }
         if pressTask != nil {
             if isReturn, modifiers.isEmpty { return true }
             cancelPress()
         }
         let canceled = !isReturn || !modifiers.isEmpty ? model.cancelConfirmation() : false
-        if model.recordingKeyFor != nil { return false }
         if let editor = keyWindow.firstResponder as? NSTextView, editor.hasMarkedText() {
             model.cancelConfirmation()
             return false
@@ -704,7 +682,7 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
         if modifiers.isEmpty, key == kVK_Escape {
             if model.closeActions() {
                 updateActionsPanel()
-            } else if !canceled, !model.cancelDraft(), !model.clearMarks(), !model.dismissReplyDrafts(), !model.dismissTranslationResult(),
+            } else if !canceled, !model.cancelFill(), !model.cancelDraft(), !model.clearMarks(), !model.dismissReplyDrafts(), !model.dismissTranslationResult(),
                       !model.leaveSourceSelection(), !model.dismissForgetMemoryAppPicker(),
                       !selectWholeQuery(in: keyWindow), !model.dismissHistoryAsk(),
                       !model.dismissAIResult(),
@@ -731,8 +709,8 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
             return true
         }
         if modifiers == .shift, isReturn, model.selection.actionIndex == nil,
-           let item = model.selectedItem, case .clip = item.content {
-            if !event.isARepeat { run(.paste, for: item, pasteAlternate: true) }
+           let item = model.selectedItem, model.selectedActions.contains(.pastePlain) {
+            if !event.isARepeat { run(.pastePlain, for: item) }
             return true
         }
         if modifiers.isEmpty {
@@ -754,8 +732,7 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
                 }
             case kVK_Delete:
                 guard queryCaretIsAtStart else { return false }
-                if model.queryLink != nil { return model.leaveQuery() }
-                return model.removePrefixPillIfEmpty()
+                return model.queryLink != nil && model.leaveQuery()
             case kVK_UpArrow: model.moveSelection(down: false)
             case kVK_DownArrow: model.moveSelection(down: true)
             default: return false
@@ -779,6 +756,7 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
                 updateActionsPanel()
                 return true
             case "e": return runShortcut(.edit)
+            case "s": return runShortcut(.save)
             case "n":
                 _ = model.leaveQuery()
                 model.newDraft()
@@ -802,17 +780,6 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
         }
         if modifiers == [.option, .command], letter == "c" {
             return runShortcut(LauncherAction.copyPath.commandAction)
-        }
-        if modifiers == [.shift, .command], letter == "p" {
-            return runShortcut(.pinResult) || runShortcut(.unpinResult)
-        }
-        let candidate = ShortcutCandidate(keyCode: event.keyCode, modifiers: .init(
-            shift: modifiers.contains(.shift), command: modifiers.contains(.command),
-            option: modifiers.contains(.option), control: modifiers.contains(.control)
-        ))
-        if !event.isARepeat, let item = model.item(for: candidate) {
-            run(item.command.defaultAction, for: item)
-            return true
         }
         return false
     }
@@ -892,8 +859,7 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func run(
-        _ action: LauncherCommand.Action, for item: LauncherItem, confirmed: LauncherConfirmation.Target? = nil,
-        pasteAlternate: Bool = false
+        _ action: LauncherCommand.Action, for item: LauncherItem, confirmed: LauncherConfirmation.Target? = nil
     ) {
         if case let .lockedContent(kind) = item.content {
             let reason = kind == .history ? "unlock your history" : "unlock your clips"
@@ -956,6 +922,10 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
             return
         }
         guard model.canRun(action, for: item) else { return }
+        if model.fill != nil {
+            submitFill()
+            return
+        }
         if action == .allowCalendarAccess || action == .addReminder {
             guard !hidesForAction else { return }
             cancelAction()
@@ -983,11 +953,6 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
             return
         }
         if model.handleAIAction(action, for: item) { return }
-        if model.customize(action, for: item) { return }
-        if item.id.provider == LauncherPromptList.provider, item.id.name != YankCommandID.newPrompt.rawValue {
-            model.beginSavedPrompt(item.id.name)
-            return
-        }
         if runBuiltInTool(action, for: item) { return }
         if case let .setting(setting) = item.content {
             dismiss()
@@ -999,20 +964,6 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
             return
         }
         if confirmed == nil, model.armConfirmation(for: action, on: item) { return }
-        if case let .note(argument) = item.content, action == item.command.defaultAction {
-            do {
-                let note = try self.note ?? FloatingNoteController(file: LauncherUsageFile())
-                self.note = note
-                dismiss()
-                note.run(argument)
-                showFeedback(.init(message: "Opened Note"))
-            } catch {
-                _ = model.closeActions()
-                model.failedAction = (item.id, "Could not open the note")
-                Log.app.warning("Could not load the floating note.")
-            }
-            return
-        }
         if let confirmed, item.id.provider == LauncherSystemCommand.provider {
             runConfirmedSystemCommand(confirmed)
             return
@@ -1026,8 +977,7 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
                 model.delete(item)
             }
             return
-        case .saveSnippet, .keepClipboard, .newSnippet: model.saveAsSnippet(item); return
-        case .setAlias: model.setAlias(for: item); return
+        case .save: model.saveAsSnippet(item); return
         case .enterInput: model.beginDeveloperInput(for: item); return
         case .cancelTimer: model.run(action, for: item, previousApp: previousApp); return
         case .openSource:
@@ -1048,6 +998,7 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
         default: break
         }
         if let managed = LauncherManagedAction(action, for: item) {
+            if model.beginFill(for: item, action: action) { return }
             runManagedAction(managed, action: action, for: item)
             return
         }
@@ -1064,7 +1015,7 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
         let perform: @MainActor () -> Void = { [weak self] in
             guard let self else { return }
             let request = presentation
-            model.run(action, for: item, previousApp: targetApp, pasteAlternate: pasteAlternate,
+            model.run(action, for: item, previousApp: targetApp,
                       authorization: pasteAuth,
                       onPasteboardWrite: action == .paste ? onCopied : nil) { [weak self] succeeded in
                 if succeeded, action != .paste { onCopied?() }
@@ -1143,15 +1094,6 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
         case .awakeOneHour, .awakeThreeHours, .awakeIndefinitely, .allowSleep:
             dismiss()
             showFeedback(.init(message: model.runKeepAwake(command)))
-        case .openShelf:
-            dismiss { [weak self] in
-                guard let self else { return }
-                if hub.showShelf() {
-                    model.recordBuiltInUse(item, action: .run)
-                } else {
-                    showFeedback(.init(message: "Shelf is empty"))
-                }
-            }
         case .fixWriting:
             guard AXIsProcessTrusted() else {
                 dismiss()
@@ -1202,11 +1144,20 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
             dismiss()
             model.openForgetMemoryRangeSettings()
         case .packContext:
-            model.beginContextPack()
+            guard AXIsProcessTrusted() else {
+                dismiss()
+                showFeedback(.init(message: "Allow Accessibility to pack context", action: .init(
+                    title: "Enable Accessibility", run: { [weak model] in model?.grantAccessibility() }
+                )))
+                return true
+            }
+            copyContext(model.packedContext())
         case .askScreen:
-            model.beginScreenAsk()
-        case .newPrompt:
-            model.beginNewPrompt()
+            guard let question = input?.trimmingCharacters(in: .whitespacesAndNewlines), !question.isEmpty else {
+                model.query = "ask screen "
+                return true
+            }
+            model.askAboutScreen(question)
         default:
             return false
         }
@@ -1510,7 +1461,8 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func runManagedAction(
-        _ managed: LauncherManagedAction, action: LauncherCommand.Action, for item: LauncherItem
+        _ managed: LauncherManagedAction, action: LauncherCommand.Action, for item: LauncherItem,
+        fills: [String: String] = [:]
     ) {
         let targetApp = previousApp
         model.failedAction = nil
@@ -1523,7 +1475,7 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
         if managed.hidesLauncher { closeActionsPanel(restoreFocus: false) }
         let perform: @MainActor () -> Void = { [weak self] in
             self?.startAction { model in
-                await model.runManagedAction(managed, action: action, for: item, previousApp: targetApp)
+                await model.runManagedAction(managed, action: action, for: item, previousApp: targetApp, fills: fills)
             } complete: { controller, failure in
                 if let failure {
                     _ = controller.model.closeActions()
@@ -1541,6 +1493,11 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
             }
         }
         if managed.hidesLauncher { hideForAction(then: perform) } else { perform() }
+    }
+
+    private func submitFill() {
+        guard let done = model.submitFill(), let managed = LauncherManagedAction(done.action, for: done.item) else { return }
+        runManagedAction(managed, action: done.action, for: done.item, fills: done.values)
     }
 
     private func runConfirmedSystemCommand(_ confirmation: LauncherConfirmation.Target) {
@@ -1669,44 +1626,12 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
-    private func copyContextPack() {
-        guard let export = model.contextPackExport() else { return }
+    private func copyContext(_ text: String) {
         let undo = LauncherCopyUndo(pasteboard: .general)
-        let copied = PasteController.copyTextToClipboard(export.text) != nil
+        let clip = ClipboardItem.text(text, sourceApp: "Yank – Pack context")
+        guard copyToolText(text, clip: clip, on: activeScreen) else { return }
         dismiss()
-        showFeedback(.init(message: copied ? "Copied" : "Could not copy", undo: copied ? undo?.afterCopy() : nil))
-    }
-
-    private func pasteContextPack() {
-        guard let export = model.contextPackExport() else { return }
-        let pasteAuth: AppLockController.PasteAuthorization?
-        if export.containsClips {
-            guard let authorized = AppLockController.shared.authorizePaste() else { return }
-            pasteAuth = authorized
-        } else {
-            pasteAuth = nil
-        }
-        let targetApp = previousApp
-        dismiss(preservingAuthorizedPaste: pasteAuth != nil) { [weak self] in
-            guard let self, let targetApp else { return }
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                if let pasteAuth, !pasteAuth.isValid { return }
-                let pasted = await PasteController.pasteTextResult(
-                    export.text, pasteboard: .general, isAccessibilityTrusted: AXIsProcessTrusted(),
-                    previousApp: targetApp, deferredWriteIntent: nil, requiresFrontmostTarget: true,
-                    validateTarget: { pasteAuth?.isValid ?? true },
-                    eventDispatcher: {
-                        PasteController.simulatePaste(caretOffset: 0, targetPID: targetApp.processIdentifier)
-                    }
-                )
-                if case .dispatched = pasted {
-                    self.showFeedback(.init(message: "Pasted"))
-                } else {
-                    self.showFeedback(.init(message: "Could not paste"))
-                }
-            }
-        }
+        showFeedback(.init(message: "Context copied", undo: undo?.afterCopy()))
     }
 
     private func runDoPlan() {

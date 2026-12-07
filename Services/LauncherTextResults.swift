@@ -36,7 +36,7 @@ enum LauncherTextResults {
                 command: LauncherCommand(
                     id: .init(provider: LauncherPrefix.menu.rawValue, name: item.name),
                     title: item.title, subtitle: item.path.isEmpty ? nil : item.path, keywords: [],
-                    defaultAction: .run, otherActions: [], hasStableIdentity: false
+                    defaultAction: .run, otherActions: []
                 ),
                 icon: .symbol(menuSymbol),
                 content: .menu(reader),
@@ -57,23 +57,11 @@ enum LauncherTextResults {
         )
     }
 
-    static func emojiRows(matching words: String, in catalog: [LauncherEmoji], usage: LauncherUsage) -> [LauncherItem] {
-        LauncherEmoji.matching(words, in: catalog, usage: usage).map { emoji in
-            LauncherItem(
-                command: LauncherCommand(
-                    id: emoji.id, title: emoji.name, subtitle: nil, keywords: [],
-                    defaultAction: .paste, otherActions: [.copy]
-                ),
-                icon: .none, content: .emoji(emoji.glyph)
-            )
-        }
-    }
-
     static func startTimer(_ request: LauncherTimer) -> LauncherItem {
         LauncherItem(
             command: LauncherCommand(
                 id: LauncherPrefix.timer.commandID, title: request.preview, subtitle: "Ends when Yank quits", keywords: [],
-                defaultAction: .startTimer, otherActions: [], hasStableIdentity: false
+                defaultAction: .startTimer, otherActions: []
             ),
             icon: .symbol("timer"), content: .startTimer(request)
         )
@@ -83,21 +71,10 @@ enum LauncherTextResults {
         LauncherItem(
             command: LauncherCommand(
                 id: .init(provider: LauncherPrefix.timer.rawValue, name: timer.id.uuidString),
-                title: timer.title, subtitle: nil, keywords: [], defaultAction: .cancelTimer, otherActions: [],
-                hasStableIdentity: false
+                title: timer.title, subtitle: nil, keywords: [], defaultAction: .cancelTimer, otherActions: []
             ),
             icon: .symbol("timer"), content: .runningTimer(timer)
         )
     }
 
-    static func note(_ argument: LauncherPrefix.Argument) -> LauncherItem {
-        LauncherItem(
-            command: LauncherCommand(
-                id: LauncherPrefix.note.commandID, title: "Note", subtitle: nil, keywords: [],
-                defaultAction: .init(id: "note", title: argument == .prompt ? "Toggle Note" : "Append"),
-                otherActions: []
-            ),
-            icon: .symbol("note.text"), content: .note(argument)
-        )
-    }
 }

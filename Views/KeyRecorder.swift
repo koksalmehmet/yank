@@ -75,8 +75,6 @@ enum YankShortcutGate {
     @MainActor
     static func rejection(
         _ candidate: ShortcutCandidate,
-        ignoring storageKey: String?,
-        rowKeys: [String: [String]],
         toolKeys: [String: YankToolKey],
         open: ShortcutCandidate
     ) -> String? {
@@ -86,16 +84,11 @@ enum YankShortcutGate {
         let mods = candidate.modifiers
         let commandOnly = mods.command && !mods.shift && !mods.option && !mods.control
         let name = keyCodeNames[candidate.keyCode]
-        let yankChord = (commandOnly && (["K", "E", "N", "Y", ","].contains(name ?? "") || name.flatMap(Int.init) != nil))
-            || (mods.command && mods.shift && !mods.option && !mods.control && name == "P")
+        let yankChord = (commandOnly && (["K", "E", "N", "S", "Y", ","].contains(name ?? "") || name.flatMap(Int.init) != nil))
             || (mods.command && mods.option && !mods.shift && !mods.control && name == "C")
             || (commandOnly && [36, 51, 76].contains(candidate.keyCode))
         if candidate == open || candidate == SpotlightShortcut.current() || yankChord {
             return "\(candidate.displayString) is already in use."
-        }
-        let value = [String(candidate.keyCode)] + mods.toArray()
-        if rowKeys.contains(where: { $0.key != storageKey && $0.value == value }) {
-            return "\(candidate.displayString) is already assigned to a result."
         }
         if toolKeys.contains(where: { _, tool in
             tool.keyCode == candidate.keyCode && HotkeyModifiers(from: tool.modifiers) == mods

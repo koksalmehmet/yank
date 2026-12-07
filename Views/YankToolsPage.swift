@@ -130,9 +130,7 @@ struct YankToolsPage: View {
     @State private var revealedSwipe: ToolSwipeReveal?
     @State private var recordingToolID: String?
     @State private var keyError: String?
-    @State private var aliasDrafts: [String: String] = [:]
     @State private var sharingID: String?
-    @State private var builderAlias = ""
     @State private var builderKey: ShortcutCandidate?
     @State private var builderRecording = false
     @State private var builderKeyError: String?
@@ -242,9 +240,6 @@ struct YankToolsPage: View {
                 })
             }
             HStack(spacing: Space.md) {
-                TextField("Alias", text: aliasBinding(tool))
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit { commitAlias(tool) }
                 Button("Edit") { library.reveal(tool.id) }
                     .accessibilityLabel("Show \(tool.manifest.name) in Finder")
                 Button("Delete", role: .destructive) { delete(tool.id) }
@@ -311,8 +306,6 @@ struct YankToolsPage: View {
                     codeBlock(revealed, label: draft.manifest.entry.file)
                         .task(id: draft.approvalHash) { await reveal(draft.source) }
                     TextField("Sample input", text: $sample)
-                        .textFieldStyle(.roundedBorder)
-                    TextField("Alias", text: $builderAlias)
                         .textFieldStyle(.roundedBorder)
                     HStack(spacing: Space.md) {
                         Button {
@@ -501,9 +494,7 @@ struct YankToolsPage: View {
         let id = draft.manifest.id
         var note: String?
         if let builderKey { note = model.launcher.assignToolKey(id, builderKey) }
-        if note == nil { note = model.launcher.assignToolAlias(id, builderAlias) }
         if let note { library.report(note) }
-        builderAlias = ""
         builderKey = nil
         builderRecording = false
         builderKeyError = nil
@@ -562,20 +553,6 @@ struct YankToolsPage: View {
             }, onCancel: cancel)
             .frame(width: 0, height: 0)
             .accessibilityHidden(true)
-        }
-    }
-
-    private func aliasBinding(_ tool: YankLoadedTool) -> Binding<String> {
-        Binding(
-            get: { aliasDrafts[tool.id] ?? tool.alias ?? "" },
-            set: { aliasDrafts[tool.id] = $0 }
-        )
-    }
-
-    private func commitAlias(_ tool: YankLoadedTool) {
-        let draft = aliasDrafts[tool.id] ?? tool.alias ?? ""
-        if let message = model.launcher.assignToolAlias(tool.id, draft) {
-            library.report(message)
         }
     }
 

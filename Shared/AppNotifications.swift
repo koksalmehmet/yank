@@ -9,7 +9,6 @@ extension Notification.Name {
     static let yankMenuBarVisibilityChanged = Notification.Name("yankMenuBarVisibilityChanged")
     static let yankHistoryMemoryChanged = Notification.Name("yankHistoryMemoryChanged")
     static let yankReconciledStoreDidChange = Notification.Name("yankReconciledStoreDidChange")
-    static let yankAITaggingChanged = Notification.Name("yankAITaggingChanged")
     static let yankCaptureSettingsChanged = Notification.Name("yankCaptureSettingsChanged")
     static let yankSyncPreferenceChanged = Notification.Name("yankSyncPreferenceChanged")
     static let yankDidCapture = Notification.Name("yankDidCapture")
@@ -21,7 +20,6 @@ extension Notification.Name {
     /// Posted by Settings to stop waiting for clips that cannot upload; carries `SyncNotificationKey.clipIDs`.
     static let yankKeepClipsLocalRequested = Notification.Name("yankKeepClipsLocalRequested")
     static let yankMCPServerPreferenceChanged = Notification.Name("yankMCPServerPreferenceChanged")
-    static let yankShelfDidChange = Notification.Name("yankShelfDidChange")
     static let yankAppLockDidLock = Notification.Name("yankAppLockDidLock")
 }
 

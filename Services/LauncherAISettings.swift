@@ -110,8 +110,6 @@ final class LauncherAISettings {
 
     var hasCloudProvider: Bool { (try? makeCloudProvider()) != nil }
 
-    var meterModelName: String { provider == .ownService ? model : "" }
-
     func makeCloudProvider() throws -> ChatCompletionsLauncherAI {
         guard let endpoint else { throw LauncherAIError("Enter a valid base address in Settings.") }
         let model = model.trimmingCharacters(in: .whitespacesAndNewlines)

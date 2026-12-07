@@ -7,8 +7,7 @@ import SwiftUI
 @MainActor
 enum HubStatusMenu {
     static func make(
-        panel: HubPrimaryPanel?, footer: HubAppFooter, pasteTarget: NSRunningApplication?,
-        shelfCount: Int?, onOpenShelf: @escaping @MainActor () -> Void
+        panel: HubPrimaryPanel?, footer: HubAppFooter, pasteTarget: NSRunningApplication?
     ) -> NSMenu {
         let menu = NSMenu(title: "Yank")
         menu.autoenablesItems = false
@@ -20,10 +19,6 @@ enum HubStatusMenu {
             let openYank = item(YankCommandID.openYank.command.menuTitle, shortcut: panel.openShortcut, action: nil)
             MenuAction.bind(to: openYank) { panel.onOpen(pasteTarget) }
             menu.addItem(openYank)
-            if let shelfCount {
-                let shelf = YankCommandID.openShelf.command
-                menu.addItem(item("\(shelf.menuTitle) (\(shelfCount))", action: onOpenShelf))
-            }
             menu.addItem(.separator())
             menu.addItem(item(panel.isPaused ? "Resume" : "Pause", action: panel.onTogglePause))
             if panel.sync.isActive {

@@ -108,11 +108,6 @@ extension ClipboardStore {
         persist()
     }
 
-    func setAIEnrichment(tags: [String], title: String?, for item: ClipboardItem) {
-        ClipboardMutations.setAIEnrichment(tags: tags, title: title, id: item.id, in: &items)
-        persist()
-    }
-
     func moveToTop(_ item: ClipboardItem) {
         if ClipboardMutations.moveToTop(item.id, in: &items) { persist() }
     }
