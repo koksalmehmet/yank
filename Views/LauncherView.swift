@@ -30,7 +30,6 @@ struct LauncherView: View {
     let onAskScreen: () -> Void
     let onSendPrompt: () -> Void
     let onDoPlanFrame: (CGRect) -> Void
-    let searchEditor: () -> NSTextView?
 
     @FocusState private var focusedSearchRequest: Int?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -217,12 +216,10 @@ struct LauncherView: View {
 
     private func observingRefreshes(_ view: some View) -> some View {
         view
-        .onChange(of: model.scope) { focusSearch() }
         .onChange(of: model.queryLink?.id) { focusSearch() }
         .onChange(of: model.clipChangeToken) { model.refreshClips() }
         .onChange(of: model.clipSources) { model.refreshClips() }
         .onChange(of: model.pendingClipDeletion) { model.refreshClips() }
-        .onChange(of: model.snippetClipboardText) { model.refreshSnippetClipboard() }
         .onChange(of: AppLockController.shared.isLocked) { _, locked in
             model.handleAppLockChanged(locked: locked)
         }
@@ -242,7 +239,6 @@ struct LauncherView: View {
     }
 
     private var searchField: some View {
-        let prefix = model.prefixPill?.kind
         let sourceSelection = model.sourceSelectionPreview
         let placeholder = if sourceSelection != nil {
             "Filter actions"
@@ -251,16 +247,8 @@ struct LauncherView: View {
         } else if model.queryLink != nil {
             "Query"
         } else {
-            switch model.scope {
-            case .all: "Search"
-            case .clips: "Search clips"
-            case .snippets, .quicklinks: "Search Saved"
-            }
+            "Search"
         }
-        let searchText = Binding(
-            get: { model.searchFieldText },
-            set: { model.editSearchField($0, editor: searchEditor) }
-        )
         return HStack(spacing: Space.lg) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: LauncherLayout.fieldType))
@@ -268,12 +256,6 @@ struct LauncherView: View {
                 .accessibilityHidden(true)
             if let link = model.queryLink {
                 searchPill(link.name)
-            }
-            if let prefix {
-                searchPill(prefix.label)
-                    .accessibilityLabel("\(prefix.label) mode")
-                    .accessibilityAddTraits(.isSelected)
-                    .transition(reduceMotion ? .identity : .offset(x: -Space.md).combined(with: .opacity))
             }
             if let sourceSelection {
                 searchPill("Selection", preview: sourceSelection)
@@ -283,27 +265,15 @@ struct LauncherView: View {
                     .transition(reduceMotion ? .identity : .scale(scale: LauncherLayout.selectionPillOpeningScale, anchor: .leading)
                         .combined(with: .offset(x: -Space.md)).combined(with: .opacity))
             }
-            TextField(placeholder, text: model.queryLink == nil ? searchText : $model.linkQuery,
+            TextField(placeholder, text: model.queryLink == nil ? $model.query : $model.linkQuery,
                       prompt: Text(placeholder).foregroundStyle(Color.yankTextTertiarySelected))
                 .textFieldStyle(.plain)
                 .font(.system(size: LauncherLayout.fieldType))
                 .focused($focusedSearchRequest, equals: model.openRequest)
                 .accessibilityAddTraits(.isSearchField)
-            if sourceSelection == nil, model.queryLink == nil, !model.pickingForgetMemoryApp,
-               model.availableScopes.count > 1 {
-                Picker("Search scope", selection: Binding(get: { model.scope }, set: { model.selectScope($0) })) {
-                    ForEach(model.availableScopes, id: \.self) { scope in
-                        Text(scope.rawValue.capitalized).tag(scope)
-                    }
-                }
-                .labelsHidden()
-                .fixedSize()
-                .controlSize(.small)
-            }
         }
         .padding(.horizontal, Space.xl)
         .frame(height: LauncherLayout.searchHeight)
-        .animation(reduceMotion ? nil : .spring(duration: LauncherLayout.transitionDuration), value: prefix)
         .animation(reduceMotion ? nil : .spring(duration: LauncherLayout.transitionDuration), value: sourceSelection)
     }
 
@@ -409,8 +379,7 @@ struct LauncherView: View {
     private var showsPausedBanner: Bool { model.showsStart && model.capturePaused }
 
     private var emptyMessage: String {
-        if model.isLoadingEmoji { return "Loading…" }
-        return model.query.isEmpty ? "Copy something. It shows up here." : "No matches for “\(model.query)”"
+        model.query.isEmpty ? "Copy something. It shows up here." : "No clips match “\(model.query)”."
     }
 
     private func groupHeading(_ title: String) -> some View {
@@ -599,67 +568,6 @@ private struct HistorySourceFade: ViewModifier {
             LauncherKeycaps(keys: keys)
         }
         .accessibilityElement(children: .combine)
-    }
-}
-
-enum LauncherSearchPrefix: Character {
-    case snippets = ";"
-    case calculate = "="
-    case commands = ">"
-    case emoji = ":"
-    case ask = "?"
-
-    static func match(in query: String) -> (kind: Self, end: String.Index)? {
-        let leading = query.drop(while: \.isWhitespace)
-        guard let marker = leading.first, let kind = Self(rawValue: marker) else { return nil }
-        return (kind, leading.index(after: leading.startIndex))
-    }
-
-    var label: String {
-        switch self {
-        case .snippets: "Saved"
-        case .calculate: "Calculate"
-        case .commands: "Commands"
-        case .emoji: "Emoji"
-        case .ask: "Ask"
-        }
-    }
-}
-
-extension LauncherModel {
-    fileprivate var prefixPill: (kind: LauncherSearchPrefix, end: String.Index)? {
-        guard scope == .all, queryLink == nil, !isInSelectionMode,
-              let prefix = LauncherSearchPrefix.match(in: query) else { return nil }
-        if prefix.kind == .emoji && !isEmojiSearch { return nil }
-        return prefix
-    }
-
-    fileprivate var searchFieldText: String {
-        guard let prefixPill else { return query }
-        return String(query[prefixPill.end...])
-    }
-
-    fileprivate func editSearchField(_ text: String, editor searchEditor: () -> NSTextView?) {
-        if let prefixPill {
-            query = String(query[..<prefixPill.end]) + text
-            return
-        }
-        query = text
-        guard let prefixPill, let editor = searchEditor(), editor.isFieldEditor, !editor.hasMarkedText(),
-              editor.string == text else { return }
-        let prefixRange = NSRange(text.startIndex..<prefixPill.end, in: text)
-        let selection = editor.selectedRange()
-        editor.insertText("", replacementRange: prefixRange)
-        guard selection.location != NSNotFound else { return }
-        let start = max(0, selection.location - prefixRange.length)
-        let end = max(start, NSMaxRange(selection) - prefixRange.length)
-        editor.setSelectedRange(NSRange(location: start, length: end - start))
-    }
-
-    func removePrefixPillIfEmpty() -> Bool {
-        guard let prefixPill, prefixPill.end == query.endIndex else { return false }
-        query = ""
-        return true
     }
 }
 

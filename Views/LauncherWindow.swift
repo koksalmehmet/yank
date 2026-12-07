@@ -256,8 +256,7 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
             onPasteContext: { [weak self] in self?.pasteContextPack() },
             onAskScreen: { [weak self] in self?.model.askAboutScreen() },
             onSendPrompt: { [weak self] in self?.model.sendFilledPrompt() },
-            onDoPlanFrame: { [weak self] frame in self?.doPlanFrame = frame },
-            searchEditor: { [weak self] in self?.window?.firstResponder as? NSTextView }
+            onDoPlanFrame: { [weak self] frame in self?.doPlanFrame = frame }
         ).environment(\.keycapFeedback, eventMonitor.keycapFeedback))
         host.safeAreaRegions = []
         host.sizingOptions = []
@@ -747,8 +746,7 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
                 }
             case kVK_Delete:
                 guard queryCaretIsAtStart else { return false }
-                if model.queryLink != nil { return model.leaveQuery() }
-                return model.removePrefixPillIfEmpty()
+                return model.queryLink != nil && model.leaveQuery()
             case kVK_UpArrow: model.moveSelection(down: false)
             case kVK_DownArrow: model.moveSelection(down: true)
             default: return false
@@ -1007,7 +1005,7 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
                 model.delete(item)
             }
             return
-        case .save, .keepClipboard, .newSnippet: model.saveAsSnippet(item); return
+        case .save: model.saveAsSnippet(item); return
         case .enterInput: model.beginDeveloperInput(for: item); return
         case .cancelTimer: model.run(action, for: item, previousApp: previousApp); return
         case .openSource:
