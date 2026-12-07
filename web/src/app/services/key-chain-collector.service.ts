@@ -55,19 +55,29 @@ export class KeyChainCollector {
     const chain = await openKeyWrap(base64UrlDecode(wrap.wrapped), wrap.epoch, keys.accountId, pair, senderKey);
     const held = splitKeys(keys.chain);
     const received = splitKeys(chain);
-    const position = lastIndexOfKey(received, held[held.length - 1]);
-    if (position < 0) {
-      if (lastIndexOfKey(held, received[received.length - 1]) >= 0) {
-        // The wrap is older than the key this browser holds.
-        await this.api.acknowledgeWrap(auth);
-        return NO_WRAP;
+    const newest = held[held.length - 1];
+    // The checks run in this order so that a replayed or forged wrap never makes this browser give up its keys.
+    if (!equalBytes(received[0], held[0])) {
+      // Another account's first key: not a wrap of this account's chain.
+      await this.api.acknowledgeWrap(auth);
+      return NO_WRAP;
+    }
+    if (received.every((key) => lastIndexOfKey(held, key) >= 0)) {
+      if (equalBytes(received[received.length - 1], newest)) {
+        return { kind: 'current' };
       }
+      // The wrap is older than the key this browser holds.
+      await this.api.acknowledgeWrap(auth);
+      return NO_WRAP;
+    }
+    const position = lastIndexOfKey(received, newest);
+    if (position < 0) {
       throw new KeyChainGapError();
     }
     if (position === received.length - 1) {
       return { kind: 'current' };
     }
-    if (!equalBytes(received[0], held[0]) || !keysFollowInOrder(received.slice(0, position), held)) {
+    if (!keysFollowInOrder(received.slice(0, position), held)) {
       throw new Error('The new key does not continue the key this browser holds.');
     }
     if (wrap.sender.macs.length !== received.length - 1) {
