@@ -271,6 +271,7 @@ final class SettingsManager {
         minCaptureLength = 0
         rememberClipSources = true
         soundEffectsEnabled = false
+        hapticFeedbackEnabled = true
         spotlightIndexingEnabled = false
         for key in Self.removedSettingKeys { defaults.removeObject(forKey: key) }
         save()
@@ -335,11 +336,6 @@ final class SettingsManager {
         rememberWorkedOnText = value
         save()
         NotificationCenter.default.post(name: .yankHistoryMemoryChanged, object: nil)
-    }
-
-    func setRememberClipSources(_ value: Bool) {
-        rememberClipSources = value
-        defaults.set(value, forKey: rememberClipSourcesKey)
     }
 
     func setAppLockEnabled(_ value: Bool) {
