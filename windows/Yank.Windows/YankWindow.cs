@@ -29,6 +29,8 @@ internal sealed class YankWindow
     private const double WelcomeInset = 48;
     private const int RecoveryGroupsPerLine = 3;
     private const string ThisDeviceLabel = "This PC";
+    private const string MoreGlyph = "\uE712";
+    private const double RowMenuSize = 32;
     private const string ProgramField = "Program";
     private const string MacGlyph = "";
     private const string PhoneGlyph = "";
@@ -562,9 +564,19 @@ internal sealed class YankWindow
 
         if (device.CanRemove)
         {
-            var remove = Widgets.Quiet("Remove");
-            AutomationProperties.SetName(remove, $"Remove {device.Name}");
-            remove.IsEnabled = !_host.SyncBusy;
+            var more = new Button
+            {
+                Content = new TextBlock { Text = MoreGlyph, FontFamily = Theme.Icons, FontSize = DeviceIconSize, Foreground = Theme.Ink },
+                Background = Theme.Transparent,
+                BorderThickness = new Thickness(0),
+                Width = RowMenuSize,
+                Height = RowMenuSize,
+                Padding = new Thickness(0),
+                VerticalAlignment = VerticalAlignment.Center,
+                IsEnabled = !_host.SyncBusy,
+            };
+            AutomationProperties.SetName(more, $"More for {device.Name}");
+            var remove = new MenuFlyoutItem { Text = "Remove" };
             remove.Click += async (_, _) =>
             {
                 var warning = _host.RemovalMakesRecoveryKey ? "\nYank also makes your recovery key. Save it when it appears." : "";
@@ -575,8 +587,9 @@ internal sealed class YankWindow
                     _host.RemoveDevice(device.Id, device.Name);
                 }
             };
-            Grid.SetColumn(remove, 2);
-            grid.Children.Add(remove);
+            more.Flyout = new MenuFlyout { Items = { remove } };
+            Grid.SetColumn(more, 2);
+            grid.Children.Add(more);
         }
 
         var line = Ruled(grid);
