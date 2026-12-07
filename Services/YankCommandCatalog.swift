@@ -14,7 +14,6 @@ enum YankCommandID: String, Sendable {
     case draftReplies
     case packContext
     case askScreen
-    case newPrompt
     case awakeOneHour
     case awakeThreeHours
     case awakeIndefinitely
@@ -193,9 +192,9 @@ struct YankCommand: Sendable, Identifiable {
         )
     }
 
-    func launcherItem(translationInput: String? = nil) -> LauncherItem {
+    func launcherItem(typedInput: String? = nil) -> LauncherItem {
         guard let launcher else { preconditionFailure("\(title) is not a launcher command.") }
-        let typed = builtin == .translate ? translationInput : nil
+        let typed = builtin == .translate || builtin == .askScreen ? typedInput : nil
         let label: String? = switch shortcut {
         case let .fixed(text):
             text
@@ -203,7 +202,7 @@ struct YankCommand: Sendable, Identifiable {
             nil
         }
         let content: LauncherItem.Content = if launcher.kind == .builtIn, let builtin {
-            .builtIn(builtin, translationInput: typed)
+            .builtIn(builtin, typedInput: typed)
         } else {
             .command
         }
@@ -395,7 +394,7 @@ enum YankCommandCatalog {
             .packContext,
             "Pack context",
             "square.stack.3d.up",
-            keywords: ["context", "pack", "markdown", "selection", "files"],
+            keywords: ["context", "pack", "markdown", "selection", "window"],
             tool: .launcher,
             launcher: YankCommand.Row(provider: "context", name: "packContext")
         ),
@@ -405,15 +404,7 @@ enum YankCommandCatalog {
             "camera.viewfinder",
             keywords: ["screen", "window", "ask", "capture", "image"],
             tool: .launcher,
-            launcher: YankCommand.Row(provider: "screenAsk", name: "askScreen")
-        ),
-        .init(
-            .newPrompt,
-            "New prompt",
-            "quote.bubble",
-            keywords: ["prompt", "template", "variable", "saved prompt"],
-            tool: .launcher,
-            launcher: YankCommand.Row(provider: "prompts", name: "newPrompt")
+            launcher: YankCommand.Row(provider: "screenAsk", name: "askScreen", subtitle: "Type a question after it")
         ),
         .init(
             .awakeOneHour,

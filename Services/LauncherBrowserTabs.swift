@@ -16,67 +16,6 @@ actor LauncherBrowserTabs {
     private var targets: [String: Target] = [:]
     private static let accessibilityTimeout: Float = 0.1
 
-    func frontAddress(bundleID: String, ask: Bool) -> String? {
-        guard let app = NSWorkspace.shared.runningApplications.first(where: {
-            $0.bundleIdentifier == bundleID && !$0.isTerminated
-        }), let browser = LauncherBrowser(rawValue: bundleID) else { return nil }
-        if browser == .firefox || browser == .zen {
-            Log.app.info("This browser does not expose the page address.")
-            return nil
-        }
-        do {
-            guard let terms = try BrowserTabTerms(app: app, browser: browser),
-                  let events = Events(application: app, target: .browser(browser)) else { return nil }
-            try events.authorize(ask: ask)
-            guard let window = try frontWindow(events, terms: terms) else { return nil }
-            let tab: Events.Descriptor?
-            switch terms.selection {
-            case let .tab(property):
-                tab = try events.get(property, of: window)
-            case let .index(property):
-                let position = try events.get(property, of: window)?.int32Value ?? 1
-                let tabs = try tabList(events, terms: terms, window: window)
-                let index = Int(position) - 1
-                tab = tabs.indices.contains(index) ? tabs[index] : tabs.first
-            case .command:
-                tab = try tabList(events, terms: terms, window: window).first
-            }
-            guard let tab else { return nil }
-            let address = try events.get(terms.tabURL, of: tab)?.stringValue
-            guard let address, !address.isEmpty, address != "about:blank" else { return nil }
-            return address
-        } catch {
-            if (error as? Events.Failure)?.denied == true {
-                Log.app.info("Browser automation was not allowed, so the page address was left out.")
-            } else {
-                noteFailure(error)
-            }
-            return nil
-        }
-    }
-
-    private func frontWindow(_ events: Events, terms: BrowserTabTerms) throws -> Events.Descriptor? {
-        let windowIDs = Events.elements(try events.get(terms.windowID, of: try Events.all(terms.windowClass)))
-        var chosen: Events.Descriptor?
-        var best = Int32.max
-        for windowID in windowIDs {
-            let window = try Events.identified(terms.windowClass, by: windowID)
-            let index = try events.get(terms.windowIndex, of: window)?.int32Value ?? Int32.max
-            if index < best {
-                best = index
-                chosen = window
-            }
-        }
-        return chosen
-    }
-
-    private func tabList(
-        _ events: Events, terms: BrowserTabTerms, window: Events.Descriptor
-    ) throws -> [Events.Descriptor] {
-        let allTabs = try Events.all(terms.tabClass, in: window)
-        return Events.elements(try events.send(AEEventID(kAEGetData), to: allTabs))
-    }
-
     func scan(ask: Bool) -> [LauncherIntegration.Result] {
         var results: [LauncherIntegration.Result] = []
         var nextTargets: [String: Target] = [:]
