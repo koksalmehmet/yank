@@ -454,6 +454,12 @@ func (s *Server) authorityToken(w http.ResponseWriter, r *http.Request, fields m
 		fail(w, http.StatusLocked, "frozen")
 		return
 	}
+	if !account.deviceApproved(proof.thumb) {
+		account.mu.Unlock()
+		s.challenges.consume(fields["challenge_id"], s.now())
+		fail(w, http.StatusForbidden, "device-not-approved")
+		return
+	}
 	if account.liveGrantCount(s.now(), proof.thumb) >= maxGrants {
 		account.mu.Unlock()
 		slowDown(w, time.Minute)

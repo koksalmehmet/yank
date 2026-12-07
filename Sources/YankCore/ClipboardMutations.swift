@@ -127,7 +127,8 @@ public enum ClipboardMutations {
             modifiedAt: max(existing.modifiedAt, incoming.modifiedAt),
             deletedAt: incoming.deletedAt,
             deviceOrigin: incoming.deviceOrigin,
-            annotationClocks: existing.annotationClocks ?? AnnotationClocks(allAt: existing.modifiedAt)
+            annotationClocks: existing.annotationClocks ?? AnnotationClocks(allAt: existing.modifiedAt),
+            deviceName: incoming.deviceName
         )
         items.insert(refreshed, at: 0)
         return true

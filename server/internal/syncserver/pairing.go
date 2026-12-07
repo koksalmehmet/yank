@@ -14,6 +14,7 @@ import (
 const (
 	pairingLifetime           = 10 * time.Minute
 	maxPairingRequests        = 4
+	maxPairingResponses       = 2
 	maxPairingIDsPerAddress   = 8
 	maxPairingBytesPerAddress = 256 << 10
 )
@@ -33,12 +34,12 @@ type pairingMessages struct {
 }
 
 type pairingExchange struct {
-	expires  time.Time
-	requests []string
-	response string
-	bytes    int64
-	creator  string
-	posted   map[string]int64
+	expires   time.Time
+	requests  []string
+	responses []string
+	bytes     int64
+	creator   string
+	posted    map[string]int64
 }
 
 type addressUse struct {
@@ -149,10 +150,10 @@ func (m *mailbox) post(address, id, kind, message string, size int64, now time.T
 	exchange := m.exchanges[id]
 	if exchange != nil {
 		if kind == "response" {
-			if exchange.response == message {
+			if slices.Contains(exchange.responses, message) {
 				return 0
 			}
-			if exchange.response != "" {
+			if len(exchange.responses) >= maxPairingResponses {
 				return exchange.expires.Sub(now)
 			}
 		} else {
@@ -187,7 +188,7 @@ func (m *mailbox) post(address, id, kind, message string, size int64, now time.T
 		}
 	}
 	if kind == "response" {
-		exchange.response = message
+		exchange.responses = append(exchange.responses, message)
 	} else {
 		exchange.requests = append(exchange.requests, message)
 	}
@@ -207,8 +208,8 @@ func (m *mailbox) fetch(id, kind string, now time.Time) []string {
 	if exchange := m.exchanges[id]; exchange != nil {
 		if kind == "request" {
 			messages = append(messages, exchange.requests...)
-		} else if exchange.response != "" {
-			messages = append(messages, exchange.response)
+		} else {
+			messages = append(messages, exchange.responses...)
 		}
 	}
 	return messages

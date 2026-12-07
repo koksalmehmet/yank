@@ -6,6 +6,14 @@ import UIKit
 
 
 enum IOSMetric {
+    static let bannerRadius: CGFloat = 14
+    static let controlRadius: CGFloat = 12
+    static let primaryButtonHeight: CGFloat = 50
+    static let compactButtonHeight: CGFloat = 36
+    static let listIconSize: CGFloat = 22
+    static let listRowHeight: CGFloat = 52
+    static let toastHeight: CGFloat = 44
+    static let sheetRadius: CGFloat = 20
     static let emptyIconSize: CGFloat = 38
     static let unlockIconSize: CGFloat = 52
     static let rowMinHeight: CGFloat = 56
@@ -42,6 +50,9 @@ extension Color {
     static let yankSurface = yankDynamic(light: YankInk.surface.light, dark: YankInk.surface.dark)
     static let yankRaised = yankDynamic(light: YankInk.raised.light, dark: YankInk.raised.dark)
     static let yankHairline = yankDynamic(light: YankInk.hairline.light, dark: YankInk.hairline.dark)
+    /// Yank amber: the one accent, for the primary action only.
+    static let yankAmber = Color(red: 242 / 255, green: 169 / 255, blue: 0)
+    static let yankAmberInk = Color(red: 31 / 255, green: 22 / 255, blue: 0)
     static let yankQuietFill = Color.primary.opacity(0.04)
     static let yankSubtleFill = Color.primary.opacity(0.06)
     static let yankPlaceholderFill = Color.secondary.opacity(0.12)

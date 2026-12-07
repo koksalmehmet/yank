@@ -7,6 +7,8 @@ public struct SyncPairingCodePresentation: Sendable, CustomStringConvertible, Cu
     public let address: SyncServerAddress
     public let code: String
     public let expires: UInt64
+    /// What a QR code or a shared link carries.
+    public var link: String { SyncPairingLink(address: address, code: code).url }
     public var description: String { "SyncPairingCodePresentation" }
     public var debugDescription: String { description }
 }
@@ -25,6 +27,8 @@ public enum SyncExistingPairingProgress: Sendable, Equatable {
 
 public enum SyncNewPairingProgress: Sendable {
     case confirmation(SyncPairingConfirmationPresentation)
+    /// Pairing 2: the host answered, and these digits must be the ones the host shows.
+    case check(SyncPairingCheck)
     case waitingForResponse
     case paired(accountID: Data)
 }
@@ -36,8 +40,17 @@ struct OutgoingSyncPairing: Sendable {
         var sent = false
     }
 
+    /// The request the person picked in pairing 2, once the host has answered it.
+    struct Chosen: Sendable {
+        let hello: PairingHello
+        let approval: ApprovedPairingRequest
+        let ack: Data
+        let check: SyncPairingCheck
+    }
+
     let offer: PairingOffer
     var approval: Approval?
+    var chosen: Chosen?
 }
 
 struct IncomingSyncPairing: Sendable {
@@ -47,7 +60,8 @@ struct IncomingSyncPairing: Sendable {
 }
 
 extension SyncAccountCoordinator {
-    public func startAddingDevice() async throws(SyncAccountError) -> SyncPairingCodePresentation {
+    /// `pairing2` makes a code and link for pairing 2 (see `pendingPairingRequests`). Without it the code is typed.
+    public func startAddingDevice(pairing2: Bool = false) async throws(SyncAccountError) -> SyncPairingCodePresentation {
         try begin()
         defer { end() }
         do {
@@ -55,7 +69,8 @@ extension SyncAccountCoordinator {
             try await requireWritable(access)
             try prepareForPairing()
             let now = clock()
-            let offer = try sync.makePairingOffer(address: access.client.address, now: now)
+            let offer = try sync.makePairingOffer(address: access.client.address, now: now,
+                                                pairing2: pairing2)
             guard await access.state.pairingCodeDeadline(offer.pairingID) ?? 0 <= now else {
                 throw SyncAccountError.pairingAlreadyUsed
             }
@@ -111,6 +126,67 @@ extension SyncAccountCoordinator {
         } catch { throw .wrap(error) }
     }
 
+    /// Pairing 2: the devices that asked to join through the current code.
+    public func pendingPairingRequests() async throws(SyncAccountError) -> [SyncPairingCandidate] {
+        try begin()
+        defer { end() }
+        do {
+            let pairing = try outgoing()
+            let access = try await activeAccess()
+            try await requireWritable(access)
+            return try await hellos(for: pairing, access: access).map(\.candidate)
+        } catch { throw .wrap(error) }
+    }
+
+    /// Pairing 2: answers the picked request. The returned digits are the ones the other device shows.
+    public func acceptPairingRequest(_ id: Data) async throws(SyncAccountError) -> SyncPairingCheck {
+        try begin()
+        defer { end() }
+        do {
+            var pairing = try outgoing()
+            guard pairing.approval == nil else { throw SyncAccountError.pairingAlreadyUsed }
+            let access = try await activeAccess()
+            try await requireWritable(access)
+            if let chosen = pairing.chosen {
+                guard chosen.hello.requestHash == id else { throw SyncAccountError.pairingAlreadyUsed }
+                try await access.client.postPairing(.response, id: pairing.offer.pairingID, message: chosen.ack)
+                return chosen.check
+            }
+            guard let hello = try await hellos(for: pairing, access: access).first(where: { $0.requestHash == id }) else {
+                throw SyncAccountError.crypto(.wrongConfirmation)
+            }
+            let ack = try sync.makePairingAck(for: hello, offer: pairing.offer, now: clock())
+            pairing.chosen = .init(hello: hello, approval: ack.approval, ack: ack.message, check: ack.check)
+            outgoingPairing = pairing
+            try await access.client.postPairing(.response, id: pairing.offer.pairingID, message: ack.message)
+            return ack.check
+        } catch { throw .wrap(error) }
+    }
+
+    /// Pairing 2: the person saw the same digits on both devices. Admits the device and sends it the account.
+    public func confirmPairingCheck() async throws(SyncAccountError) -> SyncExistingPairingProgress {
+        try begin()
+        defer { end() }
+        do {
+            var pairing = try outgoing()
+            guard pairing.approval == nil, let chosen = pairing.chosen else { throw SyncAccountError.pairingNotStarted }
+            let access = try await activeAccess()
+            try await requireWritable(access)
+            let kind: SyncDeviceKind = chosen.hello.platform == .web ? .browser : .app
+            try await access.client.approveDevice(access.keys, thumbprint: chosen.hello.thumbprint,
+                                                  name: chosen.hello.name, kind: kind)
+            let response = try sync.makePairingResponse(seed: access.seed, approval: chosen.approval, now: clock())
+            guard try await access.state.claimPairingCode(pairing.offer.pairingID,
+                                                         deadline: pairing.offer.expires, now: clock()) else {
+                try checkPairingDeadline(pairing.offer.expires)
+                throw SyncAccountError.pairingAlreadyUsed
+            }
+            pairing.approval = .init(hash: chosen.hello.requestHash, response: response)
+            outgoingPairing = pairing
+            return try await sendAndWatch(pairing, access: access)
+        } catch { throw .wrap(error) }
+    }
+
     public func startPairing(address: SyncServerAddress, code: String, profile: SyncDeviceProfile,
                              offerExpires: UInt64? = nil) async throws(SyncAccountError) -> SyncNewPairingProgress {
         try begin()
@@ -132,7 +208,14 @@ extension SyncAccountCoordinator {
                 return try await advanceIncomingPairing()
             }
             try prepareForPairing()
-            let request = try sync.makePairingRequest(code: code, address: address, now: now)
+            let request: PairingRequest
+            if try sync.isPairing2Code(code) {
+                let thumbprint = try await client(at: address).deviceThumbprint()
+                request = try sync.makePairing2Request(code: code, address: address, now: now, profile: profile,
+                                                       thumbprint: thumbprint)
+            } else {
+                request = try sync.makePairingRequest(code: code, address: address, now: now)
+            }
             let deadline = min(offerExpires ?? request.expires, request.expires)
             guard deadline > now else { throw SyncAccountError.pairingExpired }
             var used = (journal.receivedPairingCodes ?? [:]).filter { $0.value > now }
@@ -182,6 +265,12 @@ extension SyncAccountCoordinator {
         if let saved = journal.pairing, saved.expires <= clock() { try clearPairing() }
         guard incomingPairing == nil, outgoingPairing == nil else { throw .pairingAlreadyStarted }
         if journal.pairing != nil { try clearPairing() }
+    }
+
+    private func hellos(for pairing: OutgoingSyncPairing, access: SyncAccountAccess) async throws -> [PairingHello] {
+        let messages = try await access.client.fetchPairing(.request, id: pairing.offer.pairingID)
+        try checkPairingDeadline(pairing.offer.expires)
+        return try sync.pairingHellos(messages, offer: pairing.offer, now: clock())
     }
 
     private func outgoing() throws(SyncAccountError) -> OutgoingSyncPairing {
@@ -256,20 +345,28 @@ extension SyncAccountCoordinator {
             try checkPairingDeadline(saved.expires)
             current.sent = true
             incomingPairing = current
-            return .confirmation(.init(text: request.confirmation, expires: saved.expires))
+            return request.isPairing2 ? .waitingForResponse
+                : .confirmation(.init(text: request.confirmation, expires: saved.expires))
         }
         let responses = try await client.fetchPairing(.response, id: request.pairingID)
         try checkPairingDeadline(saved.expires)
-        guard let message = responses.first else { return .waitingForResponse }
-        guard responses.count == 1 else {
-            try clearPairing()
-            throw SyncAccountError.crypto(.responseMismatch)
-        }
         let seed: Data
-        do { seed = try sync.openPairingResponse(message, request: request, now: clock()) }
-        catch {
-            try clearPairing()
-            throw SyncAccountError.crypto(error)
+        if request.isPairing2 {
+            guard let opened = try openPairing2Seed(responses, request: request) else {
+                return try pairing2Check(responses, request: request)
+            }
+            seed = opened
+        } else {
+            guard let message = responses.first else { return .waitingForResponse }
+            guard responses.count == 1 else {
+                try clearPairing()
+                throw SyncAccountError.crypto(.responseMismatch)
+            }
+            do { seed = try sync.openPairingResponse(message, request: request, now: clock()) }
+            catch {
+                try clearPairing()
+                throw SyncAccountError.crypto(error)
+            }
         }
         let keys = try sync.accountKeys(seed: seed)
         guard journal.active?.id != keys.accountID else {
@@ -284,5 +381,28 @@ extension SyncAccountCoordinator {
         try await vault.store(seed, for: keys.accountID)
         incomingPairing = nil
         return try await .paired(accountID: completeJoin(markerAlreadyVerified: true))
+    }
+
+    /// The account seed among the host's answers, or nil while only the proof of its key has arrived.
+    private func openPairing2Seed(_ responses: [Data], request: PairingRequest) throws -> Data? {
+        for message in responses {
+            do { return try sync.openPairingResponse(message, request: request, now: clock()) }
+            catch SyncError.responseMismatch { continue }
+            catch {
+                try clearPairing()
+                throw SyncAccountError.crypto(error)
+            }
+        }
+        return nil
+    }
+
+    private func pairing2Check(_ responses: [Data], request: PairingRequest) throws -> SyncNewPairingProgress {
+        let check: SyncPairingCheck?
+        do { check = try sync.openPairingAck(responses, request: request, now: clock()) }
+        catch {
+            try clearPairing()
+            throw SyncAccountError.crypto(error)
+        }
+        return check.map { SyncNewPairingProgress.check($0) } ?? .waitingForResponse
     }
 }

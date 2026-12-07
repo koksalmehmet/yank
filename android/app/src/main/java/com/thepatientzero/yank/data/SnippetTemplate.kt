@@ -130,3 +130,12 @@ class SnippetTemplate(rawText: String) {
         }
     }
 }
+
+private const val KEYWORD_PREFIX = ";"
+
+/** A Saved keyword as the boards write it: ";addr". */
+fun snippetKeywordLabel(keyword: String?): String? {
+    val trimmed = keyword?.trim().orEmpty()
+    if (trimmed.isEmpty()) return null
+    return if (trimmed.startsWith(KEYWORD_PREFIX)) trimmed else KEYWORD_PREFIX + trimmed
+}

@@ -10,7 +10,6 @@ import androidx.activity.compose.setContent
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -28,14 +27,9 @@ class CaptureActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            val settings by app.settingsStore.settings.collectAsState()
             val message = failureMessage
             if (message != null) {
-                YankTheme(
-                    accent = settings.accent,
-                    useDynamicColor = settings.useDynamicColor,
-                    hapticsEnabled = settings.hapticsEnabled,
-                ) {
+                YankTheme {
                     AlertDialog(
                         onDismissRequest = { finish() },
                         title = { Text("Could not save clip") },
@@ -83,7 +77,7 @@ class CaptureActivity : ComponentActivity() {
                     repository = app.clipRepository,
                     sourceLabel = "Quick tile",
                     retention = currentSettings.retention,
-                    historyLimit = currentSettings.historyLimit,
+                    forgetSensitive = currentSettings.forgetSensitive,
                 )
             ) {
                 is CaptureResult.Saved -> {
@@ -97,7 +91,7 @@ class CaptureActivity : ComponentActivity() {
                 }
                 CaptureResult.SkippedSensitive -> {
                     canRetry = false
-                    failureMessage = "Sensitive copies are never saved to Yank."
+                    failureMessage = "Passwords and codes are not saved."
                 }
                 CaptureResult.Empty -> {
                     canRetry = true

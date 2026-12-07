@@ -157,18 +157,17 @@ targets:
       - iOS/IOSSyncFlows.swift
       - iOS/IOSSyncControls.swift
       - iOS/IOSPairingScanner.swift
+      - iOS/IOSAddDeviceViews.swift
       - iOS/IOSDebugSyncActions.swift
       - iOS/IOSSyncFixtures.swift
       - iOS/IOSClipShareAction.swift
       - iOS/ClipSourceIconView.swift
       - iOS/ClipRowView.swift
       - iOS/ClipThumbnailView.swift
-      - iOS/ClipDetailView.swift
       - iOS/ClipPeekView.swift
       - iOS/EmptyStateView.swift
       - iOS/IOSPrivacyCover.swift
       - iOS/IOSAppLock.swift
-      - iOS/ShareSheet.swift
       - iOS/CaptureClipIntent.swift
       - iOS/Widgets/YankControlIntents.swift
       - Shared/SpotlightIndexer.swift
@@ -178,7 +177,6 @@ targets:
       - iOS/IOSLauncherLibraryReader.swift
       - iOS/IOSLauncherLibraryView.swift
       - iOS/IOSLauncherLibraryEditor.swift
-      - iOS/IOSLibraryFixture.swift
       - iOS/IOSServerPush.swift
       - iOS/PushKeychain.swift
       - path: Privacy/YankiOS/PrivacyInfo.xcprivacy
@@ -260,7 +258,6 @@ targets:
       - Shared/YankWordmark.swift
       - Shared/Theme.swift
       - iOS/YankIOSDesignSystem.swift
-      - iOS/ClipSourceIconView.swift
       - iOS/AppGroupContainer.swift
       - iOS/KeyboardStatusView.swift
       - iOS/KeyboardViewController.swift

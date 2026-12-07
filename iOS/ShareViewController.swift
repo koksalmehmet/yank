@@ -10,7 +10,7 @@ import UniformTypeIdentifiers
 final class ShareViewController: UIViewController {
     private let appGroup = AppGroupContainer.live()
 
-    private static let confirmationDuration: Duration = .milliseconds(800)
+    private static let confirmationDuration: Duration = .seconds(4)
     nonisolated static let maxClipsPerShare = 10
     private nonisolated static let log = Logger(subsystem: "com.thepatientzero.yank", category: "share")
 
@@ -70,6 +70,7 @@ final class ShareViewController: UIViewController {
     private var hostingController: UIHostingController<ShareConfirmationView>?
     private var dismissalContinuation: CheckedContinuation<Void, Never>?
     private var didDismiss = false
+    private var automaticDismissal: Task<Void, Never>?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -103,7 +104,7 @@ final class ShareViewController: UIViewController {
         }
 
         let attempted = slots.prefix(Self.maxClipsPerShare)
-        var savedCount = 0
+        var savedEntries: [ShareCaptureInbox.Entry] = []
         var lastExcerpt = ""
         var failures: [(position: Int, error: Error)] = []
         for (index, slot) in attempted.enumerated() {
@@ -114,13 +115,15 @@ final class ShareViewController: UIViewController {
                 continue
             }
             do {
-                lastExcerpt = try await save(slot, in: appGroup.shareInbox)
-                savedCount += 1
+                let saved = try await save(slot, in: appGroup.shareInbox)
+                lastExcerpt = saved.excerpt
+                savedEntries.append(saved.entry)
             } catch {
                 if !(error is ShareError) { Self.logFailure("Reading a shared item", error) }
                 failures.append((position, error))
             }
         }
+        let savedCount = savedEntries.count
         let notTried = slots.count > Self.maxClipsPerShare
             ? Array((Self.maxClipsPerShare + 1)...slots.count)
             : []
@@ -129,9 +132,15 @@ final class ShareViewController: UIViewController {
             IOSMotion.successFeedback()
             let excerpt = savedCount == 1 ? lastExcerpt : "\(savedCount) items"
             let outcome = ShareConfirmationView.Outcome.saved(excerpt: excerpt)
-            present(outcome)
+            let inbox = appGroup.shareInbox
+            present(
+                outcome,
+                onUndo: { [weak self] in self?.undo(savedEntries, in: inbox) },
+                onDone: { [weak self] in self?.finishDismissal() }
+            )
             postAccessibilityAnnouncement(for: outcome)
-            try? await Task.sleep(for: Self.confirmationDuration)
+            scheduleAutomaticDismissal()
+            await waitForDismissal()
             extensionContext?.completeRequest(returningItems: nil)
         } else if savedCount == 0 {
             await finishWithFailure(failures.first?.error ?? ShareError.tooManyItems)
@@ -144,14 +153,15 @@ final class ShareViewController: UIViewController {
         }
     }
 
-    private func save(_ slot: ShareSlot, in inbox: ShareCaptureInbox) async throws -> String {
+    private func save(
+        _ slot: ShareSlot,
+        in inbox: ShareCaptureInbox
+    ) async throws -> (entry: ShareCaptureInbox.Entry, excerpt: String) {
         switch slot {
         case let .text(text):
-            try await enqueue(text: text, in: inbox)
-            return excerpt(of: text)
+            return (try await enqueue(text: text, in: inbox), excerpt(of: text))
         case let .image(provider):
-            try await enqueue(imagePNG: try await loadImagePNG(from: provider), in: inbox)
-            return "Image"
+            return (try await enqueue(imagePNG: try await loadImagePNG(from: provider), in: inbox), "Image")
         case let .unreadable(error):
             throw error
         }
@@ -171,6 +181,37 @@ final class ShareViewController: UIViewController {
         postAccessibilityAnnouncement(for: outcome)
         await waitForDismissal()
         extensionContext?.completeRequest(returningItems: nil)
+    }
+
+    /// Closes the sheet by itself unless VoiceOver is reading it, so Undo stays reachable for a few seconds.
+    private func scheduleAutomaticDismissal() {
+        guard !UIAccessibility.isVoiceOverRunning else { return }
+        automaticDismissal = Task { [weak self] in
+            try? await Task.sleep(for: Self.confirmationDuration)
+            guard !Task.isCancelled else { return }
+            self?.finishDismissal()
+        }
+    }
+
+    /// Takes back what this share queued. The sheet stays only if something could not be removed.
+    private func undo(_ entries: [ShareCaptureInbox.Entry], in inbox: ShareCaptureInbox) {
+        automaticDismissal?.cancel()
+        var removalFailed = false
+        for entry in entries {
+            do {
+                try inbox.remove(entry)
+            } catch {
+                Self.logFailure("Undoing a share", error)
+                removalFailed = true
+            }
+        }
+        guard removalFailed else {
+            finishDismissal()
+            return
+        }
+        let outcome = ShareConfirmationView.Outcome.undoFailed
+        present(outcome, onDone: { [weak self] in self?.finishDismissal() })
+        postAccessibilityAnnouncement(for: outcome)
     }
 
     private func waitForDismissal() async {
@@ -212,18 +253,7 @@ final class ShareViewController: UIViewController {
 
     private func postAccessibilityAnnouncement(for outcome: ShareConfirmationView.Outcome) {
         guard UIAccessibility.isVoiceOverRunning else { return }
-        let message: String
-        switch outcome {
-        case .saving: message = "Saving…"
-        case let .saved(excerpt) where !excerpt.isEmpty:
-            message = "Saved. It will appear in Yank's history when Yank next opens. \(excerpt)"
-        case .saved: message = "Saved. It will appear in Yank's history when Yank next opens."
-        case let .partial(saved, total, reason):
-            message = ShareConfirmationView.partialAnnouncement(saved: saved, total: total, reason: reason)
-        case let .failed(reason?): message = "Couldn't save. \(reason)"
-        case .failed: message = "Couldn't save to Yank"
-        }
-        UIAccessibility.post(notification: .announcement, argument: message)
+        UIAccessibility.post(notification: .announcement, argument: outcome.accessibilityText)
     }
 
     // MARK: - Reading the shared items
@@ -410,13 +440,17 @@ final class ShareViewController: UIViewController {
         ClipboardItem.text(text).excerpt
     }
 
-    private func present(_ outcome: ShareConfirmationView.Outcome, onDone: (() -> Void)? = nil) {
+    private func present(
+        _ outcome: ShareConfirmationView.Outcome,
+        onUndo: (() -> Void)? = nil,
+        onDone: (() -> Void)? = nil
+    ) {
         if let previous = hostingController {
             previous.willMove(toParent: nil)
             previous.view.removeFromSuperview()
             previous.removeFromParent()
         }
-        let host = UIHostingController(rootView: ShareConfirmationView(outcome: outcome, onDone: onDone))
+        let host = UIHostingController(rootView: ShareConfirmationView(outcome: outcome, onUndo: onUndo, onDone: onDone))
         hostingController = host
         host.view.backgroundColor = .clear
         addChild(host)
@@ -441,9 +475,9 @@ final class ShareViewController: UIViewController {
 }
 
 private extension ShareViewController {
-    func enqueue(text: String, in inbox: ShareCaptureInbox) async throws {
+    func enqueue(text: String, in inbox: ShareCaptureInbox) async throws -> ShareCaptureInbox.Entry {
         do {
-            _ = try await Task.detached(priority: .userInitiated) {
+            return try await Task.detached(priority: .userInitiated) {
                 let entry = try inbox.enqueue(text: text, sourceApp: "Share")
                 // A failed keyboard preview does not invalidate the queued clip.
                 do {
@@ -465,9 +499,9 @@ private extension ShareViewController {
         }
     }
 
-    func enqueue(imagePNG: Data, in inbox: ShareCaptureInbox) async throws {
+    func enqueue(imagePNG: Data, in inbox: ShareCaptureInbox) async throws -> ShareCaptureInbox.Entry {
         do {
-            _ = try await Task.detached(priority: .userInitiated) {
+            return try await Task.detached(priority: .userInitiated) {
                 try inbox.enqueue(imagePNG: imagePNG, sourceApp: "Share")
             }.value
         } catch ShareCaptureInbox.Error.quotaExceeded {

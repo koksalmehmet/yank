@@ -5,6 +5,7 @@ import { Component, OnDestroy, OnInit, ViewEncapsulation, inject, signal } from 
 import { ActivatedRoute } from '@angular/router';
 import { Subscription } from 'rxjs';
 import { base64UrlDecode, base64UrlEncode, hexDecode, utf8Encode } from '../crypto/bytes';
+import { IconComponent } from '../components/icon.component';
 import { ShareKind, SharePayload, openShare } from '../crypto/protocol';
 import { formatByteSize } from '../models/sync.models';
 import { ClipboardService } from '../services/clipboard.service';
@@ -74,9 +75,18 @@ function parseShareFragment(rawHash: string, fallbackServerOrigin: string | null
 @Component({
   selector: 'yank-share',
   standalone: true,
+  imports: [IconComponent],
   encapsulation: ViewEncapsulation.None,
   template: `
     <div class="share-page">
+      <header class="share-brand">
+        <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="var(--text-2)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M14.75 7H16a2.75 2.75 0 0 1 2.75 2.75V16A2.75 2.75 0 0 1 16 18.75H9.75A2.75 2.75 0 0 1 7 16v-1.25" />
+          <rect x="1.25" y="1.25" width="12" height="12" rx="3" />
+          <path d="M10 10 4.75 4.75m0 0h4m-4 0v4" stroke="var(--focus)" stroke-width="2" />
+        </svg>
+        <span>Yank</span>
+      </header>
       @if (state() === 'loading') {
         <main class="share-main centered" aria-label="Loading share">
           <p class="expired-note">Loading shared clip…</p>
@@ -99,32 +109,7 @@ function parseShareFragment(rawHash: string, fallbackServerOrigin: string | null
         </main>
       } @else if (state() === 'content' && payload(); as item) {
         <main class="share-main" [attr.aria-label]="shareLabel(item.kind)">
-          <div class="share-bar">
-            <span class="share-status">
-              @if (oneView()) {
-                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M1.8 8s2.3-4.2 6.2-4.2S14.2 8 14.2 8s-2.3 4.2-6.2 4.2S1.8 8 1.8 8Z" />
-                  <circle cx="8" cy="8" r="1.8" />
-                </svg>
-                <span>One-time view · Link used</span>
-              } @else {
-                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <circle cx="8" cy="8" r="5.5" />
-                  <path d="M8 5v3.2l2 1.3" />
-                </svg>
-                <span>{{ expiryDisplay() }}</span>
-              }
-            </span>
-            @if (item.kind === 'image') {
-              <button type="button" class="btn primary" (click)="downloadImage()">Download</button>
-            } @else if (item.kind === 'tool') {
-              <button type="button" class="btn primary" (click)="openInYank()">Open in Yank</button>
-            } @else {
-              <button type="button" class="btn primary" (click)="copyText()">
-                {{ copied() ? 'Copied' : 'Copy' }}
-              </button>
-            }
-          </div>
+          <p class="share-status">{{ shareStatus() }}</p>
 
           @if (copyError(); as err) {
             <p class="error-text auth-error" role="alert">{{ err }}</p>
@@ -147,6 +132,19 @@ function parseShareFragment(rawHash: string, fallbackServerOrigin: string | null
               <p class="share-text">{{ item.text ?? '' }}</p>
             </div>
           }
+
+          <div class="share-actions">
+            @if (item.kind === 'image') {
+              <button type="button" class="btn primary" (click)="downloadImage()">Download</button>
+            } @else if (item.kind === 'tool') {
+              <button type="button" class="btn primary" (click)="openInYank()">Open in Yank</button>
+            } @else {
+              <button type="button" class="btn primary" (click)="copyText()">
+                <yank-icon name="copy" />
+                {{ copied() ? 'Copied' : 'Copy' }}
+              </button>
+            }
+          </div>
         </main>
       } @else if (state() === 'invalid') {
         <main class="share-main centered" aria-label="Invalid share link">
@@ -200,14 +198,6 @@ function parseShareFragment(rawHash: string, fallbackServerOrigin: string | null
         </main>
       }
 
-      <footer class="share-footer">
-        <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="var(--secondary)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M14.75 7H16a2.75 2.75 0 0 1 2.75 2.75V16A2.75 2.75 0 0 1 16 18.75H9.75A2.75 2.75 0 0 1 7 16v-1.25" />
-          <rect x="1.25" y="1.25" width="12" height="12" rx="3" />
-          <path d="M10 10 4.75 4.75m0 0h4m-4 0v4" stroke="var(--brand-arrow)" stroke-width="2" />
-        </svg>
-        <span>Shared with <span class="wordmark-inline">Yank<span class="dot">.</span></span></span>
-      </footer>
       <span class="sr-only" role="status" aria-live="polite">{{ announcement() }}</span>
     </div>
   `,
@@ -267,6 +257,18 @@ export class ShareComponent implements OnInit, OnDestroy {
   retryLoad(): void {
     this.lastLoadedLocation = '';
     void this.loadShare();
+  }
+
+  shareStatus(): string {
+    const parts = ['Shared with you'];
+    if (this.oneView()) {
+      parts.push('opens once');
+    }
+    const expiry = this.expiryDisplay();
+    if (expiry) {
+      parts.push(expiry.charAt(0).toLowerCase() + expiry.slice(1));
+    }
+    return parts.join(' · ');
   }
 
   oneTimeGateNote(): string {

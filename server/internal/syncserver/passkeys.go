@@ -721,21 +721,32 @@ func (s *Server) deletePasskey(w http.ResponseWriter, r *http.Request, a *accoun
 		storeError(w, err)
 		return
 	}
-	index, entry, exists := a.passkeyByID(id)
-	if !exists {
+	found, err := s.removePasskeyLocked(a, id)
+	if !found {
 		fail(w, http.StatusNotFound, "not-found")
 		return
 	}
-	path := filepath.Join(a.dir, "passkeys", id)
-	if err := os.Remove(path); err != nil {
+	if err != nil {
 		storeError(w, err)
 		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// removePasskeyLocked deletes a passkey and every grant bound to it. The caller holds a.mu.
+func (s *Server) removePasskeyLocked(a *account, id string) (bool, error) {
+	index, entry, exists := a.passkeyByID(id)
+	if !exists {
+		return false, nil
+	}
+	path := filepath.Join(a.dir, "passkeys", id)
+	if err := os.Remove(path); err != nil {
+		return true, err
 	}
 	if err := syncDirectory(filepath.Dir(path)); err != nil {
 		a.failed = true
 		a.notify()
-		storeError(w, err)
-		return
+		return true, err
 	}
 	s.store.unbindPasskey(entry.credentialID, passkeyLoc{account: a.id, id: entry.id})
 	a.passkeys = slices.Delete(a.passkeys, index, index+1)
@@ -743,11 +754,7 @@ func (s *Server) deletePasskey(w http.ResponseWriter, r *http.Request, a *accoun
 	for _, thumb := range thumbs {
 		s.revokeOIDCThumb(a.id, thumb)
 	}
-	if err != nil {
-		storeError(w, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
+	return true, err
 }
 
 func (s *Server) passkeyLoginBegin(w http.ResponseWriter, r *http.Request) {

@@ -44,7 +44,7 @@ import { AccountAuth, ApiError, SyncApiService } from './sync-api.service';
 const insecureSignInMessage = 'Sign in needs HTTPS, or HTTP on this computer.';
 const framedPageMessage = 'Open Yank in its own browser tab to sign in.';
 const returnRouteStorageKey = 'yank.returnRoute';
-const allowedReturnRoutes: ReadonlySet<string> = new Set(['/history', '/libraries', '/devices']);
+const allowedReturnRoutes: ReadonlySet<string> = new Set(['/history', '/saved', '/devices']);
 const pendingWritesBeforeRevokeMs = 5_000;
 
 export function sanitizeReturnRoute(url: string | null | undefined): string | null {
@@ -700,6 +700,9 @@ export class AuthService {
           return new Error('Your account is not allowed to use this server.');
         }
         return new Error('This client origin is not allowed by the sync server.');
+      }
+      if (err.status === 403 && err.code === 'device-not-approved') {
+        return new Error('This account only lets approved devices in. Approve this browser from Devices on one of your devices.');
       }
       if (err.status === 429) {
         return new Error('Too many attempts. Wait a moment and try again.');

@@ -147,7 +147,7 @@ public final class LauncherCollectionAdapter: SyncCollectionAdapter {
 
     private var knownFields: Set<String> {
         collection == .snippets ? LauncherWire.keys.subtracting(["address"])
-            : LauncherWire.keys.subtracting(["keyword", "text"])
+            : LauncherWire.keys.subtracting(["text"])
     }
 
     private func read(_ items: [SyncIncomingItem]) throws(SyncError)
@@ -163,16 +163,22 @@ public final class LauncherCollectionAdapter: SyncCollectionAdapter {
     private func record(_ wire: LauncherWire, id: UUID) throws(SyncError) -> LauncherRecord {
         if collection == .snippets {
             guard let keyword = wire.keyword, let text = wire.text else { throw .invalidRecord }
-            if wire.deleted.value, !wire.name.value.isEmpty || keyword.value != nil || !text.value.isEmpty {
+            if wire.deleted.value, !wire.name.value.isEmpty || keyword.value != nil || !text.value.isEmpty
+                || wire.group?.value != nil {
                 throw .invalidRecord
             }
             return .snippet(.init(id: id, createdAt: wire.createdAt.date, nameField: wire.name.local,
-                                  keywordField: keyword.local, textField: text.local, deletion: wire.deleted.local))
+                                  keywordField: keyword.local, textField: text.local,
+                                  groupField: wire.group?.local, deletion: wire.deleted.local))
         }
         guard let address = wire.address else { throw .invalidRecord }
-        if wire.deleted.value, !wire.name.value.isEmpty || !address.value.isEmpty { throw .invalidRecord }
+        if wire.deleted.value, !wire.name.value.isEmpty || !address.value.isEmpty || wire.keyword?.value != nil
+            || wire.group?.value != nil {
+            throw .invalidRecord
+        }
         return .quicklink(.init(id: id, createdAt: wire.createdAt.date, nameField: wire.name.local,
-                                addressField: address.local, deletion: wire.deleted.local))
+                                addressField: address.local, keywordField: wire.keyword?.local,
+                                groupField: wire.group?.local, deletion: wire.deleted.local))
     }
 
     private func records(_ library: LauncherLibrary) -> [LauncherRecord] {
@@ -208,10 +214,11 @@ private enum LauncherRecord {
         case .snippet(let value):
             try LauncherWire(createdAt: ItemTime(value.createdAt), name: WireField(value.nameField),
                              keyword: WireField(value.keywordField), text: WireField(value.textField),
-                             deleted: WireField(value.deletion))
+                             group: WireField(value.groupField), deleted: WireField(value.deletion))
         case .quicklink(let value):
             try LauncherWire(createdAt: ItemTime(value.createdAt), name: WireField(value.nameField),
-                             address: WireField(value.addressField), deleted: WireField(value.deletion))
+                             keyword: WireField(value.keywordField), address: WireField(value.addressField),
+                             group: WireField(value.groupField), deleted: WireField(value.deletion))
         }
     }
 }
@@ -222,10 +229,11 @@ private struct LauncherWire: Codable {
     var keyword: WireField<String?>? = nil
     var text: WireField<String>? = nil
     var address: WireField<String>? = nil
+    var group: WireField<String?>? = nil
     var deleted: WireField<Bool>
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
-        case createdAt, name, keyword, text, address, deleted
+        case createdAt, name, keyword, text, address, group, deleted
     }
 
     static let keys = Set(CodingKeys.allCases.map(\.rawValue))
@@ -233,14 +241,15 @@ private struct LauncherWire: Codable {
         (keys.subtracting(["createdAt"])).map { ($0, Set(["value", "changedAt"])) })
 
     var newestChange: ItemTime {
-        [name.changedAt, keyword?.changedAt, text?.changedAt, address?.changedAt, deleted.changedAt]
+        [name.changedAt, keyword?.changedAt, text?.changedAt, address?.changedAt, group?.changedAt, deleted.changedAt]
             .compactMap { $0 }.reduce(createdAt, max)
     }
 
     func versions() throws(SyncError) -> [String: FieldVersion] {
         try ["createdAt": FieldVersion(createdAt, at: createdAt), "name": name.version(),
              "keyword": keyword?.version(), "text": text?.version(),
-             "address": address?.version(), "deleted": deleted.version()].compactMapValues { $0 }
+             "address": address?.version(), "group": group?.version(),
+             "deleted": deleted.version()].compactMapValues { $0 }
     }
 
     func rebasing(onto remote: Self, changes: Set<String>) -> Self {
@@ -258,6 +267,8 @@ private struct LauncherWire: Codable {
            text.changedAt >= other.changedAt { copy.text = text }
         if changes.contains("address"), let address, let other = remote.address,
            address.changedAt >= other.changedAt { copy.address = address }
+        if changes.contains("group"), let group, let other = remote.group,
+           group.changedAt >= other.changedAt { copy.group = group }
         return copy
     }
 }

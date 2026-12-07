@@ -27,6 +27,13 @@ public struct SyncServerInfo: Decodable, Equatable, Sendable {
     public let maxFileBytes: UInt64
     public let maxWaitSeconds: Int
     public let push: Bool
+    /// The address of the web client for this server, when its owner set one.
+    public let web: String?
+    /// What this server can do beyond the base protocol, such as `pairing-2`, `devices` and `enrol-invites`.
+    /// Servers of draft 13 and earlier send none.
+    public let features: [String]?
+
+    public func supports(_ feature: String) -> Bool { features?.contains(feature) ?? false }
 }
 
 public struct SyncRecordEntry: Decodable, Equatable, Sendable {
@@ -161,6 +168,10 @@ public struct SyncRecordPage: Decodable, Sendable {
 public enum SyncHTTPError: Error, Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
     case badRequest, unauthorized, forbidden, notFound, exists, inboxKeyChanged, inboxKeyDowngrade, rekeyRequired, libraryClosed, tooLarge, frozen
     case invalidGrant, invalidDPoP, notReady, dpopNonce, oidcRequired, accountUnknown
+    /// The account asks existing devices to approve a new one, and none has approved this device.
+    case deviceNotApproved
+    /// The device to remove is the one that asked.
+    case currentDevice
     case moved(successor: Data?)
     case conflict(current: SyncRemoteRecord?)
     case moveConflict(position: UInt64)
@@ -187,6 +198,8 @@ public enum SyncHTTPError: Error, Equatable, Sendable, CustomStringConvertible, 
         case .dpopNonce: "dpopNonce"
         case .oidcRequired: "oidcRequired"
         case .accountUnknown: "accountUnknown"
+        case .deviceNotApproved: "deviceNotApproved"
+        case .currentDevice: "currentDevice"
         case .moved: "moved"
         case .conflict: "conflict"
         case .moveConflict: "moveConflict"
@@ -259,6 +272,11 @@ public struct SyncServerClient: Sendable {
 
     public func deviceName() async -> String? {
         await session.deviceName()
+    }
+
+    /// The SHA-256 thumbprint of this device's connection key, which an existing device approves.
+    public func deviceThumbprint() async throws(SyncHTTPError) -> Data {
+        try await session.thumbprint()
     }
 
     public func signIn(_ account: AccountKeys, name: String) async throws(SyncHTTPError) -> SyncGrant {
@@ -602,8 +620,10 @@ enum SyncHTTPStatus {
         case (401, "oidc-required"): throw .oidcRequired
         case (401, _): throw .unauthorized
         case (403, "forbidden"): throw .forbidden
+        case (403, "device-not-approved"): throw .deviceNotApproved
         case (404, "not-found"): throw .notFound
         case (409, "exists"): throw .exists
+        case (409, "current-device"): throw .currentDevice
         case (409, "inbox-key-changed"): throw .inboxKeyChanged
         case (409, "inbox-key-downgrade"): throw .inboxKeyDowngrade
         case (409, "rekey-required"): throw .rekeyRequired

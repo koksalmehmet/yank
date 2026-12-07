@@ -1002,9 +1002,7 @@ struct YankApp: App {
     var body: some Scene {
         WindowGroup {
             #if DEBUG
-            if let fixture = IOSLibraryFixture.current {
-                fixture.view()
-            } else if let fixture = DebugSyncSettings.fixture {
+            if let fixture = DebugSyncSettings.fixture {
                 IOSSyncFixtureView(fixture: fixture)
             } else {
                 YankMainView(appDelegate: appDelegate, scenePhase: scenePhase)
@@ -1124,6 +1122,11 @@ private struct YankMainView: View {
                         syncEnabled: settings.syncEnabled,
                         syncAvailable: CloudContainerProvisioning.isProvisioned(for: IOSCloudSyncController.containerID)
                     )
+                    // The keyboard guide has nothing to add once set-up is complete: keep clipboard capture on request.
+                    if foregroundCaptureDisclosureSession.activeSections?.contains(.methods) == false {
+                        if !settings.storageUnavailable { settings.setForegroundCaptureMode(.explicitOnly) }
+                        closeFirstRunScreen()
+                    }
                 }
                 if runtime.isForeground {
                     await refreshForeground()

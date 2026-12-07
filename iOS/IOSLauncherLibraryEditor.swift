@@ -79,7 +79,7 @@ struct IOSLauncherLibraryEditor: View {
                 }
             }
         }
-        .navigationTitle(draft.title)
+        .navigationTitle(draft.isNew ? "Save" : "Edit")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }

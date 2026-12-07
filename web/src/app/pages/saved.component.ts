@@ -15,132 +15,148 @@ import {
   untracked,
   viewChild,
 } from '@angular/core';
+import { IconComponent } from '../components/icon.component';
+import { TabsComponent } from '../components/tabs.component';
 import { TopbarComponent } from '../components/topbar.component';
-import { LibrarySnippetItem, LoadedLibrary } from '../models/sync.models';
+import { SavedKind } from '../models/sync.models';
 import { AuthService } from '../services/auth.service';
+import { ClipStoreService } from '../services/clip-store.service';
 import { ClipboardService } from '../services/clipboard.service';
 import { LibraryStoreService } from '../services/library-store.service';
 
 const millisecondsPerSecond = 1000;
+const UNGROUPED_NAME = 'Saved';
+
+interface SavedRow {
+  readonly key: string;
+  readonly kind: SavedKind;
+  readonly name: string;
+  readonly keyword: string | null;
+  readonly text: string;
+  readonly sectionName: string;
+}
+
+interface SavedSection {
+  readonly key: string;
+  readonly name: string;
+  readonly unverified: boolean;
+  readonly closure: string | null;
+  readonly rows: readonly SavedRow[];
+}
 
 @Component({
-  selector: 'yank-libraries',
+  selector: 'yank-saved',
   standalone: true,
-  imports: [TopbarComponent],
+  imports: [IconComponent, TabsComponent, TopbarComponent],
   encapsulation: ViewEncapsulation.None,
   template: `
     <div class="app-screen">
       <yank-topbar
-        [mobileBackLabel]="mobilePreviewOpen() ? 'Libraries' : null"
-        (mobileBack)="closeMobilePreview()" />
+        [mobileBackLabel]="mobilePreviewOpen() ? 'Saved' : null"
+        (mobileBack)="closeMobilePreview()">
+        <div slot-search class="topbar-search" [class.is-hidden]="mobilePreviewOpen()">
+          <yank-icon name="search" />
+          <input
+            #searchInput
+            id="search-snippets-input"
+            type="search"
+            placeholder="Search"
+            aria-label="Search saved"
+            [value]="query()"
+            (input)="onSearchInput($event)" />
+        </div>
+        <yank-tabs slot-tabs class="tabs-top" />
+      </yank-topbar>
+      @if (!mobilePreviewOpen()) {
+        <yank-tabs class="tabs-row" />
+      }
 
-      <h1 class="sr-only">Libraries</h1>
+      <h1 class="sr-only">Saved</h1>
       <div class="split" [class.mobile-preview-open]="mobilePreviewOpen()">
-        <aside class="list-pane" aria-label="Shared snippet libraries">
-          <div class="search-wrap">
-            <div class="search-box">
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="var(--secondary)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="7" cy="7" r="4" />
-                <path d="m10 10 3.5 3.5" />
-              </svg>
-              <input
-                #searchInput
-                id="search-snippets-input"
-                type="search"
-                placeholder="Search snippets"
-                aria-label="Search snippets"
-                [value]="query()"
-                (input)="onSearchInput($event)" />
-              @if (!query()) {
-                <span class="kbd">/</span>
-              }
-            </div>
-          </div>
-
+        <aside class="list-pane" aria-label="Saved">
           <div
             #snippetList
             class="clip-scroll"
             role="listbox"
-            aria-label="Library snippets"
+            aria-label="Saved items"
             (keydown)="onListKeydown($event)">
-            @if (store.loading() && store.libraries().length === 0) {
-              <div class="list-state" role="status">
-                <span class="spinner" aria-hidden="true"></span>
-                <span>Loading libraries…</span>
-              </div>
-            } @else if (store.error(); as err) {
+            @if (store.error(); as err) {
               <div class="list-state list-state-column" role="alert">
                 <p class="error-text">{{ err }}</p>
                 <button type="button" class="btn compact" (click)="store.refresh()">Retry</button>
               </div>
-            } @else if (filteredLibraries().length === 0) {
-              <div class="empty-row">
-                @if (query().trim()) {
-                  <p class="empty-list-title">No snippets matching “{{ query().trim() }}”</p>
-                } @else {
-                  <p class="empty-list-title">No shared snippet libraries</p>
-                  <p class="empty-note">Libraries shared with your account appear here.</p>
-                }
+            }
+            @if (clips.syncError(); as err) {
+              <div class="list-state list-state-column" role="alert">
+                <p class="error-text">{{ err }}</p>
               </div>
-            } @else {
-              @for (library of filteredLibraries(); track library.id; let idx = $index) {
-                @if (idx > 0) {
-                  <div class="group-sep" role="separator"></div>
-                }
-                <p class="section-label">{{ library.name }}</p>
-                @if (library.updatesUnverified) {
-                  <p class="library-closure" role="status">Library updates couldn’t be verified.</p>
-                }
-                @if (library.closed) {
-                  <p class="library-closure">
-                    {{ libraryClosureNotice(library.closesAt) }}
-                  </p>
-                }
-                @if (library.snippets.length === 0 && !library.updatesUnverified) {
-                  <div class="empty-row">No snippets</div>
+            }
+            @if (sections().length === 0) {
+              @if (!store.error() && !clips.syncError()) {
+                @if (!clips.initialSyncDone() || store.loading()) {
+                  <div class="list-state" role="status">
+                    <span class="spinner" aria-hidden="true"></span>
+                    <span>Loading saved items…</span>
+                  </div>
                 } @else {
-                  @for (snippet of library.snippets; track snippet.id) {
+                  <div class="empty-row">
+                    @if (query().trim()) {
+                      <p class="empty-list-title">Nothing saved matching “{{ query().trim() }}”</p>
+                    } @else {
+                      <p class="empty-list-title">Nothing saved yet</p>
+                      <p class="empty-note">Items saved on your devices and shared with you appear here.</p>
+                    }
+                  </div>
+                }
+              }
+            }
+            @for (section of sections(); track section.key) {
+              <p class="section-label">{{ section.name }}</p>
+              @if (section.unverified) {
+                <p class="library-closure" role="status">Library updates couldn’t be verified.</p>
+              }
+              @if (section.closure) {
+                <p class="library-closure">{{ section.closure }}</p>
+              }
+              @if (section.rows.length === 0 && !section.unverified) {
+                <div class="empty-row">No saved items</div>
+              } @else {
+                @for (row of section.rows; track row.key) {
+                  <div class="clip-line" role="presentation" [class.selected]="selectedKey() === row.key">
                     <button
                       type="button"
                       class="clip-row"
                       role="option"
-                      [attr.data-snippet-key]="snippetKey(snippet)"
-                      [attr.tabindex]="selectedSnippet() && snippetKey(selectedSnippet()!) === snippetKey(snippet) ? 0 : -1"
-                      [class.selected]="selectedKey() === snippetKey(snippet)"
-                      [attr.aria-selected]="selectedKey() === snippetKey(snippet)"
-                      (click)="selectSnippet(snippet, true)">
-                      <span class="clip-body">
-                        <span class="clip-title">{{ snippet.name }}</span>
-                        @if (snippet.keyword) {
-                          <span class="clip-sub">{{ snippet.keyword }}</span>
-                        }
+                      [attr.data-snippet-key]="row.key"
+                      [attr.tabindex]="selectedRow()?.key === row.key ? 0 : -1"
+                      [attr.aria-selected]="selectedKey() === row.key"
+                      (click)="selectRow(row, true)">
+                      <span class="clip-glyph" aria-hidden="true">
+                        <yank-icon [name]="row.kind === 'link' ? 'link' : 'text'" />
                       </span>
-                      @if (snippet.keyword) {
-                        <span class="clip-meta">{{ snippet.keyword }}</span>
+                      <span class="clip-title">{{ row.name }}</span>
+                      @if (row.keyword) {
+                        <span class="clip-meta mono">{{ row.keyword }}</span>
                       }
-                      <svg class="clip-chevron" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="m6 4 4 4-4 4" />
-                      </svg>
                     </button>
-                  }
+                  </div>
                 }
               }
             }
           </div>
         </aside>
 
-        <main class="preview-pane" aria-label="Snippet preview">
-          @if (selectedSnippet(); as snippet) {
+        <main class="preview-pane" aria-label="Saved preview">
+          @if (selectedRow(); as row) {
             <div class="preview-head">
-              <div class="preview-title-block">
-                <h2 #previewHeading tabindex="-1">{{ snippet.name }}</h2>
-                <p class="preview-source">
-                  {{ snippet.libraryName }}@if (snippet.keyword) { · {{ snippet.keyword }} }
-                </p>
-              </div>
+              <p class="preview-source">
+                {{ row.sectionName }}@if (row.keyword) { · {{ row.keyword }} }
+              </p>
+              <h2 #previewHeading tabindex="-1">{{ row.name }}</h2>
               <div class="actions">
-                <button type="button" class="btn primary" (click)="copySnippet(snippet)">
-                  {{ copiedKey() === snippetKey(snippet) ? 'Copied' : 'Copy' }}
+                <button type="button" class="btn primary" (click)="copyRow(row)">
+                  <yank-icon name="copy" />
+                  {{ copiedKey() === row.key ? 'Copied' : 'Copy' }}
                 </button>
               </div>
             </div>
@@ -150,12 +166,12 @@ const millisecondsPerSecond = 1000;
             }
 
             <div class="preview-content">
-              <p class="preview-text">{{ snippet.text }}</p>
+              <p class="preview-text">{{ row.text }}</p>
             </div>
 
             <div class="mobile-actions">
-              <button type="button" class="btn primary" (click)="copySnippet(snippet)">
-                {{ copiedKey() === snippetKey(snippet) ? 'Copied' : 'Copy' }}
+              <button type="button" class="btn primary" (click)="copyRow(row)">
+                {{ copiedKey() === row.key ? 'Copied' : 'Copy' }}
               </button>
             </div>
           }
@@ -166,9 +182,10 @@ const millisecondsPerSecond = 1000;
     </div>
   `,
 })
-export class LibrariesComponent implements OnInit {
+export class SavedComponent implements OnInit {
   private readonly auth = inject(AuthService);
   private readonly clipboard = inject(ClipboardService);
+  readonly clips = inject(ClipStoreService);
   readonly store = inject(LibraryStoreService);
 
   @ViewChild('searchInput') private searchInput?: ElementRef<HTMLInputElement>;
@@ -185,45 +202,74 @@ export class LibrariesComponent implements OnInit {
   private pushedMobileHistory = false;
   private mobileOriginKey: string | null = null;
 
-  readonly filteredLibraries = computed<readonly LoadedLibrary[]>(() => {
+  private readonly ownRows = computed<readonly SavedRow[]>(() =>
+    this.clips.savedItems().map((item) => ({
+      key: `own:${item.id}`,
+      kind: item.kind,
+      name: item.name,
+      keyword: item.keyword,
+      text: item.content,
+      sectionName: item.group ?? UNGROUPED_NAME,
+    }))
+  );
+
+  readonly sections = computed<readonly SavedSection[]>(() => {
     const q = this.query().trim().toLowerCase();
-    const all = this.store.libraries();
-    if (!q) {
-      return all;
+    const matches = (row: SavedRow): boolean =>
+      !q ||
+      row.name.toLowerCase().includes(q) ||
+      (row.keyword?.toLowerCase().includes(q) ?? false) ||
+      row.text.toLowerCase().includes(q);
+    const result: SavedSection[] = [];
+    const byGroup = new Map<string, SavedRow[]>();
+    for (const row of this.ownRows()) {
+      if (!matches(row)) {
+        continue;
+      }
+      const rows = byGroup.get(row.sectionName);
+      if (rows) {
+        rows.push(row);
+      } else {
+        byGroup.set(row.sectionName, [row]);
+      }
     }
-    const result: LoadedLibrary[] = [];
-    for (const lib of all) {
+    for (const [name, rows] of byGroup) {
+      result.push({ key: `own:${name}`, name, unverified: false, closure: null, rows });
+    }
+    for (const lib of this.store.libraries()) {
       const libMatch = lib.name.toLowerCase().includes(q);
-      const matching = libMatch
-        ? lib.snippets
-        : lib.snippets.filter(
-            (sn) =>
-              sn.name.toLowerCase().includes(q) ||
-              (sn.keyword?.toLowerCase().includes(q) ?? false) ||
-              sn.text.toLowerCase().includes(q)
-          );
-      if (matching.length > 0 || (libMatch && lib.updatesUnverified)) {
-        result.push({ ...lib, snippets: matching });
+      const rows = lib.snippets
+        .map<SavedRow>((sn) => ({
+          key: `${sn.libraryId}:${sn.id}`,
+          kind: 'text',
+          name: sn.name,
+          keyword: sn.keyword,
+          text: sn.text,
+          sectionName: lib.name,
+        }))
+        .filter((row) => libMatch || matches(row));
+      if (rows.length > 0 || (libMatch && lib.updatesUnverified) || !q) {
+        result.push({
+          key: `lib:${lib.id}`,
+          name: lib.name,
+          unverified: lib.updatesUnverified,
+          closure: lib.closed ? this.libraryClosureNotice(lib.closesAt) : null,
+          rows,
+        });
       }
     }
     return result;
   });
 
-  readonly flatSnippets = computed<readonly LibrarySnippetItem[]>(() => {
-    const items: LibrarySnippetItem[] = [];
-    for (const lib of this.filteredLibraries()) {
-      items.push(...lib.snippets);
-    }
-    return items;
-  });
+  readonly flatRows = computed<readonly SavedRow[]>(() => this.sections().flatMap((section) => section.rows));
 
-  readonly selectedSnippet = computed<LibrarySnippetItem | null>(() => {
-    const list = this.flatSnippets();
+  readonly selectedRow = computed<SavedRow | null>(() => {
+    const list = this.flatRows();
     if (list.length === 0) {
       return null;
     }
     const key = this.selectedKey();
-    return list.find((item) => this.snippetKey(item) === key) ?? list[0];
+    return list.find((item) => item.key === key) ?? list[0];
   });
 
   constructor() {
@@ -242,13 +288,13 @@ export class LibrariesComponent implements OnInit {
     });
 
     effect(() => {
-      const list = this.flatSnippets();
+      const list = this.flatRows();
       const current = untracked(() => this.selectedKey());
       if (list.length === 0) {
         this.selectedKey.set(null);
         this.mobilePreviewOpen.set(false);
-      } else if (!current || !list.some((item) => this.snippetKey(item) === current)) {
-        this.selectedKey.set(this.snippetKey(list[0]));
+      } else if (!current || !list.some((item) => item.key === current)) {
+        this.selectedKey.set(list[0].key);
       }
     });
 
@@ -273,10 +319,6 @@ export class LibrariesComponent implements OnInit {
     }
   }
 
-  snippetKey(snippet: LibrarySnippetItem): string {
-    return `${snippet.libraryId}:${snippet.id}`;
-  }
-
   libraryClosureNotice(closesAt: number | null): string {
     if (typeof closesAt !== 'number' || !Number.isFinite(closesAt) || closesAt <= 0) {
       return 'This library is closed.';
@@ -293,8 +335,8 @@ export class LibrariesComponent implements OnInit {
     this.query.set((event.target as HTMLInputElement).value);
   }
 
-  selectSnippet(snippet: LibrarySnippetItem, openMobile = false): void {
-    const key = this.snippetKey(snippet);
+  selectRow(row: SavedRow, openMobile = false): void {
+    const key = row.key;
     this.selectedKey.set(key);
     if (openMobile && window.innerWidth < 768) {
       this.mobileOriginKey = key;
@@ -322,10 +364,10 @@ export class LibrariesComponent implements OnInit {
     this.restoreOriginRowFocus();
   }
 
-  async copySnippet(snippet: LibrarySnippetItem): Promise<void> {
-    const key = this.snippetKey(snippet);
+  async copyRow(row: SavedRow): Promise<void> {
+    const key = row.key;
     this.copyError.set(null);
-    const result = await this.clipboard.copyText(snippet.text);
+    const result = await this.clipboard.copyText(row.text);
     if (result.ok) {
       this.copiedKey.set(key);
       this.announcement.set('Copied');
@@ -341,11 +383,11 @@ export class LibrariesComponent implements OnInit {
   }
 
   onListKeydown(event: KeyboardEvent): void {
-    const list = this.flatSnippets();
+    const list = this.flatRows();
     if (list.length === 0) {
       return;
     }
-    const currentIdx = list.findIndex((item) => this.snippetKey(item) === this.selectedKey());
+    const currentIdx = list.findIndex((item) => item.key === this.selectedKey());
     let nextIdx = -1;
     if (event.key === 'ArrowDown') {
       nextIdx = Math.min(list.length - 1, currentIdx + 1);
@@ -361,9 +403,8 @@ export class LibrariesComponent implements OnInit {
     }
     event.preventDefault();
     const next = list[nextIdx];
-    const nextKey = this.snippetKey(next);
-    this.selectedKey.set(nextKey);
-    this.focusSnippetRow(nextKey);
+    this.selectedKey.set(next.key);
+    this.focusRow(next.key);
   }
 
   @HostListener('document:keydown', ['$event'])
@@ -391,15 +432,15 @@ export class LibrariesComponent implements OnInit {
       !event.shiftKey &&
       !target?.closest('button, a, [role="button"], [role="menuitem"], summary')
     ) {
-      const snippet = this.selectedSnippet();
-      if (snippet) {
+      const row = this.selectedRow();
+      if (row) {
         event.preventDefault();
-        void this.copySnippet(snippet);
+        void this.copyRow(row);
       }
     }
   }
 
-  private focusSnippetRow(key: string): void {
+  private focusRow(key: string): void {
     const container = this.snippetList()?.nativeElement;
     if (!container) {
       return;
@@ -415,7 +456,7 @@ export class LibrariesComponent implements OnInit {
       return;
     }
     setTimeout(() => {
-      this.focusSnippetRow(key);
+      this.focusRow(key);
     }, 0);
   }
 }

@@ -110,9 +110,12 @@ public struct ClipboardItem: Identifiable, Codable, Hashable, Sendable {
     public var deletedAt: Date?
     /// Device identifier that last authored this record.
     public var deviceOrigin: String
+    /// Name of the device that captured the clip, as the person sees it in Devices. `nil` when the
+    /// capturing build did not record one; readers then look the name up from `deviceOrigin`.
+    public var deviceName: String?
 
     /// Creates a clip; omitted arguments take the defaults shown, with a fresh `id` and the current time as `timestamp`.
-    public init(id: UUID = UUID(), type: ClipboardItemType, timestamp: Date = Date(), sourceApp: String? = nil, textContent: String? = nil, textFilename: String? = nil, imageFilename: String? = nil, richFilename: String? = nil, hasRichContent: Bool = false, isPinned: Bool = false, isBookmarked: Bool = false, tags: [String] = [], ocrText: String? = nil, isTruncated: Bool = false, originalSizeBytes: Int? = nil, searchIndex: String? = nil, aiTags: [String] = [], aiTitle: String? = nil, aiEnrichedAt: Date? = nil, modifiedAt: Date? = nil, deletedAt: Date? = nil, deviceOrigin: String = "", annotationClocks: AnnotationClocks? = nil) {
+    public init(id: UUID = UUID(), type: ClipboardItemType, timestamp: Date = Date(), sourceApp: String? = nil, textContent: String? = nil, textFilename: String? = nil, imageFilename: String? = nil, richFilename: String? = nil, hasRichContent: Bool = false, isPinned: Bool = false, isBookmarked: Bool = false, tags: [String] = [], ocrText: String? = nil, isTruncated: Bool = false, originalSizeBytes: Int? = nil, searchIndex: String? = nil, aiTags: [String] = [], aiTitle: String? = nil, aiEnrichedAt: Date? = nil, modifiedAt: Date? = nil, deletedAt: Date? = nil, deviceOrigin: String = "", annotationClocks: AnnotationClocks? = nil, deviceName: String? = nil) {
         self.id = id
         self.type = type
         self.timestamp = timestamp
@@ -135,13 +138,14 @@ public struct ClipboardItem: Identifiable, Codable, Hashable, Sendable {
         self.modifiedAt = modifiedAt ?? timestamp
         self.deletedAt = deletedAt
         self.deviceOrigin = deviceOrigin
+        self.deviceName = deviceName
         self.annotationClocks = annotationClocks
     }
 
     enum CodingKeys: String, CodingKey {
         case id, type, timestamp, sourceApp, textContent, textFilename, imageFilename, richFilename
         case isPinned, isBookmarked, tags, ocrText, isTruncated, originalSizeBytes, searchIndex
-        case modifiedAt, deletedAt, deviceOrigin
+        case modifiedAt, deletedAt, deviceOrigin, deviceName
         case hasRichContent
         case aiTags, aiTitle, aiEnrichedAt
         case annotationClocks
@@ -168,6 +172,7 @@ public struct ClipboardItem: Identifiable, Codable, Hashable, Sendable {
         self.modifiedAt = try container.decodeIfPresent(Date.self, forKey: .modifiedAt) ?? self.timestamp
         self.deletedAt = try container.decodeIfPresent(Date.self, forKey: .deletedAt)
         self.deviceOrigin = try container.decodeIfPresent(String.self, forKey: .deviceOrigin) ?? ""
+        self.deviceName = try container.decodeIfPresent(String.self, forKey: .deviceName)
         self.hasRichContent = try container.decodeIfPresent(Bool.self, forKey: .hasRichContent) ?? false
         self.aiTags = try container.decodeIfPresent([String].self, forKey: .aiTags) ?? []
         self.aiTitle = try container.decodeIfPresent(String.self, forKey: .aiTitle)
@@ -196,6 +201,7 @@ public struct ClipboardItem: Identifiable, Codable, Hashable, Sendable {
         try container.encode(modifiedAt, forKey: .modifiedAt)
         try container.encodeIfPresent(deletedAt, forKey: .deletedAt)
         try container.encode(deviceOrigin, forKey: .deviceOrigin)
+        try container.encodeIfPresent(deviceName, forKey: .deviceName)
         try container.encode(hasRichContent, forKey: .hasRichContent)
         try container.encode(aiTags, forKey: .aiTags)
         try container.encodeIfPresent(aiTitle, forKey: .aiTitle)
@@ -402,6 +408,7 @@ public struct ClipboardItem: Identifiable, Codable, Hashable, Sendable {
             && modifiedAt == other.modifiedAt
             && deletedAt == other.deletedAt
             && deviceOrigin == other.deviceOrigin
+            && deviceName == other.deviceName
             && annotationClocks == other.annotationClocks
     }
 }

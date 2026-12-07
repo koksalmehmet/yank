@@ -31,7 +31,6 @@ import java.time.ZoneId
 enum class ClipKind { TEXT, LINK, COLOR, CODE, IMAGE }
 
 enum class ClipTimeGroup(val title: String) {
-    PINNED("Pinned"),
     TODAY("Today"),
     YESTERDAY("Yesterday"),
     EARLIER("Earlier"),
@@ -503,25 +502,13 @@ class ClipRepository(
     private fun isProtected(clip: ClipEntity): Boolean =
         clip.isPinned || clip.isBookmarked || hasTags(clip)
 
-    private suspend fun unprotectedLiveClipsNewestFirst(): List<ClipEntity> =
-        clipDao.getUnprotectedLiveClipsNewestFirst().filterNot(::isProtected)
-
     suspend fun countClipsOlderThan(retention: RetentionPeriod): Int = withContext(Dispatchers.IO) {
         if (retention.days <= 0) return@withContext 0
         val cutoffMs = System.currentTimeMillis() - retention.days.toLong() * MILLIS_PER_DAY
         clipDao.getClipsOlderThan(cutoffMs).count { !isProtected(it) }
     }
 
-    suspend fun countClipsExceedingLimit(limit: HistoryClipLimit): Int = withContext(Dispatchers.IO) {
-        if (limit.count <= 0) return@withContext 0
-        val unprotectedCount = unprotectedLiveClipsNewestFirst().size
-        (unprotectedCount - limit.count).coerceAtLeast(0)
-    }
-
-    suspend fun pruneHistory(
-        retention: RetentionPeriod,
-        historyLimit: HistoryClipLimit? = null,
-    ): Boolean = withContext(Dispatchers.IO) {
+    suspend fun pruneHistory(retention: RetentionPeriod): Boolean = withContext(Dispatchers.IO) {
         val filesToDelete = try {
             database.withTransaction {
                 val candidateImages = linkedSetOf<String>()
@@ -530,14 +517,6 @@ class ClipRepository(
                     val cutoffMs = System.currentTimeMillis() - retention.days.toLong() * MILLIS_PER_DAY
                     val expired = clipDao.getClipsOlderThan(cutoffMs).filterNot(::isProtected)
                     for (clip in expired) {
-                        clip.imageFilename?.let(candidateImages::add)
-                        clip.textFilename?.let(candidateTexts::add)
-                        clipDao.deleteById(clip.id)
-                    }
-                }
-                if (historyLimit != null && historyLimit.count > 0) {
-                    val overflow = unprotectedLiveClipsNewestFirst().drop(historyLimit.count)
-                    for (clip in overflow) {
                         clip.imageFilename?.let(candidateImages::add)
                         clip.textFilename?.let(candidateTexts::add)
                         clipDao.deleteById(clip.id)
@@ -609,20 +588,14 @@ class ClipRepository(
             }
         }
 
-        fun subtitleFor(clip: ClipEntity, nowMs: Long = System.currentTimeMillis()): String {
+        /** Row meta from the boards: "MacBook Pro · 5m" for a clip from another device, "2m" for this one. */
+        fun metaFor(clip: ClipEntity, thisDeviceName: String, nowMs: Long = System.currentTimeMillis()): String {
             val age = compactAge(clip.timestampMs, nowMs)
-            val source = clip.sourceApp?.takeIf { it.isNotBlank() }
-            return if (clip.isPinned && source != null) {
-                source
-            } else if (source != null) {
-                "$source · $age"
-            } else {
-                age
-            }
+            val origin = clip.deviceOrigin.takeIf { it.isNotBlank() && it != thisDeviceName }
+            return if (origin != null) "$origin · $age" else age
         }
 
         fun timeGroupFor(clip: ClipEntity, zone: ZoneId = ZoneId.systemDefault()): ClipTimeGroup {
-            if (clip.isPinned) return ClipTimeGroup.PINNED
             val today = LocalDate.now(zone)
             val clipDate = Instant.ofEpochMilli(clip.timestampMs).atZone(zone).toLocalDate()
             return when {
