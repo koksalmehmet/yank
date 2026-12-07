@@ -1639,14 +1639,8 @@ internal sealed partial class Host
             return;
         }
 
-        if (string.IsNullOrWhiteSpace(WebClientAddress))
-        {
-            ShowHud("Set a web client address in Sync settings before sharing links.", undo: false);
-            return;
-        }
-
         var engine = _engine;
-        var webClient = WebClientAddress;
+        var webClient = string.IsNullOrWhiteSpace(WebClientAddress) ? Server : WebClientAddress;
         var lockGeneration = Lock.LockGeneration;
         _shareCts ??= new CancellationTokenSource();
         var linked = _syncCts is not null
@@ -1678,7 +1672,7 @@ internal sealed partial class Host
                     }
 
                     CopyText(created.Link, excludeFromHistory: true);
-                    ShowHud("Link copied.", undo: false);
+                    ShowHud($"Link copied · opens once, expires {DateTime.Now.Add(lifetime).ToString("d MMM", CultureInfo.CurrentCulture)}", undo: false);
                 });
             }
             catch (OperationCanceledException)

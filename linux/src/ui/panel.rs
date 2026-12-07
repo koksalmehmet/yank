@@ -409,9 +409,14 @@ impl PanelWindow {
             hints.push(Some(hint));
         }
 
-        let nothing_saved = results.is_empty() && trimmed.is_empty();
-        self.empty_label.set_visible(nothing_saved);
-        self.scrolled.set_visible(!nothing_saved);
+        let nothing_shown = results.is_empty();
+        self.empty_label.set_text(&if trimmed.is_empty() {
+            EMPTY_MESSAGE.to_string()
+        } else {
+            format!("No clips match “{trimmed}”.")
+        });
+        self.empty_label.set_visible(nothing_shown);
+        self.scrolled.set_visible(!nothing_shown);
         *self.items.borrow_mut() = results;
         *self.row_to_item.borrow_mut() = row_map;
         *self.row_hints.borrow_mut() = hints;
