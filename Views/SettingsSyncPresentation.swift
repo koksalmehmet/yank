@@ -170,8 +170,8 @@ extension YankSyncSettings {
             state.removingDevice = nil
             guard let mustPairAgain else { return }
             let message = mustPairAgain.isEmpty
-                ? "\(device.name) removed"
-                : "\(device.name) removed · \(ListFormatter.localizedString(byJoining: mustPairAgain)) will need to pair again"
+                ? "\(device.name) removed."
+                : "\(device.name) removed. \(ListFormatter.localizedString(byJoining: mustPairAgain)) will need to pair again."
             state.hud.show(.init(message: message), on: NSApp.keyWindow?.screen)
         }
     }
