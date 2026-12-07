@@ -256,7 +256,7 @@ class SyncEngine(
     /**
      * Removes one device and changes the account key, so the removed device cannot sign in again. The other
      * devices keep working and collect the new key at their next sync. Returns the names of devices that could
-     * not take the new key and must pair again. The recovery key stays the same.
+     * not take the new key and must pair again. An account without a recovery key gets one, which waits for the person in the state.
      */
     suspend fun removeDevice(deviceId: String): List<String> = syncMutex.withLock {
         val started = vault.beginAccountWork() ?: throw IllegalStateException("Sync is not connected.")
@@ -269,7 +269,8 @@ class SyncEngine(
                 throw IllegalStateException(removalFailureMessage(error), error)
             }
             val changed = vault.loadConfig() ?: throw IllegalStateException("Sync is not connected.")
-            _state.value = _state.value.withListing(loadDeviceEntries(changed))
+            _state.value = _state.value.copy(pendingRecoveryKey = pendingRecoveryText(changed))
+                .withListing(loadDeviceEntries(changed))
             toPairAgain
         }
     }
@@ -304,7 +305,6 @@ class SyncEngine(
         "epoch-mismatch" -> "Another device changed the account key at the same time. Try again."
         "devices-mismatch" -> "The device list changed while Yank was working. Try again."
         "current-device" -> "This device cannot remove itself."
-        "recovery-required" -> "Set up a separate recovery key before removing a device."
         else -> syncFailureMessage(error)
     }
 

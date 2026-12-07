@@ -348,6 +348,7 @@ fun DevicesScreen(
                 val lines = listOfNotNull(
                     "It stops syncing. Yank changes the account key, and your other devices keep working.",
                     pairAgain.takeIf { it.isNotEmpty() }?.let { "${it.joinToString { entry -> entry.name }} will need to pair again." },
+                    "Yank also makes your recovery key. Save it when it appears.".takeIf { syncState.recovery?.separate == false },
                 )
                 Text(lines.joinToString("\n\n"))
             },
