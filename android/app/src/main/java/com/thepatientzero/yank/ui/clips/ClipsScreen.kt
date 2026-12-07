@@ -361,11 +361,15 @@ fun ClipsScreen(
         scope.launch {
             try {
                 val link = syncEngine.createShareLink(clip, shouldContinue = isAuthorized)
-                if (!isAuthorized()) return@launch
+                if (!isAuthorized()) {
+                    syncEngine.deleteShareLink(link)
+                    return@launch
+                }
                 if (ClipboardCapture.copyPlainText(context, repository, link.url)) {
                     performYankHaptic(view, YankHaptic.CONFIRM)
                     showToast("Link copied · opens once, expires ${formatShortDate(link.expiresAtSeconds)}")
                 } else {
+                    syncEngine.deleteShareLink(link)
                     performYankHaptic(view, YankHaptic.REJECT)
                     showToast("Could not copy the link", isError = true)
                 }
