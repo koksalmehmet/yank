@@ -541,100 +541,6 @@ struct SyncCopyRow: View {
     }
 }
 
-struct SyncNewTokenSheet: View {
-    let serverAddress: String
-    let create: (String, SyncInboxTokenKind) async -> SyncIssuedInboxToken?
-    let close: () -> Void
-
-    @FocusState private var nameFocused: Bool
-    @State private var name = ""
-    @State private var kind: SyncInboxTokenKind = .webhook
-    @State private var creating = false
-    @State private var created: SyncIssuedInboxToken?
-
-    private var sendKeyHelp: String {
-        switch kind {
-        case .webhook: "Use with yank-send to encrypt and send text from webhooks or scripts."
-        case .agent: "Use with yank-send mcp so an agent can encrypt and send text to your clipboard."
-        case .email: ""
-        }
-    }
-
-    var body: some View {
-        if let created {
-            if let sendKey = created.sendKey {
-                SyncSheet(title: "Send key created") {
-                    Text("Shown once. Save it before closing.")
-                        .foregroundStyle(.secondary)
-                    SyncCopyRow(label: "Send key", value: sendKey)
-                    Text(sendKeyHelp)
-                        .font(.system(size: TypeScale.caption))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    HStack {
-                        Spacer()
-                        Button("Done", action: close)
-                            .keyboardShortcut(.defaultAction)
-                    }
-                }
-            } else {
-                SyncSheet(title: "Token created") {
-                    Text("Shown once. Save it before closing.")
-                        .foregroundStyle(.secondary)
-                    SyncCopyRow(label: "Token", value: created.token)
-                    SyncCopyRow(label: "Email address", value: "\(serverAddress)/v1/inbox/email", primary: false)
-                    HStack {
-                        Spacer()
-                        Button("Done", action: close)
-                            .keyboardShortcut(.defaultAction)
-                    }
-                }
-            }
-        } else {
-            SyncSheet(title: "New token") {
-                LabeledContent("Name") {
-                    TextField("Name", text: $name)
-                        .labelsHidden()
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 240)
-                        .focused($nameFocused)
-                        .onSubmit(submit)
-                }
-                LabeledContent("Type") {
-                    Picker("Type", selection: $kind) {
-                        ForEach(SyncInboxTokenKind.allCases, id: \.self) { Text($0.label).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(width: 240)
-                }
-                HStack {
-                    Spacer()
-                    Button("Cancel", action: close)
-                        .keyboardShortcut(.cancelAction)
-                        .disabled(creating)
-                    Button(creating ? "Creating…" : "Create", action: submit)
-                        .buttonStyle(.borderedProminent)
-                        .keyboardShortcut(.defaultAction)
-                        .disabled(creating || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-            .onAppear { nameFocused = true }
-        }
-    }
-
-    private func submit() {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !creating else { return }
-        creating = true
-        Task {
-            let result = await create(trimmed, kind)
-            creating = false
-            if let result { created = result }
-        }
-    }
-}
-
 struct SyncNewLibrarySheet: View {
     let create: (String) async -> Bool
     let close: () -> Void
@@ -644,7 +550,7 @@ struct SyncNewLibrarySheet: View {
     @State private var creating = false
 
     var body: some View {
-        SyncSheet(title: "New library") {
+        SyncSheet(title: "New group") {
             LabeledContent("Name") {
                 TextField("Name", text: $name)
                     .labelsHidden()
@@ -696,7 +602,7 @@ struct SyncJoinLibrarySheet: View {
     }
 
     var body: some View {
-        SyncSheet(title: "Join library") {
+        SyncSheet(title: "Join group") {
             LabeledContent("Invite link") {
                 TextField("Invite link", text: $link)
                     .labelsHidden()
