@@ -76,9 +76,8 @@ import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
-import com.thepatientzero.yank.BuildConfig
-import com.thepatientzero.yank.sync.SyncCrypto
-import com.thepatientzero.yank.sync.SyncServerAddress
+import com.thepatientzero.yank.sync.SyncLink
+import com.thepatientzero.yank.sync.SyncLinks
 import com.thepatientzero.yank.ui.components.YankToast
 import com.thepatientzero.yank.ui.theme.LocalYankColors
 import com.thepatientzero.yank.ui.theme.YankControlTarget
@@ -87,35 +86,6 @@ import com.thepatientzero.yank.ui.theme.YankSpace
 import com.thepatientzero.yank.ui.theme.YankType
 import kotlinx.coroutines.delay
 import java.util.concurrent.Executors
-
-data class ScannedPairingQr(
-    val serverAddress: String,
-    val pairingCode: String,
-)
-
-private const val PAIRING_LINK_PREFIX = "yank-pair:"
-
-/** The text the QR code and the copied link carry. */
-fun pairingLink(serverAddress: String, pairingCode: String): String =
-    "$PAIRING_LINK_PREFIX$serverAddress#${pairingCode.replace("-", "")}"
-
-fun parsePairingQrPayload(raw: String): ScannedPairingQr? {
-    if (!raw.startsWith(PAIRING_LINK_PREFIX)) return null
-    val rest = raw.removePrefix(PAIRING_LINK_PREFIX)
-    val hashIndex = rest.indexOf('#')
-    if (hashIndex <= 0 || hashIndex >= rest.lastIndex) return null
-    val rawAddress = rest.substring(0, hashIndex)
-    val rawCode = rest.substring(hashIndex + 1)
-    if (rawCode.any { it.isWhitespace() || it == '-' }) return null
-    return try {
-        val address = SyncServerAddress.parse(rawAddress, allowEmulatorHost = BuildConfig.DEBUG).canonical
-        val (commitment, capability) = SyncCrypto.decodePairingCode(rawCode)
-        ScannedPairingQr(address, SyncCrypto.encodePairingCode(commitment, capability))
-    } catch (error: Exception) {
-        Log.d(QR_SCANNER_TAG, "Rejected pairing QR payload: ${error.message}")
-        null
-    }
-}
 
 private const val QR_SCANNER_TAG = "YankQrScanner"
 private const val INVALID_CODE_CLEAR_MS = 2500L
@@ -134,7 +104,7 @@ private val TOP_BAR_HEIGHT = 52.dp
 @OptIn(ExperimentalGetImage::class)
 @Composable
 fun QrScannerScreen(
-    onScanned: (ScannedPairingQr) -> Unit,
+    onScanned: (SyncLink) -> Unit,
     onPasteLink: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -332,7 +302,7 @@ fun QrScannerScreen(
                                                 if (cameraState.disposed || delivered) return@addOnSuccessListener
                                                 for (barcode in barcodes) {
                                                     val raw = barcode.rawValue ?: continue
-                                                    val parsed = parsePairingQrPayload(raw)
+                                                    val parsed = SyncLinks.parse(raw)
                                                     if (parsed != null && !delivered) {
                                                         delivered = true
                                                         onScanned(parsed)
