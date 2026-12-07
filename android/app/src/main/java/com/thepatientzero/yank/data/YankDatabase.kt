@@ -136,12 +136,9 @@ interface SnippetDao {
     @Query("UPDATE snippets SET syncAccountId = :accountId, syncPosition = 0, dirty = 1 WHERE syncAccountId = ''")
     suspend fun adoptLocal(accountId: String)
 
-    /** Keeps the items of an account that never reached the server on this phone, as items of no account. */
-    @Query("UPDATE snippets SET syncAccountId = '', syncPosition = 0 WHERE syncAccountId = :accountId AND dirty = 1 AND deleted = 0")
-    suspend fun detachUnsyncedFromAccount(accountId: String)
-
-    @Query("DELETE FROM snippets WHERE syncAccountId = :accountId")
-    suspend fun deleteForAccount(accountId: String)
+    /** Keeps every item of an account on this phone as an item of no account; the next connection sends or matches it. */
+    @Query("UPDATE snippets SET syncAccountId = '', syncPosition = 0, dirty = 1 WHERE syncAccountId = :accountId")
+    suspend fun detachFromAccount(accountId: String)
 }
 
 @Dao
@@ -165,12 +162,9 @@ interface QuicklinkDao {
     @Query("UPDATE quicklinks SET syncAccountId = :accountId, syncPosition = 0, dirty = 1 WHERE syncAccountId = ''")
     suspend fun adoptLocal(accountId: String)
 
-    /** Keeps the items of an account that never reached the server on this phone, as items of no account. */
-    @Query("UPDATE quicklinks SET syncAccountId = '', syncPosition = 0 WHERE syncAccountId = :accountId AND dirty = 1 AND deleted = 0")
-    suspend fun detachUnsyncedFromAccount(accountId: String)
-
-    @Query("DELETE FROM quicklinks WHERE syncAccountId = :accountId")
-    suspend fun deleteForAccount(accountId: String)
+    /** Keeps every item of an account on this phone as an item of no account; the next connection sends or matches it. */
+    @Query("UPDATE quicklinks SET syncAccountId = '', syncPosition = 0, dirty = 1 WHERE syncAccountId = :accountId")
+    suspend fun detachFromAccount(accountId: String)
 }
 
 @Dao
