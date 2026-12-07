@@ -131,6 +131,8 @@ enum SyncUiMessage {
     },
     Devices {
         generation: u64,
+        /// The recovery generation when the list was asked for.
+        recovery_generation: u64,
         list: ServerDeviceList,
         info: ServerInfo,
     },
@@ -231,9 +233,9 @@ pub struct AppContext {
     pub sync_status: Rc<RefCell<String>>,
     server_devices: Rc<RefCell<Option<(ServerDeviceList, ServerInfo)>>>,
     unsaved_recovery: Rc<RefCell<Option<String>>>,
-    /// How many requests that set up or replace recovery data are in flight. While there is one, the keyring copy
-    /// of the recovery key made for it is not cleaned up.
-    recovery_requests: Arc<AtomicUsize>,
+    /// The requests that set up or replace recovery data. While one is in flight, or a device list was fetched
+    /// around one, the keyring copy of the recovery key made for it is not cleaned up.
+    recovery_requests: Arc<RecoveryActivity>,
     sync_generation: Arc<AtomicU64>,
     sync_worker: Rc<RefCell<Option<SyncWorkerHandle>>>,
     pairing_join_task: Rc<RefCell<Option<tokio::task::JoinHandle<()>>>>,
@@ -588,11 +590,12 @@ impl AppContext {
 
     /// Drops the unsaved recovery key when the server holds the recovery data of another key, which another
     /// device set up first: the key here is useless, so it is never shown for saving.
-    fn drop_unsaved_recovery_of_other_key(&self, list: &ServerDeviceList) {
+    /// A list that was fetched while a recovery request started or ended, or is still running, is not trusted.
+    fn drop_unsaved_recovery_of_other_key(&self, list: &ServerDeviceList, fetched_at: u64) {
         let Some(listed) = list.recovery_data.as_ref() else {
             return;
         };
-        if self.recovery_requests.load(Ordering::SeqCst) > 0 {
+        if self.recovery_requests.in_flight() || self.recovery_requests.generation() != fetched_at {
             return;
         }
         let unsaved = self.unsaved_recovery.borrow().clone();
@@ -1544,9 +1547,10 @@ impl AppContext {
         let wake = Arc::new(tokio::sync::Notify::new());
         let wake_worker = wake.clone();
         let active_gen = self.sync_generation.clone();
+        let recovery = self.recovery_requests.clone();
 
         let handle = self.runtime.spawn(async move {
-            run_sync_worker(session, db_path, tx, wake_worker, active_gen, generation).await;
+            run_sync_worker(session, db_path, tx, wake_worker, active_gen, recovery, generation).await;
         });
 
         *self.sync_worker.borrow_mut() = Some(SyncWorkerHandle { handle, wake });
@@ -1793,19 +1797,39 @@ async fn new_account_recovery_key(session: &SyncSession) -> String {
     }
 }
 
-/// Marks a request that sets up or replaces recovery data as in flight until it is dropped.
-struct RecoveryRequest(Arc<AtomicUsize>);
+/// The requests that set up or replace recovery data. The generation changes whenever one starts or ends, so a
+/// device list can tell that it was fetched around one.
+#[derive(Default)]
+struct RecoveryActivity {
+    open: AtomicUsize,
+    generation: AtomicU64,
+}
+
+impl RecoveryActivity {
+    fn in_flight(&self) -> bool {
+        self.open.load(Ordering::SeqCst) > 0
+    }
+
+    fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+}
+
+/// Marks one such request as in flight until it is dropped.
+struct RecoveryRequest(Arc<RecoveryActivity>);
 
 impl RecoveryRequest {
-    fn open(open: &Arc<AtomicUsize>) -> Self {
-        open.fetch_add(1, Ordering::SeqCst);
-        Self(open.clone())
+    fn open(activity: &Arc<RecoveryActivity>) -> Self {
+        activity.open.fetch_add(1, Ordering::SeqCst);
+        activity.generation.fetch_add(1, Ordering::SeqCst);
+        Self(activity.clone())
     }
 }
 
 impl Drop for RecoveryRequest {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        self.0.open.fetch_sub(1, Ordering::SeqCst);
+        self.0.generation.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -1980,6 +2004,7 @@ async fn run_sync_worker(
     tx: tokio::sync::mpsc::UnboundedSender<SyncUiMessage>,
     wake: Arc<tokio::sync::Notify>,
     active_gen: Arc<AtomicU64>,
+    recovery: Arc<RecoveryActivity>,
     my_gen: u64,
 ) {
     let scope = session.account_scope();
@@ -2344,10 +2369,12 @@ async fn run_sync_worker(
             .unwrap_or(0);
         let pending_issues = retry_count + inbox_issues + upload_errors;
 
+        let recovery_generation = recovery.generation();
         match session.list_devices().await {
             Ok(list) => {
                 let _ = tx.send(SyncUiMessage::Devices {
                     generation: my_gen,
+                    recovery_generation,
                     list,
                     info: session.server_info.clone(),
                 });
@@ -2473,7 +2500,7 @@ pub fn run_application() -> glib::ExitCode {
             sync_status: Rc::new(RefCell::new("Off".to_string())),
             server_devices: Rc::new(RefCell::new(None)),
             unsaved_recovery: Rc::new(RefCell::new(None)),
-            recovery_requests: Arc::new(AtomicUsize::new(0)),
+            recovery_requests: Arc::new(RecoveryActivity::default()),
             sync_generation: Arc::new(AtomicU64::new(0)),
             sync_worker: Rc::new(RefCell::new(None)),
             pairing_join_task: Rc::new(RefCell::new(None)),
@@ -2665,13 +2692,14 @@ pub fn run_application() -> glib::ExitCode {
                         }
                         SyncUiMessage::Devices {
                             generation,
+                            recovery_generation,
                             list,
                             info,
                         } => {
                             if generation != current_gen || !ctx_s.has_active_sync() {
                                 continue;
                             }
-                            ctx_s.drop_unsaved_recovery_of_other_key(&list);
+                            ctx_s.drop_unsaved_recovery_of_other_key(&list, recovery_generation);
                             *ctx_s.server_devices.borrow_mut() = Some((list, info));
                         }
                         SyncUiMessage::KeysChanged { generation, chain } => {
