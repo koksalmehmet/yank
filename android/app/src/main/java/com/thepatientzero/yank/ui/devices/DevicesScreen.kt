@@ -325,16 +325,22 @@ fun DevicesScreen(
         AlertDialog(
             onDismissRequest = { deviceToRemove = null },
             title = { Text("Remove ${device.name}?") },
-            text = { Text("It stops syncing. Your other devices keep working.") },
+            text = { Text("It stops syncing. Yank changes the account key, and your other devices keep working.") },
             confirmButton = {
                 TextButton(
                     onClick = {
                         deviceToRemove = null
                         scope.launch {
                             try {
-                                syncEngine.removeDevice(device.idHex)
+                                val pairAgain = syncEngine.removeDevice(device.idHex)
                                 performYankHaptic(view, YankHaptic.CONFIRM)
-                                showToast("${device.name} removed")
+                                showToast(
+                                    if (pairAgain.isEmpty()) {
+                                        "${device.name} removed"
+                                    } else {
+                                        "${device.name} removed. Pair ${pairAgain.joinToString()} again."
+                                    },
+                                )
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (error: Exception) {

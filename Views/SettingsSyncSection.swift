@@ -120,8 +120,8 @@ extension YankSyncSettings {
                             Button("Save it…") { state.deferredRecoveryKeyAccount = nil }
                                 .disabled(controller.recoveryKey == nil || busy)
                         } else {
-                            Button("Make a new one…") { state.showChangeAccountKey = true }
-                                .disabled(busy)
+                            Button("Make a new one…") { makeNewRecoveryKey(controller) }
+                                .disabled(busy || controller.recoveryKey != nil)
                         }
                     }
                     .buttonStyle(.bordered)
@@ -332,6 +332,12 @@ extension YankSyncSettings {
             state.pendingSyncRoute = nil
             if changed { finishRouteChange() } else { state.afterRoute = nil }
         }
+    }
+
+    /// The new key shows in the save sheet; the old one stops working as soon as it is made.
+    private func makeNewRecoveryKey(_ controller: ServerSyncController) {
+        state.deferredRecoveryKeyAccount = nil
+        Task { await controller.makeNewRecoveryKey() }
     }
 
     private func recoveryKeyStatus(_ controller: ServerSyncController) -> String {

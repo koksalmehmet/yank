@@ -69,7 +69,7 @@ extension YankSync {
         throws(SyncError) -> Data {
         guard key.count == Wire.seedSize, let number = UInt32(exactly: epoch) else { throw .invalidLength }
         let info = try keyWrapInfo(accountID: accountID, epoch: number, recipient: recipient, sender: sender.publicKey)
-        return try hpkeSeal(Wire.integer(number) + key, recipientPublicKey: recipient,
+        return try hpkeSeal(Wire.frame([Wire.integer(number), key]), recipientPublicKey: recipient,
                             senderPrivateKey: sender.privateKey, info: info, aad: info)
     }
 
@@ -79,10 +79,9 @@ extension YankSync {
         let info = try keyWrapInfo(accountID: accountID, epoch: number, recipient: recipient.publicKey, sender: sender)
         let plain = try hpkeOpen(wrapped, recipientPrivateKey: recipient.privateKey, senderPublicKey: sender,
                                  info: info, aad: info)
-        guard plain.count == MemoryLayout<UInt32>.size + Wire.seedSize,
-              Wire.readInteger(plain.prefix(MemoryLayout<UInt32>.size), as: UInt32.self) == number
-        else { throw .invalidPayload }
-        return Data(plain.dropFirst(MemoryLayout<UInt32>.size))
+        let fields = try Wire.fields(plain, sizes: MemoryLayout<UInt32>.size, Wire.seedSize)
+        guard Wire.readInteger(fields[0], as: UInt32.self) == number else { throw .invalidPayload }
+        return fields[1]
     }
 
     private func keyWrapInfo(accountID: Data, epoch: UInt32, recipient: Data, sender: Data) throws(SyncError) -> Data {
