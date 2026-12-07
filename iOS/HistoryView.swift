@@ -417,6 +417,15 @@ struct HistoryView: View {
                 Label("Share link", systemImage: "square.and.arrow.up")
             }
         }
+        if let text = item.snippetClipboardText, text.count <= Notice.maxTypedTextCharacters, let runtime = syncRuntime {
+            ForEach(runtime.serverSync?.computers ?? [], id: \.id) { computer in
+                Button {
+                    sendClip(text, to: computer, using: runtime)
+                } label: {
+                    Label("Send to \(computer.name.value)", systemImage: "arrow.up.forward.app")
+                }
+            }
+        }
         Divider()
         Button(role: .destructive) {
             stageDelete([item])
@@ -450,6 +459,16 @@ struct HistoryView: View {
             if pressedItemID == item.id {
                 withAnimation(IOSMotion.quick(reduceMotion)) { pressedItemID = nil }
             }
+        }
+    }
+
+    private func sendClip(_ text: String, to computer: SyncDeviceRecord, using runtime: IOSAppRuntime) {
+        if runtime.send(text, to: computer) {
+            IOSMotion.lightImpact(enabled: settings.hapticsEnabled)
+            showCapsule("Sent to \(computer.name.value)", symbol: "arrow.up.forward.app")
+        } else {
+            IOSMotion.warningFeedback(enabled: settings.hapticsEnabled)
+            showCapsule("Yank couldn’t send this.", symbol: "exclamationmark.triangle", isError: true)
         }
     }
 
