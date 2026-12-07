@@ -1456,11 +1456,13 @@ impl AppContext {
             self.toast_active_window("Connect to a sync server to share links");
             return;
         };
-        let web_client = self.settings.borrow().web_client_address.trim().to_string();
-        if web_client.is_empty() {
-            self.toast_active_window("Set a web client address in Devices settings before sharing links");
-            return;
-        }
+        let configured = self.settings.borrow().web_client_address.trim().to_string();
+        // Without an address from an invite link, the server is taken to serve the web client itself.
+        let web_client = if configured.is_empty() {
+            session.server_address().to_string()
+        } else {
+            configured
+        };
         let generation = self.sync_generation.load(Ordering::SeqCst);
         let tx = self.sync_ui_tx.clone();
         self.runtime.spawn(async move {
