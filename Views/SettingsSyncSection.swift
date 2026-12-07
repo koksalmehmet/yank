@@ -149,6 +149,7 @@ extension YankSyncSettings {
         .task(id: controller.accountStatus) {
             await controller.refreshInboxTokens()
         }
+        otherTokensSection(controller: controller, busy: busy)
         sharedLibrariesSection(controller: controller, busy: busy)
     }
 
@@ -377,6 +378,32 @@ extension YankSyncSettings {
     }
 
     // MARK: Pieces
+
+    /// Tokens made before the email switch stay listed so they can be revoked. Nothing shows when there are none.
+    @ViewBuilder
+    private func otherTokensSection(controller: ServerSyncController, busy: Bool) -> some View {
+        let tokens = controller.inboxTokens.filter { !EmailSwitch.owns($0) }
+        if !tokens.isEmpty {
+            Section {
+                ForEach(tokens) { token in
+                    syncRow {
+                        HStack(spacing: Space.md) {
+                            Text(token.name)
+                                .lineLimit(1)
+                            Spacer(minLength: Space.sm)
+                            Button("Revoke", role: .destructive) {
+                                Task { _ = await controller.deleteInboxToken(id: token.id) }
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(busy)
+                        }
+                    }
+                }
+            } header: {
+                Text("Other tokens").font(.system(size: TypeScale.caption, weight: .semibold))
+            }
+        }
+    }
 
     @ViewBuilder
     private func sharedLibrariesSection(controller: ServerSyncController, busy: Bool) -> some View {
