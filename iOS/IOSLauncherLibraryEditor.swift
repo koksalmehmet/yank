@@ -13,14 +13,14 @@ struct SavedDraft: Identifiable {
     var content: String
     private let group: String?
     private let initialKeyword: String
-    /// True when the text is already known, so the form does not ask for it.
-    let hasContent: Bool
+    /// True when the text comes from the clip being saved, so the form does not ask for it.
+    let fromClip: Bool
 
     init(content: String = "") {
         id = UUID()
         isNew = true
         self.content = content
-        hasContent = !content.isEmpty
+        fromClip = !content.isEmpty
         group = nil
         initialKeyword = ""
     }
@@ -32,8 +32,14 @@ struct SavedDraft: Identifiable {
         keyword = item.keyword ?? ""
         initialKeyword = keyword
         content = item.content
-        hasContent = true
+        fromClip = false
         group = item.group
+    }
+
+    /// The keyword as stored: without the ";" people type in front of it, as on every other platform.
+    var storedKeyword: String {
+        let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.hasPrefix(";") ? String(trimmed.dropFirst()) : trimmed
     }
 
     var hasRequiredFields: Bool {
@@ -42,13 +48,13 @@ struct SavedDraft: Identifiable {
 
     /// Only a keyword the person changed is checked, so an item that lost a keyword clash can still be edited.
     func validate(in library: LauncherLibrary) throws(LauncherLibraryError) {
-        guard keyword != initialKeyword else { return }
-        _ = try library.validatedKeyword(keyword, for: id)
+        guard storedKeyword != initialKeyword else { return }
+        _ = try library.validatedKeyword(storedKeyword, for: id)
     }
 
     func save(in library: inout LauncherLibrary, now: Date) throws(LauncherLibraryError) {
         try library.saveItem(
-            id: isNew ? nil : id, name: name, keyword: keyword, content: content, group: group, now: now
+            id: isNew ? nil : id, name: name, keyword: storedKeyword, content: content, group: group, now: now
         )
     }
 }
@@ -71,7 +77,7 @@ struct IOSLauncherLibraryEditor: View {
     private var validationMessage: String? {
         switch validationError {
         case .keywordInUse(let name):
-            "\(name) already uses \(draft.keyword.trimmingCharacters(in: .whitespacesAndNewlines))."
+            "\(name) already uses \(draft.storedKeyword)."
         case .keywordHasSpace:
             "A keyword cannot contain a space."
         default:
@@ -91,7 +97,7 @@ struct IOSLauncherLibraryEditor: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
             }
-            if !draft.hasContent {
+            if !draft.fromClip {
                 Section {
                     TextField("Text or link", text: $draft.content, axis: .vertical)
                         .textInputAutocapitalization(.never)

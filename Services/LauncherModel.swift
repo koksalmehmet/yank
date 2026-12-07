@@ -1487,21 +1487,33 @@ final class LauncherModel {
             Log.app.warning("Could not read the old prompts.")
             return
         }
-        var movedAll = true
-        if !prompts.isEmpty {
-            var updated = library
-            for prompt in prompts {
-                do {
-                    try updated.saveSnippet(id: prompt.id, name: prompt.title, keyword: nil, text: prompt.body, now: .now)
-                } catch {
-                    movedAll = false
-                    Log.app.warning("Could not move one old prompt into Saved.")
-                }
-            }
-            guard persistLibrary(updated) else { return }
+        guard !prompts.isEmpty else {
+            UserDefaults.standard.set(true, forKey: migratedKey)
+            return
         }
-        // A prompt that did not move is tried again at the next launch. The ones that did move keep their ids, so
-        // saving them again changes nothing.
+        // A retry must never overwrite an edit or bring back an item that was deleted, so a prompt is saved only if
+        // it never moved before. The ids that moved are kept apart from Saved, which can forget deleted items.
+        let movedKey = "yank.promptsMovedIDs"
+        var moved = Set(UserDefaults.standard.stringArray(forKey: movedKey) ?? [])
+        let inSaved = Set(library.allSnippets.map(\.id))
+        var movedAll = true
+        var updated = library
+        for prompt in prompts where !moved.contains(prompt.id.uuidString) {
+            if inSaved.contains(prompt.id) {
+                moved.insert(prompt.id.uuidString)
+                continue
+            }
+            do {
+                try updated.saveSnippet(id: prompt.id, name: prompt.title, keyword: nil, text: prompt.body, now: .now)
+                moved.insert(prompt.id.uuidString)
+            } catch {
+                movedAll = false
+                Log.app.warning("Could not move one old prompt into Saved.")
+            }
+        }
+        guard persistLibrary(updated) else { return }
+        UserDefaults.standard.set(Array(moved), forKey: movedKey)
+        // A prompt that did not move is tried again at the next launch.
         if movedAll { UserDefaults.standard.set(true, forKey: migratedKey) }
     }
 
