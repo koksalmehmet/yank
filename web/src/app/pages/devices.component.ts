@@ -22,7 +22,7 @@ import {
 import { AuthService } from '../services/auth.service';
 import { ClipStoreService } from '../services/clip-store.service';
 import { ClipboardService } from '../services/clipboard.service';
-import { KeyRotationService, RotationResult } from '../services/key-rotation.service';
+import { KeyRotationService, RECOVERY_REQUIRED_MESSAGE, RotationResult } from '../services/key-rotation.service';
 import { LibraryStoreService } from '../services/library-store.service';
 import { AccountKeys } from '../crypto/protocol';
 import { composeSendKey } from '../services/send-key';
@@ -79,6 +79,9 @@ function removalMessage(name: string, result: RotationResult): string {
                 <button type="button" class="btn primary" (click)="addDeviceOpen.set(true)">Add device</button>
               }
             </div>
+            @if (canRemove() && rotationSupported() && !hasRecoveryData()) {
+              <p class="status-notice" role="status">{{ recoveryRequiredMessage }}</p>
+            }
             @if (removalNotice(); as notice) {
               <p class="status-notice" role="status">{{ notice }}</p>
             }
@@ -113,7 +116,7 @@ function removalMessage(name: string, result: RotationResult): string {
                     </div>
                     @if (item.current) {
                       <span class="item-tag">This browser</span>
-                    } @else if (canRemove() && rotationSupported()) {
+                    } @else if (canRemoveDevices()) {
                       <button
                         type="button"
                         class="btn ghost"
@@ -497,6 +500,9 @@ export class DevicesComponent implements OnInit {
   readonly addDeviceOpen = signal(false);
   readonly removeDeviceTarget = signal<DeviceEntry | null>(null);
   readonly removeDeviceError = signal<string | null>(null);
+  readonly recoveryRequiredMessage = RECOVERY_REQUIRED_MESSAGE;
+  private readonly hasRecoveryData = signal(false);
+  readonly canRemoveDevices = computed(() => this.canRemove() && this.rotationSupported() && this.hasRecoveryData());
   private readonly recoverySetAt = signal<number | null>(null);
   readonly recoveryLabel = computed(() => {
     const setAt = this.recoverySetAt();
@@ -588,6 +594,7 @@ export class DevicesComponent implements OnInit {
       const list = await this.api.listDevices(headers);
       this.devices.set(list.devices);
       this.recoverySetAt.set(list.recoverySetAt);
+      this.hasRecoveryData.set(list.recoveryData !== null);
     } catch (error) {
       console.warn('Could not load signed-in devices.', error);
       this.devicesError.set('Could not load signed-in devices.');

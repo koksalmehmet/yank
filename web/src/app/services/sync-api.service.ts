@@ -22,6 +22,7 @@ import {
   PasskeyLoginFinishResponse,
   PasskeySummary,
   PublicShareInfo,
+  RecoveryData,
   RecordListPage,
   RemoteRecord,
   ServerInfo,
@@ -781,10 +782,21 @@ function parseDeviceList(value: unknown): DeviceList {
   const recoverySetAt = value['recoverySetAt'];
   return {
     epoch: typeof epoch === 'number' && Number.isInteger(epoch) && epoch >= 0 ? epoch : 0,
-    recovery: value['recovery'] === true,
+    recoveryData: parseRecoveryData(value['recoveryData']),
     recoverySetAt: isUnixTime(recoverySetAt) && recoverySetAt > 0 ? recoverySetAt : null,
     devices,
   };
+}
+
+function parseRecoveryData(value: unknown): RecoveryData | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const { handle, key, sealKey, mac } = value;
+  if (typeof handle !== 'string' || typeof key !== 'string' || typeof sealKey !== 'string' || typeof mac !== 'string') {
+    return null;
+  }
+  return { handle, key, sealKey, mac };
 }
 
 function parseDeviceWrap(value: unknown): DeviceWrap {

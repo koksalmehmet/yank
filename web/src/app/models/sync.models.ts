@@ -149,8 +149,8 @@ export interface DeviceEntry {
 export interface DeviceList {
   /** How many times the account key has been rotated. */
   readonly epoch: number;
-  /** True once the account has a recovery key of its own. */
-  readonly recovery: boolean;
+  /** The recovery data, or null while the account has no recovery key of its own. */
+  readonly recoveryData: RecoveryData | null;
   /** Unix seconds when the recovery key was last set, or null when the account has none. */
   readonly recoverySetAt: number | null;
   readonly devices: readonly DeviceEntry[];
@@ -172,9 +172,17 @@ export interface DeviceWrapSender {
 }
 
 export interface RotationRecovery {
+  /** The recovery data's mac under the data key of the new epoch. */
+  readonly mac: string;
+  readonly blob: string;
+}
+
+/** What the server holds so that the recovery key can open the account, in unpadded base64url. */
+export interface RecoveryData {
   readonly handle: string;
   readonly key: string;
-  readonly blob: string;
+  readonly sealKey: string;
+  readonly mac: string;
 }
 
 export interface RotationWrap {

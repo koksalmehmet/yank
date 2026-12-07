@@ -3,17 +3,10 @@
 
 import { Injectable, inject } from '@angular/core';
 import { base64UrlDecode, base64UrlEncode, concatBytes, equalBytes, randomBytes } from '../crypto/bytes';
-import {
-  WrapKeys,
-  deriveRecoveryKeys,
-  deviceMac,
-  recoveryAuthorityPublicKey,
-  sealKeyWrap,
-  sealRecoveryBlob,
-} from '../crypto/key-rotation';
+import { WrapKeys, deviceMac, recoveryMac, sealKeyWrap, sealRecoveryBlob } from '../crypto/key-rotation';
 import { x25519PublicFromPrivate } from '../crypto/primitives';
 import { AccountKeys, MAX_KEY_CHAIN_LENGTH, SEED_SIZE, deriveAccountKeys } from '../crypto/protocol';
-import { DeviceEntry, DeviceList, DeviceWrapSender, RotationWrap } from '../models/sync.models';
+import { DeviceEntry, DeviceList, DeviceWrapSender, RecoveryData, RotationRecovery, RotationWrap } from '../models/sync.models';
 import { ActiveSession, AuthService, PASSKEY_RETRY_MESSAGE } from './auth.service';
 import { GrantService } from './grant.service';
 import { KeyChainCollector } from './key-chain-collector.service';
@@ -24,6 +17,7 @@ const KEY_ROTATION_FEATURE = 'key-rotation';
 const MAINTAIN_INTERVAL_MS = 15_000;
 const DIGEST_SIZE = 32;
 const BROWSER_KIND = 'browser';
+export const RECOVERY_REQUIRED_MESSAGE = 'Set up a separate recovery key in a Yank app, then remove the device.';
 
 /** What a removal tells the person. */
 export interface RotationResult {
@@ -188,6 +182,10 @@ export class KeyRotationService {
     if (!list.devices.some((device) => device.id === removedId)) {
       throw new Error('That device is already gone.');
     }
+    const recovery = list.recoveryData;
+    if (!recovery) {
+      throw new Error(RECOVERY_REQUIRED_MESSAGE);
+    }
     const epoch = keys.epoch + 1;
     const chain = concatBytes(keys.chain, randomBytes(SEED_SIZE));
     const next = await deriveAccountKeys(chain);
@@ -221,29 +219,39 @@ export class KeyRotationService {
       const wrapped = await sealKeyWrap(chain, epoch, next.accountId, entry.wrapKey, pair);
       wraps.push({ ...target, wrapped: base64UrlEncode(wrapped) });
     }
-    // Nobody knows this recovery key. It replaces the old one, which the removed device may hold, until a Yank app makes a new one.
-    const recovery = await deriveRecoveryKeys(randomBytes(SEED_SIZE));
-    try {
-      await this.api.rotateAccount(headers, {
-        from: keys.epoch,
-        to: epoch,
-        remove: removedId,
-        authority: base64UrlEncode(await x25519PublicFromPrivate(next.authorityKey)),
-        sender,
-        recovery: {
-          handle: base64UrlEncode(recovery.handle),
-          key: base64UrlEncode(await recoveryAuthorityPublicKey(recovery)),
-          blob: base64UrlEncode(await sealRecoveryBlob(chain, recovery)),
-        },
-        wraps,
-        drop: dropped.map((device) => device.id),
-      });
-    } finally {
-      recovery.wrapKey.fill(0);
-      recovery.authorityKey.fill(0);
-    }
+    await this.api.rotateAccount(headers, {
+      from: keys.epoch,
+      to: epoch,
+      remove: removedId,
+      authority: base64UrlEncode(await x25519PublicFromPrivate(next.authorityKey)),
+      recovery: await this.sealedRecovery(recovery, keys, next, chain),
+      sender,
+      wraps,
+      drop: dropped.map((device) => device.id),
+    });
     const passkeyUpdated = await this.auth.adoptKeyChain(chain);
     return { devicesToAddAgain: dropped.map((device) => device.name), passkeyUpdated };
+  }
+
+  /**
+   * The recovery data for the new epoch: the stored one is checked under the current data key, then the new chain is
+   * sealed to the same recovery seal key and vouched for under the new data key. The recovery key never changes.
+   */
+  private async sealedRecovery(
+    recovery: RecoveryData,
+    keys: AccountKeys,
+    next: AccountKeys,
+    chain: Uint8Array
+  ): Promise<RotationRecovery> {
+    const handle = base64UrlDecode(recovery.handle);
+    const authorityKey = base64UrlDecode(recovery.key);
+    const sealKey = base64UrlDecode(recovery.sealKey);
+    const stored = await recoveryMac(keys.dataKey, keys.accountId, handle, authorityKey, sealKey);
+    if (!equalBytes(stored, base64UrlDecode(recovery.mac))) {
+      throw new Error('The recovery key could not be checked. Try again.');
+    }
+    const mac = await recoveryMac(next.dataKey, next.accountId, handle, authorityKey, sealKey);
+    return { mac: base64UrlEncode(mac), blob: base64UrlEncode(await sealRecoveryBlob(chain, sealKey, handle)) };
   }
 
   /** This device's mac under the data key of each epoch before `epoch`, so a device that missed rotations can still vouch for it. */

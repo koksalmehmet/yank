@@ -1,29 +1,18 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { concatBytes, frame, randomBytes, readU32be, u32be, unframe, utf8Encode } from './bytes';
-import { aesGcmSeal, hkdfExpand, hkdfExtract, hmacSha256, x25519PublicFromPrivate } from './primitives';
+import { concatBytes, frame, readU32be, u32be, unframe, utf8Encode } from './bytes';
+import { hmacSha256, x25519GenerateKeyPair } from './primitives';
 import {
-  GCM_NONCE_SIZE,
   HpkeSender,
   MAX_KEY_CHAIN_LENGTH,
-  PROTOCOL_VERSION,
   SEED_SIZE,
   hpkeAuthOpen,
   hpkeAuthSeal,
   isKeyChainSize,
 } from './protocol';
 
-const RECOVERY_HANDLE_SIZE = 16;
-const KEY_SIZE = 32;
 const EPOCH_FIELD_SIZE = 4;
-
-/** What a recovery key opens: the handle the server files its blob under, and the keys that seal and prove it. */
-export interface RecoveryKeys {
-  readonly handle: Uint8Array<ArrayBuffer>;
-  readonly wrapKey: Uint8Array<ArrayBuffer>;
-  readonly authorityKey: Uint8Array<ArrayBuffer>;
-}
 
 /** A device's long-term key pair for receiving a new account key. */
 export interface WrapKeys {
@@ -31,35 +20,29 @@ export interface WrapKeys {
   readonly publicKeyBytes: Uint8Array;
 }
 
-export async function deriveRecoveryKeys(recovery: Uint8Array): Promise<RecoveryKeys> {
-  if (recovery.byteLength !== SEED_SIZE) {
-    throw new Error('Invalid recovery key length');
-  }
-  const prk = await hkdfExtract(utf8Encode('yank-sync/1/recovery'), recovery);
-  try {
-    const [handle, wrapKey, authorityKey] = await Promise.all([
-      hkdfExpand(prk, frame(utf8Encode('yank-sync/1/recovery-handle')), RECOVERY_HANDLE_SIZE),
-      hkdfExpand(prk, frame(utf8Encode('yank-sync/1/recovery-wrap-key')), KEY_SIZE),
-      hkdfExpand(prk, frame(utf8Encode('yank-sync/1/recovery-authority-key')), KEY_SIZE),
-    ]);
-    return { handle, wrapKey, authorityKey };
-  } finally {
-    prk.fill(0);
-  }
+/** Vouches for the recovery data under the account's data key, so the server cannot swap in a key of its own. */
+export function recoveryMac(
+  dataKey: Uint8Array,
+  accountId: Uint8Array,
+  handle: Uint8Array,
+  authorityKey: Uint8Array,
+  sealKey: Uint8Array
+): Promise<Uint8Array<ArrayBuffer>> {
+  return hmacSha256(dataKey, frame(utf8Encode('yank-sync/1/recovery-mac'), accountId, handle, authorityKey, sealKey));
 }
 
-export function recoveryAuthorityPublicKey(keys: RecoveryKeys): Promise<Uint8Array<ArrayBuffer>> {
-  return x25519PublicFromPrivate(keys.authorityKey);
-}
-
-/** The key chain sealed under the recovery key: version byte, random nonce, ciphertext. */
-export async function sealRecoveryBlob(chain: Uint8Array, keys: RecoveryKeys): Promise<Uint8Array<ArrayBuffer>> {
+/** The key chain sealed to the recovery seal key: the fresh sender's public key, then the HPKE message. */
+export async function sealRecoveryBlob(
+  chain: Uint8Array,
+  sealKey: Uint8Array,
+  handle: Uint8Array
+): Promise<Uint8Array<ArrayBuffer>> {
   if (!isKeyChainSize(chain.byteLength)) {
     throw new Error('Invalid key chain length');
   }
-  const nonce = randomBytes(GCM_NONCE_SIZE);
-  const aad = frame(utf8Encode('yank-sync/1/recovery-blob'), keys.handle);
-  return concatBytes(new Uint8Array([PROTOCOL_VERSION]), nonce, await aesGcmSeal(keys.wrapKey, nonce, chain, aad));
+  const sender = await x25519GenerateKeyPair(false);
+  const info = frame(utf8Encode('yank-sync/1/recovery-blob'), handle);
+  return concatBytes(sender.publicKeyBytes, await hpkeAuthSeal(chain, sealKey, sender, info, info));
 }
 
 /** The mac with which an approving device vouches for another device's wrap key. The server never holds `dataKey`. */
