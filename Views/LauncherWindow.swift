@@ -1236,10 +1236,10 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
     private func saveDraft() {
         guard let draft = model.draft else { return }
         model.saveDraft()
-        guard draft.kind == .snippet, model.draft == nil, model.canOfferInlineSnippets else { return }
+        guard draft.kind == .text, model.draft == nil, model.canOfferInlineSnippets else { return }
         let keyword = draft.keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         let example = keyword.isEmpty ? ";keyword" : keyword.hasPrefix(";") ? keyword : ";" + keyword
-        showFeedback(.init(message: "Use \(example) to find snippets as you type.", action: .init(
+        showFeedback(.init(message: "Type \(example) in any app to paste it.", action: .init(
             title: AXIsProcessTrusted() ? "Turn on" : "Allow",
             run: { [weak model] in model?.enableInlineSnippets() }
         )))
@@ -1504,7 +1504,7 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
         hidesForAction = managed.hidesLauncher
         let undo = copyUndo(for: action)
         let onCopied: (@MainActor () -> Void)? = switch managed {
-        case .transform, .pasteStack: copyFeedback(for: .paste, item: item)
+        case .transform: copyFeedback(for: .paste, item: item)
         default: copyFeedback(for: action, item: item)
         }
         if managed.hidesLauncher { closeActionsPanel(restoreFocus: false) }

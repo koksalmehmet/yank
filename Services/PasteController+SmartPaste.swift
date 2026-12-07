@@ -15,12 +15,12 @@ extension PasteController {
         guard let app, !app.isTerminated, let bundleID = app.bundleIdentifier,
               SmartPasteRules.supports(bundleID), AXIsProcessTrusted(),
               let application = CaretLauncherTarget.application(pid: app.processIdentifier) else { return nil }
-        guard let field = FocusedInputFrameProvider.elementAttribute(application, kAXFocusedUIElementAttribute as CFString),
+        guard let field = AccessibilityAttributes.elementAttribute(application, kAXFocusedUIElementAttribute as CFString),
               CaretLauncherTarget.setMessagingTimeout(for: field),
-              let role = FocusedInputFrameProvider.stringAttribute(field, kAXRoleAttribute as CFString) else { return nil }
-        let subrole = FocusedInputFrameProvider.stringAttribute(field, kAXSubroleAttribute as CFString)
+              let role = AccessibilityAttributes.stringAttribute(field, kAXRoleAttribute as CFString) else { return nil }
+        let subrole = AccessibilityAttributes.stringAttribute(field, kAXSubroleAttribute as CFString)
         let isVSCodeEditor = bundleID == SmartPasteRules.visualStudioCode && role == kAXTextAreaRole
-            && SmartPasteRules.isVSCodeEditorInput(classes: FocusedInputFrameProvider.domClasses(of: field))
+            && SmartPasteRules.isVSCodeEditorInput(classes: AccessibilityAttributes.domClasses(of: field))
         let document = isVSCodeEditor
             ? focusedDocument(in: application, field: field) : nil
         return SmartPasteRules.destination(bundleID: bundleID, role: role, subrole: subrole,
@@ -29,13 +29,13 @@ extension PasteController {
 
     private static func focusedDocument(in application: AXUIElement, field: AXUIElement) -> String? {
         let attribute = kAXDocumentAttribute as CFString
-        if let document = FocusedInputFrameProvider.stringAttribute(field, attribute) { return document }
-        guard let window = FocusedInputFrameProvider.elementAttribute(application, kAXFocusedWindowAttribute as CFString),
+        if let document = AccessibilityAttributes.stringAttribute(field, attribute) { return document }
+        guard let window = AccessibilityAttributes.elementAttribute(application, kAXFocusedWindowAttribute as CFString),
               CaretLauncherTarget.setMessagingTimeout(for: window) else {
             return nil
         }
-        if let document = FocusedInputFrameProvider.stringAttribute(window, attribute) { return document }
-        guard let title = FocusedInputFrameProvider.stringAttribute(window, kAXTitleAttribute as CFString) else { return nil }
+        if let document = AccessibilityAttributes.stringAttribute(window, attribute) { return document }
+        guard let title = AccessibilityAttributes.stringAttribute(window, kAXTitleAttribute as CFString) else { return nil }
         for separator in [" — ", " - "] {
             if let range = title.range(of: separator) { return String(title[..<range.lowerBound]) }
         }

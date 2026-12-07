@@ -22,7 +22,6 @@ final class ClipboardController {
 
     private let dependencies: ClipboardDependencies
     private var clipboardWatcher: ClipboardWatcher?
-    private var clipboardPanel: ClipboardPanelController?
     private var launcherWindowController: LauncherWindowController?
     private var caretLauncherWatcher: CaretLauncherWatcher?
     private var enrichmentService: ClipEnrichmentService?
@@ -59,7 +58,6 @@ final class ClipboardController {
     /// Remove the workspace observer from its own notification centre.
     private var wakeObserverToken: NSObjectProtocol?
     private var periodicRemotePullTask: Task<Void, Never>?
-    private var pasteSequenceCoordinator: PasteSequenceCoordinator?
 
     private static let cloudSyncStartRetryDelays: [Duration] = [.seconds(30), .seconds(120), .seconds(600)]
     /// Periodic pulls cover best-effort silent pushes missed during sleep or throttling.
@@ -94,7 +92,6 @@ final class ClipboardController {
 
     func start() {
         let watcher = ClipboardWatcher(store: store, settings: dependencies.settings.captureSettings)
-        let pasteSequenceCoordinator = makePasteSequenceCoordinator(for: watcher)
         // Resume baselines the pasteboard change count so copies made during a saved pause are skipped.
         if dependencies.settings.capturePaused { watcher.pause() }
         if !DebugSyncSettings.usesFixture { watcher.startWatching() }
@@ -146,8 +143,6 @@ final class ClipboardController {
                                                    object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor in
                     guard let self else { return }
-                    self.pasteSequenceCoordinator?.discard()
-                    self.clipboardPanel?.handleAppLockChanged(locked: true)
                     self.launcherModel?.handleAppLockChanged(locked: true)
                     self.updateTooltip()
                 }
@@ -189,14 +184,6 @@ final class ClipboardController {
             }
         )
 
-        clipboardPanel = ClipboardPanelController(
-            store: store, settings: dependencies.settings, permission: dependencies.axPermission,
-            appStatus: dependencies.appStatus, statusAnchor: dependencies.hub.statusItemAnchorFrame,
-            hub: dependencies.hub,
-            openSettings: { [weak self] in self?.openYankWindow() },
-            startSequence: { [weak pasteSequenceCoordinator] in pasteSequenceCoordinator?.start() },
-            isSequenceActive: { [weak pasteSequenceCoordinator] in pasteSequenceCoordinator?.isActive ?? false }
-        )
         let historyMemory = HistoryMemory()
         historyMemory.start(store: store, settings: dependencies.settings)
         self.historyMemory = historyMemory
@@ -253,10 +240,7 @@ final class ClipboardController {
         if !DebugSyncSettings.usesFixture {
             caretLauncherWatcher = CaretLauncherWatcher(
                 settings: dependencies.settings, permission: dependencies.axPermission, store: store,
-                library: { [weak launcher] in launcher?.library ?? LauncherLibrary() },
-                showClipboard: { [weak self] (caret: ClipboardCaretSession, app: NSRunningApplication) in
-                    self?.clipboardPanel?.show(caret: caret, from: app)
-                }
+                library: { [weak launcher] in launcher?.library ?? LauncherLibrary() }
             )
         }
 
@@ -312,31 +296,12 @@ final class ClipboardController {
         #endif
     }
 
-    private func makePasteSequenceCoordinator(for watcher: ClipboardWatcher) -> PasteSequenceCoordinator {
-        let coordinator = PasteSequenceCoordinator(
-            dependencies: dependencies,
-            watcher: watcher,
-            onActivityChanged: { [weak self] in self?.updateTooltip() }
-        )
-        pasteSequenceCoordinator = coordinator
-        watcher.onEligibleTextCopy = { [weak coordinator] generation, text, capturedAt in
-            coordinator?.record(
-                pasteboardGeneration: generation,
-                text: text,
-                capturedAt: capturedAt
-            )
-        }
-        return coordinator
-    }
-
     func stop() {
         serverRestoreTask?.cancel()
         serverSync?.stop()
         dependencies.appStatus.serverSync = nil
         dependencies.appStatus.changeSyncRoute = nil
         tearDownCloudSync()
-        pasteSequenceCoordinator?.stop()
-        pasteSequenceCoordinator = nil
         observerTokens.forEach { NotificationCenter.default.removeObserver($0) }
         observerTokens.removeAll()
         clipboardWatcher?.stopWatching()
@@ -354,8 +319,6 @@ final class ClipboardController {
         dependencies.hub.dismissShelf()
         // Visual reset only: quitting and the update relaunch keep the saved pause.
         dependencies.hub.showCapturePaused(false)
-        clipboardPanel?.close()
-        clipboardPanel = nil
         enrichmentService?.stop()
         enrichmentService = nil
     }
@@ -556,7 +519,6 @@ final class ClipboardController {
         dependencies.appStatus.hotkeyRegistrationFailed = !registered
         if !registered {
             Log.hotkey.warning("Global hotkey registration failed — conflicting app or permission denied.")
-            pasteSequenceCoordinator?.hotkeyRegistrationDidFail()
         }
     }
 
@@ -772,11 +734,6 @@ final class ClipboardController {
 
     private func handleGlobalShortcut(at time: TimeInterval) {
         AppLockController.shared.checkIdleExpiry()
-        if AppLockController.shared.isLocked {
-            pasteSequenceCoordinator?.discard()
-        } else if pasteSequenceCoordinator?.handleShortcut() == true {
-            return
-        }
         launcherWindowController?.handleGlobalShortcut(at: time)
     }
 
@@ -786,13 +743,10 @@ final class ClipboardController {
     }
 
     private func updateTooltip() {
-        let settings = dependencies.settings
-        let shortcut = settings.openShortcut.displayString
-        let isSequenceActive = pasteSequenceCoordinator?.isActive == true
         dependencies.hub.setTooltip(
-            headline: isSequenceActive ? "Paste next — \(shortcut)" : "Yank",
+            headline: "Yank",
             syncProblem: syncSummary.problemLine,
-            hint: isSequenceActive ? "Click for paste sequence controls" : "Click to open the Yank menu"
+            hint: "Click to open the Yank menu"
         )
     }
 
@@ -841,7 +795,6 @@ final class ClipboardController {
         let paused = dependencies.settings.capturePaused
         if let watcher = clipboardWatcher {
             if paused {
-                if pasteSequenceCoordinator?.isActive == true { pasteSequenceCoordinator?.cancel() }
                 watcher.pause()
             } else {
                 watcher.resume()
@@ -871,7 +824,6 @@ final class ClipboardController {
     }
 
     private func confirmClearHistory() {
-        pasteSequenceCoordinator?.discard()
         if dependencies.settings.syncEnabled {
             CloudKitSyncService.requestHistoryClear(containerIdentifier: Self.cloudContainerID)
         }

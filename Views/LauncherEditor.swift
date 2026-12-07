@@ -22,7 +22,7 @@ struct LauncherEditor: View {
                 Text(draft.title)
                     .font(.system(size: TypeScale.stat, weight: .medium))
                     .accessibilityAddTraits(.isHeader)
-                if draft.kind == .snippet, !draft.isNew, let libraryName = draft.libraryName {
+                if draft.kind == .text, !draft.isNew, let libraryName = draft.libraryName {
                     Text(libraryName)
                         .font(.system(size: TypeScale.caption, weight: .medium))
                         .foregroundStyle(Color.yankTextTertiary)
@@ -40,7 +40,7 @@ struct LauncherEditor: View {
                 case .alias:
                     singleLine(.alias, text: $draft.content)
                     Spacer(minLength: 0)
-                case .snippet:
+                case .text:
                     if draft.isNew && !availableLibraries.isEmpty {
                         VStack(alignment: .leading, spacing: Space.sm) {
                             Text("Library")
@@ -61,20 +61,26 @@ struct LauncherEditor: View {
                     singleLine(.name, text: $draft.name)
                     singleLine(.keyword, text: $draft.keyword, width: LauncherLayout.keywordFieldWidth,
                                help: keywordHelp)
-                    field(.text) {
-                        TextEditor(text: $draft.content)
-                            .font(.system(size: TypeScale.input))
-                            .foregroundStyle(Color.yankCodeText)
-                            .lineSpacing(LauncherLayout.fullTextLineSpacing)
-                            .scrollContentBackground(.hidden)
-                            .padding(Space.md)
-                            .focused($focused, equals: .text)
-                            .accessibilityLabel("Text")
-                            .background { fieldBackground(.text) }
-                        fieldDetail("{date}, {time}, {date:FORMAT}, {clipboard}, {cursor} · {{ and }} for braces")
+                    if draft.showsContent {
+                        field(.text) {
+                            TextEditor(text: $draft.content)
+                                .font(.system(size: TypeScale.input))
+                                .foregroundStyle(Color.yankCodeText)
+                                .lineSpacing(LauncherLayout.fullTextLineSpacing)
+                                .scrollContentBackground(.hidden)
+                                .padding(Space.md)
+                                .focused($focused, equals: .text)
+                                .accessibilityLabel("Text")
+                                .background { fieldBackground(.text) }
+                            fieldDetail("{date}, {time}, {date:FORMAT}, {clipboard}, {cursor} · {{ and }} for braces")
+                        }
+                    } else {
+                        Spacer(minLength: 0)
                     }
-                case .quicklink:
+                case .link:
                     singleLine(.name, text: $draft.name)
+                    singleLine(.keyword, text: $draft.keyword, width: LauncherLayout.keywordFieldWidth,
+                               help: keywordHelp)
                     singleLine(.link, text: $draft.content, help: "{query} takes what you type after Tab.")
                     Spacer(minLength: 0)
                 }
@@ -150,7 +156,8 @@ struct LauncherEditor: View {
     private var keywordHelp: String? {
         let keyword = draft.keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !keyword.isEmpty else { return nil }
-        return "Type \(keyword.hasPrefix(";") ? keyword : ";" + keyword) in any app to paste it."
+        let typed = keyword.hasPrefix(";") ? keyword : ";" + keyword
+        return draft.kind == .link ? "Type \(typed) in the panel to open it." : "Type \(typed) in any app to paste it."
     }
 
     private var saveStatus: String {

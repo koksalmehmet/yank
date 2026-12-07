@@ -164,8 +164,8 @@ struct LauncherRowIcon: View {
             Text(glyph).font(.system(size: IconSize.launcherGlyph))
         case let .clip(clip):
             clipIcon(clip)
-        case let .quicklink(link):
-            if let url = link.url(query: link.takesQuery ? "search" : nil),
+        case let .saved(saved) where saved.kind == .link:
+            if let url = LauncherQuicklink.url(address: saved.content, query: saved.takesQuery ? "search" : nil),
                let icon = LauncherSiteIcons.shared.icon(for: url) {
                 workspaceIcon(icon)
             } else {
@@ -439,7 +439,7 @@ struct LauncherActionsPopover: View {
     }
 
     private func row(_ action: LauncherCommand.Action, selected: Bool) -> some View {
-        let destructive = action == .delete || action == .trashFile || action == .forceQuit || action == .clearPasteStack
+        let destructive = action == .delete || action == .trashFile || action == .forceQuit
         let keys: [String]
         if action == item.command.defaultAction {
             keys = ["↵"]

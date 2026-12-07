@@ -8,8 +8,6 @@ import Observation
 @MainActor
 @Observable
 final class ClipboardStore {
-    weak var pasteSequenceCoordinator: PasteSequenceCoordinator?
-
     enum PersistenceError: LocalizedError {
         case writesDisabled
 

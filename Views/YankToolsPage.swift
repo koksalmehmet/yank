@@ -124,7 +124,7 @@ struct YankToolsPage: View {
     @State private var trying = false
     @State private var generation = 0
     @State private var seenBuilderToken: UUID?
-    @State private var swipe: ClipboardPanelSwipe?
+    @State private var swipe: RowSwipe?
     @State private var swipeID: String?
     @State private var lastDrag = CGSize.zero
     @State private var revealedSwipe: ToolSwipeReveal?
@@ -260,7 +260,7 @@ struct YankToolsPage: View {
                     Label("Delete", systemImage: "trash")
                         .font(.system(size: TypeScale.control, weight: .semibold))
                         .foregroundStyle(.white)
-                        .frame(width: ClipboardPanelSwipe.revealWidth)
+                        .frame(width: RowSwipe.revealWidth)
                         .frame(maxHeight: .infinity)
                         .background(Color.yankDynamic(light: YankInk.danger.light, dark: YankInk.danger.light))
                 }
@@ -613,7 +613,7 @@ struct YankToolsPage: View {
             .onChanged { value in
                 if swipeID != id {
                     let initial = revealedSwipe?.id == id ? revealedSwipe?.offset ?? 0 : 0
-                    swipe = ClipboardPanelSwipe(initialOffset: initial)
+                    swipe = RowSwipe(initialOffset: initial)
                     swipeID = id
                     lastDrag = .zero
                     revealedSwipe = nil
@@ -632,7 +632,7 @@ struct YankToolsPage: View {
                 case .commit(.delete):
                     delete(id)
                 case .reveal(.delete):
-                    revealedSwipe = ToolSwipeReveal(id: id, offset: ClipboardPanelSwipe.Action.delete.revealOffset)
+                    revealedSwipe = ToolSwipeReveal(id: id, offset: RowSwipe.Action.delete.revealOffset)
                 default:
                     revealedSwipe = nil
                 }
