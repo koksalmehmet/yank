@@ -17,7 +17,7 @@ use crate::sync::{
         ID_SIZE, PairingHello, PairingOffer, SEED_SIZE, derive_account_keys, encode_recovery_key,
         is_pairing2, normalize_server_address, random_bytes,
     },
-    links::InviteLink,
+    links::{InviteLink, PairingLink},
     models::{ServerDeviceList, ServerInfo},
     now_unix_seconds, secret_store,
 };
@@ -1248,6 +1248,14 @@ impl AppContext {
             },
             on_done,
         );
+    }
+
+    /// The offer for the code a new device shows, from the link the person pasted. It needs no network.
+    pub fn scanned_offer(&self, link: &PairingLink) -> Result<PairingOffer, String> {
+        let Some(session) = self.sync_session.borrow().clone() else {
+            return Err(NOT_CONNECTED_MESSAGE.to_string());
+        };
+        session.create_scanned_offer(link).map_err(|err| err.to_string())
     }
 
     /// The devices that have answered this offer's code, each once.

@@ -62,6 +62,7 @@ pub enum SyncError {
     NoAccountForRecoveryKey,
     PairingAlreadyUsed,
     PairingResponseConflict,
+    PairingOtherServer,
     RecordTooLarge,
     FileTooLarge,
     IncompleteClip(String),
@@ -85,6 +86,7 @@ impl fmt::Display for SyncError {
             Self::PairingResponseConflict => {
                 f.write_str("pairing response did not match — start pairing again")
             }
+            Self::PairingOtherServer => f.write_str("That code is for a different server."),
             Self::RecordTooLarge => f.write_str("record exceeds the server size limit"),
             Self::FileTooLarge => f.write_str("file exceeds the server size limit"),
             Self::IncompleteClip(msg) => write!(f, "incomplete clip content: {msg}"),

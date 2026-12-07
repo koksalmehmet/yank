@@ -70,6 +70,8 @@ const EXPIRY_SIZE: usize = 8;
 const EPOCH_SIZE: usize = 4;
 const PAIRING_PLATFORM_MAX_BYTES: usize = 32;
 const PAIRING_HELLO_FIELDS: usize = 6;
+/// A hello to a code that the new device made: the six fields plus the new device's 16 random bytes.
+const PAIRING_SCANNED_HELLO_FIELDS: usize = 7;
 const PAIRING_CHECK_BYTES: usize = 4;
 const PAIRING_CHECK_MODULUS: u32 = 1_000_000;
 const PAIRING_CHECK_DIGITS: usize = 6;
@@ -281,6 +283,7 @@ pub struct PairingOffer {
     pub sender_public: [u8; KEY_SIZE],
     pub random: [u8; ID_SIZE],
     pub capability: u8,
+    pub commitment: [u8; COMMITMENT_SIZE],
     pub pairing_code: String,
     pub keys: PairingKeys,
     pub server_address: String,
@@ -307,6 +310,11 @@ impl PairingOffer {
     /// True for a code that starts pairing 2: nothing is typed, and the six digits are compared.
     pub fn is_pairing2(&self) -> bool {
         is_pairing2(self.capability)
+    }
+
+    /// True for an offer made from a code that the new device shows: nothing is shown here, the new device is scanned.
+    pub fn is_scanned(&self) -> bool {
+        is_scanned_code(self.capability)
     }
 }
 
@@ -1771,8 +1779,35 @@ pub fn create_pairing_offer(
         sender_public,
         random,
         capability,
+        commitment,
         pairing_code,
         keys,
+        server_address: normalized,
+        expires: now_seconds + PAIRING_WINDOW_SECONDS,
+    })
+}
+
+/// The offer of this device for a code that a new device shows (direction 2). The code commits to the new
+/// device's key, so this device's key pair and random bytes are fresh and not part of the code.
+pub fn create_scanned_offer(
+    code: &str,
+    server_address: &str,
+    now_seconds: u64,
+) -> Result<PairingOffer, CryptoError> {
+    let normalized = normalize_server_address(server_address)?;
+    let (commitment, capability) = decode_pairing_code(code)?;
+    if !is_scanned_code(capability) {
+        return Err(CryptoError::UnsupportedCapability);
+    }
+    let sender_private = random_bytes::<KEY_SIZE>();
+    Ok(PairingOffer {
+        sender_public: x25519_public_from_private(&sender_private),
+        sender_private,
+        random: random_bytes::<ID_SIZE>(),
+        capability,
+        commitment,
+        pairing_code: encode_pairing_code(&commitment, capability)?,
+        keys: derive_pairing_keys(&commitment)?,
         server_address: normalized,
         expires: now_seconds + PAIRING_WINDOW_SECONDS,
     })
@@ -2048,9 +2083,10 @@ pub fn open_pairing_response(
 
 /// Opens a hello posted to this offer's code. Anything else in the mailbox is refused.
 pub fn open_pairing_hello(offer: &PairingOffer, message: &[u8]) -> Result<PairingHello, CryptoError> {
-    if !offer.is_pairing2() || is_scanned_code(offer.capability) {
+    if !offer.is_pairing2() {
         return Err(CryptoError::UnsupportedCapability);
     }
+    let scanned = offer.is_scanned();
     let plaintext = open_pairing_envelope(
         message,
         &offer.keys.request_key,
@@ -2060,7 +2096,22 @@ pub fn open_pairing_hello(offer: &PairingOffer, message: &[u8]) -> Result<Pairin
             offer.server_address.as_bytes(),
         ]),
     )?;
-    let fields = read_frame(&plaintext, PAIRING_HELLO_FIELDS)?;
+    let fields = read_frame(
+        &plaintext,
+        if scanned {
+            PAIRING_SCANNED_HELLO_FIELDS
+        } else {
+            PAIRING_HELLO_FIELDS
+        },
+    )?;
+    if scanned {
+        let sender_public: [u8; KEY_SIZE] = slice_to_array(&fields[0]).map_err(|_| CryptoError::InvalidHello)?;
+        let random: [u8; ID_SIZE] = slice_to_array(&fields[6]).map_err(|_| CryptoError::InvalidHello)?;
+        let commitment = pairing_commitment(&sender_public, &random, offer.capability)?;
+        if !constant_time_equals(&commitment, &offer.commitment) {
+            return Err(CryptoError::InvalidHello);
+        }
+    }
     let mlkem_allowed = fields[1].len() == MLKEM_PUBLIC_SIZE && is_hybrid(offer.capability) && mlkem_works();
     let platform_length = fields[3].len();
     let name_length = fields[4].len();

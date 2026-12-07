@@ -71,11 +71,15 @@ public sealed class PairingGuest
 public static class Pairing
 {
     public const byte PairingTwoCapability = 2;
-    private const byte KnownCapabilities = PostQuantum.HybridCapability | PairingTwoCapability;
+
+    /// <summary>The bit of a code that the new device shows for an existing device to scan; it always comes with the pairing 2 bit.</summary>
+    public const byte ScannedCapability = 4;
+    private const byte KnownCapabilities = PostQuantum.HybridCapability | PairingTwoCapability | ScannedCapability;
     private const int CapabilityValues = 8;
     public const int PlatformMaxBytes = 32;
     public const int DeviceNameMaxBytes = 64;
     private const int HelloFields = 6;
+    private const int ScannedHelloFields = HelloFields + 1;
     private const int AckFields = 3;
     private const int CheckBytes = 4;
     private const uint CheckModulus = 1_000_000;
@@ -97,6 +101,11 @@ public static class Pairing
     public static bool IsHybrid(byte capability) => (capability & PostQuantum.HybridCapability) != 0;
 
     public static bool IsPairingTwo(byte capability) => (capability & PairingTwoCapability) != 0;
+
+    public static bool IsScannedCode(byte capability) => (capability & ScannedCapability) != 0;
+
+    private static bool IsKnownCapability(byte capability) =>
+        (capability & ~KnownCapabilities) == 0 && (!IsScannedCode(capability) || IsPairingTwo(capability));
 
     public static PairingOffer CreateOffer(string serverAddress, long nowSeconds, bool pairingTwo)
     {
@@ -120,6 +129,32 @@ public static class Pairing
         };
     }
 
+    /// <summary>
+    /// The offer of this device for a code that a new device shows. The code commits to the new device's key, so this
+    /// device's key pair and random bytes are fresh and not part of the code.
+    /// </summary>
+    public static PairingOffer CreateScannedOffer(string code, string serverAddress, long nowSeconds)
+    {
+        var parsed = ReadCode(code);
+        if (!IsScannedCode(parsed.Capability))
+        {
+            throw new FormatException("That pairing code is not one a new device shows.");
+        }
+
+        var secret = SyncCrypto.Random(SyncCrypto.X25519Size);
+        return new PairingOffer
+        {
+            PrivateKey = secret,
+            PublicKey = SyncCrypto.X25519Public(secret),
+            Random = SyncCrypto.Random(SyncCrypto.IdSize),
+            Commitment = parsed.Commitment,
+            Code = CodeFor(parsed.Commitment, parsed.Capability),
+            Capability = parsed.Capability,
+            ExpiresAt = nowSeconds + SyncCrypto.PairingWindowSeconds,
+            ServerAddress = ServerAddress.Canonical(serverAddress),
+        };
+    }
+
     public static byte[] CommitmentOf(ReadOnlySpan<byte> senderPublic, ReadOnlySpan<byte> random, byte capability)
     {
         var hash = SyncCrypto.Sha256(SyncCrypto.Frame(SyncCrypto.Label("pairing-commit"), senderPublic.ToArray(), random.ToArray(), [capability]));
@@ -130,7 +165,7 @@ public static class Pairing
 
     public static string CodeFor(ReadOnlySpan<byte> commitment, byte capability)
     {
-        if ((capability & ~KnownCapabilities) != 0)
+        if (!IsKnownCapability(capability))
         {
             throw new FormatException("That pairing code has an unknown capability.");
         }
@@ -311,6 +346,11 @@ public static class Pairing
             throw new FormatException("That pairing code needs the older pairing steps.");
         }
 
+        if (IsScannedCode(parsed.Capability))
+        {
+            throw new FormatException("Scan this code with Yank on a device that is already set up.");
+        }
+
         var platformBytes = System.Text.Encoding.UTF8.GetBytes(platform);
         var nameBytes = System.Text.Encoding.UTF8.GetBytes(name);
         if (thumbprint.Length != SyncCrypto.KeySize || wrapKey.Length != SyncCrypto.X25519Size
@@ -352,14 +392,22 @@ public static class Pairing
         try
         {
             var plain = OpenVersioned(keys.RequestKey, SyncCrypto.Frame(SyncCrypto.Label("pairing-hello"), keys.Id, Encoding(offer.ServerAddress)), message);
-            var fields = new byte[HelloFields][];
+            var scanned = IsScannedCode(offer.Capability);
+            var fieldCount = scanned ? ScannedHelloFields : HelloFields;
+            var fields = new byte[fieldCount][];
             var offset = 0;
-            for (var index = 0; index < HelloFields; index++)
+            for (var index = 0; index < fieldCount; index++)
             {
                 if (!TryTake(plain, ref offset, out fields[index]))
                 {
                     return null;
                 }
+            }
+
+            if (scanned && (fields[6].Length != SyncCrypto.IdSize
+                || !SyncCrypto.FixedTimeEquals(CommitmentOf(fields[0], fields[6], offer.Capability), offer.Commitment)))
+            {
+                return null;
             }
 
             var mlkem = fields[1];
@@ -861,7 +909,7 @@ public static class Pairing
         };
         for (byte capability = 0; capability < CapabilityValues; capability++)
         {
-            if (SyncCrypto.CodeCharacter(capability) == symbol && (capability & ~KnownCapabilities) == 0)
+            if (SyncCrypto.CodeCharacter(capability) == symbol && IsKnownCapability(capability))
             {
                 return capability;
             }

@@ -1157,7 +1157,35 @@ internal sealed partial class Host
         }
     }
 
-    public void BeginOffer(string server)
+    public void BeginOffer(string server) =>
+        StartOffer(() => Pairing.CreateOffer(server.Length == 0 ? Server : server, NowSeconds(), _serverPairsWithoutTyping));
+
+    /// <summary>Answers the code that a new device shows, from the link the person pasted.</summary>
+    public void BeginScannedOffer(string text)
+    {
+        if (SyncLinks.Parse(text) is not PairingLink link)
+        {
+            FailOffer("That is not a pairing link.");
+            return;
+        }
+
+        if (link.ServerAddress != ServerAddress.Canonical(Server))
+        {
+            FailOffer("That code is for a different server.");
+            return;
+        }
+
+        StartOffer(() => Pairing.CreateScannedOffer(link.Code, link.ServerAddress, NowSeconds()));
+    }
+
+    /// <summary>Shows why a pasted link was not used and keeps the code that is on offer.</summary>
+    private void FailOffer(string problem)
+    {
+        SyncError = problem;
+        Changed?.Invoke();
+    }
+
+    private void StartOffer(Func<PairingOffer> make)
     {
         if (!RequireUnlocked(SyncLockedMessage))
         {
@@ -1174,7 +1202,7 @@ internal sealed partial class Host
         SyncError = "";
         try
         {
-            var offer = Pairing.CreateOffer(server.Length == 0 ? Server : server, NowSeconds(), _serverPairsWithoutTyping);
+            var offer = make();
             var keys = Pairing.KeysFor(offer.Commitment);
             if (Database.IsPairingConsumed("offer", SyncCrypto.Hex(keys.Id), NowSeconds()))
             {
@@ -1196,6 +1224,7 @@ internal sealed partial class Host
         OfferAwaitingConfirmation = false;
         OfferWaitingForDevice = false;
         OfferPairingTwo = Pairing.IsPairingTwo(_offer.Capability);
+        OfferScanned = Pairing.IsScannedCode(_offer.Capability);
         _pairing = new CancellationTokenSource(TimeSpan.FromMinutes(PairingMinutes));
         _ = OfferPairingTwo ? PollOfferTwo(_offer, _pairing.Token) : PollOffer(_offer, _pairing.Token);
         Changed?.Invoke();
