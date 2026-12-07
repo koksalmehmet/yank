@@ -1,13 +1,17 @@
 # Yank sync protocol
 
-Status: **draft 13, implemented by the sync server, Swift clients and web client.**
+Status: **draft 14. The sync server and the Swift core implement drafts 13 and 14; clients move to draft 14 one by one.**
 The web client reads shared libraries. Android, Windows and Linux sync other data and
 have no shared library support. Drafts 1 and 2 use per-device keys. Draft 3
 introduces a shared account key, and drafts 4 to 8 specify pairing and account key changes.
 Draft 11 specifies per-device, DPoP-bound OAuth 2.1 tokens. Draft 12 specifies hybrid seals
 for the account seed and inbox items on devices with ML-KEM-768. Draft 13 pins a member’s
 inbox key at invite acceptance, authenticates rotated library keys with the owner’s inbox key,
-and excludes libraries and passkeys from account key changes. See [the open points](#15-open-points)
+and excludes libraries and passkeys from account key changes. Draft 14 adds pairing 2 (a link or QR code and
+six digits shown on both devices, nothing typed), single-use invite links, approval of device keys, removal of
+one device without a new account key, a device name on each clip, and the Saved and Keep clips for
+records. Its sections are in [Pairing 2](#pairing-2-nothing-typed), [Removing one device](#removing-one-device)
+and [Invite links](#invite-links). See [the open points](#15-open-points)
 for the verification work and protocol limitations that remain.
 
 This document describes how Yank syncs through a server that a person runs themselves. People who
@@ -216,6 +220,51 @@ X25519 or ML-KEM-768 survives. Live sender authentication still depends on X2551
 exchange, an attacker who can break X25519 can forge that sender authentication while using an
 ordinary public ML-KEM encapsulation.
 
+### Pairing 2: nothing typed
+
+A code whose capability byte has bit 0x02 set starts **pairing 2**. Bit 0x01 keeps its meaning (ML-KEM-768).
+A device that predates pairing 2 reads the byte as an unknown capability and refuses the code with
+"not a valid code". A device that wants to add such a device offers a code without bit 0x02 (the
+steps above, with the typed confirmation). Both kinds of code share the mailbox endpoints. All keys
+below are known only to the two devices of one pairing: the server, other pairings and the
+account never hold them. Each is fresh for one pairing, used for one kind of message, and never reused.
+Every sealed message has its own random 96-bit nonce under a key that seals one message,
+or, for the request key, messages that each carry a new random nonce.
+
+1. The existing device (the **host**) makes its one-time key pair, the 16 random bytes and the code, as before, and shows
+   the link `<server address>/pair#<code>` as a QR code. A device that opens the link reads the
+   server address from its origin and the code from the part after `#`, which no server or proxy
+   receives. The page at that address is not part of the protocol.
+2. The new device (the **guest**) derives the pairing id and the request key from the code, makes
+   a one-time X25519 key pair, an ML-KEM-768 key pair when bit 0x01 is set and it can run it, and
+   seals under the request key a **hello**: its public keys, the SHA-256 thumbprint of the key it uses
+   for DPoP, its platform and its name. The authenticated data is the label `pairing-hello`, the
+   pairing id and the server address. A hello is not shaped like a pairing 1 request, so neither opens as the other.
+3. The host lists the hellos it can open, with name and platform. The person picks the new device.
+   Nothing is typed. For the picked hello the host computes the X25519 shared secret with the guest's key,
+   the transcript (pairing id, server address, both public keys, ML-KEM key, SHA-256 of the hello, capability byte),
+   a MAC key and the **check**. It posts an **ack** as the first response: its public key, the 16 random
+   bytes and the MAC of the transcript, sealed under an *ack key* that HKDF derives from the code with
+   its own label.
+4. The guest opens the ack, checks that the key and the bytes are the commitment in the code, computes the
+   same secret and checks the MAC in constant time. Only then does it show the **check**: six decimal digits that HKDF
+   derives from the same secret and transcript (a 32-bit value modulo one million; the bias is under one
+   part in four thousand). A guest never shows digits before a valid ack, so a person who
+   posted a hello with a copied name cannot make the guest show anything: an attacker who knows the
+   code cannot compute the shared secret of a hello it did not make for the guest. The host shows the
+   same six digits.
+5. The person compares the digits and confirms on the host. Only then does the host record the code as used,
+   admit the guest's DPoP thumbprint (`POST /v1/devices/approve`) and post the seed as the second response, sealed
+   exactly as in pairing 1 under the response key. If the digits differ or nothing is shown, the person
+   cancels, and the code is not used. A second ack is never posted for a code: after a mismatch the
+   host starts again with a new code.
+6. The guest opens the seed and joins as in step 6 of the steps above. The exchange ends as before.
+
+A mailbox keeps up to two responses (ack, seed) and up to four requests. With six digits the only
+attack that lasts is a live one against the person's comparison: guessing 6 digits has a one in a
+million chance for each pairing, and the code, the ack and the confirmation make a pairing end after one try.
+The six-digit check needs an independent review before it is called final.
+
 ### Recovering
 
 A new device with the server address and the recovery key has the seed. The check group catches a
@@ -333,6 +382,32 @@ genuine changes. A hostile server that ignores the freeze and accepts a change a
 causes that change to be lost, which is one more way of withholding data. Files that existed
 before the change keep their file keys, which the removed device could already derive; files
 added afterwards get keys it cannot.
+
+### Removing one device
+
+An account on a server can ask that a device key be approved before it may sign in. `POST /v1/devices/gate`
+turns this on and approves every key that holds a live grant, so no signed-in device is shut out. After
+that, `POST /v1/oauth/token` with the authority proof of a key that no device approved answers 403
+`device-not-approved`, and the grant is not issued. Pairing 2 approves the guest's thumbprint before the seed is sent.
+`DELETE /v1/devices/{id}` ends one device: it gates the account, then deletes that device's grants and
+tokens, its passkey and its approval, and revokes its OIDC thumbprint. Every other device keeps its key
+and its grant and is not asked to pair again. A device cannot remove itself: 409 `current-device`.
+
+This stops a removed device from getting back in with a key of its own, but a removed device still
+holds the seed and can read what it already copied. For a lost or stolen device, the remove flow also
+offers the key change above. Then the other devices pair again, and the removed device has nothing
+that opens the new account. A client calls the key change after the removal.
+
+### Invite links
+
+`yank-sync invite` makes a single-use token and prints `<server address>/invite#<payload>`.
+The payload is unpadded base64url JSON: `{"v":1,"t":token,"w":web client address,"h":{header:value}}`, where `w` and `h`
+are present when the owner set `webClientAddress` and `inviteHeaders`. The token is stored as its SHA-256 and
+is valid for one second to 30 days. `POST /v1/accounts` accepts it in `Yank-Enrol` in place of the operator's
+token, once: the same token for the same account answers again, so a lost answer can be repeated. A
+client reads the address, the token and the headers from the link, so a person types none of them.
+`GET /v1/info` adds `"web"` (the web client address, when set) and `"features"` (a list that includes
+`pairing-2`, `devices` and `enrol-invites`) so that a client can tell what this server does.
 
 ## 6. Records
 
@@ -1294,6 +1369,8 @@ An error is a JSON object `{"error": "<code>"}` with a matching status.
 | 400 `use_dpop_nonce` | that request has no fresh server nonce; the answer carries `DPoP-Nonce` |
 | 401 `unauthorized` | a revoked, unknown or expired access token, or a wrong inbox token (these are not told apart). A moved account's ended grant answers 410 before this. A DPoP resource rejection of the access token also sends `WWW-Authenticate: DPoP error="invalid_token", algs="ES256"` |
 | 401 `invalid_dpop_proof` | the DPoP proof on a resource request is missing or not valid. The answer sends `WWW-Authenticate: DPoP error="invalid_dpop_proof", algs="ES256"` |
+| 403 `device-not-approved` | the account is gated and no device approved this device's DPoP key |
+| 409 `current-device` | `DELETE /v1/devices/{id}` names the device that asked |
 | 403 `forbidden` | missing or wrong enrolment token, a scope or browser grant the route does not allow, a successor that is not linked or has no grant for this key, a freeze that is not live, names another successor or has another thumbprint |
 | 404 `not-found` | no such record, file, inbox item or share, or no inbox key when an item arrives |
 | 409 `exists` | the account, a file with other bytes, or a share id held by another account, already exists. A copied file id the successor already holds with other bytes is the same refusal |
@@ -1310,8 +1387,8 @@ An error is a JSON object `{"error": "<code>"}` with a matching status.
 | 429 `slow-down` | rate limit, or a full inbox, token list, grant list or share list; `Retry-After` says how long |
 
 **Info.** No credential. `GET /v1/info` returns `{"versions":[1], "maxRecordBytes":N, "maxFileBytes":N,
-"maxWaitSeconds":N, "push":true|false, "oidc":{"issuer","clientId"}?}`. It does not say whether
-anyone supports ML-KEM.
+"maxWaitSeconds":N, "push":true|false, "oidc":{"issuer","clientId"}?, "web":"https://…"?,
+"features":["pairing-2","devices","enrol-invites"]}`. It does not say whether anyone supports ML-KEM.
 
 **Sign-in.** `POST /v1/oauth/challenge` and `POST /v1/oauth/token` are
 `application/x-www-form-urlencoded`. Answers are JSON with `Cache-Control: no-store`. A 429 from
@@ -1441,11 +1518,19 @@ the nonce limit carries `Retry-After` and no `DPoP-Nonce`; every other answer ca
 
 **Pairing.** No credential. The pairing id is 32 hex characters.
 - `POST /v1/pairing/request` with `{"id","message"}` stores a request. Up to four may wait.
-- `POST /v1/pairing/response` with `{"id","message"}` stores the one response, which cannot be
-  replaced.
+- `POST /v1/pairing/response` with `{"id","message"}` stores a response. Up to two may wait
+  (pairing 2 posts an ack and a seed); a stored response cannot be replaced.
 - Both answer 204, also when the same message is sent again.
 - `POST /v1/pairing/fetch` with `{"id","kind":"request"|"response"}` returns `{"messages":[...]}`,
-  empty when there is none. Fetching removes nothing.
+  empty when there is none, and all stored responses in the order they came. Fetching removes nothing.
+- Pairing 2 messages: the hello (label `pairing-hello`) in a request, the ack (label `pairing-ack`) and the
+  seed (as pairing 1) in responses.
+- `GET /v1/devices` (session access) returns `{"gated":bool,"devices":[{"id","name","kind","createdAt","lastUsedAt","current"}]}`:
+  the approved devices, and every signed-in client that is not approved, such as a browser with a passkey.
+- `POST /v1/devices/approve` (scope `account`, browser or app) with `{"thumbprint":base64url of 32 bytes,"name","kind":"app"|"browser"}`
+  answers 204. `POST /v1/devices/gate` answers 204. `DELETE /v1/devices/{id}` answers 204, 404 `not-found`
+  or 409 `current-device`.
+- 403 `device-not-approved` answers `POST /v1/oauth/token` for a key the account's devices did not approve.
 - The hash of a request, where section 5 uses one, is the SHA-256 of the decoded `message` bytes.
 - Everything under a pairing id is deleted ten minutes after its first message.
 
