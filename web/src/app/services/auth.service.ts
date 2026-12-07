@@ -23,6 +23,7 @@ import {
   unwrapSeedWithPrf,
   wrapSeedWithPrf,
 } from '../crypto/passkey';
+import { rememberHeldChain, requireNotOlderChain } from '../crypto/held-chain';
 import {
   AccountKeys,
   FIXED_RECORD_ID,
@@ -402,6 +403,7 @@ export class AuthService {
         keys = newKeys;
       }
       collectedChain = collected.kind !== 'none';
+      await requireNotOlderChain(serverOrigin, keys);
       if (this.serverConfig.origin() !== serverOrigin) {
         throw new Error('Sync server changed during sign-in.');
       }
@@ -430,6 +432,7 @@ export class AuthService {
           prfOutput
         );
       }
+      await this.rememberChain(serverOrigin, keys);
       this.sessionState.set({
         serverOrigin,
         keys,
@@ -859,9 +862,19 @@ export class AuthService {
       wipeKeys(keys);
       throw new Error('The new key belongs to another account.');
     }
+    await this.rememberChain(active.serverOrigin, keys);
     this.sessionState.set({ ...active, keys });
     active.keys.chain.fill(0);
     return this.rewrapActivePasskey(active.passkeyId, keys);
+  }
+
+  /** Notes the newest key this browser holds. Failing to note it only weakens the older-key check, so it never blocks. */
+  private async rememberChain(serverOrigin: string, keys: AccountKeys): Promise<void> {
+    try {
+      await rememberHeldChain(serverOrigin, keys);
+    } catch (err) {
+      console.warn('Could not note the newest account key this browser holds.', err);
+    }
   }
 
   /** Stores the chain this tab holds under the passkey that signed it in. Returns false when that fails. */
@@ -978,6 +991,7 @@ export class AuthService {
       if (signOutGeneration !== this.signOutGeneration) {
         throw new Error('Sign-in was cancelled.');
       }
+      await this.rememberChain(serverOrigin, keys);
       this.sessionState.set({
         serverOrigin,
         keys,
