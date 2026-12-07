@@ -4,7 +4,7 @@
 import { Component, OnInit, ViewEncapsulation, computed, inject, signal } from '@angular/core';
 import { Router } from '@angular/router';
 import { AddDeviceComponent } from '../components/add-device.component';
-import { InboxSwitchComponent } from '../components/inbox-switch.component';
+import { InboxSwitchComponent, isSwitchToken } from '../components/inbox-switch.component';
 import { ModalDialogDirective } from '../components/modal-dialog.directive';
 import { handleRadioGroupKeydown } from '../components/radio-group';
 import { IconComponent, IconName } from '../components/icon.component';
@@ -181,54 +181,43 @@ interface CreatedTokenDisplay {
             </div>
           </section>
 
-          <section class="section-block" aria-labelledby="h-tokens">
-            <div class="section-head">
-              <h2 id="h-tokens">Inbox tokens</h2>
-              <button
-                type="button"
-                class="btn"
-                (click)="openCreateModal()">
-                New token
-              </button>
+          @if (tokensError(); as error) {
+            <div class="section-error" role="alert">
+              <p class="error-text">{{ error }}</p>
+              <button type="button" class="btn compact" (click)="refreshTokens()">Retry</button>
             </div>
-            @if (tokensError(); as error) {
-              <div class="section-error" role="alert">
-                <p class="error-text">{{ error }}</p>
-                <button type="button" class="btn compact" [disabled]="tokensLoading()" (click)="refreshTokens()">Retry</button>
+          }
+          @if (otherTokens().length > 0) {
+            <section class="section-block" aria-labelledby="h-tokens">
+              <div class="section-head">
+                <h2 id="h-tokens">Other tokens</h2>
+                <button
+                  type="button"
+                  class="btn"
+                  (click)="openCreateModal()">
+                  New token
+                </button>
               </div>
-            }
-            <div>
-              @if (tokensLoading() && tokens().length === 0) {
-                <div class="list-state" role="status">
-                  <span class="spinner" aria-hidden="true"></span>
-                  <span>Loading inbox tokens…</span>
-                </div>
-              } @else if (tokens().length === 0) {
-                @if (!tokensError()) {
-                  <div class="empty-row">No inbox tokens yet.</div>
-                }
-              } @else {
-                @for (token of tokens(); track token.id) {
-                  <div class="item-row">
-                    <div class="item-main">
-                      <div class="item-title-line">
-                        <span class="item-name">{{ token.name }}</span>
-                      </div>
-                      <p class="item-meta">{{ tokenMeta(token) }}</p>
+              @for (token of otherTokens(); track token.id) {
+                <div class="item-row">
+                  <div class="item-main">
+                    <div class="item-title-line">
+                      <span class="item-name">{{ token.name }}</span>
                     </div>
-                    <button
-                      type="button"
-                      class="btn"
-                      [attr.aria-label]="'Revoke token ' + token.name"
-                      [disabled]="busyId() === token.id"
-                      (click)="openRevokeToken(token)">
-                      Revoke
-                    </button>
+                    <p class="item-meta">{{ tokenMeta(token) }}</p>
                   </div>
-                }
+                  <button
+                    type="button"
+                    class="btn"
+                    [attr.aria-label]="'Revoke token ' + token.name"
+                    [disabled]="busyId() === token.id"
+                    (click)="openRevokeToken(token)">
+                    Revoke
+                  </button>
+                </div>
               }
-            </div>
-          </section>
+            </section>
+          }
         </div>
       </main>
 
@@ -469,7 +458,6 @@ export class DevicesComponent implements OnInit {
   readonly deviceErrors = signal<ReadonlyMap<string, string>>(new Map());
   readonly passkeysLoading = signal(true);
   readonly passkeysError = signal<string | null>(null);
-  readonly tokensLoading = signal(true);
   readonly tokensError = signal<string | null>(null);
 
   readonly devices = signal<readonly DeviceEntry[]>([]);
@@ -503,6 +491,8 @@ export class DevicesComponent implements OnInit {
 
   private passkeyUserId = '';
   private openPasskeyOnReady = false;
+
+  readonly otherTokens = computed(() => this.tokens().filter((token) => !isSwitchToken(token)));
 
   readonly serverHost = computed(() => {
     const origin = this.auth.session()?.serverOrigin;
@@ -586,7 +576,6 @@ export class DevicesComponent implements OnInit {
     if (!headers) {
       return;
     }
-    this.tokensLoading.set(true);
     this.tokensError.set(null);
     try {
       const tokens = await this.api.listInboxTokens(headers);
@@ -594,8 +583,6 @@ export class DevicesComponent implements OnInit {
     } catch (error) {
       console.warn('Could not load inbox tokens.', error);
       this.tokensError.set('Could not load inbox tokens.');
-    } finally {
-      this.tokensLoading.set(false);
     }
   }
 
