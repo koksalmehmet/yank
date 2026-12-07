@@ -276,7 +276,7 @@ export class LibraryStoreService {
       throw new Error('Invalid library membership salt');
     }
     const plain = await openRecord(
-      salt, base64UrlDecode(record.ciphertext), keys.accountId, keys.dataKey, collection, id
+      salt, base64UrlDecode(record.ciphertext), keys.accountId, keys.dataKeys, collection, id
     );
     try {
       return parseLibraryMembership(plain);

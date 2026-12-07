@@ -68,6 +68,27 @@ export async function saveDeviceKey(address: string, key: StoredDeviceKey): Prom
   await putRecord(keyStore, address, key);
 }
 
+/** The key pair that receives a new account key. It lives beside the connection key, under its own name. */
+export async function loadWrapKey(address: string): Promise<StoredDeviceKey | null> {
+  const name = wrapKeyName(address);
+  const stored = await getRecord(keyStore, name);
+  if (!isDeviceKey(stored)) {
+    if (stored !== undefined) {
+      await deleteRecord(keyStore, name);
+    }
+    return null;
+  }
+  return stored;
+}
+
+export async function saveWrapKey(address: string, key: StoredDeviceKey): Promise<void> {
+  await putRecord(keyStore, wrapKeyName(address), key);
+}
+
+function wrapKeyName(address: string): string {
+  return `wrap:${address}`;
+}
+
 export async function loadGrant(address: string): Promise<StoredGrant | null> {
   const stored = await getRecord(grantStore, address);
   if (!isGrant(stored)) {

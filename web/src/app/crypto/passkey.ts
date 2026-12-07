@@ -13,15 +13,14 @@ import {
   utf8Encode,
 } from './bytes';
 import { aesGcmOpen, aesGcmSeal, hkdfDerive, sha256 } from './primitives';
+import { isKeyChainSize } from './protocol';
 
 const PRF_EVAL_LABEL = 'yank-sync/1/passkey-prf';
 const PRF_WRAP_INFO = 'yank-sync/1/passkey-wrap';
 const PRF_SEED_AAD_LABEL = 'yank-sync/1/passkey-seed';
 const PRF_SALT_BYTES = 32;
 const WRAP_NONCE_BYTES = 12;
-const SEED_BYTES = 20;
 const GCM_TAG_BYTES = 16;
-const WRAPPED_SEED_BYTES = WRAP_NONCE_BYTES + SEED_BYTES + GCM_TAG_BYTES;
 const MIN_CHALLENGE_BYTES = 16;
 const MAX_CHALLENGE_BYTES = 128;
 const DEFAULT_CEREMONY_TIMEOUT_MS = 60_000;
@@ -68,7 +67,7 @@ export async function wrapSeedWithPrf(
   accountIdHex: string,
   credentialIdBytes: Uint8Array
 ): Promise<WrappedSeedPayload> {
-  if (seed.byteLength !== SEED_BYTES) {
+  if (!isKeyChainSize(seed.byteLength)) {
     throw new Error('Invalid account seed length.');
   }
   const prfSalt = randomBytes(PRF_SALT_BYTES);
@@ -95,7 +94,10 @@ export async function unwrapSeedWithPrf(
 ): Promise<Uint8Array<ArrayBuffer>> {
   const wrapped = base64UrlDecode(wrappedSeedB64);
   const prfSalt = base64UrlDecode(prfSaltB64);
-  if (wrapped.byteLength !== WRAPPED_SEED_BYTES || prfSalt.byteLength !== PRF_SALT_BYTES) {
+  if (
+    !isKeyChainSize(wrapped.byteLength - WRAP_NONCE_BYTES - GCM_TAG_BYTES) ||
+    prfSalt.byteLength !== PRF_SALT_BYTES
+  ) {
     throw new Error('Stored passkey key data is invalid.');
   }
   const nonce = asUint8Array(wrapped.subarray(0, WRAP_NONCE_BYTES));
@@ -104,7 +106,7 @@ export async function unwrapSeedWithPrf(
   try {
     const aad = frame(utf8Encode(PRF_SEED_AAD_LABEL), hexDecode(accountIdHex), credentialIdBytes);
     const seed = await aesGcmOpen(wrappingKey, nonce, ciphertext, aad);
-    if (seed.byteLength !== SEED_BYTES) {
+    if (!isKeyChainSize(seed.byteLength)) {
       seed.fill(0);
       throw new Error('Unwrapped account seed has unexpected length.');
     }

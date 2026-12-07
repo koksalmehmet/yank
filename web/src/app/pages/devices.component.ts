@@ -22,6 +22,7 @@ import {
 import { AuthService } from '../services/auth.service';
 import { ClipStoreService } from '../services/clip-store.service';
 import { ClipboardService } from '../services/clipboard.service';
+import { KeyRotationService, RotationResult } from '../services/key-rotation.service';
 import { LibraryStoreService } from '../services/library-store.service';
 import { AccountKeys } from '../crypto/protocol';
 import { composeSendKey } from '../services/send-key';
@@ -35,6 +36,7 @@ const EMAIL_TOKEN_LABEL = 'Email bearer token (YANK_EMAIL_TOKEN)';
 const EMAIL_ADDRESS_LABEL = 'Email intake URL (POST message/rfc822)';
 const AGENT_KEY_LABEL = 'Agent send key (YANK_SEND_KEY for yank-send mcp)';
 const WEBHOOK_KEY_LABEL = 'Webhook send key (YANK_SEND_KEY)';
+const RECOVERY_KEY_REMINDER = 'The recovery key changed. Save a new one in one of your Yank apps.';
 const inboxEmailGuideUrl = 'https://github.com/koksalmehmet/yank/blob/main/server/README.md#email-into-the-inbox';
 
 interface CreatedTokenDisplay {
@@ -46,6 +48,19 @@ interface CreatedTokenDisplay {
   readonly addressUrl: string | null;
   readonly guideLabel: string;
   readonly guideUrl: string;
+}
+
+function removalMessage(name: string, result: RotationResult): string {
+  const parts = [`${name} removed.`];
+  if (result.devicesToAddAgain.length > 0) {
+    const names = new Intl.ListFormat('en', { style: 'long', type: 'conjunction' }).format(result.devicesToAddAgain);
+    parts.push(`${names} must be added again.`);
+  }
+  if (!result.passkeyUpdated) {
+    parts.push('Your passkey still holds the old key, so add it again.');
+  }
+  parts.push(RECOVERY_KEY_REMINDER);
+  return parts.join(' ');
 }
 
 @Component({
@@ -66,6 +81,9 @@ interface CreatedTokenDisplay {
                 <button type="button" class="btn primary" (click)="addDeviceOpen.set(true)">Add device</button>
               }
             </div>
+            @if (removalNotice(); as notice) {
+              <p class="status-notice" role="status">{{ notice }}</p>
+            }
             @if (devicesError(); as error) {
               <div class="section-error" role="alert">
                 <p class="error-text">{{ error }}</p>
@@ -93,13 +111,11 @@ interface CreatedTokenDisplay {
                       <p class="item-meta">{{ deviceMeta(item) }}</p>
                       @if (busyId() === item.id && !item.current) {
                         <p class="item-status" role="status">Removing…</p>
-                      } @else if (deviceErrorFor(item.id); as rowErr) {
-                        <p class="error-text item-row-error" role="alert">{{ rowErr }}</p>
                       }
                     </div>
                     @if (item.current) {
                       <span class="item-tag">This browser</span>
-                    } @else if (canRemove()) {
+                    } @else if (canRemove() && rotationSupported()) {
                       <button
                         type="button"
                         class="btn ghost"
@@ -270,7 +286,10 @@ interface CreatedTokenDisplay {
           (cancel)="onDialogCancel($event, busyId() === target.id, 'remove-device')">
           <section class="sheet" (click)="$event.stopPropagation()">
             <h2 id="dlg-title-remove-device">Remove {{ target.name }}?</h2>
-            <p class="sheet-note">It signs out of Yank straight away. Your other devices keep working.</p>
+            <p class="sheet-note">It signs out of Yank straight away and the account key changes. Your other devices keep working.</p>
+            @if (removeDeviceError(); as removeError) {
+              <p class="error-text sheet-error" role="alert">{{ removeError }}</p>
+            }
             <div class="sheet-actions">
               <button type="button" class="btn" [disabled]="busyId() === target.id" (click)="closeRemoveDevice()">Cancel</button>
               <button type="button" class="btn primary" [disabled]="busyId() === target.id" (click)="confirmRemoveDevice(target)">
@@ -448,11 +467,11 @@ export class DevicesComponent implements OnInit {
   private readonly clipboard = inject(ClipboardService);
   private readonly clips = inject(ClipStoreService);
   private readonly libraries = inject(LibraryStoreService);
+  private readonly rotation = inject(KeyRotationService);
   private readonly router = inject(Router);
 
   readonly devicesLoading = signal(true);
   readonly devicesError = signal<string | null>(null);
-  readonly deviceErrors = signal<ReadonlyMap<string, string>>(new Map());
   readonly passkeysLoading = signal(true);
   readonly passkeysError = signal<string | null>(null);
   readonly tokensError = signal<string | null>(null);
@@ -470,6 +489,10 @@ export class DevicesComponent implements OnInit {
   readonly passkeyNotice = signal<string | null>(null);
   readonly addDeviceOpen = signal(false);
   readonly removeDeviceTarget = signal<DeviceEntry | null>(null);
+  readonly removeDeviceError = signal<string | null>(null);
+  readonly removalNotice = signal<string | null>(null);
+  /** False on a server that cannot change the account key, where removing a device would leave the old key working. */
+  readonly rotationSupported = signal(false);
   readonly revokePasskeyTarget = signal<PasskeySummary | null>(null);
   readonly revokePasskeyError = signal<string | null>(null);
 
@@ -518,6 +541,7 @@ export class DevicesComponent implements OnInit {
   private async initPage(): Promise<void> {
     const caps = await detectPasskeySupport();
     this.passkeySupported.set(caps.supported);
+    void this.loadRotationSupport();
     if (this.openPasskeyOnReady && caps.supported) {
       this.openPasskeyOnReady = false;
       this.openPasskeyModal();
@@ -529,6 +553,18 @@ export class DevicesComponent implements OnInit {
     ]);
   }
 
+  private async loadRotationSupport(): Promise<void> {
+    const origin = this.auth.authHeaders?.serverOrigin;
+    if (!origin) {
+      return;
+    }
+    try {
+      this.rotationSupported.set(await this.rotation.supported(origin));
+    } catch (error) {
+      console.warn('Could not check whether the server can change the account key.', error);
+    }
+  }
+
   async refreshDevices(): Promise<void> {
     const headers = this.auth.authHeaders;
     if (!headers) {
@@ -537,8 +573,8 @@ export class DevicesComponent implements OnInit {
     this.devicesLoading.set(true);
     this.devicesError.set(null);
     try {
-      const devices = await this.api.listDevices(headers);
-      this.devices.set(devices);
+      const list = await this.api.listDevices(headers);
+      this.devices.set(list.devices);
     } catch (error) {
       console.warn('Could not load signed-in devices.', error);
       this.devicesError.set('Could not load signed-in devices.');
@@ -604,10 +640,6 @@ export class DevicesComponent implements OnInit {
       return 'Up to date';
     }
     return `Can’t reach it since ${formatShortDate(seen)}`;
-  }
-
-  deviceErrorFor(deviceId: string): string | null {
-    return this.deviceErrors().get(deviceId) ?? null;
   }
 
   deviceIcon(kind: string): IconName {
@@ -728,6 +760,7 @@ export class DevicesComponent implements OnInit {
   }
 
   openRemoveDevice(item: DeviceEntry): void {
+    this.removeDeviceError.set(null);
     this.removeDeviceTarget.set(item);
   }
 
@@ -739,25 +772,19 @@ export class DevicesComponent implements OnInit {
     this.removeDeviceTarget.set(null);
   }
 
+  /** Removing a device changes the account key, so the removed device's copy of it stops working. */
   async confirmRemoveDevice(item: DeviceEntry): Promise<void> {
-    await this.removeListedDevice(item);
-    this.removeDeviceTarget.set(null);
-  }
-
-  async removeListedDevice(item: DeviceEntry): Promise<void> {
-    const headers = this.auth.authHeaders;
-    if (!headers) {
-      return;
-    }
-    this.setDeviceError(item.id, null);
+    this.removeDeviceError.set(null);
     this.busyId.set(item.id);
     try {
-      await this.api.removeDevice(headers, item.id);
-      this.devices.update((list) => list.filter((entry) => entry.id !== item.id));
+      const result = await this.rotation.removeDevice(item.id);
+      this.removeDeviceTarget.set(null);
+      this.removalNotice.set(removalMessage(item.name, result));
       this.announcement.set(`Removed ${item.name}`);
+      await this.refreshDevices();
     } catch (err) {
       console.warn('Could not remove the remote device.', err);
-      this.setDeviceError(item.id, 'Could not remove this device. Try again.');
+      this.removeDeviceError.set(err instanceof Error ? err.message : 'Could not remove this device. Try again.');
     } finally {
       this.busyId.set(null);
     }
@@ -924,7 +951,7 @@ export class DevicesComponent implements OnInit {
       this.api.listPasskeys(headers),
     ]);
     if (devicesResult.status === 'fulfilled') {
-      this.devices.set(devicesResult.value);
+      this.devices.set(devicesResult.value.devices);
       this.devicesError.set(null);
     } else {
       console.warn('Could not refresh signed-in devices after revoking passkey.', devicesResult.reason);
@@ -1113,15 +1140,5 @@ export class DevicesComponent implements OnInit {
     } finally {
       this.busyId.set(null);
     }
-  }
-
-  private setDeviceError(deviceId: string, message: string | null): void {
-    const next = new Map(this.deviceErrors());
-    if (message === null) {
-      next.delete(deviceId);
-    } else {
-      next.set(deviceId, message);
-    }
-    this.deviceErrors.set(next);
   }
 }

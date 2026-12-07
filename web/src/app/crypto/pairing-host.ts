@@ -16,12 +16,14 @@ import { HYBRID_CAPABILITY, MLKEM_PUBLIC_SIZE, mlkemEncapsulate, mlkemWorks } fr
 import {
   GCM_NONCE_SIZE,
   GCM_TAG_SIZE,
+  HpkeSender,
   PAIRING_WINDOW_SECONDS,
   PROTOCOL_VERSION,
   deriveAckKey,
   derivePairingKeys,
   hpkeAuthSeal,
   hpkeAuthSenderExport,
+  isKeyChainSize,
   pairingCommitment,
   pairingProof,
   pairingTranscript,
@@ -32,15 +34,13 @@ import {
   hkdfExpand,
   hkdfExtract,
   sha256,
-  x25519ImportPrivateKey,
-  x25519PublicFromPrivate,
+  x25519GenerateKeyPair,
   x25519SharedSecret,
 } from './primitives';
 
 const KEY_SIZE = 32;
 const RANDOM_SIZE = 16;
-const SEED_SIZE = 20;
-const HELLO_FIELD_COUNT = 5;
+const HELLO_FIELD_COUNT = 6;
 const MAX_PLATFORM_BYTES = 32;
 const MAX_NAME_BYTES = 64;
 const FIRST_PRINTABLE = 0x20;
@@ -61,7 +61,6 @@ export interface PairingHost {
   readonly requestKey: Uint8Array<ArrayBuffer>;
   readonly responseKey: Uint8Array<ArrayBuffer>;
   readonly ackKey: Uint8Array<ArrayBuffer>;
-  readonly privateKeyBytes: Uint8Array<ArrayBuffer>;
   readonly privateKey: CryptoKey;
 }
 
@@ -72,6 +71,8 @@ export interface PairingGuest {
   /** Empty when the guest cannot run ML-KEM. */
   readonly mlkemPublicKey: Uint8Array<ArrayBuffer>;
   readonly thumbprint: Uint8Array<ArrayBuffer>;
+  /** The guest's long-term key for receiving a new account key. */
+  readonly wrapKey: Uint8Array<ArrayBuffer>;
   readonly platform: string;
   readonly name: string;
 }
@@ -85,11 +86,10 @@ export interface PairingAnswer {
 
 /** Makes a pairing 2 code that offers ML-KEM whenever this browser can run it. */
 export async function createPairingHost(address: string, nowSeconds: number): Promise<PairingHost> {
-  const privateKeyBytes = randomBytes(KEY_SIZE);
-  const publicKey = await x25519PublicFromPrivate(privateKeyBytes);
+  const keyPair = await x25519GenerateKeyPair();
   const random = randomBytes(RANDOM_SIZE);
   const capability = PAIRING_2_CAPABILITY | ((await mlkemWorks()) ? HYBRID_CAPABILITY : 0);
-  const commitment = await pairingCommitment(publicKey, random, capability);
+  const commitment = await pairingCommitment(keyPair.publicKeyBytes, random, capability);
   const keys = await derivePairingKeys(commitment);
   return {
     pairingId: keys.pairingId,
@@ -98,19 +98,17 @@ export async function createPairingHost(address: string, nowSeconds: number): Pr
     address,
     capability,
     expires: nowSeconds + PAIRING_WINDOW_SECONDS,
-    publicKey,
+    publicKey: keyPair.publicKeyBytes,
     random,
     commitment,
     requestKey: keys.requestKey,
     responseKey: keys.responseKey,
     ackKey: await deriveAckKey(commitment),
-    privateKeyBytes,
-    privateKey: await x25519ImportPrivateKey(privateKeyBytes),
+    privateKey: keyPair.privateKey,
   };
 }
 
 export function wipePairingHost(host: PairingHost): void {
-  host.privateKeyBytes.fill(0);
   host.requestKey.fill(0);
   host.responseKey.fill(0);
   host.ackKey.fill(0);
@@ -162,14 +160,16 @@ async function openHello(host: PairingHost, message: Uint8Array): Promise<Pairin
   let thumbprint: Uint8Array<ArrayBuffer>;
   let platformBytes: Uint8Array<ArrayBuffer>;
   let nameBytes: Uint8Array<ArrayBuffer>;
+  let wrapKey: Uint8Array<ArrayBuffer>;
   try {
-    [publicKey, mlkemPublicKey, thumbprint, platformBytes, nameBytes] = unframeAny(plaintext, HELLO_FIELD_COUNT);
+    [publicKey, mlkemPublicKey, thumbprint, platformBytes, nameBytes, wrapKey] = unframeAny(plaintext, HELLO_FIELD_COUNT);
   } catch {
     return null;
   }
   if (
     publicKey.byteLength !== KEY_SIZE ||
     thumbprint.byteLength !== KEY_SIZE ||
+    wrapKey.byteLength !== KEY_SIZE ||
     !validMlkemKey(host, mlkemPublicKey) ||
     platformBytes.byteLength < 1 ||
     platformBytes.byteLength > MAX_PLATFORM_BYTES ||
@@ -189,7 +189,11 @@ async function openHello(host: PairingHost, message: Uint8Array): Promise<Pairin
   if (![...name].every((char) => isPrintable(char.codePointAt(0) ?? 0))) {
     return null;
   }
-  return { requestHash: await sha256(message), publicKey, mlkemPublicKey, thumbprint, platform, name };
+  return { requestHash: await sha256(message), publicKey, mlkemPublicKey, thumbprint, wrapKey, platform, name };
+}
+
+function hostSender(host: PairingHost): HpkeSender {
+  return { privateKey: host.privateKey, publicKeyBytes: host.publicKey };
 }
 
 function validMlkemKey(host: PairingHost, key: Uint8Array): boolean {
@@ -240,7 +244,7 @@ export async function makeSeedResponse(
   if (nowSeconds >= host.expires) {
     throw new Error('Pairing expired');
   }
-  if (seed.byteLength !== SEED_SIZE) {
+  if (!isKeyChainSize(seed.byteLength)) {
     throw new Error('Invalid seed length');
   }
   const plaintext = frame(seed, u64be(host.expires));
@@ -271,7 +275,7 @@ async function sealClassicalSeed(
     host.publicKey,
     guest.requestHash
   );
-  return hpkeAuthSeal(plaintext, guest.publicKey, host.privateKeyBytes, info);
+  return hpkeAuthSeal(plaintext, guest.publicKey, hostSender(host), info);
 }
 
 /** HPKE authenticated export and an ML-KEM secret together key the seed, so neither alone opens it. */
@@ -290,7 +294,7 @@ async function sealHybridSeed(
     guest.mlkemPublicKey,
     guest.requestHash
   );
-  const { enc, exporter } = await hpkeAuthSenderExport(guest.publicKey, host.privateKeyBytes, info, label);
+  const { enc, exporter } = await hpkeAuthSenderExport(guest.publicKey, hostSender(host), info, label);
   const encapsulated = await mlkemEncapsulate(guest.mlkemPublicKey);
   const ikm = concatBytes(exporter, encapsulated.sharedSecret);
   exporter.fill(0);

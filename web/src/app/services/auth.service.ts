@@ -43,6 +43,7 @@ import { GrantScope, PasskeySummary, canonicalJsonString, detectBrowserName } fr
 import { GrantService, type EstablishedGrant } from './grant.service';
 import type { StoredGrant } from '../crypto/device-store';
 import { OidcService } from './oidc.service';
+import { WrapKeyService } from './wrap-key.service';
 import { ServerConfigService, validateSyncServerOrigin } from './server-config.service';
 import { AccountAuth, ApiError, SyncApiService } from './sync-api.service';
 
@@ -118,6 +119,7 @@ function bytesToStandardBase64(bytes: Uint8Array): string {
 export class AuthService {
   private readonly api = inject(SyncApiService);
   private readonly grants = inject(GrantService);
+  private readonly wrapKeys = inject(WrapKeyService);
   private readonly serverConfig = inject(ServerConfigService);
   private readonly oidc = inject(OidcService);
   private readonly sessionState = signal<ActiveSession | null>(null);
@@ -504,7 +506,7 @@ export class AuthService {
     if (prf.output) {
       try {
         const wrapped = await wrapSeedWithPrf(
-          active.keys.seed,
+          active.keys.chain,
           prf.output,
           active.keys.accountHeader,
           credentialIdBytes
@@ -563,7 +565,7 @@ export class AuthService {
       if (followUpOutput) {
         try {
           const wrapped = await wrapSeedWithPrf(
-            active.keys.seed,
+            active.keys.chain,
             followUpOutput,
             active.keys.accountHeader,
             credentialIdBytes
@@ -615,7 +617,8 @@ export class AuthService {
     const serverAddress = normalizeServerAddress(serverOrigin);
     const nowSeconds = Math.floor(Date.now() / 1000);
     const thumbprint = await this.grants.deviceKeyThumbprint(serverOrigin);
-    const hello = await createPairingHello(linkCode, serverAddress, nowSeconds, thumbprint, 'web', detectBrowserName());
+    const wrapKey = (await this.wrapKeys.pair(serverOrigin)).publicKeyBytes;
+    const hello = await createPairingHello(linkCode, serverAddress, nowSeconds, thumbprint, 'web', detectBrowserName(), wrapKey);
     return this.postHello(serverOrigin, hello);
   }
 
@@ -624,7 +627,8 @@ export class AuthService {
     const serverAddress = normalizeServerAddress(serverOrigin);
     const nowSeconds = Math.floor(Date.now() / 1000);
     const thumbprint = await this.grants.deviceKeyThumbprint(serverOrigin);
-    const offer = await createScanOffer(serverAddress, nowSeconds, thumbprint, 'web', detectBrowserName());
+    const wrapKey = (await this.wrapKeys.pair(serverOrigin)).publicKeyBytes;
+    const offer = await createScanOffer(serverAddress, nowSeconds, thumbprint, 'web', detectBrowserName(), wrapKey);
     const bound = await this.postHello(serverOrigin, offer.hello);
     return { ...bound, link: `${serverOrigin}/pair#${offer.code}` };
   }
@@ -850,6 +854,58 @@ export class AuthService {
     }
   }
 
+  /**
+   * Switches this tab to a longer key chain that was just made or collected, and stores it under the passkey that
+   * signed this tab in. Returns false when that passkey still holds the old chain, which can no longer sign in.
+   */
+  async adoptKeyChain(chain: Uint8Array<ArrayBuffer>): Promise<boolean> {
+    const active = this.sessionState();
+    if (!active) {
+      return true;
+    }
+    const keys = await deriveAccountKeys(chain);
+    if (keys.accountHeader !== active.keys.accountHeader) {
+      wipeKeys(keys);
+      throw new Error('The new key belongs to another account.');
+    }
+    this.sessionState.set({ ...active, keys });
+    active.keys.chain.fill(0);
+    return this.rewrapActivePasskey(active.passkeyId, keys);
+  }
+
+  private async rewrapActivePasskey(passkeyId: string | undefined, keys: AccountKeys): Promise<boolean> {
+    const headers = this.authHeaders;
+    if (!passkeyId || !headers) {
+      return true;
+    }
+    try {
+      const list = await this.api.listPasskeys(headers);
+      const passkey = list.passkeys.find((item) => item.id === passkeyId);
+      if (!passkey?.hasPrf) {
+        return true;
+      }
+      const credentialId = base64UrlDecode(passkey.credentialId);
+      const output = await this.evaluatePrfOnCredential(
+        toBuffer(credentialId),
+        clientRpId(),
+        await passkeyPrfEvalInput()
+      );
+      if (!output) {
+        return false;
+      }
+      try {
+        const wrapped = await wrapSeedWithPrf(keys.chain, output, keys.accountHeader, credentialId);
+        await this.api.updatePasskeySeed(headers, passkey.id, wrapped.prfSalt, wrapped.wrappedSeed);
+        return true;
+      } finally {
+        output.fill(0);
+      }
+    } catch (err) {
+      console.warn('Could not update the passkey for the new key.', err);
+      return false;
+    }
+  }
+
   private async rewrapPendingPasskeyIfReady(): Promise<void> {
     const pending = this.pendingPasskey;
     const prfOutput = this.pendingPrfOutput;
@@ -870,7 +926,7 @@ export class AuthService {
         return;
       }
       const wrapped = await wrapSeedWithPrf(
-        active.keys.seed,
+        active.keys.chain,
         prfOutput,
         active.keys.accountHeader,
         base64UrlDecode(pending.credentialId)
@@ -1058,7 +1114,7 @@ export class AuthService {
       base64UrlDecode(markerRecord.salt),
       base64UrlDecode(markerRecord.ciphertext),
       keys.accountId,
-      keys.dataKey,
+      keys.dataKeys,
       'account',
       FIXED_RECORD_ID
     );
@@ -1110,9 +1166,11 @@ function isWebAuthnCancel(err: unknown): boolean {
 }
 
 function wipeKeys(keys: AccountKeys): void {
-  keys.seed.fill(0);
+  keys.chain.fill(0);
   keys.authorityKey.fill(0);
-  keys.dataKey.fill(0);
+  for (const dataKey of keys.dataKeys) {
+    dataKey.fill(0);
+  }
   keys.pushKey.fill(0);
   keys.inboxKey.fill(0);
   keys.xwingSeed.fill(0);
