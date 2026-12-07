@@ -407,13 +407,13 @@ export class AuthService {
       } catch {
         throw new Error('Could not verify your account with this passkey.');
       }
-      const newChain = await this.collector.collect({ serverOrigin, accountId: keys.accountHeader }, keys);
-      if (newChain) {
-        const newKeys = await deriveAccountKeys(newChain);
+      const collected = await this.collector.collect({ serverOrigin, accountId: keys.accountHeader }, keys);
+      if (collected.kind === 'new') {
+        const newKeys = await deriveAccountKeys(collected.chain);
         wipeKeys(keys);
         keys = newKeys;
-        collectedChain = true;
       }
+      collectedChain = collected.kind !== 'none';
       if (this.serverConfig.origin() !== serverOrigin) {
         throw new Error('Sync server changed during sign-in.');
       }
@@ -433,6 +433,15 @@ export class AuthService {
       if (signOutGeneration !== this.signOutGeneration) {
         throw new Error('Sign-in was cancelled.');
       }
+      if (collectedChain) {
+        await this.storeCollectedChain(
+          { serverOrigin, accountId: keys.accountHeader },
+          finish.passkeyId,
+          credentialId,
+          keys,
+          prfOutput
+        );
+      }
       this.sessionState.set({
         serverOrigin,
         keys,
@@ -443,9 +452,6 @@ export class AuthService {
       });
       this.sessionNoticeState.set(null);
       this.suggestPasskeyState.set(false);
-      if (collectedChain) {
-        await this.storeCollectedChain(finish.passkeyId, credentialId, keys, prfOutput);
-      }
       return { outcome: 'signed-in' };
     } catch (err) {
       if (established?.issued) {
@@ -467,22 +473,23 @@ export class AuthService {
     }
   }
 
-  /** Puts the chain this sign-in collected under the passkey, so the next sign-in starts from it, then clears the wrap. */
+  /**
+   * Puts the chain this sign-in collected under the passkey, then clears the wrap. When that fails the wrap stays, so
+   * the next sign-in collects it again, and this sign-in fails.
+   */
   private async storeCollectedChain(
+    auth: AccountAuth,
     passkeyId: string,
     credentialId: Uint8Array,
     keys: AccountKeys,
     prfOutput: Uint8Array
   ): Promise<void> {
-    const headers = this.authHeaders;
-    if (!headers) {
-      return;
-    }
     try {
-      await this.uploadPasskeyChain(headers, passkeyId, credentialId, keys, prfOutput);
-      await this.api.acknowledgeWrap(headers);
+      await this.uploadPasskeyChain(auth, passkeyId, credentialId, keys, prfOutput);
+      await this.api.acknowledgeWrap(auth);
     } catch (err) {
       console.warn('Could not store the new account key under the passkey.', err);
+      throw new Error(PASSKEY_RETRY_MESSAGE);
     }
   }
 
@@ -900,6 +907,12 @@ export class AuthService {
     return this.rewrapActivePasskey(active.passkeyId, keys);
   }
 
+  /** Stores the chain this tab holds under the passkey that signed it in. Returns false when that fails. */
+  storeChainInPasskey(): Promise<boolean> {
+    const active = this.sessionState();
+    return active ? this.rewrapActivePasskey(active.passkeyId, active.keys) : Promise.resolve(true);
+  }
+
   private async rewrapActivePasskey(passkeyId: string | undefined, keys: AccountKeys): Promise<boolean> {
     const headers = this.authHeaders;
     if (!passkeyId || !headers) {
@@ -1186,6 +1199,8 @@ function isFramedPage(): boolean {
     return true;
   }
 }
+
+export const PASSKEY_RETRY_MESSAGE = 'Couldn’t update your passkey. Try signing in again.';
 
 function isWebAuthnCancel(err: unknown): boolean {
   return err instanceof DOMException && (err.name === 'NotAllowedError' || err.name === 'AbortError');

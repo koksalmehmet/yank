@@ -500,7 +500,7 @@ export class DevicesComponent implements OnInit {
   private readonly recoverySetAt = signal<number | null>(null);
   readonly recoveryLabel = computed(() => {
     const setAt = this.recoverySetAt();
-    return setAt === null ? null : `Set ${formatShortDate(setAt)}`;
+    return setAt === null ? null : `Saved ${formatShortDate(setAt)}`;
   });
   readonly removalNotice = signal<string | null>(null);
   /** False on a server that cannot change the account key, where removing a device would leave the old key working. */

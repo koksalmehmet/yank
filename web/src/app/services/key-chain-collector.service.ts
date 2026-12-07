@@ -9,6 +9,17 @@ import { GrantService } from './grant.service';
 import { AccountAuth, SyncApiService } from './sync-api.service';
 import { WrapKeyService } from './wrap-key.service';
 
+/**
+ * What a collection found. `current` is a wrap of the key this browser already holds, which stays unacknowledged
+ * until the passkey that signed this browser in holds that key too.
+ */
+export type CollectedWrap =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'current' }
+  | { readonly kind: 'new'; readonly chain: Uint8Array<ArrayBuffer> };
+
+const NO_WRAP: CollectedWrap = { kind: 'none' };
+
 /** Opens the wrap that another device made of the account's next key, after checking every link of the chain of trust. */
 @Injectable({ providedIn: 'root' })
 export class KeyChainCollector {
@@ -16,15 +27,18 @@ export class KeyChainCollector {
   private readonly grants = inject(GrantService);
   private readonly wraps = inject(WrapKeyService);
 
-  /** The key chain of the waiting wrap, or null when none waits or it is not newer. The caller acknowledges the wrap. */
-  async collect(auth: AccountAuth, keys: AccountKeys): Promise<Uint8Array<ArrayBuffer> | null> {
+  /** What the waiting wrap holds. The caller acknowledges the wrap once the passkey holds the new chain. */
+  async collect(auth: AccountAuth, keys: AccountKeys): Promise<CollectedWrap> {
     const wrap = await this.api.fetchWrap(auth);
     if (!wrap) {
-      return null;
+      return NO_WRAP;
     }
-    if (wrap.epoch <= keys.epoch) {
+    if (wrap.epoch === keys.epoch) {
+      return { kind: 'current' };
+    }
+    if (wrap.epoch < keys.epoch) {
       await this.api.acknowledgeWrap(auth);
-      return null;
+      return NO_WRAP;
     }
     try {
       const pair = await this.wraps.pair(auth.serverOrigin);
@@ -49,7 +63,7 @@ export class KeyChainCollector {
         throw new Error('The new key does not continue the key this browser holds.');
       }
       await this.checkOwnMac(auth, chain, pair.publicKeyBytes);
-      return chain;
+      return { kind: 'new', chain };
     } catch (err) {
       await this.api.acknowledgeWrap(auth);
       throw err;
