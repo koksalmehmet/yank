@@ -453,9 +453,10 @@ final class HistoryMemory: HistoryMemorySyncStore {
 
     private func sync(_ generation: Int) async {
         guard let store, let settings, settings.askYourHistory, ticket == generation, let index else { return }
-        if settings.retentionMinutes > 0 {
+        let retentionMinutes = settings.captureSettings.retentionMinutes
+        if retentionMinutes > 0 {
             var retained = library
-            if retained.enforceRetention(minutes: settings.retentionMinutes, now: .now) {
+            if retained.enforceRetention(minutes: retentionMinutes, now: .now) {
                 _ = persistLocalChange(retained)
                 return
             }
