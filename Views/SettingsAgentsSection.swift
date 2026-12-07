@@ -29,15 +29,13 @@ struct SettingsAgentsSection: View {
                         actionError = nil
                         showingConnectSheet = true
                     }
+                    .sheet(isPresented: $showingConnectSheet) {
+                        MCPConnectAgentSheet(mcpServer: mcpServer)
+                    }
                 }
             }
             if let actionError {
                 note(actionError, color: Color.yankDanger)
-            }
-        }
-        .sheet(isPresented: $showingConnectSheet) {
-            if let mcpServer {
-                MCPConnectAgentSheet(mcpServer: mcpServer)
             }
         }
     }
