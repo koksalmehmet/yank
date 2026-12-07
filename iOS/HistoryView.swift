@@ -238,7 +238,7 @@ struct HistoryView: View {
             guard let pending = store.pendingDeletion else { return }
             UIAccessibility.post(
                 notification: .announcement,
-                argument: "\(PendingDeletePolicy.deletedMessage(count: pending.items.count)). Double tap Undo to restore."
+                argument: "\(IOSDeletedClipWords.message(for: pending.items)). Double tap Undo to restore."
             )
         }
     }
@@ -319,7 +319,7 @@ struct HistoryView: View {
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if let pending = store.pendingDeletion {
-                    UndoDeleteBanner(message: PendingDeletePolicy.deletedMessage(count: pending.items.count)) {
+                    UndoDeleteBanner(message: IOSDeletedClipWords.message(for: pending.items)) {
                         performUndo()
                     } onDismiss: {
                         commitDelete()
