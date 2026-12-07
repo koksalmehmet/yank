@@ -56,21 +56,22 @@ struct SyncRecoveryUpload: Encodable, Sendable {
     }
 }
 
-/// One entry of a rotation: a device that stays, with its new mac and, unless it is the device that rotates,
-/// the new key wrapped to it and the entry of the device that wrapped it.
-struct SyncRotationWrap: Encodable, Sendable {
-    struct Sender: Encodable, Sendable {
-        let thumbprint: String
-        let wrapKey: String
-        let mac: String
-        let name: String
-        let kind: SyncDeviceKind
-    }
+/// The entry of the device that made a rotation's wraps. `macs` holds its mac under the data key of each epoch,
+/// oldest first, so a device that missed rotations can check the mac for the epoch it knows.
+struct SyncWrapSender: Codable, Sendable {
+    let thumbprint: String
+    let wrapKey: String
+    let macs: [String]
+    let name: String
+    let kind: SyncDeviceKind
+}
 
+/// One entry of a rotation: a device that stays, with its new mac and, unless it is the device that rotates,
+/// the whole new key chain wrapped to it.
+struct SyncRotationWrap: Encodable, Sendable {
     let id: String
     let wrapKey: String
     let mac: String
-    let sender: Sender?
     let wrapped: String
 }
 
@@ -80,22 +81,15 @@ struct SyncRotation: Encodable, Sendable {
     let remove: String
     let authority: String
     let recovery: SyncRecoveryUpload
+    let sender: SyncWrapSender
     let wraps: [SyncRotationWrap]
     let drop: [String]
 }
 
-/// A wrap of a new account key, addressed to this device.
+/// A wrap of the new key chain, addressed to this device.
 struct SyncSelfWrap: Decodable, Sendable {
-    struct Sender: Decodable, Sendable {
-        let thumbprint: String
-        let wrapKey: String
-        let mac: String
-        let name: String
-        let kind: SyncDeviceKind
-    }
-
     let epoch: Int
-    let sender: Sender
+    let sender: SyncWrapSender
     let wrapped: String
 }
 
