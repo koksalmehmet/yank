@@ -11,7 +11,7 @@ import Observation
 final class SettingsManager {
     static let shared = SettingsManager()
     
-    private let defaults = UserDefaults.standard
+    let defaults = UserDefaults.standard
     let launcherAI = LauncherAISettings()
     enum SetupKind { case fresh, updating }
 
@@ -84,6 +84,10 @@ final class SettingsManager {
     var historyLimitUpdatedAt: Date { syncedHistoryLimit.updatedAt }
     var syncedSettings: SyncedSettings { syncedHistoryLimit.current }
 
+    /// The settings that sync as fields of their own, beside the history choice. Changed through
+    /// `chooseSyncedField` and `adoptSyncedFields`, in `SettingsManager+SyncedFields.swift`.
+    var syncedFields = SyncedSettingFields()
+
     var excludedBundleIDs: Set<String> = []
 
     /// Zero disables the minimum capture length.
@@ -135,7 +139,9 @@ final class SettingsManager {
             retentionMinutes: KeepFor.migrated(fromMinutes: retentionMinutes).minutes,
             minCaptureLength: minCaptureLength,
             excludedBundleIDs: excludedBundleIDs,
-            privateClipLifetime: forgetPrivateClips ? privateClipLifetime : nil
+            privateClipLifetime: forgetPrivateClips ? privateClipLifetime : nil,
+            autoClearSeconds: autoClearSeconds,
+            cleanLinks: cleanLinks
         )
     }
 
@@ -175,7 +181,8 @@ final class SettingsManager {
         self.mcpServerEnabled = defaults.bool(forKey: mcpServerEnabledKey)
 
         self.launchAtLogin = SMAppService.mainApp.status == .enabled
-        
+        self.syncedFields = Self.storedSyncedFields(in: defaults)
+
         let rawLimit = defaults.integer(forKey: SettingsKeys.historyLimit)
         self.syncedHistoryLimit = SyncedHistoryLimit(
             historyLimit: HistoryLimit(rawValue: rawLimit) ?? SettingsDefaults.historyLimit,

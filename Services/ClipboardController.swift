@@ -26,6 +26,8 @@ final class ClipboardController {
     private var launcherWindowController: LauncherWindowController?
     private var caretLauncherWatcher: CaretLauncherWatcher?
     private var historyMemory: HistoryMemory?
+    private var featureCommands: FeatureCommands?
+    private var commandKeys: CommandKeys?
     private var cloudSync: CloudKitSyncService?
     private(set) weak var launcherModel: LauncherModel?
     private var serverSync: ServerSyncController? { dependencies.appStatus.serverSync }
@@ -161,6 +163,11 @@ final class ClipboardController {
         let historyMemory = HistoryMemory()
         historyMemory.start(store: store, settings: dependencies.settings)
         self.historyMemory = historyMemory
+        let commands = FeatureCommands(settings: dependencies.settings, axPermission: dependencies.axPermission)
+        featureCommands = commands
+        let keys = CommandKeys { [weak commands] name in commands?.run(key: name) }
+        keys.register()
+        commandKeys = keys
         let launcher = LauncherModel(
             store: store, settings: dependencies.settings, axPermission: dependencies.axPermission, clipboardWatcher: watcher,
             openYankWindowSetting: dependencies.openYankWindow,
@@ -170,7 +177,7 @@ final class ClipboardController {
             runYankCommand: { [weak self] command in
                 switch command {
                 case .settings: self?.openYankWindow()
-                default: break
+                default: self?.featureCommands?.run(command)
                 }
             },
             historyMemory: historyMemory,
@@ -270,6 +277,9 @@ final class ClipboardController {
         PasteController.cancelPendingPaste()
         store.discardExpiringClips(among: Set(store.expiringClips.map(\.item.id)))
         dependencies.hotkeys.unregister()
+        commandKeys?.unregister()
+        commandKeys = nil
+        featureCommands = nil
         caretLauncherWatcher?.stop()
         caretLauncherWatcher = nil
         dependencies.appStatus.mcpServer?.stop()

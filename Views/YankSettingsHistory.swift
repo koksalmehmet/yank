@@ -29,6 +29,9 @@ struct YankSettingsHistory: View {
             YankSettingsGroup {
                 keepFor
                 YankSettingsToggle(.forgetPrivateClips, isOn: saved(\.forgetPrivateClips, in: settings))
+                autoClear
+                YankSettingsToggle(.cleanLinks, isOn: Binding(get: { settings.cleanLinks },
+                                                              set: { settings.setCleanLinks($0) }))
                 YankSettingsRow(.apps) {
                     Text(excludedSummary)
                         .foregroundStyle(.secondary)
@@ -87,6 +90,20 @@ struct YankSettingsHistory: View {
             .labelsHidden()
             .fixedSize()
             .help(SyncCopy.retentionCaption(syncEnabled: settings.syncEnabled, serverSync: serverSync))
+        }
+    }
+
+    private var autoClear: some View {
+        let current = settings.autoClearSeconds
+        let choices = SettingsManager.autoClearChoices.contains(current)
+            ? SettingsManager.autoClearChoices : (SettingsManager.autoClearChoices + [current]).sorted()
+        return YankSettingsRow(.autoClear) {
+            Picker(LauncherSetting.autoClear.name, selection: Binding(get: { current },
+                                                                      set: { settings.setAutoClearSeconds($0) })) {
+                ForEach(choices, id: \.self) { Text(SettingsManager.autoClearLabel($0)).tag($0) }
+            }
+            .labelsHidden()
+            .fixedSize()
         }
     }
 

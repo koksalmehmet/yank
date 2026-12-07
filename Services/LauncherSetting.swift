@@ -6,6 +6,7 @@ import AppKit
 enum LauncherSetting: String, CaseIterable {
     case login, icon, launcher, caret, appLock, appLockTimeout
     case expire, apps, capture, forgetPrivateClips, privateClipLifetime, clearHistory, forgetApp, forgetTimeRange
+    case autoClear, cleanLinks
     case ai, aiHideSecrets, aiAddress, aiModel, aiKey, aiRemoveKeys, translateTo, askHistory, mcpAgents
     case openFolder, integrations
     case recoveryKey, syncStatus, waitingClips, addDevice, removeDevice, openWeb, paste
@@ -14,6 +15,7 @@ enum LauncherSetting: String, CaseIterable {
     private static let shown: Set<LauncherSetting> = [
         .login, .icon, .launcher, .appLock,
         .expire, .apps, .capture, .forgetPrivateClips, .clearHistory, .forgetApp, .forgetTimeRange,
+        .autoClear, .cleanLinks,
         .ai, .aiHideSecrets, .aiAddress, .aiModel, .aiKey, .aiRemoveKeys, .translateTo, .askHistory, .mcpAgents,
         .addDevice, .removeDevice, .recoveryKey, .syncStatus,
     ]
@@ -29,6 +31,8 @@ enum LauncherSetting: String, CaseIterable {
         case .launcher: "Yank key"
         case .caret: "Open snippets with ;"
         case .expire: "Keep clips for"
+        case .autoClear: "Empty the clipboard after"
+        case .cleanLinks: "Clean links when copied"
         case .apps: "Never keep from"
         case .askHistory: "Ask your history"
         case .forgetApp: "Forget an app"
@@ -66,6 +70,8 @@ enum LauncherSetting: String, CaseIterable {
         case .launcher: ["launcher shortcut", "search hotkey", "Yank key"]
         case .caret: ["semicolon", "inline snippets", "caret"]
         case .expire: ["retention", "delete old copies"]
+        case .autoClear: ["clear clipboard", "auto clear", "erase clipboard", "passwords", "timer", "wipe"]
+        case .cleanLinks: ["tracking", "utm", "fbclid", "strip", "parameters", "privacy", "link"]
         case .apps: ["password", "privacy", "excluded apps"]
         case .askHistory: ["history", "question", "memory"]
         case .forgetApp: ["memory", "history", "forget", "app", "privacy", "erase"]
@@ -101,7 +107,7 @@ enum LauncherSetting: String, CaseIterable {
         case .login, .icon, .launcher, .appLock, .appLockTimeout:
             .general
         case .expire, .apps, .capture, .forgetPrivateClips, .clearHistory, .forgetApp, .forgetTimeRange, .paste,
-             .caret, .privateClipLifetime:
+             .caret, .privateClipLifetime, .autoClear, .cleanLinks:
             .history
         case .recoveryKey, .syncStatus, .waitingClips, .addDevice, .removeDevice, .openWeb:
             .devices
@@ -122,6 +128,7 @@ enum LauncherSetting: String, CaseIterable {
         case .caret: settings.caretLauncherEnabled
         case .askHistory: settings.askYourHistory
         case .aiHideSecrets: settings.launcherAI.hideSecrets
+        case .cleanLinks: settings.cleanLinks
         default: nil
         }
     }
@@ -137,6 +144,8 @@ enum LauncherSetting: String, CaseIterable {
             settings.setAskYourHistory(enabled)
         case .aiHideSecrets:
             settings.launcherAI.hideSecrets = enabled
+        case .cleanLinks:
+            settings.setCleanLinks(enabled)
         default: break
         }
         return nil
