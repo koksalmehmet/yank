@@ -489,6 +489,9 @@ func (a *account) touchGrantLocked(id string, now time.Time) error {
 	if !ok || entry.ended {
 		return errGrantRevoked
 	}
+	if elapsed := now.Sub(entry.lastUsed); elapsed >= 0 && elapsed < lastSeenInterval {
+		return nil
+	}
 	entry.lastUsed = now
 	if err := a.saveGrant(entry); err != nil {
 		a.failed = true
