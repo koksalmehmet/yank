@@ -1487,18 +1487,22 @@ final class LauncherModel {
             Log.app.warning("Could not read the old prompts.")
             return
         }
+        var movedAll = true
         if !prompts.isEmpty {
             var updated = library
             for prompt in prompts {
                 do {
                     try updated.saveSnippet(id: prompt.id, name: prompt.title, keyword: nil, text: prompt.body, now: .now)
                 } catch {
+                    movedAll = false
                     Log.app.warning("Could not move one old prompt into Saved.")
                 }
             }
             guard persistLibrary(updated) else { return }
         }
-        UserDefaults.standard.set(true, forKey: migratedKey)
+        // A prompt that did not move is tried again at the next launch. The ones that did move keep their ids, so
+        // saving them again changes nothing.
+        if movedAll { UserDefaults.standard.set(true, forKey: migratedKey) }
     }
 
     func prepareToOpen(targeting app: NSRunningApplication?) {
