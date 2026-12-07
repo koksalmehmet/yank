@@ -210,9 +210,6 @@ struct HistoryView: View {
             if key != nil { openSyncSettings() }
             else { openRequestedClip() }
         }
-        .onChange(of: syncRuntime?.serverSync?.keyChange != nil, initial: true) { _, changing in
-            if changing { openSyncSettings() }
-        }
         .onChange(of: syncRuntime?.controlSaveFeedback?.id, initial: true) { _, _ in
             guard let outcome = syncRuntime?.takeControlSaveFeedback() else { return }
             if outcome.isError {

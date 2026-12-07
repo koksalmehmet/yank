@@ -91,8 +91,6 @@ struct IOSSyncSettingsPage: View {
         if let key = server.recoveryKey {
             return .recovery(address: server.serverAddress, key: key.text, afterKeyChange: server.recoveryKeyFromKeyChange)
         }
-        if let change = server.keyChange { return .changeKey(change) }
-        if dialog.removing { return .removeDevice }
         if let offer = server.pairingOffer, !server.pairingMatchesDigits {
             return .addDevice(address: offer.address.text, code: offer.code,
                               expires: Date(timeIntervalSince1970: Double(offer.expires)), now: nil,
@@ -423,7 +421,7 @@ struct IOSSyncSettingsPage: View {
             }
         }
         .foregroundStyle(.primary)
-            .disabled(address == nil || server?.canEditRequestHeaders != true || accountBusy || server?.keyChange != nil)
+            .disabled(address == nil || server?.canEditRequestHeaders != true || accountBusy)
     }
 
     // MARK: - Server connected sections
@@ -545,8 +543,6 @@ struct IOSSyncSettingsPage: View {
                 Button(connectionStatus.isProblem ? SyncCopy.tryAgain : SyncCopy.syncNow, action: syncServerNow)
                     .disabled(accountBusy)
                 Button("Add a Device", action: startPairing)
-                    .disabled(accountBusy)
-                Button("Change Account Key…", role: .destructive, action: removeDevice)
                     .disabled(accountBusy)
             }
         }
@@ -753,10 +749,6 @@ struct IOSSyncSettingsPage: View {
 
     private func syncServerNow() {
         server?.syncNow()
-    }
-
-    private func removeDevice() {
-        dialog.removing = true
     }
 
     /// Apple devices on this Apple Account that are not already listed as server devices.
@@ -1028,10 +1020,6 @@ struct IOSSyncSettingsPage: View {
         case .addDevice:
             let confirmation = dialog.confirmation
             Task { await server?.confirmAddingDevice(confirmation) }
-        case .removeDevice:
-            Task {
-                if await server?.changeKey() == true { dialog.removing = false }
-            }
         case .recovery:
             Task {
                 if await server?.confirmRecoveryKey() == true {
@@ -1039,7 +1027,7 @@ struct IOSSyncSettingsPage: View {
                     AccessibilityNotification.Announcement("Recovery key saved").post()
                 }
             }
-        case .join, .changeKey:
+        case .join:
             break
         }
     }
@@ -1057,13 +1045,7 @@ struct IOSSyncSettingsPage: View {
             dialog.routeError = nil
         case .addDevice, .join:
             Task { await server?.cancelPairing() }
-        case .removeDevice:
-            dialog.removing = false
-        case .changeKey(.failed):
-            server?.dismissKeyChangeFailure()
-        case .changeKey(.progress):
-            Task { await server?.cancelKeyChange() }
-        case .changeKey(.finishing), .changeKey(.cancelling), .recovery:
+        case .recovery:
             break
         }
     }
@@ -1188,7 +1170,7 @@ struct IOSSyncSettingsPage: View {
         if let flow {
             guard dialog.flowVisible else { return nil }
             switch (press, flow) {
-            case (.changeKey, .removeDevice), (.savedIt, .recovery), (.turnOff, .switchRoute):
+            case (.savedIt, .recovery), (.turnOff, .switchRoute):
                 return { perform(flow) }
             default:
                 return nil
@@ -1200,7 +1182,6 @@ struct IOSSyncSettingsPage: View {
         case .receiveClips where route == .yourServer && isActive && runtime?.push.canReceiveClips == true:
             return { Task { await runtime?.push.setReceivesClips(true) } }
         case .addDevice where route == .yourServer && isActive: return startPairing
-        case .removeDevice where route == .yourServer && isActive: return removeDevice
         case .rejoin where route == .yourServer && isRemoved && !rejoining: return rejoin
         case .turnOff where route == .yourServer && isRemoved && !rejoining: return turnOff
         default: return nil
@@ -1256,7 +1237,6 @@ private final class IOSSyncDialog {
     var confirmation = ""
     var pendingRoute: SyncRoute?
     var queuedRoute: SyncRoute?
-    var removing = false
     var removingDevice: SyncServerDevice?
     var makingRecoveryKey = false
     var removalNotice: String?

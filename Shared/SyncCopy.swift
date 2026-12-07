@@ -6,7 +6,6 @@ import Foundation
 enum SyncCopy {
     static let secureStorageUnavailable = "Secure sync storage is unavailable."
     static let recoveryKeyCopiedDuration: TimeInterval = 2
-    static let keyChangeLibraries = "Shared libraries stay with the old account. Libraries you owned are closed; members can still save them for 30 days. Ask each library's owner to invite you again. Passkeys were removed, so add one again."
     static let libraryClosed = "This library is closed."
 
     static func closedLibraryNotice(closesAt: Date, locale: Locale) -> String {

@@ -92,16 +92,6 @@ struct IOSSyncFixtureState {
         case .join, .joinNarrow, .joinNoAnswer:
             flow = .join(code: codes.confirmation, expires: now.addingTimeInterval(fixture == .joinNoAnswer ? 0 : 552),
                          now: now)
-        case .removeDevice:
-            flow = .removeDevice
-        case .keyProgress:
-            flow = .changeKey(.progress(message: "Encrypting 1,204 of 3,870 items", fraction: 1_204.0 / 3_870))
-        case .keyRetired:
-            flow = .changeKey(.finishing)
-        case .keyCancelling:
-            flow = .changeKey(.cancelling)
-        case .keyFailed:
-            flow = .changeKey(.failed)
         case .recoveryKey, .recoveryReopened, .recoveryNarrow:
             flow = .recovery(address: DebugSyncFixture.server, key: codes.recovery, afterKeyChange: false)
         default:
@@ -111,7 +101,7 @@ struct IOSSyncFixtureState {
 
     var connected: Bool {
         switch fixture {
-        case .connectedSyncing, .connectedOffline, .connectedFrozen, .keyCancelling, .addDeviceApproved: true
+        case .connectedSyncing, .connectedOffline, .connectedFrozen, .addDeviceApproved: true
         default: fixture.isConnected
         }
     }
@@ -204,11 +194,9 @@ struct IOSSyncFixtureState {
         case .addDevice:
             mismatch = YankSyncPresentation.groupedCode(confirmation) != codes.confirmation
             if !mismatch { dismiss() }
-        case .removeDevice:
-            self.flow = .changeKey(.progress(message: "Encrypting 1,204 of 3,870 items", fraction: 1_204.0 / 3_870))
         case .recovery:
             dismiss()
-        case .join, .changeKey:
+        case .join:
             break
         }
     }

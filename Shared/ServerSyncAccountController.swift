@@ -29,15 +29,9 @@ struct ServerSyncSetupIssue: Error, Equatable {
     }
 }
 
-enum ServerSyncKeyChangePresentation: Equatable {
-    case progress(message: String, fraction: Double)
-    case cancelling, finishing, failed
-}
-
 @MainActor
 @Observable
 final class ServerSyncController {
-    private static let rotationRetryMinimum: UInt64 = 5
     private static let libraryRotationRetryBaseSeconds: UInt64 = 5
     private static let libraryRotationRetryMaxSeconds: UInt64 = 300
     private static let libraryRotationRetryMaxExponent = 6
@@ -83,7 +77,6 @@ final class ServerSyncController {
     private(set) var recoveryKeyFromKeyChange = false
     private var lastKeyCheck = Date.distantPast
     private static let keyCheckInterval: TimeInterval = 60
-    private(set) var keyChange: ServerSyncKeyChangePresentation?
     private(set) var inboxArrivalPulse = 0
     #if os(macOS)
     private let arrivalHUD = YankActionHUD()
@@ -130,10 +123,6 @@ final class ServerSyncController {
     @ObservationIgnored private var observerTokens: [NSObjectProtocol] = []
     @ObservationIgnored private var pairingPoll: Task<Void, Never>?
     @ObservationIgnored private var pairingWithoutResponse = false
-    @ObservationIgnored private var rotation: Task<Void, Never>?
-    @ObservationIgnored private var rotationAccountID: Data?
-    @ObservationIgnored private var rotationCancellationRequested = false
-    @ObservationIgnored private var rotationCancelInFlight = false
     @ObservationIgnored private var action: AccountAction?
     @ObservationIgnored private var actionInterrupted = false
     @ObservationIgnored private var librarySyncTask: Task<Void, Never>?
@@ -253,13 +242,11 @@ final class ServerSyncController {
                 } catch { throw error }
                 try await refreshAccount(coordinator)
                 try await startEngine(coordinator)
-            case .active:
+            case .active, .changingKey:
                 try await startEngine(coordinator)
-            case .changingKey(let accountID, let stage):
-                _ = scheduleRotation(coordinator, accountID: accountID, stage: stage)
             }
             guard !suspended, !Task.isCancelled else { return }
-            await restorePairingAndKeyChange(coordinator)
+            await restorePairing(coordinator)
         } catch {
             guard !stopped, !Task.isCancelled else { return }
             reportAccountFailure(.wrap(error))
@@ -277,7 +264,6 @@ final class ServerSyncController {
         action?.cancel()
         _ = stopEngine()
         pairingPoll?.cancel()
-        rotation?.cancel()
         librarySyncTask?.cancel()
         cancelLibraryRetry(clearPending: false)
     }
@@ -285,13 +271,12 @@ final class ServerSyncController {
     func resume() async {
         let id = UUID()
         guard lifecycle.beginResume(id: id) else {
-            if lifecycle.canRun, engineID == nil, rotation == nil { await restore() }
+            if lifecycle.canRun, engineID == nil { await restore() }
             return
         }
         await action?.wait()
         await drainingEngine?.value
         await pairingPoll?.value
-        await rotation?.value
         guard lifecycle.finishResume(id: id, cancelled: Task.isCancelled) else { return }
         await restore()
         guard lifecycle.canRun, !Task.isCancelled, actionInterrupted else { return }
@@ -301,21 +286,9 @@ final class ServerSyncController {
         }
     }
 
-    private func restorePairingAndKeyChange(_ coordinator: SyncAccountCoordinator) async {
-        if rotation == nil, keyChange != .failed {
-            switch accountStatus {
-            case .active(let accountID, _) where rotationAccountID == accountID:
-                keyChange = .failed
-                rotationAccountID = nil
-            case .active, .needsPairingAgain:
-                keyChange = nil
-                rotationAccountID = nil
-            default:
-                break
-            }
-        }
+    private func restorePairing(_ coordinator: SyncAccountCoordinator) async {
         let incoming = await coordinator.incomingPairing != nil
-        guard lifecycle.canRun, !Task.isCancelled, rotation == nil else { return }
+        guard lifecycle.canRun, !Task.isCancelled else { return }
         if incoming || pairingOffer != nil || (pairingConfirmation != nil && !pairingWithoutResponse) {
             startPairingPoll(coordinator, incoming: incoming || pairingConfirmation != nil)
         }
@@ -325,7 +298,6 @@ final class ServerSyncController {
         lifecycle = .stopped
         action?.cancel()
         pairingPoll?.cancel()
-        rotation?.cancel()
         librarySyncTask?.cancel()
         cancelLibraryRetry(clearPending: true)
         _ = stopEngine()
@@ -338,7 +310,6 @@ final class ServerSyncController {
     }
 
     func leave() async -> Bool {
-        guard keyChange == nil else { return false }
         return await runAction(returning: false) {
             await self.leaveAccount()
         }
@@ -421,7 +392,7 @@ final class ServerSyncController {
     }
 
     func syncNow() {
-        guard lifecycle.canRun, action == nil, rotation == nil, !rotationCancelInFlight else { return }
+        guard lifecycle.canRun, action == nil else { return }
         if engineRun != nil {
             signalLocalChange()
             scheduleLibrarySync()
@@ -453,7 +424,7 @@ final class ServerSyncController {
     }
 
     func keepClipsLocal(_ ids: Set<UUID>) {
-        guard let account, case .active = accountStatus, !isBusy, keyChange == nil else { return }
+        guard let account, case .active = accountStatus, !isBusy else { return }
         do {
             try account.clips.keepOnThisDevice(ids)
             signalLocalChange()
@@ -725,7 +696,7 @@ final class ServerSyncController {
                 guard engineID == id else { return }
                 if devices != next { devices = next }
                 #if os(macOS)
-                if result.shouldWakePhones, !isBusy, keyChange == nil,
+                if result.shouldWakePhones, !isBusy,
                    devices.contains(where: { $0.platform.value == .iOS && $0.pushHandle.value != nil }) {
                     do {
                         for wake in try await coordinator.wakePhones() {
@@ -921,8 +892,7 @@ extension ServerSyncController {
     }
 
     func cancelSetup() async -> Bool {
-        guard case .settingUp = accountStatus, let coordinator = account?.coordinator,
-              keyChange == nil else { return false }
+        guard case .settingUp = accountStatus, let coordinator = account?.coordinator else { return false }
         return await runAction(returning: false) { [self] in
             do {
                 try await coordinator.cancelSetup()
@@ -970,7 +940,7 @@ extension ServerSyncController {
     /// when it failed. The new recovery key is then in `recoveryKey` until the person confirms it.
     @discardableResult
     func removeDevice(_ id: String) async -> [String]? {
-        guard let coordinator = account?.coordinator, case .active = accountStatus, keyChange == nil else { return nil }
+        guard let coordinator = account?.coordinator, case .active = accountStatus else { return nil }
         let removed = await runAction(returning: nil, reportsInterruption: false) { [self] () async -> [String]? in
             guard lifecycle.canRun, !Task.isCancelled else { return nil }
             await stopEngine()?.value
@@ -998,7 +968,7 @@ extension ServerSyncController {
     /// working. Returns whether it worked. The new key is then in `recoveryKey` until the person confirms it.
     @discardableResult
     func makeNewRecoveryKey() async -> Bool {
-        guard let coordinator = account?.coordinator, case .active = accountStatus, keyChange == nil,
+        guard let coordinator = account?.coordinator, case .active = accountStatus,
               recoveryKey == nil else { return false }
         return await runAction(returning: false, reportsInterruption: false) { [self] in
             guard lifecycle.canRun, !Task.isCancelled else { return false }
@@ -1118,8 +1088,7 @@ extension ServerSyncController {
 extension ServerSyncController {
     /// On a server with pairing 2 the code comes with a link, the other device asks to join, and both show the same digits.
     func startAddingDevice() async {
-        guard let coordinator = account?.coordinator, case .active = accountStatus,
-              keyChange == nil else { return }
+        guard let coordinator = account?.coordinator, case .active = accountStatus else { return }
         await runAction(returning: ()) { [self] in
             await pausePairingPoll()
             guard !Task.isCancelled else { return }
@@ -1144,7 +1113,7 @@ extension ServerSyncController {
 
     /// Pairing 2: this device scanned the code another device shows, so it waits for that device to ask.
     func startApprovingScannedDevice(_ link: SyncPairingLink) async {
-        guard let coordinator = account?.coordinator, case .active = accountStatus, keyChange == nil else { return }
+        guard let coordinator = account?.coordinator, case .active = accountStatus else { return }
         await runAction(returning: ()) { [self] in
             await pausePairingPoll()
             guard !Task.isCancelled else { return }
@@ -1393,179 +1362,6 @@ extension ServerSyncController {
 }
 
 extension ServerSyncController {
-    @discardableResult
-    func changeKey() async -> Bool {
-        guard case .active(let accountID, false) = accountStatus, let coordinator = account?.coordinator,
-              keyChange == nil else { return false }
-        return await runAction(returning: false) { [self] in
-            await pausePairingPoll()
-            guard !Task.isCancelled else { return false }
-            do {
-                try await coordinator.cancelPairing()
-                clearPairing()
-                return scheduleRotation(coordinator, accountID: accountID)
-            } catch {
-                guard !stopped, !Task.isCancelled else { return false }
-                keyChange = .failed
-                return true
-            }
-        }
-    }
-
-    func dismissKeyChangeFailure() {
-        if keyChange == .failed { keyChange = nil }
-    }
-
-    func cancelKeyChange() async {
-        guard let coordinator = account?.coordinator, case .progress = keyChange,
-              let accountID = rotationAccountID, !rotationCancelInFlight else { return }
-        await runAction(returning: ()) { [self] in
-            rotationCancelInFlight = true
-            rotationCancellationRequested = true
-            defer { rotationCancelInFlight = false }
-            do throws(SyncAccountError) {
-                try await coordinator.cancelKeyChange(for: accountID)
-                let task = rotation
-                task?.cancel()
-                await task?.value
-                guard !stopped else { return }
-                keyChange = nil
-                rotationAccountID = nil
-                actionError = nil
-                guard !Task.isCancelled else { return }
-                try await refreshAccount(coordinator)
-                try await startEngine(coordinator)
-            } catch {
-                rotationCancellationRequested = false
-                guard !stopped, !Task.isCancelled else { return }
-                if error == .accountOperationPending {
-                    keyChange = .finishing
-                } else {
-                    actionError = "Yank couldn’t cancel the key change. Try again."
-                }
-            }
-        }
-    }
-
-    private func scheduleRotation(_ coordinator: SyncAccountCoordinator, accountID: Data,
-                                  stage: SyncKeyChangeStage = .prepared) -> Bool {
-        guard rotation == nil, lifecycle.canRun, !Task.isCancelled else { return false }
-        #if os(iOS)
-        push?.deactivate()
-        #endif
-        rotationAccountID = accountID
-        rotationCancellationRequested = false
-        switch stage {
-        case .moved, .awaitingRecoveryConfirmation, .lost, .snapshotUploaded:
-            keyChange = .finishing
-        case .successorCreated, .snapshotSaved:
-            updateKeyChange(.uploading)
-        case .abandoning:
-            keyChange = .cancelling
-        case .prepared, .frozen:
-            updateKeyChange(.preparing)
-        }
-        rotation = Task { [weak self] in
-            guard let self else { return }
-            defer { self.rotation = nil }
-            guard !Task.isCancelled else { return }
-            await self.stopEngine()?.value
-            guard self.lifecycle.canRun, !Task.isCancelled else { return }
-            #if os(iOS)
-            await self.push?.drain()
-            guard self.lifecycle.canRun, !Task.isCancelled else { return }
-            if case .active = self.accountStatus {
-                do throws(SyncAccountError) {
-                    try await coordinator.clearPushRegistration()
-                } catch .needsPairingAgain(let retirement) {
-                    self.applyRetirement(retirement)
-                    self.keyChange = nil
-                    self.rotationAccountID = nil
-                    return
-                } catch { self.push?.reportRegistrationClearFailure() }
-            }
-            #endif
-            if stage == .snapshotUploaded {
-                do throws(SyncAccountError) {
-                    let canCancel = try await coordinator.canCancelKeyChange(for: accountID)
-                    guard self.lifecycle.canRun, !Task.isCancelled else { return }
-                    self.updateKeyChange(canCancel ? .uploading : .finishing)
-                } catch {
-                    guard self.lifecycle.canRun, !Task.isCancelled else { return }
-                    self.reportAccountFailure(error)
-                }
-            }
-            await self.runRotation(coordinator, accountID: accountID)
-        }
-        return true
-    }
-
-    private func runRotation(_ coordinator: SyncAccountCoordinator, accountID: Data) async {
-        while lifecycle.canRun, !Task.isCancelled, !rotationCancellationRequested {
-            do {
-                let result = try await coordinator.changeAccountKey(for: accountID) { [weak self] update in
-                    await self?.updateKeyChange(update)
-                }
-                guard lifecycle.canRun, !Task.isCancelled else { return }
-                switch result {
-                case .pending:
-                    continue
-                case .recoveryKey(let key):
-                    assignRecoveryKey(key, fromKeyChange: true)
-                    await restartAfterRotation(coordinator)
-                    guard lifecycle.canRun, !Task.isCancelled else { return }
-                case .pairAgain(let retirement):
-                    applyRetirement(retirement)
-                }
-                keyChange = nil
-                rotationAccountID = nil
-                actionError = nil
-                return
-            } catch {
-                guard !stopped, !Task.isCancelled, !rotationCancellationRequested else { return }
-                if await finishInterruptedRotation(coordinator, accountID: accountID, failure: error) { return }
-                do { try await Task.sleep(for: Self.retryDelay(error, minimum: Self.rotationRetryMinimum)) }
-                catch { return }
-            }
-        }
-    }
-
-    private func finishInterruptedRotation(_ coordinator: SyncAccountCoordinator, accountID: Data,
-                                           failure: SyncAccountError) async -> Bool {
-        do {
-            let canCancel = try await coordinator.canCancelKeyChange(for: accountID)
-            guard lifecycle.canRun, !Task.isCancelled, !rotationCancellationRequested else { return true }
-            if canCancel {
-                try await coordinator.cancelKeyChange(for: accountID)
-                guard lifecycle.canRun, !Task.isCancelled, !rotationCancellationRequested else { return true }
-                await restartAfterRotation(coordinator)
-                guard lifecycle.canRun, !Task.isCancelled, !rotationCancellationRequested else { return true }
-                keyChange = failure == .cancelled ? nil : .failed
-                rotationAccountID = nil
-                return true
-            }
-            if case .needsPairingAgain(let retirement) = try await coordinator.status() {
-                applyRetirement(retirement)
-                keyChange = nil
-                rotationAccountID = nil
-                return true
-            }
-            keyChange = .finishing
-        } catch {
-            reportAccountFailure(error)
-        }
-        return false
-    }
-
-    private func restartAfterRotation(_ coordinator: SyncAccountCoordinator) async {
-        do {
-            try await refreshAccount(coordinator)
-            try await startEngine(coordinator)
-        } catch {
-            reportAccountFailure(error)
-        }
-    }
-
     private static func retryDelay(_ error: SyncAccountError, minimum: UInt64) -> Duration {
         let retryAfter: UInt64?
         switch error {
@@ -1576,28 +1372,13 @@ extension ServerSyncController {
         }
         return .seconds(Int64(clamping: max(minimum, retryAfter ?? minimum)))
     }
-
-    private func updateKeyChange(_ update: SyncKeyChangeUpdate) {
-        guard lifecycle.canRun else { return }
-        switch update {
-        case .preparing:
-            keyChange = .progress(message: "Preparing…", fraction: 0)
-        case .encrypting(let completed, let total):
-            keyChange = .progress(message: "Encrypting \(completed.formatted()) of \(total.formatted()) items",
-                                  fraction: total > 0 ? Double(completed) / Double(total) : 0)
-        case .uploading:
-            keyChange = .progress(message: "Uploading encrypted records…", fraction: 1)
-        case .committing, .finishing:
-            keyChange = .finishing
-        }
-    }
 }
 
 #if os(iOS)
 extension ServerSyncController {
     func syncForPush() async throws -> SyncPassResult? {
         await action?.wait()
-        guard action == nil, drainingEngine == nil, pairingPoll == nil, rotation == nil,
+        guard action == nil, drainingEngine == nil, pairingPoll == nil,
               suspended, !Task.isCancelled,
               !FileManager.default.fileExists(atPath: leavingDirectory.path) else { return nil }
         let account = try openAccount()
@@ -1617,13 +1398,13 @@ extension ServerSyncController {
 
 extension ServerSyncController {
     func canShare(_ clip: ClipboardItem) -> Bool {
-        guard clip.type == .text || clip.type == .image, case .active = accountStatus, keyChange == nil,
+        guard clip.type == .text || clip.type == .image, case .active = accountStatus,
               account != nil, !serverAddress.isEmpty else { return false }
         return allowsOffDeviceTransfer(of: clip)
     }
 
     func postShare(id: Data, ciphertext: Data, expiresAt: UInt64, oneView: Bool) async -> ClipSharePost {
-        guard case .active = accountStatus, keyChange == nil, let account, !serverAddress.isEmpty else {
+        guard case .active = accountStatus, let account, !serverAddress.isEmpty else {
             return .failed("Yank couldn’t share this clip. Try again.")
         }
         guard acceptsActions, action == nil, !isBusy else { return .failed("Sync is busy. Try again.") }
@@ -1654,7 +1435,7 @@ extension ServerSyncController {
     }
 
     func deleteShare(id: Data) async {
-        guard case .active = accountStatus, keyChange == nil, let account, !serverAddress.isEmpty else { return }
+        guard case .active = accountStatus, let account, !serverAddress.isEmpty else { return }
         do throws(SyncAccountError) {
             try await account.coordinator.deleteShare(id: id)
         } catch {
@@ -1682,7 +1463,7 @@ extension ServerSyncController {
 #if os(macOS)
 extension ServerSyncController {
     var phoneTargets: [SyncDeviceRecord] {
-        guard case .active = accountStatus, keyChange == nil else { return [] }
+        guard case .active = accountStatus else { return [] }
         return devices.filter {
             $0.platform.value == .iOS && $0.pushHandle.value != nil && $0.receivesClips?.value == true
         }
@@ -1723,7 +1504,7 @@ extension ServerSyncController {
 
 extension ServerSyncController {
     func refreshInboxTokens() async {
-        guard case .active = accountStatus, keyChange == nil, let coordinator = account?.coordinator else { return }
+        guard case .active = accountStatus, let coordinator = account?.coordinator else { return }
         inboxTokensLoading = true
         defer { inboxTokensLoading = false }
         do throws(SyncAccountError) {
@@ -1738,7 +1519,7 @@ extension ServerSyncController {
 
     func createInboxToken(name: String, kind: SyncInboxTokenKind) async -> SyncIssuedInboxToken? {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, case .active = accountStatus, keyChange == nil,
+        guard !trimmed.isEmpty, case .active = accountStatus,
               let coordinator = account?.coordinator else { return nil }
         do throws(SyncAccountError) {
             let created = try await coordinator.createInboxToken(name: trimmed, kind: kind)
@@ -1757,7 +1538,7 @@ extension ServerSyncController {
     }
 
     func deleteInboxToken(id: String) async -> Bool {
-        guard case .active = accountStatus, keyChange == nil,
+        guard case .active = accountStatus,
               let coordinator = account?.coordinator else { return false }
         do throws(SyncAccountError) {
             try await coordinator.deleteInboxToken(id: id)
@@ -1777,7 +1558,7 @@ extension ServerSyncController {
     }
 
     private func scheduleLibrarySync(fromRetry: Bool) {
-        guard lifecycle.canRun, !stopped, !suspended, case .active = accountStatus, keyChange == nil else { return }
+        guard lifecycle.canRun, !stopped, !suspended, case .active = accountStatus else { return }
         if !fromRetry {
             libraryRetryTask?.cancel()
             libraryRetryTask = nil
@@ -1810,7 +1591,7 @@ extension ServerSyncController {
     }
 
     private func scheduleLibraryRetry(minimumDelay: UInt64 = 0) {
-        guard lifecycle.canRun, !stopped, !suspended, case .active = accountStatus, keyChange == nil else { return }
+        guard lifecycle.canRun, !stopped, !suspended, case .active = accountStatus else { return }
         libraryRetryTask?.cancel()
         let exponent = min(libraryRetryAttempts, Self.libraryRotationRetryMaxExponent)
         let backoff = min(
@@ -1880,7 +1661,7 @@ extension ServerSyncController {
     }
 
     private func performSyncSharedLibraries() async {
-        guard lifecycle.canRun, case .active = accountStatus, keyChange == nil,
+        guard lifecycle.canRun, case .active = accountStatus,
               let coordinator = account?.coordinator else { return }
         let known: [String: (key: Data, epoch: UInt64)] = Dictionary(
             uniqueKeysWithValues: sharedLibraryStore.libraries.map { ($0.idHex, ($0.key, $0.epoch)) }
@@ -2155,7 +1936,7 @@ extension ServerSyncController {
     func createSharedLibrary(name: String) async -> SharedSnippetLibrary? {
         await withLibraryLock {
             let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, case .active = accountStatus, keyChange == nil,
+            guard !trimmed.isEmpty, case .active = accountStatus,
                   let coordinator = account?.coordinator else { return nil }
             do throws(SyncAccountError) {
                 let created = try await coordinator.createSharedLibrary(name: trimmed)
@@ -2194,7 +1975,7 @@ extension ServerSyncController {
 
     func createSharedLibraryInvite(libraryID: UUID) async -> String? {
         await withLibraryLock {
-            guard case .active = accountStatus, keyChange == nil,
+            guard case .active = accountStatus,
                   let coordinator = account?.coordinator else { return nil }
             for attempt in 0..<2 {
                 guard let lib = sharedLibraryStore.library(id: libraryID), !lib.closed else { return nil }
@@ -2227,7 +2008,7 @@ extension ServerSyncController {
 
     func joinSharedLibrary(inviteLink: String) async -> SharedSnippetLibrary? {
         await withLibraryLock {
-            guard case .active = accountStatus, keyChange == nil,
+            guard case .active = accountStatus,
                   let coordinator = account?.coordinator else { return nil }
             do throws(SyncAccountError) {
                 let joined = try await coordinator.acceptSharedLibraryInvite(link: inviteLink)
@@ -2276,7 +2057,7 @@ extension ServerSyncController {
 
     func leaveSharedLibrary(libraryID: UUID) async -> Bool {
         await withLibraryLock {
-            guard case .active = accountStatus, keyChange == nil,
+            guard case .active = accountStatus,
                   let coordinator = account?.coordinator,
                   let lib = sharedLibraryStore.library(id: libraryID) else { return false }
             do throws(SyncAccountError) {
@@ -2311,7 +2092,7 @@ extension ServerSyncController {
 
     func removeSharedLibraryMember(libraryID: UUID, memberAccountID: String) async -> Bool {
         await withLibraryLock {
-            guard case .active = accountStatus, keyChange == nil,
+            guard case .active = accountStatus,
                   let coordinator = account?.coordinator else { return false }
             let outcome = await performRotateLibrary(
                 libraryID: libraryID, removeMember: memberAccountID, coordinator: coordinator

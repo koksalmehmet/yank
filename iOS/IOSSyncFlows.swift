@@ -9,8 +9,6 @@ enum IOSSyncFlow: Equatable {
     case switchRoute(from: SyncRoute, to: SyncRoute)
     case addDevice(address: String, code: String, expires: Date, now: Date?, approved: Bool)
     case join(code: String, expires: Date, now: Date?)
-    case removeDevice
-    case changeKey(ServerSyncKeyChangePresentation)
     case recovery(address: String, key: String, afterKeyChange: Bool)
 
     func title(deviceName: String) -> String {
@@ -23,8 +21,6 @@ enum IOSSyncFlow: Equatable {
             }
         case .addDevice: "Add a Device"
         case .join: "Add \(IOSDeviceWords.thisDevice(named: deviceName))"
-        case .removeDevice: "Change the account key for every device?"
-        case .changeKey: "Changing the Account Key"
         case .recovery: "Recovery Key"
         }
     }
@@ -32,14 +28,12 @@ enum IOSSyncFlow: Equatable {
 
 struct IOSSyncFlowPage: View {
     private static let recoveryKeyPasteboardExpiry: TimeInterval = 120
-    private static let progressAnnouncementInterval: TimeInterval = 5
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
     @ScaledMetric(relativeTo: .title3) private var largeCodeSize = 24.0
     @ScaledMetric(relativeTo: .body) private var pairingCodeSize = 16.0
     private enum Field { case confirmation }
     @FocusState private var focusedField: Field?
-    @State private var lastProgressAnnouncement: Date?
     @State private var copiedUntil: Date?
 
     let flow: IOSSyncFlow
@@ -94,21 +88,6 @@ struct IOSSyncFlowPage: View {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 join(code: code, expires: expires, now: fixedClock ?? context.date)
             }
-        case .removeDevice:
-            IOSSyncPageLayout(centered: true) {
-                note("This changes your account key. Your other devices stop syncing until you add them again, and you get a new recovery key.")
-                note(SyncCopy.keyChangeLibraries)
-                errorLine
-            } bar: {
-                HStack(spacing: Space.sm) {
-                    cancelButton
-                    Button("Change Key", role: .destructive, action: primary)
-                        .buttonStyle(IOSSyncButtonStyle(kind: .destructive, theme: theme))
-                        .disabled(busy)
-                }
-            }
-        case .changeKey(let change):
-            keyChange(change)
         case .recovery(let address, let key, let afterKeyChange):
             recovery(address: address, key: key, afterKeyChange: afterKeyChange)
         }
@@ -236,58 +215,6 @@ struct IOSSyncFlowPage: View {
                 ) {
                     Task { await IOSAppLock.shared.unlock(reason: "Unlock Yank to view your recovery key") }
                 }
-            }
-        }
-    }
-
-    private func keyChange(_ change: ServerSyncKeyChangePresentation) -> some View {
-        IOSSyncPageLayout(centered: true) {
-            switch change {
-            case .progress(let message, let fraction):
-                progress(message, fraction: fraction)
-            case .finishing:
-                progress("Finishing…", fraction: 1)
-            case .cancelling:
-                note("Cancelling…")
-            case .failed:
-                note("The account key was not changed.")
-            }
-            errorLine
-        } bar: {
-            switch change {
-            case .progress:
-                cancelButton
-            case .failed:
-                Button("Close", action: cancel).buttonStyle(IOSSyncButtonStyle())
-            case .finishing, .cancelling:
-                EmptyView()
-            }
-        }
-    }
-
-    private func progress(_ message: String, fraction: Double) -> some View {
-        VStack(spacing: Space.sm) {
-            note(message).accessibilityHidden(true)
-            GeometryReader { geometry in
-                Capsule()
-                    .fill(contrast == .increased ? IOSSyncColors.edge(contrast) : .yankSubtleFill)
-                    .overlay(alignment: .leading) {
-                        Capsule()
-                            .fill(secondary)
-                            .frame(width: geometry.size.width * min(1, max(0, fraction)))
-                    }
-            }
-            .frame(height: Space.xs)
-        }
-        .accessibilityRepresentation {
-            ProgressView(value: fraction) { Text("Changing the account key") }
-                .accessibilityValue("\(message), \(fraction.formatted(.percent.precision(.fractionLength(0))))")
-        }
-        .onChange(of: message) { _, value in
-            let now = Date()
-            if lastProgressAnnouncement.map({ now.timeIntervalSince($0) >= Self.progressAnnouncementInterval }) ?? true {
-                AccessibilityNotification.Announcement(value).post()
-                lastProgressAnnouncement = now
             }
         }
     }
