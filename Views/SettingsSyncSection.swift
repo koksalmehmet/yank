@@ -53,6 +53,7 @@ extension YankSyncSettings {
         let store = state.store
         Section {
             deviceRow(name: ThisMac.name, detail: store.syncStatus.devicesLine, isThisMac: true, device: nil, busy: false)
+            ForEach(otherAppleDevices(besides: [])) { appleDeviceRow($0) }
             if case .failed(let message) = store.syncStatus {
                 syncStatusRow(SyncCopy.problemHeadline,
                               reason: [message, SyncCopy.pathHint(for: store.syncFailureKind)].compactMap { $0 }.joined(separator: "\n"),
@@ -95,6 +96,7 @@ extension YankSyncSettings {
             } else {
                 deviceRow(name: ThisMac.name, detail: thisMacDetail(controller), isThisMac: true, device: nil, busy: busy)
             }
+            ForEach(otherAppleDevices(besides: controller.serverDevices?.devices ?? [])) { appleDeviceRow($0) }
             let sync = YankSyncPresentation.status(controller.status, lastSynced: controller.lastSynced, now: .now)
             if sync.isProblem {
                 syncStatusRow(sync.headline, reason: controller.statusMessage ?? sync.reason,
@@ -194,6 +196,27 @@ extension YankSyncSettings {
                     .disabled(busy)
                     .accessibilityLabel("Actions for \(name)")
                 }
+            }
+        }
+    }
+
+    /// Apple devices that sync through this Apple Account and are not already listed as server devices.
+    private func otherAppleDevices(besides server: [SyncServerDevice]) -> [SyncAppleDevice] {
+        SyncDeviceRow.merged(server: server, apple: state.appStatus.appleDevices).compactMap { row in
+            guard case .apple(let device) = row, !device.isCurrent else { return nil }
+            return device
+        }
+    }
+
+    /// An Apple device cannot be removed from Yank, so its row says how it signed in where Remove would be.
+    private func appleDeviceRow(_ device: SyncAppleDevice) -> some View {
+        syncRow {
+            VStack(alignment: .leading, spacing: Space.xxs) {
+                Text(device.name).lineLimit(1).help(device.name)
+                Text(SyncAppleDevice.note)
+                    .font(.system(size: TypeScale.caption))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
         }
     }
@@ -313,7 +336,7 @@ extension YankSyncSettings {
 
     private func recoveryKeyStatus(_ controller: ServerSyncController) -> String {
         if recoveryKeyUnconfirmed { return "Not saved yet" }
-        guard let saved = controller.serverDevices?.recoverySavedAt else { return "Saved" }
+        guard let saved = controller.serverDevices?.recoverySetAt else { return "Saved" }
         let date = Date(timeIntervalSince1970: TimeInterval(saved)).formatted(.dateTime.day().month(.abbreviated))
         return "Saved \(date)"
     }

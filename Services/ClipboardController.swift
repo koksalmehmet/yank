@@ -19,6 +19,7 @@ struct ClipboardDependencies {
 @MainActor
 final class ClipboardController {
     static let cloudContainerID = "iCloud.com.thepatientzero.yank"
+    private static let applePlatform = "macOS"
 
     private let dependencies: ClipboardDependencies
     private var clipboardWatcher: ClipboardWatcher?
@@ -150,7 +151,9 @@ final class ClipboardController {
             NotificationCenter.default.addObserver(forName: .yankSyncStatusChanged,
                                                    object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor in
-                    self?.updateTooltip()
+                    guard let self else { return }
+                    self.updateTooltip()
+                    self.dependencies.appStatus.appleDevices = self.cloudSync?.appleDevices ?? []
                 }
             }
         )
@@ -545,7 +548,11 @@ final class ClipboardController {
                 launcherStore: self.launcherModel,
                 memoryStore: self.historyMemory
             )
-            sync.enableEncryptionRollout(deviceID: DeviceIdentity.current, statusReporter: self.store)
+            sync.enableEncryptionRollout(
+                deviceID: DeviceIdentity.current,
+                device: SyncAppleDeviceDescription(name: ThisMac.name, platform: Self.applePlatform),
+                statusReporter: self.store
+            )
             self.cloudSync = sync
             self.cloudSyncDidStart = false
             self.startCloudSync(sync)
@@ -694,6 +701,7 @@ final class ClipboardController {
             recoveryTriggers = nil
         }
         cloudSync = nil
+        dependencies.appStatus.appleDevices = []
         cloudSyncDidStart = false
         NSApp.unregisterForRemoteNotifications()
         if let reason {
