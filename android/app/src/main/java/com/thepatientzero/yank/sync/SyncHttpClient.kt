@@ -90,6 +90,8 @@ data class ServerDeviceList(
     val epoch: Int = 0,
     /** True once the account has a recovery key that is separate from its account key. */
     val recovery: Boolean = false,
+    /** When the recovery key was made or last replaced, in seconds since 1970; 0 when the account has none. */
+    val recoverySetAt: Long = 0L,
     val devices: List<ServerDevice> = emptyList(),
 )
 
@@ -681,6 +683,12 @@ class SyncHttpClient(
         val response = sendJson(serverAddress, keys, "POST", "/v1/recovery", payload)
         if (response.status == 409) return
         expectNoContent(response)
+    }
+
+    /** Swaps the recovery data of an account that has some. The server answers 404 when there is none to replace. */
+    suspend fun replaceRecovery(serverAddress: String, keys: AccountKeys, recovery: ServerRecovery) {
+        val payload = json.encodeToString(ServerRecovery.serializer(), recovery).toByteArray(Charsets.UTF_8)
+        expectNoContent(sendJson(serverAddress, keys, "POST", "/v1/recovery/replace", payload))
     }
 
     /** The recovery blob filed under a recovery handle, or null for an unknown handle. Needs no sign-in. */

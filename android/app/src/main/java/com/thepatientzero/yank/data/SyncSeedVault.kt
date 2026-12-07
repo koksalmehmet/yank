@@ -285,6 +285,20 @@ class SyncSeedVault(context: Context) {
             .commit()
     }
 
+    /**
+     * Sets the recovery key that waits for the person, and whether it replaces one they already saved. A null
+     * [recovery] with [confirmed] true means they hold the current one. This also puts an earlier state back.
+     */
+    fun setRecoveryState(recovery: ByteArray?, confirmed: Boolean, changed: Boolean) {
+        val edit = prefs.edit()
+        if (recovery == null) {
+            edit.remove(KEY_SEALED_PENDING_RECOVERY)
+        } else {
+            edit.putString(KEY_SEALED_PENDING_RECOVERY, SyncCrypto.base64UrlEncode(sealBytes(recovery)))
+        }
+        edit.putBoolean(KEY_RECOVERY_CONFIRMED, confirmed).putBoolean(KEY_RECOVERY_CHANGED, changed).commit()
+    }
+
     /** The recovery key kept until the person confirms saving it, or null. Unlike the config, it never falls back to the account key. */
     fun loadStoredRecovery(): ByteArray? = loadSealed(KEY_SEALED_PENDING_RECOVERY, SyncCrypto.SEED_LENGTH)
 
