@@ -205,7 +205,7 @@ extension HistoryView {
 
     var pendingDeleteState: some View {
         EmptyStateView {
-            Text("Clip deleted")
+            Text(IOSDeletedClipWords.message(for: store.pendingDeletion?.items ?? []))
                 .font(.yank(.headline))
         }
     }
