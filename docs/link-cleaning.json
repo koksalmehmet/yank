@@ -1,0 +1,108 @@
+{
+  "version": 1,
+  "semantics": [
+    "Applies to a clip that is one http or https address and nothing else. Any other text is left alone.",
+    "Step 1, unwrap: while the host matches an entry in wrappers (the host equals a listed host or ends with a dot and a listed host), the path starts with its pathPrefix, and the first listed parameter present holds an absolute http or https address, replace the address by that parameter's decoded value. Stop after 5 unwraps or when no entry matches.",
+    "Step 2, clean: remove each query parameter whose name (compared without regard to case) is in parameters.all.names, starts with a prefix in parameters.all.prefixes, or, when the host matches an entry in parameters.hosts, is in that entry's names or starts with one of its prefixes.",
+    "Remaining parameters keep their order and their original encoding. If none remain, drop the question mark. The fragment is kept.",
+    "The original address stays in history. The clean address is what is copied."
+  ],
+  "parameters": {
+    "all": {
+      "names": [
+        "fbclid", "gclid", "gclsrc", "dclid", "gbraid", "wbraid", "msclkid", "twclid", "ttclid", "yclid",
+        "li_fat_id", "epik", "scid", "mc_cid", "mc_eid", "igshid", "_hsenc", "_hsmi", "__hssc", "__hstc",
+        "__hsfp", "hsCtaTracking", "mkt_tok", "vero_id", "vero_conv", "oly_enc_id", "oly_anon_id", "_ga",
+        "_gl", "s_cid", "icid", "pk_campaign", "pk_kwd", "pk_source", "pk_medium", "pk_content",
+        "piwik_campaign", "piwik_kwd", "ml_subscriber", "ml_subscriber_hash", "rb_clickid", "sb_referrer"
+      ],
+      "prefixes": ["utm_", "hsa_", "mtm_", "matomo_"]
+    },
+    "hosts": [
+      {
+        "hosts": ["youtube.com", "youtu.be", "youtube-nocookie.com"],
+        "names": ["si", "pp", "feature"],
+        "prefixes": []
+      },
+      {
+        "hosts": ["open.spotify.com", "spotify.link"],
+        "names": ["si", "nd", "dlsi"],
+        "prefixes": []
+      },
+      {
+        "hosts": ["twitter.com", "x.com"],
+        "names": ["s", "t", "ref_src", "ref_url", "cxt"],
+        "prefixes": []
+      },
+      {
+        "hosts": ["instagram.com"],
+        "names": ["igsh", "igshid", "img_index"],
+        "prefixes": []
+      },
+      {
+        "hosts": ["facebook.com", "messenger.com"],
+        "names": ["mibextid", "rdid", "sfnsn", "__tn__", "__xts__", "refsrc"],
+        "prefixes": ["__cft__"]
+      },
+      {
+        "hosts": ["linkedin.com"],
+        "names": ["trackingId", "refId", "originalSubdomain", "lipi", "midToken", "midSig", "eid"],
+        "prefixes": ["trk"]
+      },
+      {
+        "hosts": ["reddit.com", "redd.it"],
+        "names": ["share_id", "ref", "ref_source", "rdt"],
+        "prefixes": []
+      },
+      {
+        "hosts": ["tiktok.com"],
+        "names": [
+          "_r", "_t", "is_from_webapp", "is_copy_url", "sender_device", "sender_web_id", "share_app_id",
+          "share_link_id", "share_item_id", "tt_from", "u_code"
+        ],
+        "prefixes": []
+      },
+      {
+        "hosts": [
+          "amazon.com", "amazon.co.uk", "amazon.de", "amazon.fr", "amazon.it", "amazon.es", "amazon.nl",
+          "amazon.ca", "amazon.com.au", "amazon.co.jp", "amazon.in", "amazon.com.mx", "amazon.com.br"
+        ],
+        "names": ["ref", "ref_"],
+        "prefixes": ["pf_rd_", "pd_rd_"]
+      },
+      {
+        "hosts": ["google.com", "google.co.uk", "google.de", "google.fr", "google.es", "google.it", "google.ca",
+                  "google.com.au", "google.co.jp", "google.nl", "google.com.br", "google.co.in", "google.com.tr"],
+        "names": ["ved", "ei", "gs_lcp", "gs_lp", "sxsrf", "sclient", "oq", "iflsig", "sourceid", "uact", "usg", "sa"],
+        "prefixes": []
+      },
+      {
+        "hosts": ["medium.com"],
+        "names": ["source", "sk"],
+        "prefixes": []
+      },
+      {
+        "hosts": ["nytimes.com"],
+        "names": ["smid", "smtyp", "referringSource", "partner"],
+        "prefixes": []
+      }
+    ]
+  },
+  "wrappers": [
+    { "hosts": ["google.com", "google.co.uk", "google.de", "google.fr", "google.es", "google.it", "google.ca",
+                "google.com.au", "google.co.jp", "google.nl", "google.com.br", "google.co.in", "google.com.tr"],
+      "pathPrefix": "/url", "parameters": ["url", "q"] },
+    { "hosts": ["l.facebook.com", "lm.facebook.com", "l.messenger.com"], "pathPrefix": "/l.php", "parameters": ["u"] },
+    { "hosts": ["l.instagram.com"], "pathPrefix": "/", "parameters": ["u"] },
+    { "hosts": ["out.reddit.com"], "pathPrefix": "/", "parameters": ["url"] },
+    { "hosts": ["youtube.com"], "pathPrefix": "/redirect", "parameters": ["q"] },
+    { "hosts": ["duckduckgo.com"], "pathPrefix": "/l/", "parameters": ["uddg"] },
+    { "hosts": ["t.umblr.com"], "pathPrefix": "/redirect", "parameters": ["z"] },
+    { "hosts": ["slack-redir.net"], "pathPrefix": "/link", "parameters": ["url"] },
+    { "hosts": ["steamcommunity.com"], "pathPrefix": "/linkfilter/", "parameters": ["u", "url"] },
+    { "hosts": ["safelinks.protection.outlook.com"], "pathPrefix": "/", "parameters": ["url"] },
+    { "hosts": ["linkedin.com"], "pathPrefix": "/safety/go", "parameters": ["url"] },
+    { "hosts": ["medium.com"], "pathPrefix": "/m/global-identity", "parameters": ["redirectUrl"] },
+    { "hosts": ["statics.teams.cdn.office.net"], "pathPrefix": "/evergreen-assets/safelinks/", "parameters": ["url"] }
+  ]
+}
