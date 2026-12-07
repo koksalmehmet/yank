@@ -45,16 +45,4 @@ struct TagNormalizationTests {
         #expect(TagNormalization.normalize(long).count == TagNormalization.maximumLength)
         #expect(TagNormalization.normalize(long) == String(repeating: "a", count: 24))
     }
-
-    /// The reason the rule is shared: the enricher deduplicates its candidates against the
-    /// user's existing tags, which is only exact if both sides were normalized identically.
-    @Test("A suggested tag matching an existing tag is not offered again")
-    func enricherDeduplicatesAgainstNormalizedUserTags() {
-        let existing = [TagNormalization.normalize("Design System")]
-
-        let cleaned = AITagCleaner.clean(["design system", "Design  System", "typography"],
-                                         existing: existing)
-
-        #expect(cleaned == ["typography"])
-    }
 }

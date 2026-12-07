@@ -55,7 +55,6 @@ final class SettingsManager {
     private let showMenuBarIconKey = "showMenuBarIcon"
     private let menuBarIconStyleKey = "menuBarIconStyle"
     private let capturePausedKey = "capturePaused"
-    private let aiTaggingEnabledKey = "aiTaggingEnabled"
     private let rememberClipSourcesKey = "rememberClipSources"
     private let askYourHistoryKey = "askYourHistory"
     private let rememberWorkedOnTextKey = "rememberWorkedOnText"
@@ -119,7 +118,6 @@ final class SettingsManager {
     /// The capture pause is device-local and survives relaunch.
     private(set) var capturePaused: Bool = false
 
-    var aiTaggingEnabled: Bool = false
 
     var cleanPasteMode: CleanPasteMode = .off
     var cleanPasteApps: Set<String> = []
@@ -232,7 +230,6 @@ final class SettingsManager {
             storedRawValue: defaults.string(forKey: menuBarIconStyleKey)
         )
         self.capturePaused = defaults.bool(forKey: capturePausedKey)
-        self.aiTaggingEnabled = defaults.bool(forKey: aiTaggingEnabledKey)
         self.cleanPasteMode = CleanPasteMode(rawValue: defaults.string(forKey: cleanPasteModeKey) ?? "") ?? .off
         self.cleanPasteApps = Set(defaults.stringArray(forKey: cleanPasteAppsKey) ?? [])
         self.smartPaste = defaults.object(forKey: smartPasteKey) as? Bool ?? true
@@ -266,7 +263,6 @@ final class SettingsManager {
 
     /// The Settings pages no longer offer these, so each goes back to the value the product now fixes.
     private func moveRemovedSettings() {
-        aiTaggingEnabled = false
         cleanPasteMode = .always
         cleanPasteApps = []
         smartPaste = true
@@ -289,7 +285,6 @@ final class SettingsManager {
         defaults.set(showMenuBarIcon, forKey: showMenuBarIconKey)
         defaults.set(menuBarIconStyle.rawValue, forKey: menuBarIconStyleKey)
         defaults.set(capturePaused, forKey: capturePausedKey)
-        defaults.set(aiTaggingEnabled, forKey: aiTaggingEnabledKey)
         defaults.set(cleanPasteMode.rawValue, forKey: cleanPasteModeKey)
         defaults.set(cleanPasteApps.sorted(), forKey: cleanPasteAppsKey)
         defaults.set(smartPaste, forKey: smartPasteKey)

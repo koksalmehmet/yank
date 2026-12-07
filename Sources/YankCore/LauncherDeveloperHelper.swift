@@ -27,69 +27,6 @@ public enum LauncherDeveloperHelper: String, CaseIterable, Sendable {
 
     public var commandID: LauncherCommand.ID { .init(provider: "developer", name: rawValue) }
 
-    private struct AliasRequest {
-        let helper: LauncherDeveloperHelper
-        let input: String
-
-        init?(query: String, aliases: LauncherAliases) {
-            let query = query.drop(while: \.isWhitespace)
-            let aliasEnd = query.firstIndex(where: \.isWhitespace) ?? query.endIndex
-            let firstWord = String(query[..<aliasEnd])
-            guard let helper = LauncherDeveloperHelper.allCases.first(where: { helper in
-                guard let alias = aliases[helper.commandID] else { return false }
-                return LauncherSearch.matchesExactly(alias, query: firstWord)
-            }) else { return nil }
-            let suffix = query[aliasEnd...]
-            if suffix.allSatisfy(\.isWhitespace) {
-                input = ""
-            } else {
-                guard helper.acceptsAliasInput, suffix.first == " " else { return nil }
-                input = String(suffix.dropFirst())
-            }
-            self.helper = helper
-        }
-    }
-
-    private var acceptsAliasInput: Bool {
-        switch self {
-        case .uuid, .base64d, .timestamp, .isoDate, .lorem, .hex, .rgb, .hsl: true
-        case .base64, .url, .urld, .md5, .sha1, .sha256, .jwt, .now: false
-        }
-    }
-
-    public func inputPrefix(alias: String) -> String {
-        (acceptsAliasInput ? alias : rawValue) + " "
-    }
-
-    public enum QueryResults: Equatable {
-        case ordinary([Result])
-        case aliasResult(Result)
-        case aliasPrompt(LauncherDeveloperHelper)
-    }
-
-    public static func queryResults(
-        for query: String, aliases: LauncherAliases?, locale: Locale, now: Date
-    ) -> QueryResults {
-        if let aliases, let request = AliasRequest(query: query, aliases: aliases) {
-            if let result = request.helper.aliasedResults(for: request.input, locale: locale, now: now).first {
-                return .aliasResult(result)
-            }
-            if request.input.allSatisfy(\.isWhitespace) { return .aliasPrompt(request.helper) }
-        }
-        return .ordinary(results(for: query, locale: locale, now: now))
-    }
-
-    func aliasedResults(for input: String, locale: Locale, now: Date) -> [Result] {
-        let query: String
-        switch self {
-        case .timestamp, .isoDate, .hex, .rgb, .hsl:
-            query = input
-        default:
-            query = input.isEmpty ? rawValue : rawValue + " " + input
-        }
-        return Self.results(for: query, locale: locale, now: now).filter { $0.helper == self }
-    }
-
     private static let maximumCount = 100
     private static let paragraph = "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum."
 
