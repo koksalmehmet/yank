@@ -116,6 +116,9 @@ interface CreatedTokenDisplay {
             <div class="form">
               <yank-inbox-switch (changed)="refreshTokens()" />
               <div class="fr">
+                <button type="button" class="link-btn" (click)="openCreateModal()">New token…</button>
+              </div>
+              <div class="fr">
                 <span class="l">Server</span>
                 <span class="fr-value">{{ serverHost() }}</span>
               </div>
@@ -191,12 +194,6 @@ interface CreatedTokenDisplay {
             <section class="section-block" aria-labelledby="h-tokens">
               <div class="section-head">
                 <h2 id="h-tokens">Other tokens</h2>
-                <button
-                  type="button"
-                  class="btn"
-                  (click)="openCreateModal()">
-                  New token
-                </button>
               </div>
               @for (token of otherTokens(); track token.id) {
                 <div class="item-row">
