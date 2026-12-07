@@ -43,13 +43,33 @@ internal class AccountGenerationElement(val generation: Long) : AbstractCoroutin
     companion object Key : CoroutineContext.Key<AccountGenerationElement>
 }
 
+/** The answer of a gated account to a device that no existing device approved. */
+const val DEVICE_NOT_APPROVED_CODE = "device-not-approved"
+const val DEVICE_NOT_APPROVED_MESSAGE = "This phone isn't approved yet. Approve it on a device you already use."
+
 class SyncHttpException(
     val statusCode: Int,
     val errorCode: String,
     val conflictRecord: RemoteRecord? = null,
     val movedSuccessor: String? = null,
     val accountGone: Boolean = false,
-) : IOException("Sync server error $statusCode ($errorCode)")
+) : IOException(
+    if (errorCode == DEVICE_NOT_APPROVED_CODE) DEVICE_NOT_APPROVED_MESSAGE else "Sync server error $statusCode ($errorCode)",
+)
+
+/** A device signed in to the account on the server: an app, or a browser that signed in with a passkey. */
+@Serializable
+data class ServerDevice(
+    val id: String,
+    val name: String,
+    val kind: String,
+    val current: Boolean = false,
+)
+
+@Serializable
+data class ServerDeviceList(
+    val devices: List<ServerDevice> = emptyList(),
+)
 
 @Serializable
 data class ServerInfo(
@@ -473,6 +493,28 @@ class SyncHttpClient(
             method = "DELETE",
             serverAddress = serverAddress,
             path = "/v1/inbox/$itemIdHex",
+            keys = keys,
+        )
+        if (response.status != 204 && response.status != 404) throw parseError(response.status, response.body)
+    }
+
+    suspend fun listDevices(serverAddress: String, keys: AccountKeys): ServerDeviceList {
+        val response = account(
+            method = "GET",
+            serverAddress = serverAddress,
+            path = "/v1/devices",
+            keys = keys,
+        )
+        ensureOk(response.status, response.body)
+        return decodeJson(ServerDeviceList.serializer(), response.body)
+    }
+
+    /** Ends one device on the server. A device that is already gone counts as removed; the asking device gets 409. */
+    suspend fun removeDevice(serverAddress: String, keys: AccountKeys, deviceId: String) {
+        val response = account(
+            method = "DELETE",
+            serverAddress = serverAddress,
+            path = "/v1/devices/$deviceId",
             keys = keys,
         )
         if (response.status != 204 && response.status != 404) throw parseError(response.status, response.body)
@@ -1400,6 +1442,7 @@ class SyncHttpClient(
             "invalid_dpop_proof",
             "oidc-required",
             "forbidden",
+            DEVICE_NOT_APPROVED_CODE,
         )
 
         private fun escapeJsonString(text: String): String {

@@ -132,6 +132,21 @@ interface SnippetDao {
 }
 
 @Dao
+interface QuicklinkDao {
+    @Query("SELECT * FROM quicklinks WHERE deleted = 0 ORDER BY name COLLATE NOCASE ASC")
+    fun observeAllLiveQuicklinks(): Flow<List<QuicklinkEntity>>
+
+    @Query("SELECT * FROM quicklinks WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): QuicklinkEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(quicklink: QuicklinkEntity)
+
+    @Query("DELETE FROM quicklinks WHERE syncAccountId = :accountId")
+    suspend fun deleteForAccount(accountId: String)
+}
+
+@Dao
 interface SyncDeviceDao {
     @Query("SELECT * FROM sync_devices WHERE accountId = :accountId ORDER BY name COLLATE NOCASE ASC")
     suspend fun getDevicesForAccount(accountId: String): List<SyncDeviceEntity>
@@ -192,16 +207,18 @@ interface PendingFileRemovalDao {
     entities = [
         ClipEntity::class,
         SnippetEntity::class,
+        QuicklinkEntity::class,
         SyncDeviceEntity::class,
         StagedUploadEntity::class,
         PendingFileRemovalEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 abstract class YankDatabase : RoomDatabase() {
     abstract fun clipDao(): ClipDao
     abstract fun snippetDao(): SnippetDao
+    abstract fun quicklinkDao(): QuicklinkDao
     abstract fun syncDeviceDao(): SyncDeviceDao
     abstract fun stagedUploadDao(): StagedUploadDao
     abstract fun pendingFileRemovalDao(): PendingFileRemovalDao
@@ -294,13 +311,44 @@ abstract class YankDatabase : RoomDatabase() {
             }
         }
 
+        /** Adds the Saved group to snippets and the table for Saved links. Every existing row stays. */
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE snippets ADD COLUMN groupName TEXT")
+                db.execSQL("ALTER TABLE snippets ADD COLUMN groupChangedAtMs INTEGER NOT NULL DEFAULT 0")
+                // A zero position makes the next inventory fetch each snippet again, so its group arrives.
+                db.execSQL("UPDATE snippets SET syncPosition = 0")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS quicklinks (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        syncAccountId TEXT NOT NULL,
+                        name TEXT NOT NULL,
+                        nameChangedAtMs INTEGER NOT NULL,
+                        keyword TEXT,
+                        keywordChangedAtMs INTEGER NOT NULL,
+                        groupName TEXT,
+                        groupChangedAtMs INTEGER NOT NULL,
+                        address TEXT NOT NULL,
+                        addressChangedAtMs INTEGER NOT NULL,
+                        createdAtMs INTEGER NOT NULL,
+                        deleted INTEGER NOT NULL,
+                        deletedChangedAtMs INTEGER NOT NULL,
+                        syncPosition INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_quicklinks_syncAccountId_deleted_name ON quicklinks(syncAccountId, deleted, name)")
+            }
+        }
+
         fun create(context: Context): YankDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
                 YankDatabase::class.java,
                 DATABASE_NAME,
             )
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build()
         }
     }

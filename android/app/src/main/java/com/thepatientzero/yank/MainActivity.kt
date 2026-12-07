@@ -88,6 +88,7 @@ class MainActivity : FragmentActivity() {
             val settings by app.settingsStore.settings.collectAsState()
             val clips by app.clipRepository.observeLiveClips().collectAsState(initial = null)
             val snippets by app.clipRepository.observeLiveSnippets().collectAsState(initial = emptyList())
+            val quicklinks by app.clipRepository.observeLiveQuicklinks().collectAsState(initial = emptyList())
             val syncState by app.syncEngine.state.collectAsState()
             val isLocked by app.appLockManager.isLocked.collectAsState()
             val unlockSequence by app.appLockManager.unlockSequence.collectAsState()
@@ -182,6 +183,7 @@ class MainActivity : FragmentActivity() {
                                     ClipsScreen(
                                         clips = clips,
                                         snippets = snippets,
+                                        quicklinks = quicklinks,
                                         capturePaused = settings.capturePaused,
                                         appLockEnabled = settings.appLockEnabled,
                                         captureError = captureErrorMessage,

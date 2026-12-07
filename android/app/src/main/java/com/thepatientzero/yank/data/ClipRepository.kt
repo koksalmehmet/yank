@@ -48,6 +48,7 @@ class ClipRepository(
 ) {
     private val clipDao = database.clipDao()
     private val snippetDao = database.snippetDao()
+    private val quicklinkDao = database.quicklinkDao()
     private val clipsDir: File = File(context.filesDir, CLIPS_DIR_NAME).apply { mkdirs() }
     private val stagingDir: File = File(context.filesDir, STAGING_DIR_NAME).apply { mkdirs() }
 
@@ -62,6 +63,8 @@ class ClipRepository(
     fun observeLiveClips(): Flow<List<ClipEntity>> = clipDao.observeLiveClips()
 
     fun observeLiveSnippets(): Flow<List<SnippetEntity>> = snippetDao.observeAllLiveSnippets()
+
+    fun observeLiveQuicklinks(): Flow<List<QuicklinkEntity>> = quicklinkDao.observeAllLiveQuicklinks()
 
     fun observeLiveClipCountOutsideAccount(accountId: String): Flow<Int> =
         clipDao.observeLiveClipCountOutsideAccount(accountId)

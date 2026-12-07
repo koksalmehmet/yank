@@ -119,7 +119,8 @@ class SyncSeedVault(context: Context) {
             inboxRecordRegistered = prefs.getBoolean(KEY_INBOX_RECORD_REGISTERED, false),
             inboxXWingRegistered = prefs.getBoolean(KEY_INBOX_XWING_REGISTERED, false),
             lastSyncedAtMs = prefs.getLong(KEY_LAST_SYNCED_MS, 0L),
-            needsInventory = prefs.getBoolean(KEY_NEEDS_INVENTORY, false),
+            needsInventory = prefs.getBoolean(KEY_NEEDS_INVENTORY, false) ||
+                prefs.getInt(KEY_INVENTORY_COLLECTIONS, 0) < INVENTORY_COLLECTIONS_VERSION,
             lastInventoryAtMs = prefs.getLong(KEY_LAST_INVENTORY_MS, 0L),
             pendingMarkerWrite = prefs.getBoolean(KEY_PENDING_MARKER_WRITE, false),
             pendingDeviceRegistration = prefs.getBoolean(KEY_PENDING_DEVICE_REG, false),
@@ -230,10 +231,11 @@ class SyncSeedVault(context: Context) {
     }
 
     fun markInventoryCompleted(completedAtMs: Long, fullyComplete: Boolean) {
-        prefs.edit()
+        val editor = prefs.edit()
             .putLong(KEY_LAST_INVENTORY_MS, completedAtMs)
             .putBoolean(KEY_NEEDS_INVENTORY, !fullyComplete)
-            .commit()
+        if (fullyComplete) editor.putInt(KEY_INVENTORY_COLLECTIONS, INVENTORY_COLLECTIONS_VERSION)
+        editor.commit()
     }
 
     fun markMarkerWritten() {
@@ -490,6 +492,7 @@ class SyncSeedVault(context: Context) {
         private const val KEY_LAST_SYNCED_MS = "last_synced_ms"
         private const val KEY_NEEDS_INVENTORY = "needs_inventory"
         private const val KEY_LAST_INVENTORY_MS = "last_inventory_ms"
+        private const val KEY_INVENTORY_COLLECTIONS = "inventory_collections"
         private const val KEY_PENDING_ACCOUNT_CREATION = "pending_account_creation"
         private const val KEY_PENDING_MARKER_WRITE = "pending_marker_write"
         private const val KEY_PENDING_DEVICE_REG = "pending_device_reg"
@@ -498,6 +501,9 @@ class SyncSeedVault(context: Context) {
         private const val KEY_CLAIMED_PAIRING_CODES = "claimed_pairing_codes"
         private const val KEY_GRANTS = "grants"
         private const val KEY_REQUEST_HEADERS = "request_headers"
+
+        /** Raise it when sync starts reading a new collection or field, so the next sync lists every record again. */
+        private const val INVENTORY_COLLECTIONS_VERSION = 1
     }
 }
 

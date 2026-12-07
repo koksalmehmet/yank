@@ -135,11 +135,16 @@ fun SettingsScreen(
         }
     }
 
+    fun applyRetention(option: RetentionPeriod) {
+        settingsStore.setRetention(option)
+        syncEngine.requestBackgroundSync()
+    }
+
     fun chooseRetention(option: RetentionPeriod) {
         showRetentionDialog = false
         if (option == settings.retention) return
         if (!option.isShorterThan(settings.retention)) {
-            settingsStore.setRetention(option)
+            applyRetention(option)
             performYankHaptic(view, YankHaptic.TAP)
             return
         }
@@ -157,7 +162,7 @@ fun SettingsScreen(
             if (deleting > 0) {
                 pendingRetentionConfirm = PendingRetentionConfirmation(option, deleting)
             } else {
-                settingsStore.setRetention(option)
+                applyRetention(option)
                 performYankHaptic(view, YankHaptic.TAP)
             }
         }
@@ -426,7 +431,7 @@ fun SettingsScreen(
                                     showToast("Could not apply the change", isError = true)
                                     return@launch
                                 }
-                                settingsStore.setRetention(chosen)
+                                applyRetention(chosen)
                                 performYankHaptic(view, YankHaptic.CONFIRM)
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
