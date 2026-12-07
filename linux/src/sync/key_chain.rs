@@ -6,8 +6,8 @@
 
 use super::{SyncError, SyncSession, decode_fixed_b64};
 use crate::sync::crypto::{
-    AccountKeys, CryptoError, DeviceWrapKeys, KEY_SIZE, constant_time_equals, derive_account_keys,
-    device_mac, device_ref, device_wrap_keys, key_wrap_anchor, open_key_wrap,
+    AccountKeys, CryptoError, DeviceWrapKeys, KEY_SIZE, SEED_SIZE, chain_after, constant_time_equals,
+    derive_account_keys, device_mac, device_ref, device_wrap_keys, key_wrap_anchor, open_key_wrap,
 };
 use crate::sync::models::{ServerDeviceList, ServerSelfWrap, WrapKeyBody};
 use crate::sync::secret_store::{self, SecretStoreError};
@@ -33,11 +33,39 @@ impl SyncSession {
         }
         let secret = secret_store::load_or_create_wrap_secret(self.client.base_url()).await?;
         let wrap_keys = device_wrap_keys(&secret)?;
+        let settled = self.settle_rotation(&wrap_keys).await?;
         let collected = self.collect_wrap(&wrap_keys).await?;
         if let Err(err) = self.register_wrap_key(&wrap_keys).await {
             eprintln!("yank: could not register this device's wrap key: {err}");
         }
-        Ok(collected)
+        Ok(settled || collected)
+    }
+
+    /// Finishes a rotation that this device sent and did not see end. The chain it kept is adopted when the server
+    /// is at the next epoch and this device's own entry carries the mac that the new key makes, and dropped
+    /// otherwise. Returns true when the chain changed.
+    pub(super) async fn settle_rotation(&mut self, wrap_keys: &DeviceWrapKeys) -> Result<bool, SyncError> {
+        let Some(pending) = secret_store::load_pending_chain(self.client.base_url()).await? else {
+            return Ok(false);
+        };
+        if pending == self.keys.chain {
+            self.keep_chain(&pending).await;
+            return Ok(false);
+        }
+        let list = self.client.list_devices(&self.keys).await?;
+        let newest: [u8; SEED_SIZE] = pending
+            .last_chunk::<SEED_SIZE>()
+            .copied()
+            .ok_or(CryptoError::InvalidLength)?;
+        let next_chain = chain_after(&self.keys.chain, &newest)? == pending;
+        let new_keys = derive_account_keys(&pending)?;
+        if next_chain && self.own_entry_has_new_mac(&list, &new_keys, wrap_keys).await? {
+            self.keys = new_keys;
+            self.keep_chain(&pending).await;
+            return Ok(true);
+        }
+        secret_store::delete_pending_chain(self.client.base_url()).await?;
+        Ok(false)
     }
 
     async fn register_wrap_key(&self, wrap_keys: &DeviceWrapKeys) -> Result<(), SyncError> {
@@ -128,6 +156,9 @@ impl SyncSession {
             return Ok((chain, self.keys.clone()));
         }
         let position = key_wrap_anchor(&self.keys.chain, &chain)?;
+        if wrap.sender.macs.len() + 1 != chain.len() / SEED_SIZE {
+            return Err(CryptoError::InvalidKeyWrap.into());
+        }
         let announced = wrap
             .sender
             .macs

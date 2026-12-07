@@ -74,8 +74,87 @@ pub struct ServerDeviceList {
     pub epoch: u32,
     #[serde(default)]
     pub recovery: bool,
+    /// When the recovery data was last set, in seconds, if the server says.
+    #[serde(default)]
+    pub recovery_set_at: Option<i64>,
+    /// The public recovery data of the account, when it has a recovery key of its own.
+    #[serde(default)]
+    pub recovery_data: Option<ServerRecoveryData>,
     #[serde(default)]
     pub devices: Vec<ServerDevice>,
+}
+
+/// The public part of the recovery key's data, as the server keeps it. All fields are unpadded base64url.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerRecoveryData {
+    pub handle: String,
+    pub key: String,
+    pub seal_key: String,
+    pub mac: String,
+}
+
+/// The recovery data a device uploads: the data above and the key chain sealed to the recovery seal key.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveryBody {
+    pub handle: String,
+    pub key: String,
+    pub seal_key: String,
+    pub mac: String,
+    pub blob: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RecoveryFetchBody {
+    pub handle: String,
+}
+
+/// What the server holds for a recovery handle: the sealed key chain.
+#[derive(Debug, Deserialize)]
+pub struct ServerRecoveryBlob {
+    pub blob: String,
+}
+
+/// The recovery data that a rotation replaces: a new mac under the new data key and the new chain sealed.
+#[derive(Debug, Serialize)]
+pub struct RotateRecovery {
+    pub mac: String,
+    pub blob: String,
+}
+
+/// The rotating device's own entry, with its device mac under the data key of every key but the newest.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RotateSender {
+    pub thumbprint: String,
+    pub wrap_key: String,
+    pub macs: Vec<String>,
+    pub name: String,
+    pub kind: String,
+}
+
+/// A device that stays: its new mac and the chain sealed to it. The rotating device's own `wrapped` is empty.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RotateWrap {
+    pub id: String,
+    pub wrap_key: String,
+    pub mac: String,
+    pub wrapped: String,
+}
+
+/// `POST /v1/account/rotate`: the account switches to the next epoch in one step.
+#[derive(Debug, Serialize)]
+pub struct RotateBody {
+    pub from: u32,
+    pub to: u32,
+    pub remove: String,
+    pub authority: String,
+    pub recovery: RotateRecovery,
+    pub sender: RotateSender,
+    pub wraps: Vec<RotateWrap>,
+    pub drop: Vec<String>,
 }
 
 /// The device that rotated the key, as the server hands it to a device that has a wrap waiting. `macs` holds its

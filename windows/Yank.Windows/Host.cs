@@ -1332,7 +1332,7 @@ internal sealed partial class Host
                     }
 
                     _syncing = false;
-                    if (ex is AccountUnknownException || ex is SyncException { Status: 410 })
+                    if (ex is AccountUnknownException)
                     {
                         _serverEndedAccount = true;
                     }

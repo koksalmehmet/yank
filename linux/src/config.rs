@@ -146,8 +146,6 @@ pub struct Settings {
     pub pending_setup: bool,
     #[serde(default)]
     pub sync_stopped: String,
-    #[serde(default)]
-    pub sync_successor: String,
     /// Set when an existing settings file cannot be read. A later save must not replace it.
     #[serde(skip, default)]
     persist_blocked: bool,
@@ -192,7 +190,6 @@ impl Default for Settings {
             pending_account_creation: false,
             pending_setup: false,
             sync_stopped: String::new(),
-            sync_successor: String::new(),
             persist_blocked: false,
         }
     }
