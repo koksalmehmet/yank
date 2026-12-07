@@ -107,8 +107,7 @@ enum SyncCopy {
     static let syncedHeadline = "Synced"
     static let problemHeadline = "Sync problem"
     static let inboxNeedsAnotherDevice = "Another device can import some inbox items. Yank left them waiting."
-    static let syncNow = "Sync Now"
-    static let tryAgain = "Try Again"
+    static let tryAgain = "Try again"
 
     /// The count tracks records received from iCloud during this pull.
     static func receivedCount(_ count: Int) -> String {
@@ -179,8 +178,8 @@ enum SyncCopy {
 
     // MARK: - Clips that cannot upload
 
-    static let keepOnDevice = "Keep on This Device"
-    static let keepAllOnDevice = "Keep All on This Device"
+    static let keepOnDevice = "Keep on this device"
+    static let keepAllOnDevice = "Keep all on this device"
     static let deleteWaitingClip = "Delete"
 
     static func waitingCount(_ count: Int) -> String {
