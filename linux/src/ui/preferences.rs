@@ -52,10 +52,11 @@ const EMAIL_OFF_TITLE: &str = "Turn off sending by email?";
 const EMAIL_OFF_BODY: &str = "The email address and the webhook address stop working straight away.";
 /// Yank never keeps what a password manager marks as secret, so the row only says so.
 const FORGET_SECRETS_TITLE: &str = "Forget passwords and one-time codes";
-const SIGN_IN_NOTICE: &str = "This server requires a separate sign-in.";
-const SIGN_IN_ACTION: &str = "Sign in again";
+const SIGN_IN_NOTICE: &str = "This server needs a separate sign-in, which Yank on Linux cannot do yet.";
 const RECONNECT_NOTICE: &str = "Pair this device again to reconnect to your sync server.";
 const RECONNECT_ACTION: &str = "Reconnect";
+const SETUP_UNFINISHED_NOTICE: &str = "Setting up sync didn't finish.";
+const SETUP_UNFINISHED_ACTION: &str = "Connect again";
 const KEYRING_NOTICE: &str = "The keyring is unavailable, so Yank cannot reach your sync account.";
 const REMOVED_TITLE: &str = "This computer is no longer in the account.";
 const REMOVED_DETAIL: &str = "Your clips are still on this computer.";
@@ -613,8 +614,9 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
         let button = notice_btn.clone();
         Rc::new(move || {
             let (text, action) = match ctx_n.sync_notice() {
-                Some(SyncNotice::SignInAgain) => (SIGN_IN_NOTICE, Some(SIGN_IN_ACTION)),
+                Some(SyncNotice::SignInRequired) => (SIGN_IN_NOTICE, None),
                 Some(SyncNotice::ReconnectRequired) => (RECONNECT_NOTICE, Some(RECONNECT_ACTION)),
+                Some(SyncNotice::SetupUnfinished) => (SETUP_UNFINISHED_NOTICE, Some(SETUP_UNFINISHED_ACTION)),
                 Some(SyncNotice::KeyringUnavailable) => (KEYRING_NOTICE, None),
                 None => {
                     group.set_visible(false);
@@ -825,17 +827,12 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
 
     {
         let ctx_n = ctx.clone();
-        let vis = apply_sync_visibility.clone();
         let invite = invite_row.clone();
         notice_btn.connect_clicked(move |_| match ctx_n.sync_notice() {
-            Some(SyncNotice::SignInAgain) => {
-                ctx_n.sign_in_again();
-                vis();
-            }
-            Some(SyncNotice::ReconnectRequired) => {
+            Some(SyncNotice::ReconnectRequired | SyncNotice::SetupUnfinished) => {
                 invite.grab_focus();
             }
-            Some(SyncNotice::KeyringUnavailable) | None => {}
+            Some(SyncNotice::SignInRequired | SyncNotice::KeyringUnavailable) | None => {}
         });
     }
 
