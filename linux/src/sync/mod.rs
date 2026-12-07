@@ -111,6 +111,13 @@ impl fmt::Display for SyncError {
 
 impl std::error::Error for SyncError {}
 
+impl SyncError {
+    /// The server refused a write because the account is full.
+    pub fn is_out_of_space(&self) -> bool {
+        matches!(self, Self::Api(err) if err.is_out_of_space())
+    }
+}
+
 impl From<CryptoError> for SyncError {
     fn from(value: CryptoError) -> Self {
         Self::Crypto(value)

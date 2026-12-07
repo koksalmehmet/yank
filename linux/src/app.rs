@@ -18,6 +18,7 @@ use crate::sync::{
         is_pairing2, normalize_server_address, random_bytes, recovery_handle_matches,
     },
     links::{InviteLink, PairingLink},
+    client::OUT_OF_SPACE_MESSAGE,
     models::{InboxToken, SHARE_LINK_DAYS, ServerDeviceList, ServerInfo},
     now_unix_seconds, secret_store,
 };
@@ -2061,6 +2062,7 @@ async fn run_sync_worker(
     let mut inbox_key_retry_at: Option<Instant> = None;
     let mut inbox_key_failure_logged = false;
     let mut key_chain_check_at: Option<Instant> = None;
+    let mut out_of_space_shown = false;
 
     loop {
         if active_gen.load(Ordering::SeqCst) != my_gen {
@@ -2297,6 +2299,7 @@ async fn run_sync_worker(
 
         // Upload dirty clips, including tombstones, oldest change first.
         let mut upload_errors = 0usize;
+        let mut out_of_space = false;
         if !halt {
             let dirty_clips = match Storage::open(&db_path)
                 .and_then(|store| store.list_dirty_clip_ids(&scope))
@@ -2314,6 +2317,7 @@ async fn run_sync_worker(
                 }
                 if let Err(err) = session.upload_clip(&id, &db_path).await {
                     upload_errors += 1;
+                    out_of_space |= err.is_out_of_space();
                     eprintln!("yank: clip upload deferred for {id}: {err}");
                     match report_pass_end(&tx, my_gen, &err) {
                         PassAction::Return => return,
@@ -2329,6 +2333,7 @@ async fn run_sync_worker(
 
         if !halt && let Err(err) = session.delete_pending_clip_files(&db_path).await {
             upload_errors += 1;
+            out_of_space |= err.is_out_of_space();
             eprintln!("yank: deleted clip file cleanup deferred: {err}");
             match report_pass_end(&tx, my_gen, &err) {
                 PassAction::Return => return,
@@ -2347,6 +2352,7 @@ async fn run_sync_worker(
                 }
                 if let Err(err) = session.upload_snippet(&snippet, &db_path).await {
                     upload_errors += 1;
+                    out_of_space |= err.is_out_of_space();
                     eprintln!("yank: snippet upload deferred for {}: {err}", snippet.id);
                     match report_pass_end(&tx, my_gen, &err) {
                         PassAction::Return => return,
@@ -2362,6 +2368,7 @@ async fn run_sync_worker(
 
         if !halt && let Err(err) = session.upload_settings(&db_path).await {
             upload_errors += 1;
+            out_of_space |= err.is_out_of_space();
             eprintln!("yank: settings upload deferred: {err}");
             match report_pass_end(&tx, my_gen, &err) {
                 PassAction::Return => return,
@@ -2373,6 +2380,15 @@ async fn run_sync_worker(
         if active_gen.load(Ordering::SeqCst) != my_gen {
             return;
         }
+
+        // Say once that the account is full; the retries every few seconds stay quiet until it has room again.
+        if out_of_space && !out_of_space_shown {
+            let _ = tx.send(SyncUiMessage::Error {
+                generation: my_gen,
+                message: OUT_OF_SPACE_MESSAGE.to_string(),
+            });
+        }
+        out_of_space_shown = out_of_space;
 
         if halt {
             tokio::select! {
