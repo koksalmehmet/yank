@@ -13,6 +13,7 @@ namespace Yank.Windows;
 internal sealed class YankWindow
 {
     private const string PasteLinkName = "Link the other device shows";
+    private const string ConnectFieldName = "Invite link";
     private const double TitleBarHeight = 32;
     private const double PagePadding = 32;
     private const double SidebarInset = 10;
@@ -43,13 +44,6 @@ internal sealed class YankWindow
         History,
         Devices,
         Commands,
-    }
-
-    private enum SyncMode
-    {
-        Create,
-        Join,
-        Recover,
     }
 
     private const string UpToDate = "Up to date";
@@ -84,9 +78,7 @@ internal sealed class YankWindow
     private string _deviceKey = "";
     private string _lastStructureKey = "";
     private string _tryText = "";
-    private SyncMode _syncMode = SyncMode.Create;
-    private string _syncServer = "";
-    private string _syncSecret = "";
+    private string _connectText = "";
     private string _pairingConfirmDraft = "";
     private bool _offerRenderedExpired;
     private Action? _copyRecoveryKeyAction;
@@ -1370,133 +1362,46 @@ internal sealed class YankWindow
 
     private UIElement ConnectForm()
     {
-        var stack = new StackPanel { Spacing = Space.Lg };
-        var methodBox = new ComboBox
-        {
-            Width = ControlWidth,
-            SelectedIndex = (int)_syncMode,
-            IsEnabled = !_host.SyncBusy,
-        };
-        AutomationProperties.SetName(methodBox, "Sync method");
-        methodBox.Items.Add("Invite link");
-        methodBox.Items.Add("Pairing link");
-        methodBox.Items.Add("Recovery key");
-        stack.Children.Add(Form(new List<UIElement> { Row("Method", methodBox) }));
+        var link = Field(ConnectFieldName);
+        link.AcceptsReturn = true;
+        link.TextWrapping = TextWrapping.Wrap;
+        link.MinHeight = Metrics.RowHeight;
+        link.Height = double.NaN;
+        link.Text = _connectText;
+        link.IsEnabled = !_host.SyncBusy;
+        link.TextChanged += (_, _) => _connectText = link.Text;
 
-        var server = Field("Server address");
-        server.Text = _syncServer;
-        server.IsEnabled = !_host.SyncBusy;
-        server.TextChanged += (_, _) => _syncServer = server.Text;
-
-        var secretPassword = new PasswordBox
-        {
-            Password = _syncSecret,
-            FontFamily = Theme.Sans,
-            FontSize = TypeScale.Input,
-            Height = Metrics.RowHeight,
-            Background = Theme.Group,
-            IsEnabled = !_host.SyncBusy,
-        };
-        secretPassword.PasswordChanged += (_, _) => _syncSecret = secretPassword.Password;
-
-        var pairingField = Field("Pairing link");
-        pairingField.Text = _syncSecret;
-        pairingField.IsEnabled = !_host.SyncBusy;
-        pairingField.TextChanged += (_, _) => _syncSecret = pairingField.Text;
-
-        var primary = Widgets.Primary("");
-        primary.IsEnabled = !_host.SyncBusy;
         var back = Widgets.Quiet("Back");
         back.IsEnabled = !_host.SyncBusy;
         back.Click += (_, _) =>
         {
-            _syncSecret = "";
+            _connectText = "";
             _host.ClearSyncError();
             _connecting = false;
             RefreshSettingsContent(activate: false);
         };
 
+        var primary = Widgets.Primary("");
+        primary.IsEnabled = !_host.SyncBusy;
+        var caption = Widgets.Text(_host.SyncBusy ? "Connecting…" : "Connect", TypeScale.Body, semibold: true);
+        caption.Foreground = Theme.OnAmber;
+        primary.Content = caption;
+        primary.Click += (_, _) => _host.Connect(_connectText);
+
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Space.Md, HorizontalAlignment = HorizontalAlignment.Right };
+        buttons.Children.Add(back);
+        buttons.Children.Add(primary);
+
         var form = new StackPanel { Spacing = Space.Md };
-        void ShowMode(SyncMode next)
+        form.Children.Add(link);
+        form.Children.Add(Widgets.Text("Whoever runs the server sends this link. It works once.", TypeScale.Control, secondary: true));
+        if (_host.SyncError.Length > 0)
         {
-            _syncMode = next;
-            form.Children.Clear();
-            if (next == SyncMode.Recover)
-            {
-                form.Children.Add(server);
-            }
-
-            if (next == SyncMode.Join)
-            {
-                pairingField.Text = _syncSecret;
-                form.Children.Add(pairingField);
-            }
-            else
-            {
-                var label = next == SyncMode.Recover ? "Recovery key" : "Invite link";
-                secretPassword.PlaceholderText = label;
-                secretPassword.Password = _syncSecret;
-                AutomationProperties.SetName(secretPassword, label);
-                form.Children.Add(secretPassword);
-                if (next != SyncMode.Recover)
-                {
-                    form.Children.Add(Widgets.Text("Whoever runs the server sends this link. It works once.", TypeScale.Control, secondary: true));
-                }
-            }
-
-            if (_host.SyncError.Length > 0)
-            {
-                form.Children.Add(ErrorText(_host.SyncError));
-            }
-
-            var busy = _host.SyncBusy;
-            var caption = Widgets.Text(
-                next switch
-                {
-                    SyncMode.Join => busy ? "Joining…" : "Connect",
-                    SyncMode.Recover => busy ? "Recovering…" : "Continue",
-                    _ => busy ? "Creating account…" : "Connect",
-                },
-                TypeScale.Body,
-                semibold: true);
-            caption.Foreground = Theme.OnAmber;
-            primary.Content = caption;
-            var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Space.Md, HorizontalAlignment = HorizontalAlignment.Right };
-            buttons.Children.Add(back);
-            buttons.Children.Add(primary);
-            form.Children.Add(buttons);
+            form.Children.Add(ErrorText(_host.SyncError));
         }
 
-        methodBox.SelectionChanged += (_, _) =>
-        {
-            var next = (SyncMode)Math.Clamp(methodBox.SelectedIndex, 0, (int)SyncMode.Recover);
-            if (next != _syncMode)
-            {
-                _syncSecret = "";
-                _host.ClearSyncError();
-                ShowMode(next);
-            }
-        };
-
-        primary.Click += (_, _) =>
-        {
-            switch (_syncMode)
-            {
-                case SyncMode.Join:
-                    _host.Join(_syncSecret);
-                    break;
-                case SyncMode.Recover:
-                    _host.UseRecovery(_syncServer, _syncSecret);
-                    break;
-                default:
-                    _host.CreateAccount(_syncSecret);
-                    break;
-            }
-        };
-
-        ShowMode(_syncMode);
-        stack.Children.Add(form);
-        return stack;
+        form.Children.Add(buttons);
+        return form;
     }
 
     private static TextBlock ErrorText(string message)
