@@ -36,8 +36,7 @@ actor LauncherWindowSwitcher {
                 nextTargets[id] = (app.processIdentifier, window)
                 commands.append(LauncherCommand(
                     id: id, title: "Switch to \(title)", subtitle: app.name,
-                    keywords: ["switch window", app.name], defaultAction: .open, otherActions: [],
-                    hasStableIdentity: false
+                    keywords: ["switch window", app.name], defaultAction: .open, otherActions: []
                 ))
             }
         }
