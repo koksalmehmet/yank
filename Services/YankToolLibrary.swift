@@ -141,18 +141,16 @@ struct YankToolState: Equatable, Sendable {
     var enabled: [String: Bool] = [:]
     var approvals: [String: String] = [:]
     var keys: [String: YankToolKey] = [:]
-    var aliases: [String: String] = [:]
 }
 
 extension YankToolState: Codable {
-    private enum CodingKeys: String, CodingKey { case enabled, approvals, keys, aliases }
+    private enum CodingKeys: String, CodingKey { case enabled, approvals, keys }
 
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         enabled = try fields.decodeIfPresent([String: Bool].self, forKey: .enabled) ?? [:]
         approvals = try fields.decodeIfPresent([String: String].self, forKey: .approvals) ?? [:]
         keys = try fields.decodeIfPresent([String: YankToolKey].self, forKey: .keys) ?? [:]
-        aliases = try fields.decodeIfPresent([String: String].self, forKey: .aliases) ?? [:]
     }
 }
 
@@ -261,7 +259,6 @@ final class YankToolLibrary {
         state.enabled[id] = nil
         state.approvals[id] = nil
         state.keys[id] = nil
-        state.aliases[id] = nil
         persistState()
         reload()
     }

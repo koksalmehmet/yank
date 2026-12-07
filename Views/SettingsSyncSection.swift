@@ -165,8 +165,8 @@ extension YankSyncSettings {
     private func serverDetail(_ device: SyncServerDevice, controller: ServerSyncController) -> String {
         if device.current { return thisMacDetail(controller) }
         guard device.isUnreachable() else { return "Up to date" }
-        guard let lastSeen = device.lastSeen else { return "Can’t reach it" }
-        return "Can’t reach it since \(lastSeen.formatted(.dateTime.day().month(.abbreviated)))"
+        let since = device.lastSeen ?? Date(timeIntervalSince1970: TimeInterval(device.createdAt))
+        return "Can’t reach it since \(since.formatted(.dateTime.day().month(.abbreviated)))"
     }
 
     private func deviceRow(name: String, detail: String?, isThisMac: Bool, device: SyncServerDevice?,

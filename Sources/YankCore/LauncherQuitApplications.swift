@@ -32,8 +32,7 @@ enum LauncherQuitApplications {
             return (
                 LauncherCommand(
                     id: .init(provider: provider, name: name), title: "Quit \(app.name)", subtitle: nil,
-                    keywords: [app.name], defaultAction: .quit, otherActions: [.forceQuit],
-                    hasStableIdentity: hasStableIdentity
+                    keywords: [app.name], defaultAction: .quit, otherActions: [.forceQuit]
                 ),
                 app
             )

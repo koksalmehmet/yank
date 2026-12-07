@@ -123,7 +123,7 @@ enum LauncherSelectionCommand: String, CaseIterable {
     func item() -> LauncherItem {
         let command = LauncherCommand(
             id: .init(provider: Self.provider, name: rawValue), title: title, subtitle: nil, keywords: [],
-            defaultAction: action, otherActions: [], hasStableIdentity: false
+            defaultAction: action, otherActions: []
         )
         return LauncherItem(command: command, icon: .symbol(icon), content: .selectionCommand(self))
     }
@@ -936,7 +936,7 @@ final class LauncherModel {
             let command = LauncherCommand(
                 id: .init(provider: LauncherSelectionCommand.provider, name: result.command.rawValue + ".result"),
                 title: title, subtitle: subtitle,
-                keywords: [], defaultAction: .paste, otherActions: [.copy], hasStableIdentity: false
+                keywords: [], defaultAction: .paste, otherActions: [.copy]
             )
             let expanded = isDefinition || (text.map { $0.contains(where: \.isNewline) || $0.count > LauncherDefinition.previewLimit } ?? false)
             return [LauncherItem(command: command, icon: .symbol(result.command.icon),
@@ -1088,7 +1088,7 @@ final class LauncherModel {
         LauncherItem(
             command: LauncherCommand(
                 id: .init(provider: "ai", name: name), title: title, subtitle: subtitle, keywords: [],
-                defaultAction: action, otherActions: others, hasStableIdentity: false
+                defaultAction: action, otherActions: others
             ),
             icon: .symbol("text.bubble"), content: content
         )
@@ -2538,7 +2538,7 @@ final class LauncherModel {
             }
             let command = LauncherCommand(
                 id: .init(provider: YankTool.ID.translate.rawValue, name: "result"), title: title, subtitle: subtitle,
-                keywords: [], defaultAction: .paste, otherActions: [.copy], hasStableIdentity: false
+                keywords: [], defaultAction: .paste, otherActions: [.copy]
             )
             return [LauncherItem(command: command, icon: .symbol(name.symbol),
                                  content: .translationResult(translationResult.value))]
@@ -2738,7 +2738,7 @@ final class LauncherModel {
         return LauncherItem(
             command: LauncherCommand(id: .init(provider: "calculator", name: "result"), title: value,
                                      subtitle: text, keywords: [], defaultAction: .copy,
-                                     otherActions: [], hasStableIdentity: false),
+                                     otherActions: []),
             icon: .calculation
         )
     }
@@ -2748,7 +2748,7 @@ final class LauncherModel {
         guard let url = LauncherTextResults.webSearchURL(for: term) else { return [] }
         let command = LauncherCommand(
             id: .init(provider: "webSearch", name: "search"), title: "Search the web for “\(term)”",
-            subtitle: nil, keywords: [], defaultAction: .open, otherActions: [], hasStableIdentity: false
+            subtitle: nil, keywords: [], defaultAction: .open, otherActions: []
         )
         return [LauncherItem(command: command, icon: .none, content: .webSearch(url))]
     }
@@ -2772,8 +2772,7 @@ final class LauncherModel {
             subtitle: subtitle,
             keywords: [],
             defaultAction: .open,
-            otherActions: [],
-            hasStableIdentity: false
+            otherActions: []
         )
         return LauncherItem(
             command: command,
@@ -3254,14 +3253,14 @@ final class LauncherModel {
             let command = LauncherCommand(
                 id: .init(provider: YankTool.ID.writing.rawValue, name: "reply.status"),
                 title: "Draft replies", subtitle: replyStatus("Drafting…"),
-                keywords: [], defaultAction: .paste, otherActions: [.copy], hasStableIdentity: false
+                keywords: [], defaultAction: .paste, otherActions: [.copy]
             )
             return [LauncherItem(command: command, icon: .symbol("arrowshape.turn.up.left"), content: .replyDraft(.working))]
         case let .failed(message):
             let command = LauncherCommand(
                 id: .init(provider: YankTool.ID.writing.rawValue, name: "reply.failed"),
                 title: "Draft replies", subtitle: message,
-                keywords: [], defaultAction: .paste, otherActions: [.copy], hasStableIdentity: false
+                keywords: [], defaultAction: .paste, otherActions: [.copy]
             )
             return [LauncherItem(command: command, icon: .symbol("arrowshape.turn.up.left"), content: .replyDraft(.failed(message)))]
         case let .ready(replies):
@@ -3270,7 +3269,7 @@ final class LauncherModel {
                 let command = LauncherCommand(
                     id: .init(provider: YankTool.ID.writing.rawValue, name: "reply.\(index)"),
                     title: firstLine, subtitle: index == 0 ? replyStatus("Reply \(index + 1)") : "Reply \(index + 1)",
-                    keywords: [], defaultAction: .paste, otherActions: [.copy], hasStableIdentity: false
+                    keywords: [], defaultAction: .paste, otherActions: [.copy]
                 )
                 return LauncherItem(
                     command: command,
@@ -3375,7 +3374,7 @@ extension LauncherModel {
         let action = LauncherCommand.Action(id: "planRequest", title: canPlanRequests ? "Plan" : "Open Settings")
         let command = LauncherCommand(
             id: Self.doRequestID, title: title, subtitle: nil, keywords: [],
-            defaultAction: action, otherActions: [], hasStableIdentity: false
+            defaultAction: action, otherActions: []
         )
         return LauncherItem(command: command, icon: .symbol("list.bullet.rectangle"), content: .doRequest)
     }
@@ -3917,8 +3916,7 @@ extension LauncherModel {
         toolResultText = [:]
         toolResults = [LauncherItem(
             command: LauncherCommand(
-                id: id, title: title, subtitle: nil, keywords: [], defaultAction: .run, otherActions: [],
-                hasStableIdentity: false
+                id: id, title: title, subtitle: nil, keywords: [], defaultAction: .run, otherActions: []
             ),
             icon: .symbol(symbol)
         )]
@@ -3958,8 +3956,7 @@ extension LauncherModel {
     ) -> LauncherItem {
         LauncherItem(
             command: LauncherCommand(
-                id: id, title: title, subtitle: subtitle, keywords: [], defaultAction: .copy, otherActions: [],
-                hasStableIdentity: false
+                id: id, title: title, subtitle: subtitle, keywords: [], defaultAction: .copy, otherActions: []
             ),
             icon: .symbol(symbol)
         )
@@ -3970,8 +3967,7 @@ extension LauncherModel {
         toolResultText = [:]
         toolResults = [LauncherItem(
             command: LauncherCommand(
-                id: id, title: message, subtitle: nil, keywords: [], defaultAction: .run, otherActions: [],
-                hasStableIdentity: false
+                id: id, title: message, subtitle: nil, keywords: [], defaultAction: .run, otherActions: []
             ),
             icon: .symbol(symbol)
         )]
@@ -4117,8 +4113,7 @@ extension LauncherModel {
                 subtitle: subtitle,
                 keywords: [],
                 defaultAction: .init(id: "forget", title: "Forget"),
-                otherActions: [],
-                hasStableIdentity: false
+                otherActions: []
             )
             return LauncherItem(command: command, icon: icon, content: .forgetMemoryAppOption(app))
         }
@@ -4261,7 +4256,7 @@ extension LauncherModel {
         let action = LauncherCommand.Action(id: "askHistory", title: "Ask")
         let command = LauncherCommand(
             id: HistoryMemory.questionID, title: "Ask your history: \(question)", subtitle: nil, keywords: [],
-            defaultAction: action, otherActions: [], hasStableIdentity: false
+            defaultAction: action, otherActions: []
         )
         return LauncherItem(
             command: command, icon: .symbol("text.magnifyingglass"), content: .historyQuestion(question)
@@ -4289,7 +4284,7 @@ extension LauncherModel {
         let command = LauncherCommand(
             id: HistoryMemory.answerID, title: title, subtitle: subtitle, keywords: [],
             defaultAction: answer.isEmpty ? .init(id: "askHistory", title: "Ask") : .copy,
-            otherActions: answer.isEmpty ? [] : [.paste], hasStableIdentity: false
+            otherActions: answer.isEmpty ? [] : [.paste]
         )
         return LauncherItem(command: command, icon: .symbol("text.bubble"), content: .historyAnswer(answer))
     }
@@ -4306,7 +4301,7 @@ extension LauncherModel {
             let command = LauncherCommand(
                 id: .init(provider: HistoryMemory.provider, name: clip.id.uuidString),
                 title: title, subtitle: detail, keywords: [],
-                defaultAction: .open, otherActions: actions, hasStableIdentity: false
+                defaultAction: .open, otherActions: actions
             )
             return LauncherItem(
                 command: command, icon: .symbol(clip.kind.glyph), scope: .clips, content: .clip(clip)
@@ -4317,7 +4312,7 @@ extension LauncherModel {
             let command = LauncherCommand(
                 id: .init(provider: HistoryMemory.provider, name: record.id.uuidString),
                 title: record.previewLine, subtitle: detail, keywords: [],
-                defaultAction: .copy, otherActions: [.paste], hasStableIdentity: false
+                defaultAction: .copy, otherActions: [.paste]
             )
             return LauncherItem(
                 command: command,
@@ -4876,7 +4871,7 @@ extension LauncherModel {
                 command: LauncherCommand(
                     id: .init(provider: LauncherPromptList.provider, name: prompt.id.uuidString),
                     title: prompt.title, subtitle: Self.promptSubtitle(prompt.body), keywords: [],
-                    defaultAction: .run, otherActions: [], hasStableIdentity: false
+                    defaultAction: .run, otherActions: []
                 ),
                 icon: .symbol("quote.bubble"), content: .command
             )

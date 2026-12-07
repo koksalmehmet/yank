@@ -20,7 +20,6 @@ final class HubController: NSObject {
     }
 
     struct IconState: Equatable {
-        let style: MenuBarIconStyle
         let paused: Bool
         let updateText: String?
         let syncProblem: Bool
@@ -396,7 +395,7 @@ final class HubController: NSObject {
     }
 
     @objc private func refreshGlyph() {
-        let state = IconState(style: settings.menuBarIconStyle, paused: capturePaused,
+        let state = IconState(paused: capturePaused,
                               updateText: footer.updateAttention(), syncProblem: syncAttentionShown,
                               shortcutProblem: shortcutProblem)
         if renderedGlyphState != state {

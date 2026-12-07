@@ -36,7 +36,7 @@ enum LauncherTextResults {
                 command: LauncherCommand(
                     id: .init(provider: LauncherPrefix.menu.rawValue, name: item.name),
                     title: item.title, subtitle: item.path.isEmpty ? nil : item.path, keywords: [],
-                    defaultAction: .run, otherActions: [], hasStableIdentity: false
+                    defaultAction: .run, otherActions: []
                 ),
                 icon: .symbol(menuSymbol),
                 content: .menu(reader),
@@ -61,7 +61,7 @@ enum LauncherTextResults {
         LauncherItem(
             command: LauncherCommand(
                 id: LauncherPrefix.timer.commandID, title: request.preview, subtitle: "Ends when Yank quits", keywords: [],
-                defaultAction: .startTimer, otherActions: [], hasStableIdentity: false
+                defaultAction: .startTimer, otherActions: []
             ),
             icon: .symbol("timer"), content: .startTimer(request)
         )
@@ -71,8 +71,7 @@ enum LauncherTextResults {
         LauncherItem(
             command: LauncherCommand(
                 id: .init(provider: LauncherPrefix.timer.rawValue, name: timer.id.uuidString),
-                title: timer.title, subtitle: nil, keywords: [], defaultAction: .cancelTimer, otherActions: [],
-                hasStableIdentity: false
+                title: timer.title, subtitle: nil, keywords: [], defaultAction: .cancelTimer, otherActions: []
             ),
             icon: .symbol("timer"), content: .runningTimer(timer)
         )
