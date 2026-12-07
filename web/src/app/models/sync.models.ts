@@ -132,6 +132,8 @@ export interface DeviceEntry {
   readonly createdAt: number;
   readonly lastUsedAt: number;
   readonly current: boolean;
+  /** SHA-256 of the pairing request that approved this device, in unpadded base64url. */
+  readonly requestHash: string | null;
 }
 
 export interface PasskeySummary {

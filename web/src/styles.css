@@ -1883,3 +1883,8 @@ textarea.clip-textarea::placeholder {
 yank-inbox-switch {
   display: block;
 }
+
+yank-qr-image {
+  display: grid;
+  justify-items: center;
+}

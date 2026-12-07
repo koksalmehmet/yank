@@ -3,6 +3,7 @@
 
 import { Component, OnInit, ViewEncapsulation, computed, inject, signal } from '@angular/core';
 import { Router } from '@angular/router';
+import { AddDeviceComponent } from '../components/add-device.component';
 import { InboxSwitchComponent } from '../components/inbox-switch.component';
 import { ModalDialogDirective } from '../components/modal-dialog.directive';
 import { handleRadioGroupKeydown } from '../components/radio-group';
@@ -49,7 +50,7 @@ interface CreatedTokenDisplay {
 @Component({
   selector: 'yank-devices',
   standalone: true,
-  imports: [IconComponent, InboxSwitchComponent, ModalDialogDirective, TopbarComponent],
+  imports: [AddDeviceComponent, IconComponent, InboxSwitchComponent, ModalDialogDirective, TopbarComponent],
   encapsulation: ViewEncapsulation.None,
   template: `
     <div class="app-screen">
@@ -60,6 +61,9 @@ interface CreatedTokenDisplay {
           <section class="section-block" aria-labelledby="h-devices">
             <div class="section-head">
               <h1 id="h-devices">Devices</h1>
+              @if (canRemove()) {
+                <button type="button" class="btn primary" (click)="addDeviceOpen.set(true)">Add device</button>
+              }
             </div>
             @if (devicesError(); as error) {
               <div class="section-error" role="alert">
@@ -265,6 +269,10 @@ interface CreatedTokenDisplay {
             </form>
           </section>
         </dialog>
+      }
+
+      @if (addDeviceOpen()) {
+        <yank-add-device (added)="onDeviceAdded($event)" (closed)="addDeviceOpen.set(false)" />
       }
 
       @if (removeDeviceTarget(); as target) {
@@ -474,6 +482,7 @@ export class DevicesComponent implements OnInit {
   readonly addingPasskey = signal(false);
   readonly passkeyError = signal<string | null>(null);
   readonly passkeyNotice = signal<string | null>(null);
+  readonly addDeviceOpen = signal(false);
   readonly removeDeviceTarget = signal<DeviceEntry | null>(null);
   readonly revokePasskeyTarget = signal<PasskeySummary | null>(null);
   readonly revokePasskeyError = signal<string | null>(null);
@@ -728,6 +737,11 @@ export class DevicesComponent implements OnInit {
     const created = formatShortDate(token.created);
     const used = token.lastUsed ? `Last used ${formatRelativeUsed(token.lastUsed)}` : 'Never used';
     return `${kind} · Created ${created} · ${used}`;
+  }
+
+  onDeviceAdded(name: string): void {
+    this.announcement.set(`${name} added`);
+    void this.refreshDevices();
   }
 
   openRemoveDevice(item: DeviceEntry): void {
