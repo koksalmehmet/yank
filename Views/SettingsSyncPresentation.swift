@@ -14,13 +14,12 @@ extension YankSyncState {
         if showAddDevice { return "What are you adding?" }
         if showConnect { return "Connect to your Yank server" }
         if showICloudAdd { return "iPhone, iPad or another Mac" }
-        if showNewToken { return "New token" }
         if showTurnOffEmail { return SyncTurnOffEmailSheet.title }
         if emailKeys != nil { return "Send to Yank by email" }
-        if showNewLibrary { return "New library" }
-        if showJoinLibrary, let controller, case .active = controller.accountStatus { return "Join library" }
+        if showNewLibrary { return "New group" }
+        if showJoinLibrary, let controller, case .active = controller.accountStatus { return "Join group" }
         if let invite = libraryInviteLink { return "Invite to \(invite.libraryName)" }
-        if let library = pendingLeaveLibrary { return library.isLocalCopy ? "Delete library" : "Leave library" }
+        if let library = pendingLeaveLibrary { return library.isLocalCopy ? "Delete group" : "Leave group" }
         if pendingRemoveMember != nil { return "Remove member" }
         guard route == .yourServer, let controller else { return nil }
         if recoveryKeyToShow != nil { return "Save your recovery key" }
@@ -65,12 +64,6 @@ extension YankSyncSettings {
             )
         } else if state.showICloudAdd {
             SyncICloudAddSheet(done: { state.showICloudAdd = false })
-        } else if state.showNewToken, let controller = syncController {
-            SyncNewTokenSheet(
-                serverAddress: displayAddress(controller.serverAddress),
-                create: { name, kind in await controller.createInboxToken(name: name, kind: kind) },
-                close: { state.showNewToken = false }
-            )
         } else if state.showTurnOffEmail, let controller = syncController {
             SyncTurnOffEmailSheet(
                 busy: state.emailSwitching,
@@ -103,11 +96,11 @@ extension YankSyncSettings {
             let isOwner = library.owner == controller.accountIDHex
             let action = library.isLocalCopy || isOwner ? "Delete" : "Leave"
             let message = if library.isLocalCopy {
-                "This removes the saved snippets from this Mac."
+                "This removes the saved items from this Mac."
             } else if isOwner {
-                "You created this library. Removing it deletes it for all members."
+                "You created this group. Removing it deletes it for all members."
             } else {
-                "You will stop seeing snippets from this library on your devices."
+                "You will stop seeing items from this group on your devices."
             }
             SyncConfirmLibraryActionSheet(
                 title: "\(action) \(library.name)?",
@@ -117,7 +110,7 @@ extension YankSyncSettings {
                 confirm: {
                     if library.isLocalCopy {
                         guard controller.sharedLibraryStore.removeLocalCopy(id: library.id) else {
-                            return "Yank couldn’t delete this library from this Mac. Try again."
+                            return "Yank couldn’t delete this group from this Mac. Try again."
                         }
                     } else {
                         _ = await controller.leaveSharedLibrary(libraryID: library.id)
@@ -130,7 +123,7 @@ extension YankSyncSettings {
             let shortID = String(pending.member.accountId.prefix(8))
             SyncConfirmLibraryActionSheet(
                 title: "Remove member \(shortID)?",
-                message: "This rotates the library key so they can no longer read or change snippets.",
+                message: "This rotates the group key so they can no longer read or change items.",
                 actionTitle: "Remove",
                 cancel: { state.pendingRemoveMember = nil },
                 confirm: {
@@ -170,8 +163,8 @@ extension YankSyncSettings {
             state.removingDevice = nil
             guard let mustPairAgain else { return }
             let message = mustPairAgain.isEmpty
-                ? "\(device.name) removed"
-                : "\(device.name) removed · \(ListFormatter.localizedString(byJoining: mustPairAgain)) will need to pair again"
+                ? "\(device.name) removed."
+                : "\(device.name) removed. \(ListFormatter.localizedString(byJoining: mustPairAgain)) will need to pair again."
             state.hud.show(.init(message: message), on: NSApp.keyWindow?.screen)
         }
     }

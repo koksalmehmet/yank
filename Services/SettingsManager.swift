@@ -209,7 +209,17 @@ final class SettingsManager {
         let hasCaptureDefaults = defaults.object(forKey: excludedBundleIDsKey) != nil
         let hasPriorInstall = hasCaptureDefaults || savedKeyCode != nil || hadLauncherShortcut
         pendingYankSetup = Self.setupKind(in: defaults, hasPriorInstall: hasPriorInstall)
-        if pendingYankSetup == .fresh { defaults.set(true, forKey: Self.pendingFirstRunKey) }
+        if pendingYankSetup == .fresh {
+            defaults.set(true, forKey: Self.pendingFirstRunKey)
+            if defaults.object(forKey: SettingsKeys.retentionMinutes) == nil {
+                self.syncedHistoryLimit = SyncedHistoryLimit(
+                    historyLimit: syncedHistoryLimit.historyLimit,
+                    retentionMinutes: KeepFor.defaultChoice.minutes,
+                    updatedAt: syncedHistoryLimit.updatedAt
+                )
+                defaults.set(KeepFor.defaultChoice.minutes, forKey: SettingsKeys.retentionMinutes)
+            }
+        }
         if !hasCaptureDefaults {
             self.excludedBundleIDs = Set(suggestedExclusions.map(\.bundleID))
             defaults.set(Array(excludedBundleIDs).sorted(), forKey: excludedBundleIDsKey)

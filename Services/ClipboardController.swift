@@ -290,7 +290,6 @@ final class ClipboardController {
         launcherWindowController?.close()
         launcherWindowController = nil
         dependencies.hub.setPrimaryPanelProvider(nil)
-        dependencies.hub.dismissShelf()
         // Visual reset only: quitting and the update relaunch keep the saved pause.
         dependencies.hub.showCapturePaused(false)
         enrichmentService?.stop()
@@ -508,8 +507,7 @@ final class ClipboardController {
     }
 
     private func recordRegisteredShortcut(_ shortcut: ShortcutCandidate) -> Bool {
-        launcherWindowController?.recordRegisteredShortcut(shortcut) == true
-            || dependencies.recordRegisteredShortcut(shortcut)
+        dependencies.recordRegisteredShortcut(shortcut)
     }
 
     private func configureCloudSync() {
@@ -735,8 +733,7 @@ final class ClipboardController {
         HubSyncSummary(
             status: store.syncStatus,
             failureKind: store.syncFailureKind,
-            waitingCount: store.visibleWaitingClips.count,
-            clipsReceived: store.syncClipsReceived
+            waitingCount: store.visibleWaitingClips.count
         )
     }
 

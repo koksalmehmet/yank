@@ -10,7 +10,7 @@ enum SyncSettingsFocus: Hashable {
 
 extension YankSyncSettings {
     /// A device that has not reached the server for this long shows when it last did.
-    private static let unreachableAfter: TimeInterval = 3 * 24 * 60 * 60
+    private static let unreachableAfter: TimeInterval = 24 * 60 * 60
 
     var syncController: ServerSyncController? { state.controller }
     var syncRoute: SyncRoute { state.route }
@@ -34,8 +34,8 @@ extension YankSyncSettings {
         case "waiting clips": .waiting
         case "recovery key": .recoveryKey
         case "server", "server address": .server
-        case "send to yank by email", "inbox tokens", "email tokens": .inboxTokens
-        case "shared snippet libraries", "libraries": .sharedLibraries
+        case "send to yank by email": .inboxTokens
+        case "shared saved groups", "saved groups": .sharedLibraries
         default: .devices
         }
     }
@@ -149,7 +149,9 @@ extension YankSyncSettings {
                 }
             }
         }
-        otherTokensSection(controller: controller, busy: busy)
+        .task(id: controller.accountStatus) {
+            await controller.refreshInboxTokens()
+        }
         sharedLibrariesSection(controller: controller, busy: busy)
     }
 
@@ -164,7 +166,8 @@ extension YankSyncSettings {
 
     private func serverDetail(_ device: SyncServerDevice, controller: ServerSyncController) -> String {
         if device.current { return thisMacDetail(controller) }
-        let lastSeen = Date(timeIntervalSince1970: TimeInterval(device.lastUsedAt))
+        let lastSeenAt = device.lastSeenAt > 0 ? device.lastSeenAt : device.createdAt
+        let lastSeen = Date(timeIntervalSince1970: TimeInterval(lastSeenAt))
         guard Date.now.timeIntervalSince(lastSeen) > Self.unreachableAfter else { return "Up to date" }
         return "Can’t reach it since \(lastSeen.formatted(.dateTime.day().month(.abbreviated)))"
     }
@@ -380,43 +383,6 @@ extension YankSyncSettings {
     // MARK: Pieces
 
     @ViewBuilder
-    private func otherTokensSection(controller: ServerSyncController, busy: Bool) -> some View {
-        Section {
-            ForEach(controller.inboxTokens.filter { !EmailSwitch.owns($0) }) { token in
-                syncRow {
-                    HStack(spacing: Space.md) {
-                        VStack(alignment: .leading, spacing: Space.xxs) {
-                            Text(token.name)
-                                .lineLimit(1)
-                            Text(inboxTokenMeta(token))
-                                .font(.system(size: TypeScale.caption))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: Space.sm)
-                        Button("Revoke", role: .destructive) {
-                            Task { _ = await controller.deleteInboxToken(id: token.id) }
-                        }
-                        .buttonStyle(.bordered)
-                        .disabled(busy)
-                    }
-                }
-            }
-            syncRow {
-                Button("New token…") { state.showNewToken = true }
-                    .buttonStyle(.bordered)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .disabled(busy)
-            }
-        } header: {
-            Text("Other tokens").font(.system(size: TypeScale.caption, weight: .semibold))
-        }
-        .task(id: controller.accountStatus) {
-            await controller.refreshInboxTokens()
-        }
-    }
-
-    @ViewBuilder
     private func sharedLibrariesSection(controller: ServerSyncController, busy: Bool) -> some View {
         let openedIDs = Set(controller.sharedLibraries.map(\.idHex))
         let unopenedIssues = controller.librarySyncIssues
@@ -497,7 +463,7 @@ extension YankSyncSettings {
                 syncRow {
                     HStack(spacing: Space.sm) {
                         VStack(alignment: .leading, spacing: Space.xxs) {
-                            Text("Shared library \(String(libraryID.prefix(8)))")
+                            Text("Shared group \(String(libraryID.prefix(8)))")
                                 .lineLimit(1)
                             Text(message)
                                 .font(.system(size: TypeScale.caption))
@@ -516,17 +482,17 @@ extension YankSyncSettings {
             syncRow(.sharedLibraries) {
                 HStack(spacing: Space.sm) {
                     Spacer()
-                    Button("Join library…") { state.showJoinLibrary = true }
+                    Button("Join group…") { state.showJoinLibrary = true }
                         .buttonStyle(.bordered)
                         .disabled(busy)
-                    Button("New library…") { state.showNewLibrary = true }
+                    Button("New group…") { state.showNewLibrary = true }
                         .buttonStyle(.bordered)
                         .focused($syncFocus, equals: .sharedLibraries)
                         .disabled(busy)
                 }
             }
         } header: {
-            Text("Shared snippet libraries").font(.system(size: TypeScale.caption, weight: .semibold))
+            Text("Shared Saved groups").font(.system(size: TypeScale.caption, weight: .semibold))
         }
         .task(id: controller.accountStatus) {
             if case .active = controller.accountStatus, state.pendingJoinLibraryLink != nil {
@@ -536,21 +502,10 @@ extension YankSyncSettings {
         }
     }
 
-    private func inboxTokenMeta(_ token: SyncInboxToken) -> String {
-        let used: String
-        if let lastUsed = token.lastUsed {
-            let date = Date(timeIntervalSince1970: Double(lastUsed))
-            used = "Last used \(date.formatted(date: .abbreviated, time: .shortened))"
-        } else {
-            used = "Never used"
-        }
-        return "\(token.kind.label) · \(used)"
-    }
-
     private func librarySummaryText(_ library: SharedSnippetLibrary, isOwner: Bool) -> String {
         let snippets = library.liveSnippets.count
         let members = max(1, library.members.count)
-        let snippetWord = snippets == 1 ? "1 snippet" : "\(snippets) snippets"
+        let snippetWord = snippets == 1 ? "1 item" : "\(snippets) items"
         if library.isLocalCopy { return snippetWord }
         let memberWord = members == 1 ? "1 member" : "\(members) members"
         return isOwner ? "\(snippetWord) · \(memberWord) · Creator" : "\(snippetWord) · \(memberWord)"

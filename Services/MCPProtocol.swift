@@ -663,10 +663,6 @@ enum MCPActionInputMapper {
             if let duration = rawInputs[YankActionKey.duration.rawValue]?.stringValue { return sanitized("Start a timer for \(duration).") }
         case .listTimers:
             return "List running timers."
-        case .addToShelf:
-            return "Add files to the shelf."
-        case .listShelf:
-            return "List the shelf."
         case .awakeOneHour, .awakeThreeHours, .awakeIndefinitely:
             return "Keep the display awake."
         case .allowSleep:

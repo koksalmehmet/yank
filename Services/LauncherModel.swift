@@ -29,18 +29,11 @@ enum LauncherAction: String {
 }
 
 extension LauncherCommand.Action {
-    static let saveSnippet = Self(id: "saveSnippet", title: "Save as Snippet")
+    static let save = Self(id: "save", title: "Save…")
+    static let pastePlain = Self(id: PasteTextTransform.plainText.rawValue, title: "Paste as plain text")
     static let openSource = Self(id: "openSource", title: "Open Source")
-    static let setAlias = Self(id: "setAlias", title: "Set alias…")
-    static let giveKey = Self(id: "giveKey", title: "Set shortcut…")
-    static let pinResult = Self(id: "pinResult", title: "Pin")
-    static let unpinResult = Self(id: "unpinResult", title: "Unpin")
-    static let keepTop = Self(id: "keepTop", title: "Keep as top result")
-    static let clearTop = Self(id: "clearTop", title: "Clear top result")
     static let trashFile = Self(id: "trashFile", title: "Move to Trash")
     static let enterInput = Self(id: "enterInput", title: "Enter Input")
-    static let keepClipboard = Self(id: "keepClipboard", title: "Keep")
-    static let newSnippet = Self(id: "newSnippet", title: "New")
     static let startTimer = Self(id: "startTimer", title: "Start")
     static let cancelTimer = Self(id: "cancelTimer", title: "Cancel")
     static let allowCalendarAccess = Self(id: "allowCalendarAccess", title: "Allow Access")
@@ -52,16 +45,17 @@ extension LauncherCommand.Action {
     var keyHint: String? {
         switch id {
         case Self.paste.id, Self.quit.id: "↵"
+        case Self.pastePlain.id: "⇧↵"
+        case Self.save.id: "⌘S"
         case Self.edit.id: "⌘E"
         case Self.delete.id, Self.trashFile.id: "⌘⌫"
-        case Self.pinResult.id, Self.unpinResult.id: "⇧⌘P"
         default: LauncherAction(rawValue: id)?.keyHint
         }
     }
 }
 
 enum LauncherSelectionCommand: String, CaseIterable {
-    case fix, changeTone, draftReplies, translate, define, searchWeb, saveSnippet, copyPlain, uppercase, lowercase, titleCase, countWords, askAI
+    case fix, changeTone, draftReplies, translate, define, searchWeb, save, copyPlain, uppercase, lowercase, titleCase, countWords, askAI
 
     static let provider = "selectedText"
 
@@ -70,8 +64,8 @@ enum LauncherSelectionCommand: String, CaseIterable {
         return switch self {
         case .define: "Define"
         case .searchWeb: "Search the web"
-        case .saveSnippet: "Save as Snippet"
-        case .copyPlain: "Copy as Plain Text"
+        case .save: "Save…"
+        case .copyPlain: "Copy as plain text"
         case .uppercase: "Make UPPERCASE"
         case .lowercase: "Make lowercase"
         case .titleCase: "Make Title Case"
@@ -86,7 +80,7 @@ enum LauncherSelectionCommand: String, CaseIterable {
         return switch self {
         case .define: LauncherTextResults.defineSymbol
         case .searchWeb: "globe"
-        case .saveSnippet: "text.badge.plus"
+        case .save: "text.badge.plus"
         case .copyPlain: "doc.on.doc"
         case .uppercase, .lowercase, .titleCase: "textformat"
         case .countWords: "number"
@@ -100,7 +94,7 @@ enum LauncherSelectionCommand: String, CaseIterable {
         return switch self {
         case .define: .define
         case .searchWeb: .quicklinks
-        case .saveSnippet: .snippets
+        case .save: .snippets
         case .askAI: .ai
         default: nil
         }
@@ -171,15 +165,11 @@ struct LauncherItem: Identifiable {
         case saved(SavedItem)
         case webSearch(URL)
         case quitApplication(NSRunningApplication, name: String)
-        case newSnippet(String)
         case developerResult(LauncherDeveloperHelper.Result)
-        case developerPrompt(LauncherDeveloperHelper)
         case menu(LauncherMenuReader)
         case definition(String, expanded: Bool)
-        case emoji(String)
         case startTimer(LauncherTimer)
         case runningTimer(LauncherTimers.Running)
-        case note(LauncherPrefix.Argument)
         case aiQuestion(String)
         case historyQuestion(String)
         case historyAnswer(String)
@@ -352,9 +342,7 @@ struct LauncherStartResults {
         [("Recent", recent), ("Saved", saved)]
     }
 
-    init(items: [LauncherItem], pins: [String]) {
-        let byID = Dictionary(items.map { ($0.id.storageKey, $0) }, uniquingKeysWith: { first, _ in first })
-        let pinned = pins.compactMap { byID[$0] }
+    init(items: [LauncherItem]) {
         let library = items.filter { item in
             switch item.content {
             case .saved: true
@@ -362,8 +350,7 @@ struct LauncherStartResults {
             default: false
             }
         }.sorted { $0.command.title.localizedStandardCompare($1.command.title) == .orderedAscending }
-        var seen = Set<LauncherCommand.ID>()
-        saved = Array((pinned + library).filter { seen.insert($0.id).inserted }.prefix(Self.savedLimit))
+        saved = Array(library.prefix(Self.savedLimit))
         recent = Array(items.filter { item in
             switch item.content {
             case let .clip(clip): !clip.isPinned
@@ -425,18 +412,11 @@ final class LauncherModel {
         }
     }
 
-    private(set) var scope: LauncherScope = .all
     private(set) var results: [LauncherItem] = []
     private(set) var headings: [LauncherCommand.ID: String] = [:]
     private var followsTopHit = true
     private(set) var actionQuery = ""
-    private(set) var recordingKeyFor: LauncherItem?
-    var shortcutError: String?
     var maxContentHeight: CGFloat = LauncherLayout.resultsHeight
-    private var pins: [String] = UserDefaults.standard.stringArray(forKey: "launcherPins") ?? []
-    private var topResults: [String: String] = UserDefaults.standard.dictionary(forKey: "launcherTopResults") as? [String: String] ?? [:]
-    private var aliasTargets: [String] = UserDefaults.standard.stringArray(forKey: "launcherAliasTargets") ?? []
-    private var rowKeys: [String: [String]] = UserDefaults.standard.dictionary(forKey: "launcherRowKeys") as? [String: [String]] ?? [:]
 
     private(set) var selection = LauncherSelection()
     /// Clips selected for one paste, in the order they were selected.
@@ -464,7 +444,6 @@ final class LauncherModel {
     @ObservationIgnored private var usage = LauncherUsage()
     @ObservationIgnored private var usageFile: LauncherUsageFile?
     @ObservationIgnored private var canSaveUsage = false
-    private var aliases: LauncherAliases?
     private(set) var library = LauncherLibrary()
     private var libraryFile: LauncherLibraryFile?
     private var deletion: Deletion?
@@ -480,7 +459,7 @@ final class LauncherModel {
     @ObservationIgnored private var files: LauncherFiles?
     @ObservationIgnored private var filesPending = false
     @ObservationIgnored private var fileItems: [LauncherItem] = []
-    @ObservationIgnored private var developerResults: LauncherDeveloperHelper.QueryResults?
+    @ObservationIgnored private var developerResults: [LauncherDeveloperHelper.Result]?
     private var transformActions: (id: LauncherCommand.ID, actions: [LauncherCommand.Action])?
     @ObservationIgnored private var transformActionsTask: Task<Void, Never>?
     private static let developerSymbol = "chevron.left.forwardslash.chevron.right"
@@ -558,8 +537,6 @@ final class LauncherModel {
     @ObservationIgnored private var screenAskToken = 0
     private var sourceSelection: LauncherSourceSelection?
     private var selectionResult: (command: LauncherSelectionCommand, text: String?)?
-    private var emojiCatalog: [LauncherEmoji]?
-    @ObservationIgnored private var emojiLookup: Task<Void, Never>?
     private let timers: LauncherTimers
     private let onKeepAwakeChanged: @MainActor (LauncherKeepAwake.Running?) -> Void
     private let onKeepAwakeExpired: @MainActor () -> Void
@@ -631,20 +608,9 @@ final class LauncherModel {
 
     func isToolEnabled(_ id: YankTool.ID) -> Bool { settings.isToolEnabled(id) }
 
-    var availableScopes: [LauncherScope] {
-        LauncherScope.allCases.filter {
-            switch $0 {
-            case .all, .clips: true
-            case .snippets: isToolEnabled(.snippets)
-            case .quicklinks: isToolEnabled(.quicklinks)
-            }
-        }
-    }
-
     var aiEnabled: Bool { isToolEnabled(.ai) && settings.launcherAI.provider != .off }
 
     private func isItemEnabled(_ item: LauncherItem) -> Bool {
-        if case .newSnippet = item.content { return isToolEnabled(.snippets) }
         if case let .selectionCommand(command) = item.content { return isSelectionCommandEnabled(command) }
         guard let id = YankTool.id(forProvider: item.id.provider) else { return true }
         return id == .ai ? aiEnabled : isToolEnabled(id)
@@ -664,7 +630,7 @@ final class LauncherModel {
         if case let .selectionCommand(command) = item.content {
             return sourceSelection != nil && action == command.action
         }
-        if action == .saveSnippet { return isToolEnabled(.snippets) }
+        if action == .save { return isToolEnabled(.snippets) }
         if action == .translate { return isToolEnabled(.translate) }
         if LauncherPickedColour.Format.allCases.contains(where: { $0.action == action }) {
             return isToolEnabled(.colourPicker)
@@ -678,15 +644,13 @@ final class LauncherModel {
     var pendingClipDeletion: PendingDeletion? { textCommandsActive ? store.pendingDeletion : nil }
     var canUndoDeletion: Bool { deletion != nil }
     var queryURL: URL? { queryLink.flatMap { LauncherQuicklink.url(address: $0.content, query: linkQuery) } }
-    var isEmojiSearch: Bool { prefixQuery?.0 == .emoji }
-    var isLoadingEmoji: Bool { isEmojiSearch && emojiCatalog == nil }
     var showsAIResult: Bool { aiResult != nil }
     private var showsTextResult: Bool {
         showsAIResult || translationResult != nil || selectionResult != nil || historySession != nil || replyDrafts != nil
     }
 
     var canOpenSourceSelection: Bool {
-        query.isEmpty && scope == .all && queryLink == nil && draft == nil && recordingKeyFor == nil && toneCard == nil
+        query.isEmpty && queryLink == nil && draft == nil && toneCard == nil
             && selection.actionIndex == nil && sourceSelection == nil && !showsTextResult
     }
 
@@ -694,7 +658,7 @@ final class LauncherModel {
     var isInSelectionMode: Bool { sourceSelection != nil }
 
     var showsStart: Bool {
-        scope == .all && queryLink == nil && sourceSelection == nil && !pickingForgetMemoryApp
+        queryLink == nil && sourceSelection == nil && !pickingForgetMemoryApp
             && !showsTextResult && query.allSatisfy(\.isWhitespace)
     }
 
@@ -704,8 +668,7 @@ final class LauncherModel {
 
     /// True while a typed search finds no clip, so the panel can say so under Recent.
     var showsNoClipMatches: Bool {
-        guard scope == .all, queryLink == nil, sourceSelection == nil, LauncherSearchPrefix.match(in: query) == nil,
-              !pickingForgetMemoryApp, !showsTextResult, !showsStart else { return false }
+        guard queryLink == nil, sourceSelection == nil, !pickingForgetMemoryApp, !showsTextResult, !showsStart else { return false }
         return !results.contains { item in
             switch item.content {
             case .clip: true
@@ -718,88 +681,6 @@ final class LauncherModel {
         Array(results.prefix(LauncherLayout.numberedLimit))
     }
 
-    func settingShortcut(for item: LauncherItem) -> ShortcutCandidate? {
-        guard let keys = rowKeys[item.id.storageKey], let code = keys.first.flatMap(UInt16.init) else { return nil }
-        return ShortcutCandidate(keyCode: code, modifiers: HotkeyModifiers(from: Array(keys.dropFirst())))
-    }
-
-    func beginRecordingKey(for item: LauncherItem) {
-        _ = closeActions()
-        shortcutError = nil
-        recordingKeyFor = item
-    }
-
-    func cancelRecordingKey() {
-        recordingKeyFor = nil
-        shortcutError = nil
-    }
-
-    func recordKey(_ candidate: ShortcutCandidate) {
-        guard let item = recordingKeyFor else { return }
-        if let message = YankShortcutGate.rejection(
-            candidate, ignoring: item.id.storageKey, rowKeys: rowKeys, toolKeys: toolLibrary.keyMap,
-            open: settings.openShortcut
-        ) {
-            shortcutError = message
-            return
-        }
-        let mods = candidate.modifiers
-        let value = [String(candidate.keyCode)] + mods.toArray()
-        rowKeys[item.id.storageKey] = value
-        UserDefaults.standard.set(rowKeys, forKey: "launcherRowKeys")
-        cancelRecordingKey()
-    }
-
-    func removeRecordedKey() {
-        guard let item = recordingKeyFor else { return }
-        rowKeys[item.id.storageKey] = nil
-        UserDefaults.standard.set(rowKeys, forKey: "launcherRowKeys")
-        cancelRecordingKey()
-    }
-
-    func item(for candidate: ShortcutCandidate) -> LauncherItem? {
-        results.first { settingShortcut(for: $0) == candidate }
-            ?? reusableItems().first { settingShortcut(for: $0) == candidate }
-    }
-
-    func customize(_ action: LauncherCommand.Action, for item: LauncherItem) -> Bool {
-        let key = item.id.storageKey
-        switch action {
-        case .giveKey:
-            beginRecordingKey(for: item)
-            return true
-        case .pinResult, .unpinResult:
-            if case let .clip(clip) = item.content {
-                guard let current = store.items.first(where: { $0.id == clip.id }) else { return true }
-                if current.isPinned != (action == .pinResult) { store.togglePin(for: current) }
-            } else {
-                if action == .unpinResult {
-                    pins.removeAll { $0 == key }
-                } else if !pins.contains(key) {
-                    pins.append(key)
-                }
-                UserDefaults.standard.set(pins, forKey: "launcherPins")
-            }
-        case .keepTop:
-            if let queryKey = rankingQueryKey { topResults[queryKey] = key }
-            UserDefaults.standard.set(topResults, forKey: "launcherTopResults")
-        case .clearTop:
-            if let queryKey = rankingQueryKey { topResults[queryKey] = nil }
-            UserDefaults.standard.set(topResults, forKey: "launcherTopResults")
-        default:
-            return false
-        }
-        _ = closeActions()
-        refresh(resetSelection: false, selecting: item.id)
-        return true
-    }
-
-    private var rankingQueryKey: String? {
-        let text = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !text.isEmpty else { return nil }
-        return LauncherDigest.hash(text, using: .sha256)
-    }
-
     var canWriteLibrary: Bool {
         #if DEBUG
         if fixture != nil { return true }
@@ -807,35 +688,7 @@ final class LauncherModel {
         return libraryFile != nil
     }
 
-    var canWriteDraft: Bool {
-        if let draft, case let .alias(id) = draft.kind {
-            return aliases != nil && activeAliasTargets.contains(id.storageKey)
-        }
-        return canWriteLibrary
-    }
-
-    var aliasError: String? {
-        guard let aliases, let draft, case let .alias(id) = draft.kind else { return nil }
-        do {
-            _ = try aliases.validated(draft.content, for: id, activeTargets: activeAliasTargets)
-            return nil
-        } catch {
-            return aliasValidationMessage(error, value: draft.content)
-        }
-    }
-
-    private func aliasValidationMessage(_ error: LauncherAliases.ValidationError, value: String) -> String {
-        switch error {
-        case .hasSpace:
-            return "An alias cannot contain a space."
-        case let .inUse(key):
-            let title = items.values.first { $0.id.storageKey == key }?.command.title
-                ?? LauncherDeveloperHelper.allCases.first { $0.commandID.storageKey == key }?.rawValue
-                ?? LauncherPrefix.allCases.first { $0.commandID.storageKey == key }?.rawValue
-                ?? "Another command"
-            return "\(title) already uses \(value.trimmingCharacters(in: .whitespacesAndNewlines))."
-        }
-    }
+    var canWriteDraft: Bool { canWriteLibrary }
 
     var availableSharedLibraries: [(id: UUID, name: String)] {
         (pushAccount?.sharedLibraries ?? []).map { ($0.id, $0.name) }
@@ -858,7 +711,7 @@ final class LauncherModel {
 
     var canSaveDraft: Bool {
         if draft?.kind == .text, AppLockController.shared.isLocked { return false }
-        return draft?.hasRequiredFields == true && canWriteDraft && editorError == nil && aliasError == nil
+        return draft?.hasRequiredFields == true && canWriteDraft && editorError == nil
     }
 
     var selectedItem: LauncherItem? {
@@ -906,8 +759,11 @@ final class LauncherModel {
              .replyDraft(.working), .replyDraft(.failed), .selectionTextResult(nil, _): return []
         default: break
         }
+        if case let .clip(clip) = item.content, item.id.provider != HistoryMemory.provider {
+            return clipActions(for: clip)
+        }
         let transforms = transformActions?.id == item.id ? transformActions?.actions ?? [] : []
-        var extraActions: [LauncherCommand.Action] = canSetAlias(for: item) ? [.setAlias] : []
+        var extraActions: [LauncherCommand.Action] = []
         if case let .clip(clip) = item.content {
             if isToolEnabled(.translate) { extraActions.append(.translate) }
             if isToolEnabled(.colourPicker), Self.pickedColour(in: clip) != nil {
@@ -929,22 +785,26 @@ final class LauncherModel {
             extraActions.append(.init(id: "forget", title: "Forget"))
         }
         let otherActions = usage.rankedActions(item.command.otherActions + transforms, for: item.id, at: .now)
-        if queryLink == nil, item.command.hasStableIdentity {
-            let key = item.id.storageKey
-            extraActions.insert(.giveKey, at: 0)
-            let isPinned: Bool
-            if case let .clip(clip) = item.content {
-                isPinned = clip.isPinned
-            } else {
-                isPinned = pins.contains(key)
-            }
-            extraActions.append(isPinned ? .unpinResult : .pinResult)
-            if let queryKey = rankingQueryKey {
-                extraActions.append(topResults[queryKey] == key ? .clearTop : .keepTop)
-            }
-        }
         if case .file = item.icon { extraActions.append(.trashFile) }
         return [item.command.defaultAction] + otherActions + extraActions
+    }
+
+    /// The actions menu of a clip row, in the order the panel board draws it. Delete is always last.
+    private func clipActions(for clip: ClipboardItem) -> [LauncherCommand.Action] {
+        var list: [LauncherCommand.Action] = [.paste]
+        if clip.canPasteAsText { list += [.pastePlain, .copy, .save] } else { list.append(.copy) }
+        if let account = activePushAccount {
+            if account.canShare(clip) { list.append(.shareLink(.oneView)) }
+            list += account.phoneTargets(for: clip).map { .sendToPhone($0) }
+        }
+        if aiEnabled, allowsAI(clip, using: settings.launcherAI.provider) { list.append(LauncherAIRewrite.fix.action) }
+        if isToolEnabled(.translate) { list.append(.translate) }
+        if isToolEnabled(.colourPicker), Self.pickedColour(in: clip) != nil {
+            list += LauncherPickedColour.Format.allCases.map(\.action)
+        }
+        if store.clipSource(for: clip.id) != nil { list.append(.openSource) }
+        list.append(.delete)
+        return list
     }
 
     private var activePushAccount: ServerSyncController? {
@@ -952,8 +812,7 @@ final class LauncherModel {
     }
 
     private var aiQuestion: String? {
-        guard aiEnabled, textCommandsActive, scope == .all, queryLink == nil else { return nil }
-        if let text = prefixText("?") { return text }
+        guard aiEnabled, textCommandsActive, queryLink == nil else { return nil }
         let words = query.split(maxSplits: 1, whereSeparator: \.isWhitespace)
         guard words.first?.lowercased() == "ask" else { return nil }
         return words.dropFirst().first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -1026,7 +885,7 @@ final class LauncherModel {
             guard let row = webSearchRow(for: input.text).first, case let .webSearch(url) = row.content else { return nil }
             rememberWorkedOn(input.text, origin: .selectionAction, sourceApp: input.appName, sourceBundleID: input.bundleID)
             return .open(url, id: row.id)
-        case .saveSnippet:
+        case .save:
             rememberWorkedOn(input.text, origin: .selectionAction, sourceApp: input.appName, sourceBundleID: input.bundleID)
             newSnippetDraft(text: input.text)
         case .copyPlain:
@@ -1095,8 +954,8 @@ final class LauncherModel {
     }
 
     private var translationQuery: String? {
-        guard isToolEnabled(.translate), textCommandsActive, scope == .all, queryLink == nil else { return nil }
-        let input = (prefixText(">") ?? query).drop(while: \.isWhitespace)
+        guard isToolEnabled(.translate), textCommandsActive, queryLink == nil else { return nil }
+        let input = query.drop(while: \.isWhitespace)
         guard let separator = input.firstIndex(where: \.isWhitespace),
               ["tr", "translate"].contains(input[..<separator].lowercased()) else { return nil }
         return input[separator...].trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1440,7 +1299,6 @@ final class LauncherModel {
             let fixture = DebugLauncherSimulation()
             self.fixture = fixture
             library = fixture.makeLibrary()
-            aliases = LauncherAliases()
             registerLibrary()
             replaceCommands(of: DebugLauncherSimulation.provider, with: fixture.items)
             return
@@ -1454,11 +1312,6 @@ final class LauncherModel {
             Log.app.warning("Could not find the launcher data directory.")
         }
         if let usageFile { loadLibrary(in: usageFile.directory) }
-        do {
-            aliases = try usageFile?.loadAliases()
-        } catch {
-            Log.app.warning("Could not load launcher aliases.")
-        }
         do {
             if let usageFile { usage = try usageFile.load() }
             usage.forgetFaded(at: .now)
@@ -1489,6 +1342,7 @@ final class LauncherModel {
         Task { [weak self] in
             await self?.store.hydrate()
             self?.migrateToSaved()
+            self?.migrateFloatingNote()
         }
         updateApplicationSearch()
     }
@@ -1521,8 +1375,6 @@ final class LauncherModel {
         windowScanTask?.cancel()
         stopIntegrations()
         clearTextCommands()
-        emojiLookup?.cancel()
-        emojiLookup = nil
         timers.stop()
         keepAwake.stop()
         systemExecutor.stop()
@@ -1563,7 +1415,7 @@ final class LauncherModel {
 
     func escapePanel() -> Bool {
         let hasText = queryLink == nil ? !query.isEmpty : !linkQuery.isEmpty
-        if !hasText, leaveQuery() || leaveScope() { return true }
+        if !hasText, leaveQuery() { return true }
         guard hasText else { return false }
         if queryLink == nil { query = "" } else { linkQuery = "" }
         return true
@@ -1588,6 +1440,30 @@ final class LauncherModel {
         store.replaceItems(outcome.releasedClips)
     }
 
+    /// The Floating note is gone. Its text moves into Saved once, so nothing written there is lost.
+    private func migrateFloatingNote() {
+        let migratedKey = "yank.floatingNoteMigrated"
+        guard canWriteLibrary, let usageFile, !UserDefaults.standard.bool(forKey: migratedKey) else { return }
+        let text: String
+        do {
+            text = try usageFile.loadNote()
+        } catch {
+            Log.app.warning("Could not read the old floating note.")
+            return
+        }
+        if !text.allSatisfy(\.isWhitespace) {
+            var updated = library
+            do {
+                try updated.saveItem(id: nil, name: "Floating note", keyword: nil, content: text, group: nil, now: .now)
+            } catch {
+                Log.app.warning("Could not move the old floating note into Saved.")
+                return
+            }
+            guard persistLibrary(updated) else { return }
+        }
+        UserDefaults.standard.set(true, forKey: migratedKey)
+    }
+
     func prepareToOpen(targeting app: NSRunningApplication?) {
         invalidateToolResults()
         isOpen = true
@@ -1610,7 +1486,6 @@ final class LauncherModel {
         refreshSystemProviders()
         startIntegrations()
         #endif
-        scope = .all
         followsTopHit = true
         if query.isEmpty {
             refresh(resetSelection: true)
@@ -1623,7 +1498,6 @@ final class LauncherModel {
     func didClose() {
         clearMarks()
         isOpen = false
-        let clearsNoteInput = prefixQuery?.0 == .note
         cancelFileSearch()
         windowScanTask?.cancel()
         windowScanTask = nil
@@ -1633,7 +1507,7 @@ final class LauncherModel {
         clearTextCommands()
         resetPresentationModes()
         developerResults = nil
-        if clearsNoteInput || hasJWTInput { query = "" }
+        if hasJWTInput { query = "" }
         deletion = nil
     }
 
@@ -1648,11 +1522,6 @@ final class LauncherModel {
             if textCommandsActive { refreshSystemCommands() }
         case .quicklinks:
             if !isToolEnabled(.quicklinks), queryLink != nil { _ = leaveQuery() }
-        case .emoji:
-            if !isToolEnabled(.emoji) {
-                emojiLookup?.cancel()
-                emojiLookup = nil
-            }
         case .timers:
             if !isToolEnabled(.timers) { timers.stop() }
         case .keepAwake:
@@ -1686,12 +1555,8 @@ final class LauncherModel {
         }
         if let draft, !canUseDraft(draft.kind) { _ = cancelDraft() }
         if textCommandsActive {
-            if !availableScopes.contains(scope) {
-                selectScope(.all)
-                return
-            }
             switch id {
-            case .files, .emoji, .timers, .menus, .define, .note, .dev, .calendar, .reminders, .ai, .translate:
+            case .files, .timers, .menus, .define, .dev, .calendar, .reminders, .ai, .translate:
                 fileItems = []
                 searchFiles()
             default: break
@@ -1728,7 +1593,7 @@ final class LauncherModel {
     }
 
     private func searchAutomationIntegrations() {
-        guard textCommandsActive, scope == .all, queryLink == nil, prefixQuery == nil,
+        guard textCommandsActive, queryLink == nil, prefixQuery == nil,
               eventKitCommand == nil, aiQuestion == nil, translationQuery == nil,
               !hasJWTInput, !YankActionsPlanner.hasExplicitPrefix(query),
               !query.allSatisfy(\.isWhitespace) else { return }
@@ -1763,41 +1628,9 @@ final class LauncherModel {
         keepTask?.cancel()
         keepTask = nil
         draft = nil
-        cancelRecordingKey()
         isPeeking = false
         queryLink = nil
         linkQuery = ""
-    }
-
-    func selectScope(_ scope: LauncherScope) {
-        cancelConfirmation()
-        guard draft == nil, availableScopes.contains(scope) else { return }
-        if queryLink != nil { _ = leaveQuery() }
-        guard self.scope != scope else { return }
-        _ = leaveSourceSelection()
-        cancelAI()
-        cancelTranslation()
-        cancelHistoryAsk()
-        pickingForgetMemoryApp = false
-        cancelToneCard()
-        cancelReplyDrafts()
-        fixingSelectionID = nil
-        cancelMenuScan()
-        forgetDefinition()
-        keepTask?.cancel()
-        isPeeking = false
-        self.scope = scope
-        failedAction = nil
-        developerResults = nil
-        fileItems = []
-        searchFiles()
-        refresh(resetSelection: true)
-    }
-
-    func leaveScope() -> Bool {
-        guard scope != .all else { return false }
-        selectScope(.all)
-        return true
     }
 
     func moveSelection(down: Bool) {
@@ -1906,7 +1739,7 @@ final class LauncherModel {
         selection.selectAction(at: 0)
         guard selection.actionIndex != nil, let item = selectedItem, transformActionsTask == nil else { return }
         switch item.content {
-        case .clip, .saved:
+        case .saved:
             let locale = Locale.current
             transformActionsTask = Task { [weak self, store] in
                 guard let self,
@@ -1948,13 +1781,12 @@ final class LauncherModel {
             return
         }
         let prefix = prefixQuery
-        if prefixText(";") != nil || prefixText("=") != nil || prefixText(">") != nil || prefixText("?") != nil
-            || aiQuestion != nil || translationQuery != nil || eventKitCommand != nil
-            || prefix?.0 == .emoji || prefix?.0 == .timer || prefix?.0 == .note {
+        if aiQuestion != nil || translationQuery != nil || eventKitCommand != nil
+            || prefix?.0 == .timer {
             cancelFileSearch()
         } else if case .text = prefix?.1 {
             cancelFileSearch()
-        } else if scope == .all, !hasJWTInput {
+        } else if !hasJWTInput {
             filesPending = files?.search(query) == true
         } else {
             cancelFileSearch()
@@ -1962,7 +1794,7 @@ final class LauncherModel {
     }
 
     func refreshClips() {
-        if scope == .clips || scope == .all { refresh(resetSelection: false) }
+        refresh(resetSelection: false)
     }
 
     func togglePeek() -> Bool {
@@ -2011,7 +1843,7 @@ final class LauncherModel {
     }
 
     func newDraft() {
-        openDraft(LauncherLibraryDraft(kind: scope == .quicklinks ? .link : .text))
+        openDraft(LauncherLibraryDraft(kind: .text))
     }
 
     func edit(_ item: LauncherItem) {
@@ -2022,52 +1854,10 @@ final class LauncherModel {
         }
     }
 
-    func alias(for item: LauncherItem) -> String? {
-        canSetAlias(for: item) ? aliases?[item.id] : nil
-    }
-
-    private func canSetAlias(for item: LauncherItem) -> Bool {
-        guard queryLink == nil, item.command.hasStableIdentity else { return false }
-        if let prefix = LauncherPrefix(rawValue: item.id.provider), item.id == prefix.commandID { return true }
-        switch item.content {
-        case .developerResult, .developerPrompt: return true
-        case .clip, .setting: return true
-        case let .saved(saved) where saved.kind == .text: return true
-        case .command, .saved, .quitApplication:
-            if case .file = item.icon { return true }
-            return items[item.id]?.command.hasStableIdentity == true
-        default: return false
-        }
-    }
-
-    private var activeAliasTargets: Set<String> {
-        Set(items.values.filter { canSetAlias(for: $0) }.map(\.id.storageKey))
-            .union(LauncherDeveloperHelper.allCases.map(\.commandID.storageKey))
-            .union(LauncherPrefix.allCases.map(\.commandID.storageKey))
-            .union(aliasTargets)
-            .union(results.filter(canSetAlias).map(\.id.storageKey))
-            .union([draft].compactMap { draft -> String? in
-                guard let draft, case let .alias(id) = draft.kind else { return nil }
-                return id.storageKey
-            })
-    }
-
-    func setAlias(for item: LauncherItem) {
-        guard canSetAlias(for: item) else { return }
-        openDraft(LauncherLibraryDraft(kind: .alias(item.id), content: aliases?[item.id] ?? ""))
-    }
-
     func beginDeveloperInput(for item: LauncherItem) {
-        let inputPrefix: String
-        if case let .developerPrompt(helper) = item.content, let alias = alias(for: item) {
-            inputPrefix = helper.inputPrefix(alias: alias)
-        } else if let prefix = LauncherPrefix(rawValue: item.id.provider), item.id == prefix.commandID {
-            inputPrefix = (alias(for: item) ?? prefix.rawValue) + " "
-        } else {
-            return
-        }
+        guard let prefix = LauncherPrefix(rawValue: item.id.provider), item.id == prefix.commandID else { return }
         _ = closeActions()
-        query = inputPrefix
+        query = prefix.rawValue + " "
     }
 
     func openSource(for item: LauncherItem) -> Bool {
@@ -2095,8 +1885,6 @@ final class LauncherModel {
 
     func saveAsSnippet(_ item: LauncherItem) {
         switch item.content {
-        case let .newSnippet(text):
-            newSnippetDraft(text: text == snippetClipboardText ? text : "")
         case .clip:
             _ = closeActions()
             keepTask?.cancel()
@@ -2130,11 +1918,6 @@ final class LauncherModel {
 
     func saveDraft() {
         guard let draft, canSaveDraft else { return }
-        if case let .alias(id) = draft.kind {
-            draftSaveFailed = !persistAlias(draft.content, for: id)
-            if !draftSaveFailed { self.draft = nil }
-            return
-        }
         if draft.kind == .text, let libraryID = draft.libraryID {
             let trimmedKeyword = draft.keyword.trimmingCharacters(in: .whitespacesAndNewlines)
             let saved = pushAccount?.saveSharedSnippet(
@@ -2170,32 +1953,6 @@ final class LauncherModel {
         let provider = SavedItem.kind(of: draft.content) == .link
             ? LauncherLibrary.quicklinkProvider : LauncherLibrary.snippetProvider
         refresh(resetSelection: false, selecting: .init(provider: provider, name: savedID.uuidString))
-    }
-
-    private func persistAlias(_ value: String, for id: LauncherCommand.ID) -> Bool {
-        guard var updated = aliases else { return false }
-        let clearSensitiveInput = hasJWTInput
-        do {
-            try updated.set(value, for: id, activeTargets: activeAliasTargets)
-            try usageFile?.saveAliases(updated)
-            aliases = updated
-            if updated[id] == nil {
-                aliasTargets.removeAll { $0 == id.storageKey }
-            } else if items[id] == nil, !aliasTargets.contains(id.storageKey) {
-                aliasTargets.append(id.storageKey)
-            }
-            UserDefaults.standard.set(aliasTargets, forKey: "launcherAliasTargets")
-            developerResults = nil
-            if clearSensitiveInput {
-                query = ""
-            } else {
-                refresh(resetSelection: false, selecting: id)
-            }
-            return true
-        } catch {
-            Log.app.warning("Could not save launcher aliases.")
-            return false
-        }
     }
 
     func delete(_ item: LauncherItem) {
@@ -2253,7 +2010,6 @@ final class LauncherModel {
         switch kind {
         case .text: isToolEnabled(.snippets)
         case .link: isToolEnabled(.quicklinks)
-        case let .alias(id): YankTool.id(forProvider: id.provider).map(isToolEnabled) ?? true
         }
     }
 
@@ -2346,7 +2102,6 @@ final class LauncherModel {
 
     func run(
         _ action: LauncherCommand.Action, for item: LauncherItem, previousApp: NSRunningApplication?,
-        pasteAlternate: Bool = false,
         authorization: AppLockController.PasteAuthorization? = nil,
         onPasteboardWrite: (@MainActor () -> Void)? = nil,
         onFeedback: @escaping @MainActor (Bool) -> Void = { _ in }
@@ -2381,7 +2136,7 @@ final class LauncherModel {
                         complete(false)
                         return
                     }
-                    PasteController.paste(clip, store: store, policy: policy, flipDefault: pasteAlternate,
+                    PasteController.paste(clip, store: store, policy: policy,
                                           axPermission: axPermission, previousApp: previousApp,
                                           authorization: authorization, onCopied: onPasteboardWrite)
                     complete(true)
@@ -2703,47 +2458,23 @@ final class LauncherModel {
         let ranked = rankedItems()
         headings = [:]
         if showsStart {
-            let start = LauncherStartResults(items: ranked, pins: pins)
+            let start = LauncherStartResults(items: ranked)
             results = start.sections.flatMap { section in
                 if let first = section.rows.first { headings[first.id] = section.title }
                 return section.rows
             }
-        } else if scope == .all, queryLink == nil, sourceSelection == nil, !pickingForgetMemoryApp, !showsTextResult {
-            if prefixText(";") != nil, ranked.contains(where: { $0.sharedLibraryName != nil }) {
-                let personal = ranked.filter { $0.sharedLibraryName == nil }
-                let shared = ranked.filter { $0.sharedLibraryName != nil }
-                let grouped = Dictionary(grouping: shared, by: { $0.sharedLibraryName ?? "Shared" })
-                let libraryOrder = (pushAccount?.sharedLibraries.map(\.name) ?? []).filter { grouped[$0] != nil }
-                    + grouped.keys.filter { name in !(pushAccount?.sharedLibraries.contains { $0.name == name } ?? false) }.sorted()
-                var ordered: [LauncherItem] = []
-                if let first = personal.first {
-                    headings[first.id] = "Personal"
-                    ordered.append(contentsOf: personal)
-                }
-                for name in libraryOrder {
-                    let rows = grouped[name] ?? []
-                    if let first = rows.first {
-                        headings[first.id] = name
-                        ordered.append(contentsOf: rows)
-                    }
-                }
-                results = ordered
-            } else {
-                let hits = ranked.filter { if case .webSearch = $0.content { return false }; return true }
-                let web = ranked.filter { if case .webSearch = $0.content { return true }; return false }
-                let preferredKey = rankingQueryKey.flatMap { topResults[$0] }
-                let preferred = hits.firstIndex { $0.id.storageKey == preferredKey } ?? 0
-                let top = hits.indices.contains(preferred) ? [hits[preferred]] : []
-                let ordered = top + hits.enumerated().filter { $0.offset != preferred }.map(\.element) + web
-                let groups = Dictionary(grouping: ordered, by: \.groupTitle)
-                let order = ordered.map(\.groupTitle).reduce(into: [String]()) {
-                    if !$0.contains($1) { $0.append($1) }
-                }
-                results = order.flatMap { group in
-                    let rows = groups[group] ?? []
-                    if let first = rows.first { headings[first.id] = group }
-                    return rows
-                }
+        } else if queryLink == nil, sourceSelection == nil, !pickingForgetMemoryApp, !showsTextResult {
+            let hits = ranked.filter { if case .webSearch = $0.content { return false }; return true }
+            let web = ranked.filter { if case .webSearch = $0.content { return true }; return false }
+            let ordered = hits + web
+            let groups = Dictionary(grouping: ordered, by: \.groupTitle)
+            let order = ordered.map(\.groupTitle).reduce(into: [String]()) {
+                if !$0.contains($1) { $0.append($1) }
+            }
+            results = order.flatMap { group in
+                let rows = groups[group] ?? []
+                if let first = rows.first { headings[first.id] = group }
+                return rows
             }
         } else {
             results = ranked
@@ -2829,7 +2560,7 @@ final class LauncherModel {
             )
             return [LauncherItem(command: command, icon: .symbol("link"), scope: .quicklinks)]
         }
-        if scope == .all, textCommandsActive, YankActionsPlanner.hasExplicitPrefix(query) { return [] }
+        if textCommandsActive, YankActionsPlanner.hasExplicitPrefix(query) { return [] }
 
         let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if YankToolShareLink.importRequest(in: trimmedQuery) != nil {
@@ -2847,7 +2578,7 @@ final class LauncherModel {
         }
 
         #if DEBUG
-        if let board = fixture?.rows(for: query, scope: scope) { return board.filter(isItemEnabled) }
+        if let board = fixture?.rows(for: query) { return board.filter(isItemEnabled) }
         #endif
         if let translationQuery {
             return [YankCommandID.translate.command.launcherItem(translationInput: translationQuery)]
@@ -2864,51 +2595,11 @@ final class LauncherModel {
             return saved + [aiRow(name: "ask", title: "Ask", subtitle: subtitle, action: .askAI, content: .aiQuestion(question))]
         }
         if showsStart { return startItems() }
-        if scope == .clips { return clipRows(matching: query) }
-        if scope == .all, textCommandsActive {
-            if let text = prefixText(";") {
-                guard isToolEnabled(.snippets) else { return [] }
-                let hasShared = pushAccount?.sharedLibraries.contains { !$0.liveSnippets.isEmpty } == true
-                if !hasSavedText && !hasShared { return [emptySnippetRow()] }
-                return commands(in: .snippets, matching: text)
-            }
-            if let text = prefixText("=") {
-                guard isToolEnabled(.calc), let result = calculation(for: text) else { return [] }
-                return [result]
-            }
-            if let text = prefixText(">") {
-                return commands(in: .all, matching: text).filter {
-                    switch $0.content {
-                    case .builtIn: return true
-                    case .command:
-                        if case .application = $0.icon { return false }
-                        return $0.scope == .all
-                    default: return $0.isSearchOnly
-                    }
-                }
-            }
-            if let text = prefixText("?") { return promptModeRows(matching: text) }
-            if let text = askPrefixText() {
-                let prompts = promptModeRows(matching: text, offerNew: text.isEmpty)
-                let hasSaved = prompts.contains { $0.id.name != YankCommandID.newPrompt.rawValue }
-                if text.isEmpty || hasSaved { return prompts }
-            }
+        if textCommandsActive, let text = askPrefixText() {
+            let prompts = promptModeRows(matching: text, offerNew: text.isEmpty)
+            let hasSaved = prompts.contains { $0.id.name != YankCommandID.newPrompt.rawValue }
+            if text.isEmpty || hasSaved { return prompts }
         }
-        if scope == .snippets {
-            guard isToolEnabled(.snippets) else { return [] }
-            let hasShared = pushAccount?.sharedLibraries.contains { !$0.liveSnippets.isEmpty } == true
-            if !hasSavedText && !hasShared { return [emptySnippetRow()] }
-        }
-        if scope == .quicklinks, !isToolEnabled(.quicklinks) { return [] }
-        #if DEBUG
-        if fixture != nil, query.allSatisfy(\.isWhitespace) {
-            switch scope {
-            case .snippets: return library.snippetCommands.compactMap { items[$0.id] }
-            case .quicklinks: return library.quicklinkCommands.compactMap { items[$0.id] }
-            case .all, .clips: break
-            }
-        }
-        #endif
 
         let now = Date.now
         if let command = eventKitCommand {
@@ -2917,44 +2608,18 @@ final class LauncherModel {
         }
         let prefix = prefixQuery
         var ranked: [LauncherItem] = []
-        if prefix?.0 != .emoji, prefix?.0 != .timer, prefix?.0 != .note {
-            ranked = scope.commands(matching: query, in: registry, usage: usage, now: now, limit: items.count,
-                                    aliases: aliases ?? LauncherAliases()).compactMap { items[$0.id] }.filter(isItemEnabled)
+        if prefix?.0 != .timer {
+            ranked = LauncherScope.all.commands(matching: query, in: registry, usage: usage, now: now, limit: items.count)
+                .compactMap { items[$0.id] }.filter(isItemEnabled)
         }
-        guard scope == .all else { return ranked }
         if let typed = typedRows(prefix, ranked: ranked, now: now) { return typed }
-        if !aliasTargets.isEmpty {
-            let existing = Set(ranked.map(\.id))
-            let aliased = reusableItems().filter { item in
-                guard !existing.contains(item.id), let alias = alias(for: item) else { return false }
-                return LauncherSearch.matchesExactly(alias, query: query)
-            }
-            ranked.insert(contentsOf: aliased, at: 0)
-        }
-        if let first = ranked.first, let alias = alias(for: first),
-           LauncherSearch.matchesExactly(alias, query: query) {
-            let ids = Set(ranked.map(\.id))
-            return ranked + fileItems.filter { !ids.contains($0.id) } + webSearchRow(for: query)
-        }
         let locale = Locale.current
-        let queryResults: LauncherDeveloperHelper.QueryResults
-        if isToolEnabled(.dev) {
-            queryResults = developerResults ?? LauncherDeveloperHelper.queryResults(
-                for: query, aliases: aliases, locale: locale, now: now
-            )
-            developerResults = queryResults
-        } else {
-            queryResults = .ordinary([])
-        }
         let ordinaryResults: [LauncherDeveloperHelper.Result]
-        switch queryResults {
-        case let .aliasResult(result):
-            let row = developerRow(for: result)
-            return hasJWTInput ? [row] : [row] + ranked + fileItems
-        case let .aliasPrompt(helper):
-            return [developerPrompt(helper)] + ranked + fileItems
-        case let .ordinary(results):
-            ordinaryResults = results
+        if isToolEnabled(.dev) {
+            ordinaryResults = developerResults ?? LauncherDeveloperHelper.results(for: query, locale: locale, now: now)
+            developerResults = ordinaryResults
+        } else {
+            ordinaryResults = []
         }
         let helperRows = ordinaryResults.enumerated().sorted { lhs, rhs in
             let left = usage.weight(of: lhs.element.command.id, at: now)
@@ -2997,7 +2662,11 @@ final class LauncherModel {
     func runSetting(_ setting: LauncherSetting) -> YankActionHUD.Feedback {
         let id = LauncherCommand.ID(provider: "settings", name: setting.rawValue)
         guard let current = setting.value(in: settings) else {
-            openYankWindowSetting(setting.place, setting.rawValue)
+            if setting == .forgetTimeRange {
+                openForgetMemoryRangeSettings()
+            } else {
+                openYankWindowSetting(setting.place, setting.rawValue)
+            }
             recordUse(of: id)
             return .init(message: "Opened \(setting.name)")
         }
@@ -3018,7 +2687,6 @@ final class LauncherModel {
 
     private func settingRow(_ setting: LauncherSetting) -> LauncherItem? {
         guard setting.isAvailable else { return nil }
-        if setting == .tags, !FoundationModelEnricher.isAvailable { return nil }
         let value = setting.value(in: settings)
         let action = value.map { LauncherCommand.Action(id: "toggleSetting", title: $0 ? "Turn off" : "Turn on") } ?? .open
         let detail = value.map { $0 ? "Yank setting · On" : "Yank setting · Off" } ?? "Yank setting"
@@ -3036,17 +2704,6 @@ final class LauncherModel {
         return matches.compactMap { settingRow($0) }
     }
 
-    private func prefixText(_ marker: Character) -> String? {
-        let leading = query.drop(while: \.isWhitespace)
-        guard leading.first == marker else { return nil }
-        return leading.dropFirst().trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private func commands(in scope: LauncherScope, matching text: String) -> [LauncherItem] {
-        scope.commands(matching: text, in: registry, usage: usage, now: .now, limit: items.count,
-                       aliases: aliases ?? LauncherAliases()).compactMap { items[$0.id] }.filter(isItemEnabled)
-    }
-
     private func leadingFile(in ranked: [LauncherItem]) -> Int? {
         guard !fileItems.isEmpty else { return nil }
         if case .calculation = ranked.first?.icon { return nil }
@@ -3056,21 +2713,8 @@ final class LauncherModel {
             combined.replaceCommands(of: provider, with: items.map(\.command))
         }
         let best = LauncherSearch.commands(matching: query, in: combined, usage: usage,
-                                           now: .now, limit: 1, aliases: aliases ?? LauncherAliases()).first
+                                           now: .now, limit: 1).first
         return fileItems.firstIndex { $0.id == best?.id }
-    }
-
-    private func reusableItems() -> [LauncherItem] {
-        let saved = Set(pins).union(topResults.values).union(rowKeys.keys).union(usage.entries.keys).union(aliasTargets)
-        let files = saved.compactMap { key -> LauncherItem? in
-            let prefix = "files/"
-            guard key.hasPrefix(prefix) else { return nil }
-            let path = String(key.dropFirst(prefix.count))
-            guard path.hasPrefix("/"), FileManager.default.fileExists(atPath: path), isToolEnabled(.files) else { return nil }
-            return LauncherFiles.item(for: URL(fileURLWithPath: path))
-        }
-        return items.values.filter(isItemEnabled) + files + clipRows(matching: "", saved: saved)
-            + LauncherSetting.allCases.compactMap { settingRow($0) }
     }
 
     private func startItems() -> [LauncherItem] {
@@ -3106,14 +2750,6 @@ final class LauncherModel {
         return [LauncherItem(command: command, icon: .none, content: .webSearch(url))]
     }
 
-    private func developerPrompt(_ helper: LauncherDeveloperHelper) -> LauncherItem {
-        let command = LauncherCommand(
-            id: helper.commandID, title: helper.rawValue,
-            subtitle: nil, keywords: [], defaultAction: .enterInput, otherActions: []
-        )
-        return LauncherItem(command: command, icon: .symbol(Self.developerSymbol), content: .developerPrompt(helper))
-    }
-
     private func developerRow(for result: LauncherDeveloperHelper.Result) -> LauncherItem {
         LauncherItem(command: result.command, icon: .symbol(Self.developerSymbol),
                      content: .developerResult(result))
@@ -3123,34 +2759,6 @@ final class LauncherModel {
         isToolEnabled(.dev) && prefixQuery == nil && LauncherDeveloperHelper.isJWTInput(query)
     }
 
-    var snippetClipboardText: String? {
-        guard isToolEnabled(.snippets), scope == .snippets, library.snippets.isEmpty else { return nil }
-        #if DEBUG
-        if fixture != nil { return DebugLauncherSimulation.clipboardText }
-        #endif
-        guard !settings.capturePaused, settings.excludedBundleIDs == clipboardWatcher.captureSettings.excludedBundleIDs
-        else { return nil }
-        return clipboardWatcher.currentEligibleText
-    }
-
-    private var hasSavedText: Bool { library.savedItems.contains { $0.kind == .text } }
-
-    func refreshSnippetClipboard() {
-        if scope == .snippets, !hasSavedText { refresh(resetSelection: false) }
-    }
-
-    private func emptySnippetRow() -> LauncherItem {
-        let text = AppLockController.shared.isLocked ? "" : (snippetClipboardText ?? "")
-        let hasText = !text.allSatisfy(\.isWhitespace)
-        let command = LauncherCommand(
-            id: .init(provider: "launcher", name: "newSnippet"),
-            title: hasText ? "Keep Clipboard as Snippet" : "New Snippet",
-            subtitle: hasText ? text : nil,
-            keywords: [], defaultAction: hasText ? .keepClipboard : .newSnippet, otherActions: []
-        )
-        return LauncherItem(command: command, icon: .none, scope: .snippets,
-                            content: .newSnippet(hasText ? text : ""))
-    }
 
     private func lockedContentRow(_ kind: LauncherItem.LockedContentKind) -> LauncherItem {
         let title = kind == .clips ? "Locked clips" : "Unlock to ask your history"
@@ -3172,53 +2780,35 @@ final class LauncherModel {
         )
     }
 
-    private func clipRows(matching text: String, saved: Set<String>? = nil) -> [LauncherItem] {
+    private func clipRows(matching text: String) -> [LauncherItem] {
         if AppLockController.shared.isLocked {
-            if scope == .clips {
-                return [lockedContentRow(.clips)]
-            }
-            if let saved {
-                let hasSavedClip = store.items.contains { clip in
-                    !clip.isDeleted && (clip.isPinned || saved.contains("clips/\(clip.id.uuidString)"))
-                }
-                return hasSavedClip ? [lockedContentRow(.clips)] : []
-            }
             return []
         }
         let now = Date.now
         return store.filteredItems(search: text, activeTag: nil)
-            .filter { clip in
-                guard let saved else { return true }
-                return clip.isPinned || saved.contains("clips/\(clip.id.uuidString)")
-            }
             .sorted { $0.timestamp > $1.timestamp }
             .map { clip in
                 let title = clip.previewText.split(whereSeparator: \.isNewline).first.map(String.init) ?? "Text"
-                let source = store.clipSource(for: clip.id)
                 let detail = [clip.deviceName, clip.age(asOf: now)].compactMap { $0 }.joined(separator: " · ")
-                var actions: [LauncherCommand.Action] = [.copy]
-                if source != nil { actions.append(.openSource) }
-                if clip.canPasteAsText, isToolEnabled(.snippets) { actions.append(.saveSnippet) }
-                actions.append(.delete)
                 let command = LauncherCommand(
                     id: .init(provider: LauncherScope.clips.rawValue, name: clip.id.uuidString),
                     title: title, subtitle: detail, keywords: [],
                     defaultAction: .paste,
-                    otherActions: actions
+                    otherActions: []
                 )
                 return LauncherItem(command: command, icon: .symbol(clip.kind.glyph), scope: .clips, content: .clip(clip))
             }
     }
 
     private var prefixQuery: (LauncherPrefix, LauncherPrefix.Argument)? {
-        guard textCommandsActive, scope == .all, queryLink == nil else { return nil }
-        guard let prefix = LauncherPrefix.query(in: query, aliases: aliases ?? LauncherAliases()),
+        guard textCommandsActive, queryLink == nil else { return nil }
+        guard let prefix = LauncherPrefix.query(in: query),
               let id = YankTool.id(forProvider: prefix.0.rawValue), isToolEnabled(id) else { return nil }
         return prefix
     }
 
     private var eventKitCommand: LauncherEventKit.Command? {
-        guard textCommandsActive, scope == .all, queryLink == nil,
+        guard textCommandsActive, queryLink == nil,
               let command = LauncherEventKit.Command(query: query),
               settings.isLauncherIntegrationEnabled(command.integration) else { return nil }
         return command
@@ -3284,22 +2874,6 @@ final class LauncherModel {
         }
     }
 
-    private func emojiRows(matching words: String) -> [LauncherItem] {
-        if let emojiCatalog {
-            return LauncherTextResults.emojiRows(matching: words, in: emojiCatalog, usage: usage)
-        }
-        if emojiLookup == nil {
-            emojiLookup = Task { [weak self] in
-                let catalog = await LauncherEmojiCatalog.load()
-                guard let self, !Task.isCancelled else { return }
-                emojiCatalog = catalog
-                emojiLookup = nil
-                if isEmojiSearch { refresh(resetSelection: false) }
-            }
-        }
-        return []
-    }
-
     private func typedRows(
         _ typed: (LauncherPrefix, LauncherPrefix.Argument)?, ranked: [LauncherItem], now: Date
     ) -> [LauncherItem]? {
@@ -3314,17 +2888,13 @@ final class LauncherModel {
         switch typed {
         case nil:
             return nil
-        case (.emoji, .prompt)?:
-            return emojiRows(matching: "")
-        case let (.emoji, .text(words))?:
-            return emojiRows(matching: words)
+        case (.emoji, _)?, (.note, _)?:
+            return nil
         case (.timer, .prompt)?:
             return timers.running.map(LauncherTextResults.runningTimer)
         case let (.timer, .text(text))?:
             guard let request = LauncherTimer(parsing: text) else { return [] }
             return [LauncherTextResults.startTimer(request)]
-        case let (.note, argument)?:
-            return [LauncherTextResults.note(argument)]
         case let (prefix, .prompt)?:
             return [LauncherTextResults.prompt(prefix)] + ranked + fileItems
         case let (.menu, .text(words))?:
@@ -3366,7 +2936,7 @@ final class LauncherModel {
         cancelHistoryAsk()
         pickingForgetMemoryApp = false
         switch results.first?.content {
-        case .menu?, .definition?, .emoji?, .startTimer?, .runningTimer?, .note?, .aiQuestion?, .aiSelection?, .aiResult?,
+        case .menu?, .definition?, .startTimer?, .runningTimer?, .aiQuestion?, .aiSelection?, .aiResult?,
              .historyQuestion?, .historyAnswer?, .memorySource?, .forgetMemoryAppOption?,
              .translationResult?, .replyDraft?, .selectionCommand?, .selectionTextResult?:
             results = []
@@ -3786,7 +3356,7 @@ extension LauncherModel {
     var canUndoFailedDoPlan: Bool { doPlanUndo?.isEmpty == false }
 
     private var doRequest: String? {
-        guard isToolEnabled(.launcher), textCommandsActive, scope == .all, queryLink == nil,
+        guard isToolEnabled(.launcher), textCommandsActive, queryLink == nil,
               sourceSelection == nil, !pickingForgetMemoryApp, prefixQuery == nil, !showsTextResult else { return nil }
         return YankActionsPlanner.request(in: query)
     }
@@ -4230,7 +3800,7 @@ extension LauncherModel {
     func toolKeyRejection(_ candidate: ShortcutCandidate, ignoring id: String?) -> String? {
         let others = toolLibrary.keyMap.filter { $0.key != id }
         return YankShortcutGate.rejection(
-            candidate, ignoring: nil, rowKeys: rowKeys, toolKeys: others,
+            candidate, toolKeys: others,
             open: settings.openShortcut
         )
     }
@@ -4242,20 +3812,6 @@ extension LauncherModel {
     }
 
     func clearToolKey(_ id: String) { toolLibrary.clearKey(id) }
-
-    func assignToolAlias(_ id: String, _ raw: String?) -> String? {
-        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let alias = trimmed.isEmpty ? nil : trimmed
-        if let alias, let aliases {
-            let commandID = LauncherCommand.ID(provider: YankToolLibrary.provider, name: id)
-            do {
-                _ = try aliases.validated(alias, for: commandID)
-            } catch {
-                return aliasValidationMessage(error, value: alias)
-            }
-        }
-        return toolLibrary.assignAlias(id, alias)
-    }
 
     private func configuredShareHeaders(for request: YankToolImportRequest, configuredOrigin: String?) async throws
         -> [SyncRequestHeader] {
@@ -4346,24 +3902,8 @@ extension LauncherModel {
         }
     }
 
-    private func syncToolAliases() {
-        guard var current = aliases else { return }
-        var map: [String: String] = [:]
-        for tool in toolLibrary.tools where tool.isEnabled {
-            if let alias = tool.alias, !alias.isEmpty { map[tool.id] = alias }
-        }
-        guard current.replaceAliases(withPrefix: YankToolLibrary.provider + "/", aliases: map) else { return }
-        do {
-            try usageFile?.saveAliases(current)
-            aliases = current
-        } catch {
-            Log.app.error("Could not save a tool alias: \(error.localizedDescription, privacy: .private)")
-        }
-    }
-
     private func refreshToolCommands() {
         registerToolHotkeys()
-        syncToolAliases()
         let commands = toolLibrary.tools
             .filter(\.isEnabled)
             .sorted { $0.id < $1.id }
@@ -4710,9 +4250,7 @@ extension LauncherModel {
     private var historyQuestionText: String? {
         guard isToolEnabled(.launcher), settings.askYourHistory, textCommandsActive, historySession == nil,
               !pickingForgetMemoryApp, queryLink == nil, sourceSelection == nil, draft == nil,
-              recordingKeyFor == nil, doPlan == nil,
-              scope == .all || scope == .clips,
-              prefixText(";") == nil, prefixText("=") == nil, prefixText(">") == nil,
+              doPlan == nil,
               !showsTextResult, toolResults == nil, prefixQuery == nil, aiQuestion == nil else { return nil }
         return HistoryQuestion.text(in: query, aiEnabled: aiEnabled)
     }
@@ -4725,7 +4263,7 @@ extension LauncherModel {
             defaultAction: action, otherActions: [], hasStableIdentity: false
         )
         return LauncherItem(
-            command: command, icon: .symbol("text.magnifyingglass"), scope: scope, content: .historyQuestion(question)
+            command: command, icon: .symbol("text.magnifyingglass"), content: .historyQuestion(question)
         )
     }
 
@@ -5023,33 +4561,12 @@ extension LauncherModel {
         presentAgentCard()
         recordBuiltInUse(YankCommandID.packContext.command.launcherItem(), action: .run)
         contextPackToken += 1
-        let token = contextPackToken
         let app = targetApplication
         var parts: [ContextPackPart] = []
         if let selection = contextPackSelection(in: app) { parts.append(selection) }
-        let frontmost = ContextPackReader.frontmost(app: app)
-        parts.append(frontmost)
+        parts.append(ContextPackReader.frontmost(app: app))
         contextPack = ContextPackDocument(parts: parts, hideSecrets: settings.launcherAI.hideSecrets)
         refresh(resetSelection: false)
-        let shelfURLs = ContextPackReader.shelfFiles()
-        guard !shelfURLs.isEmpty else { return }
-        let frontmostID = frontmost.id
-        Task { [weak self] in
-            guard let self else { return }
-            var loadedFiles: [ContextPackPart] = []
-            for url in shelfURLs {
-                loadedFiles.append(await ContextPackReader.loadFile(at: url))
-            }
-            guard contextPackToken == token, var pack = contextPack else { return }
-            if !loadedFiles.isEmpty {
-                if let frontmostIndex = pack.parts.firstIndex(where: { $0.id == frontmostID }) {
-                    pack.parts.insert(contentsOf: loadedFiles, at: frontmostIndex)
-                } else {
-                    pack.parts.append(contentsOf: loadedFiles)
-                }
-            }
-            contextPack = pack
-        }
     }
 
     private func contextPackSelection(in app: NSRunningApplication?) -> ContextPackPart? {

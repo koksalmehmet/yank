@@ -65,8 +65,8 @@ enum LauncherAIRewrite: String, CaseIterable {
 
     var action: LauncherCommand.Action {
         let title = switch self {
-        case .fix: "Fix Spelling and Grammar"
-        case .shorten: "Rewrite Shorter"
+        case .fix: "Fix writing"
+        case .shorten: "Rewrite shorter"
         case .summarise: "Summarise"
         case .translate: "Translate to English"
         }

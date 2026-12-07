@@ -9,7 +9,6 @@ enum YankCommandID: String, Sendable {
     case grabText
     case pickColour
     case translate
-    case openShelf
     case fixWriting
     case changeTone
     case draftReplies
@@ -43,8 +42,6 @@ enum YankCommandID: String, Sendable {
     case expandSnippet
     case startTimer
     case listTimers
-    case addToShelf
-    case listShelf
     case openFile
     case openURL
 }
@@ -128,7 +125,6 @@ struct YankCommand: Sendable, Identifiable {
             || builtin == .listEvents
             || builtin == .listReminders
             || builtin == .expandSnippet
-            || builtin == .listShelf
     }
 
     fileprivate init(
@@ -279,8 +275,6 @@ enum YankCommandCatalog {
         .expandSnippet,
         .startTimer,
         .listTimers,
-        .addToShelf,
-        .listShelf,
         .awakeOneHour,
         .awakeThreeHours,
         .awakeIndefinitely,
@@ -355,15 +349,6 @@ enum YankCommandCatalog {
             detail: "Translate text on this Mac into the language chosen in Yank Settings.",
             inputs: [.text: .init(.string)],
             output: .text
-        ),
-        .init(
-            .openShelf,
-            "Open shelf",
-            "tray",
-            keywords: ["shelf", "file shelf", "drop", "staged files"],
-            tool: .shelf,
-            launcher: YankCommand.Row(provider: YankTool.ID.shelf.rawValue, name: "openShelf"),
-            menu: YankCommand.Menu(title: "Shelf")
         ),
         .init(
             .fixWriting,
@@ -699,24 +684,6 @@ enum YankCommandCatalog {
             tool: .timers,
             detail: "List the timers Yank is running.",
             output: .text
-        ),
-        .init(
-            .addToShelf,
-            "Add to shelf",
-            "tray",
-            tool: .shelf,
-            detail: "Add files from the home folder to the shelf.",
-            inputs: [.files: .init(.files)],
-            output: .files,
-            effect: .changes
-        ),
-        .init(
-            .listShelf,
-            "List shelf",
-            "tray",
-            tool: .shelf,
-            detail: "List the files on the shelf.",
-            output: .files
         ),
         .init(
             .openFile,

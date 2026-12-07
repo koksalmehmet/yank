@@ -56,7 +56,7 @@ enum LauncherManagedAction {
         switch action {
         case .paste:
             switch item.content {
-            case let .emoji(text), let .aiResult(.ready(text)), let .translationResult(.ready(text)),
+            case let .aiResult(.ready(text)), let .translationResult(.ready(text)),
                  let .selectionTextResult(.some(text), _), let .replyDraft(.ready(text, _)):
                 self = .pasteResult(text)
             case let .historyAnswer(text) where !text.isEmpty:
@@ -69,7 +69,7 @@ enum LauncherManagedAction {
             }
         case .copy:
             switch item.content {
-            case let .emoji(text), let .aiResult(.ready(text)), let .translationResult(.ready(text)),
+            case let .aiResult(.ready(text)), let .translationResult(.ready(text)),
                  let .selectionTextResult(.some(text), _), let .replyDraft(.ready(text, _)):
                 self = .copyResult(text)
             case let .historyAnswer(text) where !text.isEmpty:
@@ -139,6 +139,7 @@ enum LauncherManagedAction {
             let locale = Locale.current
             let text = await Task.detached(priority: .userInitiated) {
                 transform.changedText(input.text, hasNonPlainContent: input.hasNonPlainContent, locale: locale)
+                    ?? (transform == .plainText ? input.text : nil)
             }.value
             guard !Task.isCancelled, auth.isValid, let text, !text.isEmpty else { return .couldNotRun }
             return await Self.paste(text, pasteboard: pasteboard, intent: intent,
