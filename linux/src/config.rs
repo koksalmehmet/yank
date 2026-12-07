@@ -58,6 +58,33 @@ impl RetentionDays {
         }
     }
 
+    /// The window in days; zero keeps clips until they are deleted.
+    pub fn days(self) -> u32 {
+        match self {
+            Self::Seven => 7,
+            Self::Thirty => 30,
+            Self::Ninety => 90,
+            Self::Year => 365,
+            Self::Forever => 0,
+        }
+    }
+
+    pub fn from_days(days: u32) -> Option<Self> {
+        Self::ALL.into_iter().find(|choice| choice.days() == days)
+    }
+
+    /// The shortest choice that keeps at least the window another device or an older build synced.
+    pub fn from_minutes(minutes: i64) -> Self {
+        const MINUTES_PER_DAY: i64 = 24 * 60;
+        if minutes <= 0 {
+            return Self::Forever;
+        }
+        Self::ALL
+            .into_iter()
+            .find(|choice| choice.days() > 0 && i64::from(choice.days()) * MINUTES_PER_DAY >= minutes)
+            .unwrap_or(Self::Forever)
+    }
+
     pub fn max_age_millis(self) -> Option<i64> {
         const DAY_MS: i64 = 24 * 60 * 60 * 1000;
         match self {
@@ -119,8 +146,6 @@ pub struct Settings {
     pub pending_setup: bool,
     #[serde(default)]
     pub sync_stopped: String,
-    #[serde(default)]
-    pub sync_successor: String,
     /// Set when an existing settings file cannot be read. A later save must not replace it.
     #[serde(skip, default)]
     persist_blocked: bool,
@@ -165,7 +190,6 @@ impl Default for Settings {
             pending_account_creation: false,
             pending_setup: false,
             sync_stopped: String::new(),
-            sync_successor: String::new(),
             persist_blocked: false,
         }
     }

@@ -13,6 +13,7 @@ namespace Yank.Windows;
 
 internal sealed class YankWindow
 {
+    private const string PasteLinkName = "Link the other device shows";
     private const double TitleBarHeight = 32;
     private const double PagePadding = 32;
     private const double SidebarInset = 10;
@@ -51,7 +52,10 @@ internal sealed class YankWindow
         Recover,
     }
 
-    private sealed record DeviceRow(string Name, string Detail, string Glyph, bool IsThisDevice);
+    private const string UpToDate = "Up to date";
+    private static readonly TimeSpan DeviceReachableWindow = TimeSpan.FromHours(24);
+
+    private sealed record DeviceRow(string Id, string Name, string Detail, string Glyph, bool IsThisDevice, bool CanRemove);
 
     private static readonly (Place Place, string Label, string Glyph)[] Places =
     [
@@ -161,6 +165,11 @@ internal sealed class YankWindow
         if (_offerStatusBlock is not null)
         {
             _offerStatusBlock.Text = _host.OfferStatus;
+        }
+
+        if (_host.EmailKeysToShow is { } emailKeys && !_dialogOpen)
+        {
+            _ = ShowEmailKeysAsync(emailKeys);
         }
 
         var nextKey = SettingsStructureKey();
@@ -331,7 +340,7 @@ internal sealed class YankWindow
     {
         var expiresAt = _host.OfferCode.Length > 0 && _host.OfferExpiresAt > 0
             ? _host.OfferExpiresAt
-            : _host.JoinConfirmation.Length > 0 && _host.JoinExpiresAt > 0
+            : (_host.JoinConfirmation.Length > 0 || _host.JoinPairingTwo) && _host.JoinExpiresAt > 0
                 ? _host.JoinExpiresAt
                 : 0;
         if (_countdownBlock is null || expiresAt <= 0)
@@ -388,7 +397,7 @@ internal sealed class YankWindow
                 }
             }
         }
-        else if (_host.JoinConfirmation.Length > 0 && _host.JoinExpiresAt > 0)
+        else if ((_host.JoinConfirmation.Length > 0 || _host.JoinPairingTwo) && _host.JoinExpiresAt > 0)
         {
             var (remaining, formatted) = Widgets.FormatCountdown(_host.JoinExpiresAt, now);
             _countdownBlock.Text = remaining == 0 ? "Expired" : $"Waiting · expires in {formatted}";
@@ -407,8 +416,11 @@ internal sealed class YankWindow
         _place?.ToString() ?? "",
         Theme.Dark ? "1" : "0",
         _host.StartWithWindows ? "1" : "0",
+        _host.ShowInTray ? "1" : "0",
         _host.Paused ? "1" : "0",
         _host.ForgetSecrets ? "1" : "0",
+        _host.EmailOn ? "1" : "0",
+        _host.EmailBusy ? "1" : "0",
         _host.RetentionDays.ToString(CultureInfo.InvariantCulture),
         _host.PanelKey.Text,
         _arming ? "1" : "0",
@@ -424,7 +436,13 @@ internal sealed class YankWindow
         _host.OfferExpiresAt.ToString(CultureInfo.InvariantCulture),
         _host.OfferAwaitingConfirmation ? "1" : "0",
         _host.OfferWaitingForDevice ? "1" : "0",
+        _host.OfferPairingTwo ? "1" : "0",
+        _host.OfferScanned ? "1" : "0",
+        _host.OfferDigits,
+        string.Join(',', _host.OfferGuests),
         _host.JoinConfirmation,
+        _host.JoinPairingTwo ? "1" : "0",
+        _host.JoinDigits,
         _host.JoinExpiresAt.ToString(CultureInfo.InvariantCulture),
         _host.Lock.IsEnabled ? "1" : "0",
         ((int)_host.Lock.Timeout).ToString(CultureInfo.InvariantCulture),
@@ -450,22 +468,54 @@ internal sealed class YankWindow
 
     private List<DeviceRow> DeviceRows()
     {
+        if (_host.ListedDevices() is { } listed)
+        {
+            return listed
+                .Select(device => new DeviceRow(device.Id, device.Name, DeviceStatus(device), GlyphFor(device.Platform), device.IsThisDevice, device.CanRemove))
+                .ToList();
+        }
+
         var paired = _host.PairedDevices();
         var thisDevice = paired.FirstOrDefault(device => device.IsThisDevice);
         var rows = new List<DeviceRow>
         {
             new(
+                "",
                 thisDevice?.Name ?? Environment.MachineName,
                 _host.HasAccount ? _host.SyncStatus : "Clips stay on this PC",
                 GlyphFor(thisDevice?.Platform ?? "windows"),
-                IsThisDevice: true),
+                IsThisDevice: true,
+                CanRemove: false),
         };
         foreach (var device in paired.Where(device => !device.IsThisDevice))
         {
-            rows.Add(new DeviceRow(device.Name, SyncDeviceRecord.PlatformLabel(device.Platform), GlyphFor(device.Platform), IsThisDevice: false));
+            rows.Add(new DeviceRow("", device.Name, SyncDeviceRecord.PlatformLabel(device.Platform), GlyphFor(device.Platform), IsThisDevice: false, CanRemove: false));
         }
 
         return rows;
+    }
+
+    private static string DeviceStatus(ListedDevice device)
+    {
+        if (device.NeedsPairAgain)
+        {
+            return "Needs to pair again";
+        }
+
+        if (device.IsThisDevice)
+        {
+            return UpToDate;
+        }
+
+        if (device.LastSeenAt <= 0)
+        {
+            return SyncDeviceRecord.PlatformLabel(device.Platform);
+        }
+
+        var seen = DateTimeOffset.FromUnixTimeSeconds(device.LastSeenAt);
+        return DateTimeOffset.UtcNow - seen <= DeviceReachableWindow
+            ? UpToDate
+            : "Can’t reach it since " + seen.LocalDateTime.ToString("d MMM", CultureInfo.CurrentCulture);
     }
 
     private static string GlyphFor(string platform) => platform switch
@@ -487,9 +537,9 @@ internal sealed class YankWindow
     }
 
     private static string DeviceKey(List<DeviceRow> devices) =>
-        string.Join('\n', devices.Select(device => string.Join('\u001f', device.Name, device.Detail, device.Glyph)));
+        string.Join('\n', devices.Select(device => string.Join('\u001f', device.Id, device.Name, device.Detail, device.Glyph, device.CanRemove ? "1" : "0")));
 
-    private static Border DeviceLine(DeviceRow device)
+    private Border DeviceLine(DeviceRow device)
     {
         var grid = new Grid { MinHeight = DeviceRowHeight };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(DeviceIconWidth) });
@@ -513,6 +563,23 @@ internal sealed class YankWindow
             var label = Widgets.Text(ThisDeviceLabel, TypeScale.Input, secondary: true);
             Grid.SetColumn(label, 2);
             grid.Children.Add(label);
+        }
+
+        if (device.CanRemove)
+        {
+            var remove = Widgets.Quiet("Remove");
+            AutomationProperties.SetName(remove, $"Remove {device.Name}");
+            remove.IsEnabled = !_host.SyncBusy;
+            remove.Click += async (_, _) =>
+            {
+                var warning = _host.RemovalMakesRecoveryKey ? "\nYank also makes your recovery key. Save it when it appears." : "";
+                if (await ConfirmDestructiveAsync($"Remove {device.Name}?", "It stops syncing. Your other devices keep working." + warning, "Remove"))
+                {
+                    _host.RemoveDevice(device.Id, device.Name);
+                }
+            };
+            Grid.SetColumn(remove, 2);
+            grid.Children.Add(remove);
         }
 
         var line = Ruled(grid);
@@ -613,6 +680,7 @@ internal sealed class YankWindow
         {
             KeyRow(),
             ToggleRow("Open at login", _host.StartWithWindows, _host.SetStartWithWindows),
+            ToggleRow("Show in tray", _host.ShowInTray, _host.SetShowInTray),
             ToggleRow("Require Windows Hello", _host.Lock.IsEnabled, value =>
             {
                 if (value != _host.Lock.IsEnabled)
@@ -894,7 +962,7 @@ internal sealed class YankWindow
             return page;
         }
 
-        if (_host.JoinConfirmation.Length > 0)
+        if (_host.JoinConfirmation.Length > 0 || _host.JoinPairingTwo)
         {
             page.Children.Add(PageHeader("Devices"));
             page.Children.Add(JoinCard());
@@ -1001,10 +1069,23 @@ internal sealed class YankWindow
             }
         };
 
+        var newRecovery = Widgets.Quiet("Make a new one…");
+        AutomationProperties.SetName(newRecovery, "Make a new recovery key");
+        newRecovery.IsEnabled = !_host.SyncBusy;
+        newRecovery.Click += async (_, _) =>
+        {
+            if (await ConfirmDestructiveAsync("Make a new recovery key?", "The old one stops working. Yank shows the new one once.", "Make a new one"))
+            {
+                _host.MakeNewRecoveryKey();
+            }
+        };
+
         section.Children.Add(Form(new List<UIElement>
         {
             Row("Server", Widgets.Text(_host.Server, TypeScale.Input, secondary: true)),
             Row("Sync", sync),
+            Row("Recovery key", newRecovery),
+            EmailRow(),
             Row("Web client address", webClientControls),
         }));
         if (_webClientError.Length > 0)
@@ -1090,9 +1171,39 @@ internal sealed class YankWindow
         return stack;
     }
 
+    private static TextBlock DigitsBlock(string digits) => new()
+    {
+        Text = digits,
+        FontFamily = Theme.Mono,
+        FontSize = TypeScale.Stat,
+        FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+        Foreground = Theme.Ink,
+        IsTextSelectionEnabled = false,
+    };
+
     private UIElement JoinCard()
     {
         var stack = new StackPanel { Spacing = Space.Md };
+        if (_host.JoinPairingTwo)
+        {
+            stack.Children.Add(Widgets.Text(
+                _host.JoinDigits.Length == 0 ? "Waiting for the other device" : "Check that it shows the same number.",
+                TypeScale.Input,
+                secondary: true));
+            if (_host.JoinDigits.Length > 0)
+            {
+                stack.Children.Add(DigitsBlock(_host.JoinDigitsText));
+            }
+
+            var (left, shown) = Widgets.FormatCountdown(_host.JoinExpiresAt, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            _countdownBlock = Widgets.Text(left == 0 ? "Expired" : $"Waiting · expires in {shown}", TypeScale.Control, secondary: true);
+            stack.Children.Add(_countdownBlock);
+            var stop = Widgets.Quiet("Cancel");
+            stop.Click += (_, _) => _host.CancelPairing();
+            stack.Children.Add(stop);
+            return stack;
+        }
+
         stack.Children.Add(Widgets.Text("Confirmation code", TypeScale.Control, secondary: true));
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Space.Md };
         row.Children.Add(new TextBlock
@@ -1136,7 +1247,8 @@ internal sealed class YankWindow
         _offerRenderedExpired = expired;
         var stack = new StackPanel { Spacing = Space.Xl };
 
-        if (!expired && !_host.OfferWaitingForDevice)
+        var showingDigits = _host.OfferPairingTwo && _host.OfferAwaitingConfirmation;
+        if (!expired && !_host.OfferWaitingForDevice && !showingDigits && !_host.OfferScanned)
         {
             var scan = new Grid { ColumnSpacing = Space.Xxxl };
             scan.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -1168,6 +1280,20 @@ internal sealed class YankWindow
                 Foreground = Theme.Secondary,
                 IsTextSelectionEnabled = true,
             });
+            if (_host.OfferPairingTwo)
+            {
+                var paste = Field("Paste link");
+                AutomationProperties.SetName(paste, PasteLinkName);
+                paste.TextChanged += (_, _) =>
+                {
+                    if (paste.Text.Contains('#', StringComparison.Ordinal))
+                    {
+                        _host.BeginScannedOffer(paste.Text);
+                    }
+                };
+                explain.Children.Add(paste);
+            }
+
             Grid.SetColumn(explain, 1);
             scan.Children.Add(explain);
             stack.Children.Add(scan);
@@ -1191,7 +1317,28 @@ internal sealed class YankWindow
             stack.Children.Add(ErrorText(_host.SyncError));
         }
 
-        if (!expired && _host.OfferAwaitingConfirmation)
+        if (!expired && _host.OfferPairingTwo && !_host.OfferAwaitingConfirmation)
+        {
+            var guests = _host.OfferGuests;
+            for (var index = 0; index < guests.Count; index++)
+            {
+                var guest = Widgets.Quiet(guests[index]);
+                AutomationProperties.SetName(guest, $"Add {guests[index]}");
+                guest.IsEnabled = !_host.SyncBusy;
+                var picked = index;
+                guest.Click += (_, _) => _host.PickOfferGuest(picked);
+                stack.Children.Add(guest);
+            }
+        }
+
+        if (!expired && showingDigits)
+        {
+            stack.Children.Add(Widgets.Text($"Add “{_host.OfferGuestName}”?", TypeScale.Title, semibold: true));
+            stack.Children.Add(Widgets.Text("Check that it shows the same number.", TypeScale.Input, secondary: true));
+            stack.Children.Add(DigitsBlock(_host.OfferDigitsText));
+        }
+
+        if (!expired && _host.OfferAwaitingConfirmation && !_host.OfferPairingTwo)
         {
             var confirm = Field("Confirmation code");
             confirm.Text = _pairingConfirmDraft;
@@ -1214,7 +1361,17 @@ internal sealed class YankWindow
         {
             var pair = Widgets.Primary(_host.SyncBusy ? "Adding…" : "Add device");
             pair.IsEnabled = !_host.SyncBusy;
-            pair.Click += (_, _) => _host.ApproveOffer(_pairingConfirmDraft);
+            pair.Click += (_, _) =>
+            {
+                if (_host.OfferPairingTwo)
+                {
+                    _host.ConfirmOfferGuest();
+                }
+                else
+                {
+                    _host.ApproveOffer(_pairingConfirmDraft);
+                }
+            };
             actions.Children.Add(pair);
         }
 
@@ -1265,7 +1422,7 @@ internal sealed class YankWindow
         };
         secretPassword.PasswordChanged += (_, _) => _syncSecret = secretPassword.Password;
 
-        var pairingField = Field("Pairing code");
+        var pairingField = Field("Pairing code or link");
         pairingField.Text = _syncSecret;
         pairingField.IsEnabled = !_host.SyncBusy;
         pairingField.TextChanged += (_, _) => _syncSecret = pairingField.Text;
@@ -1297,11 +1454,15 @@ internal sealed class YankWindow
             }
             else
             {
-                var label = next == SyncMode.Recover ? "Recovery key" : "Enrol token";
+                var label = next == SyncMode.Recover ? "Recovery key" : "Invite link";
                 secretPassword.PlaceholderText = label;
                 secretPassword.Password = _syncSecret;
                 AutomationProperties.SetName(secretPassword, label);
                 form.Children.Add(secretPassword);
+                if (next != SyncMode.Recover)
+                {
+                    form.Children.Add(Widgets.Text("Whoever runs the server sends this link. It works once.", TypeScale.Control, secondary: true));
+                }
             }
 
             if (_host.SyncError.Length > 0)
@@ -1633,6 +1794,102 @@ internal sealed class YankWindow
         {
             _dialogOpen = false;
         }
+    }
+
+    private UIElement EmailRow()
+    {
+        const string title = "Send to Yank by email";
+        var toggle = new ToggleSwitch { IsOn = _host.EmailOn, IsEnabled = !_host.EmailBusy, OnContent = "", OffContent = "", MinWidth = 0 };
+        AutomationProperties.SetName(toggle, title);
+        toggle.Toggled += async (_, _) =>
+        {
+            if (toggle.IsOn == _host.EmailOn)
+            {
+                return;
+            }
+
+            if (toggle.IsOn)
+            {
+                _host.TurnOnEmail();
+            }
+            else if (await ConfirmDestructiveAsync("Turn off sending by email?", "The email address and the webhook address stop working straight away.", "Turn off"))
+            {
+                _host.TurnOffEmail();
+            }
+
+            if (!_host.EmailBusy)
+            {
+                RefreshSettingsContent(activate: false);
+            }
+        };
+        return Row(title, toggle);
+    }
+
+    /// <summary>Shows the keys of the email switch once. They are not stored anywhere on this PC.</summary>
+    private async Task ShowEmailKeysAsync(EmailKeys keys)
+    {
+        if (_dialogOpen || _window.Content?.XamlRoot is not XamlRoot root)
+        {
+            return;
+        }
+
+        _dialogOpen = true;
+        try
+        {
+            var body = new StackPanel { Spacing = Space.Lg };
+            body.Children.Add(Widgets.Text("Shown once. Save these before closing.", TypeScale.Input, secondary: true));
+            body.Children.Add(CopyField("Email intake URL (POST message/rfc822)", keys.Address));
+            body.Children.Add(CopyField("Email bearer token (YANK_EMAIL_TOKEN)", keys.EmailToken));
+            body.Children.Add(CopyField("Webhook send key (YANK_SEND_KEY)", keys.SendKey));
+            var dialog = new ContentDialog
+            {
+                Title = "Send to Yank by email",
+                Content = body,
+                PrimaryButtonText = "Done",
+                DefaultButton = ContentDialogButton.Primary,
+                RequestedTheme = Theme.Dark ? ElementTheme.Dark : ElementTheme.Light,
+                XamlRoot = root,
+            };
+            await dialog.ShowAsync();
+        }
+        finally
+        {
+            _dialogOpen = false;
+            _host.EmailKeysSeen();
+        }
+    }
+
+    private UIElement CopyField(string label, string value)
+    {
+        var field = new Grid { ColumnSpacing = Space.Md };
+        field.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        field.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var box = new TextBox
+        {
+            Text = value,
+            IsReadOnly = true,
+            FontFamily = Theme.Mono,
+            FontSize = TypeScale.Input,
+            Height = Metrics.RowHeight,
+            Background = Theme.Group,
+        };
+        AutomationProperties.SetName(box, label);
+        field.Children.Add(box);
+        var copy = Widgets.Quiet("Copy");
+        AutomationProperties.SetName(copy, "Copy " + label);
+        copy.Click += (_, _) =>
+        {
+            if (_host.CopyTextSafe(value, excludeFromHistory: true))
+            {
+                FlashCopied(copy);
+            }
+        };
+        Grid.SetColumn(copy, 1);
+        field.Children.Add(copy);
+        var stack = new StackPanel { Spacing = Space.Xs };
+        stack.Children.Add(Widgets.Text(label, TypeScale.Caption, secondary: true));
+        stack.Children.Add(field);
+        return stack;
     }
 
     private ContentControl Frame(UIElement child)

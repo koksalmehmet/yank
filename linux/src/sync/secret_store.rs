@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
-use crate::sync::crypto::{DeviceSigningKey, SEED_SIZE};
+use crate::sync::crypto::{DeviceSigningKey, SEED_SIZE, is_key_chain_size, random_bytes};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -11,10 +11,16 @@ use std::sync::{Mutex, OnceLock};
 const SECRET_APP_ATTR: &str = "app.yank.Yank";
 const SECRET_KIND_SEED: &str = "sync-seed";
 const SECRET_KIND_DEVICE_KEY: &str = "sync-device-key";
+const SECRET_KIND_WRAP_SECRET: &str = "sync-wrap-secret";
+const SECRET_KIND_PENDING_CHAIN: &str = "sync-pending-chain";
+const SECRET_KIND_UNSAVED_RECOVERY: &str = "sync-unsaved-recovery";
 const SECRET_KIND_GRANT: &str = "sync-grant";
 const SECRET_KIND_HEADERS: &str = "sync-headers";
 const SECRET_LABEL: &str = "Yank Sync Account Seed";
 const DEVICE_KEY_LABEL: &str = "Yank Sync Device Key";
+const WRAP_SECRET_LABEL: &str = "Yank Sync Device Wrap Secret";
+const PENDING_CHAIN_LABEL: &str = "Yank Sync Pending Key Chain";
+const UNSAVED_RECOVERY_LABEL: &str = "Yank Sync Unsaved Recovery Key";
 const GRANT_LABEL: &str = "Yank Sync Grant";
 const HEADERS_LABEL: &str = "Yank Sync Headers";
 
@@ -143,7 +149,8 @@ struct SessionSecrets {
     grants: HashMap<String, StoredGrant>,
     grant_suppressed: HashSet<String>,
     session_only_servers: HashSet<String>,
-    session_seeds: HashMap<String, [u8; SEED_SIZE]>,
+    session_seeds: HashMap<String, Vec<u8>>,
+    wrap_secrets: HashMap<String, [u8; SEED_SIZE]>,
     seed_epoch: u64,
     headers: Option<StoredHeaders>,
     headers_epoch: u64,
@@ -188,17 +195,21 @@ fn unscoped_seed_attributes() -> HashMap<&'static str, &'static str> {
     HashMap::from([("application", SECRET_APP_ATTR), ("kind", SECRET_KIND_SEED)])
 }
 
+/// Stores the account's key chain: one 20-byte key for an account that never changed its key, up to 16.
 pub async fn store_seed(
     server_address: &str,
     account_id_hex: &str,
-    seed: &[u8; SEED_SIZE],
+    chain: &[u8],
 ) -> Result<(), SecretStoreError> {
+    if !is_key_chain_size(chain.len()) {
+        return Err(SecretStoreError::InvalidSeedLength);
+    }
     let _gate = seed_gate().lock().await;
     let key = seed_key(server_address, account_id_hex);
     let epoch = {
         let mut guard = session_lock();
         guard.seed_epoch = guard.seed_epoch.wrapping_add(1);
-        guard.session_seeds.insert(key.clone(), *seed);
+        guard.session_seeds.insert(key.clone(), chain.to_vec());
         guard.seed_epoch
     };
     if seed_epoch_now() != epoch {
@@ -220,7 +231,7 @@ pub async fn store_seed(
     }
     let attrs = scoped_seed_attributes(server_address, account_id_hex);
     let written = keyring
-        .create_item(SECRET_LABEL, &attrs, seed.as_slice(), true)
+        .create_item(SECRET_LABEL, &attrs, chain, true)
         .await
         .map_err(|err| SecretStoreError::Backend(err.to_string()));
     if seed_epoch_now() != epoch {
@@ -234,9 +245,9 @@ pub async fn store_seed(
 pub async fn load_seed(
     server_address: &str,
     account_id_hex: &str,
-) -> Result<Option<[u8; SEED_SIZE]>, SecretStoreError> {
-    if let Some(seed) = remembered_session_seed(server_address, account_id_hex) {
-        return Ok(Some(seed));
+) -> Result<Option<Vec<u8>>, SecretStoreError> {
+    if let Some(chain) = remembered_session_seed(server_address, account_id_hex) {
+        return Ok(Some(chain));
     }
     let keyring = oo7::Keyring::new()
         .await
@@ -253,11 +264,54 @@ pub async fn load_seed(
         .secret()
         .await
         .map_err(|err| SecretStoreError::Backend(err.to_string()))?;
-    let bytes: [u8; SEED_SIZE] = secret
-        .as_bytes()
-        .try_into()
-        .map_err(|_| SecretStoreError::InvalidSeedLength)?;
-    Ok(Some(bytes))
+    let bytes = secret.as_bytes();
+    if !is_key_chain_size(bytes.len()) {
+        return Err(SecretStoreError::InvalidSeedLength);
+    }
+    Ok(Some(bytes.to_vec()))
+}
+
+/// The 20-byte secret that this device's wrap key pair comes from. It is made once, kept in the keyring and
+/// never sent. A keyring that cannot be read is an error: a new secret would replace the registered wrap key.
+pub async fn load_or_create_wrap_secret(server_address: &str) -> Result<[u8; SEED_SIZE], SecretStoreError> {
+    let _gate = wrap_gate().lock().await;
+    if let Some(secret) = session_lock().wrap_secrets.get(server_address).copied() {
+        return Ok(secret);
+    }
+    let keyring = oo7::Keyring::new()
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))?;
+    let attrs = wrap_secret_attributes(server_address);
+    let items = keyring
+        .search_items(&attrs)
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))?;
+    let stored = match items.into_iter().next() {
+        Some(item) => Some(
+            item.secret()
+                .await
+                .map_err(|err| SecretStoreError::Backend(err.to_string()))?,
+        ),
+        None => None,
+    };
+    let secret: [u8; SEED_SIZE] = match stored {
+        Some(stored) => stored
+            .as_bytes()
+            .try_into()
+            .map_err(|_| SecretStoreError::InvalidSeedLength)?,
+        None => {
+            let created = random_bytes::<SEED_SIZE>();
+            keyring
+                .create_item(WRAP_SECRET_LABEL, &attrs, created.as_slice(), true)
+                .await
+                .map_err(|err| SecretStoreError::Backend(err.to_string()))?;
+            created
+        }
+    };
+    session_lock()
+        .wrap_secrets
+        .insert(server_address.to_string(), secret);
+    Ok(secret)
 }
 
 pub fn grant_generation() -> u64 {
@@ -278,6 +332,103 @@ pub async fn load_or_create_device_key(server_address: &str) -> Result<DeviceSig
         Ok(None) => Ok(install_device_key(server_address, true).await),
         Err(_) => Ok(install_device_key(server_address, false).await),
     }
+}
+
+/// Keeps the key chain of a rotation this device is about to send, until it knows how the rotation ended.
+pub async fn store_pending_chain(server_address: &str, chain: &[u8]) -> Result<(), SecretStoreError> {
+    if !is_key_chain_size(chain.len()) {
+        return Err(SecretStoreError::InvalidSeedLength);
+    }
+    let keyring = oo7::Keyring::new()
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))?;
+    keyring
+        .create_item(PENDING_CHAIN_LABEL, &pending_chain_attributes(server_address), chain, true)
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))
+}
+
+/// The key chain of a rotation that was started and not yet settled, if there is one.
+pub async fn load_pending_chain(server_address: &str) -> Result<Option<Vec<u8>>, SecretStoreError> {
+    let keyring = oo7::Keyring::new()
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))?;
+    let items = keyring
+        .search_items(&pending_chain_attributes(server_address))
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))?;
+    let Some(item) = items.into_iter().next() else {
+        return Ok(None);
+    };
+    let secret = item
+        .secret()
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))?;
+    let bytes = secret.as_bytes();
+    if !is_key_chain_size(bytes.len()) {
+        return Err(SecretStoreError::InvalidSeedLength);
+    }
+    Ok(Some(bytes.to_vec()))
+}
+
+pub async fn delete_pending_chain(server_address: &str) -> Result<(), SecretStoreError> {
+    let keyring = oo7::Keyring::new()
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))?;
+    keyring
+        .delete(&pending_chain_attributes(server_address))
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))
+}
+
+/// Keeps a recovery key the person has not yet confirmed saving. It is stored before the server hears of the key,
+/// so a crash cannot leave the server trusting a key that no one has.
+pub async fn store_unsaved_recovery(server_address: &str, recovery: &[u8; SEED_SIZE]) -> Result<(), SecretStoreError> {
+    let keyring = oo7::Keyring::new()
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))?;
+    keyring
+        .create_item(UNSAVED_RECOVERY_LABEL, &unsaved_recovery_attributes(server_address), recovery, true)
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))
+}
+
+/// The recovery key that was made and not yet confirmed saved, if there is one.
+pub async fn load_unsaved_recovery(server_address: &str) -> Result<Option<[u8; SEED_SIZE]>, SecretStoreError> {
+    let keyring = oo7::Keyring::new()
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))?;
+    let items = keyring
+        .search_items(&unsaved_recovery_attributes(server_address))
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))?;
+    let Some(item) = items.into_iter().next() else {
+        return Ok(None);
+    };
+    let secret = item
+        .secret()
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))?;
+    let recovery: [u8; SEED_SIZE] = secret
+        .as_bytes()
+        .try_into()
+        .map_err(|_| SecretStoreError::InvalidSeedLength)?;
+    Ok(Some(recovery))
+}
+
+pub async fn delete_unsaved_recovery(server_address: &str) -> Result<(), SecretStoreError> {
+    let keyring = oo7::Keyring::new()
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))?;
+    keyring
+        .delete(&unsaved_recovery_attributes(server_address))
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))
+}
+
+/// True when the keyring cannot keep this server's secrets, so they last only until the app closes.
+pub fn is_session_only(server_address: &str) -> bool {
+    session_lock().session_only_servers.contains(server_address)
 }
 
 pub fn mark_session_only(server_address: &str) {
@@ -429,6 +580,11 @@ pub async fn delete_seed(
     {
         let attrs = scoped_seed_attributes(server, account);
         let _ = keyring.delete(&attrs).await;
+        let _wrap_gate = wrap_gate().lock().await;
+        session_lock().wrap_secrets.remove(server);
+        let _ = keyring.delete(&wrap_secret_attributes(server)).await;
+        let _ = keyring.delete(&pending_chain_attributes(server)).await;
+        let _ = keyring.delete(&unsaved_recovery_attributes(server)).await;
     }
     if seed_epoch_now() != epoch {
         return Ok(());
@@ -611,6 +767,7 @@ fn session() -> &'static Mutex<SessionSecrets> {
             grant_suppressed: HashSet::new(),
             session_only_servers: HashSet::new(),
             session_seeds: HashMap::new(),
+            wrap_secrets: HashMap::new(),
             seed_epoch: 0,
             headers: None,
             headers_epoch: 0,
@@ -633,6 +790,11 @@ fn grant_gate() -> &'static tokio::sync::Mutex<()> {
 }
 
 fn seed_gate() -> &'static tokio::sync::Mutex<()> {
+    static GATE: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    GATE.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+fn wrap_gate() -> &'static tokio::sync::Mutex<()> {
     static GATE: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
     GATE.get_or_init(|| tokio::sync::Mutex::new(()))
 }
@@ -665,11 +827,11 @@ fn forget_session_seed(key: &str) {
     session_lock().session_seeds.remove(key);
 }
 
-fn remembered_session_seed(server_address: &str, account_id_hex: &str) -> Option<[u8; SEED_SIZE]> {
+fn remembered_session_seed(server_address: &str, account_id_hex: &str) -> Option<Vec<u8>> {
     session_lock()
         .session_seeds
         .get(&seed_key(server_address, account_id_hex))
-        .copied()
+        .cloned()
 }
 
 fn cached_grant(account_id_hex: &str) -> Option<Option<StoredGrant>> {
@@ -684,6 +846,30 @@ fn device_key_attributes(server_address: &str) -> HashMap<&'static str, &str> {
     HashMap::from([
         ("application", SECRET_APP_ATTR),
         ("kind", SECRET_KIND_DEVICE_KEY),
+        ("server", server_address),
+    ])
+}
+
+fn pending_chain_attributes(server_address: &str) -> HashMap<&'static str, &str> {
+    HashMap::from([
+        ("application", SECRET_APP_ATTR),
+        ("kind", SECRET_KIND_PENDING_CHAIN),
+        ("server", server_address),
+    ])
+}
+
+fn unsaved_recovery_attributes(server_address: &str) -> HashMap<&'static str, &str> {
+    HashMap::from([
+        ("application", SECRET_APP_ATTR),
+        ("kind", SECRET_KIND_UNSAVED_RECOVERY),
+        ("server", server_address),
+    ])
+}
+
+fn wrap_secret_attributes(server_address: &str) -> HashMap<&'static str, &str> {
+    HashMap::from([
+        ("application", SECRET_APP_ATTR),
+        ("kind", SECRET_KIND_WRAP_SECRET),
         ("server", server_address),
     ])
 }

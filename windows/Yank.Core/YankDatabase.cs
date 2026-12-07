@@ -137,9 +137,17 @@ public sealed record ClipSummary(
     string DeviceOrigin,
     string DeviceName);
 
+/// <summary>Text items sync as snippets, link items as quicklinks. Both are Saved.</summary>
+public enum SavedKind
+{
+    Text = 0,
+    Link = 1,
+}
+
 public sealed class SnippetRecord
 {
     public required string Id { get; init; }
+    public SavedKind Kind { get; init; }
     public long CreatedAt { get; set; }
     public required string Name { get; set; }
     public long NameChangedAt { get; set; }
@@ -147,6 +155,8 @@ public sealed class SnippetRecord
     public long TextChangedAt { get; set; }
     public string Keyword { get; set; } = "";
     public long KeywordChangedAt { get; set; }
+    public string Group { get; set; } = "";
+    public long GroupChangedAt { get; set; }
     public bool Deleted { get; set; }
     public long DeletedChangedAt { get; set; }
     public string? ExtrasJson { get; set; }
@@ -157,6 +167,7 @@ public sealed class SnippetRecord
     public SnippetRecord Clone() => new()
     {
         Id = Id,
+        Kind = Kind,
         CreatedAt = CreatedAt,
         Name = Name,
         NameChangedAt = NameChangedAt,
@@ -164,6 +175,8 @@ public sealed class SnippetRecord
         TextChangedAt = TextChangedAt,
         Keyword = Keyword,
         KeywordChangedAt = KeywordChangedAt,
+        Group = Group,
+        GroupChangedAt = GroupChangedAt,
         Deleted = Deleted,
         DeletedChangedAt = DeletedChangedAt,
         ExtrasJson = ExtrasJson,
@@ -177,6 +190,7 @@ public sealed class SnippetRecord
         Name = "";
         Body = "";
         Keyword = "";
+        Group = "";
         Deleted = true;
         DeletedChangedAt = deletedAtMs;
         ExtrasJson = null;
@@ -729,12 +743,12 @@ public sealed class YankDatabase : IDisposable
         }
     }
 
-    public void CommitSnippetUpload(string scope, string id, long uploadedRevision, ulong position, string envelopeDigest)
+    public void CommitSnippetUpload(string scope, string collection, string id, long uploadedRevision, ulong position, string envelopeDigest)
     {
         lock (_gate)
         {
             using var transaction = _connection.BeginTransaction();
-            SaveSyncRecordStateUnlocked(scope, ClipSync.Snippets, id, new SyncRecordState(position, envelopeDigest, "{}", "", ""));
+            SaveSyncRecordStateUnlocked(scope, collection, id, new SyncRecordState(position, envelopeDigest, "{}", "", ""));
             var current = FindSnippetUnlocked(id);
             if (current is not null && current.LocalRevision == uploadedRevision)
             {
@@ -749,6 +763,7 @@ public sealed class YankDatabase : IDisposable
 
     public SnippetRecord CommitSnippetMerge(
         string scope,
+        string collection,
         string id,
         Func<SnippetRecord?, (SnippetRecord Merged, bool KeepDirty)> merge,
         ulong position,
@@ -763,7 +778,7 @@ public sealed class YankDatabase : IDisposable
             merged.Dirty = keepDirty;
             merged.DirtyScope = keepDirty ? scope : "";
             UpsertSnippetUnlocked(merged);
-            SaveSyncRecordStateUnlocked(scope, ClipSync.Snippets, id, new SyncRecordState(position, envelopeDigest, "{}", "", ""));
+            SaveSyncRecordStateUnlocked(scope, collection, id, new SyncRecordState(position, envelopeDigest, "{}", "", ""));
             transaction.Commit();
             return merged;
         }
@@ -1109,6 +1124,9 @@ public sealed class YankDatabase : IDisposable
               text_changed_at INTEGER NOT NULL DEFAULT 0,
               keyword TEXT NOT NULL,
               keyword_changed_at INTEGER NOT NULL DEFAULT 0,
+              kind INTEGER NOT NULL DEFAULT 0,
+              group_name TEXT NOT NULL DEFAULT '',
+              group_changed_at INTEGER NOT NULL DEFAULT 0,
               deleted INTEGER NOT NULL DEFAULT 0,
               deleted_changed_at INTEGER NOT NULL DEFAULT 0,
               extras_json TEXT,
@@ -1199,6 +1217,9 @@ public sealed class YankDatabase : IDisposable
             ("name_changed_at", "INTEGER NOT NULL DEFAULT 0"),
             ("text_changed_at", "INTEGER NOT NULL DEFAULT 0"),
             ("keyword_changed_at", "INTEGER NOT NULL DEFAULT 0"),
+            ("kind", "INTEGER NOT NULL DEFAULT 0"),
+            ("group_name", "TEXT NOT NULL DEFAULT ''"),
+            ("group_changed_at", "INTEGER NOT NULL DEFAULT 0"),
             ("deleted", "INTEGER NOT NULL DEFAULT 0"),
             ("deleted_changed_at", "INTEGER NOT NULL DEFAULT 0"),
             ("extras_json", "TEXT"),
@@ -1295,19 +1316,20 @@ public sealed class YankDatabase : IDisposable
         using var command = _connection.CreateCommand();
         command.CommandText = """
             INSERT INTO snippets (
-              id, created_at, name, name_changed_at, body, text_changed_at,
-              keyword, keyword_changed_at, deleted, deleted_changed_at,
+              id, kind, created_at, name, name_changed_at, body, text_changed_at,
+              keyword, keyword_changed_at, group_name, group_changed_at, deleted, deleted_changed_at,
               extras_json, local_revision, dirty, dirty_scope
             )
             VALUES (
-              $id, $createdAt, $name, $nameChangedAt, $body, $textChangedAt,
-              $keyword, $keywordChangedAt, $deleted, $deletedChangedAt,
+              $id, $kind, $createdAt, $name, $nameChangedAt, $body, $textChangedAt,
+              $keyword, $keywordChangedAt, $group, $groupChangedAt, $deleted, $deletedChangedAt,
               $extrasJson, $localRevision, $dirty, $dirtyScope
             )
             ON CONFLICT(id) DO UPDATE SET
-              created_at=$createdAt, name=$name, name_changed_at=$nameChangedAt,
+              kind=$kind, created_at=$createdAt, name=$name, name_changed_at=$nameChangedAt,
               body=$body, text_changed_at=$textChangedAt,
               keyword=$keyword, keyword_changed_at=$keywordChangedAt,
+              group_name=$group, group_changed_at=$groupChangedAt,
               deleted=$deleted, deleted_changed_at=$deletedChangedAt,
               extras_json=$extrasJson, local_revision=$localRevision,
               dirty=$dirty, dirty_scope=$dirtyScope
@@ -1320,6 +1342,9 @@ public sealed class YankDatabase : IDisposable
         command.Parameters.AddWithValue("$textChangedAt", snippet.TextChangedAt);
         command.Parameters.AddWithValue("$keyword", snippet.Keyword);
         command.Parameters.AddWithValue("$keywordChangedAt", snippet.KeywordChangedAt);
+        command.Parameters.AddWithValue("$kind", (int)snippet.Kind);
+        command.Parameters.AddWithValue("$group", snippet.Group);
+        command.Parameters.AddWithValue("$groupChangedAt", snippet.GroupChangedAt);
         command.Parameters.AddWithValue("$deleted", snippet.Deleted ? 1 : 0);
         command.Parameters.AddWithValue("$deletedChangedAt", snippet.DeletedChangedAt);
         command.Parameters.AddWithValue("$extrasJson", snippet.ExtrasJson ?? (object)DBNull.Value);
@@ -1496,6 +1521,7 @@ public sealed class YankDatabase : IDisposable
     private static SnippetRecord ReadSnippet(SqliteDataReader reader) => new()
     {
         Id = reader.GetString(reader.GetOrdinal("id")),
+        Kind = (SavedKind)reader.GetInt64(reader.GetOrdinal("kind")),
         CreatedAt = reader.GetInt64(reader.GetOrdinal("created_at")),
         Name = reader.GetString(reader.GetOrdinal("name")),
         NameChangedAt = reader.GetInt64(reader.GetOrdinal("name_changed_at")),
@@ -1503,6 +1529,8 @@ public sealed class YankDatabase : IDisposable
         TextChangedAt = reader.GetInt64(reader.GetOrdinal("text_changed_at")),
         Keyword = reader.GetString(reader.GetOrdinal("keyword")),
         KeywordChangedAt = reader.GetInt64(reader.GetOrdinal("keyword_changed_at")),
+        Group = reader.GetString(reader.GetOrdinal("group_name")),
+        GroupChangedAt = reader.GetInt64(reader.GetOrdinal("group_changed_at")),
         Deleted = reader.GetInt64(reader.GetOrdinal("deleted")) != 0,
         DeletedChangedAt = reader.GetInt64(reader.GetOrdinal("deleted_changed_at")),
         ExtrasJson = ReadNullableString(reader, "extras_json"),

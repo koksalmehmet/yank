@@ -308,17 +308,17 @@ class SyncKeyChain(
             kind = wrap.sender.kind,
         )
         if (!MessageDigest.isEqual(expected, senderMac)) throw SyncCryptoException("The key came from a device this account does not know")
-        if (!continuesHeldChain(received.take(position), held)) {
+        if (!continuesHeldChain(received.take(position + 1), held)) {
             throw SyncCryptoException("The new key chain does not continue this account's")
         }
         return chain
     }
 
-    /** True when [before] starts with the first held key and every key of it is a held key, in the order held. */
-    private fun continuesHeldChain(before: List<ByteArray>, held: List<ByteArray>): Boolean {
-        if (before.isEmpty() || !before.first().contentEquals(held.first())) return false
+    /** True when [received] starts with the first held key and every key of it is a held key, in the order held. */
+    private fun continuesHeldChain(received: List<ByteArray>, held: List<ByteArray>): Boolean {
+        if (received.isEmpty() || !received.first().contentEquals(held.first())) return false
         var next = 0
-        for (key in before) {
+        for (key in received) {
             val index = (next until held.size).firstOrNull { held[it].contentEquals(key) } ?: return false
             next = index + 1
         }

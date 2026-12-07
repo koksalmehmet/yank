@@ -4,7 +4,7 @@
 use crate::clipboard::ClipboardMonitor;
 use crate::commands::{CommandId, PreferencesPageId};
 use crate::config::{
-    APP_ID, Settings, SyncMode, database_path, load_settings, save_settings,
+    APP_ID, RetentionDays, Settings, SyncMode, database_path, load_settings, save_settings,
 };
 use crate::portal::{
     PortalEvent, PortalShortcutsStatus, SHORTCUT_ID_PANEL,
@@ -12,11 +12,13 @@ use crate::portal::{
 };
 use crate::storage::{ClipItem, SnippetItem, Storage, now_millis};
 use crate::sync::{
-    SyncError, SyncSession, SyncedDevice,
+    PairingJoin, SyncError, SyncSession, SyncedDevice,
     crypto::{
-        PairingOffer, ID_SIZE, SEED_SIZE, derive_account_keys, normalize_server_address,
-        random_bytes,
+        ID_SIZE, PairingHello, PairingOffer, SEED_SIZE, derive_account_keys, encode_recovery_key,
+        is_pairing2, normalize_server_address, random_bytes, recovery_handle_matches,
     },
+    links::{InviteLink, PairingLink},
+    models::{ServerDeviceList, ServerInfo},
     now_unix_seconds, secret_store,
 };
 use crate::theme::{apply_theme, install_theme_watchers};
@@ -29,6 +31,8 @@ use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::future::Future;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -38,6 +42,10 @@ use std::time::{Duration, Instant};
 const SYNC_POLL_WAIT_SECONDS: u64 = 20;
 const SYNC_RECONNECT_BACKOFF_SECONDS: u64 = 5;
 const PAIRING_POLL_INTERVAL_SECONDS: u64 = 2;
+const KEY_CHAIN_CHECK_SECONDS: u64 = 60;
+/// The value of `sync_stopped` once the server no longer knows the account.
+const ACCOUNT_GONE: &str = "gone";
+const NOT_CONNECTED_MESSAGE: &str = "Connect to a sync server first";
 const PRUNE_MIN_DELAY_MS: u64 = 1_000;
 const CLIP_DELETE_RETRY_DELAY: Duration = Duration::from_secs(1);
 const PRUNE_MAX_DELAY_MS: u64 = 3_600_000;
@@ -58,6 +66,55 @@ pub enum AddDeviceProgress {
     Failed(String),
 }
 
+/// How a device that is joining an account with a code is doing.
+#[derive(Debug, Clone)]
+pub enum JoinStep {
+    /// Pairing 1: type this code on the device that offered the code.
+    Type { code: String, expires: u64 },
+    /// Pairing 2: the other device has not answered yet.
+    Waiting { expires: u64 },
+    /// Pairing 2: the other device answered. Both devices show these six digits.
+    Compare { digits: String, expires: u64 },
+}
+
+/// What a person is told before a device is removed.
+#[derive(Debug, Clone, Default)]
+pub struct RemovalPreview {
+    /// The account has no recovery key yet, so removing a device makes one and shows it.
+    pub makes_recovery_key: bool,
+    /// Devices that cannot take the new account key and must pair again afterwards.
+    pub must_pair_again: Vec<String>,
+}
+
+/// What the Devices page shows about the recovery key.
+#[derive(Debug, Clone, Default)]
+pub struct RecoverySummary {
+    /// The server can keep a recovery key of its own, so one can be made.
+    pub available: bool,
+    /// The account has recovery data of its own. Without it the recovery key is the account's first key.
+    pub has_own: bool,
+    /// When the server last stored recovery data, in seconds.
+    pub set_at: Option<i64>,
+    /// A recovery key was made and the person has not confirmed saving it.
+    pub unsaved: bool,
+}
+
+/// How removing a device ended.
+pub struct RemovalNotice {
+    /// A recovery key made on the way. It is shown once, whether or not the removal finished.
+    pub recovery_key: Option<String>,
+    /// The names of the devices that must pair again, or what went wrong.
+    pub result: Result<Vec<String>, String>,
+}
+
+/// What the person did on the device that offered the code.
+pub enum PairingApproval {
+    /// Pairing 1: the code the new device shows, typed here.
+    Typed(String),
+    /// Pairing 2: the device the person picked, after the digits matched.
+    Hello(Box<PairingHello>),
+}
+
 enum SyncUiMessage {
     PassCompleted {
         generation: u64,
@@ -72,6 +129,15 @@ enum SyncUiMessage {
         generation: u64,
         text: String,
     },
+    Devices {
+        generation: u64,
+        list: ServerDeviceList,
+        info: ServerInfo,
+    },
+    KeysChanged {
+        generation: u64,
+        chain: Vec<u8>,
+    },
     ShareCreated {
         generation: u64,
         link: String,
@@ -84,7 +150,6 @@ enum SyncUiMessage {
         generation: u64,
         text: String,
         kind: String,
-        successor: String,
     },
     SetupFinished {
         generation: u64,
@@ -109,7 +174,7 @@ struct EnrollSuccess {
     recovery: String,
     persistence: SyncPersistence,
     start_worker: bool,
-    hold: Option<(String, String)>,
+    hold: Option<String>,
     status: Option<String>,
 }
 
@@ -130,7 +195,6 @@ enum PassAction {
 enum PassOutcome {
     Retired {
         kind: String,
-        successor: String,
         text: String,
     },
     Oidc(String),
@@ -140,6 +204,18 @@ enum PassOutcome {
 struct SyncWorkerHandle {
     handle: tokio::task::JoinHandle<()>,
     wake: Arc<tokio::sync::Notify>,
+}
+
+/// A device as the server lists it, with when it was last seen and what can be done to it.
+#[derive(Debug, Clone)]
+pub struct ListedDevice {
+    pub id: String,
+    pub name: String,
+    pub platform: String,
+    pub is_this_device: bool,
+    pub last_seen_at: i64,
+    pub can_remove: bool,
+    pub needs_pair_again: bool,
 }
 
 #[derive(Clone)]
@@ -153,6 +229,8 @@ pub struct AppContext {
     pub sync_session: Rc<RefCell<Option<SyncSession>>>,
     pub sync_persistence: Rc<RefCell<Option<SyncPersistence>>>,
     pub sync_status: Rc<RefCell<String>>,
+    server_devices: Rc<RefCell<Option<(ServerDeviceList, ServerInfo)>>>,
+    unsaved_recovery: Rc<RefCell<Option<String>>>,
     sync_generation: Arc<AtomicU64>,
     sync_worker: Rc<RefCell<Option<SyncWorkerHandle>>>,
     pairing_join_task: Rc<RefCell<Option<tokio::task::JoinHandle<()>>>>,
@@ -386,6 +464,28 @@ impl AppContext {
         }
     }
 
+    /// The person's "Keep clips for" choice: kept here and published to the other devices.
+    pub fn choose_retention(&self, choice: RetentionDays) {
+        self.update_settings(|s| s.retention = choice);
+        if let Err(err) = self.storage.borrow().choose_keep_for(choice.days()) {
+            eprintln!("yank: could not record the Keep clips for choice: {err}");
+        }
+        self.prune_expired_clips();
+        self.wake_sync();
+    }
+
+    /// Takes the choice another device synced.
+    fn adopt_synced_retention(&self) {
+        let (days, _) = self.storage.borrow().keep_for_state();
+        let Some(choice) = days.and_then(RetentionDays::from_days) else {
+            return;
+        };
+        if self.settings.borrow().retention != choice {
+            self.update_settings(|s| s.retention = choice);
+            self.prune_expired_clips();
+        }
+    }
+
     pub fn prune_expired_clips(&self) {
         let mut pruned_total = 0usize;
         let max_age = self.settings.borrow().retention.max_age_millis();
@@ -449,6 +549,129 @@ impl AppContext {
             .map(SyncSession::account_scope)
     }
 
+    /// What the recovery row shows, as far as the last device list tells.
+    pub fn recovery_summary(&self) -> RecoverySummary {
+        let held = self.server_devices.borrow();
+        let unsaved = self.unsaved_recovery.borrow().is_some();
+        let Some((list, info)) = held.as_ref() else {
+            return RecoverySummary { unsaved, ..RecoverySummary::default() };
+        };
+        RecoverySummary {
+            available: info.rotates_keys(),
+            has_own: list.recovery_data.is_some(),
+            set_at: list.recovery_set_at,
+            unsaved,
+        }
+    }
+
+    /// The recovery key that was made and not yet confirmed saved.
+    pub fn unsaved_recovery_key(&self) -> Option<String> {
+        self.unsaved_recovery.borrow().clone()
+    }
+
+    pub fn note_unsaved_recovery_key(&self, key: &str) {
+        *self.unsaved_recovery.borrow_mut() = Some(key.to_string());
+    }
+
+    /// The person confirmed saving the recovery key: the copy in the keyring is not needed any more.
+    pub fn recovery_key_saved(&self) {
+        *self.unsaved_recovery.borrow_mut() = None;
+        let Some(server) = self.sync_session.borrow().as_ref().map(|session| session.server_address().to_string()) else {
+            return;
+        };
+        self.runtime.spawn(async move {
+            if let Err(err) = secret_store::delete_unsaved_recovery(&server).await {
+                eprintln!("yank: could not clear the saved recovery key: {err}");
+            }
+        });
+    }
+
+    /// Drops the unsaved recovery key when the server holds the recovery data of another key, which another
+    /// device set up first: the key here is useless, so it is never shown for saving.
+    fn drop_unsaved_recovery_of_other_key(&self, list: &ServerDeviceList) {
+        let Some(listed) = list.recovery_data.as_ref() else {
+            return;
+        };
+        let unsaved = self.unsaved_recovery.borrow().clone();
+        if let Some(text) = unsaved
+            && recovery_handle_matches(&text, &listed.handle) == Ok(false)
+        {
+            self.recovery_key_saved();
+        }
+    }
+
+    /// Brings back a recovery key that was made and never confirmed, such as after a crash.
+    fn load_unsaved_recovery(&self) {
+        let Some(server) = self.sync_session.borrow().as_ref().map(|session| session.server_address().to_string()) else {
+            return;
+        };
+        let slot = self.unsaved_recovery.clone();
+        self.run_background(
+            async move { secret_store::load_unsaved_recovery(&server).await },
+            move |loaded| match loaded {
+                Ok(Some(recovery)) => *slot.borrow_mut() = Some(encode_recovery_key(&recovery)),
+                Ok(None) => {}
+                Err(err) => eprintln!("yank: could not read the unsaved recovery key: {err}"),
+            },
+        );
+    }
+
+    /// Makes a recovery key for the account: its first one, or a new one that ends the old one.
+    pub fn make_recovery_key<F: FnOnce(Result<String, String>) + 'static>(&self, replace: bool, on_done: F) {
+        let Some(session) = self.sync_session.borrow().clone() else {
+            on_done(Err(NOT_CONNECTED_MESSAGE.to_string()));
+            return;
+        };
+        self.run_background(
+            async move {
+                let made = if replace {
+                    session.replace_recovery().await
+                } else {
+                    session.establish_recovery().await
+                };
+                made.map(|recovery| encode_recovery_key(&recovery)).map_err(|err| err.to_string())
+            },
+            on_done,
+        );
+    }
+
+    /// The devices the server lists, or `None` before it has been asked or while it cannot be reached.
+    pub fn listed_devices(&self) -> Option<Vec<ListedDevice>> {
+        let held = self.server_devices.borrow();
+        let (list, info) = held.as_ref()?;
+        let rotates_keys = info.rotates_keys();
+        let platforms: HashMap<String, String> = self
+            .active_sync_scope()
+            .and_then(|scope| self.storage.borrow().list_devices(&scope).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|device| (device.name, device.platform))
+            .collect();
+        let mut devices: Vec<ListedDevice> = list
+            .devices
+            .iter()
+            .map(|device| ListedDevice {
+                id: device.id.clone(),
+                name: if device.name.is_empty() { "Device".to_string() } else { device.name.clone() },
+                platform: if device.kind == "browser" {
+                    "web".to_string()
+                } else {
+                    platforms.get(&device.name).cloned().unwrap_or_default()
+                },
+                is_this_device: device.current,
+                last_seen_at: device.seen_at(),
+                can_remove: !device.current && rotates_keys,
+                needs_pair_again: rotates_keys && !device.current && device.wrap_key.is_none(),
+            })
+            .collect();
+        devices.sort_by(|a, b| {
+            b.is_this_device
+                .cmp(&a.is_this_device)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        Some(devices)
+    }
+
     pub fn sync_status_text(&self) -> String {
         self.sync_status.borrow().clone()
     }
@@ -488,7 +711,7 @@ impl AppContext {
         let revoke_session = self.sync_session.borrow().clone();
         let server_ended = matches!(
             self.settings.borrow().sync_stopped.as_str(),
-            "gone" | "moved"
+            ACCOUNT_GONE
         );
 
         if let Some(worker) = self.stop_sync_worker()
@@ -519,7 +742,6 @@ impl AppContext {
             s.pending_account_creation = false;
             s.pending_setup = false;
             s.sync_stopped.clear();
-            s.sync_successor.clear();
         });
         self.finalize_clip_deletions();
         self.runtime.spawn(async move {
@@ -621,6 +843,37 @@ impl AppContext {
         });
     }
 
+    /// Connects with an invite link: keeps the headers and the web client address it names, then creates the
+    /// account with the link's token.
+    pub fn enroll_with_invite<F: FnOnce(Result<(String, SyncPersistence), String>) + 'static>(
+        &self,
+        invite: InviteLink,
+        on_done: F,
+    ) {
+        if let Some(address) = invite.web_client_address.as_deref()
+            && let Err(err) = self.set_web_client_address(address)
+        {
+            on_done(Err(err));
+            return;
+        }
+        let InviteLink {
+            server_address,
+            token,
+            headers,
+            ..
+        } = invite;
+        if headers.is_empty() {
+            self.enroll_account(server_address, token, on_done);
+            return;
+        }
+        let this = self.clone();
+        let server = server_address.clone();
+        self.save_custom_headers(server_address, headers, move |saved| match saved {
+            Ok(_) => this.enroll_account(server, token, on_done),
+            Err(err) => on_done(Err(err)),
+        });
+    }
+
     pub fn enroll_account<F: FnOnce(Result<(String, SyncPersistence), String>) + 'static>(
         &self,
         server_address: String,
@@ -698,7 +951,6 @@ impl AppContext {
                     s.pending_account_creation = true;
                     s.pending_setup = true;
                     s.sync_stopped.clear();
-                    s.sync_successor.clear();
                 });
                 let _ = ack.send(());
                 glib::ControlFlow::Continue
@@ -719,7 +971,6 @@ impl AppContext {
                     s.pending_account_creation = false;
                     s.pending_setup = true;
                     s.sync_stopped.clear();
-                    s.sync_successor.clear();
                 });
                 let _ = ack.send(());
                 glib::ControlFlow::Continue
@@ -739,10 +990,9 @@ impl AppContext {
                     success.persistence.clone(),
                     success.start_worker,
                 );
-                if let Some((kind, successor)) = success.hold {
+                if let Some(kind) = success.hold {
                     this.update_settings(|s| {
                         s.sync_stopped = kind;
-                        s.sync_successor = successor;
                     });
                 }
                 if let Some(text) = success.status {
@@ -776,7 +1026,6 @@ impl AppContext {
                                 s.sync_mode = SyncMode::Off;
                                 s.sync_account_id_hex.clear();
                                 s.sync_stopped.clear();
-                                s.sync_successor.clear();
                             }
                         });
                     }
@@ -821,7 +1070,7 @@ impl AppContext {
                     secret_store::store_seed(
                         session.server_address(),
                         &session.account_id_hex(),
-                        &session.keys.seed,
+                        &session.keys.chain,
                     )
                     .await,
                 ) {
@@ -859,13 +1108,13 @@ impl AppContext {
     }
 
     pub fn join_with_pairing_code<
-        FConf: FnOnce(Result<(String, u64), String>) + 'static,
+        FStep: Fn(Result<JoinStep, String>) + 'static,
         FResult: FnOnce(Result<SyncPersistence, String>) + 'static,
     >(
         &self,
         server_address: String,
         pairing_code: String,
-        on_confirmation: FConf,
+        on_step: FStep,
         on_result: FResult,
     ) {
         if let Some(prev) = self.pairing_join_task.borrow_mut().take() {
@@ -873,17 +1122,26 @@ impl AppContext {
         }
         let device_id = self.settings.borrow().device_id();
         let device_name = self.settings.borrow().device_name.clone();
-        let (conf_tx, mut conf_rx) = tokio::sync::oneshot::channel();
+        let (step_tx, mut step_rx) = tokio::sync::mpsc::unbounded_channel();
         let (done_tx, mut done_rx) = tokio::sync::oneshot::channel();
         let handle = self.runtime.spawn(async move {
-            let req = match SyncSession::start_pairing_join(&server_address, &pairing_code).await {
+            let req = match SyncSession::start_pairing_join(&server_address, &pairing_code, &device_name).await {
                 Ok(r) => r,
                 Err(err) => {
-                    let _ = conf_tx.send(Err(err.to_string()));
+                    let _ = step_tx.send(Err(err.to_string()));
                     return;
                 }
             };
-            let _ = conf_tx.send(Ok((req.confirmation.clone(), req.expires)));
+            let first_step = if is_pairing2(req.capability) {
+                JoinStep::Waiting { expires: req.expires }
+            } else {
+                JoinStep::Type {
+                    code: req.confirmation.clone(),
+                    expires: req.expires,
+                }
+            };
+            let _ = step_tx.send(Ok(first_step));
+            let mut digits_shown = false;
 
             loop {
                 if now_unix_seconds() >= req.expires {
@@ -894,17 +1152,17 @@ impl AppContext {
                 }
                 tokio::time::sleep(Duration::from_secs(PAIRING_POLL_INTERVAL_SECONDS)).await;
                 match SyncSession::poll_pairing_join(&req, device_id, device_name.clone()).await {
-                    Ok(Some(session)) => {
+                    Ok(PairingJoin::Joined(session)) => {
                         match persistence_of_stored_seed(
                             secret_store::store_seed(
                                 session.server_address(),
                                 &session.account_id_hex(),
-                                &session.keys.seed,
+                                &session.keys.chain,
                             )
                             .await,
                         ) {
                             Ok(persistence) => {
-                                let _ = done_tx.send(Ok((session, persistence)));
+                                let _ = done_tx.send(Ok((*session, persistence)));
                             }
                             Err(err) => {
                                 let _ = done_tx.send(Err(err));
@@ -912,7 +1170,16 @@ impl AppContext {
                         }
                         return;
                     }
-                    Ok(None) => {}
+                    Ok(PairingJoin::Check(digits)) => {
+                        if !digits_shown {
+                            digits_shown = true;
+                            let _ = step_tx.send(Ok(JoinStep::Compare {
+                                digits,
+                                expires: req.expires,
+                            }));
+                        }
+                    }
+                    Ok(PairingJoin::Waiting) => {}
                     Err(SyncError::Api(api)) if !api.is_fatal_sync() => {}
                     Err(SyncError::Api(
                         crate::sync::client::SyncApiError::Http(_)
@@ -927,16 +1194,16 @@ impl AppContext {
         });
         *self.pairing_join_task.borrow_mut() = Some(handle);
 
-        let mut conf_cb = Some(on_confirmation);
-        glib::timeout_add_local(Duration::from_millis(50), move || match conf_rx.try_recv() {
-            Ok(res) => {
-                if let Some(cb) = conf_cb.take() {
-                    cb(res);
+        glib::timeout_add_local(Duration::from_millis(50), move || loop {
+            match step_rx.try_recv() {
+                Ok(step) => on_step(step),
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {
+                    return glib::ControlFlow::Continue;
                 }
-                glib::ControlFlow::Break
+                Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                    return glib::ControlFlow::Break;
+                }
             }
-            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => glib::ControlFlow::Continue,
-            Err(_) => glib::ControlFlow::Break,
         });
 
         let this = self.clone();
@@ -962,21 +1229,146 @@ impl AppContext {
         });
     }
 
-    pub fn start_add_device_offer(&self) -> Result<PairingOffer, String> {
-        let guard = self.sync_session.borrow();
-        let session = guard
-            .as_ref()
-            .ok_or_else(|| "Connect to a sync server first".to_string())?;
-        session
-            .create_add_device_offer()
-            .map_err(|err| err.to_string())
+    /// Runs `task` on the runtime and hands its result to `on_done` on the interface thread.
+    fn run_background<T, Fut, F>(&self, task: Fut, on_done: F)
+    where
+        T: Send + 'static,
+        Fut: Future<Output = T> + Send + 'static,
+        F: FnOnce(T) + 'static,
+    {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.runtime.spawn(async move {
+            let _ = tx.send(task.await);
+        });
+        glib::spawn_future_local(async move {
+            if let Ok(value) = rx.await {
+                on_done(value);
+            }
+        });
     }
 
-    /// Approves a pairing request and watches for the new device's verified device record carrying the request hash.
+    /// Makes the code this device offers. A server that has pairing 2 gets a code that needs nothing typed.
+    pub fn start_add_device_offer<F: FnOnce(Result<PairingOffer, String>) + 'static>(&self, on_done: F) {
+        let Some(mut session) = self.sync_session.borrow().clone() else {
+            on_done(Err(NOT_CONNECTED_MESSAGE.to_string()));
+            return;
+        };
+        self.run_background(
+            async move {
+                if let Err(err) = session.refresh_server_info().await {
+                    eprintln!("yank: could not read the server's features: {err}");
+                }
+                session.create_add_device_offer().map_err(|err| err.to_string())
+            },
+            on_done,
+        );
+    }
+
+    /// The offer for the code a new device shows, from the link the person pasted. It needs no network.
+    pub fn scanned_offer(&self, link: &PairingLink) -> Result<PairingOffer, String> {
+        let Some(session) = self.sync_session.borrow().clone() else {
+            return Err(NOT_CONNECTED_MESSAGE.to_string());
+        };
+        session.create_scanned_offer(link).map_err(|err| err.to_string())
+    }
+
+    /// The devices that have answered this offer's code, each once.
+    pub fn poll_pairing_hellos<F: FnOnce(Result<Vec<PairingHello>, String>) + 'static>(
+        &self,
+        offer: PairingOffer,
+        on_done: F,
+    ) {
+        let Some(session) = self.sync_session.borrow().clone() else {
+            on_done(Err(NOT_CONNECTED_MESSAGE.to_string()));
+            return;
+        };
+        self.run_background(
+            async move { session.poll_pairing_hellos(&offer).await.map_err(|err| err.to_string()) },
+            on_done,
+        );
+    }
+
+    /// Answers the device the person picked and returns the six digits to compare with the ones it shows.
+    pub fn show_pairing_check<F: FnOnce(Result<String, String>) + 'static>(
+        &self,
+        offer: PairingOffer,
+        hello: PairingHello,
+        on_done: F,
+    ) {
+        let Some(session) = self.sync_session.borrow().clone() else {
+            on_done(Err(NOT_CONNECTED_MESSAGE.to_string()));
+            return;
+        };
+        self.run_background(
+            async move {
+                session
+                    .show_pairing_check(&offer, &hello)
+                    .await
+                    .map_err(|err| err.to_string())
+            },
+            on_done,
+        );
+    }
+
+    /// What removing this device will do, as far as the last device list tells.
+    pub fn removal_preview(&self, device_id: &str) -> RemovalPreview {
+        let held = self.server_devices.borrow();
+        let Some((list, _)) = held.as_ref() else {
+            return RemovalPreview::default();
+        };
+        RemovalPreview {
+            makes_recovery_key: list.recovery_data.is_none(),
+            must_pair_again: list
+                .devices
+                .iter()
+                .filter(|device| !device.current && device.id != device_id && device.wrap_key.is_none())
+                .map(|device| device.name.clone())
+                .collect(),
+        }
+    }
+
+    /// Removes a device by changing the account key, then restarts sync on the new key.
+    pub fn remove_device<F: FnOnce(RemovalNotice) + 'static>(&self, device_id: String, on_done: F) {
+        let Some(mut session) = self.sync_session.borrow().clone() else {
+            on_done(RemovalNotice {
+                recovery_key: None,
+                result: Err(NOT_CONNECTED_MESSAGE.to_string()),
+            });
+            return;
+        };
+        let persistence = self
+            .sync_persistence
+            .borrow()
+            .clone()
+            .unwrap_or(SyncPersistence::Durable);
+        let this = self.clone();
+        // The sync worker holds the old key, so it stops until the removal is settled and restarts on the key
+        // that is then current.
+        drop(self.stop_sync_worker());
+        self.run_background(
+            async move {
+                if let Err(err) = session.refresh_server_info().await {
+                    eprintln!("yank: could not read the server's features: {err}");
+                }
+                let outcome = session.remove_device(&device_id).await;
+                (session, outcome)
+            },
+            move |(session, outcome)| {
+                let result = outcome.result.map_err(|err| err.to_string());
+                this.install_sync_session(session, persistence);
+                on_done(RemovalNotice {
+                    recovery_key: outcome.recovery_key,
+                    result,
+                });
+            },
+        );
+    }
+
+    /// Approves the new device and watches for its verified device record carrying the request hash.
     pub fn approve_add_device<F: Fn(AddDeviceProgress) + 'static>(
         &self,
         offer: PairingOffer,
-        confirmation: String,
+        approval: PairingApproval,
         on_progress: F,
     ) -> Option<tokio::task::AbortHandle> {
         let Some(session) = self.sync_session.borrow().clone() else {
@@ -988,10 +1380,16 @@ impl AppContext {
         let db_path = database_path();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let handle = self.runtime.spawn(async move {
-            let req_hash = match session
-                .approve_pairing_confirmation(&offer, &confirmation, &db_path)
-                .await
-            {
+            let approved = match &approval {
+                PairingApproval::Typed(confirmation) => session
+                    .approve_pairing_confirmation(&offer, confirmation, &db_path)
+                    .await,
+                PairingApproval::Hello(hello) => session
+                    .approve_pairing_hello(&offer, hello, &db_path)
+                    .await
+                    .map(|()| Some(hello.request_hash)),
+            };
+            let req_hash = match approved {
                 Ok(Some(hash)) => hash,
                 Ok(None) => {
                     let _ = tx.send(AddDeviceProgress::NoMatchYet);
@@ -1171,12 +1569,12 @@ impl AppContext {
             s.pending_setup = pending_setup;
             if start_worker {
                 s.sync_stopped.clear();
-                s.sync_successor.clear();
             }
         });
 
         *self.sync_session.borrow_mut() = Some(session.clone());
         *self.sync_persistence.borrow_mut() = Some(persistence.clone());
+        self.load_unsaved_recovery();
         if !start_worker {
             return;
         }
@@ -1379,13 +1777,9 @@ fn persistence_of_stored_seed(
     }
 }
 
-fn held_status_text(stopped: &str, successor: &str) -> Option<String> {
+fn held_status_text(stopped: &str) -> Option<String> {
     match stopped {
-        "gone" => Some("This account is gone. Pair again to continue.".to_string()),
-        "moved" if successor.is_empty() => {
-            Some("This account moved. Pair again to continue.".to_string())
-        }
-        "moved" => Some(format!("account moved to {successor} — pair this device again")),
+        ACCOUNT_GONE => Some("This account is gone. Pair again to continue.".to_string()),
         _ => None,
     }
 }
@@ -1396,12 +1790,7 @@ fn pass_outcome(err: &SyncError) -> Option<PassOutcome> {
     };
     if api.stops_account() {
         return Some(PassOutcome::Retired {
-            kind: if api.is_account_gone() {
-                "gone".to_string()
-            } else {
-                "moved".to_string()
-            },
-            successor: api.moved_successor().unwrap_or_default(),
+            kind: ACCOUNT_GONE.to_string(),
             text: err.to_string(),
         });
     }
@@ -1420,16 +1809,11 @@ fn report_pass_end(
     err: &SyncError,
 ) -> PassAction {
     match pass_outcome(err) {
-        Some(PassOutcome::Retired {
-            kind,
-            successor,
-            text,
-        }) => {
+        Some(PassOutcome::Retired { kind, text }) => {
             let _ = tx.send(SyncUiMessage::AccountHeld {
                 generation,
                 text,
                 kind,
-                successor,
             });
             PassAction::Return
         }
@@ -1439,6 +1823,21 @@ fn report_pass_end(
         }
         Some(PassOutcome::Pause) => PassAction::Pause,
         None => PassAction::Continue,
+    }
+}
+
+/// The recovery key shown for a new account: its own, kept on the server as recovery data, or the first key
+/// of the account when the server cannot keep one.
+async fn new_account_recovery_key(session: &SyncSession) -> String {
+    if !session.server_info.rotates_keys() {
+        return session.recovery_key();
+    }
+    match session.establish_recovery().await {
+        Ok(recovery) => encode_recovery_key(&recovery),
+        Err(err) => {
+            eprintln!("yank: could not set up a separate recovery key: {err}");
+            session.recovery_key()
+        }
     }
 }
 
@@ -1475,7 +1874,7 @@ async fn run_enroll(
             }
         }
     } else {
-        random_bytes::<SEED_SIZE>()
+        random_bytes::<SEED_SIZE>().to_vec()
     };
     let keys = match derive_account_keys(&seed) {
         Ok(keys) => keys,
@@ -1534,7 +1933,7 @@ async fn run_enroll(
         &enrol_token,
         device_id,
         device_name,
-        seed,
+        &seed,
     )
     .await
     {
@@ -1561,24 +1960,20 @@ async fn run_enroll(
     {
         return;
     }
-    let recovery = session.recovery_key();
+    let recovery = new_account_recovery_key(&session).await;
     if !session.pending_setup {
         match session.complete_account_setup().await {
             Ok(()) => {}
             Err(err) => {
                 session.pending_setup = true;
                 match pass_outcome(&err) {
-                    Some(PassOutcome::Retired {
-                        kind,
-                        successor,
-                        text,
-                    }) => {
+                    Some(PassOutcome::Retired { kind, text }) => {
                         let _ = tx.send(EnrollNote::Done(Ok(EnrollSuccess {
                             session,
                             recovery,
                             persistence,
                             start_worker: false,
-                            hold: Some((kind, successor)),
+                            hold: Some(kind),
                             status: Some(text),
                         })));
                         return;
@@ -1625,6 +2020,7 @@ async fn run_sync_worker(
     let mut inbox_key_registered = false;
     let mut inbox_key_retry_at: Option<Instant> = None;
     let mut inbox_key_failure_logged = false;
+    let mut key_chain_check_at: Option<Instant> = None;
 
     loop {
         if active_gen.load(Ordering::SeqCst) != my_gen {
@@ -1674,6 +2070,31 @@ async fn run_sync_worker(
                     }
                     inbox_key_retry_at =
                         Some(Instant::now() + Duration::from_secs(SYNC_POLL_WAIT_SECONDS));
+                }
+            }
+        }
+
+        if key_chain_check_at.is_none_or(|at| Instant::now() >= at) {
+            key_chain_check_at = Some(Instant::now() + Duration::from_secs(KEY_CHAIN_CHECK_SECONDS));
+            match session.maintain_key_chain().await {
+                Ok(true) => {
+                    let _ = tx.send(SyncUiMessage::KeysChanged {
+                        generation: my_gen,
+                        chain: session.keys.chain.clone(),
+                    });
+                }
+                Ok(false) => {}
+                Err(err) => {
+                    if report_pass_end(&tx, my_gen, &err) == PassAction::Return {
+                        return;
+                    }
+                    eprintln!("yank: account key check did not finish: {err}");
+                    if let SyncError::KeyChain(message) = err {
+                        let _ = tx.send(SyncUiMessage::Error {
+                            generation: my_gen,
+                            message: message.to_string(),
+                        });
+                    }
                 }
             }
         }
@@ -1746,6 +2167,18 @@ async fn run_sync_worker(
                         Ok((u, d)) => {
                             total_updated += u;
                             total_deleted += d;
+                            if let Some(remote) = &outcome.retention
+                                && let Err(err) = Storage::open(&db_path).and_then(|store| {
+                                    store.store_remote_keep_for(
+                                        &scope,
+                                        &remote.json,
+                                        remote.position,
+                                        remote.days.map(|days| (days, remote.updated_at)),
+                                    )
+                                })
+                            {
+                                eprintln!("yank: could not store the synced Keep clips for choice: {err}");
+                            }
                         }
                         Err(err) => {
                             eprintln!("yank: failed to commit pulled sync batch: {err}");
@@ -1915,6 +2348,16 @@ async fn run_sync_worker(
             }
         }
 
+        if !halt && let Err(err) = session.upload_settings(&db_path).await {
+            upload_errors += 1;
+            eprintln!("yank: settings upload deferred: {err}");
+            match report_pass_end(&tx, my_gen, &err) {
+                PassAction::Return => return,
+                PassAction::Pause => halt = true,
+                PassAction::Continue => {}
+            }
+        }
+
         if active_gen.load(Ordering::SeqCst) != my_gen {
             return;
         }
@@ -1932,6 +2375,17 @@ async fn run_sync_worker(
             .map(|s| s.count_sync_retries(&scope))
             .unwrap_or(0);
         let pending_issues = retry_count + inbox_issues + upload_errors;
+
+        match session.list_devices().await {
+            Ok(list) => {
+                let _ = tx.send(SyncUiMessage::Devices {
+                    generation: my_gen,
+                    list,
+                    info: session.server_info.clone(),
+                });
+            }
+            Err(err) => eprintln!("yank: could not read the device list: {err}"),
+        }
 
         let _ = tx.send(SyncUiMessage::PassCompleted {
             generation: my_gen,
@@ -2020,6 +2474,9 @@ pub fn run_application() -> glib::ExitCode {
                 return;
             }
         };
+        if let Err(err) = storage.borrow().migrate_pinned_clips() {
+            eprintln!("yank: could not move pinned clips into Saved: {err}");
+        }
 
         let runtime = Arc::new(
             tokio::runtime::Builder::new_multi_thread()
@@ -2046,6 +2503,8 @@ pub fn run_application() -> glib::ExitCode {
             sync_session: Rc::new(RefCell::new(None)),
             sync_persistence: Rc::new(RefCell::new(None)),
             sync_status: Rc::new(RefCell::new("Off".to_string())),
+            server_devices: Rc::new(RefCell::new(None)),
+            unsaved_recovery: Rc::new(RefCell::new(None)),
             sync_generation: Arc::new(AtomicU64::new(0)),
             sync_worker: Rc::new(RefCell::new(None)),
             pairing_join_task: Rc::new(RefCell::new(None)),
@@ -2108,11 +2567,11 @@ pub fn run_application() -> glib::ExitCode {
                 let dev_id = s.device_id();
                 let dev_name = s.device_name;
                 let pending_setup = s.pending_setup;
-                let start_worker = held_status_text(&s.sync_stopped, &s.sync_successor).is_none();
-                let held_text = held_status_text(&s.sync_stopped, &s.sync_successor);
+                let start_worker = held_status_text(&s.sync_stopped).is_none();
+                let held_text = held_status_text(&s.sync_stopped);
                 glib::timeout_add_local(Duration::from_millis(80), move || match seed_rx.try_recv() {
                     Ok(Ok(Some(seed))) => {
-                        match SyncSession::from_seed(&norm_addr, seed, dev_id, dev_name.clone()) {
+                        match SyncSession::from_chain(&norm_addr, &seed, dev_id, dev_name.clone()) {
                             Ok(mut session) if session.account_id_hex() == expected_account => {
                                 session.pending_setup = pending_setup;
                                 if start_worker {
@@ -2208,6 +2667,7 @@ pub fn run_application() -> glib::ExitCode {
                             }
                             *ctx_s.sync_status.borrow_mut() =
                                 ctx_s.format_synced_status(pending_issues);
+                            ctx_s.adopt_synced_retention();
                             if updated > 0 || deleted > 0 || inbox > 0 || snippets_changed {
                                 ctx_s.schedule_next_prune();
                                 ctx_s.refresh_clip_history();
@@ -2234,6 +2694,27 @@ pub fn run_application() -> glib::ExitCode {
                             }
                             *ctx_s.sync_status.borrow_mut() = text;
                         }
+                        SyncUiMessage::Devices {
+                            generation,
+                            list,
+                            info,
+                        } => {
+                            if generation != current_gen || !ctx_s.has_active_sync() {
+                                continue;
+                            }
+                            ctx_s.drop_unsaved_recovery_of_other_key(&list);
+                            *ctx_s.server_devices.borrow_mut() = Some((list, info));
+                        }
+                        SyncUiMessage::KeysChanged { generation, chain } => {
+                            if generation != current_gen || !ctx_s.has_active_sync() {
+                                continue;
+                            }
+                            if let Some(session) = ctx_s.sync_session.borrow_mut().as_mut()
+                                && let Err(err) = session.adopt_chain(&chain)
+                            {
+                                eprintln!("yank: could not take the new account key: {err}");
+                            }
+                        }
                         SyncUiMessage::ShareCreated { generation, link } => {
                             if generation != current_gen {
                                 continue;
@@ -2258,14 +2739,12 @@ pub fn run_application() -> glib::ExitCode {
                             generation,
                             text,
                             kind,
-                            successor,
                         } => {
                             if generation != current_gen || !ctx_s.has_active_sync() {
                                 continue;
                             }
                             ctx_s.update_settings(|s| {
                                 s.sync_stopped = kind;
-                                s.sync_successor = successor;
                             });
                             *ctx_s.sync_status.borrow_mut() = text;
                         }

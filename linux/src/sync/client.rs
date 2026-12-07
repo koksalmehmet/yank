@@ -2,10 +2,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use crate::sync::crypto::{
-    AccountKeys, CryptoError, DeviceSigningKey, ID_SIZE, KEY_SIZE, authority_proof, dpop_proof,
-    normalize_server_address,
+    AccountKeys, CryptoError, DEVICE_LABEL_MAX_BYTES, DeviceSigningKey, ID_SIZE, KEY_SIZE,
+    authority_proof, dpop_proof, normalize_server_address,
 };
-use crate::sync::models::{ChangePage, InboxPage, RecordIndexPage, RemoteRecord, ServerInfo};
+use crate::sync::models::{
+    ApproveDeviceBody, ChangePage, InboxPage, RecordIndexPage, RecoveryBody, RecoveryFetchBody,
+    RemoteRecord, RotateBody, ServerDeviceList, ServerInfo, ServerRecoveryBlob, ServerSelfWrap,
+    WrapKeyBody,
+};
 use crate::sync::secret_store::{self, SecretStoreError, StoredGrant};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
@@ -25,8 +29,10 @@ const CONNECT_TIMEOUT_SECONDS: u64 = 10;
 const REFRESH_WINDOW_SECONDS: u64 = 30;
 const MAX_RETRY_AFTER_SECONDS: u64 = 60;
 const MAX_EXPIRES_IN_SECONDS: i64 = 86_400;
-const DEVICE_LABEL_MAX_BYTES: usize = 64;
 const FORM_CONTENT_TYPE: &str = "application/x-www-form-urlencoded";
+const DEVICE_NOT_APPROVED_CODE: &str = "device-not-approved";
+const CONFLICT_STATUS: u16 = 409;
+const RECOVERY_FLAG: &str = "1";
 const AUTHORITY_GRANT: &str = "urn:yank:params:oauth:grant-type:authority";
 
 #[derive(Debug, Clone)]
@@ -37,7 +43,6 @@ pub enum SyncApiError {
         status: u16,
         code: String,
         conflict_record: Option<Box<RemoteRecord>>,
-        successor: Option<String>,
     },
     Decode(String),
     Unreachable,
@@ -53,7 +58,7 @@ impl SyncApiError {
             Self::OidcRequired | Self::AccountGone => true,
             Self::Accepted(err) => err.is_record_write_refused(),
             Self::Status {
-                status: 400 | 401 | 403 | 404 | 409 | 410 | 412 | 413 | 423 | 429,
+                status: 400 | 401 | 403 | 404 | 409 | 412 | 413 | 429,
                 ..
             } => true,
             _ => false,
@@ -78,7 +83,7 @@ impl SyncApiError {
                 true
             }
             Self::Status {
-                status: 401 | 410 | 423 | 429 | 500..=599,
+                status: 401 | 429 | 500..=599,
                 ..
             } => true,
             _ => false,
@@ -89,7 +94,6 @@ impl SyncApiError {
         match self {
             Self::AccountGone => true,
             Self::Accepted(err) => err.stops_account(),
-            Self::Status { status: 410, .. } => true,
             _ => false,
         }
     }
@@ -119,16 +123,6 @@ impl SyncApiError {
         }
     }
 
-    pub fn moved_successor(&self) -> Option<String> {
-        match self {
-            Self::Status { status: 410, successor, .. } => {
-                successor.clone().filter(|next| !next.is_empty())
-            }
-            Self::Accepted(err) => err.moved_successor(),
-            _ => None,
-        }
-    }
-
     pub fn is_invalid_grant(&self) -> bool {
         match self {
             Self::Status { status: 400, code, .. } if code == "invalid_grant" => true,
@@ -143,12 +137,13 @@ impl fmt::Display for SyncApiError {
         match self {
             Self::InvalidAddress(err) => write!(f, "{err}"),
             Self::Http(err) => write!(f, "network error: {}", err.as_ref()),
-            Self::Status {
-                status: 410,
-                successor: Some(next),
-                ..
-            } => write!(f, "account moved to {next} — pair this device again"),
-            Self::Status { status, code, .. } => write!(f, "server returned {status} ({code})"),
+            Self::Status { status: 403, code, .. } if code == DEVICE_NOT_APPROVED_CODE => {
+                f.write_str("This computer isn't approved yet. Approve it on a device you already use.")
+            }
+            Self::Status { status, code, .. } => match key_change_message(*status, code) {
+                Some(message) => f.write_str(message),
+                None => write!(f, "server returned {status} ({code})"),
+            },
             Self::Decode(msg) => write!(f, "invalid server response: {msg}"),
             Self::Unreachable => f.write_str("could not reach server"),
             Self::HeadersUnavailable(msg) => write!(f, "{msg}"),
@@ -160,6 +155,21 @@ impl fmt::Display for SyncApiError {
 }
 
 impl std::error::Error for SyncApiError {}
+
+/// What a person is told when the server refuses a change of the account key.
+fn key_change_message(status: u16, code: &str) -> Option<&'static str> {
+    if status != CONFLICT_STATUS {
+        return None;
+    }
+    match code {
+        "current-device" => Some("This device cannot remove itself."),
+        "epoch-mismatch" => Some("The account key changed meanwhile. Wait for sync to finish and try again."),
+        "devices-mismatch" => Some("A device joined or left meanwhile. Try again."),
+        "recovery-required" => Some("This account needs a recovery key first."),
+        "exists" => Some("This account already has a recovery key."),
+        _ => None,
+    }
+}
 
 impl From<reqwest::Error> for SyncApiError {
     fn from(value: reqwest::Error) -> Self {
@@ -173,8 +183,6 @@ struct ErrorEnvelope {
     error: String,
     #[serde(default)]
     record: Option<RemoteRecord>,
-    #[serde(default)]
-    successor: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -227,6 +235,7 @@ enum FlightJoin {
 enum GrantWork {
     Renew,
     SignIn,
+    Recover,
 }
 
 struct FinishFlight {
@@ -390,6 +399,14 @@ impl SyncClient {
             .map(|_| ())
     }
 
+    /// Signs in with the recovery proof. `keys` carries the recovery authority key in place of the account's own.
+    pub async fn sign_in_with_recovery(&self, keys: &AccountKeys) -> Result<(), SyncApiError> {
+        let generation = secret_store::grant_generation();
+        self.shared_grant(keys, generation, GrantWork::Recover, None)
+            .await
+            .map(|_| ())
+    }
+
     pub async fn get_record(
         &self,
         keys: &AccountKeys,
@@ -484,6 +501,106 @@ impl SyncClient {
             )
             .await?;
         parse_json(&raw)
+    }
+
+    pub async fn list_devices(&self, keys: &AccountKeys) -> Result<ServerDeviceList, SyncApiError> {
+        let raw = self
+            .account_request(Method::GET, keys, "/v1/devices", None, Vec::new(), None)
+            .await?;
+        parse_json(&raw)
+    }
+
+    /// Registers this device's wrap key, so a later key change can be sealed to it.
+    pub async fn set_wrap_key(
+        &self,
+        keys: &AccountKeys,
+        body: &WrapKeyBody,
+    ) -> Result<(), SyncApiError> {
+        self.send_json(Method::POST, keys, "/v1/devices/wrap-key", body).await
+    }
+
+    /// Approves a device that has just paired, with the wrap key and mac that the hello carried.
+    pub async fn approve_device(
+        &self,
+        keys: &AccountKeys,
+        body: &ApproveDeviceBody,
+    ) -> Result<(), SyncApiError> {
+        self.send_json(Method::POST, keys, "/v1/devices/approve", body).await
+    }
+
+    /// Stores the first recovery data of an account that has none. The account is gated from then on.
+    pub async fn set_recovery(&self, keys: &AccountKeys, body: &RecoveryBody) -> Result<(), SyncApiError> {
+        self.send_json(Method::POST, keys, "/v1/recovery", body).await
+    }
+
+    /// Replaces the recovery data of an account that has some, so the old recovery key stops working.
+    pub async fn replace_recovery(&self, keys: &AccountKeys, body: &RecoveryBody) -> Result<(), SyncApiError> {
+        self.send_json(Method::POST, keys, "/v1/recovery/replace", body).await
+    }
+
+    /// Switches the account to its next key in one step. A refused request changes nothing.
+    pub async fn rotate_account(&self, keys: &AccountKeys, body: &RotateBody) -> Result<(), SyncApiError> {
+        self.send_json(Method::POST, keys, "/v1/account/rotate", body).await
+    }
+
+    /// The key chain sealed under a recovery handle, or None when the server knows no such handle. Needs no sign-in.
+    pub async fn fetch_recovery_blob(&self, handle: &str) -> Result<Option<ServerRecoveryBlob>, SyncApiError> {
+        let body = serde_json::to_vec(&RecoveryFetchBody {
+            handle: handle.to_string(),
+        })
+        .map_err(|err| SyncApiError::Decode(err.to_string()))?;
+        let raw = self
+            .execute(
+                Method::POST,
+                "/v1/recovery/fetch",
+                None,
+                vec![("Content-Type", "application/json".to_string())],
+                Some(body),
+            )
+            .await?;
+        if raw.status == 404 && !is_html_response(&raw) {
+            return Ok(None);
+        }
+        parse_json(&raw).map(Some)
+    }
+
+    /// The new key chain a rotation sealed for this device, or None when none is waiting.
+    pub async fn fetch_self_wrap(&self, keys: &AccountKeys) -> Result<Option<ServerSelfWrap>, SyncApiError> {
+        let raw = self
+            .account_request(Method::GET, keys, "/v1/devices/self/wrap", None, Vec::new(), None)
+            .await?;
+        if raw.status == 404 && !is_html_response(&raw) {
+            return Ok(None);
+        }
+        parse_json(&raw).map(Some)
+    }
+
+    pub async fn acknowledge_self_wrap(&self, keys: &AccountKeys) -> Result<(), SyncApiError> {
+        let raw = self
+            .account_request(Method::DELETE, keys, "/v1/devices/self/wrap", None, Vec::new(), None)
+            .await?;
+        ensure_success(&raw)
+    }
+
+    async fn send_json(
+        &self,
+        method: Method,
+        keys: &AccountKeys,
+        path: &str,
+        payload: &impl serde::Serialize,
+    ) -> Result<(), SyncApiError> {
+        let body = serde_json::to_vec(payload).map_err(|err| SyncApiError::Decode(err.to_string()))?;
+        let raw = self
+            .account_request(
+                method,
+                keys,
+                path,
+                None,
+                vec![("Content-Type", "application/json".to_string())],
+                Some(body),
+            )
+            .await?;
+        ensure_success(&raw)
     }
 
     pub async fn put_file(
@@ -818,6 +935,10 @@ impl SyncClient {
                 let name = self.remembered_label()?;
                 self.sign_in_replacing(keys, &name, false, generation).await
             }
+            GrantWork::Recover => {
+                let name = self.remembered_label()?;
+                self.sign_in_once(keys, &name, generation, true).await
+            }
         }
     }
 
@@ -949,7 +1070,6 @@ impl SyncClient {
                 .await
             {
                 Ok(saved) => return Ok(saved),
-                Err(err) if is_moved(&err) => return Err(err),
                 Err(err) if err.is_invalid_grant() => {
                     let generation = match secret_store::delete_grant_if_current(
                         &keys.account_header(),
@@ -1017,10 +1137,10 @@ impl SyncClient {
         generation: u64,
     ) -> Result<StoredGrant, SyncApiError> {
         let label = device_label(name);
-        match self.sign_in_once(keys, &label, generation).await {
+        match self.sign_in_once(keys, &label, generation, false).await {
             Ok(grant) => Ok(grant),
             Err(err) if !err.is_invalid_grant() => Err(err),
-            Err(_) => match self.sign_in_once(keys, &label, generation).await {
+            Err(_) => match self.sign_in_once(keys, &label, generation, false).await {
                 Ok(grant) => Ok(grant),
                 Err(err) if account_gone && err.is_invalid_grant() => Err(SyncApiError::AccountGone),
                 Err(err) => Err(err),
@@ -1028,11 +1148,14 @@ impl SyncClient {
         }
     }
 
+    /// Signs in once. With `recovery`, `keys.authority_key` is the recovery authority key and the server admits
+    /// this device's key at once.
     async fn sign_in_once(
         &self,
         keys: &AccountKeys,
         name: &str,
         generation: u64,
+        recovery: bool,
     ) -> Result<StoredGrant, SyncApiError> {
         let account = keys.account_header();
         let challenge_body = form_body(&[("account", account.as_str())]);
@@ -1063,13 +1186,17 @@ impl SyncClient {
         )
         .map_err(crypto_err)?;
         let proof_text = URL_SAFE_NO_PAD.encode(proof);
-        let token_body = form_body(&[
+        let mut fields = vec![
             ("grant_type", AUTHORITY_GRANT),
             ("challenge_id", parsed.challenge_id.as_str()),
             ("proof", proof_text.as_str()),
             ("name", name),
             ("kind", "app"),
-        ]);
+        ];
+        if recovery {
+            fields.push(("recovery", RECOVERY_FLAG));
+        }
+        let token_body = form_body(&fields);
         let token = self
             .nonce_exchange(Method::POST, "/v1/oauth/token", &token_body, None)
             .await?;
@@ -1216,8 +1343,13 @@ impl SyncClient {
     }
 
     async fn thumbprint_hex(&self) -> Result<String, SyncApiError> {
+        Ok(hex::encode(self.device_thumbprint().await?))
+    }
+
+    /// The SHA-256 thumbprint of this device's DPoP key, which the server names the device by.
+    pub async fn device_thumbprint(&self) -> Result<[u8; KEY_SIZE], SyncApiError> {
         let key = self.device_key().await?;
-        Ok(hex::encode(key.thumbprint().map_err(crypto_err)?))
+        key.thumbprint().map_err(crypto_err)
     }
 
     fn remembered_label(&self) -> Result<String, SyncApiError> {
@@ -1355,7 +1487,7 @@ fn is_yank_auth_error(raw: &RawResponse, code: &str) -> bool {
     }
     match raw.status {
         401 => matches!(code, "unauthorized" | "invalid_dpop_proof" | "oidc-required"),
-        403 => code == "forbidden",
+        403 => code == "forbidden" || code == DEVICE_NOT_APPROVED_CODE,
         _ => false,
     }
 }
@@ -1410,7 +1542,6 @@ fn error_from_raw(raw: &RawResponse) -> SyncApiError {
         status: raw.status,
         code: parsed.error,
         conflict_record: parsed.record.map(Box::new),
-        successor: parsed.successor,
     }
 }
 
@@ -1419,7 +1550,6 @@ fn parsed_error(raw: &RawResponse) -> ErrorEnvelope {
     let mut parsed = serde_json::from_str::<ErrorEnvelope>(&text).unwrap_or(ErrorEnvelope {
         error: String::new(),
         record: None,
-        successor: None,
     });
     if parsed.error.is_empty() {
         parsed.error = "unknown".to_string();
@@ -1433,10 +1563,6 @@ fn is_use_nonce(raw: &RawResponse) -> bool {
 
 fn is_invalid_dpop(err: &SyncApiError) -> bool {
     matches!(err, SyncApiError::Status { status: 401, code, .. } if code == "invalid_dpop_proof")
-}
-
-fn is_moved(err: &SyncApiError) -> bool {
-    matches!(err, SyncApiError::Status { status: 410, .. })
 }
 
 async fn await_shared_grant(
@@ -1485,7 +1611,8 @@ fn valid_device_name(name: &str) -> bool {
         && name.chars().all(|ch| ch >= ' ' && ch != '\u{7f}')
 }
 
-fn device_label(raw: &str) -> String {
+/// The name this device goes by on the server: printable, at most 64 bytes.
+pub fn device_label(raw: &str) -> String {
     let cleaned: String = raw
         .trim()
         .chars()

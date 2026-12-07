@@ -41,7 +41,38 @@ public sealed class OidcRequiredException : SyncException
     }
 }
 
-public sealed record ServerInfo(IReadOnlyList<int> Versions, long MaxRecordBytes, long MaxFileBytes, int MaxWaitSeconds, bool Push);
+public sealed record ServerInfo(IReadOnlyList<int> Versions, long MaxRecordBytes, long MaxFileBytes, int MaxWaitSeconds, bool Push, IReadOnlyList<string> Features)
+{
+    private const string KeyRotationFeature = "key-rotation";
+    private const string PairingTwoFeature = "pairing-2";
+    private const string DevicesFeature = "devices";
+
+    /// <summary>A server without this feature never rotates the account key, so devices cannot be removed one by one.</summary>
+    public bool RotatesKeys => Features.Contains(KeyRotationFeature);
+
+    /// <summary>A server without this feature only knows the older pairing with a typed confirmation.</summary>
+    public bool PairsWithoutTyping => Features.Contains(PairingTwoFeature);
+
+    public bool ListsDevices => Features.Contains(DevicesFeature);
+}
+
+/// <summary>A device signed in to the account on the server. The wrap key and its mac let a later key change reach the device.</summary>
+public sealed record ServerDevice(
+    string Id,
+    string Name,
+    string Kind,
+    bool Current,
+    string? RequestHash,
+    string? Thumbprint,
+    string? WrapKey,
+    string? Mac,
+    bool WrapPending,
+    long LastSeenAt);
+
+/// <summary>The public recovery data of an account (unpadded base64url), which a rotating device checks against its mac.</summary>
+public sealed record ServerRecoveryData(string Handle, string Key, string SealKey, string Mac);
+
+public sealed record ServerDeviceList(bool Gated, int Epoch, bool Recovery, ServerRecoveryData? RecoveryData, IReadOnlyList<ServerDevice> Devices);
 
 public sealed record StoredRecord(string Collection, string Id, ulong Position, byte[] Salt, byte[] Ciphertext);
 
@@ -59,7 +90,7 @@ public sealed record InboxPlain(int Version, string Text, string? Title, string?
 
 public sealed record ChangePage(IReadOnlyList<StoredRecord> Records, ulong Next, bool More, int Inbox);
 
-public sealed class SyncClient : IDisposable
+public sealed partial class SyncClient : IDisposable
 {
     private const int InboxTextLimit = 1 << 20;
     private const int InboxTitleLimit = 1024;
@@ -74,6 +105,7 @@ public sealed class SyncClient : IDisposable
     private const string AuthorityGrantType = "urn:yank:params:oauth:grant-type:authority";
     private const string RefreshGrantType = "refresh_token";
     private const string AppKind = "app";
+    private const string RecoveryFlag = "1";
 
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
 
@@ -149,7 +181,31 @@ public sealed class SyncClient : IDisposable
             throw new SyncException((int)response.StatusCode, "bad-request", "This server does not speak the version Yank uses.");
         }
 
-        return new ServerInfo(info.Versions, info.MaxRecordBytes, info.MaxFileBytes, info.MaxWaitSeconds, info.Push);
+        return new ServerInfo(info.Versions, info.MaxRecordBytes, info.MaxFileBytes, info.MaxWaitSeconds, info.Push, info.Features ?? []);
+    }
+
+    public async Task<ServerDeviceList> ListDevices(CancellationToken cancellationToken)
+    {
+        using var response = await Send(HttpMethod.Get, "/v1/devices", null, true, cancellationToken).ConfigureAwait(false);
+        var body = await Expect(response, HttpStatusCode.OK, cancellationToken).ConfigureAwait(false);
+        var list = JsonSerializer.Deserialize<DeviceListDto>(body, JsonOptions) ?? throw new SyncException(200, "bad-request", "The device list was empty.");
+        var devices = new List<ServerDevice>();
+        foreach (var device in list.Devices ?? [])
+        {
+            if (string.IsNullOrEmpty(device.Id))
+            {
+                throw new SyncException(200, "bad-request", "A device entry was missing its id.");
+            }
+
+            // lastSeenAt is the server's own sighting; lastUsedAt is the older field for a server that has none.
+            var seen = device.LastSeenAt > 0 ? device.LastSeenAt : device.LastUsedAt;
+            devices.Add(new ServerDevice(device.Id, device.Name ?? "", device.Kind ?? "", device.Current, device.RequestHash, device.Thumbprint, device.WrapKey, device.Mac, device.WrapPending, seen));
+        }
+
+        var recovery = list.RecoveryData is { Handle: not null, Key: not null, SealKey: not null, Mac: not null } data
+            ? new ServerRecoveryData(data.Handle, data.Key, data.SealKey, data.Mac)
+            : null;
+        return new ServerDeviceList(list.Gated, list.Epoch, list.Recovery, recovery, devices);
     }
 
     public async Task CreateAccount(string enrolToken, CancellationToken cancellationToken)
@@ -573,7 +629,7 @@ public sealed class SyncClient : IDisposable
         var code = await ErrorCode(response, cancellationToken).ConfigureAwait(false);
         if (response.StatusCode == HttpStatusCode.Forbidden)
         {
-            return code == "forbidden";
+            return code is "forbidden" or "device-not-approved";
         }
 
         return code == "oidc-required"
@@ -702,18 +758,18 @@ public sealed class SyncClient : IDisposable
         return await SignInOrUnknownLocked(_deviceName, cancellationToken, generation).ConfigureAwait(false);
     }
 
-    private async Task<SyncGrant> SignInOrUnknownLocked(string name, CancellationToken cancellationToken, long? generation = null)
+    private async Task<SyncGrant> SignInOrUnknownLocked(string name, CancellationToken cancellationToken, long? generation = null, byte[]? recoveryAuthority = null)
     {
         var captured = generation ?? GrantGeneration();
         try
         {
-            return await PerformSignInLocked(name, cancellationToken, captured).ConfigureAwait(false);
+            return await PerformSignInLocked(name, cancellationToken, captured, recoveryAuthority).ConfigureAwait(false);
         }
         catch (SyncException ex) when (ex is not AccountUnknownException && ex.Status == 400 && ex.Code == "invalid_grant")
         {
             try
             {
-                return await PerformSignInLocked(name, cancellationToken, captured).ConfigureAwait(false);
+                return await PerformSignInLocked(name, cancellationToken, captured, recoveryAuthority).ConfigureAwait(false);
             }
             catch (SyncException again) when (again is not AccountUnknownException && again.Status == 400 && again.Code == "invalid_grant")
             {
@@ -722,7 +778,7 @@ public sealed class SyncClient : IDisposable
         }
     }
 
-    private async Task<SyncGrant> PerformSignInLocked(string name, CancellationToken cancellationToken, long generation)
+    private async Task<SyncGrant> PerformSignInLocked(string name, CancellationToken cancellationToken, long generation, byte[]? recoveryAuthority)
     {
         if (!DeviceNames.IsValid(name))
         {
@@ -746,13 +802,21 @@ public sealed class SyncClient : IDisposable
             var challengeId = DecodeFixed(parsed.ChallengeId, SyncCrypto.IdSize);
             var serverKey = DecodeFixed(parsed.ServerKey, SyncCrypto.KeySize);
             var signingKey = DeviceKey();
-            var proof = _keys.AuthorityProof(serverKey, challengeId, SyncDPoP.Thumbprint(signingKey.X, signingKey.Y), _origin);
-            var tokenBody = SyncForm.Body(
+            var proof = AccountKeys.AuthorityProofFor(recoveryAuthority ?? _keys.AuthorityKey, _keys.AccountId, serverKey, challengeId, SyncDPoP.Thumbprint(signingKey.X, signingKey.Y), _origin);
+            var fields = new List<(string Name, string Value)>
+            {
                 ("grant_type", AuthorityGrantType),
                 ("challenge_id", SyncCrypto.Base64Url(challengeId)),
                 ("proof", SyncCrypto.Base64Url(proof)),
                 ("name", name),
-                ("kind", AppKind));
+                ("kind", AppKind),
+            };
+            if (recoveryAuthority is not null)
+            {
+                fields.Add(("recovery", RecoveryFlag));
+            }
+
+            var tokenBody = SyncForm.Body([.. fields]);
             HttpResponseMessage? token = null;
             var startNewChallenge = false;
             try
@@ -1339,8 +1403,41 @@ public sealed class SyncClient : IDisposable
         return body;
     }
 
+    private sealed class DeviceDto
+    {
+        public string? Id { get; set; }
+        public string? Name { get; set; }
+        public string? Kind { get; set; }
+        public bool Current { get; set; }
+        public string? RequestHash { get; set; }
+        public string? Thumbprint { get; set; }
+        public string? WrapKey { get; set; }
+        public string? Mac { get; set; }
+        public bool WrapPending { get; set; }
+        public long LastSeenAt { get; set; }
+        public long LastUsedAt { get; set; }
+    }
+
+    private sealed class DeviceListDto
+    {
+        public bool Gated { get; set; }
+        public int Epoch { get; set; }
+        public bool Recovery { get; set; }
+        public RecoveryDataDto? RecoveryData { get; set; }
+        public List<DeviceDto>? Devices { get; set; }
+    }
+
+    private sealed class RecoveryDataDto
+    {
+        public string? Handle { get; set; }
+        public string? Key { get; set; }
+        public string? SealKey { get; set; }
+        public string? Mac { get; set; }
+    }
+
     private sealed class InfoDto
     {
+        public List<string>? Features { get; set; }
         public List<int>? Versions { get; set; }
         public long MaxRecordBytes { get; set; }
         public long MaxFileBytes { get; set; }

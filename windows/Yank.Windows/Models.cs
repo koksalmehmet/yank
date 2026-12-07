@@ -76,3 +76,6 @@ internal sealed class IndexedFile
 }
 
 internal sealed record PairedDevice(string Id, string Name, string Platform, bool IsThisDevice);
+
+/// <summary>A device as the server lists it, with when it was last seen and what can be done to it.</summary>
+internal sealed record ListedDevice(string Id, string Name, string Platform, bool IsThisDevice, long LastSeenAt, bool CanRemove, bool NeedsPairAgain);

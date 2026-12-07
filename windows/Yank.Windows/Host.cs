@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Runtime.InteropServices.WindowsRuntime;
@@ -19,7 +20,7 @@ using Windows.UI.ViewManagement;
 
 namespace Yank.Windows;
 
-internal sealed class Host
+internal sealed partial class Host
 {
     private const int HotkeyPanel = 1;
     private const int HotkeySettings = 3;
@@ -31,11 +32,15 @@ internal sealed class Host
     private const string KeyPanel = "hotkey.launcher";
     private const string KeyPanelMigrated = "hotkey.panelMigrated";
     private const string KeyAliasesMigrated = "saved.aliasesMigrated";
+    private const string BrowserKind = "browser";
+    private const int MaxMigratedBytes = 64 * 1024;
+    private const int MaxMigratedNameLength = 60;
     private const string AliasPrefix = "alias.";
     private const string SnippetIdPrefix = "snippet:";
     private const string LegacyLauncherKey = "Alt+Space";
-    private const string KeyRetention = "history.retentionDays";
+    private const string KeyRetention = KeepFor.DaysKey;
     private const string KeyForgetSecrets = "capture.forgetSecrets";
+    private const string KeyShowInTray = "ui.showInTray";
     private const string KeyServer = "sync.server";
     private const string KeyWebClient = "sync.webClient";
     private const string KeyProtected = "sync.protected";
@@ -52,7 +57,7 @@ internal sealed class Host
 
     public static Host Shared { get; } = new();
 
-    public static IReadOnlyList<int> RetentionChoices { get; } = [7, 30, 90, 365, 0];
+    public static IReadOnlyList<int> RetentionChoices => KeepFor.Choices;
 
     private DispatcherQueue _queue = null!;
     private MessageHook _hook = null!;
@@ -96,6 +101,9 @@ internal sealed class Host
     private bool _syncing;
     private bool _serverEndedAccount;
     private string _panelQuery = "";
+    private ServerDeviceList? _serverDevices;
+    private bool _serverRotatesKeys;
+    private bool _serverPairsWithoutTyping;
     private Dictionary<string, string>? _deviceNames;
     private string _deviceNamesScope = "";
     private DispatcherTimer _debounce = null!;
@@ -117,7 +125,7 @@ internal sealed class Host
     public string Server { get; private set; } = "";
     public string WebClientAddress { get; private set; } = "";
     public string ActiveScope => _keys is null || Server.Length == 0 ? "" : YankDatabase.AccountScope(Server, _keys.AccountId);
-    public string? RecoveryKey => _keys is null || Database.GetSetting(KeyRecoverySeen) == "1" ? null : _keys.RecoveryKey;
+    public string? RecoveryKey => RecoveryKeyText();
     public bool HasPendingUndo => _undo is not null;
     public bool IsSyncing => _syncing;
     public bool SyncBusy { get; private set; }
@@ -127,10 +135,11 @@ internal sealed class Host
     public int RetentionDays { get; private set; }
     public bool ForgetSecrets { get; private set; } = true;
     public bool StartWithWindows { get; private set; }
+    public bool ShowInTray { get; private set; } = true;
     public string OfferCode { get; private set; } = "";
     public string OfferStatus { get; private set; } = "";
     public long OfferExpiresAt => _offer?.ExpiresAt ?? 0;
-    public string OfferQrPayload => _offer is null ? "" : $"yank-pair:{_offer.ServerAddress}#{_offer.Code.Replace("-", "", StringComparison.Ordinal)}";
+    public string OfferQrPayload => _offer is null ? "" : SyncLinks.PairingLinkFor(_offer.ServerAddress, _offer.Code);
     public bool OfferAwaitingConfirmation { get; private set; }
     public bool OfferWaitingForDevice { get; private set; }
     public string JoinConfirmation { get; private set; } = "";
@@ -177,7 +186,7 @@ internal sealed class Host
             RefreshJumpList();
             Changed?.Invoke();
         };
-        _tray = new TrayIcon(_hook.Handle);
+        _tray = new TrayIcon(_hook.Handle, ShowInTray);
         _tray.SetPaused(Paused);
         RegisterSavedHotkeys();
         var debounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(Metrics.SyncDelayMilliseconds) };
@@ -607,7 +616,7 @@ internal sealed class Host
 
     private void PasteSaved(SnippetRecord snippet, string argument)
     {
-        if (SavedText.HasQueryBlank(snippet.Body) && SavedText.IsWebAddress(snippet.Body))
+        if (SavedText.Opens(snippet))
         {
             Open(SavedText.Fill(snippet.Body, argument, forAddress: true));
             HidePanels();
@@ -999,6 +1008,14 @@ internal sealed class Host
         }
     }
 
+    public void SetShowInTray(bool visible)
+    {
+        ShowInTray = visible;
+        Database.SetSetting(KeyShowInTray, visible ? "1" : "0");
+        _tray.SetVisible(visible);
+        Changed?.Invoke();
+    }
+
     public int CountOlderClips(int days) =>
         days <= 0 ? 0 : Database.CountClipsOlderThan(NowMillis() - days * 86_400_000L);
 
@@ -1006,6 +1023,7 @@ internal sealed class Host
     {
         RetentionDays = RetentionChoices.Contains(days) ? days : 0;
         Database.SetSetting(KeyRetention, RetentionDays.ToString(CultureInfo.InvariantCulture));
+        Database.SetSetting(KeepFor.ChosenAtKey, NowMillis().ToString(CultureInfo.InvariantCulture));
         PruneOlderClips();
         AfterLocalChange();
     }
@@ -1139,7 +1157,35 @@ internal sealed class Host
         }
     }
 
-    public void BeginOffer(string server)
+    public void BeginOffer(string server) =>
+        StartOffer(() => Pairing.CreateOffer(server.Length == 0 ? Server : server, NowSeconds(), _serverPairsWithoutTyping));
+
+    /// <summary>Answers the code that a new device shows, from the link the person pasted.</summary>
+    public void BeginScannedOffer(string text)
+    {
+        if (SyncLinks.Parse(text) is not PairingLink link)
+        {
+            FailOffer("That is not a pairing link.");
+            return;
+        }
+
+        if (link.ServerAddress != ServerAddress.Canonical(Server))
+        {
+            FailOffer("That code is for a different server.");
+            return;
+        }
+
+        StartOffer(() => Pairing.CreateScannedOffer(link.Code, link.ServerAddress, NowSeconds()));
+    }
+
+    /// <summary>Shows why a pasted link was not used and keeps the code that is on offer.</summary>
+    private void FailOffer(string problem)
+    {
+        SyncError = problem;
+        Changed?.Invoke();
+    }
+
+    private void StartOffer(Func<PairingOffer> make)
     {
         if (!RequireUnlocked(SyncLockedMessage))
         {
@@ -1156,7 +1202,7 @@ internal sealed class Host
         SyncError = "";
         try
         {
-            var offer = Pairing.CreateOffer(server.Length == 0 ? Server : server, NowSeconds());
+            var offer = make();
             var keys = Pairing.KeysFor(offer.Commitment);
             if (Database.IsPairingConsumed("offer", SyncCrypto.Hex(keys.Id), NowSeconds()))
             {
@@ -1174,11 +1220,13 @@ internal sealed class Host
         }
 
         OfferCode = _offer.Code;
-        OfferStatus = "Waiting for the other device…";
+        OfferStatus = "Waiting for the other device";
         OfferAwaitingConfirmation = false;
         OfferWaitingForDevice = false;
+        OfferPairingTwo = Pairing.IsPairingTwo(_offer.Capability);
+        OfferScanned = Pairing.IsScannedCode(_offer.Capability);
         _pairing = new CancellationTokenSource(TimeSpan.FromMinutes(PairingMinutes));
-        _ = PollOffer(_offer, _pairing.Token);
+        _ = OfferPairingTwo ? PollOfferTwo(_offer, _pairing.Token) : PollOffer(_offer, _pairing.Token);
         Changed?.Invoke();
     }
 
@@ -1208,6 +1256,7 @@ internal sealed class Host
         OfferWaitingForDevice = false;
         JoinConfirmation = "";
         JoinExpiresAt = 0;
+        ResetPairingTwo();
         SyncBusy = false;
         SyncError = "";
         Changed?.Invoke();
@@ -1225,11 +1274,26 @@ internal sealed class Host
         var engine = _engine;
         var generation = _accountGeneration;
         var token = _syncCts?.Token ?? CancellationToken.None;
+        var client = _client;
         _ = Task.Run(async () =>
         {
             try
             {
+                if (await MaintainKeysAsync(client, engine, token).ConfigureAwait(false) is { } rotatedKeys)
+                {
+                    _queue.TryEnqueue(() =>
+                    {
+                        if (generation == _accountGeneration)
+                        {
+                            AdoptKeys(rotatedKeys);
+                            SyncNow();
+                        }
+                    });
+                    return;
+                }
+
                 var result = await engine.SyncOnceAsync(token).ConfigureAwait(false);
+                var (listed, info, tokens) = await ReadServerDevicesAsync(client, token).ConfigureAwait(false);
                 _queue.TryEnqueue(() =>
                 {
                     if (generation != _accountGeneration)
@@ -1239,6 +1303,14 @@ internal sealed class Host
 
                     _syncing = false;
                     _serverEndedAccount = false;
+                    _serverDevices = listed ?? _serverDevices;
+                    _inboxTokens = tokens ?? _inboxTokens;
+                    if (info is not null)
+                    {
+                        _serverRotatesKeys = info.RotatesKeys && info.ListsDevices;
+                        _serverPairsWithoutTyping = info.PairsWithoutTyping;
+                    }
+
                     if (result.Issues.Count > 0)
                     {
                         foreach (var issue in result.Issues)
@@ -1256,6 +1328,9 @@ internal sealed class Host
                     }
 
                     _deviceNames = null;
+                    LoadRetention();
+                    PruneOlderClips();
+                    MigratePinned();
                     RefreshOpen();
                     RefreshJumpList();
                     Changed?.Invoke();
@@ -1286,7 +1361,7 @@ internal sealed class Host
                     }
 
                     _syncing = false;
-                    if (ex is AccountUnknownException || ex is SyncException { Status: 410 })
+                    if (ex is AccountUnknownException)
                     {
                         _serverEndedAccount = true;
                     }
@@ -1303,6 +1378,7 @@ internal sealed class Host
 
     public void RecoverySaved()
     {
+        ClearPendingRecovery();
         Database.SetSetting(KeyRecoverySeen, "1");
         Changed?.Invoke();
     }
@@ -1342,12 +1418,17 @@ internal sealed class Host
         _client = null;
         _engine = null;
         _keys = null;
+        _serverDevices = null;
+        _inboxTokens = [];
+        EmailKeysToShow = null;
         Server = "";
         SyncStatus = "Not syncing";
         try
         {
             _grants.EndAccount();
             ClearPendingSeed();
+            ClearPendingRecovery();
+            Database.DeleteSetting(KeyPendingChain);
             if (server.Length > 0)
             {
                 _deviceKeys.Delete(server);
@@ -1404,6 +1485,46 @@ internal sealed class Host
         {
             temporary?.Dispose();
         }
+    }
+
+    // The device list is a convenience: when the server cannot be reached the rows come from the encrypted list.
+    private static async Task<(ServerDeviceList? Listed, ServerInfo? Info, IReadOnlyList<InboxTokenInfo>? Tokens)> ReadServerDevicesAsync(SyncClient client, CancellationToken token)
+    {
+        try
+        {
+            var info = await client.Info(token).ConfigureAwait(false);
+            var listed = await client.ListDevices(token).ConfigureAwait(false);
+            var tokens = await client.ListInboxTokens(token).ConfigureAwait(false);
+            return (listed, info, tokens);
+        }
+        catch (Exception ex) when (ex is SyncException or HttpRequestException)
+        {
+            Log.Write("Devices", ex);
+            return (null, null, null);
+        }
+    }
+
+    /// <summary>The devices the server lists, or null before it has been asked or while it cannot be reached.</summary>
+    public IReadOnlyList<ListedDevice>? ListedDevices()
+    {
+        if (_serverDevices is not { } listed)
+        {
+            return null;
+        }
+
+        var platformsByName = PairedDevices().GroupBy(device => device.Name).ToDictionary(group => group.Key, group => group.First().Platform);
+        return listed.Devices
+            .Select(device => new ListedDevice(
+                device.Id,
+                device.Name.Length == 0 ? "Device" : device.Name,
+                device.Kind == BrowserKind ? "web" : platformsByName.GetValueOrDefault(device.Name, ""),
+                device.Current,
+                device.LastSeenAt,
+                CanRemove: !device.Current && _serverRotatesKeys,
+                NeedsPairAgain: _serverRotatesKeys && !device.Current && device.WrapKey is null))
+            .OrderByDescending(device => device.IsThisDevice)
+            .ThenBy(device => device.Name, StringComparer.CurrentCultureIgnoreCase)
+            .ToList();
     }
 
     public IReadOnlyList<PairedDevice> PairedDevices()
@@ -2092,11 +2213,28 @@ internal sealed class Host
         Changed?.Invoke();
         SyncClient? client = null;
         AccountKeys? keys = null;
+        string? webClient = null;
         try
         {
             if (string.IsNullOrWhiteSpace(enrol))
             {
-                throw new InvalidOperationException("Enter the server's enrolment token.");
+                throw new InvalidOperationException("Enter the invite link from your server.");
+            }
+
+            var token = enrol.Trim();
+            if (SyncLinks.Parse(token) is InviteLink invite)
+            {
+                server = invite.ServerAddress;
+                token = invite.Token;
+                webClient = invite.WebClientAddress;
+                if (invite.Headers.Count > 0)
+                {
+                    _grants.SaveHeaders(invite.ServerAddress, invite.Headers);
+                }
+            }
+            else if (token.Contains('#', StringComparison.Ordinal) || token.Contains("://", StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException("That invite link is not valid.");
             }
 
             var createdKeys = ReservePendingSeed(server);
@@ -2104,7 +2242,7 @@ internal sealed class Host
             client = OpenAccountClient(server, createdKeys);
             client.AccountAccepted = origin => PersistAcceptedSeed(origin, createdKeys);
             await client.Info(CancellationToken.None).ConfigureAwait(false);
-            await client.CreateAccount(enrol.Trim(), CancellationToken.None).ConfigureAwait(false);
+            await client.CreateAccount(token, CancellationToken.None).ConfigureAwait(false);
             PersistAcceptedSeed(client.Origin, createdKeys);
             await SyncEngine.WriteAccountMarkerAsync(client, CancellationToken.None).ConfigureAwait(false);
             var engine = new SyncEngine(Database, client, client.DeviceName, onError: Log.Write);
@@ -2112,12 +2250,18 @@ internal sealed class Host
             Database.SaveSyncAccountState(engine.Scope, state with { MarkerReady = true });
             await engine.RegisterInboxKeyAsync(CancellationToken.None).ConfigureAwait(false);
             await engine.RegisterDeviceAsync(null, CancellationToken.None).ConfigureAwait(false);
+            await EstablishRecoveryAsync(client, engine, createdKeys, CancellationToken.None).ConfigureAwait(false);
             var origin = client.Origin;
             _queue.TryEnqueue(() =>
             {
                 SyncBusy = false;
                 SyncError = "";
                 SaveAccount(origin, createdKeys, seen: false);
+                if (webClient is not null && SetWebClientAddress(webClient) is { } webError)
+                {
+                    Log.Write("Sync", new InvalidOperationException(webError));
+                }
+
                 SyncNow();
             });
         }
@@ -2157,63 +2301,17 @@ internal sealed class Host
         }
     }
 
-    private async Task RecoveryAsync(string server, string recovery)
-    {
-        if (SyncBusy)
-        {
-            return;
-        }
-
-        SyncBusy = true;
-        SyncError = "";
-        Changed?.Invoke();
-        SyncClient? client = null;
-        AccountKeys? keys = null;
-        try
-        {
-            var account = AccountKeys.FromRecoveryKey(recovery);
-            keys = account;
-            client = OpenAccountClient(server, account);
-            await client.Info(CancellationToken.None).ConfigureAwait(false);
-            await client.SignIn(CancellationToken.None).ConfigureAwait(false);
-            await SyncEngine.VerifyAccountMarkerAsync(client, CancellationToken.None).ConfigureAwait(false);
-            var engine = new SyncEngine(Database, client, client.DeviceName, onError: Log.Write);
-            await engine.RegisterDeviceAsync(null, CancellationToken.None).ConfigureAwait(false);
-            var origin = client.Origin;
-            _queue.TryEnqueue(() =>
-            {
-                SyncBusy = false;
-                SyncError = "";
-                SaveAccount(origin, account, seen: true);
-                SyncNow();
-            });
-        }
-        catch (Exception ex)
-        {
-            Log.Write("Sync", ex);
-            if (client is not null && keys is not null)
-            {
-                AbandonAttempt(client.Origin, keys);
-            }
-
-            _queue.TryEnqueue(() =>
-            {
-                SyncBusy = false;
-                SyncError = ex.Message;
-                Changed?.Invoke();
-            });
-        }
-        finally
-        {
-            client?.Dispose();
-        }
-    }
-
     private async Task JoinAsync(string server, string code)
     {
         if (SyncBusy)
         {
             return;
+        }
+
+        if (SyncLinks.Parse(code) is PairingLink link)
+        {
+            server = link.ServerAddress;
+            code = link.Code;
         }
 
         CancelPairing();
@@ -2234,6 +2332,12 @@ internal sealed class Host
         {
             var canonicalServer = ServerAddress.Canonical(server);
             var parsed = Pairing.ReadCode(code);
+            if (Pairing.IsPairingTwo(parsed.Capability))
+            {
+                await JoinTwoAsync(canonicalServer, code, parsed, token).ConfigureAwait(false);
+                return;
+            }
+
             var keys = Pairing.KeysFor(parsed.Commitment);
             var now = NowSeconds();
             var expiresAt = now + SyncCrypto.PairingWindowSeconds;
@@ -2244,7 +2348,7 @@ internal sealed class Host
 
             secret = SyncCrypto.Random(SyncCrypto.X25519Size);
             var publicKey = SyncCrypto.X25519Public(secret);
-            mlkemSeed = parsed.Capability == PostQuantum.HybridCapability && PostQuantum.MlKemWorks
+            mlkemSeed = Pairing.IsHybrid(parsed.Capability) && PostQuantum.MlKemWorks
                 ? PostQuantum.GenerateMlKemSeed()
                 : [];
             var mlkemPublic = mlkemSeed.Length == 0 ? [] : PostQuantum.MlKemPublic(mlkemSeed);
@@ -2438,7 +2542,7 @@ internal sealed class Host
             }
 
             var ephemeral = SyncCrypto.Random(SyncCrypto.X25519Size);
-            var sealedSeed = Pairing.SealSeed(activeKeys.Seed, offer, keys, approval.RecipientPublicKey, approval.MlKemPublicKey, approval.RequestMessage, ephemeral);
+            var sealedSeed = Pairing.SealSeed(activeKeys.Chain, offer, keys, approval.RecipientPublicKey, approval.MlKemPublicKey, approval.RequestMessage, ephemeral);
             var nonce = SyncCrypto.Random(SyncCrypto.GcmNonceSize);
             var response = Pairing.SealResponse(offer, keys, approval.RecipientPublicKey, approval.RequestMessage, sealedSeed, nonce);
 
@@ -2448,44 +2552,7 @@ internal sealed class Host
             }
 
             await client.PostPairing("response", SyncCrypto.Hex(keys.Id), response, token).ConfigureAwait(false);
-            _queue.TryEnqueue(() =>
-            {
-                if (ReferenceEquals(_offer, offer))
-                {
-                    SyncBusy = false;
-                    OfferAwaitingConfirmation = false;
-                    OfferWaitingForDevice = true;
-                    OfferStatus = "Waiting for the new device to join…";
-                    Changed?.Invoke();
-                }
-            });
-
-            var engine = new SyncEngine(Database, client, client.DeviceName, onError: Log.Write);
-            while (NowSeconds() < offer.ExpiresAt && !token.IsCancellationRequested)
-            {
-                var pairedDeviceId = await engine.FindPairedDeviceAsync(approval.RequestHash, token).ConfigureAwait(false);
-                if (pairedDeviceId is not null)
-                {
-                    _queue.TryEnqueue(() =>
-                    {
-                        CancelPairing();
-                        ShowHud("Device paired.", undo: false);
-                    });
-                    return;
-                }
-
-                await Task.Delay(Metrics.PairingPollMilliseconds, token).ConfigureAwait(false);
-            }
-
-            if (!token.IsCancellationRequested)
-            {
-                _queue.TryEnqueue(() =>
-                {
-                    CancelPairing();
-                    SyncError = "The other device did not finish joining in time.";
-                    Changed?.Invoke();
-                });
-            }
+            await AwaitPairedDeviceAsync(client, offer, approval.RequestHash, token).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -2511,6 +2578,49 @@ internal sealed class Host
         }
     }
 
+    /// <summary>After the key chain was sent: waits until the new device has registered itself, and tells the person.</summary>
+    private async Task AwaitPairedDeviceAsync(SyncClient client, PairingOffer offer, byte[] requestHash, CancellationToken token)
+    {
+        _queue.TryEnqueue(() =>
+        {
+            if (ReferenceEquals(_offer, offer))
+            {
+                SyncBusy = false;
+                OfferAwaitingConfirmation = false;
+                OfferWaitingForDevice = true;
+                OfferStatus = "Waiting for the new device to join…";
+                Changed?.Invoke();
+            }
+        });
+
+        var engine = new SyncEngine(Database, client, client.DeviceName, onError: Log.Write);
+        while (NowSeconds() < offer.ExpiresAt && !token.IsCancellationRequested)
+        {
+            var pairedDeviceId = await engine.FindPairedDeviceAsync(requestHash, token).ConfigureAwait(false);
+            if (pairedDeviceId is not null)
+            {
+                _queue.TryEnqueue(() =>
+                {
+                    CancelPairing();
+                    ShowHud("Device paired.", undo: false);
+                });
+                return;
+            }
+
+            await Task.Delay(Metrics.PairingPollMilliseconds, token).ConfigureAwait(false);
+        }
+
+        if (!token.IsCancellationRequested)
+        {
+            _queue.TryEnqueue(() =>
+            {
+                CancelPairing();
+                SyncError = "The other device did not finish joining in time.";
+                Changed?.Invoke();
+            });
+        }
+    }
+
     private SyncClient OpenAccountClient(string server, AccountKeys keys) =>
         new(server, keys, deviceKeys: _deviceKeys, grants: _grants, requestHeaders: _grants.LoadHeaders);
 
@@ -2518,7 +2628,7 @@ internal sealed class Host
     private void PersistAcceptedSeed(string server, AccountKeys keys)
     {
         Database.SetSetting(KeyServer, ServerAddress.Canonical(server));
-        Database.SetSetting(KeyProtected, Secrets.Protect(keys.Seed));
+        Database.SetSetting(KeyProtected, Secrets.Protect(keys.Chain));
         Database.SetSetting(KeyRecoverySeen, "0");
         ClearPendingSeed();
     }
@@ -2543,7 +2653,7 @@ internal sealed class Host
 
             var created = AccountKeys.CreateNew();
             Database.SetSetting(KeyPendingServer, origin);
-            Database.SetSetting(KeyPendingProtected, Secrets.Protect(created.Seed));
+            Database.SetSetting(KeyPendingProtected, Secrets.Protect(created.Chain));
             var storedServer = Database.GetSetting(KeyPendingServer);
             var storedSeed = Database.GetSetting(KeyPendingProtected);
             if (!string.Equals(storedServer, origin, StringComparison.Ordinal) || string.IsNullOrEmpty(storedSeed))
@@ -2569,7 +2679,7 @@ internal sealed class Host
         var plain = Secrets.Unprotect(protectedSeed);
         try
         {
-            return AccountKeys.FromSeed(plain);
+            return AccountKeys.FromChain(plain);
         }
         finally
         {
@@ -2637,7 +2747,7 @@ internal sealed class Host
         _keys = keys;
         Server = nextServer;
         Database.SetSetting(KeyServer, Server);
-        Database.SetSetting(KeyProtected, Secrets.Protect(keys.Seed));
+        Database.SetSetting(KeyProtected, Secrets.Protect(keys.Chain));
         Database.SetSetting(KeyRecoverySeen, seen ? "1" : "0");
         ClearPendingSeed();
         Connect();
@@ -2672,7 +2782,7 @@ internal sealed class Host
             var plain = Secrets.Unprotect(seed);
             try
             {
-                _keys = AccountKeys.FromSeed(plain);
+                _keys = AccountKeys.FromChain(plain);
             }
             finally
             {
@@ -2712,15 +2822,22 @@ internal sealed class Host
         _syncCts = null;
     }
 
+    // The choice may also arrive from another device in a sync pass.
+    private void LoadRetention()
+    {
+        if (int.TryParse(Database.GetSetting(KeyRetention), out var retention) && RetentionChoices.Contains(retention))
+        {
+            RetentionDays = retention;
+        }
+    }
+
     private void LoadSettings()
     {
         Paused = Database.GetSetting(KeyPaused) == "1";
         StartWithWindows = Database.GetSetting(KeyStartup) == "1";
         ForgetSecrets = Database.GetSetting(KeyForgetSecrets) != "0";
-        if (int.TryParse(Database.GetSetting(KeyRetention), out var retention) && RetentionChoices.Contains(retention))
-        {
-            RetentionDays = retention;
-        }
+        ShowInTray = Database.GetSetting(KeyShowInTray) != "0";
+        LoadRetention();
 
         var savedKey = Database.GetSetting(KeyPanel);
         if (Database.GetSetting(KeyPanelMigrated) != "1")
@@ -2735,9 +2852,88 @@ internal sealed class Host
 
         PanelKey = ParseGesture(savedKey, HotkeyGesture.PanelDefault);
         MigrateAliases();
+        MigratePinned();
         var lockEnabled = Database.GetSetting(KeyAppLockEnabled) == "1";
         var lockTimeout = AppLockTimeoutMeta.Parse(Database.GetSetting(KeyAppLockTimeout));
         Lock.Configure(lockEnabled, lockTimeout);
+    }
+
+    // A pinned text clip becomes a Saved text item with the clip's own id, so a device that migrates later reaches the same record.
+    // Pinned images and files, and text too long to paste, stay pinned.
+    private void MigratePinned()
+    {
+        var clips = new List<ClipRecord>();
+        var items = new List<SnippetRecord>();
+        var now = NowMillis();
+        foreach (var summary in Database.ListLiveClips().Where(clip => clip.Pinned && clip.Kind is "text" or "link"))
+        {
+            var clip = Database.FindClip(summary.Id);
+            if (clip is null || clip.Deleted || !clip.Pinned || clip.HasTextFile)
+            {
+                continue;
+            }
+
+            var text = clip.FullText;
+            if (string.IsNullOrWhiteSpace(text) || Encoding.UTF8.GetByteCount(text) > MaxMigratedBytes)
+            {
+                continue;
+            }
+
+            if (Database.FindSnippet(clip.Id) is null)
+            {
+                var stamp = Math.Max(clip.PinnedAt, Math.Max(clip.BookmarkedAt, clip.TagsAt));
+                stamp = stamp > 0 ? stamp : clip.Changed;
+                items.Add(new SnippetRecord
+                {
+                    Id = clip.Id,
+                    Kind = SavedKind.Text,
+                    CreatedAt = clip.Created,
+                    Name = SavedNameOf(clip, text),
+                    NameChangedAt = stamp,
+                    Body = text,
+                    TextChangedAt = stamp,
+                    KeywordChangedAt = stamp,
+                    Group = FirstTag(clip.TagsJson),
+                    GroupChangedAt = stamp,
+                    DeletedChangedAt = stamp,
+                });
+            }
+
+            clip.Pinned = false;
+            clip.PinnedAt = now;
+            clip.Bookmarked = false;
+            clip.BookmarkedAt = now;
+            clip.TagsJson = "[]";
+            clip.TagsAt = now;
+            clips.Add(clip);
+        }
+
+        if (clips.Count == 0)
+        {
+            return;
+        }
+
+        Database.SaveLocalBatch(clips, items, ActiveScope);
+        ScheduleSync();
+    }
+
+    private static string SavedNameOf(ClipRecord clip, string text)
+    {
+        var title = clip.AiTitle?.Trim() ?? "";
+        var name = title.Length > 0 ? title : TextCapturePlan.FirstLine(text, MaxMigratedNameLength);
+        return name.Length > MaxMigratedNameLength ? name[..(MaxMigratedNameLength - 1)] + "…" : name;
+    }
+
+    private static string FirstTag(string tagsJson)
+    {
+        try
+        {
+            return JsonNode.Parse(tagsJson) is JsonArray tags && tags.Count > 0 ? tags[0]?.GetValue<string>()?.Trim() ?? "" : "";
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException)
+        {
+            return "";
+        }
     }
 
     // Saved keywords replace per-item aliases: an alias for a Saved item becomes its keyword once.
@@ -2839,16 +3035,19 @@ internal sealed class Host
         }
 
         var now = NowMillis();
+        var kind = SavedText.KindOf(clip.FullText);
         Database.SaveLocalSnippet(new SnippetRecord
         {
             Id = SyncCrypto.Hex(SyncCrypto.Random(SyncCrypto.IdSize)),
+            Kind = kind,
             CreatedAt = now,
             Name = title,
             NameChangedAt = now,
-            Body = clip.FullText,
+            Body = kind == SavedKind.Link ? clip.FullText.Trim() : clip.FullText,
             TextChangedAt = now,
             Keyword = key,
             KeywordChangedAt = now,
+            GroupChangedAt = now,
             Deleted = false,
             DeletedChangedAt = now,
         }, ActiveScope);

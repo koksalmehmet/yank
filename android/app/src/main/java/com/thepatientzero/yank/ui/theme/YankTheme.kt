@@ -225,17 +225,17 @@ private val BODY_LINE = 24.sp
 private val META_LINE = 18.sp
 
 private val YankTypography = Typography(
-    displaySmall = TextStyle(FontFamily.SansSerif, fontSize = YankType.display, lineHeight = 36.sp),
-    headlineMedium = TextStyle(FontFamily.SansSerif, fontSize = YankType.title, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold),
-    titleLarge = TextStyle(FontFamily.SansSerif, fontSize = YankType.title, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold),
-    titleMedium = TextStyle(FontFamily.SansSerif, fontSize = YankType.body, lineHeight = BODY_LINE, fontWeight = FontWeight.Medium),
-    titleSmall = TextStyle(FontFamily.SansSerif, fontSize = YankType.meta, lineHeight = META_LINE, fontWeight = FontWeight.Medium),
-    bodyLarge = TextStyle(FontFamily.SansSerif, fontSize = YankType.body, lineHeight = BODY_LINE),
-    bodyMedium = TextStyle(FontFamily.SansSerif, fontSize = YankType.meta, lineHeight = META_LINE),
-    bodySmall = TextStyle(FontFamily.SansSerif, fontSize = YankType.meta, lineHeight = META_LINE),
-    labelLarge = TextStyle(FontFamily.SansSerif, fontSize = YankType.body, lineHeight = BODY_LINE, fontWeight = FontWeight.Medium),
-    labelMedium = TextStyle(FontFamily.SansSerif, fontSize = YankType.meta, lineHeight = META_LINE, fontWeight = FontWeight.Medium),
-    labelSmall = TextStyle(FontFamily.SansSerif, fontSize = YankType.meta, lineHeight = META_LINE, fontWeight = FontWeight.Medium),
+    displaySmall = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = YankType.display, lineHeight = 36.sp),
+    headlineMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = YankType.title, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold),
+    titleLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = YankType.title, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold),
+    titleMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = YankType.body, lineHeight = BODY_LINE, fontWeight = FontWeight.Medium),
+    titleSmall = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = YankType.meta, lineHeight = META_LINE, fontWeight = FontWeight.Medium),
+    bodyLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = YankType.body, lineHeight = BODY_LINE),
+    bodyMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = YankType.meta, lineHeight = META_LINE),
+    bodySmall = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = YankType.meta, lineHeight = META_LINE),
+    labelLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = YankType.body, lineHeight = BODY_LINE, fontWeight = FontWeight.Medium),
+    labelMedium = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = YankType.meta, lineHeight = META_LINE, fontWeight = FontWeight.Medium),
+    labelSmall = TextStyle(fontFamily = FontFamily.SansSerif, fontSize = YankType.meta, lineHeight = META_LINE, fontWeight = FontWeight.Medium),
 )
 
 @Composable

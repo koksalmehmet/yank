@@ -15,6 +15,185 @@ pub struct ServerInfo {
     pub max_record_bytes: u64,
     pub max_file_bytes: u64,
     pub max_wait_seconds: u64,
+    #[serde(default)]
+    pub features: Vec<String>,
+}
+
+impl ServerInfo {
+    /// A server without this feature never rotates the account key, so devices cannot be removed one by one.
+    pub fn rotates_keys(&self) -> bool {
+        self.has_feature("key-rotation")
+    }
+
+    /// A server without this feature cannot carry pairing 2, so a new device is added with the typed code.
+    pub fn supports_pairing_2(&self) -> bool {
+        self.has_feature("pairing-2")
+    }
+
+    fn has_feature(&self, name: &str) -> bool {
+        self.features.iter().any(|feature| feature == name)
+    }
+}
+
+/// A device signed in to the account on the server. The wrap key and its mac let a later key change reach the device.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerDevice {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub current: bool,
+    pub request_hash: Option<String>,
+    pub thumbprint: Option<String>,
+    pub wrap_key: Option<String>,
+    pub mac: Option<String>,
+    #[serde(default)]
+    pub wrap_pending: bool,
+    #[serde(default)]
+    pub last_seen_at: i64,
+    #[serde(default)]
+    pub last_used_at: i64,
+}
+
+impl ServerDevice {
+    /// The server's own sighting; the older field is for a server that has none.
+    pub fn seen_at(&self) -> i64 {
+        if self.last_seen_at > 0 { self.last_seen_at } else { self.last_used_at }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerDeviceList {
+    #[serde(default)]
+    pub gated: bool,
+    #[serde(default)]
+    pub epoch: u32,
+    #[serde(default)]
+    pub recovery: bool,
+    /// When the recovery data was last set, in seconds, if the server says.
+    #[serde(default)]
+    pub recovery_set_at: Option<i64>,
+    /// The public recovery data of the account, when it has a recovery key of its own.
+    #[serde(default)]
+    pub recovery_data: Option<ServerRecoveryData>,
+    #[serde(default)]
+    pub devices: Vec<ServerDevice>,
+}
+
+/// The public part of the recovery key's data, as the server keeps it. All fields are unpadded base64url.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerRecoveryData {
+    pub handle: String,
+    pub key: String,
+    pub seal_key: String,
+    pub mac: String,
+}
+
+/// The recovery data a device uploads: the data above and the key chain sealed to the recovery seal key.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveryBody {
+    pub handle: String,
+    pub key: String,
+    pub seal_key: String,
+    pub mac: String,
+    pub blob: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RecoveryFetchBody {
+    pub handle: String,
+}
+
+/// What the server holds for a recovery handle: the sealed key chain.
+#[derive(Debug, Deserialize)]
+pub struct ServerRecoveryBlob {
+    pub blob: String,
+}
+
+/// The recovery data that a rotation replaces: a new mac under the new data key and the new chain sealed.
+#[derive(Debug, Serialize)]
+pub struct RotateRecovery {
+    pub mac: String,
+    pub blob: String,
+}
+
+/// The rotating device's own entry, with its device mac under the data key of every key but the newest.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RotateSender {
+    pub thumbprint: String,
+    pub wrap_key: String,
+    pub macs: Vec<String>,
+    pub name: String,
+    pub kind: String,
+}
+
+/// A device that stays: its new mac and the chain sealed to it. The rotating device's own `wrapped` is empty.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RotateWrap {
+    pub id: String,
+    pub wrap_key: String,
+    pub mac: String,
+    pub wrapped: String,
+}
+
+/// `POST /v1/account/rotate`: the account switches to the next epoch in one step.
+#[derive(Debug, Serialize)]
+pub struct RotateBody {
+    pub from: u32,
+    pub to: u32,
+    pub remove: String,
+    pub authority: String,
+    pub recovery: RotateRecovery,
+    pub sender: RotateSender,
+    pub wraps: Vec<RotateWrap>,
+    pub drop: Vec<String>,
+}
+
+/// The device that rotated the key, as the server hands it to a device that has a wrap waiting. `macs` holds its
+/// device mac under the data key of each key of the new chain except the newest, in the order of the chain.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerWrapSender {
+    pub thumbprint: String,
+    pub wrap_key: String,
+    pub macs: Vec<String>,
+    pub name: String,
+    pub kind: String,
+}
+
+/// The new key chain that a rotation sealed for this device.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ServerSelfWrap {
+    pub epoch: u32,
+    pub sender: ServerWrapSender,
+    pub wrapped: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WrapKeyBody {
+    pub wrap_key: String,
+    pub mac: String,
+    pub r#ref: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApproveDeviceBody {
+    pub thumbprint: String,
+    pub name: String,
+    pub kind: String,
+    pub request_hash: String,
+    pub wrap_key: String,
+    pub mac: String,
 }
 
 impl Default for ServerInfo {
@@ -24,6 +203,7 @@ impl Default for ServerInfo {
             max_record_bytes: 1_048_576,
             max_file_bytes: 268_435_456,
             max_wait_seconds: 30,
+            features: Vec::new(),
         }
     }
 }
@@ -177,9 +357,27 @@ pub struct SnippetFieldWire<T> {
 pub struct SnippetWire {
     pub created_at: i64,
     pub name: SnippetFieldWire<String>,
-    pub keyword: SnippetFieldWire<Option<String>>,
-    pub text: SnippetFieldWire<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keyword: Option<SnippetFieldWire<Option<String>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<SnippetFieldWire<Option<String>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<SnippetFieldWire<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<SnippetFieldWire<String>>,
     pub deleted: SnippetFieldWire<bool>,
+}
+
+/// The settings record: one flat object with the "Keep clips for" choice and the time it was chosen.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsWire {
+    pub history_limit: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention_minutes: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention_days: Option<i64>,
+    pub updated_at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
