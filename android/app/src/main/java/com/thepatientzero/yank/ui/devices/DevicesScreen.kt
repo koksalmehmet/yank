@@ -193,10 +193,10 @@ fun DevicesScreen(
                     GroupCard {
                         GroupRow(
                             title = "Recovery key",
-                            value = if (recovery.savedAtSeconds > 0L) {
-                                "Saved " + formatShortDate(recovery.savedAtSeconds)
-                            } else {
-                                "Not saved yet"
+                            value = when {
+                                syncState.pendingRecoveryKey != null -> "Not saved yet"
+                                recovery.savedAtSeconds > 0L -> "Saved " + formatShortDate(recovery.savedAtSeconds)
+                                else -> "Saved"
                             },
                         )
                         GroupRow(
