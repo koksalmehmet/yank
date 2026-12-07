@@ -88,7 +88,6 @@ import com.thepatientzero.yank.data.SnippetEntity
 import com.thepatientzero.yank.data.SnippetTemplate
 import com.thepatientzero.yank.data.snippetKeywordLabel
 import com.thepatientzero.yank.security.AppLockManager
-import com.thepatientzero.yank.sync.ShareExpiryOption
 import com.thepatientzero.yank.sync.SyncEngine
 import com.thepatientzero.yank.sync.SyncUiState
 import com.thepatientzero.yank.ui.components.CLIP_MARK_SIZE
@@ -96,6 +95,7 @@ import com.thepatientzero.yank.ui.components.ClipGlyph
 import com.thepatientzero.yank.ui.components.ClipPreview
 import com.thepatientzero.yank.ui.components.YankSegmented
 import com.thepatientzero.yank.ui.components.YankToast
+import com.thepatientzero.yank.ui.devices.formatShortDate
 import com.thepatientzero.yank.ui.theme.LocalReduceMotion
 import com.thepatientzero.yank.ui.theme.LocalYankColors
 import com.thepatientzero.yank.ui.theme.YankHaptic
@@ -204,6 +204,7 @@ fun ClipsScreen(
     var toastNonce by remember { mutableIntStateOf(0) }
 
     val snackbarHostState = remember { SnackbarHostState() }
+    var lastDeletedTitle by remember { mutableStateOf("") }
     val pendingDeleteBatch by pendingDeleteController.batch.collectAsState()
 
     LaunchedEffect(toastNonce) {
@@ -243,7 +244,7 @@ fun ClipsScreen(
         val count = pendingDeleteBatch.ids.size
         if (count == 0 || pendingDeleteBatch.commitFailed) return@LaunchedEffect
         val result = snackbarHostState.showSnackbar(
-            message = if (count == 1) "Clip deleted" else "$count clips deleted",
+            message = if (count == 1) "Deleted “$lastDeletedTitle”" else "$count clips deleted",
             actionLabel = "Undo",
             duration = SnackbarDuration.Indefinite,
         )
@@ -281,6 +282,7 @@ fun ClipsScreen(
     fun deleteClip(clip: ClipEntity) {
         scope.launch {
             try {
+                lastDeletedTitle = ClipRepository.displayTitle(clip)
                 if (pendingDeleteController.stageDelete(setOf(clip.id)) > 0) {
                     performYankHaptic(view, YankHaptic.TAP)
                 }
@@ -313,11 +315,11 @@ fun ClipsScreen(
         }
         scope.launch {
             try {
-                val link = syncEngine.createShareLink(clip, ShareExpiryOption.ONE_VIEW, shouldContinue = isAuthorized)
+                val link = syncEngine.createShareLink(clip, shouldContinue = isAuthorized)
                 if (!isAuthorized()) return@launch
-                if (ClipboardCapture.copyPlainText(context, repository, link)) {
+                if (ClipboardCapture.copyPlainText(context, repository, link.url)) {
                     performYankHaptic(view, YankHaptic.CONFIRM)
-                    showToast("Link copied")
+                    showToast("Link copied · opens once, expires ${formatShortDate(link.expiresAtSeconds)}")
                 } else {
                     performYankHaptic(view, YankHaptic.REJECT)
                     showToast("Could not copy link", isError = true)

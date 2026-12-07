@@ -21,7 +21,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -60,7 +59,6 @@ fun RecoveryKeyScreen(
     var server by remember { mutableStateOf("") }
     var key by remember { mutableStateOf("") }
     var showKey by remember { mutableStateOf(false) }
-    var showHeaders by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
@@ -114,9 +112,6 @@ fun RecoveryKeyScreen(
                 },
             )
             errorText?.let { Text(text = it, fontSize = YankType.meta, color = colors.bad) }
-            TextButton(enabled = server.isNotBlank(), onClick = { showHeaders = true }) {
-                Text(text = "Request headers", color = colors.accentText, fontSize = YankType.body)
-            }
         }
         PrimaryButton(
             label = if (busy) "Connecting…" else "Continue",
@@ -144,13 +139,9 @@ fun RecoveryKeyScreen(
                 .padding(start = YankSpace.s4, end = YankSpace.s4, bottom = YankSpace.s5),
         )
     }
-
-    if (showHeaders) {
-        RequestHeadersDialog(address = server, syncEngine = syncEngine, onDismiss = { showHeaders = false })
-    }
 }
 
-/** Connect to your Yank server: the invite link its owner sent, or the server and the enrolment token typed in. */
+/** Connect to your Yank server: paste the invite link its owner sent. */
 @Composable
 fun ConnectServerScreen(
     syncEngine: SyncEngine,
@@ -162,11 +153,6 @@ fun ConnectServerScreen(
     val colors = LocalYankColors.current
 
     var invite by remember { mutableStateOf("") }
-    var typeItIn by remember { mutableStateOf(false) }
-    var server by remember { mutableStateOf("") }
-    var token by remember { mutableStateOf("") }
-    var showToken by remember { mutableStateOf(false) }
-    var showHeaders by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
@@ -185,70 +171,29 @@ fun ConnectServerScreen(
                 .padding(horizontal = YankSpace.s4, vertical = YankSpace.s5),
             verticalArrangement = Arrangement.spacedBy(YankSpace.s4),
         ) {
-            if (typeItIn) {
-                YankField(
-                    label = "Server",
-                    value = server,
-                    onValueChange = {
-                        server = it
-                        errorText = null
-                    },
-                    placeholder = SERVER_HINT,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
-                )
-                YankField(
-                    label = "Enrolment token",
-                    value = token,
-                    onValueChange = {
-                        token = it
-                        errorText = null
-                    },
-                    secret = !showToken,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-                    trailingIcon = {
-                        IconButton(onClick = { showToken = !showToken }) {
-                            Icon(
-                                imageVector = if (showToken) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                                contentDescription = if (showToken) "Hide token" else "Show token",
-                            )
-                        }
-                    },
-                )
-                errorText?.let { Text(text = it, fontSize = YankType.meta, color = colors.bad) }
-                TextButton(enabled = server.isNotBlank(), onClick = { showHeaders = true }) {
-                    Text(text = "Request headers", color = colors.accentText, fontSize = YankType.body)
-                }
-                TextButton(onClick = { typeItIn = false }) {
-                    Text(text = "Use an invite link", color = colors.accentText, fontSize = YankType.body)
-                }
-            } else {
-                YankField(
-                    label = "Invite link",
-                    value = invite,
-                    onValueChange = {
-                        invite = it
-                        errorText = null
-                    },
-                    placeholder = INVITE_HINT,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
-                )
-                Text(
-                    text = "Whoever runs the server sends this link. It works once.",
-                    fontSize = YankType.meta,
-                    color = colors.text2,
-                )
-                errorText?.let { Text(text = it, fontSize = YankType.meta, color = colors.bad) }
-                TextButton(onClick = { typeItIn = true }) {
-                    Text(text = "Enter the server and token yourself", color = colors.accentText, fontSize = YankType.body)
-                }
-            }
+            YankField(
+                label = "Invite link",
+                value = invite,
+                onValueChange = {
+                    invite = it
+                    errorText = null
+                },
+                placeholder = INVITE_HINT,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
+            )
+            Text(
+                text = "Whoever runs the server sends this link. It works once.",
+                fontSize = YankType.meta,
+                color = colors.text2,
+            )
+            errorText?.let { Text(text = it, fontSize = YankType.meta, color = colors.bad) }
         }
         PrimaryButton(
             label = if (busy) "Connecting…" else "Connect",
-            enabled = !busy && if (typeItIn) server.isNotBlank() && token.isNotBlank() else invite.isNotBlank(),
+            enabled = !busy && invite.isNotBlank(),
             onClick = {
-                val inviteLink = if (typeItIn) null else SyncLinks.parse(invite) as? SyncInviteLink
-                if (!typeItIn && inviteLink == null) {
+                val inviteLink = SyncLinks.parse(invite) as? SyncInviteLink
+                if (inviteLink == null) {
                     errorText = "That is not an invite link"
                     performYankHaptic(view, YankHaptic.REJECT)
                     return@PrimaryButton
@@ -257,11 +202,7 @@ fun ConnectServerScreen(
                 errorText = null
                 scope.launch {
                     try {
-                        if (inviteLink != null) {
-                            syncEngine.createAccountFromInvite(inviteLink)
-                        } else {
-                            syncEngine.createAccount(server, token)
-                        }
+                        syncEngine.createAccountFromInvite(inviteLink)
                         performYankHaptic(view, YankHaptic.CONFIRM)
                         onDone()
                     } catch (cancelled: CancellationException) {
@@ -278,9 +219,5 @@ fun ConnectServerScreen(
                 .navigationBarsPadding()
                 .padding(start = YankSpace.s4, end = YankSpace.s4, bottom = YankSpace.s5),
         )
-    }
-
-    if (showHeaders) {
-        RequestHeadersDialog(address = server, syncEngine = syncEngine, onDismiss = { showHeaders = false })
     }
 }

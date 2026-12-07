@@ -52,15 +52,6 @@ interface ClipDao {
 
     @Query(
         """
-        SELECT COUNT(*) FROM clips
-        WHERE deletedAtMs IS NULL AND pendingDeleteAtMs IS NULL
-          AND (syncAccountId IS NULL OR syncAccountId != :accountId)
-        """,
-    )
-    fun observeLiveClipCountOutsideAccount(accountId: String): Flow<Int>
-
-    @Query(
-        """
         SELECT * FROM clips
         WHERE deletedAtMs IS NULL AND pendingDeleteAtMs IS NULL AND syncAccountId = :accountId
         """,
