@@ -461,13 +461,6 @@ yank-mark {
   color: var(--text);
 }
 
-.field-format {
-  font-size: 12px;
-  font-weight: 400;
-  color: var(--text-2);
-}
-
-textarea.key-input,
 input.text-input,
 textarea.clip-textarea {
   width: 100%;
@@ -478,14 +471,6 @@ textarea.clip-textarea {
   font-size: 13px;
   outline: none;
   padding: var(--s2) var(--s3);
-}
-
-textarea.key-input {
-  min-height: 76px;
-  padding: var(--s2) var(--s3);
-  font-family: var(--mono);
-  line-height: 1.5;
-  resize: none;
 }
 
 textarea.clip-textarea {
@@ -503,7 +488,6 @@ input.text-input {
   line-height: 1.35;
 }
 
-textarea.key-input:focus,
 input.text-input:focus,
 textarea.clip-textarea:focus {
   border-color: var(--accent-text);
@@ -511,13 +495,11 @@ textarea.clip-textarea:focus {
   outline: none;
 }
 
-textarea.key-input.invalid,
 input.text-input.invalid {
   border-color: var(--bad);
   background: var(--fill);
 }
 
-textarea.key-input::placeholder,
 input.text-input::placeholder,
 textarea.clip-textarea::placeholder {
   color: var(--text-2);

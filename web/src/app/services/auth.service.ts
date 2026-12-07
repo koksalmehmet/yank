@@ -29,9 +29,7 @@ import {
   FIXED_RECORD_ID_HEX,
   PairingAck,
   PairingHelloState,
-  PairingRequestState,
   createScanOffer,
-  createPairingRequest,
   deriveAccountKeys,
   openPairingAck,
   openPairingResponse,
@@ -78,10 +76,6 @@ export interface PendingPasskeyUnlock {
   readonly credentialId: string;
   readonly hasPrf: boolean;
 }
-
-export type BoundPairingRequest = PairingRequestState & {
-  readonly serverOrigin: string;
-};
 
 export type BoundPairingHello = PairingHelloState & {
   readonly serverOrigin: string;
@@ -287,7 +281,7 @@ export class AuthService {
         return { outcome: 'cancelled' };
       }
       if (err instanceof DOMException && (err.name === 'NotSupportedError' || err.name === 'ConstraintError')) {
-        throw new Error('This authenticator cannot verify your identity. Use a pairing code instead.');
+        throw new Error('This authenticator cannot verify your identity. Scan the code with Yank on your phone instead.');
       }
       if (err instanceof DOMException && err.name === 'SecurityError') {
         throw new Error('Passkeys require HTTPS or localhost.');
@@ -621,33 +615,6 @@ export class AuthService {
     return { passkey, prfWrapped };
   }
 
-  async beginPairing(pairingCodeText: string): Promise<BoundPairingRequest> {
-    const serverOrigin = this.requireSafeSignInOrigin();
-    const serverAddress = normalizeServerAddress(serverOrigin);
-    const nowSeconds = Math.floor(Date.now() / 1000);
-    const request = await createPairingRequest(pairingCodeText, serverAddress, nowSeconds);
-    try {
-      await this.api.postPairingRequest(serverOrigin, request.pairingIdHex, request.message);
-    } catch (err) {
-      request.mlkemSeed.fill(0);
-      throw this.mapSignInError(err, 'Could not start pairing.');
-    }
-    return { ...request, serverOrigin };
-  }
-
-  async pollPairing(request: BoundPairingRequest, signal?: AbortSignal): Promise<'waiting' | 'paired'> {
-    const messages = await this.fetchOpenPairing(request, signal);
-    if (messages.length === 0) {
-      return 'waiting';
-    }
-    if (messages.length !== 1) {
-      throw new Error('Unexpected pairing response.');
-    }
-    const seed = await openPairingResponse(messages[0], request, Math.floor(Date.now() / 1000));
-    await this.completePairing(request.serverOrigin, seed, request.requestHash);
-    return 'paired';
-  }
-
   async beginScanSignIn(): Promise<BoundScanOffer> {
     const serverOrigin = this.requireSafeSignInOrigin();
     const serverAddress = normalizeServerAddress(serverOrigin);
@@ -710,7 +677,7 @@ export class AuthService {
       throw new Error('Sync server changed during pairing.');
     }
     if (Math.floor(Date.now() / 1000) >= request.expires) {
-      throw new Error('Pairing code expired.');
+      throw new Error('The code expired.');
     }
     const messages = await this.api.fetchPairing(serverOrigin, 'response', request.pairingIdHex, signal);
     return messages.map((message) => base64UrlDecode(message));

@@ -150,7 +150,7 @@ function removalMessage(name: string, result: RotationResult): string {
               } @else if (passkeys().length === 0) {
                 @if (!passkeysError()) {
                   <div class="empty-row">
-                    {{ passkeySupported() ? 'No passkeys yet. Add one to sign in without a pairing code.' : 'Passkeys are not supported in this browser.' }}
+                    {{ passkeySupported() ? 'No passkeys yet. Add one to sign in without scanning a code.' : 'Passkeys are not supported in this browser.' }}
                   </div>
                 }
               } @else {
@@ -451,10 +451,10 @@ export class DevicesComponent implements OnInit {
 
   passkeyBadge(pk: PasskeySummary): string | null {
     if (!pk.hasPrf) {
-      return 'Code each time';
+      return 'Scan each time';
     }
     if (pk.seedInvalidated || !pk.hasWrappedSeed) {
-      return 'Code needed once';
+      return 'Scan needed once';
     }
     return null;
   }
@@ -463,13 +463,13 @@ export class DevicesComponent implements OnInit {
     const added = formatShortDate(pk.created);
     const used = pk.lastUsed ? `Last used ${formatRelativeUsed(pk.lastUsed)}` : 'Never used';
     if (!pk.hasPrf) {
-      return `Needs a pairing code each time · Added ${added} · ${used}`;
+      return `Needs a scan each time · Added ${added} · ${used}`;
     }
     if (pk.seedInvalidated) {
-      return `Account key changed · needs a pairing code once · Added ${added} · ${used}`;
+      return `Account key changed · needs a scan once · Added ${added} · ${used}`;
     }
     if (!pk.hasWrappedSeed) {
-      return `Needs a pairing code on next sign-in · Added ${added} · ${used}`;
+      return `Needs a scan on next sign-in · Added ${added} · ${used}`;
     }
     return `Unlocks keys directly · Added ${added} · ${used}`;
   }
@@ -607,11 +607,11 @@ export class DevicesComponent implements OnInit {
 
     if (!addedPasskey.hasPrf) {
       this.passkeyNotice.set(
-        `${addedPasskey.name} was added and will need a pairing code each time you sign in.`
+        `${addedPasskey.name} was added and will need a scan each time you sign in.`
       );
     } else if (!addedPasskey.hasWrappedSeed) {
       this.passkeyNotice.set(
-        `${addedPasskey.name} was added and needs a pairing code the next time you sign in.`
+        `${addedPasskey.name} was added and needs a scan the next time you sign in.`
       );
     } else {
       this.passkeyNotice.set(`${addedPasskey.name} was added and unlocks keys directly.`);
