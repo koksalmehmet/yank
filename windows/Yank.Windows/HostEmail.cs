@@ -17,6 +17,9 @@ internal sealed partial class Host
     public bool EmailOn => EmailSwitch.IsOn(_inboxTokens);
     public bool EmailBusy { get; private set; }
 
+    /// <summary>The inbox tokens that the email switch did not make. They can only be revoked here.</summary>
+    public IReadOnlyList<InboxTokenInfo> OtherTokens => _inboxTokens.Where(static token => !EmailSwitch.Owns(token)).ToList();
+
     /// <summary>The keys of a switch that was just turned on. They are shown once and then forgotten.</summary>
     public EmailKeys? EmailKeysToShow { get; private set; }
 
@@ -55,6 +58,20 @@ internal sealed partial class Host
                 await client.DeleteInboxToken(token.Id, CancellationToken.None).ConfigureAwait(false);
             }
 
+            return (await client.ListInboxTokens(CancellationToken.None).ConfigureAwait(false), null);
+        });
+    }
+
+    public void RevokeToken(string id)
+    {
+        if (_client is not { } client || EmailBusy || !RequireUnlocked(SyncLockedMessage))
+        {
+            return;
+        }
+
+        RunEmailChange(async () =>
+        {
+            await client.DeleteInboxToken(id, CancellationToken.None).ConfigureAwait(false);
             return (await client.ListInboxTokens(CancellationToken.None).ConfigureAwait(false), null);
         });
     }
