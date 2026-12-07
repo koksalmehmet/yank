@@ -6,7 +6,12 @@ import Foundation
 enum LauncherWindowPlacement: String, CaseIterable {
     case leftHalf, rightHalf, topHalf, bottomHalf
     case topLeft, topRight, bottomLeft, bottomRight
+    /// Thirds run along the display's long side. On a display taller than wide, left, centre and right
+    /// are the top, middle and bottom.
+    case leftThird, centerThird, rightThird, leftTwoThirds, rightTwoThirds
     case maximize, center, nextDisplay
+
+    private static let thirdsPerDisplay: CGFloat = 3
 
     static func accessibilityFrame(_ frame: CGRect, primaryScreenTop: CGFloat) -> CGRect {
         CGRect(x: frame.minX, y: primaryScreenTop - frame.maxY, width: frame.width, height: frame.height)
@@ -44,15 +49,18 @@ enum LauncherWindowPlacement: String, CaseIterable {
 
         let region = region(in: screen)
         let size = actualSize ?? (self == .center ? sizeToFit(window.size, in: screen) : region.size)
+        let landscape = screen.width >= screen.height
         let x: CGFloat
         switch self {
         case .rightHalf, .topRight, .bottomRight: x = region.maxX - size.width
+        case .rightThird where landscape, .rightTwoThirds where landscape: x = region.maxX - size.width
         case .center: x = region.midX - size.width / 2
         default: x = region.minX
         }
         let y: CGFloat
         switch self {
         case .bottomHalf, .bottomLeft, .bottomRight: y = region.maxY - size.height
+        case .rightThird where !landscape, .rightTwoThirds where !landscape: y = region.maxY - size.height
         case .center: y = region.midY - size.height / 2
         default: y = region.minY
         }
@@ -71,8 +79,22 @@ enum LauncherWindowPlacement: String, CaseIterable {
         case .topRight: return right.intersection(top)
         case .bottomLeft: return left.intersection(bottom)
         case .bottomRight: return right.intersection(bottom)
+        case .leftThird: return band(startingAtThird: 0, spanning: 1, in: screen)
+        case .centerThird: return band(startingAtThird: 1, spanning: 1, in: screen)
+        case .rightThird: return band(startingAtThird: 2, spanning: 1, in: screen)
+        case .leftTwoThirds: return band(startingAtThird: 0, spanning: 2, in: screen)
+        case .rightTwoThirds: return band(startingAtThird: 1, spanning: 2, in: screen)
         case .maximize, .center, .nextDisplay: return screen
         }
+    }
+
+    private func band(startingAtThird start: CGFloat, spanning count: CGFloat, in screen: CGRect) -> CGRect {
+        let landscape = screen.width >= screen.height
+        let third = (landscape ? screen.width : screen.height) / Self.thirdsPerDisplay
+        if landscape {
+            return CGRect(x: screen.minX + start * third, y: screen.minY, width: count * third, height: screen.height)
+        }
+        return CGRect(x: screen.minX, y: screen.minY + start * third, width: screen.width, height: count * third)
     }
 
     private func sizeToFit(_ size: CGSize, in screen: CGRect) -> CGSize {

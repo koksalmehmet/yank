@@ -162,7 +162,9 @@ final class YankActionsExecution {
             try openLink(values.text(.url))
         case .settings, .openYank, .fixWriting, .changeTone, .draftReplies, .makeTool,
              .forgetMemoryApp, .forgetMemoryToday, .forgetMemoryLastWeek, .forgetMemoryRange,
-             .packContext, .askScreen:
+             .packContext, .askScreen, .save, .note, .dictate, .pasteLastDictation, .readAloud, .captureArea,
+             .readQR, .restoreWindow, .keepAwakeForAgents, .handOffToAgent, .pasteSeveral, .cleanLink,
+             .meeting, .digest:
             throw YankPlanError("The model requested an unknown action.")
         }
         return .none
