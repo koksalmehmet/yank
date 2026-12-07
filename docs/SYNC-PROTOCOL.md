@@ -404,10 +404,10 @@ added afterwards get keys it cannot.
 
 ### Removing one device
 
-An account on a server can ask that a device key be approved before it may sign in. `POST /v1/devices/gate`
-turns this on and approves every key that holds a live grant, so no signed-in device is shut out; the approved
-entry keeps the id of the device's grant. Pairing 2 approves the guest's thumbprint (`POST /v1/devices/approve`)
-before the seed is sent. Rotation (below) also turns it on. The gate counts only once the account has a recovery key
+An account on a server can ask that a device key be approved before it may sign in. The first rotation
+(below) turns this on and approves every key that holds a live grant, so no signed-in device is shut out; the
+approved entry keeps the id of the device's grant. Pairing 2 approves the guest's thumbprint
+(`POST /v1/devices/approve`) before the seed is sent. The gate counts only once the account has a recovery key
 of its own, so an account whose recovery key is its account key can still be recovered from a new device. A device
 that signs in with the authority proof of an account whose gate counts, from a key no device approved, is refused:
 403 `device-not-approved`. A device cannot remove itself: 409 `current-device`.
@@ -446,7 +446,7 @@ the original seed. Devices keep the whole chain, wrapped by their own keychain o
   makes a **wrap**: an HPKE sender-authenticated seal (mode_auth) of `F(e+1, K(e+1))` to that device's wrap key from
   the removing device's own wrap key, with info `F("yank-sync/1/key-wrap", account id, e+1, recipient wrap key, sender wrap key)`.
   A device whose mac is invalid, that has no wrap key, or that has not collected the previous wrap is dropped instead:
-  it cannot be trusted to receive a key, and it pairs again. The wrap is the plaintext `F(e+1 as 4 bytes, K(e+1))`,
+  it cannot be trusted to receive a key, and it pairs again. The wrap is the plaintext `F(e+1 as 4 bytes, K(e+1))` (32 bytes: 00 00 00 04, the epoch, 00 00 00 14, the key),
   and its HPKE `info` and `aad` are both `F("yank-sync/1/key-wrap", account id, e+1 as 4 bytes, recipient wrap key,
   sender wrap key)`. The server makes the account gated as part of the rotation, so every signed-in
   device is in the list the request must name; a device that has signed in but was never approved appears in
@@ -1643,7 +1643,7 @@ the nonce limit carries `Retry-After` and no `DPoP-Nonce`; every other answer ca
   and `wrapPending` appear when set; `wrapPending` is true while the device has not collected its wrap.
 - `POST /v1/devices/approve` (scope `account`, browser or app) with `{"thumbprint":base64url of 32 bytes,"name","kind":"app"|"browser"}`
   answers 204, and takes `"requestHash"`, `"wrapKey"` and `"mac"` (unpadded base64url, the last two together).
-  `POST /v1/devices/gate` answers 204. A device cannot be removed except by `POST /v1/account/rotate`.
+  A device cannot be removed except by `POST /v1/account/rotate`.
 - `POST /v1/devices/wrap-key` with `{"wrapKey","mac","ref"}` sets the caller's own wrap key and mac and answers 204.
   The device keeps the name and kind its approver gave it, because the mac covers them. `ref`, the SHA-256 of
   `F("yank-sync/1/device-ref", device id)` in base64url, names the device in the encrypted device list; the server

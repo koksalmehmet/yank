@@ -994,6 +994,37 @@ extension ServerSyncController {
         return removed
     }
 
+    /// Makes a new recovery key for this account without changing the account key; the old recovery key stops
+    /// working. Returns whether it worked. The new key is then in `recoveryKey` until the person confirms it.
+    @discardableResult
+    func makeNewRecoveryKey() async -> Bool {
+        guard let coordinator = account?.coordinator, case .active = accountStatus, keyChange == nil,
+              recoveryKey == nil else { return false }
+        return await runAction(returning: false, reportsInterruption: false) { [self] in
+            guard lifecycle.canRun, !Task.isCancelled else { return false }
+            do throws(SyncAccountError) {
+                let key = try await coordinator.makeNewRecoveryKey()
+                assignRecoveryKey(key)
+            } catch {
+                if lifecycle.canRun, !Task.isCancelled { actionError = Self.newRecoveryKeyFailureMessage(error) }
+                return false
+            }
+            await refreshServerDevices()
+            return true
+        }
+    }
+
+    private static func newRecoveryKeyFailureMessage(_ error: SyncAccountError) -> String {
+        switch error {
+        case .keyRotationUnsupported:
+            "This server can’t make a new recovery key."
+        case .http(.network), .http(.unreachable):
+            "Can’t reach this server. Check the connection."
+        default:
+            "Yank couldn’t make a new recovery key. Try again."
+        }
+    }
+
     private func connect(address value: String, field: ServerSyncSetupIssue.Field,
                          operation: @escaping @MainActor (SyncAccountCoordinator, SyncServerAddress) async throws -> Void) async {
         await runAction(returning: ()) { [self] in
