@@ -56,7 +56,7 @@ class SyncKeyChain(
         val recovery = SyncCrypto.randomBytes(SyncCrypto.SEED_LENGTH)
         vault.savePendingRecovery(recovery)
         try {
-            http.setRecovery(config.serverAddress, config.accountKeys, recoveryUpload(config.accountKeys.seed, recovery))
+            http.setRecovery(config.serverAddress, config.accountKeys, recoveryUpload(config.accountKeys, recovery))
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: IOException) {
@@ -76,7 +76,7 @@ class SyncKeyChain(
     suspend fun renewRecovery(config: StoredSyncConfig) {
         val first = !http.listDevices(config.serverAddress, config.accountKeys).recovery
         val recovery = SyncCrypto.randomBytes(SyncCrypto.SEED_LENGTH)
-        val upload = recoveryUpload(config.accountKeys.seed, recovery)
+        val upload = recoveryUpload(config.accountKeys, recovery)
         val earlier = vault.loadStoredRecovery()
         vault.setRecoveryState(recovery, confirmed = false, changed = true)
         try {
@@ -86,14 +86,16 @@ class SyncKeyChain(
                 http.replaceRecovery(config.serverAddress, config.accountKeys, upload)
             }
         } catch (error: SyncHttpException) {
-            vault.setRecoveryState(earlier, config.recoveryKeyConfirmed, config.recoveryKeyChanged)
+            vault.setRecoveryState(earlier, config.recoveryKeyConfirmed)
             throw error
         }
     }
 
     /**
      * Removes [removedId] and changes the account key, so the removed device can no longer sign in even though
-     * it knew the old key. Returns the names of devices that could not take the new key and must pair again.
+     * it knew the old key. The recovery key does not change: the new chain is sealed again to its seal key, which
+     * the account's data key vouches for. Returns the names of devices that could not take the new key and must
+     * pair again.
      */
     suspend fun removeDevice(start: StoredSyncConfig, removedId: String): List<String> {
         var config = start
@@ -104,21 +106,24 @@ class SyncKeyChain(
         val list = registerWrapKey(config)
         check(list.epoch == keys.epoch) { KEY_CHANGE_RACE }
         check(keys.seed.size < SyncCrypto.SEED_LENGTH * SyncCrypto.KEY_CHAIN_MAX_KEYS) { KEY_CHAIN_FULL }
+        val recoveryData = list.recoveryData ?: throw IllegalStateException(RECOVERY_REQUIRED)
         val own = list.devices.firstOrNull { it.current } ?: throw IllegalStateException(NOT_CONNECTED)
         check(own.id != removedId) { REMOVE_OWN_DEVICE }
         check(list.devices.any { it.id == removedId }) { DEVICE_ALREADY_GONE }
 
         val epoch = keys.epoch + 1
-        val newSeed = SyncCrypto.randomBytes(SyncCrypto.SEED_LENGTH)
-        val recovery = SyncCrypto.randomBytes(SyncCrypto.SEED_LENGTH)
-        val chain = keys.seed + newSeed
+        val chain = keys.seed + SyncCrypto.randomBytes(SyncCrypto.SEED_LENGTH)
         val newKeys = SyncCrypto.deriveAccountKeys(chain)
         val ownThumbprint = http.deviceKeyThumbprint(address)
-        val ownMac = decodeFixed(own.mac) ?: throw SyncCryptoException("This device has no valid entry on the server")
         val sender = ServerWrapSender(
             thumbprint = SyncCrypto.base64UrlEncode(ownThumbprint),
             wrapKey = SyncCrypto.base64UrlEncode(pair.publicKey),
-            mac = SyncCrypto.base64UrlEncode(ownMac),
+            // One mac per earlier epoch, oldest first, so a device that missed some rotations can still check it.
+            macs = keys.dataKeys.asReversed().map { dataKey ->
+                SyncCrypto.base64UrlEncode(
+                    SyncCrypto.deviceMac(dataKey, keys.accountId, ownThumbprint, pair.publicKey, own.name, own.kind),
+                )
+            },
             name = own.name,
             kind = own.kind,
         )
@@ -146,14 +151,13 @@ class SyncKeyChain(
             val wrapped = if (device.current) {
                 ""
             } else {
-                SyncCrypto.base64UrlEncode(SyncCrypto.sealKeyWrap(newSeed, epoch, newKeys.accountId, entry.wrapKey, pair))
+                SyncCrypto.base64UrlEncode(SyncCrypto.sealKeyWrap(chain, epoch, newKeys.accountId, entry.wrapKey, pair))
             }
             wraps.add(
                 ServerRotationWrap(
                     id = device.id,
                     wrapKey = SyncCrypto.base64UrlEncode(entry.wrapKey),
                     mac = SyncCrypto.base64UrlEncode(mac),
-                    sender = if (device.current) null else sender,
                     wrapped = wrapped,
                 ),
             )
@@ -163,15 +167,35 @@ class SyncKeyChain(
             to = epoch,
             remove = removedId,
             authority = SyncCrypto.base64UrlEncode(SyncCrypto.x25519PublicFromPrivate(newKeys.authorityKey)),
-            recovery = recoveryUpload(chain, recovery),
+            recovery = resealedRecovery(recoveryData, keys, newKeys),
+            sender = sender,
             wraps = wraps,
             drop = dropped.map { it.id },
         )
         // A crash between sending and noting the result loses nothing: the next sync settles it.
-        vault.saveNextRotation(chain, recovery)
+        vault.saveNextRotation(chain)
         http.rotateAccount(address, keys, rotation)
-        vault.completeRotation(chain, recovery)
+        vault.saveChain(chain)
         return dropped.map { it.name }
+    }
+
+    /**
+     * The recovery change of a rotation: the new chain sealed to the seal key the server holds, and the mac made
+     * again under the new data key. The stored mac is checked first, so a server cannot make this device seal the
+     * chain to a key of its own.
+     */
+    private fun resealedRecovery(data: ServerRecoveryData, keys: AccountKeys, newKeys: AccountKeys): ServerRotationRecovery {
+        val handle = decodeFixed(data.handle, RECOVERY_HANDLE_LENGTH)
+        val authority = decodeFixed(data.key, SyncCrypto.KEY_LENGTH)
+        val sealKey = decodeFixed(data.sealKey, SyncCrypto.KEY_LENGTH)
+        val mac = decodeFixed(data.mac, SyncCrypto.KEY_LENGTH)
+        if (handle == null || authority == null || sealKey == null || mac == null) throw SyncCryptoException(RECOVERY_NOT_TRUSTED)
+        val stored = SyncCrypto.recoveryMac(keys.dataKey, keys.accountId, handle, authority, sealKey)
+        if (!MessageDigest.isEqual(stored, mac)) throw SyncCryptoException(RECOVERY_NOT_TRUSTED)
+        return ServerRotationRecovery(
+            mac = SyncCrypto.base64UrlEncode(SyncCrypto.recoveryMac(newKeys.dataKey, newKeys.accountId, handle, authority, sealKey)),
+            blob = SyncCrypto.base64UrlEncode(SyncCrypto.sealRecoveryBlob(newKeys.seed, handle, sealKey)),
+        )
     }
 
     /**
@@ -191,12 +215,18 @@ class SyncKeyChain(
 
     private class DeviceEntry(val thumbprint: ByteArray, val wrapKey: ByteArray)
 
-    private fun recoveryUpload(chain: ByteArray, recovery: ByteArray): ServerRecovery {
-        val keys = SyncCrypto.recoveryKeys(recovery)
+    /** The recovery data of [recovery] for the account's current key chain, with its mac under the current data key. */
+    private fun recoveryUpload(keys: AccountKeys, recovery: ByteArray): ServerRecovery {
+        val recoveryKeys = SyncCrypto.recoveryKeys(recovery)
+        val authority = recoveryKeys.authorityPublicKey
         return ServerRecovery(
-            handle = SyncCrypto.base64UrlEncode(keys.handle),
-            key = SyncCrypto.base64UrlEncode(SyncCrypto.x25519PublicFromPrivate(keys.authorityKey)),
-            blob = SyncCrypto.base64UrlEncode(SyncCrypto.sealRecoveryBlob(chain, keys)),
+            handle = SyncCrypto.base64UrlEncode(recoveryKeys.handle),
+            key = SyncCrypto.base64UrlEncode(authority),
+            sealKey = SyncCrypto.base64UrlEncode(recoveryKeys.sealPublicKey),
+            mac = SyncCrypto.base64UrlEncode(
+                SyncCrypto.recoveryMac(keys.dataKey, keys.accountId, recoveryKeys.handle, authority, recoveryKeys.sealPublicKey),
+            ),
+            blob = SyncCrypto.base64UrlEncode(SyncCrypto.sealRecoveryBlob(keys.seed, recoveryKeys.handle, recoveryKeys.sealPublicKey)),
         )
     }
 
@@ -220,7 +250,7 @@ class SyncKeyChain(
         return http.listDevices(address, keys)
     }
 
-    /** Takes the wrap of the next key epoch that another device made for this one. False when none waits. */
+    /** Takes the wrap of a newer key epoch that another device made for this one. False when none waits. */
     private suspend fun collectWrap(config: StoredSyncConfig): Boolean {
         val address = config.serverAddress
         val keys = config.accountKeys
@@ -229,12 +259,14 @@ class SyncKeyChain(
             http.acknowledgeWrap(address, keys)
             return false
         }
-        if (wrap.epoch != keys.epoch + 1) throw IllegalStateException(PAIR_AGAIN)
         val pair = vault.wrapKeys()
         val chain = try {
-            val extended = keys.seed + openSentWrap(wrap, keys, pair)
-            checkOwnMac(extended, config, pair)
-            extended
+            val received = openSentWrap(wrap, keys, pair)
+            if (received.size <= keys.seed.size || !received.copyOfRange(0, keys.seed.size).contentEquals(keys.seed)) {
+                throw SyncCryptoException("The new key chain does not continue this account's")
+            }
+            checkOwnMac(received, config, pair)
+            received
         } catch (error: SyncCryptoException) {
             http.acknowledgeWrap(address, keys)
             throw IllegalStateException(WRAP_NOT_TRUSTED, error)
@@ -244,12 +276,18 @@ class SyncKeyChain(
         return true
     }
 
-    /** Opens a wrap after checking that the sender is a device of this account, by the mac its entry carries. */
+    /**
+     * Opens a wrap after checking that the sender is a device of this account. The sender carries one mac per
+     * earlier epoch; the one for this device's newest data key must match what that key makes over the entry.
+     */
     private fun openSentWrap(wrap: ServerSelfWrap, keys: AccountKeys, pair: DeviceWrapKeys): ByteArray {
-        val thumbprint = decodeFixed(wrap.sender.thumbprint)
-        val senderKey = decodeFixed(wrap.sender.wrapKey)
-        val senderMac = decodeFixed(wrap.sender.mac)
-        if (thumbprint == null || senderKey == null || senderMac == null) throw SyncCryptoException("Invalid key wrap sender")
+        val thumbprint = decodeFixed(wrap.sender.thumbprint, SyncCrypto.KEY_LENGTH)
+        val senderKey = decodeFixed(wrap.sender.wrapKey, SyncCrypto.KEY_LENGTH)
+        if (thumbprint == null || senderKey == null || wrap.sender.macs.size != wrap.epoch) {
+            throw SyncCryptoException("Invalid key wrap sender")
+        }
+        val senderMac = decodeFixed(wrap.sender.macs[keys.epoch], SyncCrypto.KEY_LENGTH)
+            ?: throw SyncCryptoException("Invalid key wrap sender")
         val expected = SyncCrypto.deviceMac(
             dataKey = keys.dataKey,
             accountId = keys.accountId,
@@ -270,7 +308,7 @@ class SyncKeyChain(
         val newKeys = SyncCrypto.deriveAccountKeys(chain)
         val list = http.listDevices(config.serverAddress, config.accountKeys)
         val own = list.devices.firstOrNull { it.current } ?: throw SyncCryptoException("This device has no entry on the server")
-        val mac = decodeFixed(own.mac) ?: throw SyncCryptoException("This device's entry has no mac")
+        val mac = decodeFixed(own.mac, SyncCrypto.KEY_LENGTH) ?: throw SyncCryptoException("This device's entry has no mac")
         val expected = SyncCrypto.deviceMac(
             dataKey = newKeys.dataKey,
             accountId = newKeys.accountId,
@@ -287,10 +325,9 @@ class SyncKeyChain(
      * next epoch and holds this device's entry made with the new key, and drops it otherwise.
      */
     private suspend fun settleRotation(config: StoredSyncConfig): Boolean {
-        val next = vault.loadNextRotation() ?: return false
+        val chain = vault.loadNextRotation() ?: return false
         val keys = config.accountKeys
         val list = http.listDevices(config.serverAddress, keys)
-        val (chain, recovery) = next
         var adopted = false
         if (chain.size == keys.seed.size + SyncCrypto.SEED_LENGTH &&
             chain.copyOfRange(0, keys.seed.size).contentEquals(keys.seed) &&
@@ -298,7 +335,7 @@ class SyncKeyChain(
         ) {
             try {
                 checkOwnMac(chain, config, vault.wrapKeys())
-                vault.completeRotation(chain, recovery)
+                vault.saveChain(chain)
                 adopted = true
             } catch (error: SyncCryptoException) {
                 Log.w(TAG, "The unfinished key change did not reach the server: ${error.message}")
@@ -312,18 +349,17 @@ class SyncKeyChain(
     private suspend fun uploadPendingRecovery(config: StoredSyncConfig) {
         val recovery = vault.loadStoredRecovery() ?: return
         if (http.listDevices(config.serverAddress, config.accountKeys).recovery) return
-        http.setRecovery(config.serverAddress, config.accountKeys, recoveryUpload(config.accountKeys.seed, recovery))
+        http.setRecovery(config.serverAddress, config.accountKeys, recoveryUpload(config.accountKeys, recovery))
     }
 
     /**
-     * The device's thumbprint and wrap key, when its mac is valid under the account's current data key and it
-     * has collected the previous wrap. Null for a device that cannot be trusted to receive a new key.
+     * The device's thumbprint and wrap key, when its mac is valid under the account's current data key. Null for
+     * a device that has no wrap key or whose mac does not hold, which cannot be trusted to receive a new key.
      */
     private fun verifiedEntry(device: ServerDevice, keys: AccountKeys): DeviceEntry? {
-        if (device.wrapPending) return null
-        val thumbprint = decodeFixed(device.thumbprint) ?: return null
-        val wrapKey = decodeFixed(device.wrapKey) ?: return null
-        val mac = decodeFixed(device.mac) ?: return null
+        val thumbprint = decodeFixed(device.thumbprint, SyncCrypto.KEY_LENGTH) ?: return null
+        val wrapKey = decodeFixed(device.wrapKey, SyncCrypto.KEY_LENGTH) ?: return null
+        val mac = decodeFixed(device.mac, SyncCrypto.KEY_LENGTH) ?: return null
         val expected = SyncCrypto.deviceMac(
             dataKey = keys.dataKey,
             accountId = keys.accountId,
@@ -335,24 +371,26 @@ class SyncKeyChain(
         return if (MessageDigest.isEqual(expected, mac)) DeviceEntry(thumbprint, wrapKey) else null
     }
 
-    private fun decodeFixed(text: String?): ByteArray? {
+    private fun decodeFixed(text: String?, length: Int): ByteArray? {
         if (text == null) return null
         val bytes = try {
             SyncCrypto.base64UrlDecode(text)
         } catch (error: SyncCryptoException) {
             return null
         }
-        return bytes.takeIf { it.size == SyncCrypto.KEY_LENGTH }
+        return bytes.takeIf { it.size == length }
     }
 
     private companion object {
         private const val TAG = "YankSyncKeyChain"
         private const val NOT_CONNECTED = "Sync is not connected."
         private const val KEY_CHANGE_RACE = "Another device is changing the account key. Try again in a moment."
-        private const val KEY_CHAIN_FULL = "The account key has changed too many times. Use Change account key instead."
+        private const val RECOVERY_HANDLE_LENGTH = 16
+        private const val KEY_CHAIN_FULL = "The account key has changed as often as it can."
+        private const val RECOVERY_REQUIRED = "Set up a separate recovery key before removing a device."
+        private const val RECOVERY_NOT_TRUSTED = "The recovery key data on the server could not be checked."
         private const val REMOVE_OWN_DEVICE = "This device cannot remove itself."
         private const val DEVICE_ALREADY_GONE = "That device is already gone."
-        private const val PAIR_AGAIN = "This device missed a change of the account key. Pair it again."
         private const val WRAP_NOT_TRUSTED = "A new account key arrived that this device could not check."
         private const val NO_ACCOUNT_FOR_KEY = "No account was found for this key on this server."
     }

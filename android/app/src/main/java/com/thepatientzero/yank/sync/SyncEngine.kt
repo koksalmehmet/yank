@@ -118,8 +118,6 @@ data class SyncUiState(
     val statusText: String = "Off",
     val errorMessage: String? = null,
     val pendingRecoveryKey: String? = null,
-    /** The pending recovery key replaces an earlier one, because the account key changed. */
-    val recoveryKeyChanged: Boolean = false,
     /** The account's recovery key as the server reports it; null when it is not known or the server cannot change it. */
     val recovery: RecoveryStatus? = null,
     val devices: List<SyncDeviceEntry> = emptyList(),
@@ -235,7 +233,6 @@ class SyncEngine(
             lastSyncedAtMs = config.lastSyncedAtMs,
             statusText = if (config.lastSyncedAtMs > 0L) "Synced" else "Connected",
             pendingRecoveryKey = pendingRecoveryText(config),
-            recoveryKeyChanged = config.recoveryKeyChanged,
         )
     }
 
@@ -259,7 +256,7 @@ class SyncEngine(
     /**
      * Removes one device and changes the account key, so the removed device cannot sign in again. The other
      * devices keep working and collect the new key at their next sync. Returns the names of devices that could
-     * not take the new key and must pair again. The new recovery key waits for the person in the state.
+     * not take the new key and must pair again. The recovery key stays the same.
      */
     suspend fun removeDevice(deviceId: String): List<String> = syncMutex.withLock {
         val started = vault.beginAccountWork() ?: throw IllegalStateException("Sync is not connected.")
@@ -272,10 +269,7 @@ class SyncEngine(
                 throw IllegalStateException(removalFailureMessage(error), error)
             }
             val changed = vault.loadConfig() ?: throw IllegalStateException("Sync is not connected.")
-            _state.value = _state.value.copy(
-                pendingRecoveryKey = pendingRecoveryText(changed),
-                recoveryKeyChanged = changed.recoveryKeyChanged,
-            ).withListing(loadDeviceEntries(changed))
+            _state.value = _state.value.withListing(loadDeviceEntries(changed))
             toPairAgain
         }
     }
@@ -295,10 +289,8 @@ class SyncEngine(
                 throw IllegalStateException(recoveryFailureMessage(error), error)
             }
             val changed = vault.loadConfig() ?: throw IllegalStateException("Sync is not connected.")
-            _state.value = _state.value.copy(
-                pendingRecoveryKey = pendingRecoveryText(changed),
-                recoveryKeyChanged = changed.recoveryKeyChanged,
-            ).withListing(loadDeviceEntries(changed))
+            _state.value = _state.value.copy(pendingRecoveryKey = pendingRecoveryText(changed))
+                .withListing(loadDeviceEntries(changed))
         }
     }
 
@@ -312,6 +304,7 @@ class SyncEngine(
         "epoch-mismatch" -> "Another device changed the account key at the same time. Try again."
         "devices-mismatch" -> "The device list changed while Yank was working. Try again."
         "current-device" -> "This device cannot remove itself."
+        "recovery-required" -> "Set up a separate recovery key before removing a device."
         else -> syncFailureMessage(error)
     }
 
@@ -810,7 +803,7 @@ class SyncEngine(
 
     fun confirmRecoveryKeySaved() {
         vault.markRecoveryConfirmed()
-        _state.value = _state.value.copy(pendingRecoveryKey = null, recoveryKeyChanged = false)
+        _state.value = _state.value.copy(pendingRecoveryKey = null)
     }
 
     suspend fun importLocalClipsToCurrentAccount(): Int = syncMutex.withLock {
@@ -1163,10 +1156,6 @@ class SyncEngine(
 
             if (info.rotatesKeys && keyChain.maintain(config)) {
                 config = vault.loadConfig() ?: return@withContext
-                _state.value = _state.value.copy(
-                    pendingRecoveryKey = pendingRecoveryText(config),
-                    recoveryKeyChanged = config.recoveryKeyChanged,
-                )
             }
 
             if (config.pendingMarkerWrite) {
@@ -2347,7 +2336,7 @@ class SyncEngine(
                 isCurrentDevice = device.current,
                 canRemove = !device.current && rotatesKeys,
                 lastSeenAtSeconds = device.lastSeenAt,
-                needsPairAgain = rotatesKeys && !device.current && (device.wrapKey == null || device.wrapPending),
+                needsPairAgain = rotatesKeys && !device.current && device.wrapKey == null,
             )
         }
         val recovery = RecoveryStatus(separate = listed.recovery, savedAtSeconds = listed.recoverySetAt).takeIf { rotatesKeys }
