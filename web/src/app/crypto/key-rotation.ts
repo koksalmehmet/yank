@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { concatBytes, frame, readU32be, u32be, unframe, utf8Encode } from './bytes';
+import { base64UrlDecode, concatBytes, equalBytes, frame, readU32be, u32be, unframe, utf8Encode } from './bytes';
 import { hmacSha256, x25519GenerateKeyPair } from './primitives';
 import {
+  AccountKeys,
   HpkeSender,
   SEED_SIZE,
   chainKeyCount,
@@ -58,6 +59,23 @@ export function deviceMac(
     dataKey,
     frame(utf8Encode('yank-sync/1/device-mac'), accountId, thumbprint, wrapKey, utf8Encode(name), utf8Encode(kind))
   );
+}
+
+/**
+ * Whether a device's entry carries the mac that `keys` make over it. Only a holder of the newest key chain can have
+ * set that mac, so this is how a device knows it has not missed a rotation.
+ */
+export async function entryVouchedBy(
+  keys: AccountKeys,
+  entry: { readonly mac: string | null; readonly name: string; readonly kind: string } | undefined,
+  thumbprint: Uint8Array,
+  wrapKey: Uint8Array
+): Promise<boolean> {
+  if (!entry?.mac) {
+    return false;
+  }
+  const expected = await deviceMac(keys.dataKey, keys.accountId, thumbprint, wrapKey, entry.name, entry.kind);
+  return equalBytes(expected, base64UrlDecode(entry.mac));
 }
 
 function keyWrapInfo(

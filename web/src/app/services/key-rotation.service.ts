@@ -3,7 +3,7 @@
 
 import { Injectable, inject } from '@angular/core';
 import { base64UrlDecode, base64UrlEncode, concatBytes, equalBytes, hexDecode, randomBytes } from '../crypto/bytes';
-import { WrapKeys, deviceMac, recoveryMac, sealKeyWrap, sealRecoveryBlob } from '../crypto/key-rotation';
+import { WrapKeys, deviceMac, entryVouchedBy, recoveryMac, sealKeyWrap, sealRecoveryBlob } from '../crypto/key-rotation';
 import { x25519PublicFromPrivate } from '../crypto/primitives';
 import {
   AccountKeys,
@@ -35,6 +35,7 @@ const MAINTAIN_INTERVAL_MS = 15_000;
 const DIGEST_SIZE = 32;
 const BROWSER_KIND = 'browser';
 export const RECOVERY_REQUIRED_MESSAGE = 'Set up a separate recovery key in a Yank app, then remove the device.';
+const KEY_CHANGED_MESSAGE = 'The account key changed on another device. Try again.';
 
 /** What a removal tells the person. */
 export interface RotationResult {
@@ -194,11 +195,16 @@ export class KeyRotationService {
     const keys = session.keys;
     const held = keys.chain.byteLength / SEED_SIZE;
     if (held !== chainKeyCount(list.epoch)) {
-      throw new Error('The account key changed on another device. Try again.');
+      throw new Error(KEY_CHANGED_MESSAGE);
     }
     const own = list.devices.find((device) => device.current);
     if (!own) {
       throw new Error('This browser is not ready to change the key. Try again.');
+    }
+    // Only a device that holds the newest key chain can have set its own mac under it, so a stale browser stops here.
+    const ownThumbprint = await this.grants.deviceKeyThumbprint(headers.serverOrigin);
+    if (!(await entryVouchedBy(keys, own, ownThumbprint, pair.publicKeyBytes))) {
+      throw new Error(KEY_CHANGED_MESSAGE);
     }
     if (own.id === removedId) {
       throw new Error('You cannot remove the browser you are using.');
@@ -219,7 +225,6 @@ export class KeyRotationService {
     const kept = slides ? concatBytes(keys.chain.subarray(0, SEED_SIZE), keys.chain.subarray(2 * SEED_SIZE)) : keys.chain;
     const chain = concatBytes(kept, randomBytes(SEED_SIZE));
     const next = await deriveAccountKeys(chain);
-    const ownThumbprint = await this.grants.deviceKeyThumbprint(headers.serverOrigin);
     const sender: DeviceWrapSender = {
       thumbprint: base64UrlEncode(ownThumbprint),
       wrapKey: base64UrlEncode(pair.publicKeyBytes),

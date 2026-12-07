@@ -3,7 +3,7 @@
 
 import { Injectable, inject } from '@angular/core';
 import { base64UrlDecode, equalBytes } from '../crypto/bytes';
-import { deviceMac, openKeyWrap } from '../crypto/key-rotation';
+import { deviceMac, entryVouchedBy, openKeyWrap } from '../crypto/key-rotation';
 import { AccountKeys, SEED_SIZE, deriveAccountKeys } from '../crypto/protocol';
 import { GrantService } from './grant.service';
 import { DeviceWrap } from '../models/sync.models';
@@ -103,12 +103,8 @@ export class KeyChainCollector {
     const next = await deriveAccountKeys(chain);
     const list = await this.api.listDevices(auth);
     const own = list.devices.find((device) => device.current);
-    if (!own?.mac) {
-      throw new Error('The new key could not be checked.');
-    }
     const thumbprint = await this.grants.deviceKeyThumbprint(auth.serverOrigin);
-    const expected = await deviceMac(next.dataKey, next.accountId, thumbprint, wrapKey, own.name, own.kind);
-    if (!equalBytes(expected, base64UrlDecode(own.mac))) {
+    if (!(await entryVouchedBy(next, own, thumbprint, wrapKey))) {
       throw new Error('The new key could not be checked.');
     }
   }
