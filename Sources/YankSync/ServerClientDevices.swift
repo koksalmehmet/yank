@@ -104,11 +104,6 @@ public extension SyncServerClient {
     func listDevices(_ account: AccountKeys) async throws(SyncHTTPError) -> SyncServerDeviceList {
         try decodeValue(SyncServerDeviceList.self, await send("GET", "/v1/devices", account: account, expecting: [200]))
     }
-
-    /// Turns on device approval. Every device that is signed in stays approved.
-    func gateDevices(_ account: AccountKeys) async throws(SyncHTTPError) {
-        _ = try await send("POST", "/v1/devices/gate", account: account, expecting: [204])
-    }
 }
 
 extension SyncServerClient {

@@ -541,6 +541,7 @@ extension SyncAccountCoordinator {
         }
         try await releaseSharedLibraries()
         try await successor.state.update { $0.rotationFiles = nil }
+        try await establishRecovery(successor)
         try await old.state.markRetired(.moved(successor: successor.keys.accountID))
         let result = try await presentation(successor)
         try await install(successor, recoveryUnconfirmed: true)

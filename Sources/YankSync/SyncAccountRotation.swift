@@ -58,6 +58,7 @@ extension SyncAccountCoordinator {
     /// Settles an unfinished rotation, collects a waiting wrap and makes sure the server holds this device's wrap
     /// key. Returns the access with the current chain when any of that changed it, otherwise nil.
     func maintainKeys(_ access: SyncAccountAccess) async throws(SyncAccountError) -> SyncAccountAccess? {
+        guard try await serverRotatesKeys(access.client) else { return nil }
         var current = access
         var changed = false
         do {
@@ -82,6 +83,17 @@ extension SyncAccountCoordinator {
              SyncAccountError.http(.unreachable): true
         default: false
         }
+    }
+
+    /// Whether the server knows the key chain routes. An older server leaves an account on its account key as
+    /// recovery key, and every call here that needs the routes is skipped.
+    func serverRotatesKeys(_ client: SyncServerClient) async throws(SyncAccountError) -> Bool {
+        if let known = keyRotationServers[client.address.text] { return known }
+        do {
+            let supported = try await client.info().supports("key-rotation")
+            keyRotationServers[client.address.text] = supported
+            return supported
+        } catch { throw .wrap(error) }
     }
 
     /// The device's wrap key pair. Its secret lives in the seed vault, so it survives a restart.
@@ -195,8 +207,8 @@ extension SyncAccountCoordinator {
     }
 
     private func finishRotation(account: SyncLocalAccount, chain: Data, recovery: Data) async throws {
-        try await vault.store(chain, for: account.id)
         try await vault.store(recovery, for: slotID(.pendingRecovery, owner: account.id))
+        try await vault.store(chain, for: account.id)
         try await vault.delete(for: slotID(.nextChain, owner: account.id))
         try await vault.delete(for: slotID(.nextRecovery, owner: account.id))
         try save {
@@ -207,6 +219,7 @@ extension SyncAccountCoordinator {
 
     /// Gives a new account its own recovery key, which the person must save. Safe to repeat.
     func establishRecovery(_ access: SyncAccountAccess) async throws {
+        guard try await serverRotatesKeys(access.client) else { return }
         let slot = try slotID(.pendingRecovery, owner: access.account.id)
         if try await access.client.listDevices(access.keys).recovery { return }
         let recovery: Data
@@ -227,14 +240,11 @@ extension SyncAccountCoordinator {
     private func rotateKeys(removing removedID: String?) async throws(SyncAccountError) -> SyncKeyRotationResult {
         var access = try await activeAccess()
         try await requireWritable(access)
+        guard try await serverRotatesKeys(access.client) else { throw SyncAccountError.keyRotationUnsupported }
         do {
             if let refreshed = try await maintainKeys(access) { access = refreshed }
             let registered = try await registerWrapKey(access)
-            var list = registered.list
-            if !list.gated {
-                try await access.client.gateDevices(access.keys)
-                list = try await access.client.listDevices(access.keys)
-            }
+            let list = registered.list
             guard list.epoch == access.keys.epoch else { throw SyncAccountError.http(.epochMismatch) }
             guard access.seed.count < Wire.seedSize * Wire.maxChainLength else { throw SyncAccountError.keyChainFull }
             guard let own = list.devices.first(where: \.current), own.id != removedID else {

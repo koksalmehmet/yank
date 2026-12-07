@@ -405,10 +405,12 @@ added afterwards get keys it cannot.
 ### Removing one device
 
 An account on a server can ask that a device key be approved before it may sign in. `POST /v1/devices/gate`
-turns this on and approves every key that holds a live grant, so no signed-in device is shut out. Pairing 2
-approves the guest's thumbprint (`POST /v1/devices/approve`) before the seed is sent. Rotation (below) also
-turns it on. A device that signs in with the authority proof of an account that is gated, from a key no
-device approved, is refused: 403 `device-not-approved`. A device cannot remove itself: 409 `current-device`.
+turns this on and approves every key that holds a live grant, so no signed-in device is shut out; the approved
+entry keeps the id of the device's grant. Pairing 2 approves the guest's thumbprint (`POST /v1/devices/approve`)
+before the seed is sent. Rotation (below) also turns it on. The gate counts only once the account has a recovery key
+of its own, so an account whose recovery key is its account key can still be recovered from a new device. A device
+that signs in with the authority proof of an account whose gate counts, from a key no device approved, is refused:
+403 `device-not-approved`. A device cannot remove itself: 409 `current-device`.
 
 #### Key chain, recovery key and rotation
 
@@ -446,8 +448,9 @@ the original seed. Devices keep the whole chain, wrapped by their own keychain o
   A device whose mac is invalid, that has no wrap key, or that has not collected the previous wrap is dropped instead:
   it cannot be trusted to receive a key, and it pairs again. The wrap is the plaintext `F(e+1 as 4 bytes, K(e+1))`,
   and its HPKE `info` and `aad` are both `F("yank-sync/1/key-wrap", account id, e+1 as 4 bytes, recipient wrap key,
-  sender wrap key)`. The removing device first makes the account gated (`POST /v1/devices/gate`) so that every
-  signed-in device is in the list it names.
+  sender wrap key)`. The server makes the account gated as part of the rotation, so every signed-in
+  device is in the list the request must name; a device that has signed in but was never approved appears in
+  `GET /v1/devices` under the id of its grant, and has no wrap key, so it is dropped.
   It sends everything in one request, `POST /v1/account/rotate`: the new epoch, the removed device id, the public
   authority key of `K(e+1)`, the recovery handle, public recovery authority key and recovery blob for `R'`, the
   wraps (each with the device's new mac under `dataKey(e+1)` and the sender's entry as it stood under `dataKey(e)`),
@@ -460,7 +463,9 @@ the original seed. Devices keep the whole chain, wrapped by their own keychain o
   entry in `GET /v1/devices` now carries the mac that `dataKey(e+1)` makes (which only a holder of `K(e+1)` could have
   set), appends the key to its chain, and acknowledges with `DELETE /v1/devices/self/wrap`. A wrap that fails a check
   is acknowledged and refused. A device that finds a wrap more than one epoch ahead has missed one and pairs again. A device that was offline fetches it next time. Until it
-  has, it cannot read records of the new epoch; it keeps working otherwise.
+  has, it cannot read records of the new epoch; it keeps working otherwise. Until a device has collected its wrap, a
+  removed device that also controls the server can forge a wrap for it, because the sender's mac is made with the
+  old data key, which the removed device still holds; a device that collects promptly closes this.
 - The app shows the new recovery key once: "Your recovery key changed. Save the new one." A new account is
   created the same way: its recovery key `R` is made when the account is, uploaded with `POST /v1/recovery`, and shown once.
 - The one place a device holds `R` is the seed vault entry of a recovery key the person has not yet confirmed saving,
@@ -1476,7 +1481,7 @@ An error is a JSON object `{"error": "<code>"}` with a matching status.
 
 **Info.** No credential. `GET /v1/info` returns `{"versions":[1], "maxRecordBytes":N, "maxFileBytes":N,
 "maxWaitSeconds":N, "push":true|false, "oidc":{"issuer","clientId"}?, "web":"https://…"?,
-"features":["pairing-2","devices","enrol-invites"]}`. It does not say whether anyone supports ML-KEM.
+"features":["pairing-2","devices","enrol-invites","key-rotation"]}`. It does not say whether anyone supports ML-KEM.
 
 **Sign-in.** `POST /v1/oauth/challenge` and `POST /v1/oauth/token` are
 `application/x-www-form-urlencoded`. Answers are JSON with `Cache-Control: no-store`. A 429 from
@@ -1632,7 +1637,7 @@ the nonce limit carries `Retry-After` and no `DPoP-Nonce`; every other answer ca
   "sender":{"thumbprint","wrapKey","mac","name","kind"},"wrapped"}],"drop":[ids]}` answers 204, 409 `epoch-mismatch`,
   409 `devices-mismatch` when the request does not name every approved device once, 409 `current-device` when
   `remove` is the caller, or 400 `bad-request`. The caller's own entry in `wraps` has an empty `wrapped` and no
-  `sender`; it carries the caller's new mac. The account must already be gated.
+  `sender`; it carries the caller's new mac. The server gates the account.
 - `GET /v1/devices/self/wrap` answers `{"epoch","sender":{…},"wrapped"}` for the caller, or 404 `not-found`;
   `DELETE /v1/devices/self/wrap` answers 204.
 - `POST /v1/recovery/fetch` with `{"handle"}` (no credential, rate limited) answers `{"account","epoch","blob"}` or

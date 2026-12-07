@@ -72,6 +72,8 @@ final class ServerSyncController {
     private(set) var pairingApproved = false
     private(set) var recoveryKey: SyncRecoveryPresentation?
     private(set) var recoveryKeyFromKeyChange = false
+    private var lastKeyCheck = Date.distantPast
+    private static let keyCheckInterval: TimeInterval = 60
     private(set) var keyChange: ServerSyncKeyChangePresentation?
     private(set) var inboxArrivalPulse = 0
     #if os(macOS)
@@ -708,8 +710,9 @@ final class ServerSyncController {
                     ? "An item couldn’t sync because it exceeds your server’s size limit."
                     : "Some records could not sync. Yank will try again."
             }
+            if await collectKeys(coordinator, id: id) { return }
             do {
-                let next = try await coordinator.listDevices()
+                let next = try await coordinator.approvedDevices()
                 guard engineID == id else { return }
                 if devices != next { devices = next }
                 #if os(macOS)
@@ -740,6 +743,36 @@ final class ServerSyncController {
             } else {
                 Log.app.warning("Sync item issue for \(issue.id.collection.rawValue, privacy: .public)/\(Wire.hex(issue.id.id), privacy: .public): \(String(describing: issue.error), privacy: .public)")
             }
+        }
+    }
+
+    /// Collects a new account key that another device made for this one, at most once a minute. When the key
+    /// changed the engine restarts, so it seals and opens with the new key. Returns true in that case.
+    private func collectKeys(_ coordinator: SyncAccountCoordinator, id: UUID) async -> Bool {
+        guard Date().timeIntervalSince(lastKeyCheck) >= Self.keyCheckInterval else { return false }
+        lastKeyCheck = Date()
+        do throws(SyncAccountError) {
+            guard try await coordinator.collectKeyRotation(), engineID == id else { return false }
+        } catch .needsPairingAgain(let retirement) {
+            if engineID == id { applyRetirement(retirement) }
+            return false
+        } catch .busy, .accountOperationPending, .cancelled {
+            return false
+        } catch {
+            Log.app.warning("Could not check for a new account key.")
+            return false
+        }
+        Task { [self] in await restartEngine(coordinator) }
+        return true
+    }
+
+    private func restartEngine(_ coordinator: SyncAccountCoordinator) async {
+        await stopEngine()?.value
+        do throws(SyncAccountError) {
+            try await refreshAccount(coordinator)
+            try await startEngine(coordinator)
+        } catch {
+            if lifecycle.canRun, !Task.isCancelled { reportAccountFailure(error) }
         }
     }
 

@@ -12,6 +12,8 @@ public enum SyncAccountError: Error, Equatable, Sendable {
     case newDeviceNeedsUpdate
     /// The account has changed its key as many times as a key chain holds. Move to a new account key instead.
     case keyChainFull
+    /// The server is too old to change the account key.
+    case keyRotationUnsupported
     /// The recovery key of this account is not kept on any device, and the person has already confirmed it.
     case recoveryKeyUnavailable
     case deviceHasNoPushHandle, incompleteSync([SyncRecordIssue])
@@ -115,6 +117,8 @@ public actor SyncAccountCoordinator {
     private var states: [Data: SyncState] = [:]
     private var clients: [String: SyncServerClient] = [:]
     var performingOperation = false
+    /// Whether each server (by address) offers the key chain routes, learned from `info()`.
+    var keyRotationServers: [String: Bool] = [:]
     var outgoingPairing: OutgoingSyncPairing?
     var incomingPairing: IncomingSyncPairing?
     var keyChangeRun: Data?
@@ -411,12 +415,12 @@ public actor SyncAccountCoordinator {
     public func confirmRecoveryKey(for accountID: Data) async throws(SyncAccountError) {
         guard !performingOperation else { throw .busy }
         guard journal.active?.id == accountID else { throw .noActiveAccount }
+        do { try await vault.delete(for: slotID(.pendingRecovery, owner: accountID)) }
+        catch { throw .wrap(error) }
         try save {
             $0.recoveryUnconfirmed = false
             $0.recoveryChanged = nil
         }
-        do { try await vault.delete(for: slotID(.pendingRecovery, owner: accountID)) }
-        catch { throw .wrap(error) }
     }
 
     public func makeEngine(onEvent: @escaping @Sendable (SyncEngineEvent) -> Void = { _ in })

@@ -53,14 +53,13 @@ extension SyncAccountCoordinator {
     /// The devices in the encrypted device list that the server still approves. On an account that approves its
     /// devices, a removed device is not among them although its entry cannot be deleted. Senders use this list.
     public func approvedDevices() async throws(SyncAccountError) -> [SyncDeviceRecord] {
-        try begin()
-        defer { end() }
         let access = try await activeAccess()
         return try await approvedRecords(access)
     }
 
     func approvedRecords(_ access: SyncAccountAccess) async throws(SyncAccountError) -> [SyncDeviceRecord] {
         let records = await access.devices.list()
+        guard try await serverRotatesKeys(access.client) else { return records }
         do {
             let list = try await access.client.listDevices(access.keys)
             guard list.gated else { return records }
