@@ -701,6 +701,9 @@ export class AuthService {
         }
         return new Error('This client origin is not allowed by the sync server.');
       }
+      if (err.status === 403 && err.code === 'device-not-approved') {
+        return new Error('This account only lets approved devices in. Approve this browser from Devices on one of your devices.');
+      }
       if (err.status === 429) {
         return new Error('Too many attempts. Wait a moment and try again.');
       }

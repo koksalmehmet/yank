@@ -6,10 +6,8 @@ import { base64UrlEncode, toBuffer } from '../crypto/bytes';
 import type { StoredGrant } from '../crypto/device-store';
 import {
   ChangePage,
-  ClientGrant,
   CreatedInboxToken,
-  GrantKind,
-  GrantScope,
+  DeviceEntry,
   InboxListItem,
   InboxPage,
   InboxToken,
@@ -306,16 +304,16 @@ export class SyncApiService {
     return res.messages;
   }
 
-  async listGrants(auth: AccountAuth): Promise<readonly ClientGrant[]> {
-    const page = await this.accountJson<unknown>(auth, 'GET', '/v1/grants');
-    return parseGrantList(page);
+  async listDevices(auth: AccountAuth): Promise<readonly DeviceEntry[]> {
+    const page = await this.accountJson<unknown>(auth, 'GET', '/v1/devices');
+    return parseDeviceList(page);
   }
 
-  async deleteGrant(auth: AccountAuth, grantId: string, mode: GrantUse = 'use'): Promise<void> {
-    if (!isHexId(grantId)) {
-      throw new Error('Invalid grant id');
+  async removeDevice(auth: AccountAuth, deviceId: string, mode: GrantUse = 'use'): Promise<void> {
+    if (deviceId.length === 0) {
+      throw new Error('Invalid device id');
     }
-    const response = await this.accountFetch(auth, 'DELETE', `/v1/grants/${grantId}`, {}, mode);
+    const response = await this.accountFetch(auth, 'DELETE', `/v1/devices/${encodeURIComponent(deviceId)}`, {}, mode);
     if (!response.ok && response.status !== 404) {
       await this.fail(response, auth);
     }
@@ -685,45 +683,37 @@ function headersFrom(init: HeadersInit | undefined): Record<string, string> {
   return headers;
 }
 
-function parseGrantList(value: unknown): ClientGrant[] {
-  if (!isRecord(value) || !Array.isArray(value['grants'])) {
-    throw new Error('Invalid grant list');
+function parseDeviceList(value: unknown): DeviceEntry[] {
+  if (!isRecord(value) || !Array.isArray(value['devices'])) {
+    throw new Error('Invalid device list');
   }
-  const grants: ClientGrant[] = [];
-  for (const entry of value['grants']) {
-    const grant = parseClientGrant(entry);
-    if (grant) {
-      grants.push(grant);
+  const devices: DeviceEntry[] = [];
+  for (const entry of value['devices']) {
+    const device = parseDeviceEntry(entry);
+    if (device) {
+      devices.push(device);
     }
   }
-  return grants;
+  return devices;
 }
 
-function parseClientGrant(value: unknown): ClientGrant | null {
+function parseDeviceEntry(value: unknown): DeviceEntry | null {
   if (!isRecord(value)) {
     return null;
   }
   const id = value['id'];
   const name = value['name'];
   const kind = value['kind'];
-  const scope = value['scope'];
   const createdAt = value['createdAt'];
   const lastUsedAt = value['lastUsedAt'];
-  if (!isHexId(id) || typeof name !== 'string' || name.length === 0) {
+  const current = value['current'];
+  if (typeof id !== 'string' || id.length === 0 || typeof name !== 'string' || name.length === 0) {
     return null;
   }
-  if (kind !== 'app' && kind !== 'browser') {
+  if (typeof kind !== 'string' || !isUnixTime(createdAt) || !isUnixTime(lastUsedAt) || typeof current !== 'boolean') {
     return null;
   }
-  if (scope !== 'account' && scope !== 'session') {
-    return null;
-  }
-  if (!isUnixTime(createdAt) || !isUnixTime(lastUsedAt)) {
-    return null;
-  }
-  const parsedKind: GrantKind = kind;
-  const parsedScope: GrantScope = scope;
-  return { id, name, kind: parsedKind, scope: parsedScope, createdAt, lastUsedAt };
+  return { id, name, kind, createdAt, lastUsedAt, current };
 }
 
 function parsePasskeyFinish(value: unknown): PasskeyLoginFinishResponse {
