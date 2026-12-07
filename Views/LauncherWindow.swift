@@ -206,7 +206,6 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
     private var selectionShortcut = LauncherSelectionShortcut()
     private var presentation = 0
     private var previousApp: NSRunningApplication?
-    private var note: FloatingNoteController?
     private var activeAgentApproval: PendingAgentApproval?
     private var queuedAgentApprovals: [PendingAgentApproval] = []
 
@@ -329,7 +328,6 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
     @objc private func toolChanged(_ notification: Notification) {
         guard let id = notification.object as? YankTool.ID else { return }
         if id == .launcher, !model.isToolEnabled(.launcher) { dismiss() }
-        if id == .note, !model.isToolEnabled(.note) { note?.close() }
         if (id == .launcher || id == .screenText), !model.isToolEnabled(id) { screenText.cancel() }
         if id == .colourPicker, !model.isToolEnabled(id), !isPresented { cancelAction() }
         model.toolChanged(id)
@@ -372,7 +370,6 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
 
     override func close() {
         cancelPendingAgentApprovals()
-        note?.close()
         screenText.cancel()
         model.stopKeepAwake()
         hud.dismiss()
@@ -978,20 +975,6 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
             return
         }
         if confirmed == nil, model.armConfirmation(for: action, on: item) { return }
-        if case let .note(argument) = item.content, action == item.command.defaultAction {
-            do {
-                let note = try self.note ?? FloatingNoteController(file: LauncherUsageFile())
-                self.note = note
-                dismiss()
-                note.run(argument)
-                showFeedback(.init(message: "Opened Note"))
-            } catch {
-                _ = model.closeActions()
-                model.failedAction = (item.id, "Could not open the note")
-                Log.app.warning("Could not load the floating note.")
-            }
-            return
-        }
         if let confirmed, item.id.provider == LauncherSystemCommand.provider {
             runConfirmedSystemCommand(confirmed)
             return

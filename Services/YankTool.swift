@@ -3,7 +3,7 @@
 
 struct YankTool: Identifiable, Sendable {
     enum ID: String, Hashable, Sendable {
-        case clipboard, launcher, applications, files, snippets, quicklinks, calc, timers, note
+        case clipboard, launcher, applications, files, snippets, quicklinks, calc, timers
         case windows, menus, define, dev, system, shortcuts, scripts, bookmarks, tabs, calendar, reminders, ai
         case screenText, colourPicker, translate, keepAwake, shelf, writing
 
@@ -51,7 +51,6 @@ struct YankTool: Identifiable, Sendable {
         .init(.translate, "Translate", permissions: [.accessibility]),
         .init(.writing, "Writing helpers", permissions: [.accessibility]),
         .init(.keepAwake, "Keep Awake"),
-        .init(.note, "Floating note"),
         .init(.windows, "Window commands", permissions: [.accessibility], providers: ["windows", "switchWindows"]),
         .init(.menus, "Menu search", permissions: [.accessibility], providers: ["menu"]),
         .init(.define, "Dictionary"),

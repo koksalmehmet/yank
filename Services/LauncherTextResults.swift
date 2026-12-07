@@ -78,14 +78,4 @@ enum LauncherTextResults {
         )
     }
 
-    static func note(_ argument: LauncherPrefix.Argument) -> LauncherItem {
-        LauncherItem(
-            command: LauncherCommand(
-                id: LauncherPrefix.note.commandID, title: "Note", subtitle: nil, keywords: [],
-                defaultAction: .init(id: "note", title: argument == .prompt ? "Toggle Note" : "Append"),
-                otherActions: []
-            ),
-            icon: .symbol("note.text"), content: .note(argument)
-        )
-    }
 }

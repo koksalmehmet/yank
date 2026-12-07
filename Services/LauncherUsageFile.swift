@@ -40,10 +40,6 @@ struct LauncherUsageFile {
         return note
     }
 
-    func saveNote(_ text: String) throws {
-        try saveData(Data(text.utf8), named: "note.txt")
-    }
-
     private func load<Value: Decodable>(_ type: Value.Type, named name: String) throws -> Value? {
         guard let data = try loadData(named: name) else { return nil }
         return try JSONDecoder().decode(type, from: data)

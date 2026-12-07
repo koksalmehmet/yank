@@ -170,7 +170,6 @@ struct LauncherItem: Identifiable {
         case definition(String, expanded: Bool)
         case startTimer(LauncherTimer)
         case runningTimer(LauncherTimers.Running)
-        case note(LauncherPrefix.Argument)
         case aiQuestion(String)
         case historyQuestion(String)
         case historyAnswer(String)
@@ -1343,6 +1342,7 @@ final class LauncherModel {
         Task { [weak self] in
             await self?.store.hydrate()
             self?.migrateToSaved()
+            self?.migrateFloatingNote()
         }
         updateApplicationSearch()
     }
@@ -1440,6 +1440,30 @@ final class LauncherModel {
         store.replaceItems(outcome.releasedClips)
     }
 
+    /// The Floating note is gone. Its text moves into Saved once, so nothing written there is lost.
+    private func migrateFloatingNote() {
+        let migratedKey = "yank.floatingNoteMigrated"
+        guard canWriteLibrary, let usageFile, !UserDefaults.standard.bool(forKey: migratedKey) else { return }
+        let text: String
+        do {
+            text = try usageFile.loadNote()
+        } catch {
+            Log.app.warning("Could not read the old floating note.")
+            return
+        }
+        if !text.allSatisfy(\.isWhitespace) {
+            var updated = library
+            do {
+                try updated.saveItem(id: nil, name: "Floating note", keyword: nil, content: text, group: nil, now: .now)
+            } catch {
+                Log.app.warning("Could not move the old floating note into Saved.")
+                return
+            }
+            guard persistLibrary(updated) else { return }
+        }
+        UserDefaults.standard.set(true, forKey: migratedKey)
+    }
+
     func prepareToOpen(targeting app: NSRunningApplication?) {
         invalidateToolResults()
         isOpen = true
@@ -1474,7 +1498,6 @@ final class LauncherModel {
     func didClose() {
         clearMarks()
         isOpen = false
-        let clearsNoteInput = prefixQuery?.0 == .note
         cancelFileSearch()
         windowScanTask?.cancel()
         windowScanTask = nil
@@ -1484,7 +1507,7 @@ final class LauncherModel {
         clearTextCommands()
         resetPresentationModes()
         developerResults = nil
-        if clearsNoteInput || hasJWTInput { query = "" }
+        if hasJWTInput { query = "" }
         deletion = nil
     }
 
@@ -1533,7 +1556,7 @@ final class LauncherModel {
         if let draft, !canUseDraft(draft.kind) { _ = cancelDraft() }
         if textCommandsActive {
             switch id {
-            case .files, .timers, .menus, .define, .note, .dev, .calendar, .reminders, .ai, .translate:
+            case .files, .timers, .menus, .define, .dev, .calendar, .reminders, .ai, .translate:
                 fileItems = []
                 searchFiles()
             default: break
@@ -1759,7 +1782,7 @@ final class LauncherModel {
         }
         let prefix = prefixQuery
         if aiQuestion != nil || translationQuery != nil || eventKitCommand != nil
-            || prefix?.0 == .timer || prefix?.0 == .note {
+            || prefix?.0 == .timer {
             cancelFileSearch()
         } else if case .text = prefix?.1 {
             cancelFileSearch()
@@ -2585,7 +2608,7 @@ final class LauncherModel {
         }
         let prefix = prefixQuery
         var ranked: [LauncherItem] = []
-        if prefix?.0 != .timer, prefix?.0 != .note {
+        if prefix?.0 != .timer {
             ranked = LauncherScope.all.commands(matching: query, in: registry, usage: usage, now: now, limit: items.count)
                 .compactMap { items[$0.id] }.filter(isItemEnabled)
         }
@@ -2865,15 +2888,13 @@ final class LauncherModel {
         switch typed {
         case nil:
             return nil
-        case (.emoji, _)?:
+        case (.emoji, _)?, (.note, _)?:
             return nil
         case (.timer, .prompt)?:
             return timers.running.map(LauncherTextResults.runningTimer)
         case let (.timer, .text(text))?:
             guard let request = LauncherTimer(parsing: text) else { return [] }
             return [LauncherTextResults.startTimer(request)]
-        case let (.note, argument)?:
-            return [LauncherTextResults.note(argument)]
         case let (prefix, .prompt)?:
             return [LauncherTextResults.prompt(prefix)] + ranked + fileItems
         case let (.menu, .text(words))?:
@@ -2915,7 +2936,7 @@ final class LauncherModel {
         cancelHistoryAsk()
         pickingForgetMemoryApp = false
         switch results.first?.content {
-        case .menu?, .definition?, .startTimer?, .runningTimer?, .note?, .aiQuestion?, .aiSelection?, .aiResult?,
+        case .menu?, .definition?, .startTimer?, .runningTimer?, .aiQuestion?, .aiSelection?, .aiResult?,
              .historyQuestion?, .historyAnswer?, .memorySource?, .forgetMemoryAppOption?,
              .translationResult?, .replyDraft?, .selectionCommand?, .selectionTextResult?:
             results = []
