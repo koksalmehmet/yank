@@ -18,7 +18,7 @@ use crate::sync::{
         is_pairing2, normalize_server_address, random_bytes, recovery_handle_matches,
     },
     links::{InviteLink, PairingLink},
-    models::{ServerDeviceList, ServerInfo},
+    models::{SHARE_LINK_DAYS, ServerDeviceList, ServerInfo},
     now_unix_seconds, secret_store,
 };
 use crate::theme::{apply_theme, install_theme_watchers};
@@ -2687,7 +2687,13 @@ pub fn run_application() -> glib::ExitCode {
                                 continue;
                             }
                             if ctx_s.clipboard.copy_text(&link) {
-                                ctx_s.toast_active_window("Link copied · opens once, expires in 7 days");
+                                let expires = glib::DateTime::now_local()
+                                    .and_then(|now| now.add_days(SHARE_LINK_DAYS as i32))
+                                    .ok()
+                                    .and_then(|date| date.format("%-d %b").ok())
+                                    .map(|text| text.to_string())
+                                    .unwrap_or_default();
+                                ctx_s.toast_active_window(&format!("Link copied · opens once, expires {expires}"));
                             } else {
                                 ctx_s.toast_active_window("Could not copy share link");
                             }
