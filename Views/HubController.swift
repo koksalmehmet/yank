@@ -42,6 +42,9 @@ final class HubController: NSObject {
     private let settings: SettingsManager
     private let attentionDot = CALayer()
     private var primaryPanelProvider: (@MainActor () -> HubPrimaryPanel?)?
+    /// Makes clips from files dropped on the icon and says whether any was saved.
+    var onFilesDropped: (@MainActor ([URL]) async -> Bool)?
+    private var dropView: MenuBarDropView?
     private var capturePaused: Bool
     private var shortcutProblem = false
     private var renderedGlyphState: IconState?
@@ -497,6 +500,19 @@ final class HubController: NSObject {
         button.action = #selector(handleClick(_:))
         button.target = self
         button.sendAction(on: [.leftMouseDown, .rightMouseUp])
+        dropView = MenuBarDropView(button: button) { [weak self] urls in self?.acceptDroppedFiles(urls) ?? false }
+    }
+
+    /// Capture Pause also stops drops, so Pause stays the one control for what Yank keeps.
+    private func acceptDroppedFiles(_ urls: [URL]) -> Bool {
+        guard !capturePaused, let onFilesDropped else { return false }
+        Task {
+            if await onFilesDropped(urls) {
+                Feedback.emit(.capture)
+                dipGlyph()
+            }
+        }
+        return true
     }
 
     private static let colorGlyph = NSImage(named: "BrandGlyph")

@@ -97,6 +97,7 @@ final class ClipboardController {
         if dependencies.settings.capturePaused { watcher.pause() }
         if !DebugSyncSettings.usesFixture { watcher.startWatching() }
         clipboardWatcher = watcher
+        dependencies.hub.onFilesDropped = { [weak watcher] urls in await watcher?.captureDroppedFiles(urls) ?? false }
 
         observerTokens.append(
             NotificationCenter.default.addObserver(forName: .yankCaptureSettingsChanged,
