@@ -9,7 +9,6 @@ import Darwin
 @Observable
 final class AppStatus {
     var hotkeyRegistrationFailed = false
-    var launcherHotkeyRegistrationFailed = false
     var serverSync: ServerSyncController?
     var mcpServer: MCPServerController?
     var hasServerSyncAccount: Bool {
@@ -113,6 +112,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Restore staged update state before the hub registers its observers.
         if !DebugSyncSettings.usesFixture {
             settings.prepareYankWindowUpgrade()
+            settings.finishUpgradeSetup()
             clipboardStore.captureSettings = settings.captureSettings
             clipboardStore.setRememberClipSources(settings.rememberClipSources)
             UpdateService.shared.checkIfJustUpdated()
@@ -179,7 +179,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if DebugLauncherSimulation.opensAtLaunchAndStaysOpen { return }
             #endif
             if let clipID = pendingSpotlightClipID {
-                clipboard.showHistoryWindow(focusing: clipID)
+                clipboard.openPanel(focusing: clipID)
             }
             if pendingYankReopen || (settings.pendingYankSetup != nil && pendingSpotlightClipID == nil) {
                 openYankWindow()
@@ -240,7 +240,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     ) -> Bool {
         guard let clipID = SpotlightActivity.clipID(from: userActivity) else { return false }
         if let clipboardController {
-            clipboardController.showHistoryWindow(focusing: clipID)
+            clipboardController.openPanel(focusing: clipID)
         } else {
             pendingSpotlightClipID = clipID
         }
@@ -274,7 +274,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func openAboutFromMenu() {
-        openYankWindow(.about)
+        NSApp.orderFrontStandardAboutPanel(nil)
     }
 
     private func installMainMenu() {
@@ -305,7 +305,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func openLibraryInvite(_ link: String) {
-        openYankWindow(.sync)
+        openYankWindow(.devices)
         yankWindowController?.openJoinLibrary(link: link)
     }
 
@@ -325,8 +325,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let window = self?.yankWindowController?.window else { return }
                 clipboardController?.clearHistory(attachedTo: window)
             },
-            installShortcuts: { [weak clipboardController] (launcher: ShortcutCandidate?, clipboard: ShortcutCandidate) in
-                clipboardController?.installSetupShortcuts(launcher: launcher, clipboard: clipboard) ?? false
+            installShortcut: { [weak clipboardController] (key: ShortcutCandidate) in
+                clipboardController?.installSetupShortcut(key) ?? false
             }
         )
         let controller = YankWindowController(model: model) { [weak self] in

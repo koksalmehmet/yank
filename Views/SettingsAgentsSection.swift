@@ -11,8 +11,8 @@ struct SettingsAgentsSection: View {
     @State private var actionError: String?
 
     var body: some View {
-        YankSettingsGroup("Agents", setting: .mcpAgents) {
-            YankSettingsToggle("mcp.server", title: "Local MCP server", isOn: Binding(
+        Group {
+            YankSettingsToggle(.mcpAgents, isOn: Binding(
                 get: { settings.mcpServerEnabled },
                 set: { enabled in
                     actionError = nil
@@ -21,18 +21,15 @@ struct SettingsAgentsSection: View {
             ))
             if settings.mcpServerEnabled, let mcpServer {
                 statusRow(mcpServer.state)
-            }
-            if let mcpServer {
                 ForEach(mcpServer.agentStore.agents) { agent in
                     agentRow(agent, isRunning: mcpServer.isAgentRunning(agent.id), server: mcpServer)
                 }
-            }
-            YankSettingsRow("mcp.connect", title: "Connected agents") {
-                Button("Connect an agent…") {
-                    actionError = nil
-                    showingConnectSheet = true
+                YankSettingsRow("mcp.connect", title: "Connected agents") {
+                    Button("Connect an agent…") {
+                        actionError = nil
+                        showingConnectSheet = true
+                    }
                 }
-                .disabled(mcpServer == nil)
             }
             if let actionError {
                 note(actionError, color: Color.yankDanger)

@@ -13,7 +13,7 @@ struct SettingsAISection: View {
     @State private var keyRemovalMessage: String?
 
     var body: some View {
-        YankSettingsGroup("AI") {
+        Group {
             let unavailable = MacLauncherAI.unavailableReason
             YankSettingsRow(.ai) {
                 Picker("AI provider", selection: $settings.provider) {
@@ -26,16 +26,16 @@ struct SettingsAISection: View {
                 .labelsHidden()
                 .fixedSize()
             }
-            YankSettingsToggle(.aiHideSecrets, isOn: $settings.hideSecrets)
             if let unavailable {
                 note(unavailable)
             }
             if showsService {
+                YankSettingsToggle(.aiHideSecrets, isOn: $settings.hideSecrets)
                 serviceFields
-            }
-            YankSettingsRow(.aiRemoveKeys) {
-                Button("Remove…", role: .destructive) { confirmKeyRemoval = true }
-                    .accessibilityLabel("Remove saved API keys")
+                YankSettingsRow(.aiRemoveKeys) {
+                    Button("Remove…", role: .destructive) { confirmKeyRemoval = true }
+                        .accessibilityLabel("Remove saved API keys")
+                }
             }
             if let keyRemovalMessage {
                 note(keyRemovalMessage, color: keyError == nil ? .secondary : .yankDanger)

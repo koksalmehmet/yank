@@ -33,6 +33,7 @@ final class SettingsManager {
     private(set) var pendingYankSetup: SetupKind?
     private static let completedSetupKey = "yankWindowSetupVersion"
     private static let setupSchema = "2"
+    private static let defaultOpenKeyCode: UInt16 = 49  // Space
     private static let migratedSettingsKey = "yankWindowSettingsMigrated"
     private static let welcomeSeenKey = "yankWelcomeSeen"
     
@@ -72,7 +73,6 @@ final class SettingsManager {
 
     var hotkeyModifiers: HotkeyModifiers
     var hotkeyKeyCode: UInt16
-    private(set) var launcherShortcut: ShortcutCandidate?
     private(set) var caretLauncherEnabled = false
     private(set) var mcpServerEnabled = false
     private(set) var launcherAppSortOrder = SettingsDefaults.launcherAppSortOrder
@@ -109,7 +109,7 @@ final class SettingsManager {
         }
     }
 
-    var clipboardShortcut: ShortcutCandidate {
+    var openShortcut: ShortcutCandidate {
         ShortcutCandidate(keyCode: hotkeyKeyCode, modifiers: hotkeyModifiers)
     }
 
@@ -199,9 +199,9 @@ final class SettingsManager {
     }
 
     private init() {
-        let defaultMods = HotkeyModifiers(shift: true, command: true, option: false, control: false)
-        let defaultKeyCode: UInt16 = 9  // V key
-        
+        let defaultMods = HotkeyModifiers(shift: false, command: false, option: true, control: false)
+        let defaultKeyCode = Self.defaultOpenKeyCode
+
         if let savedMods = defaults.array(forKey: hotkeyModifiersKey) as? [String] {
             self.hotkeyModifiers = HotkeyModifiers(from: savedMods)
         } else {
@@ -210,11 +210,18 @@ final class SettingsManager {
         
         let savedKeyCode = defaults.object(forKey: hotkeyKeyCodeKey) as? Int
         self.hotkeyKeyCode = savedKeyCode.flatMap(UInt16.init(exactly:)) ?? defaultKeyCode
+        // The launcher key and the clipboard key became one key; a launcher key people set wins.
+        var hadLauncherShortcut = false
         if let savedLauncher = defaults.dictionary(forKey: launcherShortcutKey),
            let storedCode = savedLauncher["keyCode"] as? Int, let keyCode = UInt16(exactly: storedCode),
            let modifiers = savedLauncher["modifiers"] as? [String], !modifiers.isEmpty {
-            self.launcherShortcut = ShortcutCandidate(keyCode: keyCode, modifiers: HotkeyModifiers(from: modifiers))
+            self.hotkeyKeyCode = keyCode
+            self.hotkeyModifiers = HotkeyModifiers(from: modifiers)
+            defaults.set(modifiers, forKey: hotkeyModifiersKey)
+            defaults.set(Int(keyCode), forKey: hotkeyKeyCodeKey)
+            hadLauncherShortcut = true
         }
+        defaults.removeObject(forKey: launcherShortcutKey)
         self.caretLauncherEnabled = defaults.bool(forKey: caretLauncherEnabledKey)
         self.mcpServerEnabled = defaults.bool(forKey: mcpServerEnabledKey)
         self.launcherAppSortOrder = defaults.string(forKey: SettingsKeys.launcherAppSortOrder)
@@ -231,7 +238,7 @@ final class SettingsManager {
         )
 
         let hasCaptureDefaults = defaults.object(forKey: excludedBundleIDsKey) != nil
-        let hasPriorInstall = hasCaptureDefaults || savedKeyCode != nil || launcherShortcut != nil
+        let hasPriorInstall = hasCaptureDefaults || savedKeyCode != nil || hadLauncherShortcut
         pendingYankSetup = Self.setupKind(in: defaults, hasPriorInstall: hasPriorInstall)
         if pendingYankSetup == .fresh { defaults.set(true, forKey: Self.pendingFirstRunKey) }
         if !hasCaptureDefaults {
@@ -550,11 +557,17 @@ final class SettingsManager {
         defaults.set(true, forKey: Self.migratedSettingsKey)
     }
 
-    func finishYankSetup(launcher: ShortcutCandidate?, clipboard: ShortcutCandidate) {
-        launcherShortcut = launcher
-        writeLauncherShortcut(launcher)
-        hotkeyKeyCode = clipboard.keyCode
-        hotkeyModifiers = clipboard.modifiers
+    /// People who already use Yank skip the first-run screen and keep their key.
+    func finishUpgradeSetup() {
+        guard pendingYankSetup == .updating else { return }
+        Self.saveSetupCompletion(in: defaults)
+        pendingYankSetup = nil
+        setToolEnabled(.launcher, enabled: true)
+    }
+
+    func finishYankSetup(key: ShortcutCandidate) {
+        hotkeyKeyCode = key.keyCode
+        hotkeyModifiers = key.modifiers
         save()
         Self.saveSetupCompletion(in: defaults)
         pendingYankSetup = nil
@@ -566,23 +579,6 @@ final class SettingsManager {
         hotkeyModifiers = modifiers
         save()
         NotificationCenter.default.post(name: .yankHotkeyChanged, object: nil)
-    }
-
-    func setLauncherShortcut(_ shortcut: ShortcutCandidate?) {
-        launcherShortcut = shortcut
-        writeLauncherShortcut(shortcut)
-        NotificationCenter.default.post(name: .yankLauncherHotkeyChanged, object: nil)
-    }
-
-    private func writeLauncherShortcut(_ shortcut: ShortcutCandidate?) {
-        if let shortcut {
-            defaults.set(
-                ["keyCode": Int(shortcut.keyCode), "modifiers": shortcut.modifiers.toArray()],
-                forKey: launcherShortcutKey
-            )
-        } else {
-            defaults.removeObject(forKey: launcherShortcutKey)
-        }
     }
 
     func setExclusion(bundleID: String, enabled: Bool) {
