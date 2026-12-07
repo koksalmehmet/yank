@@ -413,7 +413,7 @@ struct SyncRemoveDeviceSheet: View {
 
     var body: some View {
         SyncSheet(title: "Remove \(name)?") {
-            Text("It stops syncing. Yank changes the account key, and your other devices keep working.")
+            Text("It stops syncing. Your other devices keep working.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if makesRecoveryKey {
