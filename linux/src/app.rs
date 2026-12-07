@@ -14,8 +14,8 @@ use crate::storage::{ClipItem, SnippetItem, Storage, now_millis};
 use crate::sync::{
     PairingJoin, SyncError, SyncSession, SyncedDevice,
     crypto::{
-        ID_SIZE, PairingHello, PairingOffer, SEED_SIZE, derive_account_keys, is_pairing2,
-        normalize_server_address, random_bytes,
+        ID_SIZE, PairingHello, PairingOffer, SEED_SIZE, derive_account_keys, encode_recovery_key,
+        is_pairing2, normalize_server_address, random_bytes,
     },
     links::InviteLink,
     models::{ServerDeviceList, ServerInfo},
@@ -43,6 +43,8 @@ const SYNC_POLL_WAIT_SECONDS: u64 = 20;
 const SYNC_RECONNECT_BACKOFF_SECONDS: u64 = 5;
 const PAIRING_POLL_INTERVAL_SECONDS: u64 = 2;
 const KEY_CHAIN_CHECK_SECONDS: u64 = 60;
+/// The value of `sync_stopped` once the server no longer knows the account.
+const ACCOUNT_GONE: &str = "gone";
 const NOT_CONNECTED_MESSAGE: &str = "Connect to a sync server first";
 const PRUNE_MIN_DELAY_MS: u64 = 1_000;
 const CLIP_DELETE_RETRY_DELAY: Duration = Duration::from_secs(1);
@@ -73,6 +75,36 @@ pub enum JoinStep {
     Waiting { expires: u64 },
     /// Pairing 2: the other device answered. Both devices show these six digits.
     Compare { digits: String, expires: u64 },
+}
+
+/// What a person is told before a device is removed.
+#[derive(Debug, Clone, Default)]
+pub struct RemovalPreview {
+    /// The account has no recovery key yet, so removing a device makes one and shows it.
+    pub makes_recovery_key: bool,
+    /// Devices that cannot take the new account key and must pair again afterwards.
+    pub must_pair_again: Vec<String>,
+}
+
+/// What the Devices page shows about the recovery key.
+#[derive(Debug, Clone, Default)]
+pub struct RecoverySummary {
+    /// The server can keep a recovery key of its own, so one can be made.
+    pub available: bool,
+    /// The account has recovery data of its own. Without it the recovery key is the account's first key.
+    pub has_own: bool,
+    /// When the server last stored recovery data, in seconds.
+    pub set_at: Option<i64>,
+    /// A recovery key was made and the person has not confirmed saving it.
+    pub unsaved: bool,
+}
+
+/// How removing a device ended.
+pub struct RemovalNotice {
+    /// A recovery key made on the way. It is shown once, whether or not the removal finished.
+    pub recovery_key: Option<String>,
+    /// The names of the devices that must pair again, or what went wrong.
+    pub result: Result<Vec<String>, String>,
 }
 
 /// What the person did on the device that offered the code.
@@ -118,7 +150,6 @@ enum SyncUiMessage {
         generation: u64,
         text: String,
         kind: String,
-        successor: String,
     },
     SetupFinished {
         generation: u64,
@@ -143,7 +174,7 @@ struct EnrollSuccess {
     recovery: String,
     persistence: SyncPersistence,
     start_worker: bool,
-    hold: Option<(String, String)>,
+    hold: Option<String>,
     status: Option<String>,
 }
 
@@ -164,7 +195,6 @@ enum PassAction {
 enum PassOutcome {
     Retired {
         kind: String,
-        successor: String,
         text: String,
     },
     Oidc(String),
@@ -200,6 +230,7 @@ pub struct AppContext {
     pub sync_persistence: Rc<RefCell<Option<SyncPersistence>>>,
     pub sync_status: Rc<RefCell<String>>,
     server_devices: Rc<RefCell<Option<(ServerDeviceList, ServerInfo)>>>,
+    unsaved_recovery: Rc<RefCell<Option<String>>>,
     sync_generation: Arc<AtomicU64>,
     sync_worker: Rc<RefCell<Option<SyncWorkerHandle>>>,
     pairing_join_task: Rc<RefCell<Option<tokio::task::JoinHandle<()>>>>,
@@ -518,6 +549,78 @@ impl AppContext {
             .map(SyncSession::account_scope)
     }
 
+    /// What the recovery row shows, as far as the last device list tells.
+    pub fn recovery_summary(&self) -> RecoverySummary {
+        let held = self.server_devices.borrow();
+        let unsaved = self.unsaved_recovery.borrow().is_some();
+        let Some((list, info)) = held.as_ref() else {
+            return RecoverySummary { unsaved, ..RecoverySummary::default() };
+        };
+        RecoverySummary {
+            available: info.rotates_keys(),
+            has_own: list.recovery_data.is_some(),
+            set_at: list.recovery_set_at,
+            unsaved,
+        }
+    }
+
+    /// The recovery key that was made and not yet confirmed saved.
+    pub fn unsaved_recovery_key(&self) -> Option<String> {
+        self.unsaved_recovery.borrow().clone()
+    }
+
+    pub fn note_unsaved_recovery_key(&self, key: &str) {
+        *self.unsaved_recovery.borrow_mut() = Some(key.to_string());
+    }
+
+    /// The person confirmed saving the recovery key: the copy in the keyring is not needed any more.
+    pub fn recovery_key_saved(&self) {
+        *self.unsaved_recovery.borrow_mut() = None;
+        let Some(server) = self.sync_session.borrow().as_ref().map(|session| session.server_address().to_string()) else {
+            return;
+        };
+        self.runtime.spawn(async move {
+            if let Err(err) = secret_store::delete_unsaved_recovery(&server).await {
+                eprintln!("yank: could not clear the saved recovery key: {err}");
+            }
+        });
+    }
+
+    /// Brings back a recovery key that was made and never confirmed, such as after a crash.
+    fn load_unsaved_recovery(&self) {
+        let Some(server) = self.sync_session.borrow().as_ref().map(|session| session.server_address().to_string()) else {
+            return;
+        };
+        let slot = self.unsaved_recovery.clone();
+        self.run_background(
+            async move { secret_store::load_unsaved_recovery(&server).await },
+            move |loaded| match loaded {
+                Ok(Some(recovery)) => *slot.borrow_mut() = Some(encode_recovery_key(&recovery)),
+                Ok(None) => {}
+                Err(err) => eprintln!("yank: could not read the unsaved recovery key: {err}"),
+            },
+        );
+    }
+
+    /// Makes a recovery key for the account: its first one, or a new one that ends the old one.
+    pub fn make_recovery_key<F: FnOnce(Result<String, String>) + 'static>(&self, replace: bool, on_done: F) {
+        let Some(session) = self.sync_session.borrow().clone() else {
+            on_done(Err(NOT_CONNECTED_MESSAGE.to_string()));
+            return;
+        };
+        self.run_background(
+            async move {
+                let made = if replace {
+                    session.replace_recovery().await
+                } else {
+                    session.establish_recovery().await
+                };
+                made.map(|recovery| encode_recovery_key(&recovery)).map_err(|err| err.to_string())
+            },
+            on_done,
+        );
+    }
+
     /// The devices the server lists, or `None` before it has been asked or while it cannot be reached.
     pub fn listed_devices(&self) -> Option<Vec<ListedDevice>> {
         let held = self.server_devices.borrow();
@@ -544,9 +647,7 @@ impl AppContext {
                 is_this_device: device.current,
                 last_seen_at: device.seen_at(),
                 can_remove: !device.current && rotates_keys,
-                needs_pair_again: rotates_keys
-                    && !device.current
-                    && (device.wrap_key.is_none() || device.wrap_pending),
+                needs_pair_again: rotates_keys && !device.current && device.wrap_key.is_none(),
             })
             .collect();
         devices.sort_by(|a, b| {
@@ -596,7 +697,7 @@ impl AppContext {
         let revoke_session = self.sync_session.borrow().clone();
         let server_ended = matches!(
             self.settings.borrow().sync_stopped.as_str(),
-            "gone" | "moved"
+            ACCOUNT_GONE
         );
 
         if let Some(worker) = self.stop_sync_worker()
@@ -627,7 +728,6 @@ impl AppContext {
             s.pending_account_creation = false;
             s.pending_setup = false;
             s.sync_stopped.clear();
-            s.sync_successor.clear();
         });
         self.finalize_clip_deletions();
         self.runtime.spawn(async move {
@@ -837,7 +937,6 @@ impl AppContext {
                     s.pending_account_creation = true;
                     s.pending_setup = true;
                     s.sync_stopped.clear();
-                    s.sync_successor.clear();
                 });
                 let _ = ack.send(());
                 glib::ControlFlow::Continue
@@ -858,7 +957,6 @@ impl AppContext {
                     s.pending_account_creation = false;
                     s.pending_setup = true;
                     s.sync_stopped.clear();
-                    s.sync_successor.clear();
                 });
                 let _ = ack.send(());
                 glib::ControlFlow::Continue
@@ -878,10 +976,9 @@ impl AppContext {
                     success.persistence.clone(),
                     success.start_worker,
                 );
-                if let Some((kind, successor)) = success.hold {
+                if let Some(kind) = success.hold {
                     this.update_settings(|s| {
                         s.sync_stopped = kind;
-                        s.sync_successor = successor;
                     });
                 }
                 if let Some(text) = success.status {
@@ -915,7 +1012,6 @@ impl AppContext {
                                 s.sync_mode = SyncMode::Off;
                                 s.sync_account_id_hex.clear();
                                 s.sync_stopped.clear();
-                                s.sync_successor.clear();
                             }
                         });
                     }
@@ -1192,6 +1288,60 @@ impl AppContext {
         );
     }
 
+    /// What removing this device will do, as far as the last device list tells.
+    pub fn removal_preview(&self, device_id: &str) -> RemovalPreview {
+        let held = self.server_devices.borrow();
+        let Some((list, _)) = held.as_ref() else {
+            return RemovalPreview::default();
+        };
+        RemovalPreview {
+            makes_recovery_key: list.recovery_data.is_none(),
+            must_pair_again: list
+                .devices
+                .iter()
+                .filter(|device| !device.current && device.id != device_id && device.wrap_key.is_none())
+                .map(|device| device.name.clone())
+                .collect(),
+        }
+    }
+
+    /// Removes a device by changing the account key, then restarts sync on the new key.
+    pub fn remove_device<F: FnOnce(RemovalNotice) + 'static>(&self, device_id: String, on_done: F) {
+        let Some(mut session) = self.sync_session.borrow().clone() else {
+            on_done(RemovalNotice {
+                recovery_key: None,
+                result: Err(NOT_CONNECTED_MESSAGE.to_string()),
+            });
+            return;
+        };
+        let persistence = self
+            .sync_persistence
+            .borrow()
+            .clone()
+            .unwrap_or(SyncPersistence::Durable);
+        let this = self.clone();
+        // The sync worker holds the old key, so it stops until the removal is settled and restarts on the key
+        // that is then current.
+        drop(self.stop_sync_worker());
+        self.run_background(
+            async move {
+                if let Err(err) = session.refresh_server_info().await {
+                    eprintln!("yank: could not read the server's features: {err}");
+                }
+                let outcome = session.remove_device(&device_id).await;
+                (session, outcome)
+            },
+            move |(session, outcome)| {
+                let result = outcome.result.map_err(|err| err.to_string());
+                this.install_sync_session(session, persistence);
+                on_done(RemovalNotice {
+                    recovery_key: outcome.recovery_key,
+                    result,
+                });
+            },
+        );
+    }
+
     /// Approves the new device and watches for its verified device record carrying the request hash.
     pub fn approve_add_device<F: Fn(AddDeviceProgress) + 'static>(
         &self,
@@ -1397,12 +1547,12 @@ impl AppContext {
             s.pending_setup = pending_setup;
             if start_worker {
                 s.sync_stopped.clear();
-                s.sync_successor.clear();
             }
         });
 
         *self.sync_session.borrow_mut() = Some(session.clone());
         *self.sync_persistence.borrow_mut() = Some(persistence.clone());
+        self.load_unsaved_recovery();
         if !start_worker {
             return;
         }
@@ -1605,13 +1755,9 @@ fn persistence_of_stored_seed(
     }
 }
 
-fn held_status_text(stopped: &str, successor: &str) -> Option<String> {
+fn held_status_text(stopped: &str) -> Option<String> {
     match stopped {
-        "gone" => Some("This account is gone. Pair again to continue.".to_string()),
-        "moved" if successor.is_empty() => {
-            Some("This account moved. Pair again to continue.".to_string())
-        }
-        "moved" => Some(format!("account moved to {successor} — pair this device again")),
+        ACCOUNT_GONE => Some("This account is gone. Pair again to continue.".to_string()),
         _ => None,
     }
 }
@@ -1622,12 +1768,7 @@ fn pass_outcome(err: &SyncError) -> Option<PassOutcome> {
     };
     if api.stops_account() {
         return Some(PassOutcome::Retired {
-            kind: if api.is_account_gone() {
-                "gone".to_string()
-            } else {
-                "moved".to_string()
-            },
-            successor: api.moved_successor().unwrap_or_default(),
+            kind: ACCOUNT_GONE.to_string(),
             text: err.to_string(),
         });
     }
@@ -1646,16 +1787,11 @@ fn report_pass_end(
     err: &SyncError,
 ) -> PassAction {
     match pass_outcome(err) {
-        Some(PassOutcome::Retired {
-            kind,
-            successor,
-            text,
-        }) => {
+        Some(PassOutcome::Retired { kind, text }) => {
             let _ = tx.send(SyncUiMessage::AccountHeld {
                 generation,
                 text,
                 kind,
-                successor,
             });
             PassAction::Return
         }
@@ -1665,6 +1801,21 @@ fn report_pass_end(
         }
         Some(PassOutcome::Pause) => PassAction::Pause,
         None => PassAction::Continue,
+    }
+}
+
+/// The recovery key shown for a new account: its own, kept on the server as recovery data, or the first key
+/// of the account when the server cannot keep one.
+async fn new_account_recovery_key(session: &SyncSession) -> String {
+    if !session.server_info.rotates_keys() {
+        return session.recovery_key();
+    }
+    match session.establish_recovery().await {
+        Ok(recovery) => encode_recovery_key(&recovery),
+        Err(err) => {
+            eprintln!("yank: could not set up a separate recovery key: {err}");
+            session.recovery_key()
+        }
     }
 }
 
@@ -1787,24 +1938,20 @@ async fn run_enroll(
     {
         return;
     }
-    let recovery = session.recovery_key();
+    let recovery = new_account_recovery_key(&session).await;
     if !session.pending_setup {
         match session.complete_account_setup().await {
             Ok(()) => {}
             Err(err) => {
                 session.pending_setup = true;
                 match pass_outcome(&err) {
-                    Some(PassOutcome::Retired {
-                        kind,
-                        successor,
-                        text,
-                    }) => {
+                    Some(PassOutcome::Retired { kind, text }) => {
                         let _ = tx.send(EnrollNote::Done(Ok(EnrollSuccess {
                             session,
                             recovery,
                             persistence,
                             start_worker: false,
-                            hold: Some((kind, successor)),
+                            hold: Some(kind),
                             status: Some(text),
                         })));
                         return;
@@ -2335,6 +2482,7 @@ pub fn run_application() -> glib::ExitCode {
             sync_persistence: Rc::new(RefCell::new(None)),
             sync_status: Rc::new(RefCell::new("Off".to_string())),
             server_devices: Rc::new(RefCell::new(None)),
+            unsaved_recovery: Rc::new(RefCell::new(None)),
             sync_generation: Arc::new(AtomicU64::new(0)),
             sync_worker: Rc::new(RefCell::new(None)),
             pairing_join_task: Rc::new(RefCell::new(None)),
@@ -2397,8 +2545,8 @@ pub fn run_application() -> glib::ExitCode {
                 let dev_id = s.device_id();
                 let dev_name = s.device_name;
                 let pending_setup = s.pending_setup;
-                let start_worker = held_status_text(&s.sync_stopped, &s.sync_successor).is_none();
-                let held_text = held_status_text(&s.sync_stopped, &s.sync_successor);
+                let start_worker = held_status_text(&s.sync_stopped).is_none();
+                let held_text = held_status_text(&s.sync_stopped);
                 glib::timeout_add_local(Duration::from_millis(80), move || match seed_rx.try_recv() {
                     Ok(Ok(Some(seed))) => {
                         match SyncSession::from_chain(&norm_addr, &seed, dev_id, dev_name.clone()) {
@@ -2568,14 +2716,12 @@ pub fn run_application() -> glib::ExitCode {
                             generation,
                             text,
                             kind,
-                            successor,
                         } => {
                             if generation != current_gen || !ctx_s.has_active_sync() {
                                 continue;
                             }
                             ctx_s.update_settings(|s| {
                                 s.sync_stopped = kind;
-                                s.sync_successor = successor;
                             });
                             *ctx_s.sync_status.borrow_mut() = text;
                         }

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use crate::app::{
-    AddDeviceProgress, AppContext, JoinStep, ListedDevice, PairingApproval, SyncPersistence,
+    AddDeviceProgress, AppContext, JoinStep, ListedDevice, PairingApproval, RecoverySummary, SyncPersistence,
 };
 use crate::commands::{COMMAND_CATALOGUE, CommandId, PreferencesPageId};
 use crate::config::{PANEL_COMMAND, RetentionDays, SyncMode};
@@ -34,11 +34,16 @@ const ADD_DEVICE_SETUP_PAGE: &str = "setup";
 const ADD_DEVICE_CHECK_PAGE: &str = "check";
 const ADD_DEVICE_QR_SIZE: i32 = 180;
 const HELLO_POLL_SECONDS: u64 = 2;
+/// The position of "New account" among the ways to connect, where Back leaves the invite form.
+const NEW_ACCOUNT_METHOD: u32 = 0;
 /// The position of "Invite link" among the ways to connect.
 const INVITE_METHOD: u32 = 3;
 const JOIN_TYPE_TITLE: &str = "Confirmation";
 const JOIN_COMPARE_TITLE: &str = "Check that it shows the same number";
 const CONNECT_TITLE: &str = "Connect";
+const REMOVE_DEVICE_BODY: &str = "It stops syncing. Your other devices keep working.";
+const REMOVE_MAKES_RECOVERY_KEY: &str = "Yank also makes your recovery key. Save it when it appears.";
+const RECOVERY_KEY_KEPT: &str = "Your recovery key was made. Save it.";
 const INVITE_TITLE: &str = "Connect to your Yank server";
 const INVITE_HINT: &str = "Whoever runs the server sends this link. It works once.";
 /// Commands that already have a page or a control of their own are not listed again on Commands.
@@ -71,6 +76,9 @@ pub fn present_preferences(
     }
 
     dialog.present(parent);
+    if let Some(recovery_key) = ctx.unsaved_recovery_key() {
+        show_recovery_key_sheet(&dialog, ctx, &recovery_key);
+    }
     dialog
 }
 
@@ -507,7 +515,15 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
     submit_btn.add_css_class("suggested-action");
     submit_btn.add_css_class("yank-primary-btn");
     submit_btn.set_valign(gtk4::Align::Center);
+    let back_btn = gtk4::Button::with_label("Back");
+    back_btn.set_valign(gtk4::Align::Center);
+    back_btn.set_visible(false);
+    {
+        let method_row = method_row.clone();
+        back_btn.connect_clicked(move |_| method_row.set_selected(NEW_ACCOUNT_METHOD));
+    }
     let submit_row = adw::ActionRow::builder().title("Account").build();
+    submit_row.add_suffix(&back_btn);
     submit_row.add_suffix(&submit_btn);
     connect_group.add(&submit_row);
     page.add(&connect_group);
@@ -520,12 +536,15 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
     devices_group.add(&add_device_row);
     page.add(&devices_group);
 
+    let refresh_recovery = build_recovery_group(ctx, dialog, &page);
+
     let rebuild_devices: Rc<dyn Fn()> = {
         let ctx_d = ctx.clone();
         let group = devices_group.clone();
         let rows_slot = device_rows.clone();
         let key_slot = device_snapshot_key.clone();
         let add_row = add_device_row.clone();
+        let dlg_d = dialog.clone();
         Rc::new(move || {
             let listed = ctx_d.listed_devices();
             let stored = ctx_d
@@ -536,7 +555,16 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
             let snapshot_key = if let Some(devices) = &listed {
                 devices
                     .iter()
-                    .map(|d| format!("{}|{}|{}", d.name, d.platform, device_status(d, now)))
+                    .map(|d| {
+                        format!(
+                            "{}|{}|{}|{}|{}",
+                            d.id,
+                            d.name,
+                            d.platform,
+                            device_status(d, now),
+                            d.can_remove
+                        )
+                    })
                     .collect::<Vec<_>>()
                     .join("\n")
             } else if stored.is_empty() {
@@ -569,6 +597,21 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
                         let label = gtk4::Label::new(Some("This computer"));
                         label.add_css_class("dim-label");
                         row.add_suffix(&label);
+                    }
+                    if dev.can_remove {
+                        let remove_btn = gtk4::Button::from_icon_name("user-trash-symbolic");
+                        remove_btn.add_css_class("flat");
+                        remove_btn.set_valign(gtk4::Align::Center);
+                        remove_btn.set_tooltip_text(Some("Remove"));
+                        remove_btn.update_property(&[gtk4::accessible::Property::Label(&format!(
+                            "Remove {}",
+                            dev.name
+                        ))]);
+                        let ctx_r = ctx_d.clone();
+                        let dlg_r = dlg_d.clone();
+                        let target = dev.clone();
+                        remove_btn.connect_clicked(move |_| confirm_device_removal(&dlg_r, &ctx_r, &target));
+                        row.add_suffix(&remove_btn);
                     }
                     group.add(&row);
                     existing.push(row);
@@ -620,12 +663,14 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
         let err_r = connect_error_row.clone();
         let confirm_r = pair_confirm_row.clone();
         let invite_r = invite_row.clone();
+        let back_b = back_btn.clone();
         let group_r = connect_group.clone();
         Rc::new(move |idx| {
             enrol_r.set_visible(idx == 0);
             pair_r.set_visible(idx == 1);
             rec_r.set_visible(idx == 2);
             invite_r.set_visible(idx == INVITE_METHOD);
+            back_b.set_visible(idx == INVITE_METHOD);
             let invite_selected = idx == INVITE_METHOD;
             group_r.set_title(if invite_selected { INVITE_TITLE } else { CONNECT_TITLE });
             group_r.set_description(if invite_selected { Some(INVITE_HINT) } else { None });
@@ -657,6 +702,7 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
         let conn_g = connect_group.clone();
         let dev_g = devices_group.clone();
         let refresh_devs = rebuild_devices.clone();
+        let refresh_recovery = refresh_recovery.clone();
         Rc::new(move |self_hosted: bool| {
             let connected = self_hosted && ctx_v.has_active_sync();
             addr_r.set_visible(self_hosted);
@@ -666,6 +712,7 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
             headers_s.group.set_visible(self_hosted);
             conn_g.set_visible(self_hosted && !connected);
             dev_g.set_visible(connected);
+            refresh_recovery();
             if connected {
                 addr_r.set_text(&ctx_v.settings.borrow().sync_server_address);
                 refresh_devs();
@@ -874,6 +921,7 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
         let status_weak = status_row.downgrade();
         let ctx_poll = ctx.clone();
         let refresh_devs = rebuild_devices.clone();
+        let refresh_recovery = refresh_recovery.clone();
         glib::timeout_add_local(Duration::from_millis(500), move || {
             let Some(row) = status_weak.upgrade() else {
                 return glib::ControlFlow::Break;
@@ -885,6 +933,7 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
             if ctx_poll.has_active_sync() {
                 refresh_devs();
             }
+            refresh_recovery();
             glib::ControlFlow::Continue
         });
     }
@@ -1321,11 +1370,109 @@ fn platform_label(raw: &str) -> &str {
     }
 }
 
+/// The "Recovery key" row of the Devices page: when it was saved, and a way to make a new one.
+/// Returns what refreshes it from the last device list.
+fn build_recovery_group(ctx: &AppContext, dialog: &adw::PreferencesDialog, page: &adw::PreferencesPage) -> Rc<dyn Fn()> {
+    let group = adw::PreferencesGroup::new();
+    let row = adw::ActionRow::builder().title("Recovery key").use_markup(false).build();
+    let button = gtk4::Button::new();
+    button.set_valign(gtk4::Align::Center);
+    row.add_suffix(&button);
+    group.add(&row);
+    page.add(&group);
+
+    let busy = Rc::new(Cell::new(false));
+    let refresh: Rc<dyn Fn()> = {
+        let ctx = ctx.clone();
+        let group = group.clone();
+        let row = row.clone();
+        let button = button.clone();
+        let busy = busy.clone();
+        Rc::new(move || {
+            let summary = ctx.recovery_summary();
+            group.set_visible(ctx.has_active_sync() && summary.available);
+            row.set_subtitle(&recovery_status(&summary));
+            button.set_label(if summary.has_own { "Make a new one…" } else { "Set up a separate one…" });
+            button.set_sensitive(!busy.get());
+        })
+    };
+    {
+        let ctx = ctx.clone();
+        let dialog = dialog.clone();
+        let refresh = refresh.clone();
+        button.connect_clicked(move |_| {
+            let replace = ctx.recovery_summary().has_own;
+            if !replace {
+                make_recovery_key(&ctx, &dialog, &busy, &refresh, false);
+                return;
+            }
+            let alert = adw::AlertDialog::new(
+                Some("Make a new recovery key?"),
+                Some("The old one stops working. Yank shows the new one once."),
+            );
+            alert.add_response("cancel", "Cancel");
+            alert.add_response("confirm", "Make a new one");
+            alert.set_response_appearance("confirm", adw::ResponseAppearance::Destructive);
+            alert.set_default_response(Some("cancel"));
+            alert.set_close_response("cancel");
+            let ctx = ctx.clone();
+            let parent = dialog.clone();
+            let busy = busy.clone();
+            let refresh = refresh.clone();
+            alert.connect_response(None, move |_, response| {
+                if response == "confirm" {
+                    make_recovery_key(&ctx, &parent, &busy, &refresh, true);
+                }
+            });
+            alert.present(Some(&dialog));
+        });
+    }
+    refresh();
+    refresh
+}
+
+fn recovery_status(summary: &RecoverySummary) -> String {
+    if summary.unsaved {
+        return "Not saved yet".to_string();
+    }
+    if !summary.has_own {
+        return "Not set up".to_string();
+    }
+    match summary.set_at.and_then(|seconds| glib::DateTime::from_unix_local(seconds).ok()) {
+        Some(date) => format!("Saved {}", date.format("%-d %b").map(|text| text.to_string()).unwrap_or_default()),
+        None => "Saved".to_string(),
+    }
+}
+
+fn make_recovery_key(
+    ctx: &AppContext,
+    dialog: &adw::PreferencesDialog,
+    busy: &Rc<Cell<bool>>,
+    refresh: &Rc<dyn Fn()>,
+    replace: bool,
+) {
+    busy.set(true);
+    refresh();
+    let ctx_done = ctx.clone();
+    let dialog_done = dialog.clone();
+    let busy_done = busy.clone();
+    let refresh_done = refresh.clone();
+    ctx.make_recovery_key(replace, move |made| {
+        busy_done.set(false);
+        match made {
+            Ok(recovery_key) => show_recovery_key_sheet(&dialog_done, &ctx_done, &recovery_key),
+            Err(err) => dialog_done.add_toast(adw::Toast::new(&err)),
+        }
+        refresh_done();
+    });
+}
+
 fn show_recovery_key_sheet(
     parent: &adw::PreferencesDialog,
     ctx: &AppContext,
     recovery_key: &str,
 ) {
+    ctx.note_unsaved_recovery_key(recovery_key);
     let sheet = adw::Dialog::builder()
         .title("Save your recovery key")
         .content_width(480)
@@ -1421,7 +1568,9 @@ fn show_recovery_key_sheet(
         "Hold: I saved it",
         Rc::new({
             let sheet_c = sheet.clone();
+            let ctx_c = ctx.clone();
             move || {
+                ctx_c.recovery_key_saved();
                 sheet_c.set_can_close(true);
                 sheet_c.close();
             }
@@ -1440,6 +1589,62 @@ fn show_recovery_key_sheet(
     wrapper.append(&bx);
     sheet.set_child(Some(&wrapper));
     sheet.present(Some(parent));
+}
+
+/// Asks whether to remove a device. Removing changes the account key, so it says what that means first.
+fn confirm_device_removal(dialog: &adw::PreferencesDialog, ctx: &AppContext, device: &ListedDevice) {
+    let preview = ctx.removal_preview(&device.id);
+    let mut body = REMOVE_DEVICE_BODY.to_string();
+    if preview.makes_recovery_key {
+        body.push(' ');
+        body.push_str(REMOVE_MAKES_RECOVERY_KEY);
+    }
+    if !preview.must_pair_again.is_empty() {
+        body.push_str(&format!(
+            " {} cannot take the new key and must pair again.",
+            preview.must_pair_again.join(", ")
+        ));
+    }
+    let alert = adw::AlertDialog::new(Some(&format!("Remove {}?", device.name)), Some(&body));
+    alert.add_response("cancel", "Cancel");
+    alert.add_response("remove", "Remove");
+    alert.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
+    alert.set_default_response(Some("cancel"));
+    alert.set_close_response("cancel");
+    let ctx_c = ctx.clone();
+    let dialog_c = dialog.clone();
+    let id = device.id.clone();
+    let name = device.name.clone();
+    alert.connect_response(None, move |_dlg, response| {
+        if response != "remove" {
+            return;
+        }
+        let ctx_done = ctx_c.clone();
+        let dialog_done = dialog_c.clone();
+        let removed = name.clone();
+        ctx_c.remove_device(id.clone(), move |notice| {
+            let failed = notice.result.is_err();
+            match notice.result {
+                Ok(pair_again) => {
+                    dialog_done.add_toast(adw::Toast::new(&format!("{removed} removed")));
+                    if !pair_again.is_empty() {
+                        dialog_done.add_toast(adw::Toast::new(&format!(
+                            "{} must pair again",
+                            pair_again.join(", ")
+                        )));
+                    }
+                }
+                Err(err) => dialog_done.add_toast(adw::Toast::new(&format!("Could not remove {removed}: {err}"))),
+            }
+            if let Some(recovery_key) = notice.recovery_key {
+                if failed {
+                    dialog_done.add_toast(adw::Toast::new(RECOVERY_KEY_KEPT));
+                }
+                show_recovery_key_sheet(&dialog_done, &ctx_done, &recovery_key);
+            }
+        });
+    });
+    alert.present(Some(dialog));
 }
 
 /// What happens when an account was made, from a token or from an invite link: the recovery key is shown once.

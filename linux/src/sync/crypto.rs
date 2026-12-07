@@ -841,6 +841,19 @@ fn x25519_shared_secret(
     Ok(bytes)
 }
 
+/// The chain after one more rotation. A full chain keeps its first key and drops the one after it.
+pub fn chain_after(chain: &[u8], new_key: &[u8; SEED_SIZE]) -> Result<Vec<u8>, CryptoError> {
+    if !is_key_chain_size(chain.len()) {
+        return Err(CryptoError::InvalidLength);
+    }
+    let mut next = chain.to_vec();
+    if next.len() >= SEED_SIZE * KEY_CHAIN_MAX_KEYS {
+        next.drain(SEED_SIZE..SEED_SIZE * 2);
+    }
+    next.extend_from_slice(new_key);
+    Ok(next)
+}
+
 pub fn is_key_chain_size(len: usize) -> bool {
     (SEED_SIZE..=SEED_SIZE * KEY_CHAIN_MAX_KEYS).contains(&len) && len % SEED_SIZE == 0
 }
@@ -1095,7 +1108,8 @@ pub fn open_record_for_account(
     Err(failure.unwrap_or(CryptoError::DecryptionFailed))
 }
 
-fn open_record(
+/// Opens a record with one data key.
+pub fn open_record(
     write_salt: &[u8; KEY_SIZE],
     ciphertext: &[u8],
     account_id: &[u8; ID_SIZE],
@@ -2282,6 +2296,117 @@ pub fn key_wrap_anchor(held_chain: &[u8], chain: &[u8]) -> Result<usize, CryptoE
         return Err(CryptoError::InvalidKeyWrap);
     }
     Ok(position)
+}
+
+/// The data key of each key of a chain, oldest first. Each comes from its own key alone.
+pub fn chain_data_keys(chain: &[u8]) -> Result<Vec<[u8; KEY_SIZE]>, CryptoError> {
+    if !is_key_chain_size(chain.len()) {
+        return Err(CryptoError::InvalidLength);
+    }
+    chain
+        .chunks_exact(SEED_SIZE)
+        .map(|link| derive_seed_keys(link).map(|keys| keys.data_key))
+        .collect()
+}
+
+/// Seals the new key chain to one device's wrap key, from the wrap key pair of the device that rotates the key.
+pub fn seal_key_wrap(
+    chain: &[u8],
+    epoch: u32,
+    account_id: &[u8; ID_SIZE],
+    recipient_public: &[u8; KEY_SIZE],
+    sender: &DeviceWrapKeys,
+) -> Result<Vec<u8>, CryptoError> {
+    if !is_key_chain_size(chain.len()) {
+        return Err(CryptoError::InvalidLength);
+    }
+    let info = key_wrap_info(account_id, epoch, recipient_public, &sender.public_key);
+    let plaintext = frame(&[&epoch.to_be_bytes(), chain]);
+    hpke_auth_seal(&plaintext, recipient_public, &sender.private_key, &info, &info)
+}
+
+/// What the recovery key stands for: the handle that names the recovery data on the server, the key pair that
+/// the key chain is sealed to, and the key pair that proves the person holds the recovery key.
+pub struct RecoveryKeys {
+    pub handle: [u8; ID_SIZE],
+    pub seal_private: [u8; KEY_SIZE],
+    pub seal_public: [u8; KEY_SIZE],
+    pub authority_private: [u8; KEY_SIZE],
+    pub authority_public: [u8; KEY_SIZE],
+}
+
+pub fn recovery_keys(recovery: &[u8; SEED_SIZE]) -> Result<RecoveryKeys, CryptoError> {
+    let prk = hkdf_extract(b"yank-sync/1/recovery", recovery);
+    let handle = hkdf_expand(&prk, &frame(&[b"yank-sync/1/recovery-handle"]), ID_SIZE)?;
+    let seal = hkdf_expand(&prk, &frame(&[b"yank-sync/1/recovery-seal-key"]), KEY_SIZE)?;
+    let authority = hkdf_expand(&prk, &frame(&[b"yank-sync/1/recovery-authority-key"]), KEY_SIZE)?;
+    let seal_private: [u8; KEY_SIZE] = slice_to_array(&seal)?;
+    let authority_private: [u8; KEY_SIZE] = slice_to_array(&authority)?;
+    Ok(RecoveryKeys {
+        handle: slice_to_array(&handle)?,
+        seal_public: x25519_public_from_private(&seal_private),
+        seal_private,
+        authority_public: x25519_public_from_private(&authority_private),
+        authority_private,
+    })
+}
+
+/// The proof, under the account's newest data key, that the recovery data on the server is the account's own.
+pub fn recovery_mac(
+    data_key: &[u8; KEY_SIZE],
+    account_id: &[u8; ID_SIZE],
+    handle: &[u8; ID_SIZE],
+    authority_public: &[u8; KEY_SIZE],
+    seal_public: &[u8; KEY_SIZE],
+) -> Result<[u8; KEY_SIZE], CryptoError> {
+    hmac_sha256(
+        data_key,
+        &frame(&[
+            b"yank-sync/1/recovery-mac",
+            account_id,
+            handle,
+            authority_public,
+            seal_public,
+        ]),
+    )
+}
+
+fn recovery_blob_info(handle: &[u8; ID_SIZE]) -> Vec<u8> {
+    frame(&[b"yank-sync/1/recovery-blob", handle])
+}
+
+/// The whole key chain sealed to the recovery seal key: the public key of a fresh sender pair, then the seal.
+pub fn seal_recovery_blob(
+    chain: &[u8],
+    seal_public: &[u8; KEY_SIZE],
+    handle: &[u8; ID_SIZE],
+) -> Result<Vec<u8>, CryptoError> {
+    if !is_key_chain_size(chain.len()) {
+        return Err(CryptoError::InvalidLength);
+    }
+    let sender_private = Wiped(random_bytes::<KEY_SIZE>());
+    let sender_public = x25519_public_from_private(&sender_private);
+    let info = recovery_blob_info(handle);
+    let sealed = hpke_auth_seal(chain, seal_public, &sender_private, &info, &info)?;
+    let mut blob = Vec::with_capacity(KEY_SIZE + sealed.len());
+    blob.extend_from_slice(&sender_public);
+    blob.extend_from_slice(&sealed);
+    Ok(blob)
+}
+
+/// Opens the key chain from a recovery blob with the recovery seal key.
+pub fn open_recovery_blob(blob: &[u8], keys: &RecoveryKeys) -> Result<Vec<u8>, CryptoError> {
+    if blob.len() < KEY_SIZE {
+        return Err(CryptoError::InvalidLength);
+    }
+    let (sender, sealed) = blob.split_at(KEY_SIZE);
+    let sender_public: [u8; KEY_SIZE] = slice_to_array(sender)?;
+    let info = recovery_blob_info(&keys.handle);
+    let chain = hpke_auth_open(sealed, &keys.seal_private, &sender_public, &info, &info)?;
+    if !is_key_chain_size(chain.len()) {
+        return Err(CryptoError::InvalidLength);
+    }
+    Ok(chain)
 }
 
 fn open_classical_pairing_seed(

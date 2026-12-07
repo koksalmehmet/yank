@@ -12,11 +12,15 @@ const SECRET_APP_ATTR: &str = "app.yank.Yank";
 const SECRET_KIND_SEED: &str = "sync-seed";
 const SECRET_KIND_DEVICE_KEY: &str = "sync-device-key";
 const SECRET_KIND_WRAP_SECRET: &str = "sync-wrap-secret";
+const SECRET_KIND_PENDING_CHAIN: &str = "sync-pending-chain";
+const SECRET_KIND_UNSAVED_RECOVERY: &str = "sync-unsaved-recovery";
 const SECRET_KIND_GRANT: &str = "sync-grant";
 const SECRET_KIND_HEADERS: &str = "sync-headers";
 const SECRET_LABEL: &str = "Yank Sync Account Seed";
 const DEVICE_KEY_LABEL: &str = "Yank Sync Device Key";
 const WRAP_SECRET_LABEL: &str = "Yank Sync Device Wrap Secret";
+const PENDING_CHAIN_LABEL: &str = "Yank Sync Pending Key Chain";
+const UNSAVED_RECOVERY_LABEL: &str = "Yank Sync Unsaved Recovery Key";
 const GRANT_LABEL: &str = "Yank Sync Grant";
 const HEADERS_LABEL: &str = "Yank Sync Headers";
 
@@ -330,6 +334,98 @@ pub async fn load_or_create_device_key(server_address: &str) -> Result<DeviceSig
     }
 }
 
+/// Keeps the key chain of a rotation this device is about to send, until it knows how the rotation ended.
+pub async fn store_pending_chain(server_address: &str, chain: &[u8]) -> Result<(), SecretStoreError> {
+    if !is_key_chain_size(chain.len()) {
+        return Err(SecretStoreError::InvalidSeedLength);
+    }
+    let keyring = oo7::Keyring::new()
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))?;
+    keyring
+        .create_item(PENDING_CHAIN_LABEL, &pending_chain_attributes(server_address), chain, true)
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))
+}
+
+/// The key chain of a rotation that was started and not yet settled, if there is one.
+pub async fn load_pending_chain(server_address: &str) -> Result<Option<Vec<u8>>, SecretStoreError> {
+    let keyring = oo7::Keyring::new()
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))?;
+    let items = keyring
+        .search_items(&pending_chain_attributes(server_address))
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))?;
+    let Some(item) = items.into_iter().next() else {
+        return Ok(None);
+    };
+    let secret = item
+        .secret()
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))?;
+    let bytes = secret.as_bytes();
+    if !is_key_chain_size(bytes.len()) {
+        return Err(SecretStoreError::InvalidSeedLength);
+    }
+    Ok(Some(bytes.to_vec()))
+}
+
+pub async fn delete_pending_chain(server_address: &str) -> Result<(), SecretStoreError> {
+    let keyring = oo7::Keyring::new()
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))?;
+    keyring
+        .delete(&pending_chain_attributes(server_address))
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))
+}
+
+/// Keeps a recovery key the person has not yet confirmed saving. It is stored before the server hears of the key,
+/// so a crash cannot leave the server trusting a key that no one has.
+pub async fn store_unsaved_recovery(server_address: &str, recovery: &[u8; SEED_SIZE]) -> Result<(), SecretStoreError> {
+    let keyring = oo7::Keyring::new()
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))?;
+    keyring
+        .create_item(UNSAVED_RECOVERY_LABEL, &unsaved_recovery_attributes(server_address), recovery, true)
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))
+}
+
+/// The recovery key that was made and not yet confirmed saved, if there is one.
+pub async fn load_unsaved_recovery(server_address: &str) -> Result<Option<[u8; SEED_SIZE]>, SecretStoreError> {
+    let keyring = oo7::Keyring::new()
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))?;
+    let items = keyring
+        .search_items(&unsaved_recovery_attributes(server_address))
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))?;
+    let Some(item) = items.into_iter().next() else {
+        return Ok(None);
+    };
+    let secret = item
+        .secret()
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))?;
+    let recovery: [u8; SEED_SIZE] = secret
+        .as_bytes()
+        .try_into()
+        .map_err(|_| SecretStoreError::InvalidSeedLength)?;
+    Ok(Some(recovery))
+}
+
+pub async fn delete_unsaved_recovery(server_address: &str) -> Result<(), SecretStoreError> {
+    let keyring = oo7::Keyring::new()
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))?;
+    keyring
+        .delete(&unsaved_recovery_attributes(server_address))
+        .await
+        .map_err(|err| SecretStoreError::Backend(err.to_string()))
+}
+
 /// True when the keyring cannot keep this server's secrets, so they last only until the app closes.
 pub fn is_session_only(server_address: &str) -> bool {
     session_lock().session_only_servers.contains(server_address)
@@ -487,6 +583,8 @@ pub async fn delete_seed(
         let _wrap_gate = wrap_gate().lock().await;
         session_lock().wrap_secrets.remove(server);
         let _ = keyring.delete(&wrap_secret_attributes(server)).await;
+        let _ = keyring.delete(&pending_chain_attributes(server)).await;
+        let _ = keyring.delete(&unsaved_recovery_attributes(server)).await;
     }
     if seed_epoch_now() != epoch {
         return Ok(());
@@ -748,6 +846,22 @@ fn device_key_attributes(server_address: &str) -> HashMap<&'static str, &str> {
     HashMap::from([
         ("application", SECRET_APP_ATTR),
         ("kind", SECRET_KIND_DEVICE_KEY),
+        ("server", server_address),
+    ])
+}
+
+fn pending_chain_attributes(server_address: &str) -> HashMap<&'static str, &str> {
+    HashMap::from([
+        ("application", SECRET_APP_ATTR),
+        ("kind", SECRET_KIND_PENDING_CHAIN),
+        ("server", server_address),
+    ])
+}
+
+fn unsaved_recovery_attributes(server_address: &str) -> HashMap<&'static str, &str> {
+    HashMap::from([
+        ("application", SECRET_APP_ATTR),
+        ("kind", SECRET_KIND_UNSAVED_RECOVERY),
         ("server", server_address),
     ])
 }

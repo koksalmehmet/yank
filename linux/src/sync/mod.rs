@@ -7,6 +7,8 @@ pub mod key_chain;
 pub mod links;
 pub mod models;
 pub mod pairing;
+pub mod reseal;
+pub mod rotation;
 pub mod secret_store;
 
 use crate::config::RetentionDays;
@@ -21,8 +23,8 @@ use crate::sync::crypto::{
     PairingRequestState, SealedRecord, SharePayload, create_pairing_offer, create_pairing_request,
     create_pairing_response, decode_recovery_key, derive_account_keys, encode_recovery_key,
     inbox_attachment_id, is_pairing2, open_file, open_inbox_item, open_pairing_request_for_offer,
-    open_pairing_response, open_record_for_account, pairing_code_capability, seal_file,
-    seal_record, seal_share, sealed_file_size, sha256,
+    open_pairing_response, open_record_for_account, open_recovery_blob, pairing_code_capability,
+    recovery_keys, seal_file, seal_record, seal_share, sealed_file_size, sha256,
 };
 use crate::sync::models::{
     AccountMarker, ClipAnnotationClocks, ClipSourceWire, ClipWire, DeviceField, DeviceRecordWire,
@@ -348,20 +350,39 @@ impl SyncSession {
         }
     }
 
+    /// Signs in on a new device with the recovery key. An account with recovery data of its own hands out its key
+    /// chain, sealed to the recovery key, and admits the device at once on the recovery proof. An account made
+    /// before that, whose recovery key is its first key, signs in as it always did.
     pub async fn join_with_recovery_key(
         server_address: &str,
         recovery_key: &str,
         device_id: [u8; ID_SIZE],
         device_name: String,
     ) -> Result<Self, SyncError> {
-        let seed = decode_recovery_key(recovery_key)?;
-        let mut session = Self::from_chain(server_address, &seed, device_id, device_name)?;
+        let recovery = decode_recovery_key(recovery_key)?;
+        let recovered = recovery_keys(&recovery)?;
+        let stored = SyncClient::new(server_address)?
+            .fetch_recovery_blob(&URL_SAFE_NO_PAD.encode(recovered.handle))
+            .await?;
+        let mut session = match &stored {
+            Some(stored) => {
+                let blob = URL_SAFE_NO_PAD
+                    .decode(&stored.blob)
+                    .map_err(|_| SyncError::NoAccountForRecoveryKey)?;
+                let chain = open_recovery_blob(&blob, &recovered)?;
+                Self::from_chain(server_address, &chain, device_id, device_name)?
+            }
+            None => Self::from_chain(server_address, &recovery, device_id, device_name)?,
+        };
         let _ = session.refresh_server_info().await;
-        session
-            .client
-            .sign_in(&session.keys)
-            .await
-            .map_err(recovery_sign_in_error)?;
+        let signed_in = if stored.is_some() {
+            let mut proof_keys = session.keys.clone();
+            proof_keys.authority_key = recovered.authority_private;
+            session.client.sign_in_with_recovery(&proof_keys).await
+        } else {
+            session.client.sign_in(&session.keys).await
+        };
+        signed_in.map_err(recovery_sign_in_error)?;
         if let Err(err) = session.verify_account_marker().await {
             let _ = secret_store::delete_grant(&session.account_id_hex()).await;
             return Err(err);
