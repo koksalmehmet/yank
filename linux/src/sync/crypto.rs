@@ -2386,6 +2386,12 @@ pub struct RecoveryKeys {
     pub authority_public: [u8; KEY_SIZE],
 }
 
+/// True when the recovery data that a server lists, named by its handle, belongs to the recovery key in this text.
+pub fn recovery_handle_matches(recovery_text: &str, listed_handle: &str) -> Result<bool, CryptoError> {
+    let keys = recovery_keys(&decode_recovery_key(recovery_text)?)?;
+    Ok(URL_SAFE_NO_PAD.encode(keys.handle) == listed_handle)
+}
+
 pub fn recovery_keys(recovery: &[u8; SEED_SIZE]) -> Result<RecoveryKeys, CryptoError> {
     let prk = hkdf_extract(b"yank-sync/1/recovery", recovery);
     let handle = hkdf_expand(&prk, &frame(&[b"yank-sync/1/recovery-handle"]), ID_SIZE)?;

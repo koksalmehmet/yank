@@ -84,6 +84,13 @@ internal sealed partial class Host
         Database.SetSetting(KeyRecoverySeen, "0");
     }
 
+    /// <summary>The server holds the recovery key of another device, so the one made here is useless and is never shown for saving.</summary>
+    private void DiscardPendingRecovery(byte[] accountId)
+    {
+        Database.DeleteSetting(PendingRecoveryKey(accountId));
+        Database.SetSetting(KeyRecoverySeen, "1");
+    }
+
     private void ClearPendingRecovery()
     {
         if (_keys is not null)
@@ -121,7 +128,7 @@ internal sealed partial class Host
             await chain.MaintainAsync(token).ConfigureAwait(false);
             if (PendingRecovery(client.Keys.AccountId) is { } recovery)
             {
-                await chain.EnsureRecoveryAsync(recovery, token).ConfigureAwait(false);
+                await chain.EnsureRecoveryAsync(recovery, () => DiscardPendingRecovery(client.Keys.AccountId), token).ConfigureAwait(false);
             }
         }
         catch (Exception ex) when (ex is SyncException or HttpRequestException or KeyChainException or CryptographicException or FormatException)
@@ -156,7 +163,7 @@ internal sealed partial class Host
             var chain = NewKeyChain(client, engine);
             try
             {
-                var result = await chain.RemoveDeviceAsync(id, recovery => KeepPendingRecovery(keys.AccountId, recovery), CancellationToken.None).ConfigureAwait(false);
+                var result = await chain.RemoveDeviceAsync(id, recovery => KeepPendingRecovery(keys.AccountId, recovery), () => DiscardPendingRecovery(keys.AccountId), CancellationToken.None).ConfigureAwait(false);
                 _queue.TryEnqueue(() =>
                 {
                     AdoptKeys(result.Keys);
@@ -256,7 +263,7 @@ internal sealed partial class Host
 
         var recovery = SyncCrypto.Random(SyncCrypto.SeedSize);
         KeepPendingRecovery(keys.AccountId, recovery);
-        await NewKeyChain(client, engine).EnsureRecoveryAsync(recovery, token).ConfigureAwait(false);
+        await NewKeyChain(client, engine).EnsureRecoveryAsync(recovery, () => DiscardPendingRecovery(keys.AccountId), token).ConfigureAwait(false);
     }
 
     private async Task RecoveryAsync(string server, string recovery)

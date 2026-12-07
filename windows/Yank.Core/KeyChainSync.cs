@@ -97,8 +97,10 @@ public sealed class KeyChainSync
     /// Removes one device by moving the account to a new key. Every remaining device with a verified wrap key gets
     /// the new chain; the others are dropped and must pair again. Nothing is uploaded until every step has checked.
     /// An account without recovery data first gets a recovery key, which goes to <paramref name="keepRecovery"/> before it is sent.
+    /// When another device stored recovery data first, that key is useless: <paramref name="discardRecovery"/> drops it
+    /// and the removal goes on with the recovery data the server holds.
     /// </summary>
-    public async Task<RotationResult> RemoveDeviceAsync(string removedId, Action<byte[]> keepRecovery, CancellationToken cancellationToken)
+    public async Task<RotationResult> RemoveDeviceAsync(string removedId, Action<byte[]> keepRecovery, Action discardRecovery, CancellationToken cancellationToken)
     {
         await MaintainAsync(cancellationToken).ConfigureAwait(false);
         var registered = await RegisterWrapKeyAsync(cancellationToken).ConfigureAwait(false);
@@ -108,7 +110,15 @@ public sealed class KeyChainSync
         {
             var recovery = SyncCrypto.Random(SyncCrypto.SeedSize);
             keepRecovery(recovery);
-            await UploadRecoveryAsync(recovery, false, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await UploadRecoveryAsync(recovery, false, cancellationToken).ConfigureAwait(false);
+            }
+            catch (SyncException ex) when (ex.Status == ExistsStatus && ex.Code == ExistsCode)
+            {
+                discardRecovery();
+            }
+
             list = await _client.ListDevices(cancellationToken).ConfigureAwait(false);
             if (list.RecoveryData is null)
             {
@@ -144,12 +154,21 @@ public sealed class KeyChainSync
         await UploadRecoveryAsync(recovery, registered.List.Recovery, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>Gives an account its first recovery data. Safe to repeat: an account that has some already is left as it is.</summary>
-    public async Task EnsureRecoveryAsync(byte[] recovery, CancellationToken cancellationToken)
+    /// <summary>
+    /// Gives an account its first recovery data. Safe to repeat: an account that has some already is left as it is.
+    /// When the server holds the recovery data of another key, <paramref name="recovery"/> is useless and
+    /// <paramref name="discardRecovery"/> drops it.
+    /// </summary>
+    public async Task EnsureRecoveryAsync(byte[] recovery, Action discardRecovery, CancellationToken cancellationToken)
     {
         var list = await _client.ListDevices(cancellationToken).ConfigureAwait(false);
         if (list.Recovery)
         {
+            if (HoldsOtherRecovery(list, recovery))
+            {
+                discardRecovery();
+            }
+
             return;
         }
 
@@ -159,10 +178,17 @@ public sealed class KeyChainSync
         }
         catch (SyncException ex) when (ex.Status == ExistsStatus && ex.Code == ExistsCode)
         {
-            // Another attempt stored the first recovery data between the list and the upload, which is the goal.
-            return;
+            // Another attempt stored the first recovery data between the list and the upload. It is the goal only if it was this key.
+            if (HoldsOtherRecovery(await _client.ListDevices(cancellationToken).ConfigureAwait(false), recovery))
+            {
+                discardRecovery();
+            }
         }
     }
+
+    /// <summary>True when the server's recovery data belongs to another recovery key than this one.</summary>
+    private static bool HoldsOtherRecovery(ServerDeviceList list, byte[] recovery) =>
+        list.RecoveryData is { } data && data.Handle != SyncCrypto.Base64Url(KeyChain.RecoveryOf(recovery).Handle);
 
     /// <summary>Puts the recovery data of a recovery key on the server: the first data of an account, or a replacement.</summary>
     public async Task UploadRecoveryAsync(byte[] recovery, bool replace, CancellationToken cancellationToken)
