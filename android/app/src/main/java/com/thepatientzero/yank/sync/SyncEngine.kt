@@ -63,16 +63,8 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
-enum class ShareExpiryOption(
-    val label: String,
-    val limitsDescription: String,
-    val oneView: Boolean,
-    val durationSeconds: Long,
-) {
-    ONE_VIEW("One view", "Opens once · expires in 7 days", true, 7L * 86_400L),
-    ONE_DAY("1 day", "Multiple views · expires in 1 day", false, 86_400L),
-    SEVEN_DAYS("7 days", "Multiple views · expires in 7 days", false, 7L * 86_400L),
-}
+/** A share link: it opens once and stops working at [expiresAtSeconds], in seconds since 1970. */
+data class ShareLink(val url: String, val expiresAtSeconds: Long)
 
 sealed interface PairingApprovalResult {
     data object NoMatchingRequest : PairingApprovalResult
@@ -878,9 +870,8 @@ class SyncEngine(
 
     suspend fun createShareLink(
         clip: ClipEntity,
-        option: ShareExpiryOption,
         shouldContinue: () -> Boolean = { true },
-    ): String {
+    ): ShareLink {
         if (!shouldContinue()) throw IllegalStateException("Unlock Yank to share clips.")
         val started = vault.beginAccountWork()
             ?: throw IllegalStateException("Set up sync first to create share links.")
@@ -888,7 +879,7 @@ class SyncEngine(
         return withContext(AccountGenerationElement(started.second)) {
         val clientOrigin = vault.loadWebClientAddress().trim()
         if (clientOrigin.isEmpty()) {
-            throw IllegalStateException("Set a web client address in Sync settings before sharing links.")
+            throw IllegalStateException("Yank does not know the web address of your server yet. Open an invite link from it to add it.")
         }
         if (isApiHostCoveredByClient(clientOrigin, config.serverAddress)) {
             throw IllegalStateException(SEPARATE_WEB_CLIENT_HOST_ERROR)
@@ -925,14 +916,14 @@ class SyncEngine(
 
         if (!shouldContinue()) throw IllegalStateException("Unlock Yank to share clips.")
         val sealed = SyncCrypto.sealShare(payloadJson.toByteArray(Charsets.UTF_8))
-        val expiresAt = (System.currentTimeMillis() / 1000L) + option.durationSeconds
+        val expiresAt = (System.currentTimeMillis() / 1000L) + SHARE_LINK_LIFETIME_SECONDS
         http.createShare(
             serverAddress = config.serverAddress,
             keys = config.accountKeys,
             idHex = sealed.idHex,
             ciphertext = sealed.ciphertext,
             expiresAtSeconds = expiresAt,
-            oneView = option.oneView,
+            oneView = true,
         )
         if (!shouldContinue()) {
             withContext(kotlinx.coroutines.NonCancellable) {
@@ -944,7 +935,7 @@ class SyncEngine(
         }
         val serverOrigin = stripDefaultPort(config.serverAddress)
         val encodedServer = java.net.URLEncoder.encode(serverOrigin, Charsets.UTF_8.name()).replace("+", "%20")
-        "${stripDefaultPort(clientOrigin)}/#/s/$encodedServer/${sealed.idHex}/${sealed.keyFragment}"
+        ShareLink("${stripDefaultPort(clientOrigin)}/#/s/$encodedServer/${sealed.idHex}/${sealed.keyFragment}", expiresAt)
         }
     }
 
@@ -3757,6 +3748,7 @@ class SyncEngine(
         private const val PERIODIC_WORK_NAME = "yank_periodic_sync"
         private const val IMMEDIATE_WORK_NAME = "yank_immediate_sync"
         private const val STATUS_WAITING_FOR_BACKGROUND_SYNC = "Waiting for background sync"
+        private const val SHARE_LINK_LIFETIME_SECONDS = 7L * 24L * 60L * 60L
         private const val SEND_KEY_PREFIX = "yank-send-key-1:"
         private const val SEND_KEY_V2_PREFIX = "yank-send-key-2:"
         private const val UNCERTAIN_INBOX_RECORD_WRITE_ATTEMPTS = 3
