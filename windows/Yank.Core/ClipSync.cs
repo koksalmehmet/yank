@@ -29,7 +29,7 @@ public static class ClipSync
             throw new FormatException("The account marker record is invalid.");
         }
 
-        var json = Sealing.OpenRecord(keys.DataKey, keys.AccountId, Account, FixedId, record.Salt, record.Ciphertext);
+        var json = Sealing.OpenRecord(keys, Account, FixedId, record.Salt, record.Ciphertext);
         var node = JsonNode.Parse(json) as JsonObject ?? throw new FormatException("The account marker is empty.");
         var version = node["v"]?.GetValue<int>() ?? throw new FormatException("The account marker is missing its version.");
         if (version != SyncCrypto.Version)
@@ -1218,7 +1218,7 @@ public sealed partial class SyncEngine
                     continue;
                 }
 
-                var remotePlain = Sealing.OpenRecord(_client.Keys.DataKey, _client.Keys.AccountId, ClipSync.Devices, _deviceId, ex.ConflictRecord.Salt, ex.ConflictRecord.Ciphertext);
+                var remotePlain = Sealing.OpenRecord(_client.Keys, ClipSync.Devices, _deviceId, ex.ConflictRecord.Salt, ex.ConflictRecord.Ciphertext);
                 var remoteEnv = SyncRecordEnvelope.Decode(remotePlain);
                 var remoteDevice = SyncDeviceRecord.DecodeItem(deviceIdHex, remoteEnv.Item, remoteEnv.Files);
                 var remoteDigest = SyncCrypto.Hex(SyncCrypto.Sha256(remoteEnv.Encode()));
@@ -2107,7 +2107,7 @@ public sealed partial class SyncEngine
         HashSet<string> referenced;
         try
         {
-            var plain = Sealing.OpenRecord(_client.Keys.DataKey, _client.Keys.AccountId, ClipSync.Clips, clipIdBytes, record.Salt, record.Ciphertext);
+            var plain = Sealing.OpenRecord(_client.Keys, ClipSync.Clips, clipIdBytes, record.Salt, record.Ciphertext);
             var envelope = SyncRecordEnvelope.Decode(plain);
             referenced = new HashSet<string>(envelope.Files.Values.Select(descriptor => descriptor.IdHex), StringComparer.Ordinal);
         }
@@ -2335,7 +2335,7 @@ public sealed partial class SyncEngine
         }
 
         var idBytes = SyncCrypto.FromHex(record.Id);
-        var plain = Sealing.OpenRecord(_client.Keys.DataKey, _client.Keys.AccountId, ClipSync.Clips, idBytes, record.Salt, record.Ciphertext);
+        var plain = Sealing.OpenRecord(_client.Keys, ClipSync.Clips, idBytes, record.Salt, record.Ciphertext);
         var envelope = SyncRecordEnvelope.Decode(plain);
         var digest = SyncCrypto.Hex(SyncCrypto.Sha256(envelope.Encode()));
 
@@ -2422,7 +2422,7 @@ public sealed partial class SyncEngine
     private (SnippetRecord Merged, bool KeepDirty) ApplyRemoteSnippetRecord(StoredRecord record)
     {
         var idBytes = SyncCrypto.FromHex(record.Id);
-        var plain = Sealing.OpenRecord(_client.Keys.DataKey, _client.Keys.AccountId, record.Collection, idBytes, record.Salt, record.Ciphertext);
+        var plain = Sealing.OpenRecord(_client.Keys, record.Collection, idBytes, record.Salt, record.Ciphertext);
         var envelope = SyncRecordEnvelope.Decode(plain);
         var digest = SyncCrypto.Hex(SyncCrypto.Sha256(envelope.Encode()));
         var kind = record.Collection == ClipSync.Quicklinks ? SavedKind.Link : SavedKind.Text;
@@ -2446,7 +2446,7 @@ public sealed partial class SyncEngine
     private void TryStoreRemoteDevice(StoredRecord record)
     {
         var idBytes = SyncCrypto.FromHex(record.Id);
-        var plain = Sealing.OpenRecord(_client.Keys.DataKey, _client.Keys.AccountId, ClipSync.Devices, idBytes, record.Salt, record.Ciphertext);
+        var plain = Sealing.OpenRecord(_client.Keys, ClipSync.Devices, idBytes, record.Salt, record.Ciphertext);
         var envelope = SyncRecordEnvelope.Decode(plain);
         var device = SyncDeviceRecord.DecodeItem(record.Id, envelope.Item, envelope.Files);
         var digest = SyncCrypto.Hex(SyncCrypto.Sha256(envelope.Encode()));

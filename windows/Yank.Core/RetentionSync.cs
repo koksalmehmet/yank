@@ -170,7 +170,7 @@ public sealed partial class SyncEngine
     private void ApplyRemoteRetention(StoredRecord record)
     {
         var idBytes = SyncCrypto.FromHex(record.Id);
-        var plain = Sealing.OpenRecord(_client.Keys.DataKey, _client.Keys.AccountId, ClipSync.Settings, idBytes, record.Salt, record.Ciphertext);
+        var plain = Sealing.OpenRecord(_client.Keys, ClipSync.Settings, idBytes, record.Salt, record.Ciphertext);
         var envelope = SyncRecordEnvelope.Decode(plain);
         if (envelope.Files.Count != 0)
         {

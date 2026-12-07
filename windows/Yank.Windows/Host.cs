@@ -20,7 +20,7 @@ using Windows.UI.ViewManagement;
 
 namespace Yank.Windows;
 
-internal sealed class Host
+internal sealed partial class Host
 {
     private const int HotkeyPanel = 1;
     private const int HotkeySettings = 3;
@@ -102,6 +102,7 @@ internal sealed class Host
     private string _panelQuery = "";
     private ServerDeviceList? _serverDevices;
     private bool _serverRotatesKeys;
+    private bool _serverPairsWithoutTyping;
     private Dictionary<string, string>? _deviceNames;
     private string _deviceNamesScope = "";
     private DispatcherTimer _debounce = null!;
@@ -123,7 +124,7 @@ internal sealed class Host
     public string Server { get; private set; } = "";
     public string WebClientAddress { get; private set; } = "";
     public string ActiveScope => _keys is null || Server.Length == 0 ? "" : YankDatabase.AccountScope(Server, _keys.AccountId);
-    public string? RecoveryKey => _keys is null || Database.GetSetting(KeyRecoverySeen) == "1" ? null : _keys.RecoveryKey;
+    public string? RecoveryKey => RecoveryKeyText();
     public bool HasPendingUndo => _undo is not null;
     public bool IsSyncing => _syncing;
     public bool SyncBusy { get; private set; }
@@ -136,7 +137,7 @@ internal sealed class Host
     public string OfferCode { get; private set; } = "";
     public string OfferStatus { get; private set; } = "";
     public long OfferExpiresAt => _offer?.ExpiresAt ?? 0;
-    public string OfferQrPayload => _offer is null ? "" : $"yank-pair:{_offer.ServerAddress}#{_offer.Code.Replace("-", "", StringComparison.Ordinal)}";
+    public string OfferQrPayload => _offer is null ? "" : SyncLinks.PairingLinkFor(_offer.ServerAddress, _offer.Code);
     public bool OfferAwaitingConfirmation { get; private set; }
     public bool OfferWaitingForDevice { get; private set; }
     public string JoinConfirmation { get; private set; } = "";
@@ -1163,7 +1164,7 @@ internal sealed class Host
         SyncError = "";
         try
         {
-            var offer = Pairing.CreateOffer(server.Length == 0 ? Server : server, NowSeconds());
+            var offer = Pairing.CreateOffer(server.Length == 0 ? Server : server, NowSeconds(), _serverPairsWithoutTyping);
             var keys = Pairing.KeysFor(offer.Commitment);
             if (Database.IsPairingConsumed("offer", SyncCrypto.Hex(keys.Id), NowSeconds()))
             {
@@ -1181,11 +1182,12 @@ internal sealed class Host
         }
 
         OfferCode = _offer.Code;
-        OfferStatus = "Waiting for the other device…";
+        OfferStatus = "Waiting for the other device";
         OfferAwaitingConfirmation = false;
         OfferWaitingForDevice = false;
+        OfferPairingTwo = Pairing.IsPairingTwo(_offer.Capability);
         _pairing = new CancellationTokenSource(TimeSpan.FromMinutes(PairingMinutes));
-        _ = PollOffer(_offer, _pairing.Token);
+        _ = OfferPairingTwo ? PollOfferTwo(_offer, _pairing.Token) : PollOffer(_offer, _pairing.Token);
         Changed?.Invoke();
     }
 
@@ -1215,6 +1217,7 @@ internal sealed class Host
         OfferWaitingForDevice = false;
         JoinConfirmation = "";
         JoinExpiresAt = 0;
+        ResetPairingTwo();
         SyncBusy = false;
         SyncError = "";
         Changed?.Invoke();
@@ -1237,8 +1240,21 @@ internal sealed class Host
         {
             try
             {
+                if (await MaintainKeysAsync(client, engine, token).ConfigureAwait(false) is { } rotatedKeys)
+                {
+                    _queue.TryEnqueue(() =>
+                    {
+                        if (generation == _accountGeneration)
+                        {
+                            AdoptKeys(rotatedKeys);
+                            SyncNow();
+                        }
+                    });
+                    return;
+                }
+
                 var result = await engine.SyncOnceAsync(token).ConfigureAwait(false);
-                var (listed, rotates) = await ReadServerDevicesAsync(client, token).ConfigureAwait(false);
+                var (listed, info) = await ReadServerDevicesAsync(client, token).ConfigureAwait(false);
                 _queue.TryEnqueue(() =>
                 {
                     if (generation != _accountGeneration)
@@ -1249,7 +1265,12 @@ internal sealed class Host
                     _syncing = false;
                     _serverEndedAccount = false;
                     _serverDevices = listed ?? _serverDevices;
-                    _serverRotatesKeys = listed is null ? _serverRotatesKeys : rotates;
+                    if (info is not null)
+                    {
+                        _serverRotatesKeys = info.RotatesKeys && info.ListsDevices;
+                        _serverPairsWithoutTyping = info.PairsWithoutTyping;
+                    }
+
                     if (result.Issues.Count > 0)
                     {
                         foreach (var issue in result.Issues)
@@ -1317,6 +1338,7 @@ internal sealed class Host
 
     public void RecoverySaved()
     {
+        ClearPendingRecovery();
         Database.SetSetting(KeyRecoverySeen, "1");
         Changed?.Invoke();
     }
@@ -1362,6 +1384,8 @@ internal sealed class Host
         {
             _grants.EndAccount();
             ClearPendingSeed();
+            ClearPendingRecovery();
+            Database.DeleteSetting(KeyPendingChain);
             if (server.Length > 0)
             {
                 _deviceKeys.Delete(server);
@@ -1421,18 +1445,18 @@ internal sealed class Host
     }
 
     // The device list is a convenience: when the server cannot be reached the rows come from the encrypted list.
-    private static async Task<(ServerDeviceList? Listed, bool RotatesKeys)> ReadServerDevicesAsync(SyncClient client, CancellationToken token)
+    private static async Task<(ServerDeviceList? Listed, ServerInfo? Info)> ReadServerDevicesAsync(SyncClient client, CancellationToken token)
     {
         try
         {
             var info = await client.Info(token).ConfigureAwait(false);
             var listed = await client.ListDevices(token).ConfigureAwait(false);
-            return (listed, info.RotatesKeys);
+            return (listed, info);
         }
         catch (Exception ex) when (ex is SyncException or HttpRequestException)
         {
             Log.Write("Devices", ex);
-            return (null, false);
+            return (null, null);
         }
     }
 
@@ -2145,11 +2169,28 @@ internal sealed class Host
         Changed?.Invoke();
         SyncClient? client = null;
         AccountKeys? keys = null;
+        string? webClient = null;
         try
         {
             if (string.IsNullOrWhiteSpace(enrol))
             {
-                throw new InvalidOperationException("Enter the server's enrolment token.");
+                throw new InvalidOperationException("Enter the invite link from your server.");
+            }
+
+            var token = enrol.Trim();
+            if (SyncLinks.Parse(token) is InviteLink invite)
+            {
+                server = invite.ServerAddress;
+                token = invite.Token;
+                webClient = invite.WebClientAddress;
+                if (invite.Headers.Count > 0)
+                {
+                    _grants.SaveHeaders(invite.ServerAddress, invite.Headers);
+                }
+            }
+            else if (token.Contains('#', StringComparison.Ordinal) || token.Contains("://", StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException("That invite link is not valid.");
             }
 
             var createdKeys = ReservePendingSeed(server);
@@ -2157,7 +2198,7 @@ internal sealed class Host
             client = OpenAccountClient(server, createdKeys);
             client.AccountAccepted = origin => PersistAcceptedSeed(origin, createdKeys);
             await client.Info(CancellationToken.None).ConfigureAwait(false);
-            await client.CreateAccount(enrol.Trim(), CancellationToken.None).ConfigureAwait(false);
+            await client.CreateAccount(token, CancellationToken.None).ConfigureAwait(false);
             PersistAcceptedSeed(client.Origin, createdKeys);
             await SyncEngine.WriteAccountMarkerAsync(client, CancellationToken.None).ConfigureAwait(false);
             var engine = new SyncEngine(Database, client, client.DeviceName, onError: Log.Write);
@@ -2165,12 +2206,18 @@ internal sealed class Host
             Database.SaveSyncAccountState(engine.Scope, state with { MarkerReady = true });
             await engine.RegisterInboxKeyAsync(CancellationToken.None).ConfigureAwait(false);
             await engine.RegisterDeviceAsync(null, CancellationToken.None).ConfigureAwait(false);
+            await EstablishRecoveryAsync(client, engine, createdKeys, CancellationToken.None).ConfigureAwait(false);
             var origin = client.Origin;
             _queue.TryEnqueue(() =>
             {
                 SyncBusy = false;
                 SyncError = "";
                 SaveAccount(origin, createdKeys, seen: false);
+                if (webClient is not null && SetWebClientAddress(webClient) is { } webError)
+                {
+                    Log.Write("Sync", new InvalidOperationException(webError));
+                }
+
                 SyncNow();
             });
         }
@@ -2210,63 +2257,17 @@ internal sealed class Host
         }
     }
 
-    private async Task RecoveryAsync(string server, string recovery)
-    {
-        if (SyncBusy)
-        {
-            return;
-        }
-
-        SyncBusy = true;
-        SyncError = "";
-        Changed?.Invoke();
-        SyncClient? client = null;
-        AccountKeys? keys = null;
-        try
-        {
-            var account = AccountKeys.FromRecoveryKey(recovery);
-            keys = account;
-            client = OpenAccountClient(server, account);
-            await client.Info(CancellationToken.None).ConfigureAwait(false);
-            await client.SignIn(CancellationToken.None).ConfigureAwait(false);
-            await SyncEngine.VerifyAccountMarkerAsync(client, CancellationToken.None).ConfigureAwait(false);
-            var engine = new SyncEngine(Database, client, client.DeviceName, onError: Log.Write);
-            await engine.RegisterDeviceAsync(null, CancellationToken.None).ConfigureAwait(false);
-            var origin = client.Origin;
-            _queue.TryEnqueue(() =>
-            {
-                SyncBusy = false;
-                SyncError = "";
-                SaveAccount(origin, account, seen: true);
-                SyncNow();
-            });
-        }
-        catch (Exception ex)
-        {
-            Log.Write("Sync", ex);
-            if (client is not null && keys is not null)
-            {
-                AbandonAttempt(client.Origin, keys);
-            }
-
-            _queue.TryEnqueue(() =>
-            {
-                SyncBusy = false;
-                SyncError = ex.Message;
-                Changed?.Invoke();
-            });
-        }
-        finally
-        {
-            client?.Dispose();
-        }
-    }
-
     private async Task JoinAsync(string server, string code)
     {
         if (SyncBusy)
         {
             return;
+        }
+
+        if (SyncLinks.Parse(code) is PairingLink link)
+        {
+            server = link.ServerAddress;
+            code = link.Code;
         }
 
         CancelPairing();
@@ -2287,6 +2288,12 @@ internal sealed class Host
         {
             var canonicalServer = ServerAddress.Canonical(server);
             var parsed = Pairing.ReadCode(code);
+            if (Pairing.IsPairingTwo(parsed.Capability))
+            {
+                await JoinTwoAsync(canonicalServer, code, parsed, token).ConfigureAwait(false);
+                return;
+            }
+
             var keys = Pairing.KeysFor(parsed.Commitment);
             var now = NowSeconds();
             var expiresAt = now + SyncCrypto.PairingWindowSeconds;
@@ -2297,7 +2304,7 @@ internal sealed class Host
 
             secret = SyncCrypto.Random(SyncCrypto.X25519Size);
             var publicKey = SyncCrypto.X25519Public(secret);
-            mlkemSeed = parsed.Capability == PostQuantum.HybridCapability && PostQuantum.MlKemWorks
+            mlkemSeed = Pairing.IsHybrid(parsed.Capability) && PostQuantum.MlKemWorks
                 ? PostQuantum.GenerateMlKemSeed()
                 : [];
             var mlkemPublic = mlkemSeed.Length == 0 ? [] : PostQuantum.MlKemPublic(mlkemSeed);
@@ -2491,7 +2498,7 @@ internal sealed class Host
             }
 
             var ephemeral = SyncCrypto.Random(SyncCrypto.X25519Size);
-            var sealedSeed = Pairing.SealSeed(activeKeys.Seed, offer, keys, approval.RecipientPublicKey, approval.MlKemPublicKey, approval.RequestMessage, ephemeral);
+            var sealedSeed = Pairing.SealSeed(activeKeys.Chain, offer, keys, approval.RecipientPublicKey, approval.MlKemPublicKey, approval.RequestMessage, ephemeral);
             var nonce = SyncCrypto.Random(SyncCrypto.GcmNonceSize);
             var response = Pairing.SealResponse(offer, keys, approval.RecipientPublicKey, approval.RequestMessage, sealedSeed, nonce);
 
@@ -2501,44 +2508,7 @@ internal sealed class Host
             }
 
             await client.PostPairing("response", SyncCrypto.Hex(keys.Id), response, token).ConfigureAwait(false);
-            _queue.TryEnqueue(() =>
-            {
-                if (ReferenceEquals(_offer, offer))
-                {
-                    SyncBusy = false;
-                    OfferAwaitingConfirmation = false;
-                    OfferWaitingForDevice = true;
-                    OfferStatus = "Waiting for the new device to join…";
-                    Changed?.Invoke();
-                }
-            });
-
-            var engine = new SyncEngine(Database, client, client.DeviceName, onError: Log.Write);
-            while (NowSeconds() < offer.ExpiresAt && !token.IsCancellationRequested)
-            {
-                var pairedDeviceId = await engine.FindPairedDeviceAsync(approval.RequestHash, token).ConfigureAwait(false);
-                if (pairedDeviceId is not null)
-                {
-                    _queue.TryEnqueue(() =>
-                    {
-                        CancelPairing();
-                        ShowHud("Device paired.", undo: false);
-                    });
-                    return;
-                }
-
-                await Task.Delay(Metrics.PairingPollMilliseconds, token).ConfigureAwait(false);
-            }
-
-            if (!token.IsCancellationRequested)
-            {
-                _queue.TryEnqueue(() =>
-                {
-                    CancelPairing();
-                    SyncError = "The other device did not finish joining in time.";
-                    Changed?.Invoke();
-                });
-            }
+            await AwaitPairedDeviceAsync(client, offer, approval.RequestHash, token).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -2564,6 +2534,49 @@ internal sealed class Host
         }
     }
 
+    /// <summary>After the key chain was sent: waits until the new device has registered itself, and tells the person.</summary>
+    private async Task AwaitPairedDeviceAsync(SyncClient client, PairingOffer offer, byte[] requestHash, CancellationToken token)
+    {
+        _queue.TryEnqueue(() =>
+        {
+            if (ReferenceEquals(_offer, offer))
+            {
+                SyncBusy = false;
+                OfferAwaitingConfirmation = false;
+                OfferWaitingForDevice = true;
+                OfferStatus = "Waiting for the new device to join…";
+                Changed?.Invoke();
+            }
+        });
+
+        var engine = new SyncEngine(Database, client, client.DeviceName, onError: Log.Write);
+        while (NowSeconds() < offer.ExpiresAt && !token.IsCancellationRequested)
+        {
+            var pairedDeviceId = await engine.FindPairedDeviceAsync(requestHash, token).ConfigureAwait(false);
+            if (pairedDeviceId is not null)
+            {
+                _queue.TryEnqueue(() =>
+                {
+                    CancelPairing();
+                    ShowHud("Device paired.", undo: false);
+                });
+                return;
+            }
+
+            await Task.Delay(Metrics.PairingPollMilliseconds, token).ConfigureAwait(false);
+        }
+
+        if (!token.IsCancellationRequested)
+        {
+            _queue.TryEnqueue(() =>
+            {
+                CancelPairing();
+                SyncError = "The other device did not finish joining in time.";
+                Changed?.Invoke();
+            });
+        }
+    }
+
     private SyncClient OpenAccountClient(string server, AccountKeys keys) =>
         new(server, keys, deviceKeys: _deviceKeys, grants: _grants, requestHeaders: _grants.LoadHeaders);
 
@@ -2571,7 +2584,7 @@ internal sealed class Host
     private void PersistAcceptedSeed(string server, AccountKeys keys)
     {
         Database.SetSetting(KeyServer, ServerAddress.Canonical(server));
-        Database.SetSetting(KeyProtected, Secrets.Protect(keys.Seed));
+        Database.SetSetting(KeyProtected, Secrets.Protect(keys.Chain));
         Database.SetSetting(KeyRecoverySeen, "0");
         ClearPendingSeed();
     }
@@ -2596,7 +2609,7 @@ internal sealed class Host
 
             var created = AccountKeys.CreateNew();
             Database.SetSetting(KeyPendingServer, origin);
-            Database.SetSetting(KeyPendingProtected, Secrets.Protect(created.Seed));
+            Database.SetSetting(KeyPendingProtected, Secrets.Protect(created.Chain));
             var storedServer = Database.GetSetting(KeyPendingServer);
             var storedSeed = Database.GetSetting(KeyPendingProtected);
             if (!string.Equals(storedServer, origin, StringComparison.Ordinal) || string.IsNullOrEmpty(storedSeed))
@@ -2622,7 +2635,7 @@ internal sealed class Host
         var plain = Secrets.Unprotect(protectedSeed);
         try
         {
-            return AccountKeys.FromSeed(plain);
+            return AccountKeys.FromChain(plain);
         }
         finally
         {
@@ -2690,7 +2703,7 @@ internal sealed class Host
         _keys = keys;
         Server = nextServer;
         Database.SetSetting(KeyServer, Server);
-        Database.SetSetting(KeyProtected, Secrets.Protect(keys.Seed));
+        Database.SetSetting(KeyProtected, Secrets.Protect(keys.Chain));
         Database.SetSetting(KeyRecoverySeen, seen ? "1" : "0");
         ClearPendingSeed();
         Connect();
@@ -2725,7 +2738,7 @@ internal sealed class Host
             var plain = Secrets.Unprotect(seed);
             try
             {
-                _keys = AccountKeys.FromSeed(plain);
+                _keys = AccountKeys.FromChain(plain);
             }
             finally
             {

@@ -62,6 +62,24 @@ public static class Sealing
         return json;
     }
 
+    /// <summary>Opens a record with the data key of its epoch: the newest key first, then each older one.</summary>
+    public static byte[] OpenRecord(AccountKeys keys, string collection, ReadOnlySpan<byte> recordId, ReadOnlySpan<byte> writeSalt, ReadOnlySpan<byte> ciphertext)
+    {
+        for (var epoch = keys.Epoch; epoch > 0; epoch--)
+        {
+            try
+            {
+                return OpenRecord(keys.DataKeysByEpoch[epoch], keys.AccountId, collection, recordId, writeSalt, ciphertext);
+            }
+            catch (CryptographicException)
+            {
+                continue;
+            }
+        }
+
+        return OpenRecord(keys.DataKeysByEpoch[0], keys.AccountId, collection, recordId, writeSalt, ciphertext);
+    }
+
     public static byte[] SealFile(ReadOnlySpan<byte> fileId, ReadOnlySpan<byte> fileKey, ReadOnlySpan<byte> plaintext)
     {
         if (fileId.Length != SyncCrypto.IdSize || fileKey.Length != SyncCrypto.KeySize)
@@ -136,7 +154,7 @@ public static class Sealing
         byte[] padded;
         if (encapsulated.Length == SyncCrypto.X25519Size)
         {
-            padded = SyncCrypto.HpkeOpen(SyncCrypto.HpkeModeBase, inboxScalar, inboxPublic, ReadOnlySpan<byte>.Empty, encapsulated, ciphertext, InboxInfo(accountId, itemId));
+            padded = SyncCrypto.HpkeOpen(SyncCrypto.HpkeModeBase, inboxScalar, inboxPublic, ReadOnlySpan<byte>.Empty, encapsulated, ciphertext, InboxInfo(accountId, itemId), ReadOnlySpan<byte>.Empty);
         }
         else if (encapsulated.Length == PostQuantum.XWingEncapsulatedSize)
         {
