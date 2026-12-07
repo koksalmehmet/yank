@@ -164,8 +164,9 @@ extension SyncAccountCoordinator {
 
     /// What a wrap holds, compared with the chain this device keeps.
     private enum OpenedWrap {
-        /// The wrap ends with this device's newest key: it has this chain already.
-        case current
+        /// The wrap adds nothing: it holds only keys this device has, or starts with another original key. A replayed
+        /// or forged wrap lands here, and the device acknowledges it and keeps its keys.
+        case stale
         /// A chain that continues this device's own, from a sender that this device's newest data key vouches for.
         case chain(Data)
         /// The wrap does not hold this device's newest key. The chain slid past it while this device was offline.
@@ -187,7 +188,7 @@ extension SyncAccountCoordinator {
             throw SyncAccountError.crypto(error)
         }
         switch opened {
-        case .current:
+        case .stale:
             try await access.client.acknowledgeWrap(access.keys)
             return false
         case .chain(let received):
@@ -217,7 +218,7 @@ extension SyncAccountCoordinator {
                                             recipient: pair, sender: senderKey)
         let position: Int
         switch try sync.keyChainPlace(of: access.seed, in: received) {
-        case .current: return .current
+        case .foreign, .held: return .stale
         case .lost: return .lost
         case .behind(let place): position = place
         }

@@ -90,6 +90,7 @@ authenticates a rotation.
 | Someone who learned a pairing 2 code posts a request with a copied name, or races the real device | **Stopped.** The guest shows digits only after an ack that proves the host key the code names, and only for its own request. The host acts on the request the person picks and sends the seed only after the person confirms matching digits. An attacker cannot compute the digits of a request it did not make for the guest. A wrong pick ends with digits on one screen and none on the other, and the person cancels. |
 | A removed device, alone and without the server, signs in again or gets the new key | **Stopped.** Removing a device rotates the key chain: the authority key changes and the server refuses the old one, so the removed device cannot sign in. It is not in the device list, so no wrap is made for it and it never gets the new key. The recovery key never changes and never reached it. It can still read what it copied before its removal and the inbox items and push payloads sent after it, because the push, inbox and X-Wing keys do not rotate (section 5, removing one device). |
 | A removed device that also controls the server forges a rotation to a device that has not synced yet | **Accepted.** A rotation wrap is an HPKE sender-authenticated seal from the rotating device's wrap key, and the receiver accepts it only when the sender's entry carries a valid device mac under the receiver's own newest data key, the chain it opens starts with the chain the receiver holds, and the receiver's own entry carries the mac that the new data key makes. All three checks need a data key. A removed device holds the data keys of the epochs it knew, so while a device has not synced since that removal, the removed device and the server together can forge a wrap to it, with a chain of their own. A device that has synced after the removal holds a newer data key that the removed device lacks, so it cannot be forged to. The longer a device stays offline, the more removed devices this covers. |
+| The server hands a recovering device a chain of its own choosing | **Accepted.** A device that recovers with the recovery key opens a blob sealed to that key, and the sender key in the blob is fresh and authenticates nothing, so the server alone can serve a chain it made. The recovering device holds no earlier key to check it against, so it cannot tell. Pairing with a device that still holds the account does not have this limit. |
 | The server adds a device, swaps a device's wrap key, or swaps the recovery seal key | **Stopped.** A wrap-key registration is authenticated by the device mac: an HMAC-SHA-256 under the account's data key over the account id, the device's thumbprint, wrap key, name and kind. The recovery seal key is authenticated the same way by the recovery mac. The server does not hold a data key, so it cannot make either. A rotating device sends a wrap only to a device whose mac it has checked, and seals the new chain only to a recovery seal key whose mac it has checked. |
 | The server changes a record, or moves it to another id, collection or account | **Stopped.** These are authenticated with the record. |
 | The server replaces part of a file | **Stopped.** The record holds a hash of the whole file, checked before the file is shown. |
@@ -364,8 +365,11 @@ come from it, and the newest 15 others (see "The chain slides" below). Until the
   removed and the dropped devices (tokens, passkeys, approvals) and refuses the old authority key. Other devices keep
   their tokens.
 - A remaining device fetches its wrap with `GET /v1/devices/self/wrap` and opens it. It checks that the chain has
-  `min(e+1, 16)` keys for the epoch `e` the wrap names, that its first key is `K0`, and that its own newest key is in
-  the chain and not the last key. The keys before it must be keys the device holds, in the same order. The entry of
+  `min(e+1, 16)` keys for the epoch `e` the wrap names. It then checks in this order, so that a replayed or forged
+  wrap never makes it give up its keys. If the first key is not `K0`, or every key of the chain is a key the device
+  already holds (an older wrap, or the chain it has), the wrap is acknowledged and ignored. Only after that, if the
+  device's own newest key is not in the chain, the slide has dropped it (below). Otherwise its own newest key must be
+  in the chain and not the last key, and the keys before it must be keys the device holds, in the same order. The entry of
   `macs` at that position must be the device mac that the device's own newest data key makes over the sender's entry.
   It then checks that its own entry in `GET /v1/devices` now carries the mac that the new data key makes (which only a
   holder of the new key could have set), stores the chain, and acknowledges with `DELETE /v1/devices/self/wrap`. A
@@ -957,7 +961,10 @@ holds at most 32 passkeys.
 - **Registration.** While signed in, the browser calls `POST /v1/web/passkeys/register/begin` with
   its access token of scope `account` from the same origin, requesting a discoverable credential
   (`residentKey: "required"`, `userVerification: "required"`). The browser also requests the WebAuthn PRF
-  extension with input `SHA-256("yank-sync/1/passkey-prf")`.
+  extension with input `SHA-256("yank-sync/1/passkey-prf")`. The server binds the new passkey to the key
+  thumbprint of the device whose token registered it. Removing that device removes the passkey (section 5), and
+  once the approval gate is enforced a passkey sign-in answers 403 `device-not-approved` unless that device is
+  still approved.
 - **Wrapping the seed.** When the authenticator returns a PRF output, the browser generates a
   random 32-byte `prfSalt` and a random 12-byte GCM nonce, derives a 32-byte wrapping key with
   `HKDF-SHA256(ikm = prfOutput, salt = prfSalt, info = "yank-sync/1/passkey-wrap")`, and seals the
@@ -1573,7 +1580,7 @@ the caller's own takes scope `account`. Lookups stay inside the token's account.
 
 **Web passkeys.**
 - `GET /v1/web/passkeys` (access token of scope `session` or `account`) answers 200
-  `{"rpId","userId","passkeys":[{"id","credentialId","userId","name","hasPrf","hasWrappedSeed","seedInvalidated","created","lastUsed"?}]}`.
+  `{"rpId","userId","passkeys":[{"id","credentialId","userId","name","hasPrf","hasWrappedSeed","created","lastUsed"?}]}`.
 - `POST /v1/web/passkeys/register/begin` (access token of scope `account`; configured `webOrigins` allowed) answers 200
   `{"challengeId","publicKey"}` with `Cache-Control: no-store`.
 - `POST /v1/web/passkeys/register/finish` (access token of scope `account`; configured `webOrigins` allowed) with

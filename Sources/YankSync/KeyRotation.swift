@@ -15,8 +15,10 @@ struct RecoveryKeys: Sendable {
 
 /// How a chain that a rotation sent relates to the chain a device keeps.
 enum KeyChainPlace: Equatable {
-    /// The sent chain ends with the device's newest key: it has this chain already.
-    case current
+    /// The sent chain starts with another original key, so it belongs to another account.
+    case foreign
+    /// Every key of the sent chain is a key the device holds: the wrap is the chain it has, or an older one.
+    case held
     /// The device's newest key is in the sent chain at `position`, which is not the last. A device that vouches for
     /// the sender must do so with the data key of that key.
     case behind(position: Int)
@@ -137,15 +139,17 @@ extension YankSync {
     }
 
     /// Where the newest key of `held`, the chain a device keeps, stands in `received`, the chain a rotation sent it.
-    /// Throws when `received` does not continue `held`: it must start with the same key, and the keys before the
-    /// one that `held` ends with must be keys `held` has, in the same order.
+    /// The checks run in this order, so that a wrap that was replayed or sent by someone else never makes the device
+    /// give up its keys: the original key must match, a chain made only of held keys is old, and only then does a
+    /// missing newest key mean that the chain slid past the device. Throws when `received` has new keys but does not
+    /// continue `held`: the keys before the one that `held` ends with must be keys `held` has, in the same order.
     func keyChainPlace(of held: Data, in received: Data) throws(SyncError) -> KeyChainPlace {
         guard Wire.isKeyChainSize(held.count), Wire.isKeyChainSize(received.count) else { throw .invalidLength }
         let own = Wire.chainKeys(held)
         let sent = Wire.chainKeys(received)
-        guard Self.sameBytes(sent[0], own[0]) else { throw .authenticationFailed }
+        guard Self.sameBytes(sent[0], own[0]) else { return .foreign }
+        if sent.allSatisfy({ key in own.contains { Self.sameBytes($0, key) } }) { return .held }
         guard let position = sent.firstIndex(where: { Self.sameBytes($0, own[own.count - 1]) }) else { return .lost }
-        if position == sent.count - 1 { return .current }
         var next = 0
         for key in sent[..<position] {
             guard let found = own[next...].firstIndex(where: { Self.sameBytes($0, key) }) else {
