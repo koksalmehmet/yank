@@ -242,7 +242,7 @@ final class ServerSyncController {
                 } catch { throw error }
                 try await refreshAccount(coordinator)
                 try await startEngine(coordinator)
-            case .active, .changingKey:
+            case .active:
                 try await startEngine(coordinator)
             }
             guard !suspended, !Task.isCancelled else { return }
@@ -977,7 +977,7 @@ extension ServerSyncController {
             guard lifecycle.canRun, !Task.isCancelled else { return false }
             do throws(SyncAccountError) {
                 let key = try await coordinator.makeNewRecoveryKey()
-                assignRecoveryKey(key)
+                assignRecoveryKey(key, fromKeyChange: true)
             } catch {
                 if lifecycle.canRun, !Task.isCancelled { actionError = Self.recoveryKeyFailureMessage(error) }
                 return false
