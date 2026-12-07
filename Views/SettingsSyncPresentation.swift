@@ -10,6 +10,7 @@ extension YankSyncState {
         }
         if let removingDevice { return "Remove \(removingDevice.name)?" }
         if showMakeNewRecoveryKey { return SyncNewRecoveryKeySheet.title }
+        if showSeparateRecoveryKey { return SyncSeparateRecoveryKeySheet.title }
         if showAddDevice { return "What are you adding?" }
         if showConnect { return "Connect to your Yank server" }
         if showICloudAdd { return "iPhone, iPad or another Mac" }
@@ -44,6 +45,12 @@ extension YankSyncSettings {
                 busy: syncController?.isBusy == true,
                 cancel: { state.removingDevice = nil },
                 confirm: { remove(device) }
+            )
+        } else if state.showSeparateRecoveryKey {
+            SyncSeparateRecoveryKeySheet(
+                pairAgain: devicesToPairAgain(removing: nil),
+                cancel: { state.showSeparateRecoveryKey = false },
+                confirm: setUpSeparateRecoveryKey
             )
         } else if state.showMakeNewRecoveryKey {
             SyncNewRecoveryKeySheet(cancel: { state.showMakeNewRecoveryKey = false }, confirm: makeNewRecoveryKey)
@@ -151,10 +158,21 @@ extension YankSyncSettings {
         Task { await controller.makeNewRecoveryKey() }
     }
 
-    private func devicesToPairAgain(removing removed: SyncServerDevice) -> [String] {
+    private func devicesToPairAgain(removing removed: SyncServerDevice?) -> [String] {
         (syncController?.serverDevices?.devices ?? [])
-            .filter { $0.id != removed.id && SyncListedDevice($0, record: nil).needsToPairAgainAfterRemoval }
+            .filter { $0.id != removed?.id && SyncListedDevice($0, record: nil).needsToPairAgainAfterRemoval }
             .map(\.name)
+    }
+
+    private func setUpSeparateRecoveryKey() {
+        state.showSeparateRecoveryKey = false
+        guard let controller = syncController else { return }
+        state.deferredRecoveryKeyAccount = nil
+        Task {
+            guard let mustPairAgain = await controller.changeRecoveryKey(), !mustPairAgain.isEmpty else { return }
+            state.hud.show(.init(message: "\(ListFormatter.localizedString(byJoining: mustPairAgain)) will need to pair again"),
+                           on: NSApp.keyWindow?.screen)
+        }
     }
 
     private func remove(_ device: SyncServerDevice) {
