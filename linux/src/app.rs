@@ -4,6 +4,7 @@
 use crate::capture::{self, Captured};
 use crate::clipboard::{CleanLinkOutcome, ClipboardMonitor};
 use crate::commands::{CommandId, PreferencesPageId};
+use crate::window_layout::{self, Placement, Rect};
 use crate::config::{
     APP_ID, RetentionDays, Settings, SyncMode, database_path, load_settings, save_settings,
 };
@@ -261,6 +262,10 @@ pub struct AppContext {
     preferences_dialog: Rc<RefCell<Option<adw::PreferencesDialog>>>,
     bg_hold: Rc<RefCell<Option<gio::ApplicationHoldGuard>>>,
     enrollment_reserved: Rc<Cell<bool>>,
+    /// The window that was in front when the panel opened, the one a layout command moves.
+    front_window: Rc<RefCell<Option<String>>>,
+    /// The frame each window had before Yank last moved it, for "Restore window".
+    window_frames: Rc<RefCell<HashMap<String, Rect>>>,
 }
 
 impl AppContext {
@@ -413,6 +418,8 @@ impl AppContext {
                 self.show_panel();
                 self.toast_active_window(PASTE_SEVERAL_HINT);
             }
+            CommandId::Layout(placement) => self.place_front_window(placement),
+            CommandId::RestoreWindow => self.restore_front_window(),
             CommandId::CaptureArea => self.capture_area(),
             CommandId::GrabText => self.grab_text(),
             CommandId::PickColour => self.pick_colour(),
@@ -435,6 +442,55 @@ impl AppContext {
         } else {
             self.tell(CAPTURE_NOT_KEPT);
         }
+    }
+
+    /// Notes the window in front, before the panel takes the focus.
+    pub fn note_front_window(&self) {
+        let front = if window_layout::available() { window_layout::front_window() } else { None };
+        *self.front_window.borrow_mut() = front;
+    }
+
+    fn place_front_window(&self, placement: Placement) {
+        let Some(window) = self.front_window.borrow().clone() else {
+            self.tell(window_layout::NO_WINDOW_TO_MOVE);
+            return;
+        };
+        let ctx = self.clone();
+        self.run_background(window_layout::work_area(), move |work_area| {
+            // The displays can only be read on the interface thread, so the move starts from here.
+            let screens = window_layout::screens(work_area);
+            let moved = window.clone();
+            let ctx_done = ctx.clone();
+            ctx.run_background(
+                async move { window_layout::place(&moved, placement, &screens).await },
+                move |result| match result {
+                    Ok(previous) => {
+                        ctx_done.window_frames.borrow_mut().insert(window, previous);
+                    }
+                    Err(message) => ctx_done.tell(&message),
+                },
+            );
+        });
+    }
+
+    fn restore_front_window(&self) {
+        let Some(window) = self.front_window.borrow().clone() else {
+            self.tell(window_layout::NO_WINDOW_TO_MOVE);
+            return;
+        };
+        let Some(frame) = self.window_frames.borrow_mut().remove(&window) else {
+            self.tell(window_layout::NOTHING_TO_RESTORE);
+            return;
+        };
+        let ctx = self.clone();
+        self.run_background(
+            async move { window_layout::restore(&window, frame).await },
+            move |result| {
+                if let Err(message) = result {
+                    ctx.tell(&message);
+                }
+            },
+        );
     }
 
     fn capture_area(&self) {
@@ -2682,6 +2738,8 @@ pub fn run_application() -> glib::ExitCode {
             preferences_dialog: Rc::new(RefCell::new(None)),
             bg_hold: Rc::new(RefCell::new(Some(hold))),
             enrollment_reserved: Rc::new(Cell::new(false)),
+            front_window: Rc::new(RefCell::new(None)),
+            window_frames: Rc::new(RefCell::new(HashMap::new())),
         };
 
         let panel = PanelWindow::new(app, ctx.clone());

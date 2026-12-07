@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
+use crate::window_layout::Placement;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CommandId {
     OpenPreferences,
@@ -14,6 +16,9 @@ pub enum CommandId {
     CaptureArea,
     GrabText,
     PickColour,
+    /// Moves the window that was in front when Yank opened. Only on X11.
+    Layout(Placement),
+    RestoreWindow,
     ClearClipboardHistory,
     Quit,
 }
@@ -23,8 +28,14 @@ impl CommandId {
     pub fn is_available(self) -> bool {
         match self {
             Self::GrabText => crate::capture::text_recognition_available(),
+            Self::Layout(_) | Self::RestoreWindow => crate::window_layout::available(),
             _ => true,
         }
+    }
+
+    /// Commands that act on the window behind Yank's own, so they belong in the panel only.
+    pub fn acts_on_front_window(self) -> bool {
+        matches!(self, Self::Layout(_) | Self::RestoreWindow)
     }
 }
 
@@ -122,6 +133,108 @@ pub const COMMAND_CATALOGUE: &[CommandSpec] = &[
         title: "Pick colour",
         icon_name: "color-select-symbolic",
         keywords: &["color", "colour", "eyedropper", "hex", "picker"],
+    },
+    CommandSpec {
+        id: CommandId::Layout(Placement::LeftHalf),
+        title: "Left half",
+        icon_name: "view-restore-symbolic",
+        keywords: &["left", "half", "snap", "window"],
+    },
+    CommandSpec {
+        id: CommandId::Layout(Placement::RightHalf),
+        title: "Right half",
+        icon_name: "view-restore-symbolic",
+        keywords: &["right", "half", "snap", "window"],
+    },
+    CommandSpec {
+        id: CommandId::Layout(Placement::TopHalf),
+        title: "Top half",
+        icon_name: "view-restore-symbolic",
+        keywords: &["top", "half", "snap", "window"],
+    },
+    CommandSpec {
+        id: CommandId::Layout(Placement::BottomHalf),
+        title: "Bottom half",
+        icon_name: "view-restore-symbolic",
+        keywords: &["bottom", "half", "snap", "window"],
+    },
+    CommandSpec {
+        id: CommandId::Layout(Placement::TopLeft),
+        title: "Top left",
+        icon_name: "view-restore-symbolic",
+        keywords: &["top", "left", "quarter", "corner", "window"],
+    },
+    CommandSpec {
+        id: CommandId::Layout(Placement::TopRight),
+        title: "Top right",
+        icon_name: "view-restore-symbolic",
+        keywords: &["top", "right", "quarter", "corner", "window"],
+    },
+    CommandSpec {
+        id: CommandId::Layout(Placement::BottomLeft),
+        title: "Bottom left",
+        icon_name: "view-restore-symbolic",
+        keywords: &["bottom", "left", "quarter", "corner", "window"],
+    },
+    CommandSpec {
+        id: CommandId::Layout(Placement::BottomRight),
+        title: "Bottom right",
+        icon_name: "view-restore-symbolic",
+        keywords: &["bottom", "right", "quarter", "corner", "window"],
+    },
+    CommandSpec {
+        id: CommandId::Layout(Placement::LeftThird),
+        title: "Left third",
+        icon_name: "view-restore-symbolic",
+        keywords: &["left", "third", "window"],
+    },
+    CommandSpec {
+        id: CommandId::Layout(Placement::CentreThird),
+        title: "Center third",
+        icon_name: "view-restore-symbolic",
+        keywords: &["center", "centre", "middle", "third", "window"],
+    },
+    CommandSpec {
+        id: CommandId::Layout(Placement::RightThird),
+        title: "Right third",
+        icon_name: "view-restore-symbolic",
+        keywords: &["right", "third", "window"],
+    },
+    CommandSpec {
+        id: CommandId::Layout(Placement::LeftTwoThirds),
+        title: "Left two thirds",
+        icon_name: "view-restore-symbolic",
+        keywords: &["left", "two thirds", "window"],
+    },
+    CommandSpec {
+        id: CommandId::Layout(Placement::RightTwoThirds),
+        title: "Right two thirds",
+        icon_name: "view-restore-symbolic",
+        keywords: &["right", "two thirds", "window"],
+    },
+    CommandSpec {
+        id: CommandId::Layout(Placement::Maximise),
+        title: "Maximize",
+        icon_name: "view-restore-symbolic",
+        keywords: &["maximize", "maximise", "full", "fill", "window"],
+    },
+    CommandSpec {
+        id: CommandId::Layout(Placement::Centre),
+        title: "Center",
+        icon_name: "view-restore-symbolic",
+        keywords: &["center", "centre", "middle", "window"],
+    },
+    CommandSpec {
+        id: CommandId::Layout(Placement::NextDisplay),
+        title: "Next display",
+        icon_name: "view-restore-symbolic",
+        keywords: &["display", "monitor", "screen", "move", "next", "window"],
+    },
+    CommandSpec {
+        id: CommandId::RestoreWindow,
+        title: "Restore window",
+        icon_name: "edit-undo-symbolic",
+        keywords: &["restore", "window", "previous", "undo", "size", "layout"],
     },
     CommandSpec {
         id: CommandId::OpenPreferences,

@@ -428,7 +428,9 @@ fn build_commands_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw
     let group = adw::PreferencesGroup::new();
     for spec in COMMAND_CATALOGUE
         .iter()
-        .filter(|spec| spec.id.is_available() && !COMMANDS_WITH_OWN_CONTROL.contains(&spec.id))
+        .filter(|spec| spec.id.is_available()
+                && !spec.id.acts_on_front_window()
+                && !COMMANDS_WITH_OWN_CONTROL.contains(&spec.id))
     {
         let row = adw::ActionRow::builder().title(spec.title).build();
         let run = gtk4::Button::with_label("Run");

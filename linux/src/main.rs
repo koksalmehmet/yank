@@ -15,6 +15,7 @@ mod sync;
 mod theme;
 mod ui;
 mod wayland_clipboard;
+mod window_layout;
 
 fn main() -> gtk4::glib::ExitCode {
     app::run_application()

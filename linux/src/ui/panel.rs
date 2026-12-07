@@ -176,6 +176,7 @@ impl PanelWindow {
     }
 
     pub fn show(&self) {
+        self.ctx.note_front_window();
         self.close_popover();
         self.marks.borrow_mut().clear();
         self.entry.set_text("");
