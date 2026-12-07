@@ -21,8 +21,6 @@ struct IOSSyncSettingsPage: View {
     @State private var appleDevices: [SyncAppleDevice] = []
     @State private var emailKeys: EmailSwitchKeys?
 
-    /// A device that has not reached the server for this long shows when it last did.
-    private static let unreachableAfter: TimeInterval = 24 * 60 * 60
     private static let upToDate = "Up to date"
     private static let removeSummary = "It stops syncing. Your other devices keep working."
     private static let removeRecoveryKeyLine = "Yank also makes your recovery key. Save it when it appears."
@@ -275,6 +273,24 @@ struct IOSSyncSettingsPage: View {
         }
         .task(id: server.accountStatus) { await server.refreshInboxTokens() }
 
+        let otherTokens = server.inboxTokens.filter { !EmailSwitch.owns($0) }
+        if !otherTokens.isEmpty {
+            Section("Other tokens") {
+                ForEach(otherTokens) { token in
+                    HStack(spacing: Space.md) {
+                        Text(token.name).lineLimit(1)
+                        Spacer(minLength: Space.md)
+                        Button("Revoke", role: .destructive) {
+                            Task { _ = await server.deleteInboxToken(id: token.id) }
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(accountBusy)
+                        .accessibilityLabel("Revoke \(token.name)")
+                    }
+                }
+            }
+        }
+
         if let push = runtime?.push, push.isAvailable {
             Section {
                 Toggle("Receive sent clips", isOn: Binding(
@@ -455,9 +471,8 @@ struct IOSSyncSettingsPage: View {
 
     private func serverDeviceDetail(_ device: SyncServerDevice) -> String {
         if device.current { return thisDeviceDetail }
-        let lastSeenAt = device.lastSeenAt > 0 ? device.lastSeenAt : device.createdAt
-        let lastSeen = Date(timeIntervalSince1970: TimeInterval(lastSeenAt))
-        guard Date.now.timeIntervalSince(lastSeen) > Self.unreachableAfter else { return Self.upToDate }
+        guard device.isUnreachable() else { return Self.upToDate }
+        guard let lastSeen = device.lastSeen else { return "Can’t reach it" }
         return "Can’t reach it since \(lastSeen.formatted(.dateTime.day().month(.abbreviated)))"
     }
 
