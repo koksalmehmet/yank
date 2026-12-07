@@ -862,7 +862,7 @@ function parsePasskeyFinish(value: unknown): PasskeyLoginFinishResponse {
     const credentialId = value['credentialId'];
     const hasPrf = value['hasPrf'];
     if (
-      (reason !== 'no-prf' && reason !== 'rotated' && reason !== 'unwrapped') ||
+      (reason !== 'no-prf' && reason !== 'unwrapped') ||
       !isHexId(accountId) ||
       !isHexId(passkeyId) ||
       typeof credentialId !== 'string' ||

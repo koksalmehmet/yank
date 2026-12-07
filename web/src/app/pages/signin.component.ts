@@ -1,23 +1,12 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import {
-  Component,
-  ElementRef,
-  OnDestroy,
-  OnInit,
-  ViewEncapsulation,
-  computed,
-  inject,
-  signal,
-  viewChild,
-} from '@angular/core';
+import { Component, OnDestroy, OnInit, ViewEncapsulation, computed, inject, signal } from '@angular/core';
 import { Router } from '@angular/router';
 import { BrandMarkComponent } from '../components/brand-mark.component';
 import { ScanSignInComponent } from '../components/scan-sign-in.component';
-import { decodePairingCode } from '../crypto/codes';
 import { detectPasskeySupport } from '../crypto/passkey';
-import { AuthService, BoundPairingRequest, PendingPasskeyUnlock } from '../services/auth.service';
+import { AuthService, PendingPasskeyUnlock } from '../services/auth.service';
 import { DiscoveredOidcProvider, OidcService, TrustedOidcProvider } from '../services/oidc.service';
 import { ServerConfigService, validateSyncServerOrigin } from '../services/server-config.service';
 import { ApiError, SyncApiService } from '../services/sync-api.service';
@@ -290,67 +279,15 @@ function buildProviderDiff(
             </p>
           }
 
-          @if (pairingState(); as activePairing) {
-            <h2 #confirmHeading class="trust-heading" tabindex="-1">Approve on your connected device</h2>
-            <div class="confirm-block">
-              <p class="confirm-code" [attr.aria-label]="'Confirmation code ' + activePairing.confirmationSpaced">
-                {{ activePairing.confirmationSpaced }}
-              </p>
-              <p class="confirm-caption">Enter this code on the already-connected device to finish pairing.</p>
-            </div>
-
-            <div class="waiting-row">
-              <span class="waiting-status">
-                <i class="status-dot" aria-hidden="true"></i>
-                Waiting for approval · {{ remainingLabel() }}
-              </span>
-              <button type="button" class="btn" (click)="cancelPairing()">Cancel</button>
-            </div>
-          } @else if (pendingUnlock(); as pending) {
+          @if (pendingUnlock(); as pending) {
             <h2 class="trust-heading">Finish passkey sign-in</h2>
             <p class="status-notice" role="status">{{ pendingUnlockNotice(pending) }}</p>
 
-            <form (submit)="submitPairingCode($event)">
-              <div class="field-group">
-                <label class="field-label" for="pairing-code-input">
-                  <span>Pairing code</span>
-                  <span class="field-format">7 groups</span>
-                </label>
-                <textarea
-                  #pairingInput
-                  id="pairing-code-input"
-                  class="key-input"
-                  [class.invalid]="pairingError() !== null"
-                  rows="3"
-                  autocomplete="off"
-                  autocapitalize="characters"
-                  spellcheck="false"
-                  [placeholder]="pairingPlaceholder"
-                  [value]="pairingCode()"
-                  [attr.aria-invalid]="pairingError() ? 'true' : null"
-                  [attr.aria-describedby]="pairingError() ? 'pairing-error pairing-help' : 'pairing-help'"
-                  (input)="onPairingInput($event)"></textarea>
-                @if (pairingError()) {
-                  <p id="pairing-error" class="error-text" role="alert">
-                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <circle cx="8" cy="8" r="6" />
-                      <path d="M8 5v3.5m0 2.5h.01" />
-                    </svg>
-                    <span>{{ pairingError() }}</span>
-                  </p>
-                }
-                <p id="pairing-help" class="helper-text">
-                  On an already-connected device, open Devices → Add device. No connected device? Recover your account in a Yank app with your recovery key first.
-                </p>
-              </div>
+            <yank-scan-sign-in />
 
-              <div class="auth-actions">
-                <button type="submit" class="btn primary full" [disabled]="busy() || checkingServer()">
-                  {{ busy() ? 'Connecting…' : 'Continue' }}
-                </button>
-                <button type="button" class="btn full" (click)="cancelPendingUnlock()">Back to passkey</button>
-              </div>
-            </form>
+            <div class="auth-actions">
+              <button type="button" class="btn full" (click)="cancelPendingUnlock()">Back to passkey</button>
+            </div>
           } @else {
             <h2 class="auth-title">Sign in</h2>
 
@@ -377,49 +314,6 @@ function buildProviderDiff(
             <div class="divider"><span>or scan with Yank on your phone</span></div>
 
             <yank-scan-sign-in />
-
-            @if (!typedCodeOpen()) {
-              <button type="button" class="link-btn scan-alt" (click)="openTypedCode()">Enter a pairing code instead</button>
-            } @else {
-              <form (submit)="submitPairingCode($event)">
-                <div class="field-group">
-                  <label class="field-label" for="pairing-code-input">
-                    <span>Pairing code</span>
-                    <span class="field-format">7 groups</span>
-                  </label>
-                  <textarea
-                    #pairingInput
-                    id="pairing-code-input"
-                    class="key-input"
-                    [class.invalid]="pairingError() !== null"
-                    rows="3"
-                    autocomplete="off"
-                    autocapitalize="characters"
-                    spellcheck="false"
-                    [placeholder]="pairingPlaceholder"
-                    [value]="pairingCode()"
-                    [attr.aria-invalid]="pairingError() ? 'true' : null"
-                    [attr.aria-describedby]="pairingError() ? 'pairing-error pairing-help' : 'pairing-help'"
-                    (input)="onPairingInput($event)"></textarea>
-                  @if (pairingError()) {
-                    <p id="pairing-error" class="error-text" role="alert">
-                      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <circle cx="8" cy="8" r="6" />
-                        <path d="M8 5v3.5m0 2.5h.01" />
-                      </svg>
-                      <span>{{ pairingError() }}</span>
-                    </p>
-                  }
-                  <p id="pairing-help" class="helper-text">
-                    On an already-connected device, open Devices → Add device. No connected device? Recover your account in a Yank app with your recovery key first.
-                  </p>
-                </div>
-
-                <button type="submit" class="btn full" [disabled]="busy() || checkingServer()">
-                  {{ busy() ? 'Connecting…' : 'Continue' }}
-                </button>
-              </form>
-            }
           }
         }
       </main>
@@ -433,11 +327,6 @@ export class SignInComponent implements OnInit, OnDestroy {
   readonly oidc = inject(OidcService);
   private readonly router = inject(Router);
 
-  private readonly pairingInput = viewChild<ElementRef<HTMLTextAreaElement>>('pairingInput');
-  private readonly confirmHeading = viewChild<ElementRef<HTMLHeadingElement>>('confirmHeading');
-
-  readonly pairingPlaceholder = 'XXXX XXXX XXXX XXXX\nXXXX XXXX X';
-
   readonly editingServer = signal(!this.serverConfig.hasServer());
   readonly serverInput = signal(this.serverConfig.origin() ?? this.serverConfig.suggestedOrigin() ?? '');
   readonly serverError = signal<string | null>(null);
@@ -447,12 +336,7 @@ export class SignInComponent implements OnInit, OnDestroy {
   readonly passkeySupported = signal(true);
   readonly passkeyError = signal<string | null>(null);
   readonly pendingUnlock = signal<PendingPasskeyUnlock | null>(null);
-  readonly pairingCode = signal('');
-  readonly pairingError = signal<string | null>(null);
   readonly busy = signal(false);
-  readonly typedCodeOpen = signal(false);
-  readonly pairingState = signal<BoundPairingRequest | null>(null);
-  readonly nowSeconds = signal(Math.floor(Date.now() / 1000));
 
   readonly serverOrigin = this.serverConfig.origin;
   readonly serverHost = this.serverConfig.displayHost;
@@ -466,26 +350,11 @@ export class SignInComponent implements OnInit, OnDestroy {
     return buildProviderDiff(pinned, discovered);
   });
 
-  private pollAbort: AbortController | null = null;
-  private countdownTimer: ReturnType<typeof setInterval> | null = null;
-
-  readonly remainingLabel = computed(() => {
-    const active = this.pairingState();
-    if (!active) {
-      return '';
-    }
-    const left = Math.max(0, active.expires - this.nowSeconds());
-    const mins = Math.max(1, Math.ceil(left / 60));
-    return `${mins}m left`;
-  });
-
   ngOnInit(): void {
     void this.initPage();
   }
 
   ngOnDestroy(): void {
-    this.stopPolling();
-    this.dropPairingRequest();
     this.auth.clearPendingPasskey();
   }
 
@@ -550,14 +419,11 @@ export class SignInComponent implements OnInit, OnDestroy {
     this.serverError.set(null);
     try {
       const info = await this.api.getInfoForServer(parsed.origin);
-      this.stopPolling();
-      this.dropPairingRequest();
       this.pendingUnlock.set(null);
       this.serverConfig.setOrigin(parsed.origin);
       await this.oidc.inspectServerConfig(parsed.origin, info.oidc ?? null);
       this.serverWarning.set(null);
       this.passkeyError.set(null);
-      this.pairingError.set(null);
       this.editingServer.set(false);
     } catch (err) {
       if (err instanceof ApiError && err.status === 403) {
@@ -571,8 +437,6 @@ export class SignInComponent implements OnInit, OnDestroy {
   }
 
   startEditServer(): void {
-    this.stopPolling();
-    this.dropPairingRequest();
     this.pendingUnlock.set(null);
     this.auth.clearPendingPasskey();
     this.serverConfig.dismissSuggestion();
@@ -615,7 +479,6 @@ export class SignInComponent implements OnInit, OnDestroy {
       await this.oidc.inspectServerConfig(parsed.origin, info.oidc ?? null);
       this.serverWarning.set(null);
       this.passkeyError.set(null);
-      this.pairingError.set(null);
       this.editingServer.set(false);
     } catch (err) {
       if (err instanceof ApiError && err.status === 403) {
@@ -667,29 +530,15 @@ export class SignInComponent implements OnInit, OnDestroy {
     }
   }
 
-  onPairingInput(event: Event): void {
-    const value = (event.target as HTMLTextAreaElement).value;
-    this.pairingCode.set(value);
-    if (this.pairingError()) {
-      this.pairingError.set(null);
-    }
-  }
-
   pendingUnlockNotice(pending: PendingPasskeyUnlock): string {
-    if (pending.reason === 'rotated') {
-      return 'Account key changed. Enter a pairing code once to unlock your clips and update this passkey.';
-    }
     if (pending.reason === 'unwrapped') {
-      return 'Passkey verified. Enter a pairing code once to unlock your clips and finish passkey setup.';
+      return 'Passkey verified. Scan with Yank on your phone once to unlock your clips and finish passkey setup.';
     }
-    return 'Enter a pairing code from an already-connected device to unlock your clips.';
+    return 'Scan with Yank on your phone to unlock your clips.';
   }
 
   cancelPendingUnlock(): void {
-    this.stopPolling();
-    this.dropPairingRequest();
     this.pendingUnlock.set(null);
-    this.pairingError.set(null);
     this.auth.clearPendingPasskey();
   }
 
@@ -708,134 +557,11 @@ export class SignInComponent implements OnInit, OnDestroy {
       }
       if (result.outcome === 'pairing-required') {
         this.pendingUnlock.set(result.pending);
-        this.pairingCode.set('');
-        this.pairingError.set(null);
-        this.focusPairingInput();
       }
     } catch (err) {
       this.passkeyError.set(err instanceof Error ? err.message : 'Unable to sign in with passkey.');
     } finally {
       this.busy.set(false);
     }
-  }
-
-  async submitPairingCode(event: Event): Promise<void> {
-    event.preventDefault();
-    if (this.busy() || this.checkingServer()) {
-      return;
-    }
-    this.pairingError.set(null);
-    const decoded = await decodePairingCode(this.pairingCode());
-    if (!decoded.ok) {
-      if (decoded.reason === 'character') {
-        this.pairingError.set('That pairing code has a mistyped character.');
-      } else if (decoded.reason === 'length') {
-        this.pairingError.set('Enter all 7 groups.');
-      } else {
-        this.pairingError.set('That pairing code did not pass its check group.');
-      }
-      return;
-    }
-    this.busy.set(true);
-    try {
-      const request = await this.auth.beginPairing(this.pairingCode());
-      this.pairingState.set(request);
-      this.nowSeconds.set(Math.floor(Date.now() / 1000));
-      this.startPolling(request);
-      this.focusConfirmHeading();
-    } catch (err) {
-      this.pairingError.set(err instanceof Error ? err.message : 'Could not start pairing.');
-    } finally {
-      this.busy.set(false);
-    }
-  }
-
-  openTypedCode(): void {
-    this.typedCodeOpen.set(true);
-    this.focusPairingInput();
-  }
-
-  cancelPairing(): void {
-    this.stopPolling();
-    this.dropPairingRequest();
-    this.pairingError.set(null);
-    this.focusPairingInput();
-  }
-
-  private focusPairingInput(): void {
-    setTimeout(() => {
-      this.pairingInput()?.nativeElement.focus();
-    }, 0);
-  }
-
-  private focusConfirmHeading(): void {
-    setTimeout(() => {
-      this.confirmHeading()?.nativeElement.focus();
-    }, 0);
-  }
-
-  private startPolling(request: BoundPairingRequest): void {
-    this.stopPolling();
-    const controller = new AbortController();
-    this.pollAbort = controller;
-    this.countdownTimer = setInterval(() => {
-      this.nowSeconds.set(Math.floor(Date.now() / 1000));
-    }, 1000);
-    void this.runPairingLoop(request, controller.signal);
-  }
-
-  private async runPairingLoop(request: BoundPairingRequest, signal: AbortSignal): Promise<void> {
-    while (!signal.aborted) {
-      try {
-        const result = await this.auth.pollPairing(request, signal);
-        if (result === 'paired') {
-          this.stopPolling();
-          this.dropPairingRequest();
-          this.pendingUnlock.set(null);
-          await this.router.navigateByUrl(this.auth.consumeReturnUrl());
-          return;
-        }
-      } catch (err) {
-        if (signal.aborted) {
-          return;
-        }
-        this.stopPolling();
-        this.dropPairingRequest();
-        this.pairingError.set(err instanceof Error ? err.message : 'Pairing failed.');
-        this.focusPairingInput();
-        return;
-      }
-      await this.wait(2000, signal);
-    }
-  }
-
-  private dropPairingRequest(): void {
-    this.pairingState()?.mlkemSeed.fill(0);
-    this.pairingState.set(null);
-  }
-
-  private stopPolling(): void {
-    if (this.pollAbort) {
-      this.pollAbort.abort();
-      this.pollAbort = null;
-    }
-    if (this.countdownTimer !== null) {
-      clearInterval(this.countdownTimer);
-      this.countdownTimer = null;
-    }
-  }
-
-  private wait(ms: number, signal: AbortSignal): Promise<void> {
-    return new Promise((resolve) => {
-      const timer = setTimeout(resolve, ms);
-      signal.addEventListener(
-        'abort',
-        () => {
-          clearTimeout(timer);
-          resolve();
-        },
-        { once: true }
-      );
-    });
   }
 }

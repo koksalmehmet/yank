@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,14 +17,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -52,17 +45,13 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import com.thepatientzero.yank.capture.ClipboardCapture
 import com.thepatientzero.yank.data.ClipRepository
 import com.thepatientzero.yank.sync.SyncDeviceEntry
 import com.thepatientzero.yank.sync.SyncEngine
-import com.thepatientzero.yank.sync.SyncRequestHeaders
 import com.thepatientzero.yank.sync.SyncUiState
-import com.thepatientzero.yank.ui.components.YankField
 import com.thepatientzero.yank.ui.theme.LocalReduceMotion
 import com.thepatientzero.yank.ui.theme.LocalYankColors
 import com.thepatientzero.yank.ui.theme.YankControlTarget
@@ -83,159 +72,6 @@ private const val HOLD_TEXT_SWITCH_PROGRESS = 0.5f
 private const val COPY_FEEDBACK_MS = 2000L
 private const val KEY_GROUP_SIZE = 3
 internal const val RECOVERY_PASTE_PREFIX = "Yank recovery key for "
-
-/** Edits, adds and removes the headers sent with every request to [address]. */
-@Composable
-internal fun RequestHeadersDialog(
-    address: String,
-    syncEngine: SyncEngine,
-    onDismiss: () -> Unit,
-) {
-    val colors = LocalYankColors.current
-    var names by remember(address) { mutableStateOf(syncEngine.requestHeaderNames(address)) }
-    var editing by remember(address) { mutableStateOf<HeaderEdit?>(null) }
-    var removeError by remember(address) { mutableStateOf<String?>(null) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Request headers") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(YankSpace.s1)) {
-                names.forEachIndexed { index, name ->
-                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = name,
-                            fontSize = YankType.body,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        IconButton(onClick = { editing = HeaderEdit(index) }) {
-                            Icon(Icons.Outlined.Edit, contentDescription = "Edit $name")
-                        }
-                        IconButton(
-                            onClick = {
-                                removeError = runCatching { syncEngine.removeRequestHeader(address, index) }
-                                    .exceptionOrNull()
-                                    ?.let { it.message ?: "Could not remove that header." }
-                                names = syncEngine.requestHeaderNames(address)
-                            },
-                        ) {
-                            Icon(Icons.Outlined.Delete, contentDescription = "Remove $name", tint = colors.bad)
-                        }
-                    }
-                }
-                Text(
-                    text = "Sent with every request to this server.",
-                    fontSize = YankType.meta,
-                    color = colors.text2,
-                )
-                removeError?.let { Text(text = it, fontSize = YankType.meta, color = colors.bad) }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = address.isNotBlank() && names.size < SyncRequestHeaders.MAX_COUNT,
-                onClick = { editing = HeaderEdit(null) },
-            ) {
-                Text("Add header")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Done")
-            }
-        },
-    )
-
-    val edit = editing
-    if (edit != null) {
-        RequestHeaderDialog(
-            index = edit.index,
-            address = address,
-            syncEngine = syncEngine,
-            onSaved = {
-                names = syncEngine.requestHeaderNames(address)
-                editing = null
-            },
-            onDismiss = { editing = null },
-        )
-    }
-}
-
-private class HeaderEdit(val index: Int?)
-
-@Composable
-private fun RequestHeaderDialog(
-    index: Int?,
-    address: String,
-    syncEngine: SyncEngine,
-    onSaved: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val colors = LocalYankColors.current
-    var name by remember(index) {
-        mutableStateOf(index?.let { syncEngine.requestHeaderAt(address, it) }?.name.orEmpty())
-    }
-    var value by remember(index) {
-        mutableStateOf(index?.let { syncEngine.requestHeaderAt(address, it) }?.value.orEmpty())
-    }
-    var errorText by remember(index) { mutableStateOf<String?>(null) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
-        title = { Text(if (index == null) "Add header" else "Edit header") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(YankSpace.s3)) {
-                YankField(
-                    label = "Name",
-                    value = name,
-                    onValueChange = {
-                        name = it
-                        errorText = null
-                    },
-                )
-                YankField(
-                    label = "Value",
-                    value = value,
-                    onValueChange = {
-                        value = it
-                        errorText = null
-                    },
-                    secret = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-                )
-                errorText?.let { Text(text = it, color = colors.bad, fontSize = YankType.meta) }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = name.isNotBlank(),
-                onClick = {
-                    val failure = runCatching {
-                        if (index == null) {
-                            syncEngine.addRequestHeader(address, name, value)
-                        } else {
-                            syncEngine.replaceRequestHeader(address, index, name, value)
-                        }
-                    }.exceptionOrNull()
-                    if (failure == null) {
-                        onSaved()
-                    } else {
-                        errorText = failure.message ?: "Could not save that header."
-                    }
-                },
-            ) {
-                Text("Save")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
-            }
-        },
-    )
-}
 
 /** Shows the one-time recovery key of a new account until the user confirms they saved it. */
 @Composable
@@ -441,17 +277,28 @@ internal fun formatCountdown(seconds: Long): String {
     return String.format(Locale.US, "%d:%02d", clamped / 60L, clamped % 60L)
 }
 
-/** How a device row ends: "This phone", "Up to date", "Can’t reach it since 4 Dec", or its platform when the server has not seen it. */
-internal fun formatDeviceStatus(device: SyncDeviceEntry, nowSeconds: Long): String = when {
-    device.isCurrentDevice -> "This phone"
-    device.lastSeenAtSeconds <= 0L -> formatPlatformLabel(device.platform)
-    nowSeconds - device.lastSeenAtSeconds <= DEVICE_REACHABLE_SECONDS -> "Up to date"
-    else -> "Can’t reach it since " + formatShortDate(device.lastSeenAtSeconds)
+/**
+ * The second line of a device row: "Up to date", "Can’t reach it since 4 Dec", or its platform when the phone knows
+ * no date for it. A device the server never saw counts from the day it was added.
+ */
+internal fun formatDeviceStatus(device: SyncDeviceEntry, nowSeconds: Long): String {
+    if (device.isCurrentDevice) return DEVICE_UP_TO_DATE
+    val seenSeconds = if (device.lastSeenAtSeconds > 0L) device.lastSeenAtSeconds else device.createdAtSeconds
+    return when {
+        seenSeconds <= 0L -> formatPlatformLabel(device.platform)
+        nowSeconds - seenSeconds <= DEVICE_REACHABLE_SECONDS -> DEVICE_UP_TO_DATE
+        else -> CANT_REACH_PREFIX + formatShortDate(seenSeconds)
+    }
 }
 
 /** A day and month such as "4 Dec", from seconds since 1970. */
 internal fun formatShortDate(seconds: Long): String =
     SimpleDateFormat("d MMM", Locale.getDefault()).format(Date(seconds * MILLIS_PER_SECOND))
+
+private const val DEVICE_UP_TO_DATE = "Up to date"
+
+/** How the status of a device that has not been seen for a day starts. */
+internal const val CANT_REACH_PREFIX = "Can’t reach it since "
 
 private const val DEVICE_REACHABLE_SECONDS = 24L * 60L * 60L
 private const val MILLIS_PER_SECOND = 1000L

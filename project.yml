@@ -116,9 +116,8 @@ targets:
       - Shared/SyncDeviceRows.swift
       - Shared/SyncDebugFixtures.swift
       - Shared/ServerSyncAccountController.swift
+      - Shared/EmailSwitch.swift
       - Shared/SyncCodeViews.swift
-      - Shared/SyncHeadersEditor.swift
-      - Shared/SyncSettingsChoices.swift
       - Shared/ClipActionCopy.swift
       - Shared/YankWordmark.swift
       - Shared/ClipSwatchPreview.swift
@@ -158,8 +157,6 @@ targets:
       - iOS/IOSSyncControls.swift
       - iOS/IOSPairingScanner.swift
       - iOS/IOSAddDeviceViews.swift
-      - iOS/IOSDebugSyncActions.swift
-      - iOS/IOSSyncFixtures.swift
       - iOS/IOSClipShareAction.swift
       - iOS/ClipSourceIconView.swift
       - iOS/ClipRowView.swift

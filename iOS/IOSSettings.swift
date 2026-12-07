@@ -16,33 +16,7 @@ enum IOSForegroundCaptureMode: String, CaseIterable, Identifiable, Sendable {
     case automatic
     case explicitOnly
 
-    static let decisionChoices: [IOSForegroundCaptureMode] = [.automatic, .explicitOnly]
-    static let settingsChoices: [IOSForegroundCaptureMode] = [
-        .undecided,
-        .automatic,
-        .explicitOnly
-    ]
-
     var id: Self { self }
-
-    var choiceTitle: String {
-        switch self {
-        case .undecided: "Ask Next Time"
-        case .automatic: "Check When Yank Opens"
-        case .explicitOnly: "Only When I Ask"
-        }
-    }
-
-    var choiceDescription: String {
-        switch self {
-        case .undecided:
-            "Yank does not check the clipboard and may ask again after a cold relaunch."
-        case .automatic:
-            "Saves eligible clipboard text or images when Yank becomes active. iOS may ask for paste permission."
-        case .explicitOnly:
-            "Saves only through Share or Save Clipboard. The keyboard remains read-only."
-        }
-    }
 }
 
 @MainActor

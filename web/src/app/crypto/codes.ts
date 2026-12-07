@@ -5,9 +5,6 @@ import { asUint8Array, frame, utf8Encode } from './bytes';
 import { sha256 } from './primitives';
 
 const ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
-const DIGIT_MAP = new Map<string, number>(ALPHABET.split('').map((ch, idx) => [ch, idx]));
-
-export type CodeErrorReason = 'character' | 'length' | 'check';
 
 export function bitsToDigits(bytes: Uint8Array, count: number): number[] {
   const digits: number[] = [];
@@ -57,56 +54,10 @@ export function group4(text: string, separator = '-'): string {
   return groups.join(separator);
 }
 
-function readDigits(text: string, expectedCount: number): { readonly ok: true; readonly digits: number[] } | { readonly ok: false; readonly reason: 'character' | 'length' } {
-  const digits: number[] = [];
-  for (const rawCh of text.toUpperCase()) {
-    if (rawCh === ' ' || rawCh === '-' || rawCh === '\n' || rawCh === '\r' || rawCh === '\t' || rawCh === '·') {
-      continue;
-    }
-    let ch = rawCh;
-    if (ch === 'O') {
-      ch = '0';
-    } else if (ch === 'I' || ch === 'L') {
-      ch = '1';
-    }
-    const val = DIGIT_MAP.get(ch);
-    if (val === undefined) {
-      return { ok: false, reason: 'character' };
-    }
-    digits.push(val);
-    if (digits.length > expectedCount) {
-      return { ok: false, reason: 'length' };
-    }
-  }
-  if (digits.length !== expectedCount) {
-    return { ok: false, reason: 'length' };
-  }
-  return { ok: true, digits };
-}
-
-async function encodeCheckedCode(
-  bytes: Uint8Array,
-  bodyChars: number,
-  checkLabel: string,
-  checkChars: number,
-  separator = '-'
-): Promise<string> {
-  const body = bitsToChars(bytes, bodyChars);
-  const checkHash = await sha256(frame(utf8Encode(`yank-sync/1/${checkLabel}`), bytes));
-  const check = bitsToChars(checkHash, checkChars);
-  return group4(body + check, separator);
-}
-
 export const PAIRING_2_CAPABILITY = 0x02;
-const MAX_CAPABILITY = 0x03;
 const MAX_ENCODED_CAPABILITY = 0x07;
-const PAIRING_CODE_DIGITS = 25;
 const PAIRING_BODY_DIGITS = 20;
 const PAIRING_CHECK_DIGITS = 4;
-
-export type PairingCodeDecodeResult =
-  | { readonly ok: true; readonly bytes: Uint8Array<ArrayBuffer>; readonly capability: number }
-  | { readonly ok: false; readonly reason: CodeErrorReason };
 
 export async function encodePairingCode(commitment: Uint8Array, capability: number): Promise<string> {
   if (commitment.byteLength !== 13) {
@@ -120,53 +71,4 @@ export async function encodePairingCode(commitment: Uint8Array, capability: numb
     frame(utf8Encode('yank-sync/1/pairing-check'), commitment, new Uint8Array([capability]))
   );
   return group4(body + ALPHABET[capability] + bitsToChars(checkHash, PAIRING_CHECK_DIGITS));
-}
-
-export async function decodePairingCode(text: string): Promise<PairingCodeDecodeResult> {
-  const parsed = readDigits(text, PAIRING_CODE_DIGITS);
-  if (!parsed.ok) {
-    return parsed;
-  }
-  const commitment = packDigits(parsed.digits.slice(0, PAIRING_BODY_DIGITS));
-  const capability = parsed.digits[PAIRING_BODY_DIGITS];
-  if ((capability & PAIRING_2_CAPABILITY) !== 0 || capability > MAX_CAPABILITY) {
-    return { ok: false, reason: 'check' };
-  }
-  const checkDigits = parsed.digits.slice(PAIRING_BODY_DIGITS + 1);
-  const checkHash = await sha256(
-    frame(utf8Encode('yank-sync/1/pairing-check'), commitment, new Uint8Array([capability]))
-  );
-  const expectedCheck = bitsToDigits(checkHash, PAIRING_CHECK_DIGITS);
-  for (let i = 0; i < PAIRING_CHECK_DIGITS; i++) {
-    if (checkDigits[i] !== expectedCheck[i]) {
-      return { ok: false, reason: 'check' };
-    }
-  }
-  return { ok: true, bytes: commitment, capability };
-}
-
-export async function encodeConfirmation(
-  pairingId: Uint8Array,
-  serverAddress: string,
-  recipientPublicKey: Uint8Array,
-  mlkemPublicKey?: Uint8Array
-): Promise<{ readonly canonical: string; readonly spaced: string; readonly bits: Uint8Array<ArrayBuffer> }> {
-  const hash =
-    mlkemPublicKey !== undefined && mlkemPublicKey.byteLength > 0
-      ? await sha256(
-          frame(
-            utf8Encode('yank-sync/1/pairing-confirm-pq'),
-            pairingId,
-            utf8Encode(serverAddress),
-            recipientPublicKey,
-            mlkemPublicKey
-          )
-        )
-      : await sha256(
-          frame(utf8Encode('yank-sync/1/pairing-confirm'), pairingId, utf8Encode(serverAddress), recipientPublicKey)
-        );
-  const bits = packDigits(bitsToDigits(hash, 12));
-  const canonical = await encodeCheckedCode(bits, 12, 'confirm-check', 1, '-');
-  const spaced = canonical.replace(/-/g, ' ');
-  return { canonical, spaced, bits };
 }

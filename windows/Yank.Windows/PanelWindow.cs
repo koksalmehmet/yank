@@ -19,6 +19,7 @@ internal sealed class PanelWindow
     private const double EmptyBodyHeight = 96;
     private const string SearchGlyph = "";
     private const string PauseGlyph = "";
+    private const string EmptyMessage = "Copy something. It shows up here.";
 
     private readonly Host _host;
     private readonly Window _window = new() { Title = "Yank" };
@@ -95,7 +96,7 @@ internal sealed class PanelWindow
         _resultsScroll.SizeChanged += (_, _) => _results.NoteVisible(_resultsScroll.VerticalOffset, _resultsScroll.ViewportHeight);
         _results.ScrollTo += offset => _resultsScroll.ChangeView(null, offset, null, true);
 
-        _emptyText = Widgets.Text("Copy something. It shows up here.", TypeScale.Body, secondary: true);
+        _emptyText = Widgets.Text(EmptyMessage, TypeScale.Body, secondary: true);
         _emptyText.HorizontalAlignment = HorizontalAlignment.Center;
         _emptyText.VerticalAlignment = VerticalAlignment.Center;
         _emptyText.Visibility = Visibility.Collapsed;
@@ -246,6 +247,8 @@ internal sealed class PanelWindow
         var entries = _host.Search(_query.Text);
         _results.Set(entries, scrollToSelection);
         var nothing = entries.Count == 0;
+        var typed = _query.Text.Trim();
+        _emptyText.Text = typed.Length == 0 ? EmptyMessage : $"No clips match “{typed}”.";
         _emptyText.Visibility = nothing ? Visibility.Visible : Visibility.Collapsed;
         _resultsScroll.Visibility = nothing ? Visibility.Collapsed : Visibility.Visible;
         Fit();

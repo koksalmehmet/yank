@@ -247,39 +247,37 @@ public struct LauncherLibrary: Equatable, Codable, Sendable {
         return savedItems.first { $0.id == owner.id }
     }
 
-    /// Creates or edits a Saved item and returns its identifier. A blank keyword or group clears it.
-    /// Editing content so that it changes between text and a link ends the old record and starts a
-    /// new one, because a record never moves between the snippet and quicklink collections.
+    /// Creates or edits a Saved item and returns its identifier. A blank keyword or group clears it. A new item
+    /// is a link when its content is a web address and text otherwise. An existing item keeps its kind, so editing
+    /// a text item whose body is an address leaves it text, and a link edited to something that is not an address
+    /// is refused.
     @discardableResult
     public mutating func saveItem(
         id: UUID?, name: String, keyword: String?, content: String, group: String?, now: Date
     ) throws(LauncherLibraryError) -> UUID {
-        let kind = SavedItem.kind(of: content)
-        let body = kind == .link ? content.trimmingCharacters(in: .whitespacesAndNewlines) : content
         let keyword = keyword ?? ""
         let group = group ?? ""
         guard let id else {
             let fresh = UUID()
-            try save(kind: kind, id: fresh, name: name, keyword: keyword, content: body, group: group, now: now)
+            try saveNew(id: fresh, name: name, keyword: keyword, content: content, group: group, now: now)
             return fresh
         }
-        guard let existing = savedItems.first(where: { $0.id == id }) else {
-            guard !allSnippets.contains(where: { $0.id == id }), !allQuicklinks.contains(where: { $0.id == id }) else {
-                throw .itemDeleted
-            }
-            try save(kind: kind, id: id, name: name, keyword: keyword, content: body, group: group, now: now)
+        if let existing = savedItems.first(where: { $0.id == id }) {
+            try save(kind: existing.kind, id: id, name: name, keyword: keyword, content: content, group: group, now: now)
             return id
         }
-        guard existing.kind != kind else {
-            try save(kind: kind, id: id, name: name, keyword: keyword, content: body, group: group, now: now)
-            return id
+        guard !allSnippets.contains(where: { $0.id == id }), !allQuicklinks.contains(where: { $0.id == id }) else {
+            throw .itemDeleted
         }
-        var next = self
-        _ = next.deleteSavedItem(id, now: now)
-        let replacement = UUID()
-        try next.save(kind: kind, id: replacement, name: name, keyword: keyword, content: body, group: group, now: now)
-        self = next
-        return replacement
+        try saveNew(id: id, name: name, keyword: keyword, content: content, group: group, now: now)
+        return id
+    }
+
+    private mutating func saveNew(
+        id: UUID, name: String, keyword: String, content: String, group: String, now: Date
+    ) throws(LauncherLibraryError) {
+        try save(kind: SavedItem.kind(of: content), id: id, name: name, keyword: keyword, content: content,
+                 group: group, now: now)
     }
 
     private mutating func save(
@@ -287,7 +285,9 @@ public struct LauncherLibrary: Equatable, Codable, Sendable {
     ) throws(LauncherLibraryError) {
         switch kind {
         case .text: try saveSnippet(id: id, name: name, keyword: keyword, text: content, group: group, now: now)
-        case .link: try saveQuicklink(id: id, name: name, address: content, keyword: keyword, group: group, now: now)
+        case .link:
+            try saveQuicklink(id: id, name: name, address: content.trimmingCharacters(in: .whitespacesAndNewlines),
+                              keyword: keyword, group: group, now: now)
         }
     }
 

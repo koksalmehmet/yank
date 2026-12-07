@@ -965,6 +965,9 @@ holds at most 32 passkeys.
   thumbprint of the device whose token registered it. Removing that device removes the passkey (section 5), and
   once the approval gate is enforced a passkey sign-in answers 403 `device-not-approved` unless that device is
   still approved.
+  A passkey registered before this binding is bound, when the server starts and when the account becomes gated, to
+  the key of a live grant that signed in with it. A passkey no live grant has used stays unbound and counts as
+  unapproved under the gate.
 - **Wrapping the seed.** When the authenticator returns a PRF output, the browser generates a
   random 32-byte `prfSalt` and a random 12-byte GCM nonce, derives a 32-byte wrapping key with
   `HKDF-SHA256(ikm = prfOutput, salt = prfSalt, info = "yank-sync/1/passkey-wrap")`, and seals the

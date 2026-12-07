@@ -28,6 +28,22 @@ public struct SyncServerDevice: Decodable, Equatable, Identifiable, Sendable {
     let mac: String?
     /// True while the device has not collected the wrap of the newest account key.
     let wrapPending: Bool?
+
+    /// A device the server has not heard from for this long is shown as unreachable.
+    public static let unreachableAfter: TimeInterval = 24 * 60 * 60
+
+    /// When the server last heard from the device. Nil for a device that has not made a request yet.
+    public var lastSeen: Date? {
+        lastSeenAt > 0 ? Date(timeIntervalSince1970: TimeInterval(lastSeenAt)) : nil
+    }
+
+    /// Whether the server has not heard from this device for `unreachableAfter`. The device that asked is never
+    /// unreachable, and a device that has not made a request yet is.
+    public func isUnreachable(now: Date = .now) -> Bool {
+        guard !current else { return false }
+        guard let lastSeen else { return true }
+        return now.timeIntervalSince(lastSeen) > Self.unreachableAfter
+    }
 }
 
 public struct SyncServerDeviceList: Decodable, Equatable, Sendable {

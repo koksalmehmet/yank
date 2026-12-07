@@ -5,9 +5,11 @@ import Foundation
 
 @MainActor
 enum IOSClipShareAction {
+    /// A link opens once and expires in 7 days, on every platform.
+    private static let choice = ClipShareChoice.oneView
+
     static func share(
         _ clip: ClipboardItem,
-        choice: ClipShareChoice,
         store: ClipStore,
         account: ServerSyncController?
     ) async -> (copied: Bool, message: String) {
@@ -44,10 +46,16 @@ enum IOSClipShareAction {
                 return (false, ClipShareSealer.lockedFailureMessage)
             }
             guard store.copyStringToPasteboard(created.url) else { return (false, "Could not copy the link") }
-            return (true, "Copied · \(choice.linkLimits)")
+            return (true, copiedMessage())
         case .failure(let error):
             return (false, error.message)
         }
+    }
+
+    private static func copiedMessage() -> String {
+        guard let expires = choice.expires(at: Date()) else { return "Link copied" }
+        let date = Date(timeIntervalSince1970: TimeInterval(expires)).formatted(.dateTime.day().month(.abbreviated))
+        return "Link copied · opens once, expires \(date)"
     }
 
     private static func payload(for clip: ClipboardItem, store: ClipStore) async -> ClipSharePayload? {

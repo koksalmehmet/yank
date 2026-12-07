@@ -35,6 +35,43 @@ impl ServerInfo {
     }
 }
 
+pub const EMAIL_TOKEN_KIND: &str = "email";
+pub const EMAIL_TOKEN_NAME: &str = "Email";
+pub const WEBHOOK_TOKEN_KIND: &str = "webhook";
+pub const WEBHOOK_TOKEN_NAME: &str = "Webhook";
+
+/// One named token that lets something send into this account's inbox.
+#[derive(Debug, Clone, Deserialize)]
+pub struct InboxToken {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+}
+
+impl InboxToken {
+    /// The "Send to Yank by email" switch makes and removes its own two tokens. Every other token is the person's.
+    pub fn is_other(&self) -> bool {
+        !self.is_email_switch_token()
+    }
+
+    pub fn is_email_switch_token(&self) -> bool {
+        self.kind == EMAIL_TOKEN_KIND || (self.kind == WEBHOOK_TOKEN_KIND && self.name == WEBHOOK_TOKEN_NAME)
+    }
+}
+
+/// A token as the server shows it once, right after it is made.
+#[derive(Debug, Deserialize)]
+pub struct IssuedInboxToken {
+    pub id: String,
+    pub token: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct InboxTokenList {
+    #[serde(default)]
+    pub tokens: Vec<InboxToken>,
+}
+
 /// A device signed in to the account on the server. The wrap key and its mac let a later key change reach the device.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -56,12 +93,18 @@ pub struct ServerDevice {
     pub last_seen_at: i64,
     #[serde(default)]
     pub last_used_at: i64,
+    #[serde(default)]
+    pub created_at: i64,
 }
 
 impl ServerDevice {
-    /// The server's own sighting; the older field is for a server that has none.
+    /// The server's own sighting; the older field is for a server that has none, and a device never seen falls
+    /// back to the day it was added.
     pub fn seen_at(&self) -> i64 {
-        if self.last_seen_at > 0 { self.last_seen_at } else { self.last_used_at }
+        [self.last_seen_at, self.last_used_at, self.created_at]
+            .into_iter()
+            .find(|at| *at > 0)
+            .unwrap_or(0)
     }
 }
 

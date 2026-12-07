@@ -84,11 +84,11 @@ import com.thepatientzero.yank.data.ClipRepository
 import com.thepatientzero.yank.data.ClipTimeGroup
 import com.thepatientzero.yank.data.PendingDeleteController
 import com.thepatientzero.yank.data.QuicklinkEntity
+import com.thepatientzero.yank.data.SavedContent
 import com.thepatientzero.yank.data.SnippetEntity
 import com.thepatientzero.yank.data.SnippetTemplate
 import com.thepatientzero.yank.data.snippetKeywordLabel
 import com.thepatientzero.yank.security.AppLockManager
-import com.thepatientzero.yank.sync.ShareExpiryOption
 import com.thepatientzero.yank.sync.SyncEngine
 import com.thepatientzero.yank.sync.SyncUiState
 import com.thepatientzero.yank.ui.components.CLIP_MARK_SIZE
@@ -96,6 +96,7 @@ import com.thepatientzero.yank.ui.components.ClipGlyph
 import com.thepatientzero.yank.ui.components.ClipPreview
 import com.thepatientzero.yank.ui.components.YankSegmented
 import com.thepatientzero.yank.ui.components.YankToast
+import com.thepatientzero.yank.ui.devices.formatShortDate
 import com.thepatientzero.yank.ui.theme.LocalReduceMotion
 import com.thepatientzero.yank.ui.theme.LocalYankColors
 import com.thepatientzero.yank.ui.theme.YankHaptic
@@ -195,6 +196,9 @@ fun ClipsScreen(
     var actionsClip by remember { mutableStateOf<ClipEntity?>(null) }
     var fullImageClip by remember { mutableStateOf<ClipEntity?>(null) }
     var editingClip by remember { mutableStateOf<ClipEntity?>(null) }
+    var savingClip by remember { mutableStateOf<ClipEntity?>(null) }
+    var saveProblem by remember { mutableStateOf<String?>(null) }
+    var removingSaved by remember { mutableStateOf<SavedRow?>(null) }
     var editingInitialText by remember { mutableStateOf("") }
     var dismissedSyncError by remember { mutableStateOf<String?>(null) }
 
@@ -204,6 +208,7 @@ fun ClipsScreen(
     var toastNonce by remember { mutableIntStateOf(0) }
 
     val snackbarHostState = remember { SnackbarHostState() }
+    var lastDeletedTitle by remember { mutableStateOf("") }
     val pendingDeleteBatch by pendingDeleteController.batch.collectAsState()
 
     LaunchedEffect(toastNonce) {
@@ -243,7 +248,7 @@ fun ClipsScreen(
         val count = pendingDeleteBatch.ids.size
         if (count == 0 || pendingDeleteBatch.commitFailed) return@LaunchedEffect
         val result = snackbarHostState.showSnackbar(
-            message = if (count == 1) "Clip deleted" else "$count clips deleted",
+            message = if (count == 1) "Deleted “$lastDeletedTitle”" else "$count clips deleted",
             actionLabel = "Undo",
             duration = SnackbarDuration.Indefinite,
         )
@@ -281,6 +286,7 @@ fun ClipsScreen(
     fun deleteClip(clip: ClipEntity) {
         scope.launch {
             try {
+                lastDeletedTitle = ClipRepository.displayTitle(clip)
                 if (pendingDeleteController.stageDelete(setOf(clip.id)) > 0) {
                     performYankHaptic(view, YankHaptic.TAP)
                 }
@@ -294,13 +300,54 @@ fun ClipsScreen(
         }
     }
 
-    fun toggleSaved(clip: ClipEntity) {
+    fun removeFromSaved(clip: ClipEntity) {
         scope.launch {
-            val updated = repository.togglePin(clip.id)
+            repository.togglePin(clip.id)
             syncEngine.requestBackgroundSync()
             performYankHaptic(view, YankHaptic.TAP)
-            if (updated != null) {
-                showToast(if (updated.isPinned) "Saved" else "Removed from Saved")
+            showToast("Removed from Saved")
+        }
+    }
+
+    fun saveClip(clip: ClipEntity, name: String, keyword: String) {
+        scope.launch {
+            val problem = try {
+                repository.saveClipToSaved(clip.id, name, keyword)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(CLIPS_TAG, "Could not save clip: ${error.message}", error)
+                "Could not save clip."
+            }
+            saveProblem = problem
+            if (problem != null) {
+                performYankHaptic(view, YankHaptic.REJECT)
+                return@launch
+            }
+            savingClip = null
+            syncEngine.requestBackgroundSync()
+            performYankHaptic(view, YankHaptic.CONFIRM)
+            showToast("Saved")
+        }
+    }
+
+    fun removeSavedItem(row: SavedRow) {
+        scope.launch {
+            try {
+                when (row) {
+                    is SavedRow.Snippet -> repository.removeSnippet(row.snippet.id)
+                    is SavedRow.Link -> repository.removeQuicklink(row.link.id)
+                    is SavedRow.Pinned -> repository.togglePin(row.clip.id)
+                }
+                syncEngine.requestBackgroundSync()
+                performYankHaptic(view, YankHaptic.TAP)
+                showToast("Removed from Saved")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(CLIPS_TAG, "Could not remove from Saved: ${error.message}", error)
+                performYankHaptic(view, YankHaptic.REJECT)
+                showToast("Could not remove from Saved", isError = true)
             }
         }
     }
@@ -313,11 +360,11 @@ fun ClipsScreen(
         }
         scope.launch {
             try {
-                val link = syncEngine.createShareLink(clip, ShareExpiryOption.ONE_VIEW, shouldContinue = isAuthorized)
+                val link = syncEngine.createShareLink(clip, shouldContinue = isAuthorized)
                 if (!isAuthorized()) return@launch
-                if (ClipboardCapture.copyPlainText(context, repository, link)) {
+                if (ClipboardCapture.copyPlainText(context, repository, link.url)) {
                     performYankHaptic(view, YankHaptic.CONFIRM)
-                    showToast("Link copied")
+                    showToast("Link copied · opens once, expires ${formatShortDate(link.expiresAtSeconds)}")
                 } else {
                     performYankHaptic(view, YankHaptic.REJECT)
                     showToast("Could not copy link", isError = true)
@@ -559,7 +606,10 @@ fun ClipsScreen(
                                             performYankHaptic(view, YankHaptic.LONG_PRESS)
                                             actionsClip = row.clip
                                         },
-                                        onSave = { toggleSaved(row.clip) },
+                                        onSave = {
+                                            saveProblem = null
+                                            savingClip = row.clip
+                                        },
                                         onDelete = { deleteClip(row.clip) },
                                         modifier = itemModifier,
                                     )
@@ -590,7 +640,10 @@ fun ClipsScreen(
                                         trailingMono = true,
                                         showDivider = showDivider,
                                         onClick = { copySaved(SnippetTemplate(row.snippet.text)) },
-                                        onLongClick = null,
+                                        onLongClick = {
+                                            performYankHaptic(view, YankHaptic.LONG_PRESS)
+                                            removingSaved = row
+                                        },
                                         modifier = itemModifier,
                                     )
                                     is SavedRow.Link -> YankRow(
@@ -601,7 +654,10 @@ fun ClipsScreen(
                                         trailingMono = true,
                                         showDivider = showDivider,
                                         onClick = { copySaved(SnippetTemplate(row.link.address, encodeQuery = true)) },
-                                        onLongClick = null,
+                                        onLongClick = {
+                                            performYankHaptic(view, YankHaptic.LONG_PRESS)
+                                            removingSaved = row
+                                        },
                                         modifier = itemModifier,
                                     )
                                     is SavedRow.Pinned -> YankRow(
@@ -653,9 +709,14 @@ fun ClipsScreen(
                 actionsClip = null
                 copyClip(actionTarget)
             },
-            onToggleSaved = {
+            onSave = {
                 actionsClip = null
-                toggleSaved(actionTarget)
+                saveProblem = null
+                savingClip = actionTarget
+            },
+            onRemoveFromSaved = {
+                actionsClip = null
+                removeFromSaved(actionTarget)
             },
             onEdit = {
                 actionsClip = null
@@ -671,6 +732,28 @@ fun ClipsScreen(
             onDelete = {
                 actionsClip = null
                 deleteClip(actionTarget)
+            },
+        )
+    }
+
+    val toSave = savingClip
+    if (toSave != null) {
+        SaveClipDialog(
+            initialName = SavedContent.textOf(toSave)?.let(SavedContent::nameFor).orEmpty(),
+            problem = saveProblem,
+            onDismiss = { savingClip = null },
+            onSave = { name, keyword -> saveClip(toSave, name, keyword) },
+        )
+    }
+
+    val toRemove = removingSaved
+    if (toRemove != null) {
+        RemoveSavedDialog(
+            title = toRemove.title,
+            onDismiss = { removingSaved = null },
+            onRemove = {
+                removingSaved = null
+                removeSavedItem(toRemove)
             },
         )
     }
@@ -938,6 +1021,7 @@ private fun SwipeableClipRow(
     SwipeToDismissBox(
         state = dismissState,
         modifier = modifier,
+        enableDismissFromStartToEnd = SavedContent.textOf(clip) != null,
         onDismiss = { direction ->
             when (direction) {
                 SwipeToDismissBoxValue.StartToEnd -> scope.launch {
@@ -971,7 +1055,7 @@ private fun SwipeableClipRow(
                 if (saving) {
                     Icon(
                         imageVector = Icons.Outlined.BookmarkBorder,
-                        contentDescription = if (clip.isPinned) "Remove from Saved" else "Save",
+                        contentDescription = "Save…",
                         tint = colors.accentInk,
                     )
                 } else if (deleting) {

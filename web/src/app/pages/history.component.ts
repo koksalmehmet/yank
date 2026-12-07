@@ -18,16 +18,15 @@ import {
 } from '@angular/core';
 import { Router } from '@angular/router';
 import { ModalDialogDirective } from '../components/modal-dialog.directive';
-import { handleRadioGroupKeydown } from '../components/radio-group';
 import { IconComponent, IconName } from '../components/icon.component';
 import { TabsComponent } from '../components/tabs.component';
 import { TopbarComponent } from '../components/topbar.component';
 import { detectPasskeySupport } from '../crypto/passkey';
 import {
   ClipEntry,
-  ShareExpiryChoice,
   formatByteSize,
   formatCompactAge,
+  formatShortDate,
 } from '../models/sync.models';
 import { AuthService } from '../services/auth.service';
 import { ClipStoreService, LoadedImageFile } from '../services/clip-store.service';
@@ -35,7 +34,7 @@ import { ClipboardService } from '../services/clipboard.service';
 import { ApiError } from '../services/sync-api.service';
 
 const inboxIdPrefixChars = 8;
-const shareChoices: readonly ShareExpiryChoice[] = ['one-view', '1-day', '7-days'];
+const SHARE_TOAST_MS = 4000;
 const NARROW_VIEWPORT_PX = 768;
 const MS_PER_DAY = 86_400_000;
 
@@ -222,10 +221,9 @@ interface SavedClipNotice {
               @if (filteredClips().length === 0) {
                 <div class="empty-row">
                   @if (query().trim()) {
-                    <p class="empty-list-title">No clips matching “{{ query().trim() }}”</p>
+                    <p class="empty-list-title">No clips match “{{ query().trim() }}”.</p>
                   } @else {
-                    <p class="empty-list-title">No clips yet</p>
-                    <p class="empty-note">Copy on a connected device, or paste here to add one.</p>
+                    <p class="empty-list-title">Copy something. It shows up here.</p>
                   }
                 </div>
               }
@@ -248,7 +246,7 @@ interface SavedClipNotice {
                     {{ savedClipIds().has(clip.id) ? 'Saved' : 'Save' }}
                   </button>
                 }
-                <button type="button" class="btn" (click)="openShareModal()">Share link</button>
+                <button type="button" class="btn" [disabled]="shareBusy()" (click)="shareSelected()">Share link</button>
                 <button type="button" class="btn ghost" (click)="deleteSelected()">Delete</button>
               </div>
             </div>
@@ -344,7 +342,7 @@ interface SavedClipNotice {
                   {{ savedClipIds().has(clip.id) ? 'Saved' : 'Save' }}
                 </button>
               }
-              <button type="button" class="btn" (click)="openShareModal()">Share link</button>
+              <button type="button" class="btn" [disabled]="shareBusy()" (click)="shareSelected()">Share link</button>
               <button type="button" class="btn ghost" (click)="deleteSelected()">Delete</button>
             </div>
           }
@@ -358,18 +356,20 @@ interface SavedClipNotice {
         </div>
       }
 
+      @if (shareToast(); as note) {
+        <div class="hud-note" role="status">{{ note }}</div>
+      }
+
       @if (shareModalOpen()) {
         <dialog
           class="scrim"
-          [yankDialog]="createdShareUrl() ? 'share-result-title' : 'share-dialog-title'"
-          (click)="!shareBusy() && closeShareModal()"
-          (cancel)="onDialogCancel($event, shareBusy(), 'share')">
+          yankDialog="share-result-title"
+          (click)="closeShareModal()"
+          (cancel)="onDialogCancel($event, false, 'share')">
           <section class="sheet" (click)="$event.stopPropagation()">
+            <h2 id="share-result-title">Share link</h2>
             @if (createdShareUrl(); as shareUrl) {
-              <h2 id="share-result-title">Share link created</h2>
-              <p class="sheet-note">
-                {{ shareLimitSummary(createdShareChoice()) }}{{ shareCopied() ? ' · Copied to clipboard.' : (shareCopyError() ? '' : ' · Ready to share.') }}
-              </p>
+              <p class="sheet-note">{{ shareExpiryNote() }} Copy it from here.</p>
               <div class="copy-field">
                 <span class="copy-label">Link</span>
                 <div class="copy-row">
@@ -382,63 +382,12 @@ interface SavedClipNotice {
               @if (shareCopyError(); as copyErr) {
                 <p class="error-text sheet-error" role="alert">{{ copyErr }}</p>
               }
-              <div class="sheet-actions">
-                <button type="button" class="btn" (click)="closeShareModal()">Done</button>
-              </div>
-            } @else {
-              <h2 id="share-dialog-title">Share link</h2>
-              @if (shareTargetClip(); as target) {
-                <p class="sheet-note sheet-target-name">{{ target.title }}</p>
-              }
-              <div class="field-group">
-                <span class="field-label" id="share-expiry-label">Availability</span>
-                <div
-                  class="segmented three"
-                  role="radiogroup"
-                  aria-labelledby="share-expiry-label"
-                  (keydown)="onShareChoiceKeydown($event)">
-                  <button
-                    type="button"
-                    role="radio"
-                    [attr.aria-checked]="shareChoice() === 'one-view'"
-                    [attr.tabindex]="shareChoice() === 'one-view' ? 0 : -1"
-                    [disabled]="shareBusy()"
-                    (click)="shareChoice.set('one-view')">
-                    One view
-                  </button>
-                  <button
-                    type="button"
-                    role="radio"
-                    [attr.aria-checked]="shareChoice() === '1-day'"
-                    [attr.tabindex]="shareChoice() === '1-day' ? 0 : -1"
-                    [disabled]="shareBusy()"
-                    (click)="shareChoice.set('1-day')">
-                    1 day
-                  </button>
-                  <button
-                    type="button"
-                    role="radio"
-                    [attr.aria-checked]="shareChoice() === '7-days'"
-                    [attr.tabindex]="shareChoice() === '7-days' ? 0 : -1"
-                    [disabled]="shareBusy()"
-                    (click)="shareChoice.set('7-days')">
-                    7 days
-                  </button>
-                </div>
-                <p class="helper-text">{{ shareLimitSummary(shareChoice()) }}</p>
-              </div>
-              @if (shareTargetMissing()) {
-                <p class="error-text sheet-error" role="alert">This clip was deleted and can no longer be shared.</p>
-              } @else if (shareError()) {
-                <p class="error-text sheet-error" role="alert">{{ shareError() }}</p>
-              }
-              <div class="sheet-actions">
-                <button type="button" class="btn" [disabled]="shareBusy()" (click)="closeShareModal()">Cancel</button>
-                <button type="button" class="btn primary" [disabled]="shareBusy() || shareTargetMissing()" (click)="confirmShare()">
-                  {{ shareBusy() ? 'Creating…' : 'Create link' }}
-                </button>
-              </div>
+            } @else if (shareError(); as shareErr) {
+              <p class="error-text sheet-error" role="alert">{{ shareErr }}</p>
             }
+            <div class="sheet-actions">
+              <button type="button" class="btn" autofocus (click)="closeShareModal()">Done</button>
+            </div>
           </section>
         </dialog>
       }
@@ -506,9 +455,8 @@ export class HistoryComponent implements OnInit, OnDestroy {
   readonly announcement = signal('');
 
   readonly shareModalOpen = signal(false);
-  readonly shareTargetClip = signal<ClipEntry | null>(null);
-  readonly shareChoice = signal<ShareExpiryChoice>('one-view');
-  readonly createdShareChoice = signal<ShareExpiryChoice>('one-view');
+  readonly shareExpiresAt = signal(0);
+  readonly shareToast = signal<string | null>(null);
   readonly shareBusy = signal(false);
   readonly shareError = signal<string | null>(null);
   readonly createdShareUrl = signal<string | null>(null);
@@ -523,6 +471,7 @@ export class HistoryComponent implements OnInit, OnDestroy {
   private pushedMobileHistory = false;
   private mobileOriginClipId: string | null = null;
   private savedNoticeTimer: ReturnType<typeof setTimeout> | null = null;
+  private shareToastTimer: ReturnType<typeof setTimeout> | null = null;
 
   readonly isInitialLoading = computed(
     () => !this.store.initialSyncDone() && this.store.syncStatus() !== 'error' && this.store.liveClips().length === 0
@@ -606,13 +555,7 @@ export class HistoryComponent implements OnInit, OnDestroy {
     return list[0];
   });
 
-  readonly shareTargetMissing = computed(() => {
-    const target = this.shareTargetClip();
-    if (!target || this.createdShareUrl() !== null) {
-      return false;
-    }
-    return !this.store.liveClips().some((clip) => clip.id === target.id);
-  });
+  readonly shareExpiryNote = computed(() => `Opens once, expires ${formatShortDate(this.shareExpiresAt())}.`);
 
   readonly selectedImage = computed<LoadedImageFile | null>(() => {
     const clip = this.selectedClip();
@@ -666,6 +609,10 @@ export class HistoryComponent implements OnInit, OnDestroy {
     if (this.savedNoticeTimer !== null) {
       clearTimeout(this.savedNoticeTimer);
       this.savedNoticeTimer = null;
+    }
+    if (this.shareToastTimer !== null) {
+      clearTimeout(this.shareToastTimer);
+      this.shareToastTimer = null;
     }
   }
 
@@ -911,25 +858,6 @@ export class HistoryComponent implements OnInit, OnDestroy {
     return `Could not save inbox item ${id.slice(0, inboxIdPrefixChars)}`;
   }
 
-  shareLimitSummary(choice: ShareExpiryChoice): string {
-    if (choice === 'one-view') {
-      return 'Opens once · expires in 7 days';
-    }
-    if (choice === '1-day') {
-      return 'Multiple views · expires in 1 day';
-    }
-    return 'Multiple views · expires in 7 days';
-  }
-
-  onShareChoiceKeydown(event: KeyboardEvent): void {
-    if (this.shareBusy()) {
-      return;
-    }
-    handleRadioGroupKeydown(event, shareChoices, this.shareChoice(), (next) => {
-      this.shareChoice.set(next);
-    });
-  }
-
   onDialogCancel(event: Event, busy: boolean, which: 'share' | 'new-clip'): void {
     event.preventDefault();
     if (busy) {
@@ -1044,58 +972,54 @@ export class HistoryComponent implements OnInit, OnDestroy {
     }
   }
 
-  openShareModal(): void {
+  /** One tap: makes the link, copies it and says when it expires. The dialog opens only when the link could not be copied or made. */
+  async shareSelected(): Promise<void> {
     const clip = this.selectedClip();
-    if (!clip) {
+    if (!clip || this.shareBusy()) {
       return;
     }
-    this.shareTargetClip.set(clip);
-    this.shareChoice.set('one-view');
-    this.createdShareChoice.set('one-view');
-    this.shareError.set(null);
-    this.createdShareUrl.set(null);
-    this.shareCopied.set(false);
-    this.shareCopyError.set(null);
-    this.shareModalOpen.set(true);
-  }
-
-  closeShareModal(): void {
-    if (this.shareBusy()) {
-      return;
-    }
-    this.shareModalOpen.set(false);
-    this.shareTargetClip.set(null);
-    this.createdShareUrl.set(null);
-    this.shareError.set(null);
-    this.shareCopyError.set(null);
-  }
-
-  async confirmShare(): Promise<void> {
-    const clip = this.shareTargetClip();
-    if (!clip || this.shareBusy() || this.shareTargetMissing()) {
-      return;
-    }
-    const choice = this.shareChoice();
     this.shareBusy.set(true);
     this.shareError.set(null);
     this.shareCopyError.set(null);
+    this.shareCopied.set(false);
+    this.createdShareUrl.set(null);
     try {
-      const url = await this.store.createShareLink(clip, choice);
-      this.createdShareChoice.set(choice);
-      this.createdShareUrl.set(url);
-      const copied = await this.clipboard.copyText(url);
+      const link = await this.store.createShareLink(clip);
+      const copied = await this.clipboard.copyText(link.url);
       if (copied.ok) {
-        this.shareCopied.set(true);
-        this.announcement.set('Share link copied');
+        this.showShareToast(`Link copied · opens once, expires ${formatShortDate(link.expiresAt)}`);
       } else {
-        this.shareCopied.set(false);
+        this.shareExpiresAt.set(link.expiresAt);
+        this.createdShareUrl.set(link.url);
         this.shareCopyError.set(copied.message);
+        this.shareModalOpen.set(true);
       }
     } catch (err) {
-      this.shareError.set(err instanceof Error ? err.message : 'Unable to create share link.');
+      console.warn('Could not create the share link.', err);
+      this.shareError.set(err instanceof Error ? err.message : 'Could not create the share link.');
+      this.shareModalOpen.set(true);
     } finally {
       this.shareBusy.set(false);
     }
+  }
+
+  private showShareToast(text: string): void {
+    this.shareToast.set(text);
+    this.announcement.set(text);
+    if (this.shareToastTimer !== null) {
+      clearTimeout(this.shareToastTimer);
+    }
+    this.shareToastTimer = setTimeout(() => {
+      this.shareToast.set(null);
+      this.shareToastTimer = null;
+    }, SHARE_TOAST_MS);
+  }
+
+  closeShareModal(): void {
+    this.shareModalOpen.set(false);
+    this.createdShareUrl.set(null);
+    this.shareError.set(null);
+    this.shareCopyError.set(null);
   }
 
   async copyShareUrl(): Promise<void> {

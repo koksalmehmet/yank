@@ -6,7 +6,7 @@ use crate::sync::crypto::{
     authority_proof, dpop_proof, normalize_server_address,
 };
 use crate::sync::models::{
-    ApproveDeviceBody, ChangePage, InboxPage, RecordIndexPage, RecoveryBody, RecoveryFetchBody,
+    ApproveDeviceBody, ChangePage, InboxPage, InboxTokenList, IssuedInboxToken, RecordIndexPage, RecoveryBody, RecoveryFetchBody,
     RemoteRecord, RotateBody, ServerDeviceList, ServerInfo, ServerRecoveryBlob, ServerSelfWrap,
     WrapKeyBody,
 };
@@ -696,6 +696,55 @@ impl SyncClient {
             .account_request(Method::GET, keys, "/v1/inbox", query.as_deref(), Vec::new(), None)
             .await?;
         parse_json(&raw)
+    }
+
+    pub async fn list_inbox_tokens(&self, keys: &AccountKeys) -> Result<InboxTokenList, SyncApiError> {
+        let raw = self
+            .account_request(Method::GET, keys, "/v1/inbox/tokens", None, Vec::new(), None)
+            .await?;
+        parse_json(&raw)
+    }
+
+    pub async fn create_inbox_token(
+        &self,
+        keys: &AccountKeys,
+        name: &str,
+        kind: &str,
+    ) -> Result<IssuedInboxToken, SyncApiError> {
+        let body = serde_json::to_vec(&serde_json::json!({ "name": name, "kind": kind }))
+            .map_err(|err| SyncApiError::Decode(err.to_string()))?;
+        let raw = self
+            .account_request(
+                Method::POST,
+                keys,
+                "/v1/inbox/tokens",
+                None,
+                vec![("Content-Type", "application/json".to_string())],
+                Some(body),
+            )
+            .await?;
+        let issued: IssuedInboxToken = parse_json(&raw)?;
+        if issued.id.is_empty() || issued.token.is_empty() {
+            return Err(SyncApiError::Decode("The new token was missing a field.".to_string()));
+        }
+        Ok(issued)
+    }
+
+    pub async fn delete_inbox_token(&self, keys: &AccountKeys, id: &str) -> Result<(), SyncApiError> {
+        let raw = self
+            .account_request(
+                Method::DELETE,
+                keys,
+                &format!("/v1/inbox/tokens/{id}"),
+                None,
+                Vec::new(),
+                None,
+            )
+            .await?;
+        if raw.status == 404 && !is_html_response(&raw) {
+            return Ok(());
+        }
+        ensure_success(&raw)
     }
 
     pub async fn delete_inbox_item(

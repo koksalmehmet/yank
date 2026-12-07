@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
+using System.Globalization;
 using System.Security.Cryptography;
 
 namespace Yank.Windows;
@@ -30,6 +31,24 @@ internal sealed partial class Host
 
     /// <summary>True while the server holds no recovery data, so removing a device makes the account's recovery key first.</summary>
     public bool RemovalMakesRecoveryKey => _serverDevices is { Recovery: false };
+
+    /// <summary>What the recovery row says: not saved while the key shown is unconfirmed or the account has none of its own, else the day it was set.</summary>
+    public string RecoveryStatus =>
+        RecoveryKey is not null || _serverDevices is not { RecoveryData: not null }
+            ? "Not saved yet"
+            : _serverDevices.RecoverySetAt > 0
+                ? "Saved " + DateTimeOffset.FromUnixTimeSeconds(_serverDevices.RecoverySetAt).LocalDateTime.ToString("d MMM", CultureInfo.CurrentCulture)
+                : "Saved";
+
+    /// <summary>The devices that cannot take the new account key when this one is removed, so they pair again.</summary>
+    public IReadOnlyList<string> DevicesToPairAgain(string removedId) =>
+        !_serverRotatesKeys || _serverDevices is null
+            ? []
+            : _serverDevices.Devices.Where(device => !device.Current && device.Id != removedId && device.WrapKey is null).Select(static device => device.Name).ToList();
+
+    /// <summary>Names as a sentence part: "A", "A and B", "A, B and C".</summary>
+    public static string JoinNames(IReadOnlyList<string> names) =>
+        names.Count <= 1 ? string.Join("", names) : string.Join(", ", names.Take(names.Count - 1)) + " and " + names[^1];
 
     public string OfferGuestName => _pickedHello?.Name ?? "";
 
@@ -168,10 +187,8 @@ internal sealed partial class Host
                 {
                     AdoptKeys(result.Keys);
                     SyncBusy = false;
-                    SyncError = result.DroppedNames.Count == 0
-                        ? ""
-                        : "These devices must pair again: " + string.Join(", ", result.DroppedNames) + ".";
-                    ShowHud(name + " removed", undo: false);
+                    SyncError = "";
+                    ShowHud(RemovedNotice(name, result.DroppedNames), undo: false);
                     SyncNow();
                 });
             }
@@ -193,6 +210,9 @@ internal sealed partial class Host
             }
         });
     }
+
+    private static string RemovedNotice(string name, IReadOnlyList<string> pairAgain) =>
+        name + " removed." + (pairAgain.Count == 0 ? "" : " " + JoinNames(pairAgain) + " will need to pair again.");
 
     /// <summary>Makes a new recovery key and shows it once. The account key stays as it is, and the old recovery key stops working.</summary>
     public void MakeNewRecoveryKey()

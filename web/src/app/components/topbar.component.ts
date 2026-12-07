@@ -199,8 +199,8 @@ export class TopbarComponent {
   }
 
   undoDeleteLabel(): string {
-    const count = this.clips.pendingDeletes().length;
-    return count > 1 ? `${count} clips deleted` : 'Clip deleted';
+    const pending = this.clips.pendingDeletes();
+    return pending.length === 1 ? `Deleted “${pending[0].clip.title}”` : `Deleted ${pending.length} clips`;
   }
 
   undoPendingDeletes(): void {

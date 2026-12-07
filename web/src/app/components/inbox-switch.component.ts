@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { Component, OnInit, ViewEncapsulation, computed, inject, output, signal } from '@angular/core';
+import { Component, OnInit, ViewEncapsulation, computed, inject, signal } from '@angular/core';
 import { InboxToken } from '../models/sync.models';
 import { AuthService } from '../services/auth.service';
 import { ClipboardService } from '../services/clipboard.service';
@@ -31,7 +31,7 @@ function isSwitchWebhook(token: InboxToken): boolean {
 }
 
 /** A token the switch owns: the email token and the webhook token it made. */
-export function isSwitchToken(token: InboxToken): boolean {
+function isSwitchToken(token: InboxToken): boolean {
   return isEmailToken(token) || isSwitchWebhook(token);
 }
 
@@ -55,6 +55,24 @@ export function isSwitchToken(token: InboxToken): boolean {
     </div>
     @if (error(); as message) {
       <p class="error-text fr-error" role="alert">{{ message }}</p>
+    }
+    @if (others().length > 0) {
+      <div class="fr">
+        <span class="l">Other tokens</span>
+      </div>
+      @for (token of others(); track token.id) {
+        <div class="fr">
+          <span class="l">{{ token.name }}</span>
+          <button
+            type="button"
+            class="btn ghost"
+            [attr.aria-label]="'Revoke token ' + token.name"
+            [disabled]="busy()"
+            (click)="revoke(token)">
+            Revoke
+          </button>
+        </div>
+      }
     }
 
     @if (offOpen()) {
@@ -117,10 +135,9 @@ export class InboxSwitchComponent implements OnInit {
   readonly copiedLabel = signal<string | null>(null);
   readonly copyError = signal<string | null>(null);
 
-  /** Fires after the switch changed the person's inbox tokens. */
-  readonly changed = output<void>();
-
   readonly on = computed(() => this.tokens().some(isEmailToken));
+  /** Tokens made some other way, kept here so they can still be revoked. */
+  readonly others = computed(() => this.tokens().filter((token) => !isSwitchToken(token)));
 
   ngOnInit(): void {
     void this.refresh();
@@ -171,6 +188,24 @@ export class InboxSwitchComponent implements OnInit {
     }, COPIED_LABEL_MS);
   }
 
+  async revoke(token: InboxToken): Promise<void> {
+    const headers = this.auth.authHeaders;
+    if (!headers || this.busy()) {
+      return;
+    }
+    this.busy.set(true);
+    this.error.set(null);
+    try {
+      await this.api.deleteInboxToken(headers, token.id);
+    } catch (err) {
+      console.warn('Could not revoke the inbox token.', err);
+      this.error.set('Could not revoke this token. Try again.');
+    } finally {
+      this.busy.set(false);
+      await this.refresh();
+    }
+  }
+
   async confirmOff(): Promise<void> {
     const headers = this.auth.authHeaders;
     if (!headers || this.busy()) {
@@ -190,7 +225,6 @@ export class InboxSwitchComponent implements OnInit {
     } finally {
       this.busy.set(false);
       await this.refresh();
-      this.changed.emit();
     }
   }
 
@@ -243,7 +277,6 @@ export class InboxSwitchComponent implements OnInit {
     } finally {
       this.busy.set(false);
       await this.refresh();
-      this.changed.emit();
     }
   }
 

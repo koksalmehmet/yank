@@ -376,16 +376,13 @@ struct IOSForegroundCaptureDisclosureSession: Equatable {
 
     mutating func beginAutomatically(
         mode: IOSForegroundCaptureMode,
-        captureSetupCompleted: Bool,
-        syncEnabled: Bool,
-        syncAvailable: Bool
+        captureSetupCompleted: Bool
     ) {
         guard presentation(for: mode) == .prompt else { return }
         var sections: FirstRunSections = .clipboard
         if !captureSetupCompleted {
             sections.insert(.methods)
         }
-        _ = (syncEnabled, syncAvailable)
         activeSections = sections
     }
 
@@ -1008,15 +1005,7 @@ struct YankApp: App {
 
     var body: some Scene {
         WindowGroup {
-            #if DEBUG
-            if let fixture = DebugSyncSettings.fixture {
-                IOSSyncFixtureView(fixture: fixture)
-            } else {
-                YankMainView(appDelegate: appDelegate, scenePhase: scenePhase)
-            }
-            #else
             YankMainView(appDelegate: appDelegate, scenePhase: scenePhase)
-            #endif
         }
     }
 }
@@ -1117,15 +1106,17 @@ private struct YankMainView: View {
                 if !DebugSyncSettings.openAtLaunch && settings.syncRoute != .yourServer {
                     foregroundCaptureDisclosureSession.beginAutomatically(
                         mode: settings.foregroundCaptureMode,
-                        captureSetupCompleted: settings.captureSetupCompleted,
-                        syncEnabled: settings.syncEnabled,
-                        syncAvailable: CloudContainerProvisioning.isProvisioned(for: IOSCloudSyncController.containerID)
+                        captureSetupCompleted: settings.captureSetupCompleted
                     )
-                    // The keyboard guide has nothing to add once set-up is complete: keep clipboard capture on request.
+                    // The keyboard guide has nothing to add once set-up is complete: clips are saved unless Pause is on.
                     if foregroundCaptureDisclosureSession.activeSections?.contains(.methods) == false {
-                        if !settings.storageUnavailable { settings.setForegroundCaptureMode(.explicitOnly) }
+                        if !settings.storageUnavailable { settings.setForegroundCaptureMode(.automatic) }
                         closeFirstRunScreen()
                     }
+                } else if !DebugSyncSettings.openAtLaunch, !settings.storageUnavailable,
+                          settings.foregroundCaptureMode == .undecided {
+                    // A phone on a server never shows the first-run screen: it saves clips unless Pause is on.
+                    settings.setForegroundCaptureMode(.automatic)
                 }
                 if runtime.isForeground {
                     await refreshForeground()

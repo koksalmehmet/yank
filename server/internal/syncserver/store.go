@@ -217,6 +217,9 @@ func loadAccount(store *diskStore, id string) (*account, error) {
 	if err := a.pruneOrphanPasskeyGrants(store); err != nil {
 		return nil, err
 	}
+	if err := a.bindUnboundPasskeys(time.Now()); err != nil {
+		return nil, err
+	}
 	return a, nil
 }
 

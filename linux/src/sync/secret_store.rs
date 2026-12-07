@@ -711,21 +711,6 @@ pub async fn persist_custom_headers(
     written
 }
 
-pub async fn discard_custom_headers() -> Result<(), SecretStoreError> {
-    let _gate = headers_gate().lock().await;
-    let keyring = oo7::Keyring::new()
-        .await
-        .map_err(|err| SecretStoreError::Backend(err.to_string()))?;
-    keyring
-        .delete(&headers_attributes())
-        .await
-        .map_err(|err| SecretStoreError::Backend(err.to_string()))?;
-    let mut guard = session_lock();
-    guard.headers_epoch = guard.headers_epoch.wrapping_add(1);
-    guard.headers = Some(StoredHeaders::default());
-    Ok(())
-}
-
 pub async fn delete_custom_headers(epoch: u64) -> Result<(), SecretStoreError> {
     let _gate = headers_gate().lock().await;
     if headers_epoch_now() != epoch {
