@@ -24,6 +24,36 @@ enum IOSPairingCamera {
     }
 }
 
+/// What a scanned or pasted link asks for: join with a pairing code, or set up the first device with an invite.
+enum IOSScannedLink {
+    case pairing(address: SyncServerAddress, code: String)
+    case invite(SyncInviteLink)
+
+    private static let legacyPairingPrefix = "yank-pair:"
+
+    /// Accepts `<server>/pair#<code>`, `<server>/invite#<invite>` and the `yank-pair:<server>#<code>` older builds show.
+    init?(parsing text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let link = SyncPairingLink(parsing: trimmed), Self.isPairingCode(link.code) {
+            self = .pairing(address: link.address, code: YankSyncPresentation.groupedCode(link.code))
+        } else if let invite = SyncInviteLink(parsing: trimmed) {
+            self = .invite(invite)
+        } else if trimmed.hasPrefix(Self.legacyPairingPrefix) {
+            let parts = trimmed.dropFirst(Self.legacyPairingPrefix.count).split(separator: "#", omittingEmptySubsequences: false)
+            guard parts.count == 2, let address = try? SyncServerAddress(String(parts[0])),
+                  Self.isPairingCode(String(parts[1])) else { return nil }
+            self = .pairing(address: address, code: YankSyncPresentation.groupedCode(String(parts[1])))
+        } else {
+            return nil
+        }
+    }
+
+    private static func isPairingCode(_ code: String) -> Bool {
+        !code.contains(where: { $0.isWhitespace || $0 == "-" })
+            && (try? YankSync(primitives: AppleSyncPrimitives()).readPairingCode(code)) != nil
+    }
+}
+
 /// The title row of the Add device screens: the name on the left, a close button on the right.
 struct IOSAddDeviceHeader: View {
     var title = "Add device"
@@ -54,7 +84,7 @@ struct IOSPairingScanner: View {
     var notice: String? = nil
     let cancel: () -> Void
     let unavailable: () -> Void
-    let scanned: (SyncServerAddress, String) -> Void
+    let scanned: (IOSScannedLink) -> Void
     @State private var invalid = false
     @State private var finished = false
 
@@ -62,7 +92,6 @@ struct IOSPairingScanner: View {
     private static let viewportSize: CGFloat = 280
     private static let viewportRadius: CGFloat = 28
     private static let viewportBorder: CGFloat = 4
-    private static let pairingLinkPrefix = "yank-pair:"
     private static let pasteButtonFill = Color(white: 0.165)
 
     private var message: String? {
@@ -118,20 +147,12 @@ struct IOSPairingScanner: View {
 
     private func recognize(_ payload: String?) {
         guard !finished else { return }
-        let prefix = Self.pairingLinkPrefix
-        let trimmed = payload?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let trimmed, trimmed.hasPrefix(prefix) {
-            let parts = trimmed.dropFirst(prefix.count).split(separator: "#", omittingEmptySubsequences: false)
-            if parts.count == 2,
-               let address = try? SyncServerAddress(String(parts[0])),
-               !parts[1].contains(where: { $0.isWhitespace || $0 == "-" }),
-               (try? YankSync(primitives: AppleSyncPrimitives()).readPairingCode(String(parts[1]))) != nil {
-                finished = true
-                scanned(address, YankSyncPresentation.groupedCode(String(parts[1])))
-                return
-            }
+        guard let link = payload.flatMap(IOSScannedLink.init(parsing:)) else {
+            invalid = true
+            return
         }
-        invalid = true
+        finished = true
+        scanned(link)
     }
 
     private func cameraUnavailable() {

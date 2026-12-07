@@ -131,7 +131,6 @@ targets:
       - Sources/YankCloudKitSync
       - Sources/YankSync
       - Sources/YankServerSync
-      - Services/LauncherLibraryDraft.swift
       - Services/ClipSourceFile.swift
       - Services/Log.swift
       - Services/DebugSyncSettings.swift
@@ -245,6 +244,7 @@ targets:
       - Sources/YankCore/PinnedWidgetProjection.swift
       - Sources/YankCore/LauncherCommand.swift
       - Sources/YankCore/LauncherLibrary.swift
+      - Sources/YankCore/SavedItem.swift
       - Sources/YankCore/LauncherQuicklink.swift
       - Sources/YankCore/LauncherSearchText.swift
       - Sources/YankCore/LauncherSnippet.swift

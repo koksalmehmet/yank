@@ -73,6 +73,8 @@ final class IOSSettings {
     var retentionMinutes: Int {
         syncedHistoryLimit.current.retentionMinutes ?? SettingsDefaults.retentionMinutes
     }
+    /// The "Keep clips for" choice. A window an earlier build stored rounds up to the next choice, so nothing is deleted early.
+    var keepFor: KeepFor { KeepFor.migrated(fromMinutes: retentionMinutes) }
     private(set) var syncRoute: SyncRoute
     var syncEnabled: Bool {
         get { syncRoute == .icloud }
@@ -280,6 +282,14 @@ final class IOSSettings {
 
     func setHistoryLimit(_ value: HistoryLimit) {
         guard syncedHistoryLimit.choose(value) else { return }
+        NotificationCenter.default.post(name: .yankSyncedSettingsChanged, object: nil)
+    }
+
+    /// The count limit is no longer chosen, so a choice also publishes the largest limit older builds understand.
+    func setKeepFor(_ value: KeepFor) {
+        let limitChanged = syncedHistoryLimit.choose(.unlimited)
+        let windowChanged = syncedHistoryLimit.chooseRetentionMinutes(value.minutes)
+        guard limitChanged || windowChanged else { return }
         NotificationCenter.default.post(name: .yankSyncedSettingsChanged, object: nil)
     }
 

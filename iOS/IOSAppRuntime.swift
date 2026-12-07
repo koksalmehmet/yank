@@ -362,6 +362,7 @@ final class IOSAppRuntime {
         await store.hydrate()
         guard !store.isAwaitingFirstUnlock else { return }
         loadLibrary()
+        await migrateSaved()
         guard !didSettleSettings else { return }
         didSettleSettings = true
         settings.reloadAfterDefaultsReadable()
@@ -371,6 +372,32 @@ final class IOSAppRuntime {
             settings.completeCaptureSetup()
         }
         startServerSync()
+    }
+
+    /// Moves pinned, bookmarked and tagged clips into Saved. It saves the library first, so a stop in between only repeats the move.
+    private func migrateSaved() async {
+        await libraryLoad?.value
+        guard library.isReady else { return }
+        let outcome: SavedMigration.Outcome
+        do {
+            outcome = SavedMigration.migrate(clips: store.items, library: library.libraryForSync, now: try ItemTime(.now).date)
+        } catch {
+            clipStoreLog.error("Could not read the time to move clips into Saved.")
+            return
+        }
+        guard !outcome.releasedClips.isEmpty else { return }
+        do {
+            try library.replaceLibraryForSync(outcome.library)
+        } catch {
+            clipStoreLog.error("Could not save the clips moved into Saved.")
+            return
+        }
+        let released = Dictionary(outcome.releasedClips.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        store.mutate { items in
+            for index in items.indices {
+                if let clip = released[items[index].id] { items[index] = clip }
+            }
+        }
     }
 
     func recoverProtectedStorage() {

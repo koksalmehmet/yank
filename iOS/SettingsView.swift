@@ -112,7 +112,14 @@ struct SettingsView: View {
                         runtime: syncRuntime,
                         settings: settings,
                         close: { deviceScreen = nil },
-                        joined: { finishDevices("Device added") }
+                        finished: { result in
+                            switch result {
+                            case .deviceAdded: finishDevices("Device added")
+                            case .accountCreated:
+                                deviceScreen = nil
+                                showSync = true
+                            }
+                        }
                     )
                 case .recoveryKey:
                     IOSRecoveryKeyView(
@@ -214,11 +221,11 @@ struct SettingsView: View {
     private var historySection: some View {
         Section {
             Picker("Keep clips for", selection: Binding(
-                get: { settings.retentionMinutes },
-                set: { selectRetentionMinutes($0) }
+                get: { settings.keepFor },
+                set: { selectKeepFor($0) }
             )) {
-                ForEach(SettingsDefaults.retentionChoices, id: \.self) { minutes in
-                    Text(Self.retentionTitle(minutes: minutes)).tag(minutes)
+                ForEach(KeepFor.allCases, id: \.self) { choice in
+                    Text(choice.label).tag(choice)
                 }
             }
             .pickerStyle(.navigationLink)
@@ -232,7 +239,7 @@ struct SettingsView: View {
             ) {
                 Button("Delete Clips", role: .destructive) {
                     if let minutes = retentionConfirmation.confirm() {
-                        settings.setRetentionMinutes(minutes)
+                        settings.setKeepFor(KeepFor.migrated(fromMinutes: minutes))
                     }
                 }
                 Button("Cancel", role: .cancel) { retentionConfirmation.cancel() }
@@ -280,24 +287,20 @@ struct SettingsView: View {
         } header: {
             sectionTitle("History")
         }
-        .onChange(of: settings.retentionMinutes) { _, _ in
+        .onChange(of: settings.keepFor) { _, _ in
             retentionConfirmation.cancel()
             store.enforceRetentionAndLimit()
         }
     }
 
-    private static func retentionTitle(minutes: Int) -> String {
-        minutes == 0 ? "Forever" : SyncCopy.retentionLabel(minutes: minutes)
-    }
-
-    private func selectRetentionMinutes(_ minutes: Int) {
+    private func selectKeepFor(_ choice: KeepFor) {
         guard let applied = retentionConfirmation.select(
-            minutes,
-            current: settings.retentionMinutes,
+            choice.minutes,
+            current: settings.keepFor.minutes,
             items: store.items,
             syncEnabled: settings.syncRoute != .off
         ) else { return }
-        settings.setRetentionMinutes(applied)
+        settings.setKeepFor(KeepFor.migrated(fromMinutes: applied))
     }
 
     // MARK: - Devices
