@@ -1671,6 +1671,9 @@ class SyncEngine(
                     mergedClipMap["isTruncated"] = JsonPrimitive(winningCapture.isTruncated)
                     mergedClipMap["aiTags"] = JsonArray(mergedAiTags.map { JsonPrimitive(it) })
                     mergedClipMap["deviceOrigin"] = JsonPrimitive(winningCapture.deviceOrigin)
+                    if (winningCapture.deviceOrigin.isNotBlank()) {
+                        mergedClipMap["deviceName"] = JsonPrimitive(winningCapture.deviceOrigin)
+                    }
                     mergedClipMap["annotationClocks"] = JsonObject(
                         mapOf(
                             "pinnedAt" to JsonPrimitive(mergedPinnedAt),
@@ -2761,6 +2764,7 @@ class SyncEngine(
         if ("aiTags" !in liveClipMap) liveClipMap["aiTags"] = JsonArray(emptyList())
         liveClipMap["modifiedAt"] = JsonPrimitive(clip.modifiedAtMs)
         liveClipMap["deviceOrigin"] = JsonPrimitive(clip.deviceOrigin)
+        if (clip.deviceOrigin.isNotBlank()) liveClipMap["deviceName"] = JsonPrimitive(clip.deviceOrigin)
         liveClipMap["annotationClocks"] = JsonObject(
             mapOf(
                 "pinnedAt" to JsonPrimitive(clip.pinnedAtMs),
@@ -2985,7 +2989,9 @@ class SyncEngine(
         val tags = (clipObj["tags"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList()
         val textContent = clipObj["textContent"]?.let { if (it is JsonNull) null else it.jsonPrimitive.contentOrNull }
         val sourceApp = clipObj["sourceApp"]?.let { if (it is JsonNull) null else it.jsonPrimitive.contentOrNull }
-        val deviceOrigin = clipObj["deviceOrigin"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val deviceOrigin = (clipObj["deviceName"] ?: clipObj["deviceOrigin"])
+            ?.let { if (it is JsonNull) null else it.jsonPrimitive.contentOrNull }
+            .orEmpty()
         val hasTextFile = clipObj["hasTextFile"]?.jsonPrimitive?.booleanOrNull ?: false
         val hasImageFile = clipObj["hasImageFile"]?.jsonPrimitive?.booleanOrNull ?: false
         val hasRichFile = clipObj["hasRichFile"]?.jsonPrimitive?.booleanOrNull ?: false
