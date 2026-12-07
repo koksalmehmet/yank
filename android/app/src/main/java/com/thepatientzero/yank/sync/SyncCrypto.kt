@@ -108,12 +108,18 @@ data class PairingRequestState(
     val mlkemPublicKey: ByteArray,
 )
 
-/** What a recovery key opens: the handle its blob is filed under, the key that seals it and the key that signs in. */
+/**
+ * What a recovery key opens: the handle its blob is filed under, the key pair that every device seals a new chain to
+ * and only the person's key opens, and the key that signs in.
+ */
 class RecoveryKeys(
     val handle: ByteArray,
-    val wrapKey: ByteArray,
+    val sealPrivateKey: ByteArray,
+    val sealPublicKey: ByteArray,
     val authorityKey: ByteArray,
-)
+) {
+    val authorityPublicKey: ByteArray get() = SyncCrypto.x25519PublicFromPrivate(authorityKey)
+}
 
 /** A device's long-term key pair for receiving a new account key. */
 class DeviceWrapKeys(
@@ -1069,24 +1075,63 @@ object SyncCrypto {
     fun recoveryKeys(recovery: ByteArray): RecoveryKeys {
         if (recovery.size != SEED_LENGTH) throw SyncCryptoException("Invalid recovery key length")
         val prk = hkdfExtract("yank-sync/1/recovery".toByteArray(Charsets.US_ASCII), recovery)
+        val sealPrivateKey = hkdfExpand(prk, frame("yank-sync/1/recovery-seal-key".toByteArray(Charsets.US_ASCII)), KEY_LENGTH)
         return RecoveryKeys(
             handle = hkdfExpand(prk, frame("yank-sync/1/recovery-handle".toByteArray(Charsets.US_ASCII)), RECOVERY_HANDLE_LENGTH),
-            wrapKey = hkdfExpand(prk, frame("yank-sync/1/recovery-wrap-key".toByteArray(Charsets.US_ASCII)), KEY_LENGTH),
+            sealPrivateKey = sealPrivateKey,
+            sealPublicKey = x25519PublicFromPrivate(sealPrivateKey),
             authorityKey = hkdfExpand(prk, frame("yank-sync/1/recovery-authority-key".toByteArray(Charsets.US_ASCII)), KEY_LENGTH),
         )
     }
 
-    private fun recoveryBlobAad(keys: RecoveryKeys): ByteArray =
-        frame("yank-sync/1/recovery-blob".toByteArray(Charsets.US_ASCII), keys.handle)
+    private fun recoveryBlobInfo(handle: ByteArray): ByteArray =
+        frame("yank-sync/1/recovery-blob".toByteArray(Charsets.US_ASCII), handle)
 
-    /** The key chain sealed under the recovery key. The nonce is random and each recovery key seals one chain. */
-    fun sealRecoveryBlob(chain: ByteArray, keys: RecoveryKeys, nonce: ByteArray = randomBytes(GCM_NONCE_LENGTH)): ByteArray {
+    /**
+     * The mac with which the account's data key vouches for its recovery data, so the server cannot swap in a
+     * seal key of its own. It is made again under the new data key at every rotation.
+     */
+    fun recoveryMac(dataKey: ByteArray, accountId: ByteArray, handle: ByteArray, authorityPublicKey: ByteArray, sealPublicKey: ByteArray): ByteArray =
+        hmacSha256(
+            dataKey,
+            frame("yank-sync/1/recovery-mac".toByteArray(Charsets.US_ASCII), accountId, handle, authorityPublicKey, sealPublicKey),
+        )
+
+    /**
+     * The key chain sealed to a recovery seal public key: the public key of a fresh sender pair, then an HPKE
+     * authenticated seal. Any device can make one, because only the public key is needed; only the person's
+     * recovery key opens it.
+     */
+    fun sealRecoveryBlob(
+        chain: ByteArray,
+        handle: ByteArray,
+        sealPublicKey: ByteArray,
+        senderPrivateKey: ByteArray = x25519GeneratePrivateKey(),
+    ): ByteArray {
         if (!isKeyChainSize(chain.size)) throw SyncCryptoException("Invalid key chain length")
-        return concat(byteArrayOf(PROTOCOL_VERSION), nonce, aesGcmSeal(keys.wrapKey, nonce, chain, recoveryBlobAad(keys)))
+        val info = recoveryBlobInfo(handle)
+        return concat(
+            x25519PublicFromPrivate(senderPrivateKey),
+            hpkeAuthSeal(
+                plaintext = chain,
+                recipientPublicKey = sealPublicKey,
+                senderPrivateKey = senderPrivateKey,
+                info = info,
+                aad = info,
+            ),
+        )
     }
 
     fun openRecoveryBlob(blob: ByteArray, keys: RecoveryKeys): ByteArray {
-        val chain = openPairingEnvelope(blob, keys.wrapKey, recoveryBlobAad(keys))
+        if (blob.size < KEY_LENGTH + KEY_LENGTH + SEED_LENGTH + GCM_TAG_LENGTH) throw SyncCryptoException("Invalid recovery blob length")
+        val info = recoveryBlobInfo(keys.handle)
+        val chain = hpkeAuthOpen(
+            sealed = blob.copyOfRange(KEY_LENGTH, blob.size),
+            recipientPrivateKey = keys.sealPrivateKey,
+            senderPublicKey = blob.copyOfRange(0, KEY_LENGTH),
+            info = info,
+            aad = info,
+        )
         if (!isKeyChainSize(chain.size)) throw SyncCryptoException("Invalid key chain length")
         return chain
     }
@@ -1131,12 +1176,12 @@ object SyncCrypto {
         sender,
     )
 
-    /** The new key of [epoch], sealed to one device by the device that rotated the key. */
-    fun sealKeyWrap(key: ByteArray, epoch: Int, accountId: ByteArray, recipient: ByteArray, sender: DeviceWrapKeys): ByteArray {
-        if (key.size != SEED_LENGTH) throw SyncCryptoException("Invalid key length")
+    /** The whole key chain of [epoch], sealed to one device by the device that rotated the key. */
+    fun sealKeyWrap(chain: ByteArray, epoch: Int, accountId: ByteArray, recipient: ByteArray, sender: DeviceWrapKeys): ByteArray {
+        if (!isKeyChainSize(chain.size) || chain.size != SEED_LENGTH * (epoch + 1)) throw SyncCryptoException("Invalid key chain length")
         val info = keyWrapInfo(accountId, epoch, recipient, sender.publicKey)
         return hpkeAuthSeal(
-            plaintext = frame(u32be(epoch), key),
+            plaintext = frame(u32be(epoch), chain),
             recipientPublicKey = recipient,
             senderPrivateKey = sender.privateKey,
             info = info,
@@ -1144,6 +1189,7 @@ object SyncCrypto {
         )
     }
 
+    /** Opens a wrap and returns the whole chain it carries; the caller checks that the chain extends the one it holds. */
     fun openKeyWrap(wrapped: ByteArray, epoch: Int, accountId: ByteArray, recipient: DeviceWrapKeys, sender: ByteArray): ByteArray {
         val info = keyWrapInfo(accountId, epoch, recipient.publicKey, sender)
         val plain = hpkeAuthOpen(
@@ -1153,9 +1199,14 @@ object SyncCrypto {
             info = info,
             aad = info,
         )
-        val fields = unframe(plain, intArrayOf(EPOCH_LENGTH, SEED_LENGTH))
-        if (readU32be(fields[0], 0) != epoch) throw SyncCryptoException("Invalid key wrap")
-        return fields[1]
+        val fields = readFrame(plain, 2)
+        val chain = fields[1]
+        if (fields[0].size != EPOCH_LENGTH || readU32be(fields[0], 0) != epoch ||
+            !isKeyChainSize(chain.size) || chain.size != SEED_LENGTH * (epoch + 1)
+        ) {
+            throw SyncCryptoException("Invalid key wrap")
+        }
+        return chain
     }
 
     fun createPairingOffer(

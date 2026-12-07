@@ -249,7 +249,6 @@ internal fun RecoveryKeyGate(
     val view = LocalView.current
     RecoveryKeyDialog(
         recoveryKey = recoveryKey,
-        keyChanged = syncState.recoveryKeyChanged,
         onCopy = {
             val payload = if (syncState.serverAddress.isNotBlank()) {
                 "$RECOVERY_PASTE_PREFIX${syncState.serverAddress}\n$recoveryKey"
@@ -270,7 +269,6 @@ internal fun RecoveryKeyGate(
 @Composable
 private fun RecoveryKeyDialog(
     recoveryKey: String,
-    keyChanged: Boolean,
     onCopy: () -> Boolean,
     onConfirmed: () -> Unit,
 ) {
@@ -323,7 +321,7 @@ private fun RecoveryKeyDialog(
     AlertDialog(
         onDismissRequest = {},
         properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
-        title = { Text(if (keyChanged) "Your recovery key changed. Save the new one." else "Save your recovery key") },
+        title = { Text("Save your recovery key") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
