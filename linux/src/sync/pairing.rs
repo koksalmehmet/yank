@@ -8,9 +8,10 @@ use super::{SyncError, SyncSession, now_unix_seconds};
 use crate::sync::client::{SyncClient, device_label};
 use crate::sync::crypto::{
     CryptoError, HelloIdentity, PairingHello, PairingOffer, PairingRequestState,
-    create_pairing_ack, create_pairing_hello, device_mac, device_wrap_keys, open_pairing_ack,
+    create_pairing_ack, create_pairing_hello, create_scanned_offer, device_mac, device_wrap_keys, open_pairing_ack,
     open_pairing_hello, open_pairing_response,
 };
+use crate::sync::links::PairingLink;
 use crate::sync::models::ApproveDeviceBody;
 use crate::sync::secret_store;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -84,6 +85,14 @@ fn require_open_offer(offer: &PairingOffer) -> Result<(), SyncError> {
 }
 
 impl SyncSession {
+    /// The offer for a code that a new device shows. The code must name this device's server.
+    pub fn create_scanned_offer(&self, link: &PairingLink) -> Result<PairingOffer, SyncError> {
+        if link.server_address != self.client.base_url() {
+            return Err(SyncError::PairingOtherServer);
+        }
+        Ok(create_scanned_offer(&link.code, &link.server_address, now_unix_seconds())?)
+    }
+
     /// The devices that answered this offer's code, each once. A message that is not a hello is skipped.
     pub async fn poll_pairing_hellos(&self, offer: &PairingOffer) -> Result<Vec<PairingHello>, SyncError> {
         require_open_offer(offer)?;

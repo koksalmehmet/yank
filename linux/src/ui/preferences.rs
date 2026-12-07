@@ -30,6 +30,10 @@ use std::time::Duration;
 const SETTINGS_WIDTH: i32 = 740;
 const SETTINGS_HEIGHT: i32 = 520;
 const WAITING_FOR_DEVICE: &str = "Waiting for the other device";
+const PASTE_LINK_PLACEHOLDER: &str = "Paste link";
+const PASTE_LINK_LABEL: &str = "Link the other device shows";
+const NOT_A_PAIRING_LINK: &str = "That is not a pairing link.";
+const SCANNED_INSTRUCTION: &str = "Pick the other device when it shows up.";
 const ADD_DEVICE_SETUP_PAGE: &str = "setup";
 const ADD_DEVICE_CHECK_PAGE: &str = "check";
 const ADD_DEVICE_QR_SIZE: i32 = 180;
@@ -1763,6 +1767,7 @@ struct AddDeviceWidgets {
     code_row: gtk4::Box,
     code_label: gtk4::Label,
     copy_link: gtk4::Button,
+    link_entry: gtk4::Entry,
     candidates: gtk4::ListBox,
     expiry: gtk4::Label,
     confirm_entry: gtk4::Entry,
@@ -1875,6 +1880,12 @@ fn show_add_device_sheet(
     }
     setup.append(&copy_link_btn);
 
+    let link_entry = gtk4::Entry::builder()
+        .placeholder_text(PASTE_LINK_PLACEHOLDER)
+        .build();
+    link_entry.update_property(&[gtk4::accessible::Property::Label(PASTE_LINK_LABEL)]);
+    setup.append(&link_entry);
+
     let candidates = gtk4::ListBox::new();
     candidates.add_css_class("boxed-list");
     candidates.set_selection_mode(gtk4::SelectionMode::None);
@@ -1960,6 +1971,7 @@ fn show_add_device_sheet(
         code_row,
         code_label: code_lbl,
         copy_link: copy_link_btn,
+        link_entry,
         candidates,
         expiry: expiry_lbl,
         confirm_entry,
@@ -2050,6 +2062,7 @@ fn show_add_device_sheet(
         let poll_once = poll_hellos.clone();
         Rc::new(move |offer: PairingOffer| {
             let pairing2 = offer.is_pairing2();
+            let scanned = offer.is_scanned();
             let qr_payload = if pairing2 {
                 pairing_link(&offer.server_address, &offer.compact_pairing_code())
             } else {
@@ -2063,9 +2076,13 @@ fn show_add_device_sheet(
             while let Some(child) = w.qr_slot.first_child() {
                 w.qr_slot.remove(&child);
             }
-            w.qr_slot.append(&qr_code_widget(&qr_payload, ADD_DEVICE_QR_SIZE));
-            w.qr_slot.set_visible(true);
-            w.instruction.set_text(if pairing2 {
+            if !scanned {
+                w.qr_slot.append(&qr_code_widget(&qr_payload, ADD_DEVICE_QR_SIZE));
+            }
+            w.qr_slot.set_visible(!scanned);
+            w.instruction.set_text(if scanned {
+                SCANNED_INSTRUCTION
+            } else if pairing2 {
                 "Scan it with Yank on the other device, or open the link there."
             } else {
                 "Scan it with Yank on the other device, or enter the code there."
@@ -2076,7 +2093,9 @@ fn show_add_device_sheet(
             w.confirm_entry.set_visible(!pairing2);
             w.approve.set_visible(!pairing2);
             w.approve.set_sensitive(true);
-            w.copy_link.set_visible(pairing2);
+            w.copy_link.set_visible(pairing2 && !scanned);
+            w.link_entry.set_text("");
+            w.link_entry.set_visible(pairing2 && !scanned);
             w.candidates.remove_all();
             w.candidates.set_visible(false);
             w.candidates.set_sensitive(true);
@@ -2128,6 +2147,7 @@ fn show_add_device_sheet(
                     tick.confirm_entry.set_visible(false);
                     tick.approve.set_visible(false);
                     tick.copy_link.set_visible(false);
+                    tick.link_entry.set_visible(false);
                     tick.candidates.set_visible(false);
                     tick.new_code.set_visible(true);
                     tick.stack.set_visible_child_name(ADD_DEVICE_SETUP_PAGE);
@@ -2144,6 +2164,35 @@ fn show_add_device_sheet(
 
     let first_offer = current_offer.borrow().clone();
     load_offer(first_offer);
+
+    {
+        let ctx_l = ctx.clone();
+        let load_l = load_offer.clone();
+        let state_l = widgets.state.clone();
+        let use_link: Rc<dyn Fn(&str, bool)> = Rc::new(move |text: &str, show_problem: bool| {
+            let Some(SyncLink::Pairing(link)) = parse_link(text) else {
+                if show_problem {
+                    state_l.set_text(NOT_A_PAIRING_LINK);
+                    state_l.set_visible(true);
+                }
+                return;
+            };
+            match ctx_l.scanned_offer(&link) {
+                Ok(offer) => load_l(offer),
+                Err(err) => {
+                    state_l.set_text(&err);
+                    state_l.set_visible(true);
+                }
+            }
+        });
+        let on_enter = use_link.clone();
+        widgets
+            .link_entry
+            .connect_activate(move |entry| on_enter(&entry.text(), true));
+        widgets
+            .link_entry
+            .connect_changed(move |entry| use_link(&entry.text(), false));
+    }
 
     {
         let ctx_n = ctx.clone();
