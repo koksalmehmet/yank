@@ -217,22 +217,21 @@ export class SavedRecordsService implements CollectionSink {
   }
 
   /**
-   * Saves what the browser extension sent. An address becomes a page, with the readable text when the extension sent
-   * it, and any other text becomes a note. The record's id is the inbox item's id, so two devices importing the same
-   * item write one record. A page already saved under the same address, and a note with the same text, are kept as they are.
+   * Saves an inbox item sealed with a save marker. A page is the address with the readable text when the sender
+   * included it; a note is the text. The record's id is the inbox item's id, so two devices importing the same item
+   * write one record. A page already saved under the same address, and a note with the same text, are kept as they are.
    */
-  async importFromBrowser(itemIdHex: string, text: string, title: string | undefined, pageText: string | null): Promise<void> {
+  async importSaved(itemIdHex: string, save: 'page' | 'note', text: string, title: string | undefined, pageText: string | null): Promise<void> {
     if (this.find(itemIdHex)) {
       return;
     }
-    const body = text.trim();
-    if (isWebAddress(body)) {
-      await this.savePage(body, title ?? '', pageText, null, itemIdHex);
-    } else {
-      const note = truncateUtf8(text, NOTE_MAX_BYTES);
-      if (!this.items().some((item) => item.kind === 'note' && item.text === note)) {
-        await this.createNote(note, null, itemIdHex);
-      }
+    if (save === 'page') {
+      await this.savePage(text.trim(), title ?? '', pageText, null, itemIdHex);
+      return;
+    }
+    const note = truncateUtf8(text, NOTE_MAX_BYTES);
+    if (!this.items().some((item) => item.kind === 'note' && item.text === note)) {
+      await this.createNote(note, null, itemIdHex);
     }
   }
 

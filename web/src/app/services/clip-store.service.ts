@@ -46,7 +46,7 @@ import { ActiveSession, AuthService } from './auth.service';
 import { KeyRotationService } from './key-rotation.service';
 import { NoticesService } from './notices.service';
 import { CollectionSink, SinkRecord } from './record-writer.service';
-import { BROWSER_PAGE_TEXT_ATTACHMENT, BROWSER_SAVE_TOKEN_NAME } from '../models/saved.models';
+import { BROWSER_PAGE_TEXT_ATTACHMENT } from '../models/saved.models';
 import { SavedFormError, SavedRecordsService } from './saved-records.service';
 import { ServerConfigService } from './server-config.service';
 import { SettingsSyncService } from './settings-sync.service';
@@ -1518,8 +1518,8 @@ export class ClipStoreService {
     }
     const attribution = this.inboxAttribution(item, opened);
     const kind = attribution.kind;
-    if (kind === 'webhook' && attribution.source === BROWSER_SAVE_TOKEN_NAME) {
-      return this.importBrowserSave(item, opened);
+    if (opened.save !== undefined) {
+      return this.importSaved(item, opened, opened.save);
     }
     const label = this.inboxSourceLabel(kind, attribution.source, opened.sender);
     const when = opened.receivedAt * millisPerSecond;
@@ -1598,8 +1598,8 @@ export class ClipStoreService {
     return 'imported';
   }
 
-  /** What the browser extension sent goes to Saved, not to the clips: a page with its readable text, or a note. */
-  private async importBrowserSave(item: InboxListItem, opened: OpenedInboxItem): Promise<InboxImportOutcome> {
+  /** An item sealed with a save marker goes to Saved, not to the clips: a page with its readable text, or a note. */
+  private async importSaved(item: InboxListItem, opened: OpenedInboxItem, save: 'page' | 'note'): Promise<InboxImportOutcome> {
     if (opened.text.trim().length === 0) {
       console.warn('Inbox item has nothing to save.', item.id);
       return 'unreadable';
@@ -1614,7 +1614,7 @@ export class ClipStoreService {
       }
     }
     try {
-      await this.savedRecords.importFromBrowser(item.id, opened.text, opened.title, pageText);
+      await this.savedRecords.importSaved(item.id, save, opened.text, opened.title, pageText);
     } catch (err) {
       if (err instanceof SavedFormError) {
         console.warn('Could not save an item from the browser.', item.id, err);
