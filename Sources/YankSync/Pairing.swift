@@ -130,7 +130,10 @@ extension YankSync {
     /// Capability bit of a pairing code whose device speaks pairing 2: no typed confirmation, a keyed
     /// acknowledgement and six check digits instead. Bit 0 is the hybrid bit.
     static let pairing2Capability: UInt8 = 2
-    static let supportedCapabilities: UInt8 = pairing2Capability | PostQuantum.hybridCapability
+    /// Capability bit of a pairing 2 code that the new device shows and an existing device scans. The new device
+    /// is then the one that made the code, and the existing device sends the seed. Always set with `pairing2Capability`.
+    static let browserDirectionCapability: UInt8 = 4
+    static let supportedCapabilities: UInt8 = pairing2Capability | browserDirectionCapability | PostQuantum.hybridCapability
 
     static func isHybrid(_ capability: UInt8) -> Bool {
         capability & PostQuantum.hybridCapability != 0
@@ -182,7 +185,9 @@ extension YankSync {
         let digits = try Code.read(code, count: 25)
         let commitment = Code.pack(digits.prefix(20))
         let capability = digits[20]
-        guard capability <= Self.supportedCapabilities else { throw .invalidCode }
+        guard capability <= Self.supportedCapabilities,
+              capability & Self.browserDirectionCapability == 0 || capability & Self.pairing2Capability != 0
+        else { throw .invalidCode }
         let hash = try crypto.sha256(Wire.labeled("pairing-check", commitment, Data([capability])))
         guard digits.suffix(4).elementsEqual(Code.digits(hash, count: 4)) else { throw .invalidCheckCharacters }
         return (commitment, capability)

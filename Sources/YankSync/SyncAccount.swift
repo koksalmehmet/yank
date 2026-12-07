@@ -8,6 +8,8 @@ public enum SyncAccountError: Error, Equatable, Sendable {
     case busy, cancelled, invalidConfiguration, invalidRecoveryKey, noAccountForRecoveryKey
     case accountAlreadyActive, noActiveAccount, missingSeed, enrollmentRequired, accountOperationPending
     case pairingAbandoned, pairingAlreadyUsed, pairingNotStarted, pairingAlreadyStarted, pairingExpired
+    /// The account admits only devices that approve each other through pairing 2, so a device that types a code cannot join.
+    case newDeviceNeedsUpdate
     case deviceHasNoPushHandle, incompleteSync([SyncRecordIssue])
     case libraryConflict, libraryHistoryConflict, libraryRollback, libraryUnverified, libraryActivationPending
     case missingLibraryMemberKey(String)
