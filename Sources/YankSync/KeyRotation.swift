@@ -13,6 +13,17 @@ struct RecoveryKeys: Sendable {
     let authorityPublicKey: Data
 }
 
+/// How a chain that a rotation sent relates to the chain a device keeps.
+enum KeyChainPlace: Equatable {
+    /// The sent chain ends with the device's newest key: it has this chain already.
+    case current
+    /// The device's newest key is in the sent chain at `position`, which is not the last. A device that vouches for
+    /// the sender must do so with the data key of that key.
+    case behind(position: Int)
+    /// The device's newest key is not in the sent chain: the slide dropped it, so nobody can vouch for the sender.
+    case lost
+}
+
 /// A device's long-term key pair for receiving a new account key.
 struct DeviceWrapKeys: Sendable {
     let privateKey: Data
@@ -66,6 +77,11 @@ extension YankSync {
         try crypto.sha256(Wire.labeled("device-ref", deviceID))
     }
 
+    /// The data key of one key of a chain, whichever place it has in the chain.
+    func dataKey(ofKey key: Data) throws(SyncError) -> Data {
+        try crypto.hkdfExpand(prk: seedPRK(key), info: Wire.labeled("data-key"), count: Wire.keySize)
+    }
+
     /// The device's wrap key pair, derived from a secret the device keeps in its keychain or keystore.
     func deviceWrapKeys(secret: Data) throws(SyncError) -> DeviceWrapKeys {
         guard secret.count == Wire.seedSize else { throw .invalidLength }
@@ -82,12 +98,12 @@ extension YankSync {
                                                            Data(name.utf8), Data(kind.rawValue.utf8)))
     }
 
-    /// The whole key chain of epoch `epoch` (one key per epoch, so `epoch + 1` keys), sealed to one device by the
-    /// device that rotated. Any wrap brings a device fully up to date, however many rotations it missed.
+    /// The whole key chain after `epoch` rotations (`epoch + 1` keys, at most 16), sealed to one device by the
+    /// device that rotated. Any wrap brings a device up to date, as long as it missed no more than 14 rotations.
     func sealKeyWrap(chain: Data, epoch: Int, accountID: Data, recipient: Data, sender: DeviceWrapKeys)
         throws(SyncError) -> Data {
-        guard let number = UInt32(exactly: epoch), chain.count == Wire.seedSize * (epoch + 1),
-              Wire.isKeyChainSize(chain.count) else { throw .invalidLength }
+        guard let number = Self.wrapEpoch(epoch), chain.count == Wire.seedSize * Wire.chainLength(epoch: epoch)
+        else { throw .invalidLength }
         let info = try keyWrapInfo(accountID: accountID, epoch: number, recipient: recipient, sender: sender.publicKey)
         return try hpkeSeal(Wire.frame([Wire.integer(number), chain]), recipientPublicKey: recipient,
                             senderPrivateKey: sender.privateKey, info: info, aad: info)
@@ -95,13 +111,49 @@ extension YankSync {
 
     func openKeyWrap(_ wrapped: Data, epoch: Int, accountID: Data, recipient: DeviceWrapKeys, sender: Data)
         throws(SyncError) -> Data {
-        guard let number = UInt32(exactly: epoch), epoch < Wire.maxChainLength else { throw .invalidLength }
+        guard let number = Self.wrapEpoch(epoch) else { throw .invalidLength }
         let info = try keyWrapInfo(accountID: accountID, epoch: number, recipient: recipient.publicKey, sender: sender)
         let plain = try hpkeOpen(wrapped, recipientPrivateKey: recipient.privateKey, senderPublicKey: sender,
                                  info: info, aad: info)
-        let fields = try Wire.fields(plain, sizes: MemoryLayout<UInt32>.size, Wire.seedSize * (epoch + 1))
+        let fields = try Wire.fields(plain, sizes: MemoryLayout<UInt32>.size,
+                                     Wire.seedSize * Wire.chainLength(epoch: epoch))
         guard Wire.readInteger(fields[0], as: UInt32.self) == number else { throw .invalidPayload }
         return fields[1]
+    }
+
+    /// The epoch of a rotation as the four bytes a wrap carries. A rotation is epoch 1 or later, and the server
+    /// refuses an epoch past the largest 32-bit signed integer.
+    private static func wrapEpoch(_ epoch: Int) -> UInt32? {
+        guard epoch >= 1, epoch <= Int(Int32.max) else { return nil }
+        return UInt32(exactly: epoch)
+    }
+
+    /// The chain after a rotation that adds `key`. A chain that already has 16 keys slides: the key after the
+    /// original one is dropped, and the original key stays because the account id and the inbox keys come from it.
+    func chainAfterRotation(_ chain: Data, adding key: Data) throws(SyncError) -> Data {
+        guard Wire.isKeyChainSize(chain.count), key.count == Wire.seedSize else { throw .invalidLength }
+        guard chain.count == Wire.seedSize * Wire.maxChainLength else { return chain + key }
+        return Data(chain.prefix(Wire.seedSize)) + Data(chain.dropFirst(Wire.seedSize * 2)) + key
+    }
+
+    /// Where the newest key of `held`, the chain a device keeps, stands in `received`, the chain a rotation sent it.
+    /// Throws when `received` does not continue `held`: it must start with the same key, and the keys before the
+    /// one that `held` ends with must be keys `held` has, in the same order.
+    func keyChainPlace(of held: Data, in received: Data) throws(SyncError) -> KeyChainPlace {
+        guard Wire.isKeyChainSize(held.count), Wire.isKeyChainSize(received.count) else { throw .invalidLength }
+        let own = Wire.chainKeys(held)
+        let sent = Wire.chainKeys(received)
+        guard Self.sameBytes(sent[0], own[0]) else { throw .authenticationFailed }
+        guard let position = sent.firstIndex(where: { Self.sameBytes($0, own[own.count - 1]) }) else { return .lost }
+        if position == sent.count - 1 { return .current }
+        var next = 0
+        for key in sent[..<position] {
+            guard let found = own[next...].firstIndex(where: { Self.sameBytes($0, key) }) else {
+                throw .authenticationFailed
+            }
+            next = found + 1
+        }
+        return .behind(position: position)
     }
 
     private func keyWrapInfo(accountID: Data, epoch: UInt32, recipient: Data, sender: Data) throws(SyncError) -> Data {

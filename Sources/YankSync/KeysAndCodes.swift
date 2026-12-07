@@ -10,14 +10,12 @@ public struct AccountKeys: Sendable {
     public let pushKey: Data
     public let inboxKey: Data
     let xwingSeed: Data
-    /// Data keys of earlier key epochs, newest first. A record is sealed under `dataKey`; a reader that
-    /// tries `dataKeys` in order opens records of every epoch.
+    /// Data keys of the other keys of the chain, newest first. A record is sealed under `dataKey`; a reader that
+    /// tries `dataKeys` in order opens every record the chain still reads.
     public let retiredDataKeys: [Data]
-    /// Zero until the key has been rotated.
-    public let epoch: Int
 
     init(accountID: Data, authorityKey: Data, dataKey: Data, pushKey: Data, inboxKey: Data, xwingSeed: Data,
-         retiredDataKeys: [Data] = [], epoch: Int = 0) {
+         retiredDataKeys: [Data] = []) {
         self.accountID = accountID
         self.authorityKey = authorityKey
         self.dataKey = dataKey
@@ -25,7 +23,6 @@ public struct AccountKeys: Sendable {
         self.inboxKey = inboxKey
         self.xwingSeed = xwingSeed
         self.retiredDataKeys = retiredDataKeys
-        self.epoch = epoch
     }
 
     public var dataKeys: [Data] { [dataKey] + retiredDataKeys }
@@ -42,11 +39,12 @@ public extension YankSync {
         try crypto.randomBytes(count: Wire.idSize)
     }
 
-    /// The keys of an account. `seed` is a key chain: one 20-byte seed per epoch, the original first.
+    /// The keys of an account. `seed` is a key chain: the original 20-byte seed first, then up to 15 newer ones.
     /// Identity, push and inbox keys stay with the first seed; the authority and data keys follow the last.
+    /// The chain does not say how many times the account has rotated; the server does.
     func accountKeys(seed: Data) throws(SyncError) -> AccountKeys {
         guard Wire.isKeyChainSize(seed.count) else { throw .invalidLength }
-        let chain = stride(from: 0, to: seed.count, by: Wire.seedSize).map { Data(seed[$0..<$0 + Wire.seedSize]) }
+        let chain = Wire.chainKeys(seed)
         let first = try accountKeys(prk: seedPRK(chain[0]))
         guard chain.count > 1 else { return first }
         let last = try accountKeys(prk: seedPRK(chain[chain.count - 1]))
@@ -56,7 +54,7 @@ public extension YankSync {
         }
         return AccountKeys(accountID: first.accountID, authorityKey: last.authorityKey, dataKey: last.dataKey,
                            pushKey: first.pushKey, inboxKey: first.inboxKey, xwingSeed: first.xwingSeed,
-                           retiredDataKeys: retired, epoch: chain.count - 1)
+                           retiredDataKeys: retired)
     }
 
     func recoveryKey(seed: Data) throws(SyncError) -> String {
