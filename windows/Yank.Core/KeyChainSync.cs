@@ -261,10 +261,12 @@ public sealed class KeyChainSync
     }
 
     /// <summary>
-    /// Opens a wrap and returns its chain, or null when the chain holds nothing newer than this device's newest key.
-    /// The sender is checked by position: its mac under the data key of the key where this device's newest key sits
-    /// in the new chain must match what that key makes over the sender's entry. A chain without this device's newest
-    /// key means the device was away for more than 14 rotations, so it pairs again.
+    /// Opens a wrap and returns its chain, or null when the wrap is to be ignored. A wrap is ignored, in this order,
+    /// when its first key is not this account's first key, when this device already holds every key in it (an old
+    /// wrap) and when it holds nothing newer than this device's newest key. Only after those, a chain without this
+    /// device's newest key means the device was away for more than 14 rotations, so it pairs again. Then the sender
+    /// is checked by position: its mac under the data key of the key where this device's newest key sits in the new
+    /// chain must match what that key makes over the sender's entry.
     /// </summary>
     private byte[]? OpenSentWrap(SelfWrap wrap, DeviceWrapKeys pair)
     {
@@ -273,9 +275,9 @@ public sealed class KeyChainSync
         var chain = KeyChain.OpenWrap(SyncCrypto.FromBase64Url(wrap.Wrapped), wrap.Epoch, Keys.AccountId, pair, senderKey);
         var received = KeysOf(chain);
         var held = KeysOf(Keys.Chain);
-        if (wrap.Sender.Macs.Count != received.Count - 1)
+        if (!received[0].AsSpan().SequenceEqual(held[0]) || received.All(key => held.Any(own => own.AsSpan().SequenceEqual(key))))
         {
-            throw new KeyChainException(KeyChainFailure.Unverified, "The key wrap names the wrong number of sender macs.");
+            return null;
         }
 
         var position = received.FindIndex(key => key.AsSpan().SequenceEqual(held[^1]));
@@ -287,6 +289,11 @@ public sealed class KeyChainSync
         if (position == received.Count - 1)
         {
             return null;
+        }
+
+        if (wrap.Sender.Macs.Count != received.Count - 1)
+        {
+            throw new KeyChainException(KeyChainFailure.Unverified, "The key wrap names the wrong number of sender macs.");
         }
 
         var senderMac = DecodeFixed(wrap.Sender.Macs[position], SyncCrypto.KeySize);
