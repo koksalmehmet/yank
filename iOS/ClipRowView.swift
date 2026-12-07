@@ -21,7 +21,7 @@ struct ClipRowView: View {
             ClipMark(item: item, store: store)
             title
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Text(item.relativeAge)
+            Text([item.deviceName, item.relativeAge].compactMap { $0 }.joined(separator: " · "))
                 .font(.yank(.footnote))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)

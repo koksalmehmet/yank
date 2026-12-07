@@ -560,7 +560,7 @@ private struct IncomingClipBanner: View {
     var body: some View {
         HStack(spacing: Space.lg) {
             VStack(alignment: .leading, spacing: Space.xs) {
-                Text("From another device · \(item.relativeAge)")
+                Text("From \(item.deviceName ?? "another device") · \(item.relativeAge)")
                     .font(.yank(.footnote, weight: .semibold))
                     .foregroundStyle(.secondary)
                 Text(item.kind.isLink ? (item.textContent ?? item.excerpt) : item.excerpt)
