@@ -6,6 +6,7 @@ mod capture;
 mod clipboard;
 mod commands;
 mod config;
+mod keep_awake;
 mod launcher_engine;
 mod link_clean;
 mod portal;

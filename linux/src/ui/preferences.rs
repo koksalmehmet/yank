@@ -193,8 +193,61 @@ fn build_general_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
     }
     startup_group.add(&tray_row);
     page.add(&startup_group);
+    page.add(&build_keep_awake_group(ctx));
 
     page
+}
+
+/// The choices for "Keep awake for agents", which is started from the panel.
+fn build_keep_awake_group(ctx: &AppContext) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder().title("Keep awake").build();
+
+    let lid_row = adw::SwitchRow::builder()
+        .title("Keep working with the lid closed, on power")
+        .active(ctx.settings.borrow().keep_awake_lid_closed)
+        .build();
+    {
+        let ctx_s = ctx.clone();
+        lid_row.connect_active_notify(move |row| {
+            ctx_s.update_settings(|s| s.keep_awake_lid_closed = row.is_active());
+        });
+    }
+    group.add(&lid_row);
+
+    let phone_row = adw::SwitchRow::builder()
+        .title("Tell my iPhone when it ends or stalls")
+        .active(ctx.settings.borrow().keep_awake_tell_phone)
+        .build();
+    {
+        let ctx_s = ctx.clone();
+        phone_row.connect_active_notify(move |row| {
+            ctx_s.update_settings(|s| s.keep_awake_tell_phone = row.is_active());
+        });
+    }
+    group.add(&phone_row);
+
+    let programs_row = adw::EntryRow::builder()
+        .title("Also watch for")
+        .text(ctx.settings.borrow().keep_awake_programs.join(", "))
+        .show_apply_button(true)
+        .build();
+    {
+        let ctx_s = ctx.clone();
+        programs_row.connect_apply(move |row| {
+            let programs = program_names(row.text().as_str());
+            ctx_s.update_settings(|s| s.keep_awake_programs = programs);
+        });
+    }
+    group.add(&programs_row);
+    group
+}
+
+/// Program file names from what the person typed, separated by commas or spaces.
+fn program_names(text: &str) -> Vec<String> {
+    text.split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|name| !name.is_empty() && !name.contains('/'))
+        .map(str::to_string)
+        .collect()
 }
 
 fn build_history_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::PreferencesPage {

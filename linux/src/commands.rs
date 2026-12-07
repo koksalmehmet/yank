@@ -16,6 +16,7 @@ pub enum CommandId {
     CaptureArea,
     GrabText,
     PickColour,
+    KeepAwakeForAgents,
     /// Moves the window that was in front when Yank opened. Only on X11.
     Layout(Placement),
     RestoreWindow,
@@ -115,6 +116,12 @@ pub const COMMAND_CATALOGUE: &[CommandSpec] = &[
         title: "Clean link",
         icon_name: "insert-link-symbolic",
         keywords: &["link", "clean", "tracking", "utm", "url"],
+    },
+    CommandSpec {
+        id: CommandId::KeepAwakeForAgents,
+        title: "Keep awake for agents",
+        icon_name: "system-suspend-symbolic",
+        keywords: &["awake", "agent", "claude", "codex", "sleep", "caffeinate", "lid"],
     },
     CommandSpec {
         id: CommandId::CaptureArea,

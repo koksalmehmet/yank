@@ -146,6 +146,12 @@ pub struct Settings {
     pub pending_setup: bool,
     #[serde(default)]
     pub sync_stopped: String,
+    /// Keep working with the lid closed while an agent runs, on power.
+    pub keep_awake_lid_closed: bool,
+    /// Tell the person's phones when the agent's work ends or stalls.
+    pub keep_awake_tell_phone: bool,
+    /// Programs to watch besides the known agents, by file name.
+    pub keep_awake_programs: Vec<String>,
     /// Set when an existing settings file cannot be read. A later save must not replace it.
     #[serde(skip, default)]
     persist_blocked: bool,
@@ -190,6 +196,9 @@ impl Default for Settings {
             pending_account_creation: false,
             pending_setup: false,
             sync_stopped: String::new(),
+            keep_awake_lid_closed: false,
+            keep_awake_tell_phone: true,
+            keep_awake_programs: Vec::new(),
             persist_blocked: false,
         }
     }

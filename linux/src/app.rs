@@ -4,6 +4,8 @@
 use crate::capture::{self, Captured};
 use crate::clipboard::{CleanLinkOutcome, ClipboardMonitor};
 use crate::commands::{CommandId, PreferencesPageId};
+use crate::keep_awake;
+use crate::sync::notices::{Notice, NoticeEntry, TYPE_KEEP_AWAKE};
 use crate::window_layout::{self, Placement, Rect};
 use crate::config::{
     APP_ID, RetentionDays, Settings, SyncMode, database_path, load_settings, save_settings,
@@ -52,6 +54,11 @@ const NOT_CONNECTED_MESSAGE: &str = "Connect to a sync server first";
 const PRUNE_MIN_DELAY_MS: u64 = 1_000;
 const CLIP_DELETE_RETRY_DELAY: Duration = Duration::from_secs(1);
 const PRUNE_MAX_DELAY_MS: u64 = 3_600_000;
+const KEEP_AWAKE_NOTIFICATION_ID: &str = "keep-awake";
+const MILLISECONDS_PER_MINUTE: f64 = 60_000.0;
+const SECONDS_PER_MINUTE: u64 = 60;
+/// A little under the day the protocol allows, so a phone with a slow clock still accepts the alert.
+const PHONE_ALERT_LIFETIME_SECONDS: u64 = 23 * 60 * 60;
 const CAPTURE_SOURCE: &str = "Screen capture";
 const GRAB_TEXT_SOURCE: &str = "Grab text";
 const PICK_COLOUR_SOURCE: &str = "Colour picker";
@@ -264,8 +271,19 @@ pub struct AppContext {
     enrollment_reserved: Rc<Cell<bool>>,
     /// The window that was in front when the panel opened, the one a layout command moves.
     front_window: Rc<RefCell<Option<String>>>,
+    /// Watches for agents while Keep awake for agents is on.
+    keep_awake: Rc<RefCell<Option<tokio::task::JoinHandle<()>>>>,
     /// The frame each window had before Yank last moved it, for "Restore window".
     window_frames: Rc<RefCell<HashMap<String, Rect>>>,
+}
+
+/// Names in a sentence: "Claude Code", "Claude Code and Codex", "Claude Code, Codex and Grok".
+fn join_names(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [only] => only.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
 }
 
 impl AppContext {
@@ -420,6 +438,7 @@ impl AppContext {
             }
             CommandId::Layout(placement) => self.place_front_window(placement),
             CommandId::RestoreWindow => self.restore_front_window(),
+            CommandId::KeepAwakeForAgents => self.toggle_keep_awake(),
             CommandId::CaptureArea => self.capture_area(),
             CommandId::GrabText => self.grab_text(),
             CommandId::PickColour => self.pick_colour(),
@@ -442,6 +461,107 @@ impl AppContext {
         } else {
             self.tell(CAPTURE_NOT_KEPT);
         }
+    }
+
+    /// Starts watching for agents, or stops when it is already on.
+    fn toggle_keep_awake(&self) {
+        if let Some(task) = self.keep_awake.borrow_mut().take() {
+            let watching = !task.is_finished();
+            task.abort();
+            if watching {
+                self.tell("Keep awake for agents is off");
+                return;
+            }
+        }
+        let options = {
+            let settings = self.settings.borrow();
+            keep_awake::Options {
+                extra_programs: settings.keep_awake_programs.clone(),
+                lid_closed: settings.keep_awake_lid_closed,
+            }
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        *self.keep_awake.borrow_mut() = Some(self.runtime.spawn(keep_awake::watch(options, tx)));
+        let ctx = self.clone();
+        glib::spawn_future_local(async move {
+            while let Some(event) = rx.recv().await {
+                ctx.on_keep_awake_event(event);
+            }
+        });
+        self.tell("Keeping this computer awake while an agent runs");
+    }
+
+    fn on_keep_awake_event(&self, event: keep_awake::Event) {
+        match event {
+            keep_awake::Event::Finished { session, ended_at_ms } => {
+                let minutes = ((ended_at_ms - session.started_at_ms) as f64 / MILLISECONDS_PER_MINUTE).round().max(1.0);
+                self.keep_awake_alert(
+                    format!("{} finished", join_names(&session.agents)),
+                    format!("Ran for {minutes} min. This computer can sleep again."),
+                    "finished",
+                    &session,
+                    ended_at_ms,
+                );
+            }
+            keep_awake::Event::Stalled { session } => {
+                let minutes = keep_awake::STALL_WINDOW.as_secs() / SECONDS_PER_MINUTE;
+                self.keep_awake_alert(
+                    format!("{} stopped answering", join_names(&session.agents)),
+                    format!("No activity for {minutes} minutes. This computer is still awake."),
+                    "stalled",
+                    &session,
+                    now_millis(),
+                );
+            }
+            keep_awake::Event::NoAgent => self.tell("No agent started, so nothing is kept awake"),
+            keep_awake::Event::CannotHold => self.tell("Could not keep this computer awake"),
+            keep_awake::Event::LidHeld(true) => self.tell("Working with the lid closed"),
+            keep_awake::Event::LidHeld(false) => self.tell("On battery, so the lid works as usual"),
+            keep_awake::Event::LidFailed => self.tell("Could not keep working with the lid closed"),
+        }
+    }
+
+    /// Shows the alert on this computer and, when the person wants it, writes it to the `notices` collection and
+    /// sends it to their phones.
+    fn keep_awake_alert(&self, title: String, body: String, state: &str, session: &keep_awake::Session, ended_at_ms: i64) {
+        let note = gio::Notification::new(&title);
+        note.set_body(Some(&body));
+        self.app.send_notification(Some(KEEP_AWAKE_NOTIFICATION_ID), &note);
+        if self.settings.borrow().keep_awake_tell_phone {
+            self.send_keep_awake_notice(&title, &body, state, session, ended_at_ms);
+        }
+    }
+
+    fn send_keep_awake_notice(&self, title: &str, body: &str, state: &str, session: &keep_awake::Session, ended_at_ms: i64) {
+        let Some(sync) = self.sync_session.borrow().clone() else {
+            return;
+        };
+        let device_id = self.settings.borrow().device_id_hex.clone();
+        let record_id = hex::encode(random_bytes::<ID_SIZE>());
+        let detail = serde_json::json!({
+            "agent": join_names(&session.agents),
+            "state": state,
+            "startedAt": session.started_at_ms,
+            "endedAt": ended_at_ms,
+        });
+        let notice = Notice::alert(record_id.clone(), TYPE_KEEP_AWAKE, &device_id, now_millis())
+            .with_message(title, body)
+            .with_detail(detail);
+        if let Err(err) = self.storage.borrow().put_notice(&NoticeEntry::Live(notice)) {
+            eprintln!("yank: could not write an agent alert for the other devices: {err}");
+            return;
+        }
+        self.wake_sync();
+        let (title, body) = (title.to_string(), body.to_string());
+        let expires = now_unix_seconds() + PHONE_ALERT_LIFETIME_SECONDS;
+        self.runtime.spawn(async move {
+            if let Err(err) = sync
+                .push_notice_to_phones(TYPE_KEEP_AWAKE, &title, &body, Some(&record_id), expires)
+                .await
+            {
+                eprintln!("yank: could not alert the phones: {err}");
+            }
+        });
     }
 
     /// Notes the window in front, before the panel takes the focus.
@@ -2739,6 +2859,7 @@ pub fn run_application() -> glib::ExitCode {
             bg_hold: Rc::new(RefCell::new(Some(hold))),
             enrollment_reserved: Rc::new(Cell::new(false)),
             front_window: Rc::new(RefCell::new(None)),
+            keep_awake: Rc::new(RefCell::new(None)),
             window_frames: Rc::new(RefCell::new(HashMap::new())),
         };
 

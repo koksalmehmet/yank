@@ -750,6 +750,27 @@ impl SyncClient {
         Ok(issued)
     }
 
+    /// Asks the relay, through the server, to show a sealed alert on one phone.
+    pub async fn push_notice(&self, keys: &AccountKeys, handle: &str, payload: &[u8]) -> Result<(), SyncApiError> {
+        let body = serde_json::to_vec(&serde_json::json!({
+            "handle": handle,
+            "kind": "notice",
+            "payload": URL_SAFE_NO_PAD.encode(payload),
+        }))
+        .map_err(|err| SyncApiError::Decode(err.to_string()))?;
+        let raw = self
+            .account_request(
+                Method::POST,
+                keys,
+                "/v1/push",
+                None,
+                vec![("Content-Type", "application/json".to_string())],
+                Some(body),
+            )
+            .await?;
+        ensure_success(&raw)
+    }
+
     pub async fn delete_inbox_token(&self, keys: &AccountKeys, id: &str) -> Result<(), SyncApiError> {
         let raw = self
             .account_request(

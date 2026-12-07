@@ -22,12 +22,12 @@ use crate::sync::notices::NoticeEntry;
 use crate::sync::client::{SyncApiError, SyncClient};
 use crate::sync::crypto::{
     AccountKeys, CryptoError, FIXED_RECORD_ID, FIXED_RECORD_ID_HEX, FileDescriptor, ID_SIZE,
-    InboxPlaintext, KEY_SIZE, OpenedPairingRequest, PROTOCOL_VERSION, PairingOffer,
+    InboxPlaintext, KEY_SIZE, OpenedPairingRequest, PROTOCOL_VERSION, PairingOffer, PushNotice,
     PairingRequestState, SealedRecord, SharePayload, create_pairing_offer, create_pairing_request,
     create_pairing_response, decode_recovery_key, derive_account_keys, encode_recovery_key,
     inbox_attachment_id, is_pairing2, open_file, open_inbox_item, open_pairing_request_for_offer,
     open_pairing_response, open_record_for_account, open_recovery_blob, pairing_code_capability,
-    recovery_keys, seal_file, seal_record, seal_share, sealed_file_size, sha256,
+    recovery_keys, seal_file, seal_push_notice, seal_record, seal_share, sealed_file_size, sha256,
 };
 use crate::sync::models::{
     AccountMarker, ClipAnnotationClocks, ClipSourceWire, ClipWire, DeviceField, DeviceRecordWire,
@@ -55,6 +55,7 @@ const KNOWN_HISTORY_LIMITS: [i64; 3] = [100, 500, 1000];
 const MINUTES_PER_DAY: i64 = 24 * 60;
 const SETTINGS_COLLECTION: &str = "settings";
 const NOTICES_COLLECTION: &str = "notices";
+const IOS_PLATFORM: &str = "iOS";
 const SETTINGS_KNOWN_KEYS: [&str; 4] = ["historyLimit", "retentionMinutes", "retentionDays", "updatedAt"];
 const DEVICE_NAME_MAX_BYTES: usize = 64;
 const SECONDS_PER_DAY: i64 = 24 * 60 * 60;
@@ -679,11 +680,9 @@ impl SyncSession {
         Ok(())
     }
 
-    /// Polls the `devices` collection until another device publishes a verified record carrying `request_hash`.
-    pub async fn poll_pairing_device_joined(
-        &self,
-        request_hash: &[u8; KEY_SIZE],
-    ) -> Result<Option<SyncedDevice>, SyncError> {
+    /// Every record of the `devices` collection, oldest page first.
+    async fn fetch_device_records(&self) -> Result<Vec<RemoteRecord>, SyncError> {
+        let mut records = Vec::new();
         let mut cursor = DEVICES_CURSOR_START.to_string();
         loop {
             let page = self
@@ -707,22 +706,77 @@ impl SyncSession {
                 if entry.collection != "devices" {
                     continue;
                 }
-                let rec = self
-                    .client
-                    .get_record(&self.keys, "devices", &entry.id)
-                    .await?;
-                if let DecodeResult::Ready(dev) = self.decode_device_record(&rec)
-                    && dev.id != self.device_id
-                    && dev.request_hash.as_ref() == Some(request_hash)
-                {
-                    return Ok(Some(dev));
-                }
+                records.push(
+                    self.client
+                        .get_record(&self.keys, "devices", &entry.id)
+                        .await?,
+                );
             }
             if reached_other || !page.more || page.next == cursor {
-                return Ok(None);
+                return Ok(records);
             }
             cursor = page.next;
         }
+    }
+
+    /// Polls the `devices` collection until another device publishes a verified record carrying `request_hash`.
+    pub async fn poll_pairing_device_joined(
+        &self,
+        request_hash: &[u8; KEY_SIZE],
+    ) -> Result<Option<SyncedDevice>, SyncError> {
+        for rec in self.fetch_device_records().await? {
+            if let DecodeResult::Ready(dev) = self.decode_device_record(&rec)
+                && dev.id != self.device_id
+                && dev.request_hash.as_ref() == Some(request_hash)
+            {
+                return Ok(Some(dev));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Sends an alert to every iPhone and iPad of the account, sealed for each. Returns how many were reached; a
+    /// phone that could not be reached does not stop the others.
+    pub async fn push_notice_to_phones(
+        &self,
+        type_name: &str,
+        title: &str,
+        body: &str,
+        notice_id_hex: Option<&str>,
+        expires_secs: u64,
+    ) -> Result<usize, SyncError> {
+        let notice = match notice_id_hex {
+            Some(id) => Some(decode_hex_id(id)?),
+            None => None,
+        };
+        let alert = PushNotice {
+            type_name,
+            title,
+            body,
+            notice,
+            expires: expires_secs,
+        };
+        let mut reached = 0usize;
+        for rec in self.fetch_device_records().await? {
+            let Some(wire) = self.decode_device_wire(&rec) else {
+                continue;
+            };
+            let (Some(handle), true) = (wire.push_handle.value.as_deref(), wire.platform.value == IOS_PLATFORM)
+            else {
+                continue;
+            };
+            let device_id = decode_hex_id(&rec.id)?;
+            if device_id == self.device_id {
+                continue;
+            }
+            let payload = seal_push_notice(&alert, &self.keys.account_id, &device_id, &self.keys.push_key)?;
+            match self.client.push_notice(&self.keys, handle, &payload).await {
+                Ok(()) => reached += 1,
+                Err(err) if err.is_fatal_sync() => return Err(SyncError::Api(err)),
+                Err(err) => eprintln!("yank: could not alert a phone: {err}"),
+            }
+        }
+        Ok(reached)
     }
 
     pub async fn verify_account_marker(&self) -> Result<(), SyncError> {
