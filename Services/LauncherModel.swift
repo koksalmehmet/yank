@@ -1571,8 +1571,17 @@ final class LauncherModel {
         rowPress = LauncherRowPress(id: id, request: (rowPress?.request ?? 0) &+ 1)
     }
 
+    /// Moves pinned, bookmarked and tagged clips into Saved. It does nothing once none are left.
+    private func migrateToSaved() {
+        guard canWriteLibrary else { return }
+        let outcome = SavedMigration.migrate(clips: store.items, library: library, now: .now)
+        guard !outcome.releasedClips.isEmpty, persistLibrary(outcome.library) else { return }
+        store.replaceItems(outcome.releasedClips)
+    }
+
     func prepareToOpen(targeting app: NSRunningApplication?) {
         invalidateToolResults()
+        migrateToSaved()
         isOpen = true
         isScrollingResults = false
         lastResultsScroll = -.infinity

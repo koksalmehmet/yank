@@ -182,8 +182,8 @@ final class SettingsManager {
 
     var captureSettings: CaptureSettings {
         CaptureSettings(
-            historyLimit: historyLimit.rawValue,
-            retentionMinutes: retentionMinutes,
+            historyLimit: KeepFor.clipCeiling,
+            retentionMinutes: KeepFor.migrated(fromMinutes: retentionMinutes).minutes,
             minCaptureLength: minCaptureLength,
             excludedBundleIDs: excludedBundleIDs,
             privateClipLifetime: forgetPrivateClips ? privateClipLifetime : nil

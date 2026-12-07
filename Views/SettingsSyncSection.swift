@@ -3,7 +3,6 @@
 
 import AppKit
 import SwiftUI
-import SystemConfiguration
 
 enum SyncSettingsFocus: Hashable {
     case devices, addDevice, recoveryKey, server, status, syncNow, waiting, inboxTokens, sharedLibraries
@@ -41,15 +40,11 @@ extension YankSyncSettings {
         }
     }
 
-    static var thisMacName: String {
-        SCDynamicStoreCopyComputerName(nil, nil) as String? ?? "This Mac"
-    }
-
     // MARK: Device lists
 
     private func localDevices(detail: String) -> some View {
         Section {
-            deviceRow(name: Self.thisMacName, detail: detail, isThisMac: true, device: nil, busy: false)
+            deviceRow(name: ThisMac.name, detail: detail, isThisMac: true, device: nil, busy: false)
         }
     }
 
@@ -57,7 +52,7 @@ extension YankSyncSettings {
     private var iCloudDevices: some View {
         let store = state.store
         Section {
-            deviceRow(name: Self.thisMacName, detail: store.syncStatus.devicesLine, isThisMac: true, device: nil, busy: false)
+            deviceRow(name: ThisMac.name, detail: store.syncStatus.devicesLine, isThisMac: true, device: nil, busy: false)
             if case .failed(let message) = store.syncStatus {
                 syncStatusRow(SyncCopy.problemHeadline,
                               reason: [message, SyncCopy.pathHint(for: store.syncFailureKind)].compactMap { $0 }.joined(separator: "\n"),
@@ -98,7 +93,7 @@ extension YankSyncSettings {
                               isThisMac: device.current, device: device, busy: busy)
                 }
             } else {
-                deviceRow(name: Self.thisMacName, detail: thisMacDetail(controller), isThisMac: true, device: nil, busy: busy)
+                deviceRow(name: ThisMac.name, detail: thisMacDetail(controller), isThisMac: true, device: nil, busy: busy)
             }
             let sync = YankSyncPresentation.status(controller.status, lastSynced: controller.lastSynced, now: .now)
             if sync.isProblem {
