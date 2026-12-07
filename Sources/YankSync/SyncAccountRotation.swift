@@ -40,6 +40,37 @@ extension SyncAccountCoordinator {
         return try await rotateKeys(removing: nil)
     }
 
+    /// Makes a new recovery key and replaces the recovery data on the server with it, without changing the account
+    /// key. The old recovery key stops working. Show the result once and wait for `confirmRecoveryKey`.
+    public func makeNewRecoveryKey() async throws(SyncAccountError) -> SyncRecoveryPresentation {
+        try begin()
+        defer { end() }
+        let access = try await activeAccess()
+        try await requireWritable(access)
+        guard try await serverRotatesKeys(access.client) else { throw .keyRotationUnsupported }
+        do {
+            let slot = try slotID(.nextRecovery, owner: access.account.id)
+            let recovery = try sync.makeSeed()
+            try await vault.store(recovery, for: slot)
+            let keys = try sync.recoveryKeys(recovery: recovery)
+            let upload = try SyncRecoveryUpload(
+                keys: keys, publicKey: sync.crypto.x25519PublicKey(privateKey: keys.authorityKey),
+                blob: sync.sealRecoveryBlob(chain: access.seed, keys: keys))
+            if try await access.client.listDevices(access.keys).recovery {
+                try await access.client.replaceRecovery(access.keys, upload)
+            } else {
+                try await access.client.setRecovery(access.keys, upload)
+            }
+            try await vault.store(recovery, for: slotID(.pendingRecovery, owner: access.account.id))
+            try await vault.delete(for: slot)
+            try save {
+                $0.recoveryUnconfirmed = true
+                $0.recoveryChanged = true
+            }
+            return try SyncRecoveryPresentation(accountID: access.account.id, text: sync.recoveryKey(seed: recovery))
+        } catch { throw .wrap(error) }
+    }
+
     /// Collects the new account key that another device sent to this one. Returns whether the key changed.
     @discardableResult
     public func collectKeyRotation() async throws(SyncAccountError) -> Bool {

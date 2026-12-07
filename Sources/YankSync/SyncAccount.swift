@@ -415,8 +415,14 @@ public actor SyncAccountCoordinator {
     public func confirmRecoveryKey(for accountID: Data) async throws(SyncAccountError) {
         guard !performingOperation else { throw .busy }
         guard journal.active?.id == accountID else { throw .noActiveAccount }
-        do { try await vault.delete(for: slotID(.pendingRecovery, owner: accountID)) }
-        catch { throw .wrap(error) }
+        do {
+            let access = try await activeAccess()
+            if try await serverRotatesKeys(access.client) {
+                do { try await access.client.markRecoverySaved(access.keys) }
+                catch SyncHTTPError.notFound {}
+            }
+            try await vault.delete(for: slotID(.pendingRecovery, owner: accountID))
+        } catch { throw .wrap(error) }
         try save {
             $0.recoveryUnconfirmed = false
             $0.recoveryChanged = nil

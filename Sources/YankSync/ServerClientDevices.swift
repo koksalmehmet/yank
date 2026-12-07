@@ -14,6 +14,8 @@ public struct SyncServerDevice: Decodable, Equatable, Identifiable, Sendable {
     public let kind: SyncDeviceKind
     public let createdAt: Int64
     public let lastUsedAt: Int64
+    /// The device's last authenticated request, in seconds since 1970. The server writes it at most once an hour.
+    public let lastSeenAt: Int64
     /// This is the device that asked.
     public let current: Bool
     /// SHA-256 of the pairing request that admitted the device, as base64url. The device's own entry in the
@@ -35,6 +37,8 @@ public struct SyncServerDeviceList: Decodable, Equatable, Sendable {
     public let epoch: Int
     /// True once the account has a recovery key that is separate from the account key.
     public let recovery: Bool
+    /// When the person last confirmed saving the recovery key, in seconds since 1970. Nil until then.
+    public let recoverySavedAt: Int64?
     public let devices: [SyncServerDevice]
 }
 
@@ -144,6 +148,17 @@ extension SyncServerClient {
     func rotate(_ account: AccountKeys, _ rotation: SyncRotation) async throws(SyncHTTPError) {
         _ = try await send("POST", "/v1/account/rotate", account: account, body: encodeValue(rotation),
                            expecting: [204])
+    }
+
+    /// Replaces the recovery data with data made with a new recovery key. The account key stays.
+    func replaceRecovery(_ account: AccountKeys, _ recovery: SyncRecoveryUpload) async throws(SyncHTTPError) {
+        _ = try await send("POST", "/v1/recovery/replace", account: account, body: encodeValue(recovery),
+                           expecting: [204])
+    }
+
+    /// Records that the person confirmed saving the current recovery key.
+    func markRecoverySaved(_ account: AccountKeys) async throws(SyncHTTPError) {
+        _ = try await send("POST", "/v1/recovery/saved", account: account, expecting: [204])
     }
 
     /// Stores the first recovery data of an account that has none.
