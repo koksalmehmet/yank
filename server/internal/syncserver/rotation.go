@@ -87,10 +87,10 @@ type rotateWrapBody struct {
 }
 
 type rotateRequest struct {
-	From      int          `json:"from"`
-	To        int          `json:"to"`
-	Remove    string       `json:"remove"`
-	Authority string       `json:"authority"`
+	From      int                `json:"from"`
+	To        int                `json:"to"`
+	Remove    string             `json:"remove"`
+	Authority string             `json:"authority"`
 	Recovery  rotateRecoveryBody `json:"recovery"`
 
 	// Sender is the entry of the rotating device, which every wrap carries to its receiver.
