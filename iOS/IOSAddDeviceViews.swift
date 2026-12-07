@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import SwiftUI
-import UniformTypeIdentifiers
 
 /// Joining a server account and restoring from a recovery key both need this iPhone on the server route.
 @MainActor
@@ -92,8 +91,7 @@ struct IOSAddDeviceView: View {
             case .pairing(let address, let code):
                 await server.joinWithCode(address: address.text, code: code)
             case .invite(let invite):
-                if !invite.headers.isEmpty { _ = await server.saveRequestHeaders(invite.headers, for: invite.address) }
-                await server.createAccount(address: invite.address.text, enrollmentToken: invite.token)
+                await server.connect(invite: invite)
             }
             guard !Task.isCancelled, case .waiting(let result) = step else { return }
             if isActive {
@@ -337,7 +335,6 @@ struct IOSAddDeviceHostView: View {
 
     @ScaledMetric(relativeTo: .largeTitle) private var checkSize = 48.0
 
-    private static let linkPasteboardExpiry: TimeInterval = 120
     /// The board draws the code 150pt wide inside a 10pt border.
     private static let qrSide: CGFloat = 170
     private static let qrRadius: CGFloat = 10
@@ -471,11 +468,7 @@ struct IOSAddDeviceHostView: View {
 
     /// The link carries the pairing code, so it stays out of pasteboard history and expires.
     private func copy(_ link: String) {
-        UIPasteboard.general.setItems([[
-            UTType.plainText.identifier: link,
-            ConcealedPasteboardType.concealed: "",
-            ConcealedPasteboardType.transient: ""
-        ]], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(Self.linkPasteboardExpiry)])
+        IOSConcealedPasteboard.copy(link)
         AccessibilityNotification.Announcement("Copied").post()
     }
 
@@ -484,41 +477,7 @@ struct IOSAddDeviceHostView: View {
     }
 }
 
-/// Scan a code: approve a new device or browser that shows a code.
-struct IOSApproveScanView: View {
-    let server: ServerSyncController
-    let close: () -> Void
-    let started: () -> Void
-
-    @State private var notice: String?
-    @State private var attempt = 0
-
-    private static let notPairingMessage = "That is not a Yank pairing code."
-
-    var body: some View {
-        IOSScanStage(notice: $notice, attempt: attempt, close: close, scanned: approve)
-    }
-
-    private func approve(_ link: IOSScannedLink) {
-        guard case .pairing(let address, let code) = link else {
-            notice = Self.notPairingMessage
-            attempt &+= 1
-            return
-        }
-        Task {
-            server.clearActionError()
-            await server.startApprovingScannedDevice(SyncPairingLink(address: address, code: code))
-            if let message = server.actionError {
-                notice = message
-                attempt &+= 1
-            } else {
-                started()
-            }
-        }
-    }
-}
-
-/// The camera for the scan screens: it asks for access first and falls back to pasting the link.
+/// The camera for the Add device screen: it asks for access first and falls back to pasting the link.
 private struct IOSScanStage: View {
     @Binding var notice: String?
     let attempt: Int

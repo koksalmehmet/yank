@@ -29,8 +29,6 @@ struct ShareConfirmationView: View {
             }
         }
 
-        var staysUntilDismissed: Bool { isProblem }
-
         var reason: String? {
             switch self {
             case .saving, .saved: return nil

@@ -3,31 +3,22 @@
 
 import Accessibility
 import SwiftUI
-import UniformTypeIdentifiers
 
 enum IOSSyncFlow: Equatable {
-    case switchRoute(from: SyncRoute, to: SyncRoute)
     case addDevice(address: String, code: String, expires: Date, now: Date?, approved: Bool)
     case join(code: String, expires: Date, now: Date?)
     case recovery(address: String, key: String, afterKeyChange: Bool)
 
     func title(deviceName: String) -> String {
         switch self {
-        case .switchRoute(_, let destination):
-            switch destination {
-            case .icloud: "Switch to iCloud?"
-            case .yourServer: "Continue to server setup?"
-            case .off: "Turn off sync?"
-            }
-        case .addDevice: "Add a Device"
-        case .join: "Add \(IOSDeviceWords.thisDevice(named: deviceName))"
-        case .recovery: "Recovery Key"
+        case .addDevice: "Add device"
+        case .join: "Add \(IOSDeviceWords.onThisDevice(named: deviceName))"
+        case .recovery: "Save your recovery key"
         }
     }
 }
 
 struct IOSSyncFlowPage: View {
-    private static let recoveryKeyPasteboardExpiry: TimeInterval = 120
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
     @ScaledMetric(relativeTo: .title3) private var largeCodeSize = 24.0
@@ -66,19 +57,6 @@ struct IOSSyncFlowPage: View {
     @ViewBuilder
     private var content: some View {
         switch flow {
-        case .switchRoute(let leaving, let destination):
-            IOSSyncPageLayout(centered: true) {
-                note(Self.switchNote(from: leaving, to: destination, deviceName: IOSDeviceWords.name))
-                errorLine
-            } bar: {
-                HStack(spacing: Space.sm) {
-                    cancelButton
-                    Button(Self.switchButton(destination), action: primary)
-                        .buttonStyle(IOSSyncButtonStyle(kind: destination == .off ? .destructive : .primary, theme: theme))
-                        .keyboardShortcut(.defaultAction)
-                        .disabled(busy)
-                }
-            }
         case .addDevice(let address, let code, let expires, let fixedClock, let approved):
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 addDevice(address: address, code: code, expires: expires, now: fixedClock ?? context.date,
@@ -123,11 +101,11 @@ struct IOSSyncFlowPage: View {
             HStack(spacing: Space.sm) {
                 cancelButton
                 if expired {
-                    Button("New Code", action: regenerate)
+                    Button("New code", action: regenerate)
                         .buttonStyle(IOSSyncButtonStyle())
                         .disabled(busy)
                 } else {
-                    Button("Add Device", action: primary)
+                    Button("Add device", action: primary)
                         .buttonStyle(IOSSyncButtonStyle(kind: .primary, theme: theme))
                         .disabled(!validToSubmit)
                 }
@@ -171,20 +149,16 @@ struct IOSSyncFlowPage: View {
     private func recovery(address: String, key: String, afterKeyChange: Bool) -> some View {
         ZStack {
             IOSSyncPageLayout(centered: true) {
-                if afterKeyChange {
-                    note("Your recovery key changed. Save the new one.")
-                }
+                note(afterKeyChange
+                     ? "Your recovery key changed. Save the new one."
+                     : "It is the only way back if you lose every device. Yank shows it once.")
                 codeText("Recovery key", code: key, groupsPerLine: 3, size: largeCodeSize)
-                note("Save it now: it is not shown again. Anyone who has it can read everything you sync, and a new device can join with it alone.")
+                note("Copying keeps it out of your history.")
                 errorLine
             } bar: {
                 HStack(spacing: Space.sm) {
-                    Button(copiedUntil == nil ? "Copy Key" : "Copied") {
-                        UIPasteboard.general.setItems([[
-                            UTType.plainText.identifier: "Yank recovery key for \(address)\n\(YankSyncPresentation.groupedCode(key))",
-                            ConcealedPasteboardType.concealed: "",
-                            ConcealedPasteboardType.transient: ""
-                        ]], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(Self.recoveryKeyPasteboardExpiry)])
+                    Button(copiedUntil == nil ? "Copy" : "Copied") {
+                        IOSConcealedPasteboard.copy("Yank recovery key for \(address)\n\(YankSyncPresentation.groupedCode(key))")
                         copiedUntil = Date().addingTimeInterval(SyncCopy.recoveryKeyCopiedDuration)
                         AccessibilityNotification.Announcement("Copied").post()
                     }
@@ -200,7 +174,7 @@ struct IOSSyncFlowPage: View {
                             copiedUntil = nil
                         }
                     }
-                    IOSHoldConfirmButton(title: "Hold to Confirm", theme: theme, hapticsEnabled: hapticsEnabled, action: primary)
+                    IOSHoldConfirmButton(title: "Hold: I saved it", theme: theme, hapticsEnabled: hapticsEnabled, action: primary)
                         .disabled(busy)
                 }
             }
@@ -252,30 +226,6 @@ struct IOSSyncFlowPage: View {
     }
 
     private var secondary: Color { contrast == .increased ? IOSSyncColors.ink : IOSSyncColors.secondary }
-
-    private static func switchButton(_ destination: SyncRoute) -> String {
-        switch destination {
-        case .icloud: "Switch to iCloud"
-        case .yourServer: "Continue to Server Setup"
-        case .off: "Turn Off Sync"
-        }
-    }
-
-    private static func switchNote(from leaving: SyncRoute, to destination: SyncRoute, deviceName: String) -> String {
-        let device = IOSDeviceWords.onThisDevice(named: deviceName)
-        switch (leaving, destination) {
-        case (.icloud, .off):
-            return "Sync turns off. Clips stay on \(device). They stop updating on your other devices."
-        case (.icloud, .yourServer):
-            return "Sync moves from iCloud to your server. Clips stay on \(device) until the server account is set up."
-        case (.yourServer, .off):
-            return "This \(deviceName) leaves the server account. Clips stay on \(device). Other devices keep syncing until you change the account key."
-        case (.yourServer, .icloud):
-            return "Sync moves from your server to iCloud. This \(deviceName) leaves the server account. Clips stay on \(device)."
-        default:
-            return "Sync changes from \(leaving.label) to \(destination.label). Clips stay on \(device)."
-        }
-    }
 
     private var cancelButton: some View {
         Button("Cancel", action: cancel)

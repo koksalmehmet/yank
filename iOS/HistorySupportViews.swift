@@ -67,6 +67,22 @@ enum IOSDeviceWords {
     }
 }
 
+/// The words after clips are deleted, while Undo is still possible.
+enum IOSDeletedClipWords {
+    private static let titleLimit = 40
+
+    /// One clip is named, as on the Mac: Deleted “Invoice total: €1,280.00”.
+    static func message(for items: [ClipboardItem]) -> String {
+        guard items.count == 1, let item = items.first else {
+            return PendingDeletePolicy.deletedMessage(count: items.count)
+        }
+        let title = item.excerpt.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard !title.isEmpty else { return PendingDeletePolicy.deletedMessage(count: 1) }
+        let shown = title.count > titleLimit ? String(title.prefix(titleLimit)) + "…" : title
+        return "Deleted “\(shown)”"
+    }
+}
+
 @MainActor
 enum AppSettingsLink {
     /// Opens this app’s page in Settings. Use it only for a setting that lives on that page.
@@ -106,7 +122,7 @@ struct ICloudSignedOutBanner: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
-            Button("Use Without iCloud", action: onUseWithoutICloud)
+            Button("Use without iCloud", action: onUseWithoutICloud)
             .buttonStyle(.bordered)
             .font(.yank(.footnote, weight: .semibold))
             .frame(minHeight: ControlTarget.touch)

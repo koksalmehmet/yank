@@ -14,7 +14,6 @@ struct SettingsView: View {
 
     private enum DeviceScreen: String, Identifiable {
         case addDevice
-        case scanToApprove
         case recoveryKey
 
         var id: String { rawValue }
@@ -57,7 +56,7 @@ struct SettingsView: View {
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(isPresented: $showSync) {
-                IOSSyncSettingsPage(store: store, settings: settings, runtime: syncRuntime)
+                IOSSyncSettingsPage(store: store, settings: settings, runtime: syncRuntime, addDevice: addDevice)
             }
             .onChange(of: syncSettingsRequest, initial: true) { _, request in
                 if request != 0 { showSync = true }
@@ -119,17 +118,6 @@ struct SettingsView: View {
                             }
                         }
                     )
-                case .scanToApprove:
-                    if let server {
-                        IOSApproveScanView(
-                            server: server,
-                            close: { deviceScreen = nil },
-                            started: {
-                                deviceScreen = nil
-                                showSync = true
-                            }
-                        )
-                    }
                 case .recoveryKey:
                     IOSRecoveryKeyView(
                         runtime: syncRuntime,
@@ -162,27 +150,6 @@ struct SettingsView: View {
 
             Toggle(lockTitle, isOn: lockBinding)
                 .disabled(settings.storageUnavailable)
-
-            if settings.appLockEnabled {
-                Picker("Require after", selection: Binding(
-                    get: { settings.appLockTimeout },
-                    set: { timeout in
-                        settings.appLockTimeout = timeout
-                        IOSAppLock.shared.applySettings(enabled: settings.appLockEnabled, timeout: timeout)
-                    }
-                )) {
-                    ForEach(AppLockTimeout.allCases) { choice in
-                        Text(choice.label).tag(choice)
-                    }
-                }
-                .disabled(settings.storageUnavailable)
-            }
-
-            NavigationLink {
-                CaptureModePage(settings: settings)
-            } label: {
-                LabeledContent("Capture from clipboard", value: settings.foregroundCaptureMode.choiceTitle)
-            }
         } header: {
             sectionTitle("General")
         }
@@ -244,7 +211,7 @@ struct SettingsView: View {
                 ),
                 titleVisibility: .visible
             ) {
-                Button("Delete Clips", role: .destructive) {
+                Button("Delete clips", role: .destructive) {
                     if let minutes = retentionConfirmation.confirm() {
                         settings.setKeepFor(KeepFor.migrated(fromMinutes: minutes))
                     }
@@ -262,7 +229,7 @@ struct SettingsView: View {
             }
 
             // iOS never keeps clips that apps mark as passwords or one-time codes, so this is a fact, not a switch.
-            LabeledContent("Forget passwords and codes", value: "On")
+            LabeledContent("Forget passwords and one-time codes", value: "On")
 
             Toggle("Pause", isOn: Binding(
                 get: { settings.foregroundCaptureMode == .explicitOnly },
@@ -278,7 +245,7 @@ struct SettingsView: View {
                     isPresented: $showClearConfirm,
                     titleVisibility: .visible
                 ) {
-                    Button("Clear History", role: .destructive) {
+                    Button("Clear history", role: .destructive) {
                         IOSMotion.warningFeedback(enabled: settings.hapticsEnabled)
                         store.clear()
                     }
@@ -315,7 +282,7 @@ struct SettingsView: View {
     private var devicesSection: some View {
         Section {
             NavigationLink {
-                IOSSyncSettingsPage(store: store, settings: settings, runtime: syncRuntime)
+                IOSSyncSettingsPage(store: store, settings: settings, runtime: syncRuntime, addDevice: addDevice)
             } label: {
                 LabeledContent("Your devices", value: deviceCountText)
             }
@@ -327,15 +294,6 @@ struct SettingsView: View {
             }
             .foregroundStyle(.primary)
             .disabled(syncRuntime == nil)
-
-            if serverAccountIsActive {
-                Button {
-                    deviceScreen = .scanToApprove
-                } label: {
-                    chevronRow("Scan a code")
-                }
-                .foregroundStyle(.primary)
-            }
 
             if syncRuntime != nil && !serverAccountIsActive {
                 Button {
@@ -397,33 +355,6 @@ struct SettingsView: View {
     }
 }
 
-/// How Yank saves clips from the clipboard: ask next time, check when Yank opens, or only when asked.
-private struct CaptureModePage: View {
-    @Bindable var settings: IOSSettings
-
-    var body: some View {
-        Form {
-            Section {
-                Picker("Capture from clipboard", selection: Binding(
-                    get: { settings.foregroundCaptureMode },
-                    set: { settings.setForegroundCaptureMode($0) }
-                )) {
-                    ForEach(IOSForegroundCaptureMode.settingsChoices) { mode in
-                        Text(mode.choiceTitle).tag(mode)
-                    }
-                }
-                .pickerStyle(.inline)
-                .labelsHidden()
-                .disabled(settings.storageUnavailable)
-            } footer: {
-                Text(settings.foregroundCaptureMode.choiceDescription)
-            }
-        }
-        .navigationTitle("Capture from clipboard")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
 private struct AboutPage: View {
     let settings: IOSSettings
 
@@ -436,8 +367,8 @@ private struct AboutPage: View {
             Section {
                 LabeledContent("Version", value: appVersion)
                 Link("GitHub", destination: URL(string: "https://github.com/koksalmehmet/yank")!)
-                Link("Privacy Policy", destination: YankLinks.privacyPolicy)
-                Link("Report an Issue", destination: URL(string: "https://github.com/koksalmehmet/yank/issues/new")!)
+                Link("Privacy policy", destination: YankLinks.privacyPolicy)
+                Link("Report an issue", destination: URL(string: "https://github.com/koksalmehmet/yank/issues/new")!)
             }
         }
         .navigationTitle("About Yank")
