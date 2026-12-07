@@ -167,14 +167,14 @@ struct IOSSyncSettingsPage: View {
             }
         }
         .confirmationDialog(
-            "Make a new recovery key?",
+            hasSeparateRecoveryKey ? "Make a new recovery key?" : "Set up a separate recovery key?",
             isPresented: Binding(get: { dialog.makingRecoveryKey }, set: { dialog.makingRecoveryKey = $0 }),
             titleVisibility: .visible
         ) {
-            Button("Make new key") { Task { await server?.makeNewRecoveryKey() } }
+            Button(hasSeparateRecoveryKey ? "Make new key" : "Set up") { Task { await server?.makeNewRecoveryKey() } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("The old one stops working.")
+            Text(hasSeparateRecoveryKey ? "The old one stops working." : "Yank shows the new key once.")
         }
         .transaction { if reduceMotion { $0.disablesAnimations = true } }
         .onAppear(perform: initializeForm)
@@ -509,7 +509,9 @@ struct IOSSyncSettingsPage: View {
             if let server {
                 Section {
                     LabeledContent("Recovery key", value: recoveryKeyStatus(server))
-                    Button("Make a new one…") { dialog.makingRecoveryKey = true }
+                    Button(hasSeparateRecoveryKey ? "Make a new one…" : "Set up a separate recovery key") {
+                        dialog.makingRecoveryKey = true
+                    }
                         .disabled(accountBusy || recoveryKeyIsUnsaved(server))
                 }
             }
@@ -768,6 +770,9 @@ struct IOSSyncSettingsPage: View {
                 .foregroundStyle(.secondary)
         }
     }
+
+    /// An older account uses its account key as the recovery key until this makes a separate one.
+    private var hasSeparateRecoveryKey: Bool { server?.serverDevices?.recovery != false }
 
     private func recoveryKeyIsUnsaved(_ server: ServerSyncController) -> Bool {
         if case .active(_, true) = server.accountStatus { return true }
