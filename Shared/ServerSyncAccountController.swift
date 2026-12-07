@@ -1024,8 +1024,8 @@ extension ServerSyncController {
 }
 
 extension ServerSyncController {
-    /// With `pairing2` the code comes with a link, the other device asks to join, and both show the same digits.
-    func startAddingDevice(pairing2: Bool = false) async {
+    /// On a server with pairing 2 the code comes with a link, the other device asks to join, and both show the same digits.
+    func startAddingDevice() async {
         guard let coordinator = account?.coordinator, case .active = accountStatus,
               keyChange == nil else { return }
         await runAction(returning: ()) { [self] in
