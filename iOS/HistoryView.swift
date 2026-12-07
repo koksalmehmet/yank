@@ -44,6 +44,7 @@ struct HistoryView: View {
     @State var appliedQuery = ""
     @State private var searchDebounceTask: Task<Void, Never>?
     @State private var showSettings = false
+    @State private var showQRReader = false
     @State private var syncSettingsRequest = 0
 
     @State private var editor: SavedDraft?
@@ -220,6 +221,9 @@ struct HistoryView: View {
             UIAccessibility.post(notification: .announcement, argument: outcome.bannerMessage)
             showCapsule(outcome.bannerMessage, symbol: outcome.bannerSymbol, isError: outcome.isError)
         }
+        .fullScreenCover(isPresented: $showQRReader) {
+            IOSQRCodeReader(read: saveQRCode, close: { showQRReader = false })
+        }
         .sheet(isPresented: $showSettings) {
             SettingsView(
                 store: store,
@@ -255,6 +259,14 @@ struct HistoryView: View {
             Text("Yank")
                 .font(.yank(.title3, weight: .semibold))
                 .accessibilityAddTraits(.isHeader)
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Menu {
+                Button { showQRReader = true } label: { Label("Read QR code", systemImage: "qrcode.viewfinder") }
+            } label: {
+                Image(systemName: "plus")
+            }
+            .accessibilityLabel("Add")
         }
         ToolbarItem(placement: .topBarTrailing) {
             Button {
@@ -464,6 +476,17 @@ struct HistoryView: View {
                 return
             }
             editor = SavedDraft(content: text)
+        }
+    }
+
+    private func saveQRCode(_ text: String) {
+        showQRReader = false
+        Task {
+            if await store.addClip(text: text, source: "QR code") {
+                showCapsule("QR code saved", symbol: "qrcode")
+            } else {
+                showCapsule("Yank couldn’t save the code.", symbol: "exclamationmark.triangle", isError: true)
+            }
         }
     }
 

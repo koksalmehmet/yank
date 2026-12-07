@@ -86,6 +86,8 @@ final class ServerSyncController {
         let clips: ClipsAdapter
         let launcher: any LauncherLibrarySyncStore
         let memory: (any HistoryMemorySyncStore)?
+        let saved: (any SavedSyncStore)?
+        let notices: (any NoticeSyncStore)?
         let reporting: ServerSyncReporting
     }
 
@@ -105,6 +107,8 @@ final class ServerSyncController {
     private let settings: any SyncedSettingsStore
     private let makeLauncher: (URL) throws -> any LauncherLibrarySyncStore
     private let makeMemory: ((URL) throws -> any HistoryMemorySyncStore)?
+    private let makeSaved: ((URL) throws -> any SavedSyncStore)?
+    private let makeNotices: ((URL) throws -> any NoticeSyncStore)?
     private let deviceProfile: () throws(SyncError) -> SyncDeviceProfile
     private let deviceDescription: String
     private let directory: URL
@@ -143,7 +147,9 @@ final class ServerSyncController {
          grants: any SyncGrantStore, requestHeaders: KeychainSyncRequestHeaderStore, deviceDescription: String,
          deviceProfile: @escaping () throws(SyncError) -> SyncDeviceProfile,
          makeLauncher: @escaping (URL) throws -> any LauncherLibrarySyncStore,
-         makeMemory: ((URL) throws -> any HistoryMemorySyncStore)? = nil) {
+         makeMemory: ((URL) throws -> any HistoryMemorySyncStore)? = nil,
+         makeSaved: ((URL) throws -> any SavedSyncStore)? = nil,
+         makeNotices: ((URL) throws -> any NoticeSyncStore)? = nil) {
         self.store = store
         self.settings = settings
         self.directory = directory
@@ -159,6 +165,8 @@ final class ServerSyncController {
         self.deviceProfile = deviceProfile
         self.makeLauncher = makeLauncher
         self.makeMemory = makeMemory
+        self.makeSaved = makeSaved
+        self.makeNotices = makeNotices
         self.sharedLibraryStore = SharedLibraryStore(directory: directory)
         if let saved = UserDefaults.standard.string(forKey: Self.webClientAddressDefaultsKey),
            let parsed = try? ServerSyncSetupIssue.parseAddress(saved) {
@@ -495,6 +503,8 @@ final class ServerSyncController {
         try privateDirectory.setResourceValues(attributes)
         let launcher = try makeLauncher(accountDirectory)
         let memory = try makeMemory?(accountDirectory)
+        let saved = try makeSaved?(accountDirectory)
+        let notices = try makeNotices?(accountDirectory)
         let metadata = accountDirectory.appendingPathComponent("Metadata", isDirectory: true)
         let clips = try ClipsAdapter(store: store, metadataDirectory: metadata)
         let preferences = try SettingsAdapter(store: settings,
@@ -507,6 +517,12 @@ final class ServerSyncController {
         if let memory {
             adapters.append(try MemoryCollectionAdapter(store: memory, metadataDirectory: metadata))
         }
+        if let saved {
+            adapters.append(try SavedCollectionAdapter(store: saved, metadataDirectory: metadata))
+        }
+        if let notices {
+            adapters.append(try NoticesCollectionAdapter(store: notices, metadataDirectory: metadata))
+        }
         let sharedLibraries = try SharedLibrariesAdapter(store: sharedLibraryStore, metadataDirectory: metadata)
         let coordinator = try SyncAccountCoordinator(
             directory: accountDirectory, sync: YankSync(primitives: AppleSyncPrimitives()), vault: vault,
@@ -514,6 +530,7 @@ final class ServerSyncController {
             deviceKeys: deviceKeys, grants: grants, requestHeaders: requestHeaders
         )
         let runtime = AccountRuntime(coordinator: coordinator, clips: clips, launcher: launcher, memory: memory,
+                                     saved: saved, notices: notices,
                                      reporting: ServerSyncReporting(store: store, clips: clips))
         account = runtime
         return runtime
@@ -640,6 +657,12 @@ final class ServerSyncController {
         ]
         if let memory = account?.memory {
             notifications.append((.yankMemoryLibraryChanged, memory))
+        }
+        if let saved = account?.saved {
+            notifications.append((.yankSavedChanged, saved))
+        }
+        if let notices = account?.notices {
+            notifications.append((.yankNoticesChanged, notices))
         }
         observerTokens = notifications.map { name, object in
             NotificationCenter.default.addObserver(forName: name, object: object, queue: .main) { [weak self] _ in
