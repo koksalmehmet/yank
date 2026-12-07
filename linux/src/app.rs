@@ -12,7 +12,7 @@ use crate::portal::{
 };
 use crate::storage::{ClipItem, SnippetItem, Storage, now_millis};
 use crate::sync::{
-    PairingJoin, SyncError, SyncSession, SyncedDevice,
+    EmailKeys, PairingJoin, SyncError, SyncSession, SyncedDevice,
     crypto::{
         ID_SIZE, PairingHello, PairingOffer, SEED_SIZE, derive_account_keys, encode_recovery_key,
         is_pairing2, normalize_server_address, random_bytes, recovery_handle_matches,
@@ -1204,21 +1204,45 @@ impl AppContext {
         });
     }
 
-    /// The inbox tokens the person made, apart from the two that the email switch makes. Empty when none can be read.
-    pub fn list_other_tokens<F: FnOnce(Vec<InboxToken>) + 'static>(&self, on_done: F) {
+    /// The inbox tokens of the account, or None when they cannot be read.
+    pub fn list_inbox_tokens<F: FnOnce(Option<Vec<InboxToken>>) + 'static>(&self, on_done: F) {
         let Some(session) = self.sync_session.borrow().clone() else {
-            on_done(Vec::new());
+            on_done(None);
             return;
         };
         self.run_background(
-            async move { session.list_other_tokens().await },
+            async move { session.list_inbox_tokens().await },
             move |res| match res {
-                Ok(tokens) => on_done(tokens),
+                Ok(tokens) => on_done(Some(tokens)),
                 Err(err) => {
                     eprintln!("yank: could not read the inbox tokens: {err}");
-                    on_done(Vec::new());
+                    on_done(None);
                 }
             },
+        );
+    }
+
+    /// Turns "Send to Yank by email" on. The keys it returns are shown once and kept nowhere.
+    pub fn turn_on_email<F: FnOnce(Result<EmailKeys, String>) + 'static>(&self, on_done: F) {
+        let Some(session) = self.sync_session.borrow().clone() else {
+            on_done(Err(NOT_CONNECTED_MESSAGE.to_string()));
+            return;
+        };
+        self.run_background(
+            async move { session.turn_on_email().await },
+            move |res| on_done(res.map_err(token_error)),
+        );
+    }
+
+    /// Turns it off: only the tokens the switch made are removed.
+    pub fn turn_off_email<F: FnOnce(Result<(), String>) + 'static>(&self, on_done: F) {
+        let Some(session) = self.sync_session.borrow().clone() else {
+            on_done(Err(NOT_CONNECTED_MESSAGE.to_string()));
+            return;
+        };
+        self.run_background(
+            async move { session.turn_off_email().await },
+            move |res| on_done(res.map_err(token_error)),
         );
     }
 
@@ -1229,7 +1253,7 @@ impl AppContext {
         };
         self.run_background(
             async move { session.revoke_token(&id).await },
-            move |res| on_done(res.map_err(|err| err.to_string())),
+            move |res| on_done(res.map_err(token_error)),
         );
     }
 
@@ -1859,6 +1883,16 @@ impl Drop for RecoveryRequest {
     fn drop(&mut self) {
         self.0.open.fetch_sub(1, Ordering::SeqCst);
         self.0.generation.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+const TOO_MANY_REQUESTS: u16 = 429;
+const TOO_MANY_TOKENS_MESSAGE: &str = "Too many inbox tokens. Revoke one before creating another.";
+
+fn token_error(err: SyncError) -> String {
+    match err {
+        SyncError::Api(crate::sync::client::SyncApiError::Status { status: TOO_MANY_REQUESTS, .. }) => TOO_MANY_TOKENS_MESSAGE.to_string(),
+        other => other.to_string(),
     }
 }
 

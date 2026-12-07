@@ -35,9 +35,10 @@ impl ServerInfo {
     }
 }
 
-const EMAIL_TOKEN_KIND: &str = "email";
-const WEBHOOK_TOKEN_KIND: &str = "webhook";
-const WEBHOOK_TOKEN_NAME: &str = "Webhook";
+pub const EMAIL_TOKEN_KIND: &str = "email";
+pub const EMAIL_TOKEN_NAME: &str = "Email";
+pub const WEBHOOK_TOKEN_KIND: &str = "webhook";
+pub const WEBHOOK_TOKEN_NAME: &str = "Webhook";
 
 /// One named token that lets something send into this account's inbox.
 #[derive(Debug, Clone, Deserialize)]
@@ -50,8 +51,19 @@ pub struct InboxToken {
 impl InboxToken {
     /// The "Send to Yank by email" switch makes and removes its own two tokens. Every other token is the person's.
     pub fn is_other(&self) -> bool {
-        self.kind != EMAIL_TOKEN_KIND && !(self.kind == WEBHOOK_TOKEN_KIND && self.name == WEBHOOK_TOKEN_NAME)
+        !self.is_email_switch_token()
     }
+
+    pub fn is_email_switch_token(&self) -> bool {
+        self.kind == EMAIL_TOKEN_KIND || (self.kind == WEBHOOK_TOKEN_KIND && self.name == WEBHOOK_TOKEN_NAME)
+    }
+}
+
+/// A token as the server shows it once, right after it is made.
+#[derive(Debug, Deserialize)]
+pub struct IssuedInboxToken {
+    pub id: String,
+    pub token: String,
 }
 
 #[derive(Debug, Default, Deserialize)]

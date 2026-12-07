@@ -10,7 +10,7 @@ use crate::storage::now_millis;
 use crate::sync::crypto::{PairingHello, PairingOffer};
 use crate::sync::links::{SyncLink, pairing_link, parse_link, parse_recovery_note, recovery_note};
 use crate::sync::models::InboxToken;
-use crate::sync::now_unix_seconds;
+use crate::sync::{EmailKeys, now_unix_seconds};
 use crate::ui::{
     format_countdown, format_grouped_code, hold_confirm_button, key_cap_group, qr_code_widget,
     trigger_tokens,
@@ -38,6 +38,9 @@ const HELLO_POLL_SECONDS: u64 = 2;
 const JOIN_TYPE_TITLE: &str = "Confirmation";
 const JOIN_COMPARE_TITLE: &str = "Check that it shows the same number";
 const NOT_A_CONNECT_LINK: &str = "That is not an invite link, a pairing link or a saved recovery key.";
+const EMAIL_SWITCH_TITLE: &str = "Send to Yank by email";
+const EMAIL_OFF_TITLE: &str = "Turn off sending by email?";
+const EMAIL_OFF_BODY: &str = "The email address and the webhook address stop working straight away.";
 const REVOKE_TOKEN_BODY: &str = "Whatever uses it stops working straight away.";
 const REMOVE_DEVICE_BODY: &str = "It stops syncing. Your other devices keep working.";
 const REMOVE_MAKES_RECOVERY_KEY: &str = "Yank also makes your recovery key. Save it when it appears.";
@@ -849,59 +852,221 @@ fn platform_label(raw: &str) -> &str {
     }
 }
 
-/// The "Other tokens" list of the Devices page: the inbox tokens that the email switch did not make, each with a
-/// way to revoke it. It shows nothing when there are none. Returns what reads the tokens again.
-fn build_tokens_group(ctx: &AppContext, dialog: &adw::PreferencesDialog, page: &adw::PreferencesPage) -> Rc<dyn Fn()> {
-    let group = adw::PreferencesGroup::builder().title("Other tokens").visible(false).build();
-    page.add(&group);
-    let rows: Rc<RefCell<Vec<adw::ActionRow>>> = Rc::new(RefCell::new(Vec::new()));
-    let ctx = ctx.clone();
-    let dialog = dialog.clone();
-    Rc::new(move || read_other_tokens(&ctx, &dialog, &group, &rows))
+/// What the Devices page shows of the account's inbox tokens: the "Send to Yank by email" switch, and below it the
+/// tokens the switch did not make, each with a way to revoke it. Nothing shows for tokens when there are none.
+#[derive(Clone)]
+struct TokenRows {
+    email_group: adw::PreferencesGroup,
+    switch: adw::SwitchRow,
+    others: adw::PreferencesGroup,
+    rows: Rc<RefCell<Vec<adw::ActionRow>>>,
+    /// Set while the switch is moved by code, so that it does not count as a choice.
+    quiet: Rc<Cell<bool>>,
 }
 
-fn read_other_tokens(
-    ctx: &AppContext,
-    dialog: &adw::PreferencesDialog,
-    group: &adw::PreferencesGroup,
-    rows: &Rc<RefCell<Vec<adw::ActionRow>>>,
-) {
+impl TokenRows {
+    fn set_switch(&self, on: bool) {
+        self.quiet.set(true);
+        self.switch.set_active(on);
+        self.quiet.set(false);
+    }
+}
+
+/// Builds the token rows on the page. Returns what reads the tokens again.
+fn build_tokens_group(ctx: &AppContext, dialog: &adw::PreferencesDialog, page: &adw::PreferencesPage) -> Rc<dyn Fn()> {
+    let switch = adw::SwitchRow::builder().title(EMAIL_SWITCH_TITLE).build();
+    let email_group = adw::PreferencesGroup::builder().visible(false).build();
+    email_group.add(&switch);
+    page.add(&email_group);
+    let others = adw::PreferencesGroup::builder().title("Other tokens").visible(false).build();
+    page.add(&others);
+    let ui = TokenRows {
+        email_group,
+        switch: switch.clone(),
+        others,
+        rows: Rc::new(RefCell::new(Vec::new())),
+        quiet: Rc::new(Cell::new(false)),
+    };
+
+    {
+        let ctx = ctx.clone();
+        let dialog = dialog.clone();
+        let ui = ui.clone();
+        switch.connect_active_notify(move |row| {
+            if ui.quiet.get() {
+                return;
+            }
+            let on = row.is_active();
+            if on {
+                row.set_sensitive(false);
+                let ctx_done = ctx.clone();
+                let dialog_done = dialog.clone();
+                let ui_done = ui.clone();
+                ctx.turn_on_email(move |res| {
+                    match res {
+                        Ok(keys) => show_email_keys_sheet(&dialog_done, &ctx_done, &keys),
+                        Err(err) => {
+                            ui_done.set_switch(false);
+                            dialog_done.add_toast(adw::Toast::new(&err));
+                        }
+                    }
+                    read_inbox_tokens(&ctx_done, &dialog_done, &ui_done);
+                });
+            } else {
+                confirm_email_off(&dialog, &ctx, &ui);
+            }
+        });
+    }
+
+    let ctx = ctx.clone();
+    let dialog = dialog.clone();
+    Rc::new(move || read_inbox_tokens(&ctx, &dialog, &ui))
+}
+
+fn confirm_email_off(dialog: &adw::PreferencesDialog, ctx: &AppContext, ui: &TokenRows) {
+    let alert = adw::AlertDialog::new(Some(EMAIL_OFF_TITLE), Some(EMAIL_OFF_BODY));
+    alert.add_response("cancel", "Cancel");
+    alert.add_response("off", "Turn off");
+    alert.set_response_appearance("off", adw::ResponseAppearance::Destructive);
+    alert.set_default_response(Some("cancel"));
+    alert.set_close_response("cancel");
+    let ctx_c = ctx.clone();
+    let dialog_c = dialog.clone();
+    let ui_c = ui.clone();
+    alert.connect_response(None, move |_dlg, response| {
+        if response != "off" {
+            ui_c.set_switch(true);
+            return;
+        }
+        ui_c.switch.set_sensitive(false);
+        let ctx_done = ctx_c.clone();
+        let dialog_done = dialog_c.clone();
+        let ui_done = ui_c.clone();
+        ctx_c.turn_off_email(move |res| {
+            if let Err(err) = res {
+                dialog_done.add_toast(adw::Toast::new(&err));
+            }
+            read_inbox_tokens(&ctx_done, &dialog_done, &ui_done);
+        });
+    });
+    alert.present(Some(dialog));
+}
+
+fn read_inbox_tokens(ctx: &AppContext, dialog: &adw::PreferencesDialog, ui: &TokenRows) {
     if !ctx.has_active_sync() {
-        group.set_visible(false);
+        ui.email_group.set_visible(false);
+        ui.others.set_visible(false);
         return;
     }
     let ctx_rows = ctx.clone();
     let dialog = dialog.clone();
-    let group = group.clone();
-    let rows = rows.clone();
-    ctx.list_other_tokens(move |tokens| {
-        for row in rows.borrow_mut().drain(..) {
-            group.remove(&row);
+    let ui = ui.clone();
+    ctx.list_inbox_tokens(move |tokens| {
+        ui.switch.set_sensitive(true);
+        let Some(tokens) = tokens else {
+            return;
+        };
+        ui.email_group.set_visible(true);
+        ui.set_switch(tokens.iter().any(InboxToken::is_email_switch_token));
+        for row in ui.rows.borrow_mut().drain(..) {
+            ui.others.remove(&row);
         }
-        group.set_visible(!tokens.is_empty());
-        for token in tokens {
+        let others: Vec<InboxToken> = tokens.into_iter().filter(InboxToken::is_other).collect();
+        ui.others.set_visible(!others.is_empty());
+        for token in others {
             let row = adw::ActionRow::builder().title(&token.name).use_markup(false).build();
             let revoke = gtk4::Button::with_label("Revoke");
             revoke.set_valign(gtk4::Align::Center);
             revoke.update_property(&[gtk4::accessible::Property::Label(&format!("Revoke {}", token.name))]);
             row.add_suffix(&revoke);
-            group.add(&row);
-            rows.borrow_mut().push(row);
+            ui.others.add(&row);
+            ui.rows.borrow_mut().push(row);
             let ctx_revoke = ctx_rows.clone();
             let dialog_revoke = dialog.clone();
-            let group_revoke = group.clone();
-            let rows_revoke = rows.clone();
+            let ui_revoke = ui.clone();
             revoke.connect_clicked(move |_| {
                 let ctx_read = ctx_revoke.clone();
                 let dialog_read = dialog_revoke.clone();
-                let group_read = group_revoke.clone();
-                let rows_read = rows_revoke.clone();
-                let read_again: Rc<dyn Fn()> =
-                    Rc::new(move || read_other_tokens(&ctx_read, &dialog_read, &group_read, &rows_read));
+                let ui_read = ui_revoke.clone();
+                let read_again: Rc<dyn Fn()> = Rc::new(move || read_inbox_tokens(&ctx_read, &dialog_read, &ui_read));
                 confirm_token_revoke(&dialog_revoke, &ctx_revoke, &token, read_again);
             });
         }
     });
+}
+
+/// Shows the keys of the email switch once. They are kept nowhere on this computer.
+fn show_email_keys_sheet(parent: &adw::PreferencesDialog, ctx: &AppContext, keys: &EmailKeys) {
+    let sheet = adw::Dialog::builder()
+        .title(EMAIL_SWITCH_TITLE)
+        .content_width(480)
+        .build();
+    let bx = gtk4::Box::new(gtk4::Orientation::Vertical, 16);
+    bx.set_margin_top(20);
+    bx.set_margin_bottom(20);
+    bx.set_margin_start(24);
+    bx.set_margin_end(24);
+
+    let note = gtk4::Label::new(Some("Shown once. Save these before closing."));
+    note.add_css_class("yank-row-secondary");
+    note.set_xalign(0.0);
+    bx.append(&note);
+    bx.append(&copy_field(ctx, "Email intake URL (POST message/rfc822)", &keys.address));
+    bx.append(&copy_field(ctx, "Email bearer token (YANK_EMAIL_TOKEN)", &keys.email_token));
+    bx.append(&copy_field(ctx, "Webhook send key (YANK_SEND_KEY)", &keys.send_key));
+
+    let done = gtk4::Button::with_label("Done");
+    done.add_css_class("suggested-action");
+    done.add_css_class("yank-primary-btn");
+    done.set_halign(gtk4::Align::End);
+    {
+        let sheet = sheet.clone();
+        done.connect_clicked(move |_| {
+            sheet.close();
+        });
+    }
+    bx.append(&done);
+
+    let wrapper = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    wrapper.append(&adw::HeaderBar::new());
+    wrapper.append(&bx);
+    sheet.set_child(Some(&wrapper));
+    sheet.present(Some(parent));
+}
+
+/// One value on its own line with a button that copies it without leaving it in the clipboard history.
+fn copy_field(ctx: &AppContext, label: &str, value: &str) -> gtk4::Box {
+    let field = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+    let caption = gtk4::Label::new(Some(label));
+    caption.add_css_class("yank-row-secondary");
+    caption.set_xalign(0.0);
+    field.append(&caption);
+
+    let line = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let entry = gtk4::Entry::builder().text(value).editable(false).hexpand(true).build();
+    entry.add_css_class("yank-code-mono");
+    entry.update_property(&[gtk4::accessible::Property::Label(label)]);
+    line.append(&entry);
+    let copy = gtk4::Button::with_label("Copy");
+    copy.update_property(&[gtk4::accessible::Property::Label(&format!("Copy {label}"))]);
+    {
+        let ctx = ctx.clone();
+        let value = value.to_string();
+        copy.connect_clicked(move |btn| {
+            if ctx.clipboard.copy_sensitive_text(&value) {
+                btn.set_label("Copied");
+                let btn_reset = btn.clone();
+                glib::timeout_add_local_once(Duration::from_secs(2), move || {
+                    btn_reset.set_label("Copy");
+                });
+            } else {
+                btn.set_label("Could not copy");
+            }
+        });
+    }
+    line.append(&copy);
+    field.append(&line);
+    field
 }
 
 fn confirm_token_revoke(
