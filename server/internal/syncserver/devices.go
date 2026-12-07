@@ -48,11 +48,11 @@ type approveDeviceRequest struct {
 }
 
 type deviceView struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Kind        string `json:"kind"`
-	CreatedAt   int64  `json:"createdAt"`
-	LastUsedAt  int64  `json:"lastUsedAt"`
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Kind       string `json:"kind"`
+	CreatedAt  int64  `json:"createdAt"`
+	LastUsedAt int64  `json:"lastUsedAt"`
 	// LastSeenAt is the last authenticated request of the device, in seconds, written at most once an hour.
 	LastSeenAt  int64  `json:"lastSeenAt"`
 	Current     bool   `json:"current"`
