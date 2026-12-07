@@ -76,13 +76,14 @@ struct LiveClip: Codable {
     var aiEnrichedAt: ItemTime?
     var modifiedAt: ItemTime
     let deviceOrigin: String
+    let deviceName: String?
     var annotationClocks: Clocks?
     var source: Source?
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
         case type, timestamp, sourceApp, textContent, hasTextFile, hasImageFile, hasRichFile, hasRichContent
         case isPinned, isBookmarked, tags, ocrText, isTruncated, originalSizeBytes, searchIndex
-        case aiTags, aiTitle, aiEnrichedAt, modifiedAt, deviceOrigin, annotationClocks, source
+        case aiTags, aiTitle, aiEnrichedAt, modifiedAt, deviceOrigin, deviceName, annotationClocks, source
     }
 
     static let keys = Set(CodingKeys.allCases.map(\.rawValue))
@@ -129,6 +130,7 @@ struct LiveClip: Codable {
         aiEnrichedAt = try item.aiEnrichedAt.map { date throws(SyncError) in try ItemTime(date) }
         modifiedAt = try ItemTime(item.modifiedAt)
         deviceOrigin = item.deviceOrigin
+        deviceName = item.deviceName
         if let clocks = item.annotationClocks {
             annotationClocks = try Clocks(pinnedAt: ItemTime(clocks.pinnedAt),
                                           bookmarkedAt: ItemTime(clocks.bookmarkedAt),
@@ -164,7 +166,8 @@ struct LiveClip: Codable {
             aiEnrichedAt: aiEnrichedAt?.date, modifiedAt: modifiedAt.date, deviceOrigin: deviceOrigin,
             annotationClocks: annotationClocks.map {
                 AnnotationClocks(pinnedAt: $0.pinnedAt.date, bookmarkedAt: $0.bookmarkedAt.date, tagsAt: $0.tagsAt.date)
-            }
+            },
+            deviceName: deviceName
         )
     }
 
@@ -176,7 +179,8 @@ struct LiveClip: Codable {
             "hasImageFile": .boolean(hasImageFile), "hasRichFile": .boolean(hasRichFile),
             "hasRichContent": .boolean(hasRichContent), "ocrText": ocrText.map(ItemJSON.string) ?? .null,
             "isTruncated": .boolean(isTruncated), "originalSizeBytes": originalSizeBytes.map { .integer(Int64($0)) } ?? .null,
-            "searchIndex": searchIndex.map(ItemJSON.string) ?? .null, "deviceOrigin": .string(deviceOrigin)
+            "searchIndex": searchIndex.map(ItemJSON.string) ?? .null, "deviceOrigin": .string(deviceOrigin),
+            "deviceName": deviceName.map(ItemJSON.string) ?? .null
         ]
         var result = try ["capture": FieldVersion(capture, at: modifiedAt),
                           "timestamp": FieldVersion(timestamp, at: timestamp),
