@@ -31,7 +31,7 @@ struct Pairing2Tests {
         let check = try #require(try sync.openPairingAck([ack.message], request: request, now: 1040))
         #expect(check == ack.check)
         #expect(check.digits.count == 6)
-        #expect(check.digits.allSatisfy(\.isNumber))
+        #expect(check.digits.allSatisfy { $0.isNumber })
 
         let seed = Data(repeating: 0xa5, count: 20)
         let response = try sync.makePairingResponse(seed: seed, approval: ack.approval, now: 1050)

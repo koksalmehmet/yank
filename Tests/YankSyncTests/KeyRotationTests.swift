@@ -38,7 +38,7 @@ struct KeyRotationTests {
         let first = try sync.makeSeed()
         let original = try sync.accountKeys(seed: first)
         let rotated = try sync.accountKeys(seed: first + sync.makeSeed())
-        let id = try SyncRecordID(collection: .account, id: Data(repeating: 1, count: Wire.idSize))
+        let id = try SyncRecordID(collection: .clips, id: Data(repeating: 1, count: Wire.idSize))
         let sealed = try sync.sealRecord(Data("old".utf8), accountID: original.accountID, dataKey: original.dataKey,
                                          collection: id.collection, recordID: id.id)
         let opened = try sync.openRecord(sealed, accountID: rotated.accountID, dataKeys: rotated.dataKeys,

@@ -42,6 +42,7 @@ extension YankSyncSettings {
         } else if let device = state.removingDevice {
             SyncRemoveDeviceSheet(
                 name: device.name, pairAgain: devicesToPairAgain(removing: device),
+                makesRecoveryKey: syncController?.removalMakesRecoveryKey == true,
                 busy: syncController?.isBusy == true,
                 cancel: { state.removingDevice = nil },
                 confirm: { remove(device) }

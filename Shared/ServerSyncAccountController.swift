@@ -936,9 +936,13 @@ extension ServerSyncController {
         return await coordinator.incomingPairing != nil
     }
 
+    /// True on an account whose recovery key is still its account key: removing a device then also makes a separate
+    /// recovery key, which lands in `recoveryKey` for the person to save.
+    var removalMakesRecoveryKey: Bool { serverDevices?.recovery == false }
+
     /// Removes one device and changes the account key; the recovery key stays the same. Returns the names of devices
     /// that must pair again, or nil when it failed. On an account whose recovery key is still its account key it
-    /// fails until `makeNewRecoveryKey` has run.
+    /// first makes a separate recovery key; that key is then in `recoveryKey` until the person confirms it.
     @discardableResult
     func removeDevice(_ id: String) async -> [String]? {
         guard let coordinator = account?.coordinator, case .active = accountStatus else { return nil }
@@ -2423,7 +2427,7 @@ extension ServerSyncController {
         case .keyChainFull:
             "This account’s key has changed as many times as it can. Devices can’t be removed any more."
         case .recoverySetupNeeded:
-            "Set up a separate recovery key first, then remove the device."
+            "Yank couldn’t make your recovery key. Try again."
         case .http(.network), .http(.unreachable):
             "Can’t reach this server. Check the connection."
         default:
