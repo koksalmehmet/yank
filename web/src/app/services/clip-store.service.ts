@@ -66,6 +66,7 @@ const deleteUndoWindowMs = 10_000;
 const inboxTokenNameMaxBytes = 64;
 const inboxCommitAttempts = 3;
 const inboxCommitRetryMs = 250;
+const KEY_WAIT_RETRY_MS = 5000;
 const recordWriteRefusedStatuses: ReadonlySet<number> = new Set([400, 401, 403, 404, 410, 413, 423, 429]);
 
 export interface UnreadableInboxItem {
@@ -1089,7 +1090,21 @@ export class ClipStoreService {
         failures = 0;
         this.syncErrorState.set(null);
         if (page.records.length > 0) {
-          await this.applyRemoteRecords(page.records, active.keys.accountId, active.keys.dataKeys, gen, owner);
+          const unreadable = await this.applyRemoteRecords(
+            page.records,
+            active.keys.accountId,
+            active.keys.dataKeys,
+            gen,
+            owner
+          );
+          // The account has a newer key than this browser holds. Keep the position so these records are read again.
+          if (unreadable && (await this.keyRotation.maintain(true))) {
+            this.syncStatusState.set('error');
+            this.syncErrorState.set('Waiting for the new account key…');
+            await this.delayRetry(KEY_WAIT_RETRY_MS, signal);
+            waitSeconds = 0;
+            continue;
+          }
         }
         if (!this.isCurrent(gen, owner)) {
           break;
@@ -1145,20 +1160,22 @@ export class ClipStoreService {
     }
   }
 
+  /** Applies what it can open. Returns true when a record could not be opened, which may mean its key has not arrived yet. */
   private async applyRemoteRecords(
     records: readonly RemoteRecord[],
     accountId: Uint8Array,
     dataKeys: readonly Uint8Array[],
     gen: number,
     owner: string
-  ): Promise<void> {
+  ): Promise<boolean> {
     const nextClips = new Map(this.clipsMap());
     const nextSaved = new Map(this.savedMap());
     let clipsChanged = false;
     let savedChanged = false;
+    let unreadable = false;
     for (const record of records) {
       if (!this.isCurrent(gen, owner)) {
-        return;
+        return false;
       }
       const isSaved = record.collection === SAVED_TEXT_COLLECTION || record.collection === SAVED_LINK_COLLECTION;
       if (record.collection !== 'clips' && !isSaved) {
@@ -1170,9 +1187,10 @@ export class ClipStoreService {
       }
       const envelope = await this.openRemoteEnvelope(record, accountId, dataKeys);
       if (!this.isCurrent(gen, owner)) {
-        return;
+        return false;
       }
       if (!envelope) {
+        unreadable = true;
         continue;
       }
       if (isSaved) {
@@ -1194,6 +1212,7 @@ export class ClipStoreService {
     if (savedChanged && this.isCurrent(gen, owner)) {
       this.savedMap.set(nextSaved);
     }
+    return unreadable;
   }
 
   private async openRemoteEnvelope(

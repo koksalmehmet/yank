@@ -63,13 +63,16 @@ export class KeyRotationService {
     return supported;
   }
 
-  /** Collects a new key another device sent and makes sure the server holds this browser's wrap key. At most every 15 seconds. */
-  maintain(): Promise<void> {
+  /**
+   * Collects a new key another device sent and makes sure the server holds this browser's wrap key. Unless `force` is
+   * set it runs at most every 15 seconds. Resolves true while the account is at a newer key than this browser holds.
+   */
+  maintain(force = false): Promise<boolean> {
     if (this.running) {
       return this.running;
     }
-    if (Date.now() - this.lastRun < MAINTAIN_INTERVAL_MS) {
-      return Promise.resolve();
+    if (!force && Date.now() - this.lastRun < MAINTAIN_INTERVAL_MS) {
+      return Promise.resolve(false);
     }
     this.lastRun = Date.now();
     this.running = this.maintainNow().finally(() => {
@@ -78,22 +81,25 @@ export class KeyRotationService {
     return this.running;
   }
 
-  private async maintainNow(): Promise<void> {
+  private async maintainNow(): Promise<boolean> {
     const signed = this.signedIn();
     if (!signed || signed.session.scope !== 'account') {
-      return;
+      return false;
     }
     try {
       if (!(await this.supported(signed.headers.serverOrigin))) {
-        return;
+        return false;
       }
       await this.collectWrap(signed);
       const current = this.signedIn();
-      if (current) {
-        await this.registerWrapKey(current);
+      if (!current) {
+        return false;
       }
+      const { list } = await this.registerWrapKey(current);
+      return list.epoch > current.session.keys.epoch;
     } catch (err) {
       console.warn('Could not check for a new account key.', err);
+      return false;
     }
   }
 

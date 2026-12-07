@@ -36,7 +36,6 @@ const EMAIL_TOKEN_LABEL = 'Email bearer token (YANK_EMAIL_TOKEN)';
 const EMAIL_ADDRESS_LABEL = 'Email intake URL (POST message/rfc822)';
 const AGENT_KEY_LABEL = 'Agent send key (YANK_SEND_KEY for yank-send mcp)';
 const WEBHOOK_KEY_LABEL = 'Webhook send key (YANK_SEND_KEY)';
-const RECOVERY_KEY_REMINDER = 'The recovery key changed. Save a new one in one of your Yank apps.';
 const inboxEmailGuideUrl = 'https://github.com/koksalmehmet/yank/blob/main/server/README.md#email-into-the-inbox';
 
 interface CreatedTokenDisplay {
@@ -59,7 +58,6 @@ function removalMessage(name: string, result: RotationResult): string {
   if (!result.passkeyUpdated) {
     parts.push('Your passkey still holds the old key, so add it again.');
   }
-  parts.push(RECOVERY_KEY_REMINDER);
   return parts.join(' ');
 }
 
