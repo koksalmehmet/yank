@@ -8,6 +8,7 @@ import SwiftUI
 struct IOSSyncSettingsPage: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @FocusState private var focusedField: ServerSyncSetupIssue.Field?
 
     let store: ClipStore
@@ -172,15 +173,16 @@ struct IOSSyncSettingsPage: View {
             isPresented: Binding(get: { dialog.makingRecoveryKey }, set: { dialog.makingRecoveryKey = $0 }),
             titleVisibility: .visible
         ) {
-            Button("Make a New Key") { Task { await server?.makeNewRecoveryKey() } }
+            Button("Make new key") { Task { await server?.makeNewRecoveryKey() } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("The old recovery key stops working.")
+            Text("The old one stops working.")
         }
         .transaction { if reduceMotion { $0.disablesAnimations = true } }
         .onAppear(perform: initializeForm)
         .onAppear(perform: refreshAppleDevices)
         .onChange(of: store.syncStatus) { _, _ in refreshAppleDevices() }
+        .onChange(of: scenePhase) { _, phase in if phase == .active { refreshAppleDevices() } }
         .onChange(of: serverRouteReady) { _, ready in
             if ready, let queuedRoute = dialog.queuedRoute { selectRoute(queuedRoute) }
         }
@@ -795,7 +797,7 @@ struct IOSSyncSettingsPage: View {
     private func devicesToPairAgain(removing removed: SyncServerDevice) -> [String] {
         (server?.serverDevices?.devices ?? [])
             .filter { $0.id != removed.id && SyncListedDevice($0, record: nil).needsToPairAgainAfterRemoval }
-            .map { "\($0.name) (old version)" }
+            .map(\.name)
     }
 
     private static func listOrder(_ first: SyncServerDevice, _ second: SyncServerDevice) -> Bool {
