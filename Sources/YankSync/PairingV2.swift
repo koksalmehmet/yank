@@ -72,6 +72,7 @@ extension PairingRequest {
 
 extension YankSync {
     private static let helloFieldCount = 5
+    private static let browserHelloFieldCount = 6
     private static let maxPlatformBytes = 32
     private static let checkDigitCount = 6
     private static let checkModulus: UInt32 = 1_000_000
@@ -84,7 +85,8 @@ extension YankSync {
     func makePairing2Request(code: String, address: SyncServerAddress, now: UInt64, profile: SyncDeviceProfile,
                              thumbprint: Data) throws(SyncError) -> PairingRequest {
         let parsed = try parsePairingCode(code)
-        guard parsed.capability & Self.pairing2Capability != 0 else { throw .invalidCode }
+        guard parsed.capability & Self.pairing2Capability != 0,
+              parsed.capability & Self.browserDirectionCapability == 0 else { throw .invalidCode }
         let platform = Data(profile.platform.rawValue.utf8)
         guard thumbprint.count == Wire.keySize, validDeviceName(profile.name),
               (1...Self.maxPlatformBytes).contains(platform.count) else { throw .invalidPayload }
@@ -101,6 +103,19 @@ extension YankSync {
                                   requestHash: crypto.sha256(message), expires: pairingDeadline(now), address: address,
                                   privateKey: privateKey, publicKey: publicKey, commitment: parsed.commitment, keys: keys,
                                   capability: parsed.capability, mlkemSeed: mlkemSeed, mlkemPublicKey: hybridKey)
+    }
+
+    /// The offer of the existing device that scanned a code a new device shows (`browserDirectionCapability`).
+    /// Its key pair is fresh and its random bytes are not part of the code, which commits to the new device's key.
+    func makeScannerOffer(code: String, address: SyncServerAddress, now: UInt64) throws(SyncError) -> PairingOffer {
+        let parsed = try parsePairingCode(code)
+        guard parsed.capability & Self.browserDirectionCapability != 0 else { throw .invalidCode }
+        let keys = try pairingKeys(parsed.commitment)
+        let privateKey = try crypto.x25519PrivateKey()
+        return try PairingOffer(code: code, pairingID: keys.id, expires: pairingDeadline(now), address: address,
+                                privateKey: privateKey, publicKey: crypto.x25519PublicKey(privateKey: privateKey),
+                                random: crypto.randomBytes(count: Wire.idSize), commitment: parsed.commitment,
+                                keys: keys, capability: parsed.capability)
     }
 
     /// Every authentic request in the mailbox. Messages that were not sealed under this offer's code are skipped.
@@ -170,7 +185,13 @@ extension YankSync {
     private func openPairingHello(_ message: Data, offer: PairingOffer) throws(SyncError) -> PairingHello {
         let aad = try Wire.labeled("pairing-hello", offer.pairingID, offer.address.bytes)
         let plaintext = try openPairingEnvelope(message, key: offer.keys.request, aad: aad)
-        let fields = try Self.readFrame(plaintext, count: Self.helloFieldCount)
+        let fromScannedCode = offer.capability & Self.browserDirectionCapability != 0
+        let fields = try Self.readFrame(plaintext, count: fromScannedCode ? Self.browserHelloFieldCount : Self.helloFieldCount)
+        if fromScannedCode {
+            guard fields[5].count == Wire.idSize,
+                  try pairingCommitment(publicKey: fields[0], random: fields[5], capability: offer.capability)
+                    == offer.commitment else { throw .invalidPayload }
+        }
         let hybridKey = fields[1]
         guard fields[0].count == Wire.keySize, fields[2].count == Wire.keySize,
               hybridKey.isEmpty || (hybridKey.count == PostQuantum.mlkemPublicSize && Self.isHybrid(offer.capability)

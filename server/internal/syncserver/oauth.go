@@ -455,10 +455,22 @@ func (s *Server) authorityToken(w http.ResponseWriter, r *http.Request, fields m
 		return
 	}
 	if !account.deviceApproved(proof.thumb) {
-		account.mu.Unlock()
-		s.challenges.consume(fields["challenge_id"], s.now())
-		fail(w, http.StatusForbidden, "device-not-approved")
-		return
+		admitted, availableAt, err := account.recoverLocked(proof.thumb, fields["name"], fields["kind"], s.now())
+		if err != nil {
+			account.mu.Unlock()
+			if errors.Is(err, errFull) {
+				slowDown(w, time.Minute)
+				return
+			}
+			storeError(w, err)
+			return
+		}
+		if !admitted {
+			account.mu.Unlock()
+			s.challenges.consume(fields["challenge_id"], s.now())
+			respond(w, http.StatusForbidden, devicePendingResponse{Error: "device-pending", AvailableAt: availableAt.Unix()})
+			return
+		}
 	}
 	if account.liveGrantCount(s.now(), proof.thumb) >= maxGrants {
 		account.mu.Unlock()

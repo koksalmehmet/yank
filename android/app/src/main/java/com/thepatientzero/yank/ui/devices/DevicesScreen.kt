@@ -50,6 +50,7 @@ import androidx.compose.ui.window.SecureFlagPolicy
 import com.thepatientzero.yank.capture.ClipboardCapture
 import com.thepatientzero.yank.data.ClipRepository
 import com.thepatientzero.yank.sync.InboxTokenInfo
+import com.thepatientzero.yank.sync.SyncDeviceEntry
 import com.thepatientzero.yank.sync.SyncEngine
 import com.thepatientzero.yank.sync.SyncUiState
 import com.thepatientzero.yank.ui.components.GroupCard
@@ -97,6 +98,7 @@ fun DevicesScreen(
     var showWebAddress by remember { mutableStateOf(false) }
     var showHeaders by remember { mutableStateOf(false) }
     var showRemoveThisPhone by remember { mutableStateOf(false) }
+    var deviceToRemove by remember { mutableStateOf<SyncDeviceEntry?>(null) }
 
     var inboxTokens by remember { mutableStateOf<List<InboxTokenInfo>>(emptyList()) }
     var inboxError by remember { mutableStateOf<String?>(null) }
@@ -138,7 +140,7 @@ fun DevicesScreen(
 
     LaunchedEffect(syncState.connected) {
         if (syncState.connected) {
-            syncEngine.loadPersistedDevices()
+            syncEngine.refreshDevices()
             refreshInboxTokens()
         }
     }
@@ -205,6 +207,7 @@ fun DevicesScreen(
                                 title = device.name,
                                 value = if (device.isCurrentDevice) "This phone" else formatPlatformLabel(device.platform),
                                 divider = index < syncState.devices.lastIndex,
+                                onClick = if (device.canRemove) ({ deviceToRemove = device }) else null,
                             )
                         }
                     } else {
@@ -315,6 +318,41 @@ fun DevicesScreen(
             address = syncState.serverAddress,
             syncEngine = syncEngine,
             onDismiss = { showHeaders = false },
+        )
+    }
+
+    deviceToRemove?.let { device ->
+        AlertDialog(
+            onDismissRequest = { deviceToRemove = null },
+            title = { Text("Remove ${device.name}?") },
+            text = { Text("It stops syncing. Your other devices keep working.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        deviceToRemove = null
+                        scope.launch {
+                            try {
+                                syncEngine.removeDevice(device.idHex)
+                                performYankHaptic(view, YankHaptic.CONFIRM)
+                                showToast("${device.name} removed")
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                Log.w(DEVICES_TAG, "Failed to remove ${device.name}: ${error.message}", error)
+                                performYankHaptic(view, YankHaptic.REJECT)
+                                showToast(error.message ?: "Could not remove ${device.name}", isError = true)
+                            }
+                        }
+                    },
+                ) {
+                    Text("Remove", color = colors.bad)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deviceToRemove = null }) {
+                    Text("Cancel")
+                }
+            },
         )
     }
 

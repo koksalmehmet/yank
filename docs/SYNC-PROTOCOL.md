@@ -88,7 +88,7 @@ authenticates a rotation.
 | A grant or a passkey is revoked | **Partly stopped.** Revoking a grant ends its refresh token and the access tokens issued from it. It does not shut out a device that still knows the seed: that device signs in again with the authority grant. Only changing the account key (section 5) shuts a device out. Revoking a passkey deletes its wrapped seed, ends every grant bound to that passkey, and asks open tabs to wipe the seed. A browser that has already unwrapped the seed can still sign in with the authority grant after that revocation, as any seed holder can, until the account key changes. Revocation cannot take back a seed already unwrapped. An active browser clears its unwrapped seed before any new sign-in attempt after a rejection. Removing server rows cannot retract a seed already extracted by a compromised browser, nor historical ciphertext or backups already copied by a previous key holder. Historical copies already taken remain outside revocation's reach. |
 | The server gives a device a key of its own choosing, or adds a device | **Stopped.** Keys travel only inside a pairing exchange the server cannot read or alter (section 5). |
 | Someone who learned a pairing 2 code posts a request with a copied name, or races the real device | **Stopped.** The guest shows digits only after an ack that proves the host key the code names, and only for its own request. The host acts on the request the person picks and sends the seed only after the person confirms matching digits. An attacker cannot compute the digits of a request it did not make for the guest. A wrong pick ends with digits on one screen and none on the other, and the person cancels. |
-| A removed device signs in again with the seed and a key of its own | **Stopped once the account is gated** (section 5, removing one device). It can still read what it copied before its removal; the key change ends that. |
+| A removed device signs in again with the seed and a key of its own | **Delayed and visible.** On a gated account the sign-in becomes a pending device that every approved device sees and can deny for 24 hours. It can still read what it copied before its removal, and it can ask again after a denial; only the key change ends that (section 5, removing one device). |
 | The server changes a record, or moves it to another id, collection or account | **Stopped.** These are authenticated with the record. |
 | The server replaces part of a file | **Stopped.** The record holds a hash of the whole file, checked before the file is shown. |
 | The server replays an older copy of a record | **Harmless** to a device that holds the newer state: merging is per field by change time, and an old copy changes nothing. Deleted items stay deleted because the deletion is kept for good. |
@@ -262,6 +262,20 @@ or, for the request key, messages that each carry a new random nonce.
    host starts again with a new code.
 6. The guest opens the seed and joins as in step 6 of the steps above. The exchange ends as before.
 
+**Direction 2: the new device shows the code.** A browser has no camera of its own to use here, and an existing
+device usually does. Capability bit 0x04 (always set with 0x02) makes the new device the maker of the code:
+it makes the one-time key pair and the 16 random bytes and shows `<server address>/pair#<code>`, where the code
+commits to *its* key. It posts a hello (the five fields above plus its 16 random bytes `r` as a sixth) to
+`POST /v1/pairing/request`. The existing device scans the link, derives the pairing id and request keys from the
+code, makes its own one-time key pair, and opens only a hello whose key and `r` match the code's commitment, so
+a person who learned the code cannot post a stand-in. The rest follows: the existing device posts the ack
+(its key, its own 16 random bytes and the MAC) and shows the digits, the new device checks the MAC and shows
+the same digits, and the person confirms on the existing device, which approves the thumbprint and posts the
+seed to the new device's key. The code names the new device's key, but nothing names the existing device's key,
+so the six digits are what authenticate it: a device that is not the scanner computes other digits.
+The new device checks nothing against the commitment in the ack or the seed; it accepts the seed only from
+the key of the ack it showed digits for.
+
 A mailbox keeps up to two responses (ack, seed) and up to four requests. With six digits the only
 attack that lasts is a live one against the person's comparison: guessing 6 digits has a one in a
 million chance for each pairing, and the code, the ack and the confirmation make a pairing end after one try.
@@ -387,25 +401,38 @@ added afterwards get keys it cannot.
 
 ### Removing one device
 
-When an account is gated, a device that signs in with the recovery key and a key of its own is
-refused like any other unapproved device, and a person who lost every device cannot sign in
-again. The operator stops the server and removes `"gated"` from the account's `account.json` to let the
-recovery key work again. A client warns before the first removal, and offers the key change for
-the case where the person has no device left to approve a new one. A device paired with a typed code (pairing 1)
-cannot be approved, because that exchange carries no thumbprint, so a gated account admits only pairing 2.
-
 An account on a server can ask that a device key be approved before it may sign in. `POST /v1/devices/gate`
-turns this on and approves every key that holds a live grant, so no signed-in device is shut out. After
-that, `POST /v1/oauth/token` with the authority proof of a key that no device approved answers 403
-`device-not-approved`, and the grant is not issued. Pairing 2 approves the guest's thumbprint before the seed is sent.
+turns this on and approves every key that holds a live grant, so no signed-in device is shut out. Pairing 2
+approves the guest's thumbprint (`POST /v1/devices/approve`) before the seed is sent.
 `DELETE /v1/devices/{id}` ends one device: it gates the account, then deletes that device's grants and
 tokens, its passkey and its approval, and revokes its OIDC thumbprint. Every other device keeps its key
 and its grant and is not asked to pair again. A device cannot remove itself: 409 `current-device`.
 
-This stops a removed device from getting back in with a key of its own, but a removed device still
-holds the seed and can read what it already copied. For a lost or stolen device, the remove flow also
-offers the key change above. Then the other devices pair again, and the removed device has nothing
-that opens the new account. A client calls the key change after the removal.
+Removal alone does not keep out a removed device that still holds the seed: it can ask to come back, which
+the paragraphs below make visible and vetoable, and it can read what it already copied. For a lost or
+stolen device, the remove flow also offers the key change above. Then the other devices pair again, and the
+removed device has nothing that opens the new account. A client calls the key change after the removal.
+
+A person who lost every device must still get back in, and a removed device that still holds the seed must
+not. The server cannot tell them apart, because both prove the seed in the same way. So a sign-in with the
+account's authority proof from a key that no device approved is not refused outright: the server records it
+as a **pending device** and answers 403 `device-pending` with `{"error":"device-pending","availableAt":seconds}`.
+The proof is the one every sign-in uses, with its fresh server challenge, which the answer consumes, so a
+recorded request cannot be replayed. No second key is needed: the authority key already comes from the seed
+by HKDF with its own label, and the server already holds only its public part. After 24 hours
+(`deviceRecoveryDelay`) the same sign-in is admitted and the key becomes an approved device.
+
+Until then, `GET /v1/devices` lists the pending device with `"pending":true` and `"availableAt"`. Any approved
+device can admit it at once with `POST /v1/devices/{id}/approve`, or deny it with `DELETE /v1/devices/{id}`,
+which deletes the pending entry. A client tells the person while the delay runs and offers both. A removed device
+that signs in again with the seed therefore shows up on every other device for a day; if the person denies
+it, it can ask again, and the key change below is what ends that. A device paired with a typed code (pairing 1)
+cannot be approved, because that exchange carries no thumbprint, so a device that adds one to a gated account
+refuses (`newDeviceNeedsUpdate`) and tells the person to update the app on the new device.
+
+`POST /v1/devices/approve` also takes an optional `"requestHash"`, the SHA-256 of the pairing request
+(unpadded base64url). `GET /v1/devices` returns it as `"requestHash"`. The device's entry in the encrypted device list holds
+the same hash, which is how a client joins the two lists; an entry that no server device matches is not shown.
 
 ### Invite links
 
@@ -1378,7 +1405,7 @@ An error is a JSON object `{"error": "<code>"}` with a matching status.
 | 400 `use_dpop_nonce` | that request has no fresh server nonce; the answer carries `DPoP-Nonce` |
 | 401 `unauthorized` | a revoked, unknown or expired access token, or a wrong inbox token (these are not told apart). A moved account's ended grant answers 410 before this. A DPoP resource rejection of the access token also sends `WWW-Authenticate: DPoP error="invalid_token", algs="ES256"` |
 | 401 `invalid_dpop_proof` | the DPoP proof on a resource request is missing or not valid. The answer sends `WWW-Authenticate: DPoP error="invalid_dpop_proof", algs="ES256"` |
-| 403 `device-not-approved` | the account is gated and no device approved this device's DPoP key |
+| 403 `device-pending` | the account is gated and this device's DPoP key waits to be admitted; the body has `availableAt` |
 | 409 `current-device` | `DELETE /v1/devices/{id}` names the device that asked |
 | 403 `forbidden` | missing or wrong enrolment token, a scope or browser grant the route does not allow, a successor that is not linked or has no grant for this key, a freeze that is not live, names another successor or has another thumbprint |
 | 404 `not-found` | no such record, file, inbox item or share, or no inbox key when an item arrives |
@@ -1539,7 +1566,12 @@ the nonce limit carries `Retry-After` and no `DPoP-Nonce`; every other answer ca
 - `POST /v1/devices/approve` (scope `account`, browser or app) with `{"thumbprint":base64url of 32 bytes,"name","kind":"app"|"browser"}`
   answers 204. `POST /v1/devices/gate` answers 204. `DELETE /v1/devices/{id}` answers 204, 404 `not-found`
   or 409 `current-device`.
-- 403 `device-not-approved` answers `POST /v1/oauth/token` for a key the account's devices did not approve.
+- `POST /v1/devices/{id}/approve` (scope `account`, browser or app) admits a pending device at once and answers
+  204, or 404 `not-found`. `DELETE /v1/devices/{id}` on a pending id denies it.
+- `GET /v1/devices` entries also carry `"pending":true` with `"availableAt"` for a pending device, and `"requestHash"`
+  when `POST /v1/devices/approve` named one (`"requestHash"` in its body: unpadded base64url of 32 bytes).
+- 403 `device-pending` with `{"error":"device-pending","availableAt":seconds}` answers `POST /v1/oauth/token` for a
+  valid authority proof from a key that no device approved on a gated account. The challenge is consumed.
 - The hash of a request, where section 5 uses one, is the SHA-256 of the decoded `message` bytes.
 - Everything under a pairing id is deleted ten minutes after its first message.
 
@@ -1969,7 +2001,7 @@ ciphertext, and the new device that sent an ML-KEM key does not open it.
 **Pairing 2.** Capability bit 0x02 is set in the code. Every label below starts with `yank-sync/1/`.
 
 ```
-hello plaintext = F(pkG, mlkemG, thumb, platform, name)        pkG 32 bytes, mlkemG 0 or 1184 bytes, thumb 32 bytes,
+hello plaintext = F(pkG, mlkemG, thumb, platform, name [, r])  r (16 bytes) only in direction 2; pkG 32 bytes, mlkemG 0 or 1184 bytes, thumb 32 bytes,
                                                               platform and name UTF-8, 1 to 32 and 1 to 64 bytes
 hello           = 0x01 ‖ nonce ‖ GCM(request key, nonce, hello plaintext, F("yank-sync/1/pairing-hello", pairing id, server address))
 requestHash h   = SHA-256(hello)

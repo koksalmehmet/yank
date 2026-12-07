@@ -98,6 +98,7 @@ import com.thepatientzero.yank.capture.ClipboardCapture
 import com.thepatientzero.yank.data.ClipEntity
 import com.thepatientzero.yank.data.ClipKind
 import com.thepatientzero.yank.data.ClipRepository
+import com.thepatientzero.yank.data.QuicklinkEntity
 import com.thepatientzero.yank.data.SnippetEntity
 import com.thepatientzero.yank.data.SnippetExpansion
 import com.thepatientzero.yank.data.SnippetTemplate
@@ -193,6 +194,7 @@ class YankInputMethodService :
                 val settings by app.settingsStore.settings.collectAsState()
                 val clips by app.clipRepository.observeLiveClips().collectAsState(initial = emptyList())
                 val snippets by app.clipRepository.observeLiveSnippets().collectAsState(initial = emptyList())
+                val quicklinks by app.clipRepository.observeLiveQuicklinks().collectAsState(initial = emptyList())
                 val lockFlow by app.appLockManager.isLocked.collectAsState()
                 val pasteAuthorized by app.appLockManager.keyboardPasteAuthorized.collectAsState()
                 val keyboardLocked = settings.appLockEnabled &&
@@ -204,6 +206,7 @@ class YankInputMethodService :
                         isLocked = keyboardLocked,
                         clips = if (keyboardLocked) emptyList() else clips,
                         snippets = if (keyboardLocked) emptyList() else snippets,
+                        quicklinks = if (keyboardLocked) emptyList() else quicklinks,
                         repository = app.clipRepository,
                         onOpenYankToUnlock = { openYankToUnlock() },
                         deviceName = app.clipRepository.deviceName,
@@ -229,7 +232,7 @@ class YankInputMethodService :
                                 }
                             }
                         },
-                        onInsertSnippet = { snippet, onResult ->
+                        onInsertSaved = { template, onResult ->
                             if (app.appLockManager.isKeyboardLocked()) return@YankKeyboardContent
                             val lockGen = app.appLockManager.currentLockGeneration()
                             val editorGen = editorSessionGeneration
@@ -238,7 +241,6 @@ class YankInputMethodService :
                             val expectedFieldId = currentInputEditorInfo?.fieldId
                             pendingInsertJob?.cancel()
                             pendingInsertJob = serviceScope.launch {
-                                val template = SnippetTemplate(snippet.text)
                                 val clipboardValue = if (template.usesClipboard) {
                                     when (val resolved = resolveClipboardForSnippet()) {
                                         is SnippetClipboardResult.Available -> resolved.text
@@ -521,6 +523,11 @@ private sealed interface KeyboardItem {
         override val key: String = "snippet_${snippet.id}"
         override val title: String = snippet.name.ifBlank { snippet.text.lineSequence().firstOrNull().orEmpty() }
     }
+
+    data class Link(val link: QuicklinkEntity) : KeyboardItem {
+        override val key: String = "link_${link.id}"
+        override val title: String = link.name.ifBlank { link.address }
+    }
 }
 
 @Composable
@@ -528,11 +535,12 @@ private fun YankKeyboardContent(
     isLocked: Boolean,
     clips: List<ClipEntity>,
     snippets: List<SnippetEntity>,
+    quicklinks: List<QuicklinkEntity>,
     repository: ClipRepository,
     deviceName: String,
     onOpenYankToUnlock: () -> Unit,
     onInsertClip: (ClipEntity, (Boolean, String?) -> Unit) -> Unit,
-    onInsertSnippet: (SnippetEntity, (Boolean, String?) -> Unit) -> Unit,
+    onInsertSaved: (SnippetTemplate, (Boolean, String?) -> Unit) -> Unit,
     onSwitchKeyboard: () -> Unit,
     onDelete: () -> Unit,
     onEnter: () -> Unit,
@@ -577,10 +585,11 @@ private fun YankKeyboardContent(
         clips.filter { it.type == ClipRepository.TYPE_TEXT && !it.textContent.isNullOrBlank() }
     }
     val recentItems = remember(textClips) { textClips.map<ClipEntity, KeyboardItem> { KeyboardItem.Clip(it) } }
-    val savedItems = remember(textClips, snippets) {
+    val savedItems = remember(textClips, snippets, quicklinks) {
         val fromSnippets: List<KeyboardItem> = snippets.map { KeyboardItem.Snippet(it) }
+        val fromLinks: List<KeyboardItem> = quicklinks.map { KeyboardItem.Link(it) }
         val fromClips: List<KeyboardItem> = textClips.filter { it.isPinned }.map { KeyboardItem.Clip(it) }
-        (fromSnippets + fromClips).sortedBy { it.title.lowercase() }
+        (fromSnippets + fromLinks + fromClips).sortedBy { it.title.lowercase() }
     }
     val items = if (tab == SAVED_TAB) savedItems else recentItems
 
@@ -666,12 +675,13 @@ private fun YankKeyboardContent(
                                 is KeyboardItem.Clip ->
                                     if (tab == SAVED_TAB) "" else ClipRepository.metaFor(item.clip, deviceName)
                                 is KeyboardItem.Snippet -> snippetKeywordLabel(item.snippet.keyword).orEmpty()
+                                is KeyboardItem.Link -> snippetKeywordLabel(item.link.keyword).orEmpty()
                             }
                             KeyboardRow(
                                 title = item.title,
                                 titleMono = isCode,
                                 trailing = trailing,
-                                trailingMono = item is KeyboardItem.Snippet,
+                                trailingMono = item !is KeyboardItem.Clip,
                                 flashed = flashedKey == item.key,
                                 showDivider = index < items.lastIndex,
                                 onClick = {
@@ -685,7 +695,9 @@ private fun YankKeyboardContent(
                                     }
                                     when (item) {
                                         is KeyboardItem.Clip -> onInsertClip(item.clip, report)
-                                        is KeyboardItem.Snippet -> onInsertSnippet(item.snippet, report)
+                                        is KeyboardItem.Snippet -> onInsertSaved(SnippetTemplate(item.snippet.text), report)
+                                        is KeyboardItem.Link ->
+                                            onInsertSaved(SnippetTemplate(item.link.address, encodeQuery = true), report)
                                     }
                                 },
                             )

@@ -67,19 +67,23 @@ extension SyncAccountCoordinator {
         do {
             let access = try await activeAccess()
             try await requireWritable(access)
-            try prepareForPairing()
-            let now = clock()
-            let offer = try sync.makePairingOffer(address: access.client.address, now: now,
-                                                pairing2: pairing2)
-            guard await access.state.pairingCodeDeadline(offer.pairingID) ?? 0 <= now else {
-                throw SyncAccountError.pairingAlreadyUsed
-            }
-            try save {
-                $0.pairing = .init(id: offer.pairingID, expires: offer.expires)
-                $0.completedOfferDeviceID = nil
-            }
-            outgoingPairing = OutgoingSyncPairing(offer: offer)
+            let offer = try sync.makePairingOffer(address: access.client.address, now: clock(), pairing2: pairing2)
+            try await beginOutgoing(offer, access: access)
             return SyncPairingCodePresentation(address: offer.address, code: offer.code, expires: offer.expires)
+        } catch { throw .wrap(error) }
+    }
+
+    /// Pairing 2, other direction: this device scanned the link a new device (a browser) shows. Continue with
+    /// `pendingPairingRequests`, `acceptPairingRequest` and `confirmPairingCheck`.
+    public func startApprovingScannedDevice(_ link: SyncPairingLink) async throws(SyncAccountError) {
+        try begin()
+        defer { end() }
+        do {
+            let access = try await activeAccess()
+            try await requireWritable(access)
+            guard link.address == access.client.address else { throw SyncAccountError.crypto(.invalidAddress) }
+            let offer = try sync.makeScannerOffer(code: link.code, address: link.address, now: clock())
+            try await beginOutgoing(offer, access: access)
         } catch { throw .wrap(error) }
     }
 
@@ -110,6 +114,7 @@ extension SyncAccountCoordinator {
             guard pairing.approval == nil else { throw SyncAccountError.pairingAlreadyUsed }
             let access = try await activeAccess()
             try await requireWritable(access)
+            guard try await !access.client.listDevices(access.keys).gated else { throw SyncAccountError.newDeviceNeedsUpdate }
             let messages = try await access.client.fetchPairing(.request, id: pairing.offer.pairingID)
             try checkPairingDeadline(pairing.offer.expires)
             let approval = try sync.approvePairingRequest(messages, confirmation: confirmation, offer: pairing.offer,
@@ -124,6 +129,18 @@ extension SyncAccountCoordinator {
             outgoingPairing = pairing
             return try await sendAndWatch(pairing, access: access)
         } catch { throw .wrap(error) }
+    }
+
+    private func beginOutgoing(_ offer: PairingOffer, access: SyncAccountAccess) async throws {
+        try prepareForPairing()
+        guard await access.state.pairingCodeDeadline(offer.pairingID) ?? 0 <= clock() else {
+            throw SyncAccountError.pairingAlreadyUsed
+        }
+        try save {
+            $0.pairing = .init(id: offer.pairingID, expires: offer.expires)
+            $0.completedOfferDeviceID = nil
+        }
+        outgoingPairing = OutgoingSyncPairing(offer: offer)
     }
 
     /// Pairing 2: the devices that asked to join through the current code.
@@ -174,7 +191,8 @@ extension SyncAccountCoordinator {
             try await requireWritable(access)
             let kind: SyncDeviceKind = chosen.hello.platform == .web ? .browser : .app
             try await access.client.approveDevice(access.keys, thumbprint: chosen.hello.thumbprint,
-                                                  name: chosen.hello.name, kind: kind)
+                                                  name: chosen.hello.name, kind: kind,
+                                                  requestHash: chosen.hello.requestHash)
             let response = try sync.makePairingResponse(seed: access.seed, approval: chosen.approval, now: clock())
             guard try await access.state.claimPairingCode(pairing.offer.pairingID,
                                                          deadline: pairing.offer.expires, now: clock()) else {
