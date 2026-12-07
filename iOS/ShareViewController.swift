@@ -199,6 +199,11 @@ final class ShareViewController: UIViewController {
         var removalFailed = false
         for entry in entries {
             do {
+                // Once the app has imported the clip it is in history, and removing the queued file undoes nothing.
+                guard try !inbox.isProcessed(entry.id) else {
+                    removalFailed = true
+                    continue
+                }
                 try inbox.remove(entry)
             } catch {
                 Self.logFailure("Undoing a share", error)
