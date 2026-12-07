@@ -741,7 +741,11 @@ internal sealed partial class Host
                 AllowSleep();
                 break;
             default:
-                ShowHud("That command is not available.", undo: false);
+                if (!TryRunLayout(commandId))
+                {
+                    ShowHud("That command is not available.", undo: false);
+                }
+
                 break;
         }
     }

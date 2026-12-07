@@ -10,6 +10,7 @@ public static class CommandCatalog
     public const string SettingsId = "settings";
     public const string PauseId = "pauseCapture";
     public const string SequenceId = "pasteSequence";
+    public const string RestoreWindowId = "restoreWindow";
 
     private static readonly YankCommand[] All =
     [
@@ -27,6 +28,23 @@ public static class CommandCatalog
         new("awakeThreeHours", "Keep awake for 3 hours", ["awake", "sleep", "caffeinate"], ""),
         new("awakeUntilOff", "Keep awake until turned off", ["awake", "sleep", "caffeinate"], ""),
         new("allowSleep", "Allow sleep", ["awake", "sleep"], ""),
+        new("leftHalf", "Left half", ["window", "snap", "layout", "left", "half"], ""),
+        new("rightHalf", "Right half", ["window", "snap", "layout", "right", "half"], ""),
+        new("topHalf", "Top half", ["window", "snap", "layout", "top", "half"], ""),
+        new("bottomHalf", "Bottom half", ["window", "snap", "layout", "bottom", "half"], ""),
+        new("topLeft", "Top left", ["window", "snap", "layout", "quarter", "corner"], ""),
+        new("topRight", "Top right", ["window", "snap", "layout", "quarter", "corner"], ""),
+        new("bottomLeft", "Bottom left", ["window", "snap", "layout", "quarter", "corner"], ""),
+        new("bottomRight", "Bottom right", ["window", "snap", "layout", "quarter", "corner"], ""),
+        new("leftThird", "Left third", ["window", "snap", "layout", "third"], ""),
+        new("centerThird", "Center third", ["window", "snap", "layout", "third", "centre"], ""),
+        new("rightThird", "Right third", ["window", "snap", "layout", "third"], ""),
+        new("leftTwoThirds", "Left two thirds", ["window", "snap", "layout", "third"], ""),
+        new("rightTwoThirds", "Right two thirds", ["window", "snap", "layout", "third"], ""),
+        new("maximize", "Maximize", ["window", "snap", "layout", "full", "maximise"], ""),
+        new("center", "Center", ["window", "snap", "layout", "middle", "centre"], ""),
+        new("nextDisplay", "Next display", ["window", "layout", "monitor", "screen", "move"], ""),
+        new(RestoreWindowId, "Restore window", ["window", "layout", "undo", "back"], ""),
     ];
 
     public static IReadOnlyList<YankCommand> Searchable => All;
