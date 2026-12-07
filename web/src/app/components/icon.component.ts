@@ -15,7 +15,14 @@ export type IconName =
   | 'laptop'
   | 'phone'
   | 'desktop'
-  | 'browser';
+  | 'browser'
+  | 'file'
+  | 'people'
+  | 'mic'
+  | 'play'
+  | 'pause'
+  | 'stop'
+  | 'alert';
 
 const DEFAULT_ICON_SIZE = 16;
 
@@ -82,6 +89,32 @@ const DEFAULT_ICON_SIZE = 16;
         @case ('browser') {
           <rect x="3.5" y="4.5" width="17" height="15" rx="2" />
           <path d="M3.5 9h17" />
+        }
+        @case ('file') {
+          <path d="M7 3.5h6.5L18 8v11.5a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1v-15a1 1 0 0 1 1-1Z" />
+          <path d="M13.5 3.5V8H18" />
+        }
+        @case ('people') {
+          <circle cx="9" cy="9" r="3" />
+          <path d="M3.5 19c.6-3 2.8-4.5 5.5-4.5s4.9 1.5 5.5 4.5" />
+          <path d="M16 6.5a3 3 0 0 1 0 5.5M17.5 14.7c1.6.6 2.7 2 3 4.3" />
+        }
+        @case ('mic') {
+          <rect x="9" y="3.5" width="6" height="11" rx="3" />
+          <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v2.5" />
+        }
+        @case ('play') {
+          <path d="M8 5.5v13l10-6.5-10-6.5Z" />
+        }
+        @case ('pause') {
+          <path d="M9 5.5v13M15 5.5v13" />
+        }
+        @case ('stop') {
+          <rect x="6.5" y="6.5" width="11" height="11" rx="2" />
+        }
+        @case ('alert') {
+          <path d="M12 4.5 3.5 19h17L12 4.5Z" />
+          <path d="M12 10v4M12 16.8v.2" />
         }
       }
     </svg>

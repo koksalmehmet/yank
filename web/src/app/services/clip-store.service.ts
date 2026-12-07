@@ -44,7 +44,12 @@ import {
 } from '../models/sync.models';
 import { ActiveSession, AuthService } from './auth.service';
 import { KeyRotationService } from './key-rotation.service';
+import { NoticesService } from './notices.service';
+import { CollectionSink, SinkRecord } from './record-writer.service';
+import { BROWSER_PAGE_TEXT_ATTACHMENT } from '../models/saved.models';
+import { SavedFormError, SavedRecordsService } from './saved-records.service';
 import { ServerConfigService } from './server-config.service';
+import { SettingsSyncService } from './settings-sync.service';
 import { AccountAuth, ApiError, DetachedAccountAuth, SyncApiService } from './sync-api.service';
 
 export interface LoadedImageFile {
@@ -126,8 +131,7 @@ function isInboxTokenName(name: string): boolean {
   return true;
 }
 
-/** Something the person must fix in the Save form; its message is meant to be shown as it is. */
-export class SavedFormError extends Error {}
+export { SavedFormError };
 
 interface PlannedInboxClip {
   readonly idHex: string;
@@ -142,6 +146,11 @@ export class ClipStoreService {
   private readonly auth = inject(AuthService);
   private readonly keyRotation = inject(KeyRotationService);
   private readonly serverConfig = inject(ServerConfigService);
+  /** Stores for the collections beside clips, snippets and quicklinks, by collection name. */
+  private readonly savedRecords = inject(SavedRecordsService);
+  private readonly sinks: ReadonlyMap<string, CollectionSink> = new Map(
+    [this.savedRecords, inject(NoticesService), inject(SettingsSyncService)].map((sink) => [sink.collection, sink])
+  );
 
   private readonly clipsMap = signal<Map<string, ClipEntry>>(new Map());
   private readonly savedMap = signal<Map<string, SavedEntry>>(new Map());
@@ -296,6 +305,9 @@ export class ClipStoreService {
     this.deleteErrorState.set(null);
     this.bookmark = 0;
     this.inboxCount = null;
+    for (const sink of this.sinks.values()) {
+      sink.reset();
+    }
     this.pendingInboxCommits.clear();
     this.unreadableInboxState.set([]);
     this.inboxWaitingOnAnotherDeviceState.set(false);
@@ -1180,12 +1192,31 @@ export class ClipStoreService {
   ): Promise<boolean> {
     const nextClips = new Map(this.clipsMap());
     const nextSaved = new Map(this.savedMap());
+    const sinkBatches = new Map<CollectionSink, SinkRecord[]>();
     let clipsChanged = false;
     let savedChanged = false;
     let unreadable = false;
     for (const record of records) {
       if (!this.isCurrent(gen, owner)) {
         return false;
+      }
+      const sink = this.sinks.get(record.collection);
+      if (sink) {
+        if (!sink.wantsRecord(record.id, record.position)) {
+          continue;
+        }
+        const opened = await this.openRemoteEnvelope(record, accountId, dataKeys);
+        if (!this.isCurrent(gen, owner)) {
+          return false;
+        }
+        if (!opened) {
+          unreadable = true;
+          continue;
+        }
+        const batch = sinkBatches.get(sink) ?? [];
+        batch.push({ id: record.id, position: record.position, envelope: opened });
+        sinkBatches.set(sink, batch);
+        continue;
       }
       const isSaved = record.collection === SAVED_TEXT_COLLECTION || record.collection === SAVED_LINK_COLLECTION;
       if (record.collection !== 'clips' && !isSaved) {
@@ -1221,6 +1252,11 @@ export class ClipStoreService {
     }
     if (savedChanged && this.isCurrent(gen, owner)) {
       this.savedMap.set(nextSaved);
+    }
+    if (this.isCurrent(gen, owner)) {
+      for (const [sink, batch] of sinkBatches) {
+        sink.apply(batch);
+      }
     }
     return unreadable;
   }
@@ -1482,6 +1518,9 @@ export class ClipStoreService {
     }
     const attribution = this.inboxAttribution(item, opened);
     const kind = attribution.kind;
+    if (opened.save !== undefined) {
+      return this.importSaved(item, opened, opened.save);
+    }
     const label = this.inboxSourceLabel(kind, attribution.source, opened.sender);
     const when = opened.receivedAt * millisPerSecond;
     const plans: PlannedInboxClip[] = [];
@@ -1555,6 +1594,33 @@ export class ClipStoreService {
     }
     if (waitingOnWrite) {
       return 'retry';
+    }
+    return 'imported';
+  }
+
+  /** An item sealed with a save marker goes to Saved, not to the clips: a page with its readable text, or a note. */
+  private async importSaved(item: InboxListItem, opened: OpenedInboxItem, save: 'page' | 'note'): Promise<InboxImportOutcome> {
+    if (opened.text.trim().length === 0) {
+      console.warn('Inbox item has nothing to save.', item.id);
+      return 'unreadable';
+    }
+    let pageText: string | null = null;
+    const attachment = opened.attachments.find((entry) => entry.name === BROWSER_PAGE_TEXT_ATTACHMENT);
+    if (attachment) {
+      try {
+        pageText = this.utf8Text(base64UrlDecode(attachment.data));
+      } catch (err) {
+        console.warn('Could not read the page text of an inbox item.', item.id, err);
+      }
+    }
+    try {
+      await this.savedRecords.importSaved(item.id, save, opened.text, opened.title, pageText);
+    } catch (err) {
+      if (err instanceof SavedFormError) {
+        console.warn('Could not save an item from the browser.', item.id, err);
+        return 'unreadable';
+      }
+      throw err;
     }
     return 'imported';
   }

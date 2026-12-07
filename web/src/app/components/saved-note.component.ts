@@ -1,0 +1,170 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
+import { Component, ElementRef, ViewEncapsulation, computed, effect, inject, input, output, signal, untracked, viewChild } from '@angular/core';
+import { SavedNote } from '../models/saved.models';
+import { ClipboardService } from '../services/clipboard.service';
+import { SavedFormError, SavedRecordsService } from '../services/saved-records.service';
+import { SpeechInputService } from '../services/speech-input.service';
+import { writeFailureMessage } from '../services/sync-http';
+import { IconComponent } from './icon.component';
+import { SavedAiComponent } from './saved-ai.component';
+import { SavedMoreComponent } from './saved-more.component';
+
+const COPIED_LABEL_MS = 1500;
+
+/** A note: plain text in the pane, saved as a Saved item. With no `note` it is a new one that is saved on its first Save. */
+@Component({
+  selector: 'yank-saved-note',
+  standalone: true,
+  imports: [IconComponent, SavedAiComponent, SavedMoreComponent],
+  encapsulation: ViewEncapsulation.None,
+  template: `
+    <div class="preview-head">
+      <p class="preview-source">{{ sourceLine() }}</p>
+      <h2 tabindex="-1">{{ title() }}</h2>
+      <div class="actions">
+        <button type="button" class="btn primary" [disabled]="!dirty() || busy()" (click)="save()">
+          {{ busy() ? 'Saving…' : 'Save' }}
+        </button>
+        <button type="button" class="btn" [disabled]="draft().length === 0" (click)="copy()">
+          {{ copied() ? 'Copied' : 'Copy' }}
+        </button>
+        @if (speech.available()) {
+          <button
+            type="button"
+            class="btn"
+            [attr.aria-pressed]="speech.state() === 'listening'"
+            [disabled]="speech.state() === 'writing'"
+            (click)="toggleDictation()">
+            <yank-icon [name]="speech.state() === 'listening' ? 'stop' : 'mic'" />
+            {{ speech.state() === 'listening' ? 'Stop' : speech.state() === 'writing' ? 'Writing…' : 'Dictate' }}
+          </button>
+        }
+        @if (note(); as current) {
+          <yank-saved-ai [entry]="current" [loadText]="loadText" />
+          <yank-saved-more [entry]="current" (removed)="removed.emit()" />
+        }
+      </div>
+    </div>
+
+    @if (error() ?? speech.error(); as message) {
+      <p class="error-text" role="alert">{{ message }}</p>
+    }
+
+    <div class="note-editor">
+      <textarea
+        #editor
+        class="clip-textarea note-text"
+        aria-label="Note"
+        placeholder="Write a note"
+        [value]="draft()"
+        (input)="onInput($event)"></textarea>
+    </div>
+
+    <div class="mobile-actions">
+      <button type="button" class="btn primary" [disabled]="!dirty() || busy()" (click)="save()">Save</button>
+    </div>
+  `,
+})
+export class SavedNoteComponent {
+  private readonly saved = inject(SavedRecordsService);
+  private readonly clipboard = inject(ClipboardService);
+  readonly speech = inject(SpeechInputService);
+
+  readonly note = input<SavedNote | null>(null);
+  readonly group = input<string | null>(null);
+  readonly created = output<SavedNote>();
+  readonly removed = output<void>();
+
+  private readonly editor = viewChild<ElementRef<HTMLTextAreaElement>>('editor');
+
+  readonly draft = signal('');
+  readonly busy = signal(false);
+  readonly copied = signal(false);
+  readonly error = signal<string | null>(null);
+  private readonly base = signal('');
+  private baseId: string | null = null;
+
+  readonly dirty = computed(() => this.draft() !== this.base() && this.draft().trim().length > 0);
+  readonly loadText = (): Promise<string> => Promise.resolve(this.draft());
+
+  readonly sourceLine = computed(() => {
+    const note = this.note();
+    return note ? `${note.group ?? 'Saved'} · note` : 'New note';
+  });
+  readonly title = computed(() => this.note()?.name ?? 'Note');
+
+  constructor() {
+    effect(() => {
+      const note = this.note();
+      untracked(() => {
+        const id = note?.id ?? null;
+        const text = note?.text ?? '';
+        if (id !== this.baseId || this.draft() === this.base()) {
+          this.draft.set(text);
+          this.error.set(null);
+        }
+        this.base.set(text);
+        this.baseId = id;
+      });
+    });
+  }
+
+  onInput(event: Event): void {
+    this.draft.set((event.target as HTMLTextAreaElement).value);
+  }
+
+  async save(): Promise<void> {
+    if (!this.dirty() || this.busy()) {
+      return;
+    }
+    this.busy.set(true);
+    this.error.set(null);
+    try {
+      const current = this.note();
+      if (current) {
+        await this.saved.updateNoteText(current, this.draft());
+      } else {
+        const created = await this.saved.createNote(this.draft(), this.group());
+        this.created.emit(created);
+      }
+    } catch (err) {
+      if (err instanceof SavedFormError) {
+        this.error.set(err.message);
+      } else {
+        console.warn('Could not save the note.', err);
+        this.error.set(writeFailureMessage(err, 'Could not save this note. Try again.'));
+      }
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  async copy(): Promise<void> {
+    const result = await this.clipboard.copyText(this.draft());
+    if (result.ok) {
+      this.copied.set(true);
+      setTimeout(() => this.copied.set(false), COPIED_LABEL_MS);
+    } else {
+      this.error.set(result.message);
+    }
+  }
+
+  async toggleDictation(): Promise<void> {
+    if (this.speech.state() === 'idle') {
+      await this.speech.begin();
+      return;
+    }
+    const text = await this.speech.finish();
+    if (text === null) {
+      return;
+    }
+    const area = this.editor()?.nativeElement;
+    const current = this.draft();
+    const start = area?.selectionStart ?? current.length;
+    const end = area?.selectionEnd ?? current.length;
+    const spacer = start > 0 && !/\s$/.test(current.slice(0, start)) ? ' ' : '';
+    this.draft.set(`${current.slice(0, start)}${spacer}${text}${current.slice(end)}`);
+  }
+}
