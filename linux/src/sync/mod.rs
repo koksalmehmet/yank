@@ -1314,9 +1314,8 @@ impl SyncSession {
         ))
     }
 
-    pub async fn import_inbox(&self) -> Result<(usize, usize, usize), SyncError> {
+    pub async fn import_inbox(&self) -> Result<(usize, usize), SyncError> {
         let mut imported = 0usize;
-        let mut skipped = 0usize;
         let mut needs_device = 0usize;
         let mut after: Option<String> = None;
 
@@ -1327,7 +1326,6 @@ impl SyncSession {
                     Ok(id) => id,
                     Err(err) => {
                         eprintln!("yank: inbox item {} could not be opened: {err}", item.id);
-                        skipped += 1;
                         continue;
                     }
                 };
@@ -1335,7 +1333,6 @@ impl SyncSession {
                     Ok(enc) => enc,
                     Err(err) => {
                         eprintln!("yank: inbox item {} could not be opened: {err}", item.id);
-                        skipped += 1;
                         continue;
                     }
                 };
@@ -1343,7 +1340,6 @@ impl SyncSession {
                     Ok(bytes) => bytes,
                     Err(err) => {
                         eprintln!("yank: inbox item {} could not be opened: {err}", item.id);
-                        skipped += 1;
                         continue;
                     }
                 };
@@ -1373,7 +1369,6 @@ impl SyncSession {
                     }
                     Err(err) => {
                         eprintln!("yank: inbox item {} could not be opened: {err}", item.id);
-                        skipped += 1;
                         continue;
                     }
                 };
@@ -1384,7 +1379,6 @@ impl SyncSession {
                         "yank: inbox item {} could not be imported and was left queued",
                         item.id
                     );
-                    skipped += 1;
                     continue;
                 };
                 if planned.is_empty() {
@@ -1392,7 +1386,6 @@ impl SyncSession {
                         "yank: inbox item {} could not be imported and was left queued",
                         item.id
                     );
-                    skipped += 1;
                     continue;
                 }
 
@@ -1418,8 +1411,6 @@ impl SyncSession {
                         imported += 1;
                     }
                     let _ = self.client.delete_inbox_item(&self.keys, &item.id).await;
-                } else {
-                    skipped += 1;
                 }
             }
             if !page.more || page.next.is_empty() {
@@ -1430,7 +1421,7 @@ impl SyncSession {
             }
             after = Some(page.next);
         }
-        Ok((imported, skipped, needs_device))
+        Ok((imported, needs_device))
     }
 
     async fn publish_inbox_clip(
@@ -1617,7 +1608,7 @@ impl SyncSession {
         let mut inbox_needs_device = 0usize;
         if page.inbox > 0 {
             match self.import_inbox().await {
-                Ok((imported, _, needs_device)) => {
+                Ok((imported, needs_device)) => {
                     inbox_arrivals = imported;
                     inbox_needs_device = needs_device;
                     if imported > 0 {
