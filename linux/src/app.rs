@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
-use crate::clipboard::ClipboardMonitor;
+use crate::clipboard::{CleanLinkOutcome, ClipboardMonitor};
 use crate::commands::{CommandId, PreferencesPageId};
 use crate::config::{
     APP_ID, RetentionDays, Settings, SyncMode, database_path, load_settings, save_settings,
@@ -50,6 +50,7 @@ const NOT_CONNECTED_MESSAGE: &str = "Connect to a sync server first";
 const PRUNE_MIN_DELAY_MS: u64 = 1_000;
 const CLIP_DELETE_RETRY_DELAY: Duration = Duration::from_secs(1);
 const PRUNE_MAX_DELAY_MS: u64 = 3_600_000;
+const PASTE_SEVERAL_HINT: &str = "Mark clips with Ctrl+Space, then press Enter";
 const SAVE_DIALOG_WIDTH: i32 = 440;
 const SAVE_DIALOG_TEXT_HEIGHT: i32 = 120;
 
@@ -402,6 +403,11 @@ impl AppContext {
                 self.toast_active_window("Next copy will be ignored");
             }
             CommandId::NewSavedItem => self.open_save_dialog(None),
+            CommandId::CleanLink => self.clean_link_on_clipboard(),
+            CommandId::PasteSeveral => {
+                self.show_panel();
+                self.toast_active_window(PASTE_SEVERAL_HINT);
+            }
             CommandId::ClearClipboardHistory => {
                 let parent = self.active_parent_widget();
                 self.confirm_clear_clipboard_history(parent.as_ref(), None);
@@ -412,6 +418,17 @@ impl AppContext {
                 self.app.quit();
             }
         }
+    }
+
+    fn clean_link_on_clipboard(&self) {
+        let ctx = self.clone();
+        self.clipboard.clean_link_on_clipboard(move |outcome| {
+            ctx.tell(match outcome {
+                CleanLinkOutcome::Cleaned => "Link cleaned",
+                CleanLinkOutcome::NothingToClean => "No tracking found",
+                CleanLinkOutcome::Failed => "Could not clean the link",
+            });
+        });
     }
 
     pub fn refresh_clip_history(&self) {
@@ -1485,6 +1502,24 @@ impl AppContext {
         Some(abort_handle)
     }
 
+    /// Chooses a value for a setting that syncs. Returns false when it could not be saved.
+    pub fn set_synced_field(&self, key: &str, value: serde_json::Value) -> bool {
+        match self.storage.borrow().set_synced_field(key, value) {
+            Ok(true) => {
+                self.wake_sync();
+                true
+            }
+            Ok(false) => {
+                eprintln!("yank: the value for {key} is outside what the setting allows");
+                false
+            }
+            Err(err) => {
+                eprintln!("yank: could not save the {key} setting: {err}");
+                false
+            }
+        }
+    }
+
     pub fn wake_sync(&self) {
         if let Some(worker) = self.sync_worker.borrow().as_ref() {
             worker.wake.notify_one();
@@ -1746,6 +1781,22 @@ impl AppContext {
 
         let parent = self.active_parent_widget();
         dialog.present(parent.as_ref());
+    }
+
+    /// Says what a command did: as a toast when a Yank window is open, otherwise as a desktop notification.
+    pub fn tell(&self, message: &str) {
+        let panel_open = self
+            .panel
+            .borrow()
+            .as_ref()
+            .is_some_and(|panel| panel.widget().is_visible());
+        if panel_open || self.preferences_dialog.borrow().is_some() {
+            self.toast_active_window(message);
+            return;
+        }
+        let note = gio::Notification::new("Yank");
+        note.set_body(Some(message));
+        self.app.send_notification(Some("result"), &note);
     }
 
     fn toast_active_window(&self, msg: &str) {

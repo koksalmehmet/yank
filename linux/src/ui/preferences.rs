@@ -9,6 +9,7 @@ use crate::commands::{COMMAND_CATALOGUE, CommandId, PreferencesPageId};
 use crate::config::{PANEL_COMMAND, RetentionDays};
 use crate::storage::now_millis;
 use crate::sync::crypto::{PairingHello, PairingOffer};
+use crate::sync::fields::{AUTO_CLEAR_SECONDS, CLEAN_LINKS};
 use crate::sync::links::{SyncLink, pairing_link, parse_link, parse_recovery_note, recovery_note};
 use crate::sync::models::InboxToken;
 use crate::sync::{EmailKeys, now_unix_seconds};
@@ -25,6 +26,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
+const SAVE_SETTING_FAILED: &str = "Could not save the setting";
+/// What "Empty the clipboard after" offers, in seconds. Zero is off.
+const AUTO_CLEAR_CHOICES: [u32; 5] = [0, 30, 60, 300, 3_600];
 const SETTINGS_WIDTH: i32 = 740;
 const SETTINGS_HEIGHT: i32 = 520;
 const WAITING_FOR_DEVICE: &str = "Waiting for the other device";
@@ -355,8 +359,68 @@ fn build_history_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
     }
     group.add(&clear_row);
     page.add(&group);
+    page.add(&build_clipboard_group(ctx, dialog));
 
     page
+}
+
+fn auto_clear_label(seconds: u32) -> String {
+    match seconds {
+        0 => "Never".to_string(),
+        60 => "1 minute".to_string(),
+        3_600 => "1 hour".to_string(),
+        s if s % 60 == 0 => format!("{} minutes", s / 60),
+        s => format!("{s} seconds"),
+    }
+}
+
+fn build_clipboard_group(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::new();
+
+    // A time chosen on another device that this list lacks stays in the list, so it shows as chosen.
+    let current = ctx.storage.borrow().synced_fields().auto_clear_seconds().unwrap_or(0);
+    let mut choices = AUTO_CLEAR_CHOICES.to_vec();
+    if !choices.contains(&current) {
+        choices.push(current);
+        choices.sort_unstable();
+    }
+    let labels: Vec<String> = choices.iter().map(|seconds| auto_clear_label(*seconds)).collect();
+    let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let selected = choices.iter().position(|seconds| *seconds == current).unwrap_or(0);
+    let clear_row = adw::ComboRow::builder()
+        .title("Empty the clipboard after")
+        .model(&gtk4::StringList::new(&label_refs))
+        .selected(selected as u32)
+        .build();
+    {
+        let ctx_c = ctx.clone();
+        let dlg = dialog.clone();
+        clear_row.connect_selected_notify(move |row| {
+            let Some(seconds) = choices.get(row.selected() as usize) else {
+                return;
+            };
+            if !ctx_c.set_synced_field(AUTO_CLEAR_SECONDS, serde_json::Value::from(*seconds)) {
+                dlg.add_toast(adw::Toast::new(SAVE_SETTING_FAILED));
+            }
+        });
+    }
+    group.add(&clear_row);
+
+    let clean_row = adw::SwitchRow::builder()
+        .title("Clean links when copied")
+        .active(ctx.storage.borrow().synced_fields().clean_links())
+        .build();
+    {
+        let ctx_c = ctx.clone();
+        let dlg = dialog.clone();
+        clean_row.connect_active_notify(move |row| {
+            if !ctx_c.set_synced_field(CLEAN_LINKS, serde_json::Value::from(row.is_active())) {
+                dlg.add_toast(adw::Toast::new(SAVE_SETTING_FAILED));
+            }
+        });
+    }
+    group.add(&clean_row);
+    group
 }
 
 fn build_commands_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::PreferencesPage {

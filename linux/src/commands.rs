@@ -9,6 +9,8 @@ pub enum CommandId {
     TogglePauseCapture,
     IgnoreNextCopy,
     NewSavedItem,
+    CleanLink,
+    PasteSeveral,
     ClearClipboardHistory,
     Quit,
 }
@@ -77,6 +79,18 @@ pub const COMMAND_CATALOGUE: &[CommandSpec] = &[
         title: "New Saved item",
         icon_name: "document-new-symbolic",
         keywords: &["saved", "snippet", "template", "text", "create", "keyword"],
+    },
+    CommandSpec {
+        id: CommandId::PasteSeveral,
+        title: "Paste several",
+        icon_name: "edit-paste-symbolic",
+        keywords: &["paste", "several", "multiple", "stack", "sequence", "clips"],
+    },
+    CommandSpec {
+        id: CommandId::CleanLink,
+        title: "Clean link",
+        icon_name: "insert-link-symbolic",
+        keywords: &["link", "clean", "tracking", "utm", "url"],
     },
     CommandSpec {
         id: CommandId::OpenPreferences,

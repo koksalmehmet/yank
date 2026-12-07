@@ -6,6 +6,7 @@ mod clipboard;
 mod commands;
 mod config;
 mod launcher_engine;
+mod link_clean;
 mod portal;
 mod source_watch;
 mod storage;
