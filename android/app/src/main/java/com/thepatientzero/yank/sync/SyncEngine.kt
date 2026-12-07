@@ -64,7 +64,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 /** A share link: it opens once and stops working at [expiresAtSeconds], in seconds since 1970. */
-data class ShareLink(val url: String, val expiresAtSeconds: Long)
+data class ShareLink(val url: String, val expiresAtSeconds: Long, val idHex: String)
 
 sealed interface PairingApprovalResult {
     data object NoMatchingRequest : PairingApprovalResult
@@ -955,7 +955,17 @@ class SyncEngine(
         }
         val serverOrigin = stripDefaultPort(config.serverAddress)
         val encodedServer = java.net.URLEncoder.encode(serverOrigin, Charsets.UTF_8.name()).replace("+", "%20")
-        ShareLink("${stripDefaultPort(clientOrigin)}/#/s/$encodedServer/${sealed.idHex}/${sealed.keyFragment}", expiresAt)
+        ShareLink("${stripDefaultPort(clientOrigin)}/#/s/$encodedServer/${sealed.idHex}/${sealed.keyFragment}", expiresAt, sealed.idHex)
+        }
+    }
+
+    /** Takes a link back from the server when it could not be copied, so no link is left that nobody holds. */
+    suspend fun deleteShareLink(link: ShareLink) {
+        val started = vault.beginAccountWork() ?: return
+        val config = started.first
+        withContext(AccountGenerationElement(started.second) + kotlinx.coroutines.NonCancellable) {
+            runCatching { http.deleteShare(config.serverAddress, config.accountKeys, link.idHex) }
+                .onFailure { Log.w(TAG, "Could not delete a share link that was not copied: ${it.message}") }
         }
     }
 

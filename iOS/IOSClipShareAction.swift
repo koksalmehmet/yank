@@ -41,7 +41,10 @@ enum IOSClipShareAction {
                 await account.deleteShare(id: created.id)
                 return (false, ClipShareSealer.lockedFailureMessage)
             }
-            guard store.copyStringToPasteboard(created.url) else { return (false, "Could not copy the link") }
+            guard store.copyStringToPasteboard(created.url) else {
+                await account.deleteShare(id: created.id)
+                return (false, "Could not copy the link")
+            }
             return (true, copiedMessage())
         case .failure(let error):
             return (false, error.message)
