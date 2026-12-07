@@ -4,9 +4,6 @@
 import Foundation
 import Observation
 import os
-#if canImport(WidgetKit)
-import WidgetKit
-#endif
 
 let clipStoreLog = Logger(subsystem: "com.thepatientzero.yank", category: "store")
 
@@ -335,7 +332,6 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
         if !historyWritesDisabled {
             sweepOrphanBlobs()
             publishKeyboardProjection()
-            publishPinnedWidgetProjection()
         }
         hasLoaded = true
         if retentionPassOwed {
@@ -1426,23 +1422,6 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
         if kept != heldElements { heldElements = kept }
     }
 
-    private var afterSuccessfulHistoryWrite: @Sendable () -> Void {
-        let reconcile = reconcileBackupExclusionAfterWrite
-        let shouldReloadWidget = !IOSAppLock.shared.isEnabled
-        return {
-            reconcile?()
-            if shouldReloadWidget {
-                Self.reloadPinnedWidgetTimeline()
-            }
-        }
-    }
-
-    private nonisolated static func reloadPinnedWidgetTimeline() {
-        #if canImport(WidgetKit)
-        WidgetCenter.shared.reloadTimelines(ofKind: "com.thepatientzero.yank.pinned-clips")
-        #endif
-    }
-
     /// Snapshot on the calling (main) actor, then build and encode both the canonical snapshot
     /// and bounded keyboard projection on the writer's utility queue. The local-change
     /// notification (which schedules a sync push) is thread-agnostic on the receiver.
@@ -1460,7 +1439,6 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
             }
         }
         let projectionURL = appGroupContext?.keyboardProjectionURL
-        let pinnedWidgetURL = IOSAppLock.shared.isEnabled ? nil : appGroupContext?.pinnedWidgetProjectionURL
         if projectionURL != nil { projectedRetentionMinutes = retentionMinutes }
         let receipt = historyWriter.scheduleSave(
             items: items,
@@ -1468,13 +1446,9 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
             tombstones: tombstones,
             keyboardProjectionURL: projectionURL,
             keyboardRetentionMinutes: projectedRetentionMinutes,
-            pinnedWidgetProjectionURL: pinnedWidgetURL,
-            afterSuccessfulWrite: afterSuccessfulHistoryWrite,
+            afterSuccessfulWrite: reconcileBackupExclusionAfterWrite,
             onKeyboardProjectionError: { error in
                 clipStoreLog.error("Failed to publish keyboard history: \(error.localizedDescription)")
-            },
-            onPinnedWidgetProjectionError: { error in
-                clipStoreLog.error("Failed to publish pinned widget history: \(error.localizedDescription)")
             }
         )
         latestHistoryWriteReceipt = receipt
@@ -1538,28 +1512,6 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
                 }
             },
             afterWrite: reconcileBackupExclusionAfterWrite
-        )
-    }
-
-    func publishPinnedWidgetProjection() {
-        guard let appGroupContext, let historyWriter else { return }
-        if IOSAppLock.shared.isEnabled {
-            historyWriter.schedulePinnedWidgetProjectionClear(
-                at: appGroupContext.pinnedWidgetProjectionURL,
-                onError: { error in
-                    clipStoreLog.error("Failed to publish pinned widget history: \(error.localizedDescription)")
-                },
-                afterWrite: afterSuccessfulHistoryWrite
-            )
-            return
-        }
-        historyWriter.schedulePinnedWidgetProjection(
-            items: items,
-            to: appGroupContext.pinnedWidgetProjectionURL,
-            onError: { error in
-                clipStoreLog.error("Failed to publish pinned widget history: \(error.localizedDescription)")
-            },
-            afterWrite: afterSuccessfulHistoryWrite
         )
     }
 }

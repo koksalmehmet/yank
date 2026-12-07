@@ -14,6 +14,7 @@ struct SettingsView: View {
 
     private enum DeviceScreen: String, Identifiable {
         case addDevice
+        case scanToApprove
         case recoveryKey
 
         var id: String { rawValue }
@@ -121,6 +122,17 @@ struct SettingsView: View {
                             }
                         }
                     )
+                case .scanToApprove:
+                    if let server {
+                        IOSApproveScanView(
+                            server: server,
+                            close: { deviceScreen = nil },
+                            started: {
+                                deviceScreen = nil
+                                showSync = true
+                            }
+                        )
+                    }
                 case .recoveryKey:
                     IOSRecoveryKeyView(
                         runtime: syncRuntime,
@@ -201,14 +213,12 @@ struct SettingsView: View {
                         return
                     }
                     settings.appLockEnabled = true
-                    if settings.spotlightIndexing { settings.spotlightIndexing = false }
                     IOSAppLock.shared.applySettings(enabled: true, timeout: settings.appLockTimeout)
                 } else {
                     Task { @MainActor in
                         if await IOSAppLock.shared.authenticateToDisable() {
                             settings.appLockEnabled = false
                             IOSAppLock.shared.applySettings(enabled: false, timeout: settings.appLockTimeout)
-                            store.publishPinnedWidgetProjection()
                         }
                     }
                 }
@@ -320,6 +330,15 @@ struct SettingsView: View {
             }
             .foregroundStyle(.primary)
             .disabled(syncRuntime == nil)
+
+            if serverAccountIsActive {
+                Button {
+                    deviceScreen = .scanToApprove
+                } label: {
+                    chevronRow("Scan a code")
+                }
+                .foregroundStyle(.primary)
+            }
 
             if syncRuntime != nil && !serverAccountIsActive {
                 Button {

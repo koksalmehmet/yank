@@ -23,8 +23,6 @@ final class YankSyncState {
     var syncRouteChanging = false
     var showChangeAccountKey = false
     var removingDevice: SyncServerDevice?
-    /// The device that asked to join, once this Mac answered it.
-    var pairingChosen: SyncPairingCandidate?
     var deferredRecoveryKeyAccount: Data?
     var showNewToken = false
     var showNewLibrary = false
@@ -82,7 +80,6 @@ final class YankSyncState {
         afterRoute = nil
         showChangeAccountKey = false
         removingDevice = nil
-        pairingChosen = nil
         deferredRecoveryKeyAccount = nil
         showNewToken = false
         showNewLibrary = false

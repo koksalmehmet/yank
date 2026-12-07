@@ -194,12 +194,12 @@ extension YankSyncSettings {
                 SyncAddDeviceSheet(
                     link: offer.link,
                     expires: Date(timeIntervalSince1970: Double(offer.expires)),
-                    candidate: state.pairingChosen,
-                    check: controller.hostPairingCheck,
+                    candidate: controller.pairingChosen,
+                    check: controller.pairingCheck,
                     mismatch: controller.pairingMismatch,
                     busy: controller.isBusy, approved: controller.pairingApproved,
                     cancel: { Task { await controller.cancelPairing() } },
-                    regenerate: { Task { await controller.startAddingDevice(pairing2: true) } },
+                    regenerate: { Task { await controller.startAddingDevice() } },
                     confirm: { Task { await controller.confirmPairingCheck() } }
                 )
                 .id(offer.expires)
@@ -210,8 +210,7 @@ extension YankSyncSettings {
 
     /// The same six digits on both devices are what protects the pairing, so answering the first request is safe.
     private func answerFirstRequest(_ controller: ServerSyncController) async {
-        guard controller.hostPairingCheck == nil, let candidate = controller.pairingCandidates.first else { return }
-        state.pairingChosen = candidate
-        await controller.acceptPairingRequest(candidate.id)
+        guard controller.pairingCheck == nil, let candidate = controller.pairingCandidates.first else { return }
+        await controller.acceptPairingCandidate(candidate)
     }
 }
