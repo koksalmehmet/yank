@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
-use crate::app::{AddDeviceProgress, AppContext, SyncPersistence};
+use crate::app::{AddDeviceProgress, AppContext, ListedDevice, SyncPersistence};
 use crate::commands::{COMMAND_CATALOGUE, CommandId, PreferencesPageId};
 use crate::config::{PANEL_COMMAND, RetentionDays, SyncMode};
 use crate::storage::now_millis;
@@ -505,11 +505,19 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
         let key_slot = device_snapshot_key.clone();
         let add_row = add_device_row.clone();
         Rc::new(move || {
+            let listed = ctx_d.listed_devices();
             let stored = ctx_d
                 .active_sync_scope()
                 .and_then(|scope| ctx_d.storage.borrow().list_devices(&scope).ok())
                 .unwrap_or_default();
-            let snapshot_key = if stored.is_empty() {
+            let now = glib::real_time() / MICROSECONDS_PER_SECOND;
+            let snapshot_key = if let Some(devices) = &listed {
+                devices
+                    .iter()
+                    .map(|d| format!("{}|{}|{}", d.name, d.platform, device_status(d, now)))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            } else if stored.is_empty() {
                 format!("self:{}", ctx_d.settings.borrow().device_name)
             } else {
                 stored
@@ -528,7 +536,22 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
             }
             group.remove(&add_row);
 
-            if stored.is_empty() {
+            if let Some(devices) = listed {
+                for dev in devices {
+                    let row = adw::ActionRow::builder()
+                        .title(&dev.name)
+                        .subtitle(device_status(&dev, now))
+                        .use_markup(false)
+                        .build();
+                    if dev.is_this_device {
+                        let label = gtk4::Label::new(Some("This computer"));
+                        label.add_css_class("dim-label");
+                        row.add_suffix(&label);
+                    }
+                    group.add(&row);
+                    existing.push(row);
+                }
+            } else if stored.is_empty() {
                 let this_dev = adw::ActionRow::builder()
                     .title(&ctx_d.settings.borrow().device_name)
                     .subtitle("This computer")
@@ -1230,6 +1253,31 @@ impl HeadersSection {
         sheet.set_child(Some(&wrapper));
         sheet.present(Some(&self.dialog));
     }
+}
+
+const MICROSECONDS_PER_SECOND: i64 = 1_000_000;
+const DEVICE_REACHABLE_SECONDS: i64 = 24 * 60 * 60;
+
+/// How a device row ends: "Up to date", "Can’t reach it since 4 Dec", or its platform when the server has not seen it.
+fn device_status(device: &ListedDevice, now_seconds: i64) -> String {
+    if device.needs_pair_again {
+        return "Needs to pair again".to_string();
+    }
+    if device.is_this_device {
+        return "Up to date".to_string();
+    }
+    if device.last_seen_at <= 0 {
+        return platform_label(&device.platform).to_string();
+    }
+    if now_seconds - device.last_seen_at <= DEVICE_REACHABLE_SECONDS {
+        return "Up to date".to_string();
+    }
+    let day = glib::DateTime::from_unix_local(device.last_seen_at)
+        .ok()
+        .and_then(|date| date.format("%-d %b").ok())
+        .map(|text| text.to_string())
+        .unwrap_or_default();
+    format!("Can’t reach it since {day}")
 }
 
 fn platform_label(raw: &str) -> &str {

@@ -17,6 +17,7 @@ use crate::sync::{
         PairingOffer, ID_SIZE, SEED_SIZE, derive_account_keys, normalize_server_address,
         random_bytes,
     },
+    models::ServerDeviceList,
     now_unix_seconds, secret_store,
 };
 use crate::theme::{apply_theme, install_theme_watchers};
@@ -29,6 +30,7 @@ use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -71,6 +73,11 @@ enum SyncUiMessage {
     Status {
         generation: u64,
         text: String,
+    },
+    Devices {
+        generation: u64,
+        list: ServerDeviceList,
+        rotates_keys: bool,
     },
     ShareCreated {
         generation: u64,
@@ -142,6 +149,18 @@ struct SyncWorkerHandle {
     wake: Arc<tokio::sync::Notify>,
 }
 
+/// A device as the server lists it, with when it was last seen and what can be done to it.
+#[derive(Debug, Clone)]
+pub struct ListedDevice {
+    pub id: String,
+    pub name: String,
+    pub platform: String,
+    pub is_this_device: bool,
+    pub last_seen_at: i64,
+    pub can_remove: bool,
+    pub needs_pair_again: bool,
+}
+
 #[derive(Clone)]
 pub struct AppContext {
     pub app: adw::Application,
@@ -153,6 +172,7 @@ pub struct AppContext {
     pub sync_session: Rc<RefCell<Option<SyncSession>>>,
     pub sync_persistence: Rc<RefCell<Option<SyncPersistence>>>,
     pub sync_status: Rc<RefCell<String>>,
+    server_devices: Rc<RefCell<Option<(ServerDeviceList, bool)>>>,
     sync_generation: Arc<AtomicU64>,
     sync_worker: Rc<RefCell<Option<SyncWorkerHandle>>>,
     pairing_join_task: Rc<RefCell<Option<tokio::task::JoinHandle<()>>>>,
@@ -469,6 +489,44 @@ impl AppContext {
             .borrow()
             .as_ref()
             .map(SyncSession::account_scope)
+    }
+
+    /// The devices the server lists, or `None` before it has been asked or while it cannot be reached.
+    pub fn listed_devices(&self) -> Option<Vec<ListedDevice>> {
+        let held = self.server_devices.borrow();
+        let (list, rotates_keys) = held.as_ref()?;
+        let platforms: HashMap<String, String> = self
+            .active_sync_scope()
+            .and_then(|scope| self.storage.borrow().list_devices(&scope).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|device| (device.name, device.platform))
+            .collect();
+        let mut devices: Vec<ListedDevice> = list
+            .devices
+            .iter()
+            .map(|device| ListedDevice {
+                id: device.id.clone(),
+                name: if device.name.is_empty() { "Device".to_string() } else { device.name.clone() },
+                platform: if device.kind == "browser" {
+                    "web".to_string()
+                } else {
+                    platforms.get(&device.name).cloned().unwrap_or_default()
+                },
+                is_this_device: device.current,
+                last_seen_at: device.seen_at(),
+                can_remove: !device.current && *rotates_keys,
+                needs_pair_again: *rotates_keys
+                    && !device.current
+                    && (device.wrap_key.is_none() || device.wrap_pending),
+            })
+            .collect();
+        devices.sort_by(|a, b| {
+            b.is_this_device
+                .cmp(&a.is_this_device)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        Some(devices)
     }
 
     pub fn sync_status_text(&self) -> String {
@@ -1977,6 +2035,17 @@ async fn run_sync_worker(
             .unwrap_or(0);
         let pending_issues = retry_count + inbox_issues + upload_errors;
 
+        match session.list_devices().await {
+            Ok(list) => {
+                let _ = tx.send(SyncUiMessage::Devices {
+                    generation: my_gen,
+                    list,
+                    rotates_keys: session.server_info.rotates_keys(),
+                });
+            }
+            Err(err) => eprintln!("yank: could not read the device list: {err}"),
+        }
+
         let _ = tx.send(SyncUiMessage::PassCompleted {
             generation: my_gen,
             updated: total_updated,
@@ -2093,6 +2162,7 @@ pub fn run_application() -> glib::ExitCode {
             sync_session: Rc::new(RefCell::new(None)),
             sync_persistence: Rc::new(RefCell::new(None)),
             sync_status: Rc::new(RefCell::new("Off".to_string())),
+            server_devices: Rc::new(RefCell::new(None)),
             sync_generation: Arc::new(AtomicU64::new(0)),
             sync_worker: Rc::new(RefCell::new(None)),
             pairing_join_task: Rc::new(RefCell::new(None)),
@@ -2281,6 +2351,16 @@ pub fn run_application() -> glib::ExitCode {
                                 continue;
                             }
                             *ctx_s.sync_status.borrow_mut() = text;
+                        }
+                        SyncUiMessage::Devices {
+                            generation,
+                            list,
+                            rotates_keys,
+                        } => {
+                            if generation != current_gen || !ctx_s.has_active_sync() {
+                                continue;
+                            }
+                            *ctx_s.server_devices.borrow_mut() = Some((list, rotates_keys));
                         }
                         SyncUiMessage::ShareCreated { generation, link } => {
                             if generation != current_gen {

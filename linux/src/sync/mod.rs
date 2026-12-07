@@ -24,7 +24,7 @@ use crate::sync::crypto::{
 use crate::sync::models::{
     AccountMarker, ClipAnnotationClocks, ClipSourceWire, ClipWire, DeviceField, DeviceRecordWire,
     LiveClipWire, RecordEnvelope, RemoteRecord, SHARE_LINK_DAYS, ServerInfo,
-    SettingsWire, SnippetFieldWire, SnippetWire,
+    ServerDeviceList, SettingsWire, SnippetFieldWire, SnippetWire,
 };
 use base64::{
     Engine as _,
@@ -290,6 +290,10 @@ impl SyncSession {
 
     pub fn recovery_key(&self) -> String {
         encode_recovery_key(&self.keys.seed)
+    }
+
+    pub async fn list_devices(&self) -> Result<ServerDeviceList, SyncError> {
+        Ok(self.client.list_devices(&self.keys).await?)
     }
 
     pub async fn refresh_server_info(&mut self) -> Result<ServerInfo, SyncError> {

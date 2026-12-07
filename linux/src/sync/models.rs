@@ -15,6 +15,58 @@ pub struct ServerInfo {
     pub max_record_bytes: u64,
     pub max_file_bytes: u64,
     pub max_wait_seconds: u64,
+    #[serde(default)]
+    pub features: Vec<String>,
+}
+
+impl ServerInfo {
+    /// A server without this feature never rotates the account key, so devices cannot be removed one by one.
+    pub fn rotates_keys(&self) -> bool {
+        self.features.iter().any(|feature| feature == "key-rotation")
+    }
+}
+
+/// A device signed in to the account on the server. The wrap key and its mac let a later key change reach the device.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerDevice {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub current: bool,
+    pub request_hash: Option<String>,
+    pub thumbprint: Option<String>,
+    pub wrap_key: Option<String>,
+    pub mac: Option<String>,
+    #[serde(default)]
+    pub wrap_pending: bool,
+    #[serde(default)]
+    pub last_seen_at: i64,
+    #[serde(default)]
+    pub last_used_at: i64,
+}
+
+impl ServerDevice {
+    /// The server's own sighting; the older field is for a server that has none.
+    pub fn seen_at(&self) -> i64 {
+        if self.last_seen_at > 0 { self.last_seen_at } else { self.last_used_at }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerDeviceList {
+    #[serde(default)]
+    pub gated: bool,
+    #[serde(default)]
+    pub epoch: u32,
+    #[serde(default)]
+    pub recovery: bool,
+    #[serde(default)]
+    pub devices: Vec<ServerDevice>,
 }
 
 impl Default for ServerInfo {
@@ -24,6 +76,7 @@ impl Default for ServerInfo {
             max_record_bytes: 1_048_576,
             max_file_bytes: 268_435_456,
             max_wait_seconds: 30,
+            features: Vec::new(),
         }
     }
 }

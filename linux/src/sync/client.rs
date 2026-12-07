@@ -5,7 +5,9 @@ use crate::sync::crypto::{
     AccountKeys, CryptoError, DeviceSigningKey, ID_SIZE, KEY_SIZE, authority_proof, dpop_proof,
     normalize_server_address,
 };
-use crate::sync::models::{ChangePage, InboxPage, RecordIndexPage, RemoteRecord, ServerInfo};
+use crate::sync::models::{
+    ChangePage, InboxPage, RecordIndexPage, RemoteRecord, ServerDeviceList, ServerInfo,
+};
 use crate::sync::secret_store::{self, SecretStoreError, StoredGrant};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
@@ -482,6 +484,13 @@ impl SyncClient {
                 Vec::new(),
                 None,
             )
+            .await?;
+        parse_json(&raw)
+    }
+
+    pub async fn list_devices(&self, keys: &AccountKeys) -> Result<ServerDeviceList, SyncApiError> {
+        let raw = self
+            .account_request(Method::GET, keys, "/v1/devices", None, Vec::new(), None)
             .await?;
         parse_json(&raw)
     }
