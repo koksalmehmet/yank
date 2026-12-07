@@ -69,16 +69,23 @@ class SyncKeyChain(
 
     /**
      * Makes a new recovery key. An account that has a separate one swaps it, and the old one stops working. An
-     * account that still uses its account key as the recovery key gets its first separate one. The new key is kept
-     * before the call, so an answer that gets lost cannot leave the server on a key nobody holds. When the server
-     * turns the change down, the earlier state is put back. The new key waits for the person in the vault.
+     * account that still uses its account key as the recovery key gets its first separate one. The new key waits
+     * for the person in the vault.
      */
     suspend fun renewRecovery(config: StoredSyncConfig) {
-        val first = !http.listDevices(config.serverAddress, config.accountKeys).recovery
+        storeRecovery(config, first = !http.listDevices(config.serverAddress, config.accountKeys).recovery)
+    }
+
+    /**
+     * Makes a recovery key and stores it on the server, as the first one of the account or in place of the old one.
+     * The new key is kept before the call, so an answer that gets lost cannot leave the server on a key nobody
+     * holds. When the server turns the change down, the earlier state is put back.
+     */
+    private suspend fun storeRecovery(config: StoredSyncConfig, first: Boolean) {
         val recovery = SyncCrypto.randomBytes(SyncCrypto.SEED_LENGTH)
         val upload = recoveryUpload(config.accountKeys, recovery)
         val earlier = vault.loadStoredRecovery()
-        vault.setRecoveryState(recovery, confirmed = false, changed = true)
+        vault.setRecoveryState(recovery, confirmed = false)
         try {
             if (first) {
                 http.createRecovery(config.serverAddress, config.accountKeys, upload)
@@ -94,8 +101,9 @@ class SyncKeyChain(
     /**
      * Removes [removedId] and changes the account key, so the removed device can no longer sign in even though
      * it knew the old key. The recovery key does not change: the new chain is sealed again to its seal key, which
-     * the account's data key vouches for. Returns the names of devices that could not take the new key and must
-     * pair again.
+     * the account's data key vouches for. An account that has none yet gets its recovery key first, in the same
+     * action; it waits for the person in the vault. Returns the names of devices that could not take the new key
+     * and must pair again.
      */
     suspend fun removeDevice(start: StoredSyncConfig, removedId: String): List<String> {
         var config = start
@@ -103,13 +111,17 @@ class SyncKeyChain(
         val keys = config.accountKeys
         val address = config.serverAddress
         val pair = vault.wrapKeys()
-        val list = registerWrapKey(config)
+        var list = registerWrapKey(config)
         check(list.epoch == keys.epoch) { KEY_CHANGE_RACE }
         check(keys.seed.size < SyncCrypto.SEED_LENGTH * SyncCrypto.KEY_CHAIN_MAX_KEYS) { KEY_CHAIN_FULL }
-        val recoveryData = list.recoveryData ?: throw IllegalStateException(RECOVERY_REQUIRED)
-        val own = list.devices.firstOrNull { it.current } ?: throw IllegalStateException(NOT_CONNECTED)
-        check(own.id != removedId) { REMOVE_OWN_DEVICE }
+        check(list.devices.firstOrNull { it.current }?.id != removedId) { REMOVE_OWN_DEVICE }
         check(list.devices.any { it.id == removedId }) { DEVICE_ALREADY_GONE }
+        if (list.recoveryData == null) {
+            storeRecovery(config, first = true)
+            list = http.listDevices(address, keys)
+        }
+        val recoveryData = list.recoveryData ?: throw SyncCryptoException(RECOVERY_NOT_TRUSTED)
+        val own = list.devices.firstOrNull { it.current } ?: throw IllegalStateException(NOT_CONNECTED)
 
         val epoch = keys.epoch + 1
         val chain = keys.seed + SyncCrypto.randomBytes(SyncCrypto.SEED_LENGTH)
@@ -387,7 +399,6 @@ class SyncKeyChain(
         private const val KEY_CHANGE_RACE = "Another device is changing the account key. Try again in a moment."
         private const val RECOVERY_HANDLE_LENGTH = 16
         private const val KEY_CHAIN_FULL = "The account key has changed as often as it can."
-        private const val RECOVERY_REQUIRED = "Set up a separate recovery key before removing a device."
         private const val RECOVERY_NOT_TRUSTED = "The recovery key data on the server could not be checked."
         private const val REMOVE_OWN_DEVICE = "This device cannot remove itself."
         private const val DEVICE_ALREADY_GONE = "That device is already gone."
