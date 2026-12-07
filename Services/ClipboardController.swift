@@ -173,7 +173,8 @@ final class ClipboardController {
             account: { [weak self] in self?.dependencies.appStatus.serverSync }
         )
         Task { await lid.cleanUp() }
-        let commands = FeatureCommands(store: store, axPermission: dependencies.axPermission, keepAwakeForAgents: agentAwake)
+        let commands = FeatureCommands(store: store, axPermission: dependencies.axPermission, keepAwakeForAgents: agentAwake,
+            handOff: HandOffToAgent(directory: store.blobStore.storageDirectory.appendingPathComponent("HandOff", isDirectory: true)))
         featureCommands = commands
         let keys = CommandKeys { [weak commands] name in commands?.run(key: name) }
         keys.register()

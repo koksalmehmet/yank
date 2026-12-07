@@ -39,10 +39,10 @@ final class LidClosedAwake {
             return false
         }
         let pid = ProcessInfo.processInfo.processIdentifier
-        let watch = "while [ -e \(shellQuoted(marker.path)) ] && kill -0 \(pid) 2>/dev/null "
+        let watch = "while [ -e \(ShellQuote.quoted(marker.path)) ] && kill -0 \(pid) 2>/dev/null "
             + "&& /usr/bin/pmset -g batt | /usr/bin/grep -q 'AC Power'; do sleep \(Self.helperPollSeconds); done; "
             + "/usr/bin/pmset -a disablesleep 0"
-        let command = "/usr/bin/pmset -a disablesleep 1 && (/usr/bin/nohup /bin/sh -c \(shellQuoted(watch)) "
+        let command = "/usr/bin/pmset -a disablesleep 1 && (/usr/bin/nohup /bin/sh -c \(ShellQuote.quoted(watch)) "
             + ">/dev/null 2>&1 &)"
         guard await runAsAdministrator(command) else {
             removeMarker()
@@ -138,9 +138,5 @@ final class LidClosedAwake {
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         return String(data: data, encoding: .utf8)
-    }
-
-    private func shellQuoted(_ text: String) -> String {
-        "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 }
