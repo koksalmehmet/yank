@@ -36,7 +36,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 const SYNC_POLL_WAIT_SECONDS: u64 = 20;
@@ -231,6 +231,9 @@ pub struct AppContext {
     pub sync_status: Rc<RefCell<String>>,
     server_devices: Rc<RefCell<Option<(ServerDeviceList, ServerInfo)>>>,
     unsaved_recovery: Rc<RefCell<Option<String>>>,
+    /// How many requests that set up or replace recovery data are in flight. While there is one, the keyring copy
+    /// of the recovery key made for it is not cleaned up.
+    recovery_requests: Arc<AtomicUsize>,
     sync_generation: Arc<AtomicU64>,
     sync_worker: Rc<RefCell<Option<SyncWorkerHandle>>>,
     pairing_join_task: Rc<RefCell<Option<tokio::task::JoinHandle<()>>>>,
@@ -592,6 +595,9 @@ impl AppContext {
         let Some(listed) = list.recovery_data.as_ref() else {
             return;
         };
+        if self.recovery_requests.load(Ordering::SeqCst) > 0 {
+            return;
+        }
         let unsaved = self.unsaved_recovery.borrow().clone();
         if let Some(text) = unsaved
             && recovery_handle_matches(&text, &listed.handle) == Ok(false)
@@ -622,8 +628,10 @@ impl AppContext {
             on_done(Err(NOT_CONNECTED_MESSAGE.to_string()));
             return;
         };
+        let request = RecoveryRequest::open(&self.recovery_requests);
         self.run_background(
             async move {
+                let _request = request;
                 let made = if replace {
                     session.replace_recovery().await
                 } else {
@@ -1345,8 +1353,10 @@ impl AppContext {
         // The sync worker holds the old key, so it stops until the removal is settled and restarts on the key
         // that is then current.
         drop(self.stop_sync_worker());
+        let request = RecoveryRequest::open(&self.recovery_requests);
         self.run_background(
             async move {
+                let _request = request;
                 if let Err(err) = session.refresh_server_info().await {
                     eprintln!("yank: could not read the server's features: {err}");
                 }
@@ -1838,6 +1848,22 @@ async fn new_account_recovery_key(session: &SyncSession) -> String {
             eprintln!("yank: could not set up a separate recovery key: {err}");
             session.recovery_key()
         }
+    }
+}
+
+/// Marks a request that sets up or replaces recovery data as in flight until it is dropped.
+struct RecoveryRequest(Arc<AtomicUsize>);
+
+impl RecoveryRequest {
+    fn open(open: &Arc<AtomicUsize>) -> Self {
+        open.fetch_add(1, Ordering::SeqCst);
+        Self(open.clone())
+    }
+}
+
+impl Drop for RecoveryRequest {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -2505,6 +2531,7 @@ pub fn run_application() -> glib::ExitCode {
             sync_status: Rc::new(RefCell::new("Off".to_string())),
             server_devices: Rc::new(RefCell::new(None)),
             unsaved_recovery: Rc::new(RefCell::new(None)),
+            recovery_requests: Arc::new(AtomicUsize::new(0)),
             sync_generation: Arc::new(AtomicU64::new(0)),
             sync_worker: Rc::new(RefCell::new(None)),
             pairing_join_task: Rc::new(RefCell::new(None)),
