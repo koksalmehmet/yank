@@ -666,7 +666,7 @@ public actor SyncEngine {
                 result: inout SyncPassResult) async throws(SyncEngineError) {
         switch error {
         case .record, .file, .adapter, .fileDownload, .recordTooLarge, .fileTooLarge, .conflictsExhausted,
-             .http(.notFound), .http(.tooLarge):
+             .http(.notFound), .http(.tooLarge), .http(.quotaExceeded):
             let issue = SyncRecordIssue(id: id, error: error)
             if !result.issues.contains(issue) {
                 result.issues.append(issue)

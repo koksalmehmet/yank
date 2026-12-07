@@ -167,6 +167,8 @@ public struct SyncRecordPage: Decodable, Sendable {
 
 public enum SyncHTTPError: Error, Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
     case badRequest, unauthorized, forbidden, notFound, exists, inboxKeyChanged, inboxKeyDowngrade, rekeyRequired, tooLarge
+    /// The account has used all the storage the server gives it.
+    case quotaExceeded
     case invalidGrant, invalidDPoP, dpopNonce, oidcRequired, accountUnknown
     /// The account admits only devices that another device approved, and this device's key is not one of them.
     case deviceNotApproved
@@ -191,6 +193,7 @@ public enum SyncHTTPError: Error, Equatable, Sendable, CustomStringConvertible, 
         case .inboxKeyDowngrade: "inboxKeyDowngrade"
         case .rekeyRequired: "rekeyRequired"
         case .tooLarge: "tooLarge"
+        case .quotaExceeded: "quotaExceeded"
         case .invalidGrant: "invalidGrant"
         case .invalidDPoP: "invalidDPoP"
         case .dpopNonce: "dpopNonce"
@@ -600,6 +603,7 @@ enum SyncHTTPStatus {
         case (412, "conflict"):
             throw .conflict(current: try decode(ConflictBody.self, response.body).record)
         case (413, "too-large"): throw .tooLarge
+        case (413, "quota-exceeded"): throw .quotaExceeded
         case (416, "bad-request"): throw .rangeNotSatisfiable
         case (429, _): throw .rateLimited(retryAfter: response.header("Retry-After").flatMap(UInt64.init))
         case (500, "internal"): throw .internalServer

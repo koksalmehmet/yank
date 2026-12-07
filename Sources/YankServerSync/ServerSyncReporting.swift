@@ -81,7 +81,10 @@ final class ServerSyncReporting {
                 default: false
                 }
             }
-            if hasSizeLimit {
+            let outOfSpace = result.issues.contains { $0.error == .http(.quotaExceeded) }
+            if outOfSpace {
+                failed("Your server is out of space. Free some up or raise its limit to keep syncing.")
+            } else if hasSizeLimit {
                 failed("An item couldn’t sync because it exceeds your server’s size limit.")
             } else {
                 failed("Some records could not sync. Yank will try again.")
@@ -105,7 +108,7 @@ final class ServerSyncReporting {
 
     private func waitingReason(_ error: SyncEngineError) -> SyncWaitingReason {
         switch error {
-        case .fileTooLarge, .recordTooLarge, .http(.tooLarge): .serverLimit
+        case .fileTooLarge, .recordTooLarge, .http(.tooLarge), .http(.quotaExceeded): .serverLimit
         case .fileDownload, .http(.notFound): .serverFileUnavailable
         case .adapter(.inputOutput): .contentFileMissing
         default: .contentInvalid
