@@ -56,6 +56,24 @@ function isSwitchToken(token: InboxToken): boolean {
     @if (error(); as message) {
       <p class="error-text fr-error" role="alert">{{ message }}</p>
     }
+    @if (others().length > 0) {
+      <div class="fr">
+        <span class="l">Other tokens</span>
+      </div>
+      @for (token of others(); track token.id) {
+        <div class="fr">
+          <span class="l">{{ token.name }}</span>
+          <button
+            type="button"
+            class="btn ghost"
+            [attr.aria-label]="'Revoke token ' + token.name"
+            [disabled]="busy()"
+            (click)="revoke(token)">
+            Revoke
+          </button>
+        </div>
+      }
+    }
 
     @if (offOpen()) {
       <dialog
@@ -118,6 +136,8 @@ export class InboxSwitchComponent implements OnInit {
   readonly copyError = signal<string | null>(null);
 
   readonly on = computed(() => this.tokens().some(isEmailToken));
+  /** Tokens made some other way, kept here so they can still be revoked. */
+  readonly others = computed(() => this.tokens().filter((token) => !isSwitchToken(token)));
 
   ngOnInit(): void {
     void this.refresh();
@@ -166,6 +186,24 @@ export class InboxSwitchComponent implements OnInit {
         this.copiedLabel.set(null);
       }
     }, COPIED_LABEL_MS);
+  }
+
+  async revoke(token: InboxToken): Promise<void> {
+    const headers = this.auth.authHeaders;
+    if (!headers || this.busy()) {
+      return;
+    }
+    this.busy.set(true);
+    this.error.set(null);
+    try {
+      await this.api.deleteInboxToken(headers, token.id);
+    } catch (err) {
+      console.warn('Could not revoke the inbox token.', err);
+      this.error.set('Could not revoke this token. Try again.');
+    } finally {
+      this.busy.set(false);
+      await this.refresh();
+    }
   }
 
   async confirmOff(): Promise<void> {
