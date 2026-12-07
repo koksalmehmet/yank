@@ -601,6 +601,28 @@ textarea.clip-textarea::placeholder {
   border-block: 1px solid var(--line);
 }
 
+.scan {
+  display: grid;
+  gap: var(--s3);
+}
+
+.qr {
+  justify-self: center;
+  padding: 10px;
+  border: 0.5px solid var(--line);
+  border-radius: 10px;
+  background: #fff;
+}
+
+.qr-modules {
+  fill: #1d1d1f;
+}
+
+.scan-alt {
+  display: block;
+  margin: var(--s4) auto 0;
+}
+
 .auth-actions {
   display: grid;
   gap: 8px;

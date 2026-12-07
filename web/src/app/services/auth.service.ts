@@ -27,9 +27,11 @@ import {
   AccountKeys,
   FIXED_RECORD_ID,
   FIXED_RECORD_ID_HEX,
+  PairingAck,
   PairingHelloState,
   PairingRequestState,
   createPairingHello,
+  createScanOffer,
   createPairingRequest,
   deriveAccountKeys,
   openPairingAck,
@@ -82,6 +84,11 @@ export type BoundPairingRequest = PairingRequestState & {
 
 export type BoundPairingHello = PairingHelloState & {
   readonly serverOrigin: string;
+};
+
+export type BoundScanOffer = BoundPairingHello & {
+  /** What the QR code holds: the sync server address and the code after `#`. */
+  readonly link: string;
 };
 
 export type PairingProgress =
@@ -609,6 +616,20 @@ export class AuthService {
     const nowSeconds = Math.floor(Date.now() / 1000);
     const thumbprint = await this.grants.deviceKeyThumbprint(serverOrigin);
     const hello = await createPairingHello(linkCode, serverAddress, nowSeconds, thumbprint, 'web', detectBrowserName());
+    return this.postHello(serverOrigin, hello);
+  }
+
+  async beginScanSignIn(): Promise<BoundScanOffer> {
+    const serverOrigin = this.requireSafeSignInOrigin();
+    const serverAddress = normalizeServerAddress(serverOrigin);
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const thumbprint = await this.grants.deviceKeyThumbprint(serverOrigin);
+    const offer = await createScanOffer(serverAddress, nowSeconds, thumbprint, 'web', detectBrowserName());
+    const bound = await this.postHello(serverOrigin, offer.hello);
+    return { ...bound, link: `${serverOrigin}/pair#${offer.code}` };
+  }
+
+  private async postHello(serverOrigin: string, hello: PairingHelloState): Promise<BoundPairingHello> {
     try {
       await this.api.postPairingRequest(serverOrigin, hello.pairingIdHex, hello.message);
     } catch (err) {
@@ -621,26 +642,27 @@ export class AuthService {
   async pollPairing2(hello: BoundPairingHello, signal?: AbortSignal): Promise<PairingProgress> {
     const messages = await this.fetchOpenPairing(hello, signal);
     const nowSeconds = Math.floor(Date.now() / 1000);
-    let digits: string | null = null;
+    let ack: PairingAck | null = null;
     const others: Uint8Array<ArrayBuffer>[] = [];
     for (const message of messages) {
       const found = await openPairingAck(message, hello, nowSeconds);
       if (found === null) {
         others.push(message);
       } else {
-        digits = found;
+        ack = found;
       }
     }
-    if (digits === null) {
+    if (ack === null) {
       return { state: 'waiting' };
     }
     if (others.length === 0) {
-      return { state: 'check', digits };
+      return { state: 'check', digits: ack.digits };
     }
     if (others.length !== 1) {
       throw new Error('Unexpected pairing response.');
     }
-    const seed = await openPairingResponse(others[0], hello, nowSeconds);
+    const trustedSender = hello.codeMaker === 'guest' ? ack.hostPublicKey : undefined;
+    const seed = await openPairingResponse(others[0], hello, nowSeconds, trustedSender);
     await this.completePairing(hello.serverOrigin, seed, hello.requestHash);
     return { state: 'paired' };
   }
