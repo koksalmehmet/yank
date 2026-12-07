@@ -310,6 +310,29 @@ func (a *account) loadPasskeys() error {
 	return nil
 }
 
+// bindUnboundPasskeys binds a passkey that has no device, because it was registered before passkeys were bound,
+// to the key of a live grant that signed in with it. A passkey no live grant has used stays unbound, and the
+// approval gate treats it as unapproved. The caller holds a.mu, or owns the account while it loads.
+func (a *account) bindUnboundPasskeys(now time.Time) error {
+	for index, entry := range a.passkeys {
+		if entry.device != ([32]byte{}) {
+			continue
+		}
+		for _, grant := range a.grants {
+			if grant.passkeyID != entry.id || !grant.refreshLive(now) {
+				continue
+			}
+			entry.device = grant.thumb
+			if err := a.savePasskey(entry); err != nil {
+				return err
+			}
+			a.passkeys[index] = entry
+			break
+		}
+	}
+	return nil
+}
+
 func (a *account) savePasskey(entry passkeyEntry) error {
 	data, err := marshalPasskey(entry)
 	if err != nil {
