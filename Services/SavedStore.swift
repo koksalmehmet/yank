@@ -1,0 +1,222 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
+import CryptoKit
+import Foundation
+import Observation
+
+/// Notes, pages, meetings and files kept in Yank's folder, and the files they carry. The sync reads and replaces
+/// the records whole through `SavedSyncStore`; the screens change them one at a time.
+@MainActor
+@Observable
+final class SavedStore: SavedSyncStore {
+    private struct StoredRecord: Codable {
+        let id: UUID
+        let kind: String
+        let createdAt: Date
+        let fields: [String: LauncherField<ItemJSON>]
+        let attributes: [String: ItemJSON]
+
+        init(_ record: SavedRecord) {
+            id = record.id
+            kind = record.kindName
+            createdAt = record.createdAt
+            fields = record.fields
+            attributes = record.attributes
+        }
+
+        var record: SavedRecord {
+            SavedRecord(id: id, kindName: kind, createdAt: createdAt, fields: fields, attributes: attributes)
+        }
+    }
+
+    private struct StoredFile: Codable {
+        let records: [StoredRecord]
+    }
+
+    private static let recordsFilename = "records.json"
+    private static let filesDirectoryName = "Files"
+    private nonisolated static let hashChunkBytes = 1 << 20
+    private static let directoryMode = 0o700
+    private static let fileMode = 0o600
+
+    private let directory: URL
+    private(set) var savedForSync: [SavedRecord] = []
+    private(set) var isReady = false
+
+    init(directory: URL) {
+        self.directory = directory
+    }
+
+    /// What the screens list: items of a kind this build knows, not deleted, newest change first.
+    var records: [SavedRecord] {
+        savedForSync.filter { !$0.isDeleted && $0.kind != nil }
+            .sorted { $0.newestChange > $1.newestChange }
+    }
+
+    func record(id: UUID) -> SavedRecord? {
+        savedForSync.first { $0.id == id && !$0.isDeleted }
+    }
+
+    // MARK: Loading and saving
+
+    func loadIfNeeded() throws {
+        guard !isReady else { return }
+        let file = directory.appendingPathComponent(Self.recordsFilename)
+        if FileManager.default.fileExists(atPath: file.path) {
+            let stored = try JSONDecoder().decode(StoredFile.self, from: Data(contentsOf: file))
+            savedForSync = stored.records.map(\.record)
+        }
+        isReady = true
+        pruneDeletedFiles()
+    }
+
+    func replaceSavedForSync(_ records: [SavedRecord]) throws {
+        try loadIfNeeded()
+        guard records != savedForSync else { return }
+        try write(records)
+        savedForSync = records
+    }
+
+    private func write(_ records: [SavedRecord]) throws {
+        try prepare(directory)
+        let data = try JSONEncoder().encode(StoredFile(records: records.map(StoredRecord.init)))
+        let file = directory.appendingPathComponent(Self.recordsFilename)
+        try data.write(to: file, options: .atomic)
+        try protect(file)
+    }
+
+    private func prepare(_ url: URL) throws {
+        try FileManager.default.createDirectory(
+            at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: Self.directoryMode]
+        )
+        var excluded = url
+        var attributes = URLResourceValues()
+        attributes.isExcludedFromBackup = true
+        try excluded.setResourceValues(attributes)
+    }
+
+    // MARK: Changes from the screens
+
+    /// Adds a record, or replaces the one with the same id.
+    func save(_ record: SavedRecord) throws {
+        try loadIfNeeded()
+        var next = savedForSync
+        if let index = next.firstIndex(where: { $0.id == record.id }) {
+            next[index] = record
+        } else {
+            next.append(record)
+        }
+        try write(next)
+        savedForSync = next
+        NotificationCenter.default.post(name: .yankSavedChanged, object: self)
+    }
+
+    /// Changes one record in place. Does nothing when the record is gone.
+    func update(id: UUID, _ change: (inout SavedRecord, Date) -> Void) throws {
+        try loadIfNeeded()
+        guard var current = record(id: id) else { return }
+        change(&current, Date())
+        try save(current)
+    }
+
+    /// Deletes a record and returns what it was, for Undo.
+    func delete(id: UUID) throws -> SavedRecord? {
+        guard let original = record(id: id) else { return nil }
+        var removed = original
+        removed.delete(now: Date())
+        try save(removed)
+        return original
+    }
+
+    func restore(_ original: SavedRecord) throws {
+        guard var current = savedForSync.first(where: { $0.id == original.id }) else { return }
+        current.restore(original, now: Date())
+        try save(current)
+    }
+
+    // MARK: Files
+
+    private func fileDirectory(id: UUID) -> URL {
+        directory.appendingPathComponent(Self.filesDirectoryName, isDirectory: true)
+            .appendingPathComponent(id.uuidString, isDirectory: true)
+    }
+
+    func fileURL(id: UUID, name: SavedRecord.FileName) -> URL {
+        fileDirectory(id: id).appendingPathComponent(name.rawValue)
+    }
+
+    func hasFile(id: UUID, name: SavedRecord.FileName) -> Bool {
+        FileManager.default.fileExists(atPath: fileURL(id: id, name: name).path)
+    }
+
+    func readFile(id: UUID, name: SavedRecord.FileName) -> Data? {
+        try? Data(contentsOf: fileURL(id: id, name: name))
+    }
+
+    /// Keeps `data` as the record's file. The record names the file once it is saved with its `hasText` or
+    /// `hasTranscript` field set.
+    func writeFile(_ data: Data, id: UUID, name: SavedRecord.FileName) throws {
+        let url = fileURL(id: id, name: name)
+        try prepare(fileDirectory(id: id))
+        try data.write(to: url, options: .atomic)
+        try protect(url)
+    }
+
+    /// Moves a file the person picked or the sync downloaded into place, replacing an earlier copy.
+    func receiveSavedFile(at file: URL, id: UUID, name: SavedRecord.FileName) throws {
+        let url = fileURL(id: id, name: name)
+        try prepare(fileDirectory(id: id))
+        if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+        try FileManager.default.moveItem(at: file, to: url)
+        try protect(url)
+    }
+
+    func hasSavedFile(id: UUID, name: SavedRecord.FileName, length: UInt64, sha256: Data) -> Bool {
+        let url = fileURL(id: id, name: name)
+        guard let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? UInt64,
+              size == length else { return false }
+        return (try? Self.digest(of: url)) == sha256
+    }
+
+    func savedFileForUpload(id: UUID, name: SavedRecord.FileName) throws -> URL {
+        let url = fileURL(id: id, name: name)
+        guard FileManager.default.fileExists(atPath: url.path) else { throw CocoaError(.fileNoSuchFile) }
+        return url
+    }
+
+    /// SHA-256 of the file as 64 lowercase hex digits, read a megabyte at a time.
+    nonisolated static func hexDigest(of url: URL) throws -> String {
+        try digest(of: url).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private nonisolated static func digest(of url: URL) throws -> Data {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while let chunk = try handle.read(upToCount: hashChunkBytes), !chunk.isEmpty {
+            hasher.update(data: chunk)
+        }
+        return Data(hasher.finalize())
+    }
+
+    /// Removes the files of records that are deleted, since a deleted record names no files. Undo needs them
+    /// until the undo window passes, so this runs at launch and when that window ends.
+    func pruneDeletedFiles() {
+        let root = directory.appendingPathComponent(Self.filesDirectoryName, isDirectory: true)
+        guard isReady, let folders = try? FileManager.default.contentsOfDirectory(atPath: root.path) else { return }
+        // A file can arrive before its record, so only the files of records known to be deleted go.
+        let deleted = Set(savedForSync.filter(\.isDeleted).map(\.id.uuidString))
+        for folder in folders where deleted.contains(folder) {
+            do {
+                try FileManager.default.removeItem(at: root.appendingPathComponent(folder, isDirectory: true))
+            } catch {
+                Log.store.error("Could not remove the files of a deleted Saved item.")
+            }
+        }
+    }
+
+    private func protect(_ url: URL) throws {
+        try FileManager.default.setAttributes([.posixPermissions: Self.fileMode], ofItemAtPath: url.path)
+    }
+}

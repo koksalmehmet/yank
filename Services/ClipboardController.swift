@@ -26,6 +26,8 @@ final class ClipboardController {
     private var launcherWindowController: LauncherWindowController?
     private var caretLauncherWatcher: CaretLauncherWatcher?
     private var historyMemory: HistoryMemory?
+    private(set) var savedStore: SavedStore?
+    private(set) var noticeStore: NoticeStore?
     private var featureCommands: FeatureCommands?
     private var commandKeys: CommandKeys?
     private var cloudSync: CloudKitSyncService?
@@ -381,14 +383,19 @@ final class ClipboardController {
         guard !DebugSyncSettings.usesFixture else { return }
         if let bundleIdentifier = Bundle.main.bundleIdentifier, let historyMemory {
             do {
-                let directory = store.blobStore.storageDirectory.appendingPathComponent("ServerSync", isDirectory: true)
+                let root = store.blobStore.storageDirectory
+                let savedStore = SavedStore(directory: root.appendingPathComponent("Saved", isDirectory: true))
+                let noticeStore = NoticeStore(directory: root.appendingPathComponent("Notices", isDirectory: true))
+                self.savedStore = savedStore
+                self.noticeStore = noticeStore
+                let directory = root.appendingPathComponent("ServerSync", isDirectory: true)
                 let vault = try makeSyncSeedVault(directory: directory, bundleIdentifier: bundleIdentifier)
                 let deviceKeys = try makeSyncDeviceKeyStore(directory: directory, bundleIdentifier: bundleIdentifier)
                 let grants = try makeSyncGrantStore(directory: directory, bundleIdentifier: bundleIdentifier)
                 let requestHeaders = try KeychainSyncRequestHeaderStore(bundleIdentifier: bundleIdentifier)
                 dependencies.appStatus.serverSync = ServerSyncController(
                     store: store, settings: dependencies.settings, launcher: launcher, memory: historyMemory,
-                    directory: directory, vault: vault, deviceKeys: deviceKeys, grants: grants,
+                    saved: savedStore, notices: noticeStore, directory: directory, vault: vault, deviceKeys: deviceKeys, grants: grants,
                     requestHeaders: requestHeaders
                 )
                 launcher.pushAccount = dependencies.appStatus.serverSync
