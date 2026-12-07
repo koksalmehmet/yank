@@ -32,6 +32,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.input.KeyboardType
 import com.thepatientzero.yank.sync.SyncEngine
+import com.thepatientzero.yank.sync.SyncInviteLink
+import com.thepatientzero.yank.sync.SyncLinks
 import com.thepatientzero.yank.ui.components.YankField
 import com.thepatientzero.yank.ui.theme.LocalYankColors
 import com.thepatientzero.yank.ui.theme.YankHaptic
@@ -42,6 +44,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 private const val SERVER_HINT = "sync.example.org"
+private const val INVITE_HINT = "https://sync.example.org/invite#…"
 
 /** Use recovery key: the server and the key, then Continue. */
 @Composable
@@ -147,7 +150,7 @@ fun RecoveryKeyScreen(
     }
 }
 
-/** Connect to your Yank server: the server and the enrolment token the server's owner gave out. */
+/** Connect to your Yank server: the invite link its owner sent, or the server and the enrolment token typed in. */
 @Composable
 fun ConnectServerScreen(
     syncEngine: SyncEngine,
@@ -158,6 +161,8 @@ fun ConnectServerScreen(
     val scope = rememberCoroutineScope()
     val colors = LocalYankColors.current
 
+    var invite by remember { mutableStateOf("") }
+    var typeItIn by remember { mutableStateOf(false) }
     var server by remember { mutableStateOf("") }
     var token by remember { mutableStateOf("") }
     var showToken by remember { mutableStateOf(false) }
@@ -180,48 +185,83 @@ fun ConnectServerScreen(
                 .padding(horizontal = YankSpace.s4, vertical = YankSpace.s5),
             verticalArrangement = Arrangement.spacedBy(YankSpace.s4),
         ) {
-            YankField(
-                label = "Server",
-                value = server,
-                onValueChange = {
-                    server = it
-                    errorText = null
-                },
-                placeholder = SERVER_HINT,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
-            )
-            YankField(
-                label = "Enrolment token",
-                value = token,
-                onValueChange = {
-                    token = it
-                    errorText = null
-                },
-                secret = !showToken,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-                trailingIcon = {
-                    IconButton(onClick = { showToken = !showToken }) {
-                        Icon(
-                            imageVector = if (showToken) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                            contentDescription = if (showToken) "Hide token" else "Show token",
-                        )
-                    }
-                },
-            )
-            errorText?.let { Text(text = it, fontSize = YankType.meta, color = colors.bad) }
-            TextButton(enabled = server.isNotBlank(), onClick = { showHeaders = true }) {
-                Text(text = "Request headers", color = colors.accentText, fontSize = YankType.body)
+            if (typeItIn) {
+                YankField(
+                    label = "Server",
+                    value = server,
+                    onValueChange = {
+                        server = it
+                        errorText = null
+                    },
+                    placeholder = SERVER_HINT,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
+                )
+                YankField(
+                    label = "Enrolment token",
+                    value = token,
+                    onValueChange = {
+                        token = it
+                        errorText = null
+                    },
+                    secret = !showToken,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+                    trailingIcon = {
+                        IconButton(onClick = { showToken = !showToken }) {
+                            Icon(
+                                imageVector = if (showToken) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                contentDescription = if (showToken) "Hide token" else "Show token",
+                            )
+                        }
+                    },
+                )
+                errorText?.let { Text(text = it, fontSize = YankType.meta, color = colors.bad) }
+                TextButton(enabled = server.isNotBlank(), onClick = { showHeaders = true }) {
+                    Text(text = "Request headers", color = colors.accentText, fontSize = YankType.body)
+                }
+                TextButton(onClick = { typeItIn = false }) {
+                    Text(text = "Use an invite link", color = colors.accentText, fontSize = YankType.body)
+                }
+            } else {
+                YankField(
+                    label = "Invite link",
+                    value = invite,
+                    onValueChange = {
+                        invite = it
+                        errorText = null
+                    },
+                    placeholder = INVITE_HINT,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
+                )
+                Text(
+                    text = "Whoever runs the server sends this link. It works once.",
+                    fontSize = YankType.meta,
+                    color = colors.text2,
+                )
+                errorText?.let { Text(text = it, fontSize = YankType.meta, color = colors.bad) }
+                TextButton(onClick = { typeItIn = true }) {
+                    Text(text = "Enter the server and token yourself", color = colors.accentText, fontSize = YankType.body)
+                }
             }
         }
         PrimaryButton(
             label = if (busy) "Connecting…" else "Connect",
-            enabled = !busy && server.isNotBlank() && token.isNotBlank(),
+            enabled = !busy && if (typeItIn) server.isNotBlank() && token.isNotBlank() else invite.isNotBlank(),
             onClick = {
+                val inviteLink = if (typeItIn) null else SyncLinks.parse(invite) as? SyncInviteLink
+                if (!typeItIn && inviteLink == null) {
+                    errorText = "That is not an invite link"
+                    performYankHaptic(view, YankHaptic.REJECT)
+                    return@PrimaryButton
+                }
                 busy = true
                 errorText = null
                 scope.launch {
                     try {
-                        syncEngine.createAccount(server, token)
+                        if (inviteLink != null) {
+                            syncEngine.createAccountFromInvite(inviteLink)
+                        } else {
+                            syncEngine.createAccount(server, token)
+                        }
                         performYankHaptic(view, YankHaptic.CONFIRM)
                         onDone()
                     } catch (cancelled: CancellationException) {

@@ -15,7 +15,7 @@ internal sealed class MenuWindow
 {
     private readonly Host _host;
     private readonly Window _window = new() { Title = "Yank" };
-    private readonly StackPanel _rows = new() { Padding = new Thickness(0, Space.Xs, 0, Space.Xs) };
+    private readonly StackPanel _rows = new() { Padding = new Thickness(Metrics.MenuInset) };
     private readonly ContentControl _frame;
     private readonly List<(Grid Row, Action Run, string Title)> _items = [];
     private int _selected = -1;
@@ -96,39 +96,27 @@ internal sealed class MenuWindow
         _rows.Children.Clear();
         _items.Clear();
         _selected = -1;
-        AddItem(_host.Paused ? "Resume" : "Pause capture", "Alt+Click", _host.TogglePause);
-        AddItem("Ignore next copy", "", _host.IgnoreNext);
-        AddItem("Paste last 5 clips", "", _host.PasteSequence);
+        AddItem("Open Yank", _host.PanelKey.Text, _host.ShowPanel);
+        AddItem(_host.Paused ? "Resume" : "Pause", "", _host.TogglePause);
         _rows.Children.Add(Line());
-        _rows.Children.Add(Status(_host.SyncStatus));
+        _rows.Children.Add(Status("Devices: " + _host.SyncStatus));
         _rows.Children.Add(Line());
         AddItem("Settings…", "Ctrl+,", _host.ShowSettings);
-        AddItem("Quit", "", _host.Quit);
+        AddItem("Quit Yank", "", _host.Quit);
     }
 
     private void AddItem(string title, string accelerator, Action run)
     {
         var index = _items.Count;
-        var row = new Grid { Height = Metrics.ActionRowHeight, Padding = new Thickness(Space.Lg, 0, Space.Lg, 0), Background = Theme.Transparent };
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Space.Xxxl) });
+        var row = new Grid { Height = Metrics.ActionRowHeight, CornerRadius = new CornerRadius(Metrics.MenuRowRadius), Padding = new Thickness(Space.Md, 0, Space.Md, 0), Background = Theme.Transparent };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var glyph = Glyphs.For(title);
-        if (glyph is not null)
-        {
-            glyph.VerticalAlignment = VerticalAlignment.Center;
-            row.Children.Add(glyph);
-        }
-
-        var label = Widgets.Text(title, TypeScale.Input);
-        label.VerticalAlignment = VerticalAlignment.Center;
-        Grid.SetColumn(label, 1);
+        var label = Widgets.Text(title, TypeScale.Body);
         row.Children.Add(label);
         if (accelerator.Length > 0)
         {
-            var hint = Widgets.Text(accelerator, TypeScale.Control, secondary: true);
-            hint.VerticalAlignment = VerticalAlignment.Center;
-            Grid.SetColumn(hint, 2);
+            var hint = Widgets.Text(accelerator, TypeScale.Caption, secondary: true);
+            Grid.SetColumn(hint, 1);
             row.Children.Add(hint);
         }
 
@@ -207,10 +195,10 @@ internal sealed class MenuWindow
 
     private static TextBlock Status(string text)
     {
-        var status = Widgets.Text(text, TypeScale.Control, secondary: true);
-        status.Margin = new Thickness(36, Space.Sm, Space.Lg, Space.Sm);
+        var status = Widgets.Text(text, TypeScale.Caption, secondary: true);
+        status.Margin = new Thickness(Space.Md, Space.Sm, Space.Md, Space.Sm);
         return status;
     }
 
-    private static Border Line() => new() { Height = 1, Margin = new Thickness(Space.Lg, Space.Xs, Space.Lg, Space.Xs), Background = Theme.Rule };
+    private static Border Line() => new() { Height = 1, Margin = new Thickness(Space.Md, Space.Xs, Space.Md, Space.Xs), Background = Theme.Rule };
 }

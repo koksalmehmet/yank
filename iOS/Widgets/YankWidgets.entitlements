@@ -4,9 +4,5 @@
 <dict>
 	<key>com.apple.developer.default-data-protection</key>
 	<string>NSFileProtectionComplete</string>
-	<key>com.apple.security.application-groups</key>
-	<array>
-		<string>group.com.thepatientzero.yank</string>
-	</array>
 </dict>
 </plist>

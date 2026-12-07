@@ -43,6 +43,9 @@ internal class AccountGenerationElement(val generation: Long) : AbstractCoroutin
     companion object Key : CoroutineContext.Key<AccountGenerationElement>
 }
 
+/** `GET /v1/info` lists this when the server runs pairing 2. */
+const val FEATURE_PAIRING_2 = "pairing-2"
+
 /** The answer of a gated account to a device that no existing device approved. */
 const val DEVICE_NOT_APPROVED_CODE = "device-not-approved"
 const val DEVICE_NOT_APPROVED_MESSAGE = "This phone isn't approved yet. Approve it on a device you already use."
@@ -78,6 +81,7 @@ data class ServerInfo(
     val maxFileBytes: Long = 268435456L,
     val maxWaitSeconds: Int = 30,
     val push: Boolean = false,
+    val features: List<String> = emptyList(),
 )
 
 @Serializable
@@ -507,6 +511,28 @@ class SyncHttpClient(
         )
         ensureOk(response.status, response.body)
         return decodeJson(ServerDeviceList.serializer(), response.body)
+    }
+
+    /** Admits the DPoP key of a device that is about to join, so a gated account signs it in. */
+    suspend fun approveDevice(serverAddress: String, keys: AccountKeys, thumbprint: ByteArray, name: String) {
+        val payload =
+            """{"thumbprint":"${SyncCrypto.base64UrlEncode(thumbprint)}","name":${escapeJsonString(name)},"kind":"app"}"""
+                .toByteArray(Charsets.UTF_8)
+        val response = account(
+            method = "POST",
+            serverAddress = serverAddress,
+            path = "/v1/devices/approve",
+            keys = keys,
+            extraHeaders = mapOf("Content-Type" to "application/json"),
+            body = payload,
+        )
+        if (response.status != 204) throw parseError(response.status, response.body)
+    }
+
+    /** The thumbprint of the key this phone signs in with on [serverAddress]. */
+    suspend fun deviceKeyThumbprint(serverAddress: String): ByteArray = withContext(Dispatchers.IO) {
+        val (x, y) = deviceKeys.coordinates(serverAddress)
+        SyncCrypto.jwkThumbprint(x, y)
     }
 
     /** Ends one device on the server. A device that is already gone counts as removed; the asking device gets 409. */

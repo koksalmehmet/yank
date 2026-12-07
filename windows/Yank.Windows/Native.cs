@@ -129,12 +129,6 @@ internal static class Native
     private static extern uint SendInput(uint count, INPUT[] inputs, int size);
 
     [DllImport("user32.dll")]
-    private static extern bool GetGUIThreadInfo(uint threadId, ref GUITHREADINFO info);
-
-    [DllImport("user32.dll")]
-    private static extern bool ClientToScreen(nint hwnd, ref POINT point);
-
-    [DllImport("user32.dll")]
     public static extern bool GetCursorPos(out POINT point);
 
     [DllImport("user32.dll")]
@@ -331,35 +325,6 @@ internal static class Native
         {
             CloseHandle(process);
         }
-    }
-
-    public readonly record struct CaretPlace(int X, int Y, bool Known);
-
-    public static CaretPlace ReadCaret()
-    {
-        GetCursorPos(out var cursor);
-        var hwnd = GetForegroundWindow();
-        var thread = hwnd == 0 ? 0 : GetWindowThreadProcessId(hwnd, out _);
-        var info = new GUITHREADINFO { cbSize = Marshal.SizeOf<GUITHREADINFO>() };
-        if (thread == 0 || !GetGUIThreadInfo(thread, ref info) || info.hwndCaret == 0)
-        {
-            return new CaretPlace(cursor.X, cursor.Y, false);
-        }
-
-        var width = info.rcCaret.Right - info.rcCaret.Left;
-        var height = info.rcCaret.Bottom - info.rcCaret.Top;
-        if (width <= 0 && height <= 0)
-        {
-            return new CaretPlace(cursor.X, cursor.Y, false);
-        }
-
-        var origin = new POINT { X = info.rcCaret.Left, Y = info.rcCaret.Bottom };
-        if (!ClientToScreen(info.hwndCaret, ref origin))
-        {
-            return new CaretPlace(cursor.X, cursor.Y, false);
-        }
-
-        return new CaretPlace(origin.X, origin.Y, true);
     }
 
     public readonly record struct WorkArea(int Left, int Top, int Right, int Bottom, uint Dpi);
@@ -1021,20 +986,6 @@ internal static class Native
         public uint dwFlags;
         public uint time;
         public nint dwExtraInfo;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct GUITHREADINFO
-    {
-        public int cbSize;
-        public int flags;
-        public nint hwndActive;
-        public nint hwndFocus;
-        public nint hwndCapture;
-        public nint hwndMenuOwner;
-        public nint hwndMoveSize;
-        public nint hwndCaret;
-        public RECT rcCaret;
     }
 
     [StructLayout(LayoutKind.Sequential)]

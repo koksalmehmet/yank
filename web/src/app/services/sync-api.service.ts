@@ -35,6 +35,15 @@ export interface AccountAuth {
   readonly accountId: string;
 }
 
+export type PairingMessageKind = 'request' | 'response';
+
+export interface DeviceApproval {
+  readonly thumbprint: Uint8Array;
+  readonly name: string;
+  readonly kind: 'app' | 'browser';
+  readonly requestHash: Uint8Array;
+}
+
 export interface DetachedAccountAuth {
   readonly serverOrigin: string;
   readonly accessToken: string;
@@ -274,8 +283,21 @@ export class SyncApiService {
   }
 
   async postPairingRequest(serverOrigin: string, pairingIdHex: string, message: Uint8Array): Promise<void> {
+    await this.postPairing(serverOrigin, 'request', pairingIdHex, message);
+  }
+
+  async postPairingResponse(serverOrigin: string, pairingIdHex: string, message: Uint8Array): Promise<void> {
+    await this.postPairing(serverOrigin, 'response', pairingIdHex, message);
+  }
+
+  private async postPairing(
+    serverOrigin: string,
+    kind: PairingMessageKind,
+    pairingIdHex: string,
+    message: Uint8Array
+  ): Promise<void> {
     const origin = this.assertBoundOrigin(serverOrigin);
-    const response = await syncFetch(`${origin}/v1/pairing/request`, origin, {
+    const response = await syncFetch(`${origin}/v1/pairing/${kind}`, origin, {
       method: 'POST',
       headers: this.withOidcHeader({ 'Content-Type': 'application/json' }, origin),
       body: JSON.stringify({ id: pairingIdHex, message: base64UrlEncode(message) }),
@@ -285,8 +307,9 @@ export class SyncApiService {
     }
   }
 
-  async fetchPairingResponses(
+  async fetchPairing(
     serverOrigin: string,
+    kind: PairingMessageKind,
     pairingIdHex: string,
     signal?: AbortSignal
   ): Promise<readonly string[]> {
@@ -297,11 +320,33 @@ export class SyncApiService {
       origin,
       {
         headers: this.withOidcHeader({ 'Content-Type': 'application/json' }, origin),
-        body: JSON.stringify({ id: pairingIdHex, kind: 'response' }),
+        body: JSON.stringify({ id: pairingIdHex, kind }),
         signal,
       }
     );
     return res.messages;
+  }
+
+  /** Lets a device that proved its key sign in. `requestHash` is the hash of the pairing request it came through. */
+  async approveDevice(auth: AccountAuth, device: DeviceApproval): Promise<void> {
+    const response = await this.accountFetch(
+      auth,
+      'POST',
+      '/v1/devices/approve',
+      {
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          thumbprint: base64UrlEncode(device.thumbprint),
+          name: device.name,
+          kind: device.kind,
+          requestHash: base64UrlEncode(device.requestHash),
+        }),
+      },
+      'use'
+    );
+    if (!response.ok) {
+      await this.fail(response, auth);
+    }
   }
 
   async listDevices(auth: AccountAuth): Promise<readonly DeviceEntry[]> {
@@ -713,7 +758,8 @@ function parseDeviceEntry(value: unknown): DeviceEntry | null {
   if (typeof kind !== 'string' || !isUnixTime(createdAt) || !isUnixTime(lastUsedAt) || typeof current !== 'boolean') {
     return null;
   }
-  return { id, name, kind, createdAt, lastUsedAt, current };
+  const requestHash = value['requestHash'];
+  return { id, name, kind, createdAt, lastUsedAt, current, requestHash: typeof requestHash === 'string' ? requestHash : null };
 }
 
 function parsePasskeyFinish(value: unknown): PasskeyLoginFinishResponse {

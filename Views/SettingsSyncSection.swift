@@ -232,8 +232,7 @@ extension YankSyncSettings {
     private func openServerAdd() {
         guard let controller = syncController else { return }
         if case .active = controller.accountStatus {
-            state.pairingChosen = nil
-            Task { await controller.startAddingDevice(pairing2: true) }
+            Task { await controller.startAddingDevice() }
         } else {
             state.showConnect = true
         }

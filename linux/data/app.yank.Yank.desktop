@@ -1,19 +1,15 @@
 [Desktop Entry]
 Type=Application
 Name=Yank
-Comment=Launcher and clipboard history
-Exec=yank --launcher
+Comment=Clipboard history and launcher
+Exec=yank --panel
 Icon=app.yank.Yank
 Terminal=false
 Categories=Utility;
 StartupNotify=false
 X-GNOME-UsesNotifications=true
-Actions=Clipboard;Preferences;
-
-[Desktop Action Clipboard]
-Name=Clipboard History
-Exec=yank --clipboard
+Actions=Preferences;
 
 [Desktop Action Preferences]
-Name=Preferences
+Name=Settings
 Exec=yank --preferences

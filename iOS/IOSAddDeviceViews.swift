@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Joining a server account and restoring from a recovery key both need this iPhone on the server route.
 @MainActor
@@ -39,7 +40,6 @@ struct IOSAddDeviceView: View {
     @State private var notice: String?
     @State private var attempt = 0
     @State private var joining: Task<Void, Never>?
-    @State private var cameraAvailable: Bool?
 
     private var server: ServerSyncController? { runtime.serverSync }
 
@@ -49,27 +49,9 @@ struct IOSAddDeviceView: View {
         Group {
             if case .waiting(let result) = step {
                 IOSAddDeviceConfirm(state: confirmation(for: result), close: cancel)
-            } else if let cameraAvailable {
-                IOSPairingScanner(
-                    preview: !cameraAvailable,
-                    initiallyInvalid: false,
-                    notice: notice,
-                    cancel: close,
-                    unavailable: {
-                        self.cameraAvailable = false
-                        notice = IOSPairingCamera.unavailableMessage
-                    },
-                    scanned: join
-                )
-                .id(attempt)
             } else {
-                Color.black.ignoresSafeArea()
+                IOSScanStage(notice: $notice, attempt: attempt, close: close, scanned: join)
             }
-        }
-        .task {
-            let available = await IOSPairingCamera.requestAccess()
-            if !available { notice = IOSPairingCamera.unavailableMessage }
-            cameraAvailable = available
         }
         .onChange(of: isActive) { _, active in
             if active, case .waiting(let result) = step { complete(result) }
@@ -345,5 +327,229 @@ struct IOSRecoveryKeyView: View {
     private func cancel() {
         restoring?.cancel()
         close()
+    }
+}
+
+/// Add device, host side, pairing 2: the code to scan, then the device that asked, then the digits to compare.
+struct IOSAddDeviceHostView: View {
+    let server: ServerSyncController
+    let settings: IOSSettings
+
+    @ScaledMetric(relativeTo: .largeTitle) private var checkSize = 48.0
+
+    private static let linkPasteboardExpiry: TimeInterval = 120
+    /// The board draws the code 150pt wide inside a 10pt border.
+    private static let qrSide: CGFloat = 170
+    private static let qrRadius: CGFloat = 10
+    private static let qrBorderOpacity = 0.12
+
+    var body: some View {
+        VStack(spacing: 0) {
+            IOSAddDeviceHeader(close: cancel)
+            Spacer(minLength: Space.xl)
+            content
+                .padding(.horizontal, Space.xl)
+                .multilineTextAlignment(.center)
+            Spacer(minLength: Space.xl)
+            if let message = server.actionError {
+                Text(message)
+                    .font(.yank(.footnote))
+                    .foregroundStyle(Color.yankDanger)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, Space.xl)
+                    .padding(.bottom, Space.md)
+            }
+            buttons
+                .padding(.horizontal, Space.xl)
+                .padding(.bottom, Space.xl)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(.systemBackground).ignoresSafeArea())
+        .interactiveDismissDisabled()
+        .onChange(of: server.pairingApproved) { _, approved in
+            if approved { IOSMotion.successFeedback(enabled: settings.hapticsEnabled) }
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        if server.pairingApproved {
+            VStack(spacing: Space.xl) {
+                ProgressView()
+                Text("Waiting for the other device")
+                    .font(.yank(.body))
+                    .foregroundStyle(.secondary)
+            }
+        } else if let check = server.pairingCheck, let chosen = server.pairingChosen {
+            VStack(spacing: Space.md) {
+                Text("Add “\(chosen.name)”?")
+                    .font(.yank(.title3, weight: .semibold))
+                Text("Check that it shows the same number.")
+                    .font(.yank(.body))
+                    .foregroundStyle(.secondary)
+                Text(check.display)
+                    .font(.system(size: checkSize, weight: .semibold).monospacedDigit())
+                    .padding(.top, Space.xl)
+                    .accessibilityLabel(check.digits.map(String.init).joined(separator: " "))
+            }
+        } else if !server.pairingCandidates.isEmpty {
+            VStack(spacing: Space.md) {
+                ForEach(server.pairingCandidates) { candidate in
+                    Button {
+                        Task { await server.acceptPairingCandidate(candidate) }
+                    } label: {
+                        Text(candidate.name)
+                            .font(.yank(.body, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .frame(maxWidth: .infinity, minHeight: IOSMetric.primaryButtonHeight)
+                            .background(Color.yankSubtleFill, in: RoundedRectangle(cornerRadius: IOSMetric.controlRadius, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        } else if let offer = server.pairingOffer {
+            VStack(spacing: Space.xl) {
+                Text("Scan it with Yank on the other device, or open the link there.")
+                    .font(.yank(.body))
+                    .foregroundStyle(.secondary)
+                SyncPairingQRCode(text: offer.link, side: Self.qrSide)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: Self.qrRadius, style: .continuous)
+                            .stroke(Color.primary.opacity(Self.qrBorderOpacity), lineWidth: Hairline.width)
+                    )
+                Button("Copy link") { copy(offer.link) }
+                    .font(.yank(.body, weight: .semibold))
+                waiting(until: Date(timeIntervalSince1970: TimeInterval(offer.expires)))
+            }
+        } else {
+            VStack(spacing: Space.xl) {
+                ProgressView()
+                waitingLabel(nil)
+            }
+        }
+    }
+
+    @ViewBuilder private var buttons: some View {
+        if server.pairingCheck != nil, !server.pairingApproved {
+            HStack(spacing: Space.md) {
+                Button(action: cancel) { buttonLabel("Don’t add").foregroundStyle(.primary).background(Color.yankSubtleFill, in: buttonShape) }
+                    .buttonStyle(.plain)
+                Button { Task { await server.confirmPairingCheck() } } label: {
+                    buttonLabel("Add device").foregroundStyle(Color.yankAmberInk).background(Color.yankAmber, in: buttonShape)
+                }
+                .buttonStyle(.plain)
+                .disabled(server.isBusy)
+            }
+        } else {
+            Button(action: cancel) { buttonLabel("Cancel").foregroundStyle(.primary).background(Color.yankSubtleFill, in: buttonShape) }
+                .buttonStyle(.plain)
+        }
+    }
+
+    private var buttonShape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: IOSMetric.controlRadius, style: .continuous)
+    }
+
+    private func buttonLabel(_ title: String) -> some View {
+        Text(title)
+            .font(.yank(.body, weight: .semibold))
+            .frame(maxWidth: .infinity, minHeight: IOSMetric.primaryButtonHeight)
+            .contentShape(Rectangle())
+    }
+
+    private func waiting(until expires: Date) -> some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            waitingLabel(max(0, Int(ceil(expires.timeIntervalSince(context.date)))))
+        }
+    }
+
+    private func waitingLabel(_ secondsLeft: Int?) -> some View {
+        let suffix = secondsLeft.map { " · expires in \(String(format: "%d:%02d", $0 / 60, $0 % 60))" } ?? ""
+        return Text("Waiting for the other device\(suffix)")
+            .font(.yank(.footnote))
+            .foregroundStyle(.secondary)
+    }
+
+    /// The link carries the pairing code, so it stays out of pasteboard history and expires.
+    private func copy(_ link: String) {
+        UIPasteboard.general.setItems([[
+            UTType.plainText.identifier: link,
+            ConcealedPasteboardType.concealed: "",
+            ConcealedPasteboardType.transient: ""
+        ]], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(Self.linkPasteboardExpiry)])
+        AccessibilityNotification.Announcement("Copied").post()
+    }
+
+    private func cancel() {
+        Task { await server.cancelPairing() }
+    }
+}
+
+/// Scan a code: approve a new device or browser that shows a code.
+struct IOSApproveScanView: View {
+    let server: ServerSyncController
+    let close: () -> Void
+    let started: () -> Void
+
+    @State private var notice: String?
+    @State private var attempt = 0
+
+    private static let notPairingMessage = "That is not a Yank pairing code."
+
+    var body: some View {
+        IOSScanStage(notice: $notice, attempt: attempt, close: close, scanned: approve)
+    }
+
+    private func approve(_ link: IOSScannedLink) {
+        guard case .pairing(let address, let code) = link else {
+            notice = Self.notPairingMessage
+            attempt &+= 1
+            return
+        }
+        Task {
+            server.clearActionError()
+            await server.startApprovingScannedDevice(SyncPairingLink(address: address, code: code))
+            if let message = server.actionError {
+                notice = message
+                attempt &+= 1
+            } else {
+                started()
+            }
+        }
+    }
+}
+
+/// The camera for the scan screens: it asks for access first and falls back to pasting the link.
+private struct IOSScanStage: View {
+    @Binding var notice: String?
+    let attempt: Int
+    let close: () -> Void
+    let scanned: (IOSScannedLink) -> Void
+
+    @State private var cameraAvailable: Bool?
+
+    var body: some View {
+        Group {
+            if let cameraAvailable {
+                IOSPairingScanner(
+                    preview: !cameraAvailable,
+                    initiallyInvalid: false,
+                    notice: notice,
+                    cancel: close,
+                    unavailable: {
+                        self.cameraAvailable = false
+                        notice = IOSPairingCamera.unavailableMessage
+                    },
+                    scanned: scanned
+                )
+                .id(attempt)
+            } else {
+                Color.black.ignoresSafeArea()
+            }
+        }
+        .task {
+            let available = await IOSPairingCamera.requestAccess()
+            if !available { notice = IOSPairingCamera.unavailableMessage }
+            cameraAvailable = available
+        }
     }
 }

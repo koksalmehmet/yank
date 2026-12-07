@@ -346,14 +346,16 @@ async function hpkeKeySchedule(
   return { key, baseNonce, exporterSecret };
 }
 
-export async function hpkeAuthSeal(
-  plaintext: Uint8Array,
+interface HpkeAuthEncapsulation {
+  readonly enc: Uint8Array<ArrayBuffer>;
+  readonly sharedSecret: Uint8Array<ArrayBuffer>;
+}
+
+async function hpkeAuthEncapsulate(
   recipientPublicKeyBytes: Uint8Array,
   senderPrivateKeyBytes: Uint8Array,
-  info: Uint8Array,
-  aad: Uint8Array = new Uint8Array(0),
   ephemeralPrivateKeyBytes?: Uint8Array
-): Promise<Uint8Array<ArrayBuffer>> {
+): Promise<HpkeAuthEncapsulation> {
   const senderPrivateKey = await x25519ImportPrivateKey(senderPrivateKeyBytes);
   const senderPublicKeyBytes = await x25519PublicFromPrivate(senderPrivateKeyBytes);
   let ephemeralPrivateKey: CryptoKey;
@@ -370,9 +372,49 @@ export async function hpkeAuthSeal(
   const dhS = await x25519SharedSecret(senderPrivateKey, recipientPublicKeyBytes);
   const kemContext = concatBytes(enc, recipientPublicKeyBytes, senderPublicKeyBytes);
   const sharedSecret = await hpkeKemExtractAndExpand(concatBytes(dhE, dhS), kemContext);
+  return { enc, sharedSecret };
+}
+
+export async function hpkeAuthSeal(
+  plaintext: Uint8Array,
+  recipientPublicKeyBytes: Uint8Array,
+  senderPrivateKeyBytes: Uint8Array,
+  info: Uint8Array,
+  aad: Uint8Array = new Uint8Array(0),
+  ephemeralPrivateKeyBytes?: Uint8Array
+): Promise<Uint8Array<ArrayBuffer>> {
+  const { enc, sharedSecret } = await hpkeAuthEncapsulate(
+    recipientPublicKeyBytes,
+    senderPrivateKeyBytes,
+    ephemeralPrivateKeyBytes
+  );
   const { key, baseNonce } = await hpkeKeySchedule(HPKE_MODE_AUTH, sharedSecret, info);
   const ciphertext = await aesGcmSeal(key, baseNonce, plaintext, aad);
   return concatBytes(enc, ciphertext);
+}
+
+/** The sender's side of `hpkeAuthExport`: the encapsulated key and the exported secret for one message. */
+export async function hpkeAuthSenderExport(
+  recipientPublicKeyBytes: Uint8Array,
+  senderPrivateKeyBytes: Uint8Array,
+  info: Uint8Array,
+  exportContext: Uint8Array,
+  length = 32
+): Promise<{ readonly enc: Uint8Array<ArrayBuffer>; readonly exporter: Uint8Array<ArrayBuffer> }> {
+  const { enc, sharedSecret } = await hpkeAuthEncapsulate(recipientPublicKeyBytes, senderPrivateKeyBytes);
+  try {
+    const schedule = await hpkeKeySchedule(HPKE_MODE_AUTH, sharedSecret, info);
+    try {
+      const exporter = await hpkeLabeledExpand(HPKE_SUITE_ID, schedule.exporterSecret, 'sec', exportContext, length);
+      return { enc, exporter };
+    } finally {
+      schedule.key.fill(0);
+      schedule.baseNonce.fill(0);
+      schedule.exporterSecret.fill(0);
+    }
+  } finally {
+    sharedSecret.fill(0);
+  }
 }
 
 export async function hpkeAuthOpen(
@@ -687,7 +729,7 @@ interface HelloParams {
   readonly name: string;
 }
 
-async function deriveAckKey(commitment: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
+export async function deriveAckKey(commitment: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
   return hkdfDerive(
     commitment,
     utf8Encode('yank-sync/1/pairing'),
@@ -843,35 +885,66 @@ export async function openPairingAck(
   }
   const shared = await x25519SharedSecret(hello.privateKey, hostPublicKey);
   try {
-    const transcript = frame(
-      utf8Encode('yank-sync/1/pairing-transcript'),
-      hello.pairingId,
-      utf8Encode(hello.address),
+    const transcript = pairingTranscript({
+      pairingId: hello.pairingId,
+      address: hello.address,
       hostPublicKey,
-      hello.publicKeyBytes,
-      hello.mlkemPublicKey,
-      hello.requestHash,
-      new Uint8Array([hello.capability])
-    );
-    const prk = await hkdfExtract(utf8Encode(PAIRING_ACK_SALT), shared);
-    try {
-      const macKey = await hkdfExpand(prk, frame(utf8Encode('yank-sync/1/pairing-ack-key'), transcript), 32);
-      let expectedMac: Uint8Array<ArrayBuffer>;
-      try {
-        expectedMac = await hkdfExtract(macKey, frame(utf8Encode('yank-sync/1/pairing-ack-mac'), transcript));
-      } finally {
-        macKey.fill(0);
-      }
-      if (!equalBytes(expectedMac, mac)) {
-        throw new Error('Sender key does not match pairing code');
-      }
-      const checkBytes = await hkdfExpand(prk, frame(utf8Encode('yank-sync/1/pairing-check-digits'), transcript), 4);
-      return { digits: String(readU32be(checkBytes) % CHECK_MODULUS).padStart(CHECK_DIGIT_COUNT, '0'), hostPublicKey };
-    } finally {
-      prk.fill(0);
+      guestPublicKey: hello.publicKeyBytes,
+      mlkemPublicKey: hello.mlkemPublicKey,
+      requestHash: hello.requestHash,
+      capability: hello.capability,
+    });
+    const proof = await pairingProof(shared, transcript);
+    if (!equalBytes(proof.mac, mac)) {
+      throw new Error('Sender key does not match pairing code');
     }
+    return { digits: proof.digits, hostPublicKey };
   } finally {
     shared.fill(0);
+  }
+}
+
+export interface PairingTranscriptFields {
+  readonly pairingId: Uint8Array;
+  readonly address: string;
+  readonly hostPublicKey: Uint8Array;
+  readonly guestPublicKey: Uint8Array;
+  readonly mlkemPublicKey: Uint8Array;
+  readonly requestHash: Uint8Array;
+  readonly capability: number;
+}
+
+export function pairingTranscript(fields: PairingTranscriptFields): Uint8Array<ArrayBuffer> {
+  return frame(
+    utf8Encode('yank-sync/1/pairing-transcript'),
+    fields.pairingId,
+    utf8Encode(fields.address),
+    fields.hostPublicKey,
+    fields.guestPublicKey,
+    fields.mlkemPublicKey,
+    fields.requestHash,
+    new Uint8Array([fields.capability])
+  );
+}
+
+/** The keyed proof the host's ack carries and the six digits both devices show, from one key exchange. */
+export async function pairingProof(
+  shared: Uint8Array,
+  transcript: Uint8Array
+): Promise<{ readonly mac: Uint8Array<ArrayBuffer>; readonly digits: string }> {
+  const prk = await hkdfExtract(utf8Encode(PAIRING_ACK_SALT), shared);
+  try {
+    const macKey = await hkdfExpand(prk, frame(utf8Encode('yank-sync/1/pairing-ack-key'), transcript), 32);
+    let mac: Uint8Array<ArrayBuffer>;
+    try {
+      mac = await hkdfExtract(macKey, frame(utf8Encode('yank-sync/1/pairing-ack-mac'), transcript));
+    } finally {
+      macKey.fill(0);
+    }
+    const checkBytes = await hkdfExpand(prk, frame(utf8Encode('yank-sync/1/pairing-check-digits'), transcript), 4);
+    return { mac, digits: String(readU32be(checkBytes) % CHECK_MODULUS).padStart(CHECK_DIGIT_COUNT, '0') };
+  } finally {
+    prk.fill(0);
   }
 }
 

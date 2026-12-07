@@ -2,11 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use crate::app::{AddDeviceProgress, AppContext, SyncPersistence};
-use crate::commands::{CommandId, PreferencesPageId};
-use crate::config::{
-    APP_VERSION, AccentChoice, AppSortOrder, AppearanceMode, HistoryLimit, RetentionDays, SyncMode,
-    data_dir,
-};
+use crate::commands::{COMMAND_CATALOGUE, CommandId, PreferencesPageId};
+use crate::config::{PANEL_COMMAND, RetentionDays, SyncMode};
 use crate::storage::now_millis;
 use crate::sync::crypto::{PairingOffer, normalize_server_address};
 use crate::sync::now_unix_seconds;
@@ -15,8 +12,8 @@ use crate::sync::secret_store::{
     validate_custom_headers,
 };
 use crate::ui::{
-    app_icon_widget, format_countdown, format_grouped_code, hold_confirm_button, key_cap_group,
-    qr_code_widget, trigger_tokens, wordmark_widget,
+    format_countdown, format_grouped_code, hold_confirm_button, key_cap_group, qr_code_widget,
+    trigger_tokens,
 };
 use gtk4::gdk;
 use gtk4::glib;
@@ -27,8 +24,17 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-const PRIVACY_POLICY_URL: &str = "https://github.com/koksalmehmet/yank/blob/main/PRIVACY.md";
-const SUPPORT_URL: &str = "https://github.com/koksalmehmet/yank/issues/new";
+const SETTINGS_WIDTH: i32 = 740;
+const SETTINGS_HEIGHT: i32 = 520;
+const WAITING_FOR_DEVICE: &str = "Waiting for the other device";
+/// Commands that already have a page or a control of their own are not listed again on Commands.
+const COMMANDS_WITH_OWN_CONTROL: [CommandId; 5] = [
+    CommandId::OpenPreferences,
+    CommandId::OpenDevices,
+    CommandId::TogglePauseCapture,
+    CommandId::ClearClipboardHistory,
+    CommandId::Quit,
+];
 
 pub fn present_preferences(
     parent: Option<&gtk4::Widget>,
@@ -36,22 +42,15 @@ pub fn present_preferences(
     initial_page: Option<PreferencesPageId>,
 ) -> adw::PreferencesDialog {
     let dialog = adw::PreferencesDialog::new();
-    dialog.set_title("Preferences");
-    dialog.set_search_enabled(true);
-    dialog.set_content_width(740);
-    dialog.set_content_height(520);
+    dialog.set_title("Yank settings");
+    dialog.set_search_enabled(false);
+    dialog.set_content_width(SETTINGS_WIDTH);
+    dialog.set_content_height(SETTINGS_HEIGHT);
 
-    let general = build_general_page(ctx, &dialog);
-    let clipboard = build_clipboard_page(ctx, &dialog);
-    let launcher = build_launcher_page(ctx, &dialog);
-    let sync = build_sync_page(ctx, &dialog);
-    let about = build_about_page(&dialog);
-
-    dialog.add(&general);
-    dialog.add(&clipboard);
-    dialog.add(&launcher);
-    dialog.add(&sync);
-    dialog.add(&about);
+    dialog.add(&build_general_page(ctx, &dialog));
+    dialog.add(&build_history_page(ctx, &dialog));
+    dialog.add(&build_devices_page(ctx, &dialog));
+    dialog.add(&build_commands_page(ctx, &dialog));
 
     if let Some(page_id) = initial_page {
         dialog.set_visible_page_name(page_id.name());
@@ -61,86 +60,54 @@ pub fn present_preferences(
     dialog
 }
 
+fn page_for(id: PreferencesPageId) -> adw::PreferencesPage {
+    adw::PreferencesPage::builder()
+        .name(id.name())
+        .title(id.title())
+        .icon_name(id.icon_name())
+        .build()
+}
+
 fn build_general_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::PreferencesPage {
-    let page = adw::PreferencesPage::builder()
-        .name(PreferencesPageId::General.name())
-        .title(PreferencesPageId::General.title())
-        .icon_name("preferences-system-symbolic")
-        .build();
+    let page = page_for(PreferencesPageId::General);
 
-    let keys_group = adw::PreferencesGroup::builder().title("Keys").build();
-
+    let keys_group = adw::PreferencesGroup::new();
     let portal_status = ctx.portal_status.borrow().clone();
-    let launcher_sub = match portal_status.launcher_trigger() {
-        Some(trigger) => format!("Ready ({trigger})"),
+    let key_sub = match portal_status.panel_trigger() {
+        Some(_) => String::new(),
         None => "Set in system keyboard shortcuts".to_string(),
     };
-    let clipboard_sub = match portal_status.clipboard_trigger() {
-        Some(trigger) => format!("Ready ({trigger})"),
-        None => "Set in system keyboard shortcuts".to_string(),
-    };
-
     let yank_key_row = adw::ActionRow::builder()
         .title("Yank key")
-        .subtitle(&launcher_sub)
+        .subtitle(&key_sub)
         .build();
-    if let Some(trigger) = portal_status.launcher_trigger() {
+    if let Some(trigger) = portal_status.panel_trigger() {
         let tokens = trigger_tokens(trigger);
         if !tokens.is_empty() {
             yank_key_row.add_suffix(&key_cap_group(&tokens));
         }
     }
-    let copy_l = gtk4::Button::from_icon_name("edit-copy-symbolic");
-    copy_l.add_css_class("flat");
-    copy_l.set_valign(gtk4::Align::Center);
-    copy_l.set_tooltip_text(Some("Copy command: yank --launcher"));
-    copy_l.update_property(&[gtk4::accessible::Property::Label("Copy launcher command")]);
+    let copy_command = gtk4::Button::from_icon_name("edit-copy-symbolic");
+    copy_command.add_css_class("flat");
+    copy_command.set_valign(gtk4::Align::Center);
+    copy_command.set_tooltip_text(Some(&format!("Copy command: {PANEL_COMMAND}")));
+    copy_command.update_property(&[gtk4::accessible::Property::Label("Copy the Yank command")]);
     {
         let ctx_c = ctx.clone();
         let dlg = dialog.clone();
-        copy_l.connect_clicked(move |_| {
-            let msg = if ctx_c.clipboard.copy_text("yank --launcher") {
+        copy_command.connect_clicked(move |_| {
+            let msg = if ctx_c.clipboard.copy_text(PANEL_COMMAND) {
                 "Copied"
             } else {
-                "Could not copy command"
+                "Could not copy the command"
             };
             dlg.add_toast(adw::Toast::new(msg));
         });
     }
-    yank_key_row.add_suffix(&copy_l);
+    yank_key_row.add_suffix(&copy_command);
     keys_group.add(&yank_key_row);
 
-    let clip_key_row = adw::ActionRow::builder()
-        .title("Clipboard key")
-        .subtitle(&clipboard_sub)
-        .build();
-    if let Some(trigger) = portal_status.clipboard_trigger() {
-        let tokens = trigger_tokens(trigger);
-        if !tokens.is_empty() {
-            clip_key_row.add_suffix(&key_cap_group(&tokens));
-        }
-    }
-    let copy_c = gtk4::Button::from_icon_name("edit-copy-symbolic");
-    copy_c.add_css_class("flat");
-    copy_c.set_valign(gtk4::Align::Center);
-    copy_c.set_tooltip_text(Some("Copy command: yank --clipboard"));
-    copy_c.update_property(&[gtk4::accessible::Property::Label("Copy clipboard command")]);
-    {
-        let ctx_c = ctx.clone();
-        let dlg = dialog.clone();
-        copy_c.connect_clicked(move |_| {
-            let msg = if ctx_c.clipboard.copy_text("yank --clipboard") {
-                "Copied"
-            } else {
-                "Could not copy command"
-            };
-            dlg.add_toast(adw::Toast::new(msg));
-        });
-    }
-    clip_key_row.add_suffix(&copy_c);
-    keys_group.add(&clip_key_row);
-
-    let setup_row = adw::ButtonRow::builder().title("Set up keys").build();
+    let setup_row = adw::ButtonRow::builder().title("Change key…").build();
     {
         let ctx_f = ctx.clone();
         let dlg = dialog.clone();
@@ -154,7 +121,7 @@ fn build_general_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
 
     let startup_group = adw::PreferencesGroup::new();
     let autostart = adw::SwitchRow::builder()
-        .title("Start at login")
+        .title("Open at login")
         .active(ctx.settings.borrow().start_at_login)
         .build();
     {
@@ -167,197 +134,31 @@ fn build_general_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
     startup_group.add(&autostart);
 
     let tray_row = adw::SwitchRow::builder()
-        .title("Show icon in the top bar")
+        .title("Show in top bar")
         .subtitle("Takes effect next time Yank starts")
         .active(ctx.settings.borrow().show_tray_icon)
         .build();
     {
         let ctx_s = ctx.clone();
-        let dlg = dialog.clone();
         tray_row.connect_active_notify(move |row| {
             ctx_s.update_settings(|s| s.show_tray_icon = row.is_active());
-            dlg.add_toast(adw::Toast::new("Takes effect next time Yank starts"));
         });
     }
     startup_group.add(&tray_row);
     page.add(&startup_group);
 
-    let look_group = adw::PreferencesGroup::new();
-    let appearance_model = gtk4::StringList::new(&["System", "Light", "Dark"]);
-    let appearance_row = adw::ComboRow::builder()
-        .title("Appearance")
-        .model(&appearance_model)
-        .selected(ctx.settings.borrow().appearance.to_index())
-        .build();
-    {
-        let ctx_s = ctx.clone();
-        appearance_row.connect_selected_notify(move |row| {
-            let mode = AppearanceMode::from_index(row.selected());
-            ctx_s.update_settings(|s| s.appearance = mode);
-        });
-    }
-    look_group.add(&appearance_row);
-
-    let accent_row = adw::ActionRow::builder().title("Accent").build();
-    let swatches = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-    swatches.set_valign(gtk4::Align::Center);
-    let current_accent = ctx.settings.borrow().accent;
-    let mut first_toggle: Option<gtk4::ToggleButton> = None;
-    for choice in AccentChoice::ALL {
-        let btn = gtk4::ToggleButton::new();
-        if let Some(ref group_head) = first_toggle {
-            btn.set_group(Some(group_head));
-        } else {
-            first_toggle = Some(btn.clone());
-        }
-        btn.add_css_class("yank-accent-swatch");
-        btn.add_css_class(&format!(
-            "yank-accent-{}",
-            choice.name().to_ascii_lowercase()
-        ));
-        btn.set_tooltip_text(Some(choice.name()));
-        btn.update_property(&[gtk4::accessible::Property::Label(choice.name())]);
-        if choice == current_accent {
-            btn.set_active(true);
-        }
-        let ctx_a = ctx.clone();
-        btn.connect_toggled(move |toggled| {
-            if toggled.is_active() {
-                ctx_a.update_settings(|s| s.accent = choice);
-            }
-        });
-        swatches.append(&btn);
-    }
-    accent_row.add_suffix(&swatches);
-    look_group.add(&accent_row);
-    page.add(&look_group);
-
     page
 }
 
-fn build_clipboard_page(
-    ctx: &AppContext,
-    dialog: &adw::PreferencesDialog,
-) -> adw::PreferencesPage {
-    let page = adw::PreferencesPage::builder()
-        .name(PreferencesPageId::Clipboard.name())
-        .title(PreferencesPageId::Clipboard.title())
-        .icon_name("edit-paste-symbolic")
-        .build();
+fn build_history_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::PreferencesPage {
+    let page = page_for(PreferencesPageId::History);
+    let group = adw::PreferencesGroup::new();
 
-    let history_group = adw::PreferencesGroup::builder().title("History").build();
-
-    let pause_row = adw::SwitchRow::builder()
-        .title("Pause clipboard capture")
-        .active(ctx.settings.borrow().capture_paused)
-        .build();
-    {
-        let ctx_s = ctx.clone();
-        pause_row.connect_active_notify(move |row| {
-            ctx_s.update_settings(|s| s.capture_paused = row.is_active());
-        });
-    }
-    history_group.add(&pause_row);
-
-    let capture_row = adw::ActionRow::builder()
-        .title("Background capture")
-        .subtitle(ctx.clipboard.status_summary())
-        .build();
-    history_group.add(&capture_row);
-
-    let initial_limit = ctx.settings.borrow().history_limit;
-    let limit_model = if initial_limit == HistoryLimit::NoLimit {
-        gtk4::StringList::new(&["100 clips", "500 clips", "1,000 clips", "No limit"])
-    } else {
-        gtk4::StringList::new(&["100 clips", "500 clips", "1,000 clips"])
-    };
-    let limit_row = adw::ComboRow::builder()
-        .title("Keep up to")
-        .model(&limit_model)
-        .selected(initial_limit.to_index())
-        .build();
-    {
-        let ctx_s = ctx.clone();
-        let dlg = dialog.clone();
-        let prev_limit = Rc::new(Cell::new(initial_limit));
-        let suppress = Rc::new(Cell::new(false));
-        limit_row.connect_selected_notify(move |row| {
-            if suppress.get() {
-                return;
-            }
-            let next = HistoryLimit::from_index(row.selected());
-            let prev = prev_limit.get();
-            if next == prev {
-                return;
-            }
-            let lower = match (next.max_clips(), prev.max_clips()) {
-                (Some(next_max), Some(prev_max)) => next_max < prev_max,
-                (Some(_), None) => true,
-                (None, _) => false,
-            };
-            let affected = if let Some(next_max) = next.max_clips().filter(|_| lower) {
-                match ctx_s.storage.borrow().count_clips_exceeding_limit(next_max) {
-                    Ok(count) => count,
-                    Err(err) => {
-                        eprintln!("yank: could not count clips exceeding history limit: {err}");
-                        suppress.set(true);
-                        row.set_selected(prev.to_index());
-                        suppress.set(false);
-                        dlg.add_toast(adw::Toast::new(&format!(
-                            "Could not count affected clips: {err}"
-                        )));
-                        return;
-                    }
-                }
-            } else {
-                0
-            };
-            if affected == 0 {
-                prev_limit.set(next);
-                ctx_s.update_settings(|s| s.history_limit = next);
-                ctx_s.apply_history_limit();
-                return;
-            }
-            let noun = if affected == 1 { "clip" } else { "clips" };
-            let scope = if ctx_s.has_active_sync() {
-                "on this computer and your synced devices"
-            } else {
-                "on this computer"
-            };
-            let body = format!(
-                "This permanently deletes {affected} {noun} {scope}."
-            );
-            let alert = adw::AlertDialog::new(Some("Lower history limit?"), Some(&body));
-            alert.add_response("cancel", "Cancel");
-            alert.add_response("confirm", "Delete clips");
-            alert.set_response_appearance("confirm", adw::ResponseAppearance::Destructive);
-            alert.set_default_response(Some("cancel"));
-            alert.set_close_response("cancel");
-            let ctx_c = ctx_s.clone();
-            let row_c = row.clone();
-            let prev_c = prev_limit.clone();
-            let sup_c = suppress.clone();
-            alert.connect_response(None, move |_dlg, response| {
-                if response == "confirm" {
-                    prev_c.set(next);
-                    ctx_c.update_settings(|s| s.history_limit = next);
-                    ctx_c.apply_history_limit();
-                } else {
-                    sup_c.set(true);
-                    row_c.set_selected(prev.to_index());
-                    sup_c.set(false);
-                }
-            });
-            alert.present(Some(&dlg));
-        });
-    }
-    history_group.add(&limit_row);
-
-    let retention_model = gtk4::StringList::new(&["7 days", "30 days", "90 days", "Forever"]);
+    let labels: Vec<&str> = RetentionDays::ALL.iter().map(|choice| choice.label()).collect();
     let initial_retention = ctx.settings.borrow().retention;
     let retention_row = adw::ComboRow::builder()
-        .title("Keep for")
-        .model(&retention_model)
+        .title("Keep clips for")
+        .model(&gtk4::StringList::new(&labels))
         .selected(initial_retention.to_index())
         .build();
     {
@@ -416,7 +217,7 @@ fn build_clipboard_page(
             let body = format!(
                 "This permanently deletes {affected} older {noun} {scope}."
             );
-            let alert = adw::AlertDialog::new(Some("Shorten history retention?"), Some(&body));
+            let alert = adw::AlertDialog::new(Some("Keep clips for less time?"), Some(&body));
             alert.add_response("cancel", "Cancel");
             alert.add_response("confirm", "Delete clips");
             alert.set_response_appearance("confirm", adw::ResponseAppearance::Destructive);
@@ -440,52 +241,11 @@ fn build_clipboard_page(
             alert.present(Some(&dlg));
         });
     }
-    history_group.add(&retention_row);
+    group.add(&retention_row);
 
-    let plain_row = adw::SwitchRow::builder()
-        .title("Copy plain text by default")
-        .active(ctx.settings.borrow().paste_plain_by_default)
-        .build();
-    {
-        let ctx_s = ctx.clone();
-        plain_row.connect_active_notify(move |row| {
-            ctx_s.update_settings(|s| s.paste_plain_by_default = row.is_active());
-        });
-    }
-    history_group.add(&plain_row);
-
-    let short_row = adw::SwitchRow::builder()
-        .title("Ignore single-character copies")
-        .active(ctx.settings.borrow().ignore_short_copies)
-        .build();
-    {
-        let ctx_s = ctx.clone();
-        short_row.connect_active_notify(move |row| {
-            ctx_s.update_settings(|s| s.ignore_short_copies = row.is_active());
-        });
-    }
-    history_group.add(&short_row);
-
-    let source_row = adw::SwitchRow::builder()
-        .title("Remember source")
-        .active(ctx.settings.borrow().remember_source)
-        .build();
-    {
-        let ctx_s = ctx.clone();
-        source_row.connect_active_notify(move |row| {
-            ctx_s.update_settings(|s| s.remember_source = row.is_active());
-        });
-    }
-    history_group.add(&source_row);
-    page.add(&history_group);
-
-    let privacy_group = adw::PreferencesGroup::builder()
-        .title("Privacy")
-        .description("Separate app names with commas.")
-        .build();
     let excluded = ctx.settings.borrow().excluded_apps.join(", ");
     let excluded_row = adw::EntryRow::builder()
-        .title("Excluded apps")
+        .title("Never keep from")
         .text(&excluded)
         .show_apply_button(true)
         .build();
@@ -504,17 +264,25 @@ fn build_clipboard_page(
             if row.text().as_str() != normalized {
                 row.set_text(&normalized);
             }
-            dlg.add_toast(adw::Toast::new("Excluded apps saved"));
+            dlg.add_toast(adw::Toast::new("Saved"));
         });
     }
-    privacy_group.add(&excluded_row);
+    group.add(&excluded_row);
 
-    let clear_title = if ctx.has_active_sync() {
-        "Clear clipboard history on all devices"
-    } else {
-        "Clear clipboard history"
-    };
-    let clear_row = adw::ButtonRow::builder().title(clear_title).build();
+    let pause_row = adw::SwitchRow::builder()
+        .title("Pause")
+        .subtitle(ctx.clipboard.status_summary())
+        .active(ctx.settings.borrow().capture_paused)
+        .build();
+    {
+        let ctx_s = ctx.clone();
+        pause_row.connect_active_notify(move |row| {
+            ctx_s.update_settings(|s| s.capture_paused = row.is_active());
+        });
+    }
+    group.add(&pause_row);
+
+    let clear_row = adw::ButtonRow::builder().title("Clear history…").build();
     clear_row.add_css_class("destructive-action");
     {
         let ctx_c = ctx.clone();
@@ -526,9 +294,9 @@ fn build_clipboard_page(
                 Some(Rc::new(move |outcome| match outcome {
                     Ok(synced) => {
                         dlg_toast.add_toast(adw::Toast::new(if synced {
-                            "Clipboard history cleared on all devices"
+                            "History cleared on all devices"
                         } else {
-                            "Clipboard history cleared"
+                            "History cleared"
                         }));
                     }
                     Err(msg) => {
@@ -538,133 +306,47 @@ fn build_clipboard_page(
             );
         });
     }
-    privacy_group.add(&clear_row);
-    page.add(&privacy_group);
+    group.add(&clear_row);
+    page.add(&group);
 
     page
 }
 
-fn build_launcher_page(
-    ctx: &AppContext,
-    dialog: &adw::PreferencesDialog,
-) -> adw::PreferencesPage {
-    let page = adw::PreferencesPage::builder()
-        .name(PreferencesPageId::Launcher.name())
-        .title(PreferencesPageId::Launcher.title())
-        .icon_name("system-search-symbolic")
-        .build();
-
-    let sources_group = adw::PreferencesGroup::builder().title("Search").build();
-
-    let apps_row = adw::SwitchRow::builder()
-        .title("Applications")
-        .active(ctx.settings.borrow().search_apps)
-        .build();
+fn build_commands_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::PreferencesPage {
+    let page = page_for(PreferencesPageId::Commands);
+    let group = adw::PreferencesGroup::new();
+    for spec in COMMAND_CATALOGUE
+        .iter()
+        .filter(|spec| !COMMANDS_WITH_OWN_CONTROL.contains(&spec.id))
     {
-        let ctx_s = ctx.clone();
-        apps_row.connect_active_notify(move |r| {
-            ctx_s.update_settings(|s| s.search_apps = r.is_active());
-        });
-    }
-    sources_group.add(&apps_row);
-
-    let files_row = adw::SwitchRow::builder()
-        .title("Files")
-        .active(ctx.settings.borrow().search_files)
-        .build();
-    {
-        let ctx_s = ctx.clone();
-        files_row.connect_active_notify(move |r| {
-            ctx_s.update_settings(|s| s.search_files = r.is_active());
-        });
-    }
-    sources_group.add(&files_row);
-
-    let clips_row = adw::SwitchRow::builder()
-        .title("Clipboard history")
-        .active(ctx.settings.borrow().search_clips)
-        .build();
-    {
-        let ctx_s = ctx.clone();
-        clips_row.connect_active_notify(move |r| {
-            ctx_s.update_settings(|s| s.search_clips = r.is_active());
-        });
-    }
-    sources_group.add(&clips_row);
-
-    let snippets_row = adw::SwitchRow::builder()
-        .title("Snippets")
-        .active(ctx.settings.borrow().search_snippets)
-        .build();
-    {
-        let ctx_s = ctx.clone();
-        snippets_row.connect_active_notify(move |r| {
-            ctx_s.update_settings(|s| s.search_snippets = r.is_active());
-        });
-    }
-    sources_group.add(&snippets_row);
-    page.add(&sources_group);
-
-    let order_group = adw::PreferencesGroup::builder()
-        .description("Use {query} or %s where the search text goes.")
-        .build();
-    let sort_model = gtk4::StringList::new(&["Most used", "Recently used", "Name"]);
-    let sort_row = adw::ComboRow::builder()
-        .title("Sort applications by")
-        .model(&sort_model)
-        .selected(ctx.settings.borrow().app_sort.to_index())
-        .build();
-    {
-        let ctx_s = ctx.clone();
-        sort_row.connect_selected_notify(move |r| {
-            ctx_s.update_settings(|s| s.app_sort = AppSortOrder::from_index(r.selected()));
-        });
-    }
-    order_group.add(&sort_row);
-
-    let web_entry = adw::EntryRow::builder()
-        .title("Web search URL")
-        .text(&ctx.settings.borrow().web_search_url)
-        .show_apply_button(true)
-        .build();
-    {
-        let ctx_s = ctx.clone();
+        let row = adw::ActionRow::builder().title(spec.title).build();
+        let run = gtk4::Button::with_label("Run");
+        run.set_valign(gtk4::Align::Center);
+        run.update_property(&[gtk4::accessible::Property::Label(&format!("Run {}", spec.title))]);
+        let ctx_r = ctx.clone();
         let dlg = dialog.clone();
-        web_entry.connect_apply(move |r| {
-            let val = r.text().trim().to_string();
-            let valid_scheme = val.starts_with("https://") || val.starts_with("http://");
-            let has_placeholder = val.contains("{query}") || val.contains("%s");
-            if !valid_scheme || !has_placeholder {
-                dlg.add_toast(adw::Toast::new(
-                    "Enter an http:// or https:// URL containing {query}",
-                ));
-                return;
+        let command = spec.id;
+        run.connect_clicked(move |_| {
+            if command == CommandId::OpenFirstRun {
+                dlg.close();
             }
-            ctx_s.update_settings(|s| s.web_search_url = val.clone());
-            if r.text().as_str() != val {
-                r.set_text(&val);
-            }
-            dlg.add_toast(adw::Toast::new("Web search URL saved"));
+            ctx_r.run_command(command);
         });
+        row.add_suffix(&run);
+        group.add(&row);
     }
-    order_group.add(&web_entry);
-    page.add(&order_group);
-
+    page.add(&group);
     page
 }
 
-fn build_sync_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::PreferencesPage {
-    let page = adw::PreferencesPage::builder()
-        .name(PreferencesPageId::Sync.name())
-        .title(PreferencesPageId::Sync.title())
-        .icon_name("emblem-synchronizing-symbolic")
-        .build();
+fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::PreferencesPage {
+    let page = page_for(PreferencesPageId::Devices);
 
-    let server_group = adw::PreferencesGroup::builder().title("Sync").build();
+    let server_group = adw::PreferencesGroup::builder().title("Server").build();
 
     let mode_model = gtk4::StringList::new(&["Off", "Your server"]);
     let mode_row = adw::ComboRow::builder()
-        .title("Route")
+        .title("Sync")
         .model(&mode_model)
         .selected(match ctx.settings.borrow().sync_mode {
             SyncMode::Off => 0,
@@ -673,7 +355,7 @@ fn build_sync_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::Pr
         .build();
 
     let addr_row = adw::EntryRow::builder()
-        .title("Server address")
+        .title("Server")
         .text(&ctx.settings.borrow().sync_server_address)
         .build();
 
@@ -814,7 +496,7 @@ fn build_sync_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::Pr
     let device_rows: Rc<RefCell<Vec<adw::ActionRow>>> = Rc::new(RefCell::new(Vec::new()));
     let device_snapshot_key: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
 
-    let add_device_row = adw::ButtonRow::builder().title("Add device…").build();
+    let add_device_row = adw::ButtonRow::builder().title("Add device").build();
     devices_group.add(&add_device_row);
     page.add(&devices_group);
 
@@ -851,7 +533,7 @@ fn build_sync_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::Pr
             if stored.is_empty() {
                 let this_dev = adw::ActionRow::builder()
                     .title(&ctx_d.settings.borrow().device_name)
-                    .subtitle("This computer · Linux")
+                    .subtitle("This computer")
                     .use_markup(false)
                     .build();
                 group.add(&this_dev);
@@ -1600,7 +1282,7 @@ fn show_recovery_key_sheet(
     bx.append(&frame);
 
     let note = gtk4::Label::new(Some(
-        "Yank shows this key once. Anyone with the key can read your synced clips.",
+        "It is the only way back if you lose every device. Yank shows it once.",
     ));
     note.add_css_class("yank-row-secondary");
     note.set_wrap(true);
@@ -1661,7 +1343,7 @@ fn show_recovery_key_sheet(
     actions.append(&spacer);
 
     let hold_btn = hold_confirm_button(
-        "I saved it",
+        "Hold: I saved it",
         Rc::new({
             let sheet_c = sheet.clone();
             move || {
@@ -1672,6 +1354,11 @@ fn show_recovery_key_sheet(
     );
     actions.append(&hold_btn);
     bx.append(&actions);
+
+    let footnote = gtk4::Label::new(Some("Copying keeps it out of your history."));
+    footnote.add_css_class("yank-row-secondary");
+    footnote.set_xalign(0.0);
+    bx.append(&footnote);
 
     let wrapper = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     wrapper.append(&header);
@@ -1704,6 +1391,13 @@ fn show_add_device_sheet(
     let current_offer = Rc::new(RefCell::new(initial_offer));
     let abort_slot: Rc<RefCell<Option<tokio::task::AbortHandle>>> = Rc::new(RefCell::new(None));
     let timer_slot: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+
+    let instruction = gtk4::Label::new(Some(
+        "Scan it with Yank on the other device, or enter the code there.",
+    ));
+    instruction.set_wrap(true);
+    instruction.set_xalign(0.0);
+    bx.append(&instruction);
 
     let qr_slot = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     qr_slot.set_halign(gtk4::Align::Center);
@@ -1743,7 +1437,7 @@ fn show_add_device_sheet(
     bx.append(&expiry_lbl);
 
     let confirm_entry = gtk4::Entry::builder()
-        .placeholder_text("Confirmation code from new device")
+        .placeholder_text("Number on the other device")
         .build();
     bx.append(&confirm_entry);
 
@@ -1754,7 +1448,7 @@ fn show_add_device_sheet(
     state_lbl.set_visible(false);
     bx.append(&state_lbl);
 
-    let approve_btn = gtk4::Button::with_label("Approve device");
+    let approve_btn = gtk4::Button::with_label("Add device");
     approve_btn.add_css_class("suggested-action");
     approve_btn.add_css_class("yank-primary-btn");
     bx.append(&approve_btn);
@@ -1762,6 +1456,15 @@ fn show_add_device_sheet(
     let new_code_btn = gtk4::Button::with_label("New code");
     new_code_btn.set_visible(false);
     bx.append(&new_code_btn);
+
+    let cancel_btn = gtk4::Button::with_label("Cancel");
+    {
+        let sheet_c = sheet.clone();
+        cancel_btn.connect_clicked(move |_| {
+            sheet_c.close();
+        });
+    }
+    bx.append(&cancel_btn);
 
     let load_offer: Rc<dyn Fn(PairingOffer)> = {
         let offer_slot = current_offer.clone();
@@ -1800,7 +1503,7 @@ fn show_add_device_sheet(
             exp_l.set_text(&if rem == 0 {
                 "Expired".to_string()
             } else {
-                format!("Expires in {formatted}")
+                format!("{WAITING_FOR_DEVICE} · expires in {formatted}")
             });
 
             if let Some(prev) = timers.borrow_mut().take() {
@@ -1839,7 +1542,7 @@ fn show_add_device_sheet(
                     }
                     glib::ControlFlow::Break
                 } else {
-                    lbl.set_text(&format!("Expires in {formatted}"));
+                    lbl.set_text(&format!("{WAITING_FOR_DEVICE} · expires in {formatted}"));
                     glib::ControlFlow::Continue
                 }
             });
@@ -1942,66 +1645,4 @@ fn show_add_device_sheet(
     wrapper.append(&bx);
     sheet.set_child(Some(&wrapper));
     sheet.present(Some(parent));
-}
-
-fn build_about_page(dialog: &adw::PreferencesDialog) -> adw::PreferencesPage {
-    let page = adw::PreferencesPage::builder()
-        .name(PreferencesPageId::About.name())
-        .title(PreferencesPageId::About.title())
-        .icon_name("help-about-symbolic")
-        .build();
-
-    let brand_group = adw::PreferencesGroup::new();
-    let header = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
-    header.set_halign(gtk4::Align::Center);
-    header.set_margin_top(12);
-    header.set_margin_bottom(12);
-    header.append(&app_icon_widget(64));
-    header.append(&wordmark_widget());
-    let ver = gtk4::Label::new(Some(&format!("Version {APP_VERSION} · Linux")));
-    ver.add_css_class("yank-row-secondary");
-    header.append(&ver);
-    brand_group.add(&header);
-    page.add(&brand_group);
-
-    let details_group = adw::PreferencesGroup::new();
-    let storage_row = adw::ActionRow::builder()
-        .title("History database")
-        .subtitle(data_dir().display().to_string())
-        .build();
-    details_group.add(&storage_row);
-    page.add(&details_group);
-
-    let links_group = adw::PreferencesGroup::builder().title("Links").build();
-    links_group.add(&external_link_row(
-        "Privacy policy",
-        PRIVACY_POLICY_URL,
-        dialog,
-    ));
-    links_group.add(&external_link_row("Support", SUPPORT_URL, dialog));
-    page.add(&links_group);
-
-    page
-}
-
-fn external_link_row(
-    title: &str,
-    url: &'static str,
-    dialog: &adw::PreferencesDialog,
-) -> adw::ActionRow {
-    let row = adw::ActionRow::builder()
-        .title(title)
-        .activatable(true)
-        .build();
-    let icon = gtk4::Image::from_icon_name("adw-external-link-symbolic");
-    row.add_suffix(&icon);
-    let dlg = dialog.clone();
-    row.connect_activated(move |_| {
-        if let Err(err) =
-            gtk4::gio::AppInfo::launch_default_for_uri(url, gtk4::gio::AppLaunchContext::NONE)
-        {
-            dlg.add_toast(adw::Toast::new(&format!("Could not open link: {err}")));
-        }
-    });
-    row
 }

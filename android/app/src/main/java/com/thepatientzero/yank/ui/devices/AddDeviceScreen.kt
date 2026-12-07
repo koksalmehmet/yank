@@ -60,11 +60,21 @@ import androidx.compose.ui.unit.sp
 import com.thepatientzero.yank.capture.ClipboardCapture
 import com.thepatientzero.yank.data.ClipRepository
 import com.thepatientzero.yank.sync.PairingApprovalResult
+import com.thepatientzero.yank.sync.PairingCandidate
 import com.thepatientzero.yank.sync.PairingExpiredException
+import com.thepatientzero.yank.sync.PairingJoinProgress
 import com.thepatientzero.yank.sync.PairingOffer
 import com.thepatientzero.yank.sync.PairingRequestState
+import com.thepatientzero.yank.sync.SyncCrypto
 import com.thepatientzero.yank.sync.SyncEngine
+import com.thepatientzero.yank.sync.SyncInviteLink
+import com.thepatientzero.yank.sync.SyncLink
+import com.thepatientzero.yank.sync.SyncLinks
+import com.thepatientzero.yank.sync.SyncPairingLink
 import com.thepatientzero.yank.sync.SyncUiState
+import com.thepatientzero.yank.ui.components.GroupCard
+import com.thepatientzero.yank.ui.components.GroupRow
+import com.thepatientzero.yank.ui.components.GroupTitle
 import com.thepatientzero.yank.ui.components.YankField
 import com.thepatientzero.yank.ui.components.YankToast
 import com.thepatientzero.yank.ui.theme.LocalYankColors
@@ -226,24 +236,33 @@ private fun OfferDevice(
     var activeOffer by remember { mutableStateOf<PairingOffer?>(null) }
     var starting by remember { mutableStateOf(false) }
     var confirmationInput by remember { mutableStateOf("") }
+    var candidates by remember { mutableStateOf<List<PairingCandidate>>(emptyList()) }
+    var chosen by remember { mutableStateOf<PairingCandidate?>(null) }
+    var checkDigits by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf<String?>(null) }
     var waitingForDevice by remember { mutableStateOf(false) }
     var expired by remember { mutableStateOf(false) }
+    var scanning by remember { mutableStateOf(false) }
     var nowEpochSec by remember { mutableLongStateOf(System.currentTimeMillis() / 1000L) }
+
+    fun showOffer(offer: PairingOffer) {
+        activeOffer = offer
+        nowEpochSec = System.currentTimeMillis() / 1000L
+        confirmationInput = ""
+        candidates = emptyList()
+        chosen = null
+        checkDigits = null
+        status = null
+        waitingForDevice = false
+        expired = false
+    }
 
     fun requestOffer() {
         if (starting) return
         starting = true
         scope.launch {
             runCatching { syncEngine.startPairingOffer() }
-                .onSuccess { offer ->
-                    activeOffer = offer
-                    nowEpochSec = System.currentTimeMillis() / 1000L
-                    confirmationInput = ""
-                    status = null
-                    waitingForDevice = false
-                    expired = false
-                }
+                .onSuccess { offer -> showOffer(offer) }
                 .onFailure { error ->
                     Log.w(ADD_DEVICE_TAG, "Could not start pairing: ${error.message}", error)
                     onFailure(error.message ?: "Could not start pairing")
@@ -259,6 +278,59 @@ private fun OfferDevice(
         }
     }
 
+    fun applyApproval(result: PairingApprovalResult) {
+        when (result) {
+            is PairingApprovalResult.Paired -> {
+                activeOffer = null
+                waitingForDevice = false
+                onPaired()
+            }
+            PairingApprovalResult.WaitingForDevice -> waitingForDevice = true
+            PairingApprovalResult.NoMatchingRequest -> status = "No matching request yet. Try again."
+        }
+    }
+
+    fun applyApprovalFailure(error: Throwable) {
+        if (error is PairingExpiredException) {
+            expired = true
+            waitingForDevice = false
+        }
+        status = error.message ?: "Could not add the device"
+    }
+
+    fun useScannedLink(link: SyncLink) {
+        scanning = false
+        if (link !is SyncPairingLink || !link.shownByNewDevice) {
+            performYankHaptic(view, YankHaptic.REJECT)
+            onFailure("That code is not from a new device")
+            return
+        }
+        performYankHaptic(view, YankHaptic.CONFIRM)
+        scope.launch {
+            runCatching { syncEngine.startScannedPairing(link) }
+                .onSuccess { offer -> showOffer(offer) }
+                .onFailure { error ->
+                    Log.w(ADD_DEVICE_TAG, "Could not use the scanned code: ${error.message}", error)
+                    onFailure(error.message ?: "Could not use that code")
+                }
+        }
+    }
+
+    fun pasteScannedLink() {
+        val link = readClipboardLink(context)
+        if (link == null) {
+            performYankHaptic(view, YankHaptic.REJECT)
+            onFailure("That is not a Yank link")
+            return
+        }
+        useScannedLink(link)
+    }
+
+    suspend fun pick(offer: PairingOffer, candidate: PairingCandidate) {
+        checkDigits = syncEngine.showPairingCheck(offer, candidate.id)
+        chosen = candidate
+    }
+
     LaunchedEffect(Unit) { requestOffer() }
 
     LaunchedEffect(activeOffer) {
@@ -271,6 +343,7 @@ private fun OfferDevice(
 
     LaunchedEffect(activeOffer, waitingForDevice) {
         val offer = activeOffer ?: return@LaunchedEffect
+        val pairing2 = SyncCrypto.isPairing2(offer.capability)
         while (isActive) {
             if (System.currentTimeMillis() / 1000L >= offer.expiresAt) {
                 expired = true
@@ -279,17 +352,24 @@ private fun OfferDevice(
                 break
             }
             delay(PAIRING_POLL_MS)
-            if (!waitingForDevice) continue
+            val lookingForDevice = pairing2 && !waitingForDevice && chosen == null
+            if (!waitingForDevice && !lookingForDevice) continue
             try {
-                when (syncEngine.pollPairingOfferCompletion(offer)) {
-                    is PairingApprovalResult.Paired -> {
-                        waitingForDevice = false
-                        activeOffer = null
-                        onPaired()
-                        break
+                if (lookingForDevice) {
+                    val found = syncEngine.pollPairingCandidates(offer)
+                    candidates = found
+                    found.singleOrNull()?.let { pick(offer, it) }
+                } else {
+                    when (syncEngine.pollPairingOfferCompletion(offer)) {
+                        is PairingApprovalResult.Paired -> {
+                            waitingForDevice = false
+                            activeOffer = null
+                            onPaired()
+                            break
+                        }
+                        PairingApprovalResult.WaitingForDevice -> Unit
+                        PairingApprovalResult.NoMatchingRequest -> Unit
                     }
-                    PairingApprovalResult.WaitingForDevice -> Unit
-                    PairingApprovalResult.NoMatchingRequest -> Unit
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -307,6 +387,21 @@ private fun OfferDevice(
         }
     }
 
+    if (scanning) {
+        QrScannerScreen(
+            onScanned = { useScannedLink(it) },
+            onPasteLink = { pasteScannedLink() },
+            onClose = { scanning = false },
+        )
+        return
+    }
+
+    val offer = activeOffer
+    val pairing2 = offer != null && SyncCrypto.isPairing2(offer.capability)
+    val scannedOffer = offer != null && SyncCrypto.isScannedCode(offer.capability)
+    val isExpired = expired || (offer != null && offer.expiresAt <= nowEpochSec)
+    val picked = chosen
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -314,7 +409,6 @@ private fun OfferDevice(
     ) {
         FormTopBar(title = "Add device", onClose = { closeAndCancel() })
 
-        val offer = activeOffer
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -324,36 +418,55 @@ private fun OfferDevice(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(YankSpace.s4),
         ) {
-            if (offer != null) {
-                val link = remember(offer) { pairingLink(offer.serverAddress, offer.pairingCode) }
-                val qr = remember(link) { QrCodeBitmap.generate(link, QR_SIZE_PX).asImageBitmap() }
-                val remaining = (offer.expiresAt - nowEpochSec).coerceAtLeast(0L)
-                val isExpired = expired || remaining == 0L
-
-                Image(
-                    bitmap = qr,
-                    contentDescription = "Code to scan on the other device",
-                    modifier = Modifier
-                        .size(QR_SIZE)
-                        .clip(RoundedCornerShape(YankRadius.group))
-                        .background(Color.White)
-                        .padding(QR_PADDING),
-                )
+            if (offer != null && picked != null && !isExpired) {
+                Spacer(modifier = Modifier.height(CONFIRM_TOP))
+                Text(text = "Add “${picked.name}”?", fontSize = YankType.title, fontWeight = FontWeight.SemiBold)
                 Text(
-                    text = "Scan it with Yank on the other device, or open the link there.",
+                    text = "Check that it shows the same number.",
                     fontSize = YankType.body,
                     color = colors.text2,
                     textAlign = TextAlign.Center,
                 )
-                TextButton(
-                    onClick = {
-                        val copied = ClipboardCapture.copyPlainText(context, repository, link, sensitive = true)
-                        performYankHaptic(view, if (copied) YankHaptic.CONFIRM else YankHaptic.REJECT)
-                        if (!copied) onFailure("Could not copy the link")
-                    },
-                    modifier = Modifier.heightIn(min = YankControlTarget.touch),
-                ) {
-                    Text(text = "Copy link", color = colors.accentText, fontSize = YankType.body)
+                checkDigits?.let { CheckDigits(formatCheckDigits(it)) }
+                if (waitingForDevice) {
+                    Text(
+                        text = "Approved. Waiting for the other device…",
+                        fontSize = YankType.meta,
+                        color = colors.text2,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            } else if (offer != null) {
+                val remaining = (offer.expiresAt - nowEpochSec).coerceAtLeast(0L)
+                if (!scannedOffer) {
+                    val link = remember(offer) { SyncLinks.pairingLink(offer.serverAddress, offer.pairingCode) }
+                    val qr = remember(link) { QrCodeBitmap.generate(link, QR_SIZE_PX).asImageBitmap() }
+
+                    Image(
+                        bitmap = qr,
+                        contentDescription = "Code to scan on the other device",
+                        modifier = Modifier
+                            .size(QR_SIZE)
+                            .clip(RoundedCornerShape(YankRadius.group))
+                            .background(Color.White)
+                            .padding(QR_PADDING),
+                    )
+                    Text(
+                        text = "Scan it with Yank on the other device, or open the link there.",
+                        fontSize = YankType.body,
+                        color = colors.text2,
+                        textAlign = TextAlign.Center,
+                    )
+                    TextButton(
+                        onClick = {
+                            val copied = ClipboardCapture.copyPlainText(context, repository, link, sensitive = true)
+                            performYankHaptic(view, if (copied) YankHaptic.CONFIRM else YankHaptic.REJECT)
+                            if (!copied) onFailure("Could not copy the link")
+                        },
+                        modifier = Modifier.heightIn(min = YankControlTarget.touch),
+                    ) {
+                        Text(text = "Copy link", color = colors.accentText, fontSize = YankType.body)
+                    }
                 }
                 Text(
                     text = when {
@@ -365,7 +478,25 @@ private fun OfferDevice(
                     color = if (isExpired) colors.bad else colors.text2,
                     textAlign = TextAlign.Center,
                 )
-                if (!isExpired) {
+                if (pairing2 && !isExpired && candidates.size > 1) {
+                    GroupTitle("More than one device is asking")
+                    GroupCard {
+                        candidates.forEachIndexed { index, candidate ->
+                            GroupRow(
+                                title = candidate.name,
+                                value = formatPlatformLabel(candidate.platform),
+                                divider = index < candidates.lastIndex,
+                                onClick = {
+                                    scope.launch {
+                                        runCatching { pick(offer, candidate) }
+                                            .onFailure { error -> status = error.message ?: "Could not check that device" }
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+                if (!pairing2 && !isExpired) {
                     YankField(
                         label = "Confirmation code",
                         value = confirmationInput,
@@ -373,8 +504,8 @@ private fun OfferDevice(
                         enabled = !waitingForDevice,
                     )
                 }
-                status?.let { Text(text = it, fontSize = YankType.meta, color = colors.text2, textAlign = TextAlign.Center) }
             }
+            status?.let { Text(text = it, fontSize = YankType.meta, color = colors.text2, textAlign = TextAlign.Center) }
         }
 
         Column(
@@ -384,40 +515,34 @@ private fun OfferDevice(
                 .padding(start = YankSpace.s4, end = YankSpace.s4, bottom = YankSpace.s5),
             verticalArrangement = Arrangement.spacedBy(YankSpace.s2),
         ) {
-            val offerNow = activeOffer
-            val isExpired = expired || (offerNow != null && offerNow.expiresAt <= nowEpochSec)
-            if (offerNow == null || isExpired) {
-                PrimaryButton(
+            when {
+                offer == null || isExpired -> PrimaryButton(
                     label = if (starting) "Starting…" else "New code",
                     enabled = !starting,
                     onClick = { requestOffer() },
                 )
-            } else {
-                PrimaryButton(
+                pairing2 && picked == null -> TextButton(
+                    onClick = { scanning = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = BUTTON_HEIGHT),
+                ) {
+                    Text(text = "Scan a code", color = colors.accentText, fontSize = YankType.body)
+                }
+                else -> PrimaryButton(
                     label = "Add device",
-                    enabled = confirmationInput.isNotBlank() && !waitingForDevice,
+                    enabled = (picked != null || confirmationInput.isNotBlank()) && !waitingForDevice,
                     onClick = {
                         scope.launch {
-                            runCatching { syncEngine.approvePairingOffer(offerNow, confirmationInput) }
-                                .onSuccess { result ->
-                                    when (result) {
-                                        is PairingApprovalResult.Paired -> {
-                                            activeOffer = null
-                                            waitingForDevice = false
-                                            onPaired()
-                                        }
-                                        PairingApprovalResult.WaitingForDevice -> waitingForDevice = true
-                                        PairingApprovalResult.NoMatchingRequest ->
-                                            status = "No matching request yet. Try again."
-                                    }
+                            runCatching {
+                                if (picked != null) {
+                                    syncEngine.approvePairingCandidate(offer, picked.id)
+                                } else {
+                                    syncEngine.approvePairingOffer(offer, confirmationInput)
                                 }
-                                .onFailure { error ->
-                                    if (error is PairingExpiredException) {
-                                        expired = true
-                                        waitingForDevice = false
-                                    }
-                                    status = error.message ?: "Could not add the device"
-                                }
+                            }
+                                .onSuccess { result -> applyApproval(result) }
+                                .onFailure { error -> applyApprovalFailure(error) }
                         }
                     },
                 )
@@ -428,11 +553,41 @@ private fun OfferDevice(
                     .fillMaxWidth()
                     .heightIn(min = BUTTON_HEIGHT),
             ) {
-                Text(text = "Cancel", color = MaterialTheme.colorScheme.onSurface, fontSize = YankType.body)
+                Text(
+                    text = if (picked != null && !waitingForDevice) "Don’t add" else "Cancel",
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = YankType.body,
+                )
             }
         }
     }
 }
+
+/** The Yank link on the clipboard, or null when it holds none. */
+private fun readClipboardLink(context: Context): SyncLink? {
+    val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+    val clip = manager?.primaryClip
+    val text = if (clip != null && clip.itemCount > 0) clip.getItemAt(0).coerceToText(context)?.toString()?.trim() else null
+    return text?.let { SyncLinks.parse(it) }
+}
+
+/** The digits both devices show during pairing 2, or the typed code of the older flow. */
+@Composable
+private fun CheckDigits(text: String) {
+    Text(
+        text = text,
+        fontSize = CONFIRM_CODE_SIZE,
+        fontWeight = FontWeight.SemiBold,
+        fontFamily = FontFamily.Monospace,
+        letterSpacing = CONFIRM_CODE_SPACING.em,
+        textAlign = TextAlign.Center,
+    )
+}
+
+private const val CHECK_GROUP_SIZE = 3
+
+/** Six digits as the boards write them: "482 913". */
+private fun formatCheckDigits(digits: String): String = "${digits.take(CHECK_GROUP_SIZE)} ${digits.drop(CHECK_GROUP_SIZE)}"
 
 @Composable
 private fun JoinDevice(
@@ -449,6 +604,7 @@ private fun JoinDevice(
     var joinJob by remember { mutableStateOf<Job?>(null) }
     var pollJob by remember { mutableStateOf<Job?>(null) }
     var pendingRequest by remember { mutableStateOf<PairingRequestState?>(null) }
+    var checkDigits by remember { mutableStateOf<String?>(null) }
     var joining by remember { mutableStateOf(false) }
     var nowEpochSec by remember { mutableLongStateOf(System.currentTimeMillis() / 1000L) }
 
@@ -472,12 +628,14 @@ private fun JoinDevice(
         pollJob?.cancel()
         pollJob = null
         pendingRequest = null
+        checkDigits = null
         joining = false
     }
 
     fun failJoin(token: Int, message: String) {
         if (token != joinToken) return
         pendingRequest = null
+        checkDigits = null
         joining = false
         onFailure(message)
     }
@@ -493,9 +651,13 @@ private fun JoinDevice(
                 delay(PAIRING_POLL_MS)
                 if (!isActive || token != joinToken) break
                 try {
-                    if (syncEngine.pollPairingJoin(request, generation)) {
-                        if (token == joinToken) pendingRequest = null
-                        break
+                    when (val progress = syncEngine.pollPairingJoin(request, generation)) {
+                        PairingJoinProgress.Joined -> {
+                            if (token == joinToken) pendingRequest = null
+                            break
+                        }
+                        is PairingJoinProgress.Check -> if (token == joinToken) checkDigits = progress.digits
+                        PairingJoinProgress.Waiting -> Unit
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -539,31 +701,46 @@ private fun JoinDevice(
         }
     }
 
-    fun pasteLink() {
-        val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        val clip = manager?.primaryClip
-        val text = if (clip != null && clip.itemCount > 0) {
-            clip.getItemAt(0).coerceToText(context)?.toString()?.trim()
-        } else {
-            null
+    fun submitInvite(invite: SyncInviteLink) {
+        if (joining) return
+        val token = joinToken + 1
+        joinToken = token
+        joinJob?.cancel()
+        joining = true
+        joinJob = scope.launch {
+            try {
+                syncEngine.createAccountFromInvite(invite)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(ADD_DEVICE_TAG, "Could not use the invite: ${error.message}", error)
+                failJoin(token, error.message ?: "Could not connect")
+            }
         }
-        val parsed = text?.let { parsePairingQrPayload(it) }
+    }
+
+    fun openLink(link: SyncLink) {
+        performYankHaptic(view, YankHaptic.CONFIRM)
+        when (link) {
+            is SyncPairingLink -> submitJoin(link.serverAddress, link.pairingCode)
+            is SyncInviteLink -> submitInvite(link)
+        }
+    }
+
+    fun pasteLink() {
+        val parsed = readClipboardLink(context)
         if (parsed == null) {
             performYankHaptic(view, YankHaptic.REJECT)
             onFailure("That is not a Yank link")
             return
         }
-        performYankHaptic(view, YankHaptic.CONFIRM)
-        submitJoin(parsed.serverAddress, parsed.pairingCode)
+        openLink(parsed)
     }
 
     val request = pendingRequest
     if (request == null && !joining) {
         QrScannerScreen(
-            onScanned = { scanned ->
-                performYankHaptic(view, YankHaptic.CONFIRM)
-                submitJoin(scanned.serverAddress, scanned.pairingCode)
-            },
+            onScanned = { openLink(it) },
             onPasteLink = { pasteLink() },
             onClose = onClose,
         )
@@ -582,23 +759,22 @@ private fun JoinDevice(
                 Text(text = "Joining…", fontSize = YankType.title, fontWeight = FontWeight.SemiBold)
             } else {
                 val remaining = (request.expiresAt - nowEpochSec).coerceAtLeast(0L)
-                Text(text = "Confirm on your other device", fontSize = YankType.title, fontWeight = FontWeight.SemiBold)
-                Spacer(modifier = Modifier.height(YankSpace.s2))
-                Text(
-                    text = "It shows the same code.",
-                    fontSize = YankType.body,
-                    color = colors.text2,
-                    textAlign = TextAlign.Center,
-                )
-                Spacer(modifier = Modifier.height(YankSpace.s6))
-                Text(
-                    text = request.confirmationSpaced,
-                    fontSize = CONFIRM_CODE_SIZE,
-                    fontWeight = FontWeight.SemiBold,
-                    fontFamily = FontFamily.Monospace,
-                    letterSpacing = CONFIRM_CODE_SPACING.em,
-                    textAlign = TextAlign.Center,
-                )
+                val digits = checkDigits
+                val typedCode = request.confirmationSpaced
+                if (digits == null && typedCode.isEmpty()) {
+                    Text(text = "Waiting for the other device", fontSize = YankType.title, fontWeight = FontWeight.SemiBold)
+                } else {
+                    Text(text = "Confirm on your other device", fontSize = YankType.title, fontWeight = FontWeight.SemiBold)
+                    Spacer(modifier = Modifier.height(YankSpace.s2))
+                    Text(
+                        text = if (digits != null) "It shows the same number." else "It shows the same code.",
+                        fontSize = YankType.body,
+                        color = colors.text2,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(modifier = Modifier.height(YankSpace.s6))
+                    CheckDigits(if (digits != null) formatCheckDigits(digits) else typedCode)
+                }
                 Spacer(modifier = Modifier.height(YankSpace.s4))
                 Text(
                     text = "Waiting · expires in ${formatCountdown(remaining)}",

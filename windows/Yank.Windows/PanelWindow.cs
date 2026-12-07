@@ -1,0 +1,657 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Windows.Foundation;
+using Windows.System;
+
+namespace Yank.Windows;
+
+internal sealed class PanelWindow
+{
+    private const double OpenScale = 0.98;
+    private const double SheetWidth = 360;
+    private const double SheetHeight = 300;
+    private const double EmptyBodyHeight = 96;
+    private const string SearchGlyph = "";
+    private const string PauseGlyph = "";
+
+    private readonly Host _host;
+    private readonly Window _window = new() { Title = "Yank" };
+    private readonly TextBox _query = new();
+    private readonly ResultList _results = new();
+    private readonly ActionMenu _actions = new();
+    private readonly ScrollViewer _resultsScroll;
+    private readonly TextBlock _emptyText;
+    private readonly Border _pausedBanner;
+    private readonly Grid _sheet;
+    private readonly TextBox _sheetName = new();
+    private readonly TextBox _sheetKeyword = new();
+    private readonly TextBlock _sheetHelp;
+    private readonly TextBlock _sheetError;
+    private readonly Border _preview;
+    private readonly TextBlock _previewTitle;
+    private readonly TextBlock _previewText;
+    private readonly ScaleTransform _scale = new() { ScaleX = 1, ScaleY = 1 };
+    private readonly Spring _height;
+    private DispatcherTimer? _fade;
+    private Entry? _saving;
+    private bool _open;
+    private long _shownAt;
+    private int _lastUnlockSequence;
+
+    public PanelWindow(Host host)
+    {
+        _host = host;
+        Chrome.Prepare(_window, WindowRole.Panel);
+        _query.FontFamily = Theme.Sans;
+        _query.FontSize = TypeScale.Field;
+        _query.BorderThickness = new Thickness(0);
+        _query.UseSystemFocusVisuals = true;
+        _query.Background = Theme.Transparent;
+        _query.Padding = new Thickness(0);
+        _query.MinHeight = 0;
+        _query.VerticalAlignment = VerticalAlignment.Center;
+        _query.PlaceholderText = "Search";
+        AutomationProperties.SetName(_query, "Search");
+        _query.TextChanged += (_, _) => ShowResults(scrollToSelection: true);
+        _query.PreviewKeyDown += (_, args) => OnKey(args);
+
+        var searchIcon = new TextBlock
+        {
+            Text = SearchGlyph,
+            FontFamily = Theme.Icons,
+            FontSize = Metrics.PanelIconSize,
+            Foreground = Theme.Secondary,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        var field = new Grid { Height = Metrics.FieldHeight, Padding = new Thickness(Space.Xl, 0, Space.Xl, 0) };
+        field.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        field.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        field.Children.Add(searchIcon);
+        Grid.SetColumn(_query, 1);
+        _query.Margin = new Thickness(Space.Md + Space.Xxs, 0, 0, 0);
+        field.Children.Add(_query);
+        var fieldBar = new Border
+        {
+            Child = field,
+            BorderBrush = Theme.Rule,
+            BorderThickness = new Thickness(0, 0, 0, 1),
+        };
+
+        _pausedBanner = PausedBanner();
+        _results.RowInvoked += () => Invoke(reveal: false, plain: false);
+        _resultsScroll = new ScrollViewer
+        {
+            Content = _results,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Padding = new Thickness(0, Metrics.PanelInset, 0, Metrics.PanelInset),
+        };
+        _resultsScroll.ViewChanged += (_, _) => _results.NoteVisible(_resultsScroll.VerticalOffset, _resultsScroll.ViewportHeight);
+        _resultsScroll.SizeChanged += (_, _) => _results.NoteVisible(_resultsScroll.VerticalOffset, _resultsScroll.ViewportHeight);
+        _results.ScrollTo += offset => _resultsScroll.ChangeView(null, offset, null, true);
+
+        _emptyText = Widgets.Text("Copy something. It shows up here.", TypeScale.Body, secondary: true);
+        _emptyText.HorizontalAlignment = HorizontalAlignment.Center;
+        _emptyText.VerticalAlignment = VerticalAlignment.Center;
+        _emptyText.Visibility = Visibility.Collapsed;
+
+        _sheetHelp = Widgets.Text("", TypeScale.Caption, secondary: true);
+        _sheetError = Widgets.Text("", TypeScale.Caption);
+        _sheetError.Foreground = Theme.Danger;
+        _sheetError.Visibility = Visibility.Collapsed;
+        _sheet = BuildSheet();
+        _sheet.Visibility = Visibility.Collapsed;
+
+        _previewTitle = Widgets.Text("", TypeScale.Body, semibold: true);
+        _previewText = Widgets.Text("", TypeScale.Body);
+        _previewText.TextWrapping = TextWrapping.Wrap;
+        _previewText.TextTrimming = TextTrimming.None;
+        _previewText.VerticalAlignment = VerticalAlignment.Top;
+        _preview = BuildPreview();
+        _preview.Visibility = Visibility.Collapsed;
+
+        var body = new Grid();
+        body.Children.Add(_resultsScroll);
+        body.Children.Add(_emptyText);
+        body.Children.Add(_preview);
+        body.Children.Add(_sheet);
+        body.Children.Add(_actions.Popup);
+
+        var root = new Grid();
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        root.Children.Add(fieldBar);
+        Grid.SetRow(_pausedBanner, 1);
+        root.Children.Add(_pausedBanner);
+        Grid.SetRow(body, 2);
+        root.Children.Add(body);
+        root.RenderTransform = _scale;
+        root.RenderTransformOrigin = new Point(0.5, 0);
+        _window.Content = new Border
+        {
+            Background = Theme.Panel,
+            CornerRadius = new CornerRadius(Metrics.PanelRadius),
+            RequestedTheme = Theme.Dark ? ElementTheme.Dark : ElementTheme.Light,
+            Child = root,
+        };
+        _height = new Spring(Metrics.FieldHeight);
+        _height.Changed += value =>
+        {
+            if (_open)
+            {
+                Chrome.ResizeHeight(_window, value);
+            }
+        };
+        _window.Activated += (_, args) =>
+        {
+            if (args.WindowActivationState == WindowActivationState.Deactivated
+                && _open
+                && !_host.Lock.IsAuthenticating
+                && Environment.TickCount64 - _shownAt >= Metrics.DeactivateGraceMilliseconds)
+            {
+                Hide();
+            }
+        };
+        _window.AppWindow.Closing += (_, args) =>
+        {
+            if (!_host.Quitting)
+            {
+                args.Cancel = true;
+                Hide();
+            }
+        };
+        Theme.Changed += ApplyTheme;
+        _host.Changed += UpdateBanner;
+    }
+
+    public Window Window => _window;
+    public nint WindowHandle => Chrome.Handle(_window);
+
+    public bool IsOpen => _open;
+
+    public void Show()
+    {
+        CloseSheet();
+        ClosePreview();
+        _query.Text = "";
+        _actions.Hide();
+        UpdateBanner();
+        ShowResults(scrollToSelection: true);
+        _height.Snap();
+        Chrome.PlaceCentered(_window, Metrics.PanelWidth, _height.Value, Metrics.PanelTopFraction);
+        _open = true;
+        _shownAt = Environment.TickCount64;
+        _lastUnlockSequence = _host.Lock.UnlockSequence;
+        ApplyTheme();
+        _window.Activate();
+        _query.Focus(FocusState.Programmatic);
+        _host.Lock.RecordActivity();
+        Fade(true, null);
+    }
+
+    public void Hide()
+    {
+        if (!_open)
+        {
+            return;
+        }
+
+        _open = false;
+        _saving = null;
+        _results.Clear();
+        _actions.Hide();
+        Fade(false, () => _window.AppWindow.Hide());
+        _host.Lock.LockIfImmediate();
+    }
+
+    public void Refresh()
+    {
+        if (!_open || _sheet.Visibility == Visibility.Visible)
+        {
+            return;
+        }
+
+        var unlockedNow = _host.Lock.UnlockSequence != _lastUnlockSequence;
+        _lastUnlockSequence = _host.Lock.UnlockSequence;
+        ShowResults(scrollToSelection: false);
+        if (unlockedNow && !_host.Lock.IsLocked)
+        {
+            AppLock.PlayReveal(_results);
+        }
+    }
+
+    public void BeginSave(Entry entry)
+    {
+        _saving = entry;
+        _sheetName.Text = entry.Title;
+        _sheetKeyword.Text = "";
+        _sheetError.Visibility = Visibility.Collapsed;
+        UpdateSheetHelp();
+        _actions.Hide();
+        _sheet.Visibility = Visibility.Visible;
+        _resultsScroll.Visibility = Visibility.Collapsed;
+        _height.MoveTo(Math.Max(_height.Value, Metrics.FieldHeight + SheetHeight));
+        _sheetName.Focus(FocusState.Programmatic);
+        _sheetName.SelectAll();
+    }
+
+    private void ShowResults(bool scrollToSelection)
+    {
+        var entries = _host.Search(_query.Text);
+        _results.Set(entries, scrollToSelection);
+        var nothing = entries.Count == 0;
+        _emptyText.Visibility = nothing ? Visibility.Visible : Visibility.Collapsed;
+        _resultsScroll.Visibility = nothing ? Visibility.Collapsed : Visibility.Visible;
+        Fit();
+    }
+
+    private void Fit()
+    {
+        if (_sheet.Visibility == Visibility.Visible)
+        {
+            return;
+        }
+
+        var bannerHeight = _pausedBanner.Visibility == Visibility.Visible ? Metrics.BannerHeight : 0;
+        var content = _results.Count == 0 ? EmptyBodyHeight : _results.ContentHeight + Metrics.PanelInset * 2;
+        var height = Metrics.FieldHeight + 1 + bannerHeight + Math.Min(content, Metrics.MaxPanelHeight - Metrics.FieldHeight - bannerHeight);
+        _height.MoveTo(Math.Min(Metrics.MaxPanelHeight, height));
+    }
+
+    private void UpdateBanner()
+    {
+        _pausedBanner.Visibility = _host.Paused ? Visibility.Visible : Visibility.Collapsed;
+        if (_open)
+        {
+            Fit();
+        }
+    }
+
+    private void OnKey(KeyRoutedEventArgs args)
+    {
+        _host.Lock.RecordActivity();
+        if (_actions.IsOpen && _actions.Handle(args.Key))
+        {
+            args.Handled = true;
+            return;
+        }
+
+        var key = args.Key;
+        if (_preview.Visibility == Visibility.Visible)
+        {
+            OnPreviewKey(args);
+            return;
+        }
+
+        if (key == VirtualKey.Escape)
+        {
+            args.Handled = true;
+            if (_query.Text.Length > 0)
+            {
+                _query.Text = "";
+            }
+            else
+            {
+                Hide();
+            }
+
+            return;
+        }
+
+        if (key == VirtualKey.Down)
+        {
+            args.Handled = true;
+            _results.Move(1);
+            return;
+        }
+
+        if (key == VirtualKey.Up)
+        {
+            args.Handled = true;
+            _results.Move(-1);
+            return;
+        }
+
+        if (key == VirtualKey.Enter)
+        {
+            args.Handled = true;
+            Invoke(reveal: KeyState.Control(), plain: KeyState.Shift());
+            return;
+        }
+
+        if (key == VirtualKey.Space && _query.Text.Length == 0 && _results.Current is Entry previewed)
+        {
+            args.Handled = true;
+            OpenPreview(previewed);
+            return;
+        }
+
+        if (key == VirtualKey.K && KeyState.Control())
+        {
+            args.Handled = true;
+            OpenActions();
+            return;
+        }
+
+        if (key == VirtualKey.S && KeyState.Control() && _results.Current is Entry saved && _host.CanSave(saved))
+        {
+            args.Handled = true;
+            BeginSave(saved);
+            return;
+        }
+
+        if (key == VirtualKey.C && KeyState.Control() && KeyState.Shift() && _results.Current is Entry located)
+        {
+            args.Handled = true;
+            CopyPath(located);
+            return;
+        }
+
+        var textFocused = _query.FocusState != FocusState.Unfocused;
+        if (key == VirtualKey.Delete && (KeyState.Shift() || (KeyState.Control() && !textFocused)) && _results.Current is Entry doomed)
+        {
+            args.Handled = true;
+            _host.DeleteEntry(doomed);
+            return;
+        }
+
+        if (key == VirtualKey.Z && KeyState.Control() && _host.HasPendingUndo)
+        {
+            args.Handled = true;
+            _host.Undo();
+            return;
+        }
+
+        if (KeyState.Control() && Digit(key) is int digit && digit - 1 < _results.Count)
+        {
+            args.Handled = true;
+            _results.Select(digit - 1);
+            Invoke(reveal: false, plain: false);
+        }
+    }
+
+    private void OnPreviewKey(KeyRoutedEventArgs args)
+    {
+        args.Handled = true;
+        if (args.Key is VirtualKey.Escape or VirtualKey.Space)
+        {
+            ClosePreview();
+        }
+        else if (args.Key == VirtualKey.Enter)
+        {
+            Invoke(reveal: false, plain: KeyState.Shift());
+        }
+    }
+
+    private void OpenActions()
+    {
+        if (_results.Current is not Entry entry || _results.CurrentElement is not FrameworkElement anchor)
+        {
+            return;
+        }
+
+        _actions.Show(anchor, _host.Actions(entry, () => BeginSave(entry)));
+    }
+
+    private void Invoke(bool reveal, bool plain)
+    {
+        if (_results.Current is Entry entry)
+        {
+            _host.Activate(entry, reveal, plain);
+        }
+    }
+
+    private void CopyPath(Entry entry)
+    {
+        var path = entry.Kind == EntryKind.File ? entry.Payload : entry.IconPath;
+        if (path.Length > 0)
+        {
+            _host.CopyText(path, false);
+            _host.ShowHud("Path copied.", undo: false);
+        }
+    }
+
+    private void OpenPreview(Entry entry)
+    {
+        var text = _host.PreviewText(entry);
+        if (text.Length == 0)
+        {
+            return;
+        }
+
+        _previewTitle.Text = entry.Title;
+        _previewText.Text = text;
+        _resultsScroll.Visibility = Visibility.Collapsed;
+        _preview.Visibility = Visibility.Visible;
+        _height.MoveTo(Math.Max(_height.Value, Metrics.FieldHeight + SheetHeight));
+    }
+
+    private void ClosePreview()
+    {
+        if (_preview.Visibility != Visibility.Visible)
+        {
+            return;
+        }
+
+        _preview.Visibility = Visibility.Collapsed;
+        _resultsScroll.Visibility = _results.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        Fit();
+    }
+
+    private void CloseSheet()
+    {
+        if (_sheet.Visibility != Visibility.Visible)
+        {
+            return;
+        }
+
+        _saving = null;
+        _sheet.Visibility = Visibility.Collapsed;
+        _resultsScroll.Visibility = _results.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        Fit();
+        _query.Focus(FocusState.Programmatic);
+    }
+
+    private void CommitSheet()
+    {
+        if (_saving is null)
+        {
+            return;
+        }
+
+        var error = _host.SaveClip(_saving, _sheetName.Text, _sheetKeyword.Text);
+        if (error is not null)
+        {
+            _sheetError.Text = error;
+            _sheetError.Visibility = Visibility.Visible;
+            return;
+        }
+
+        CloseSheet();
+        ShowResults(scrollToSelection: false);
+    }
+
+    private void UpdateSheetHelp()
+    {
+        var keyword = _sheetKeyword.Text.Trim().TrimStart(';');
+        _sheetHelp.Text = keyword.Length == 0 ? "" : $"Type ;{keyword} in Yank to paste it.";
+        _sheetHelp.Visibility = keyword.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private Grid BuildSheet()
+    {
+        _sheetName.Header = "Name";
+        _sheetName.FontFamily = Theme.Sans;
+        _sheetName.FontSize = TypeScale.Body;
+        AutomationProperties.SetName(_sheetName, "Name");
+        _sheetKeyword.Header = "Keyword";
+        _sheetKeyword.PlaceholderText = ";addr";
+        _sheetKeyword.FontFamily = Theme.Mono;
+        _sheetKeyword.FontSize = TypeScale.Body;
+        AutomationProperties.SetName(_sheetKeyword, "Keyword");
+        _sheetKeyword.TextChanged += (_, _) =>
+        {
+            _sheetError.Visibility = Visibility.Collapsed;
+            UpdateSheetHelp();
+        };
+
+        var cancel = Widgets.Quiet("Cancel");
+        AutomationProperties.SetName(cancel, "Cancel");
+        cancel.Click += (_, _) => CloseSheet();
+        var save = Widgets.Primary("Save");
+        AutomationProperties.SetName(save, "Save");
+        save.Click += (_, _) => CommitSheet();
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Space.Md, HorizontalAlignment = HorizontalAlignment.Right };
+        buttons.Children.Add(cancel);
+        buttons.Children.Add(save);
+
+        var form = new StackPanel { Width = SheetWidth, Spacing = Space.Lg, VerticalAlignment = VerticalAlignment.Center };
+        form.Children.Add(Widgets.Text("Save clip", TypeScale.Title, semibold: true));
+        form.Children.Add(_sheetName);
+        form.Children.Add(_sheetKeyword);
+        form.Children.Add(_sheetHelp);
+        form.Children.Add(_sheetError);
+        form.Children.Add(buttons);
+        form.PreviewKeyDown += (_, args) =>
+        {
+            if (args.Key == VirtualKey.Escape)
+            {
+                args.Handled = true;
+                CloseSheet();
+            }
+            else if (args.Key == VirtualKey.Enter && args.OriginalSource is not Button)
+            {
+                args.Handled = true;
+                CommitSheet();
+            }
+        };
+        var host = new Grid { Background = Theme.Panel };
+        host.Children.Add(form);
+        return host;
+    }
+
+    private Border BuildPreview()
+    {
+        var hint = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Space.Xs, HorizontalAlignment = HorizontalAlignment.Right };
+        hint.Children.Add(Widgets.Text("Paste", TypeScale.Caption, semibold: true));
+        hint.Children.Add(Widgets.Cap("↵"));
+        var scroll = new ScrollViewer { Content = _previewText, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        var layout = new Grid { Padding = new Thickness(Space.Xl) };
+        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        layout.Children.Add(_previewTitle);
+        Grid.SetRow(scroll, 1);
+        scroll.Margin = new Thickness(0, Space.Md, 0, Space.Md);
+        layout.Children.Add(scroll);
+        Grid.SetRow(hint, 2);
+        layout.Children.Add(hint);
+        return new Border { Background = Theme.Panel, Child = layout };
+    }
+
+    private Border PausedBanner()
+    {
+        var icon = new TextBlock
+        {
+            Text = PauseGlyph,
+            FontFamily = Theme.Icons,
+            FontSize = TypeScale.Title,
+            Foreground = Theme.Secondary,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        var text = Widgets.Text("Paused. New copies are not kept.", TypeScale.Body);
+        text.Margin = new Thickness(Space.Md, 0, Space.Lg, 0);
+        var resume = Widgets.Quiet("Resume");
+        resume.Height = Metrics.BannerHeight - Space.Md;
+        AutomationProperties.SetName(resume, "Resume");
+        resume.Click += (_, _) => _host.TogglePause();
+        var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(Space.Xl, 0, Space.Xl, 0) };
+        row.Children.Add(icon);
+        row.Children.Add(text);
+        row.Children.Add(resume);
+        return new Border
+        {
+            Height = Metrics.BannerHeight,
+            Background = Theme.Group,
+            Child = row,
+            Visibility = Visibility.Collapsed,
+        };
+    }
+
+    private static int? Digit(VirtualKey key)
+    {
+        if (key is >= VirtualKey.Number1 and <= VirtualKey.Number9)
+        {
+            return key - VirtualKey.Number1 + 1;
+        }
+
+        if (key is >= VirtualKey.NumberPad1 and <= VirtualKey.NumberPad9)
+        {
+            return key - VirtualKey.NumberPad1 + 1;
+        }
+
+        return null;
+    }
+
+    private void Fade(bool open, Action? done)
+    {
+        _fade?.Stop();
+        _fade = null;
+        if (!Motion.Effects)
+        {
+            _scale.ScaleX = 1;
+            _scale.ScaleY = 1;
+            if (_window.Content is UIElement root)
+            {
+                root.Opacity = open ? 1 : 0;
+            }
+
+            done?.Invoke();
+            return;
+        }
+
+        var started = Environment.TickCount64;
+        var duration = open ? Motion.OpenMilliseconds : Motion.CloseMilliseconds;
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(Motion.FrameSeconds) };
+        _fade = timer;
+        timer.Tick += (_, _) =>
+        {
+            if (!ReferenceEquals(_fade, timer))
+            {
+                timer.Stop();
+                return;
+            }
+
+            var t = Math.Clamp((Environment.TickCount64 - started) / (double)duration, 0, 1);
+            if (_window.Content is UIElement root)
+            {
+                root.Opacity = open ? t : 1 - t;
+            }
+
+            var scale = open ? OpenScale + (1 - OpenScale) * t : 1 - (1 - OpenScale) * t;
+            _scale.ScaleX = scale;
+            _scale.ScaleY = scale;
+            if (t >= 1)
+            {
+                timer.Stop();
+                _fade = null;
+                done?.Invoke();
+            }
+        };
+        timer.Start();
+    }
+
+    private void ApplyTheme()
+    {
+        if (_window.Content is FrameworkElement root)
+        {
+            root.RequestedTheme = Theme.Dark ? ElementTheme.Dark : ElementTheme.Light;
+        }
+    }
+}

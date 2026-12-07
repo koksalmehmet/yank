@@ -1,9 +1,7 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
-use crate::commands::{
-    COMMAND_CATALOGUE, CommandId, PreferencesPageId, SETTING_INDEX,
-};
+use crate::commands::{COMMAND_CATALOGUE, CommandId};
 use crate::config::{AppSortOrder, Settings};
 use crate::storage::{ClipItem, ClipKind, ItemUsage, SnippetItem, format_compact_age};
 use gtk4::gio;
@@ -13,76 +11,36 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const MAX_RESULTS_PER_GROUP: usize = 6;
-const MAX_EMPTY_SUGGESTIONS: usize = 5;
-const MAX_EMPTY_APPS: usize = 6;
+const MAX_RECENT: usize = 8;
+const MAX_SAVED: usize = 6;
 const MAX_FILE_SCAN_PER_DIR: usize = 200;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PrefixMode {
-    None,
-    Snippets,
-    Emoji,
-    Calculator,
-    Commands,
-}
-
-impl PrefixMode {
-    pub fn pill_label(self) -> Option<&'static str> {
-        match self {
-            Self::None => None,
-            Self::Snippets => Some("Snippets"),
-            Self::Emoji => Some("Emoji"),
-            Self::Calculator => Some("Calculator"),
-            Self::Commands => Some("Commands"),
-        }
-    }
-
-    pub fn parse(raw: &str) -> (Self, &str) {
-        if let Some(rest) = raw.strip_prefix(';') {
-            (Self::Snippets, rest.trim_start())
-        } else if let Some(rest) = raw.strip_prefix(':') {
-            (Self::Emoji, rest.trim_start())
-        } else if let Some(rest) = raw.strip_prefix('=') {
-            (Self::Calculator, rest.trim_start())
-        } else if let Some(rest) = raw.strip_prefix('>') {
-            (Self::Commands, rest.trim_start())
-        } else {
-            (Self::None, raw.trim())
-        }
-    }
-}
+const KEYWORD_PREFIX: char = ';';
+const QUERY_BLANK: &str = "{query}";
+const KEYWORD_MATCH_SCORE: i32 = 1500;
+const CALCULATOR_SCORE: i32 = 1200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResultGroup {
-    TopHit,
-    Suggestions,
-    Pinned,
+    Recent,
+    Saved,
     Clips,
     Applications,
     Files,
-    Snippets,
     Commands,
-    Settings,
     Calculator,
-    Emoji,
     WebSearch,
 }
 
 impl ResultGroup {
     pub fn title(self) -> &'static str {
         match self {
-            Self::TopHit => "",
-            Self::Suggestions => "Suggestions",
-            Self::Pinned => "Pinned",
+            Self::Recent => "Recent",
+            Self::Saved => "Saved",
             Self::Clips => "Clips",
-            Self::Applications => "Applications",
+            Self::Applications => "Apps",
             Self::Files => "Files",
-            Self::Snippets => "Snippets",
             Self::Commands => "Commands",
-            Self::Settings => "Settings",
-            Self::Calculator => "Calculator",
-            Self::Emoji => "Emoji",
-            Self::WebSearch => "",
+            Self::Calculator | Self::WebSearch => "",
         }
     }
 }
@@ -95,17 +53,14 @@ pub enum LauncherAction {
     CopySnippet { content: String },
     CopyText { text: String, feedback: String },
     RunCommand { command: CommandId },
-    OpenPreference { page: PreferencesPageId },
     WebSearch { url: String },
 }
 
 #[derive(Debug, Clone)]
 pub enum RowIcon {
-    None,
     Gio(gio::Icon),
     Named(String),
     ColorSwatch(String),
-    Emoji(String),
 }
 
 #[derive(Debug, Clone)]
@@ -114,11 +69,13 @@ pub struct LauncherItem {
     pub group: ResultGroup,
     pub title: String,
     pub secondary: String,
+    pub title_mono: bool,
+    pub secondary_mono: bool,
     pub icon: RowIcon,
     pub action: LauncherAction,
     pub score: i32,
     pub primary_verb: &'static str,
-    pub pinned: bool,
+    pub saved: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -159,104 +116,61 @@ pub fn load_desktop_apps() -> Vec<DesktopAppEntry> {
     apps
 }
 
-pub fn query_launcher(
+pub fn query_panel(
     raw_query: &str,
     settings: &Settings,
     apps: &[DesktopAppEntry],
     clips: &[ClipItem],
     snippets: &[SnippetItem],
     usage_rows: &[ItemUsage],
-) -> (PrefixMode, Vec<LauncherItem>) {
+    local_device: &str,
+) -> Vec<LauncherItem> {
+    let query = raw_query.trim();
+    if query.is_empty() {
+        return build_default_results(clips, snippets, local_device);
+    }
     let usage_map: HashMap<&str, &ItemUsage> = usage_rows
         .iter()
         .map(|u| (u.item_key.as_str(), u))
         .collect();
-    let (mode, query) = PrefixMode::parse(raw_query);
-
-    match mode {
-        PrefixMode::Snippets => (mode, build_snippet_results(query, snippets, &usage_map)),
-        PrefixMode::Emoji => (mode, build_emoji_results(query)),
-        PrefixMode::Calculator => (mode, build_calculator_results(query)),
-        PrefixMode::Commands => (mode, build_command_results(query, settings, &usage_map)),
-        PrefixMode::None => {
-            if query.is_empty() {
-                (
-                    mode,
-                    build_unfolded_default_results(settings, apps, clips, snippets, &usage_map),
-                )
-            } else {
-                (
-                    mode,
-                    build_unified_search_results(query, settings, apps, clips, snippets, &usage_map),
-                )
-            }
-        }
-    }
+    build_search_results(query, settings, apps, clips, snippets, &usage_map, local_device)
 }
 
-fn build_unfolded_default_results(
-    settings: &Settings,
-    apps: &[DesktopAppEntry],
+fn build_default_results(
     clips: &[ClipItem],
     snippets: &[SnippetItem],
-    usage: &HashMap<&str, &ItemUsage>,
+    local_device: &str,
 ) -> Vec<LauncherItem> {
-    let mut out = Vec::new();
-
-    for clip in clips.iter().filter(|c| c.pinned).take(3) {
-        out.push(clip_to_item(clip, ResultGroup::Pinned, 1000));
-    }
-    for app in sorted_apps(apps, settings.app_sort, usage) {
-        let key = format!("app:{}", app.desktop_id);
-        if usage.get(key.as_str()).map(|u| u.pinned).unwrap_or(false) {
-            out.push(app_to_item(app, ResultGroup::Pinned, 950, true));
-        }
-    }
-
-    let mut suggested_count = 0usize;
-    for clip in clips.iter().filter(|c| !c.pinned).take(3) {
-        out.push(clip_to_item(clip, ResultGroup::Suggestions, 800));
-        suggested_count += 1;
-    }
-    for snippet in snippets.iter().take(2) {
-        if suggested_count >= MAX_EMPTY_SUGGESTIONS {
-            break;
-        }
-        out.push(snippet_to_item(snippet, ResultGroup::Suggestions, 780, false));
-        suggested_count += 1;
-    }
-
-    for spec in COMMAND_CATALOGUE
+    let mut out: Vec<LauncherItem> = clips
         .iter()
-        .filter(|c| c.show_in_launcher)
-        .take(4)
-    {
-        out.push(command_to_item(spec, settings, ResultGroup::Commands, 700));
-    }
+        .filter(|clip| !clip.pinned)
+        .take(MAX_RECENT)
+        .map(|clip| clip_to_item(clip, ResultGroup::Recent, 0, local_device))
+        .collect();
 
-    if settings.search_apps {
-        for app in sorted_apps(apps, settings.app_sort, usage)
-            .into_iter()
-            .take(MAX_EMPTY_APPS)
-        {
-            let key = format!("app:{}", app.desktop_id);
-            let pinned = usage.get(key.as_str()).map(|u| u.pinned).unwrap_or(false);
-            if !pinned {
-                out.push(app_to_item(app, ResultGroup::Applications, 600, false));
-            }
-        }
-    }
-
+    let mut saved: Vec<LauncherItem> = snippets
+        .iter()
+        .map(|snippet| snippet_to_item(snippet, ResultGroup::Saved, 0))
+        .collect();
+    saved.extend(
+        clips
+            .iter()
+            .filter(|clip| clip.pinned)
+            .map(|clip| clip_to_item(clip, ResultGroup::Saved, 0, local_device)),
+    );
+    saved.truncate(MAX_SAVED);
+    out.extend(saved);
     out
 }
 
-fn build_unified_search_results(
+fn build_search_results(
     query: &str,
     settings: &Settings,
     apps: &[DesktopAppEntry],
     clips: &[ClipItem],
     snippets: &[SnippetItem],
     usage: &HashMap<&str, &ItemUsage>,
+    local_device: &str,
 ) -> Vec<LauncherItem> {
     let q_lower = query.to_ascii_lowercase();
     let mut candidates: Vec<LauncherItem> = Vec::new();
@@ -267,14 +181,16 @@ fn build_unified_search_results(
             group: ResultGroup::Calculator,
             title: answer.clone(),
             secondary: format!("= {query}"),
+            title_mono: false,
+            secondary_mono: false,
             icon: RowIcon::Named("accessories-calculator-symbolic".to_string()),
             action: LauncherAction::CopyText {
                 text: answer.clone(),
                 feedback: format!("Copied {answer}"),
             },
-            score: 1200,
+            score: CALCULATOR_SCORE,
             primary_verb: "Copy",
-            pinned: false,
+            saved: false,
         });
     }
 
@@ -282,24 +198,14 @@ fn build_unified_search_results(
         let mut matched_apps: Vec<LauncherItem> = Vec::new();
         for app in sorted_apps(apps, settings.app_sort, usage) {
             let key = format!("app:{}", app.desktop_id);
-            let u = usage.get(key.as_str()).copied();
             let mut score = match_score(&q_lower, &app.name, &[&app.description, &app.executable]);
-            if let Some(u) = u {
-                if let Some(alias) = &u.alias
-                    && alias.eq_ignore_ascii_case(&q_lower)
-                {
-                    score = score.max(1500);
-                }
-                if u.top_hit_query.as_deref() == Some(q_lower.as_str()) {
-                    score += 500;
-                }
-                if score > 0 {
-                    score += (u.use_count.min(20) * 4) as i32;
-                }
+            if score > 0
+                && let Some(u) = usage.get(key.as_str())
+            {
+                score += (u.use_count.min(20) * 4) as i32;
             }
             if score > 0 {
-                let pinned = u.map(|item| item.pinned).unwrap_or(false);
-                matched_apps.push(app_to_item(app, ResultGroup::Applications, score, pinned));
+                matched_apps.push(app_to_item(app, ResultGroup::Applications, score));
             }
         }
         matched_apps.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.title.cmp(&b.title)));
@@ -314,7 +220,12 @@ fn build_unified_search_results(
             let source = clip.source_app.as_deref().unwrap_or("");
             let score = match_score(&q_lower, &title, &[full, source]);
             if score > 0 {
-                matched_clips.push(clip_to_item(clip, ResultGroup::Clips, score));
+                let group = if clip.pinned {
+                    ResultGroup::Saved
+                } else {
+                    ResultGroup::Clips
+                };
+                matched_clips.push(clip_to_item(clip, group, score, local_device));
             }
         }
         matched_clips.sort_by_key(|a| std::cmp::Reverse(a.score));
@@ -328,79 +239,24 @@ fn build_unified_search_results(
     }
 
     if settings.search_snippets {
-        let mut matched_snippets: Vec<LauncherItem> = Vec::new();
-        for snippet in snippets {
-            let kw = snippet.keyword.as_deref().unwrap_or("");
-            let score = match_score(&q_lower, &snippet.title, &[kw, &snippet.content]);
-            if score > 0 {
-                let key = format!("snippet:{}", snippet.id);
-                let pinned = usage.get(key.as_str()).map(|u| u.pinned).unwrap_or(false);
-                matched_snippets.push(snippet_to_item(snippet, ResultGroup::Snippets, score, pinned));
-            }
-        }
-        matched_snippets.sort_by_key(|a| std::cmp::Reverse(a.score));
-        candidates.extend(matched_snippets.into_iter().take(MAX_RESULTS_PER_GROUP));
+        candidates.extend(
+            matched_saved_items(query, snippets)
+                .into_iter()
+                .take(MAX_RESULTS_PER_GROUP),
+        );
     }
 
     let mut matched_cmds: Vec<LauncherItem> = Vec::new();
-    for spec in COMMAND_CATALOGUE.iter().filter(|c| c.show_in_launcher) {
+    for spec in COMMAND_CATALOGUE {
         let score = match_score(&q_lower, spec.title, spec.keywords);
         if score > 0 {
-            matched_cmds.push(command_to_item(spec, settings, ResultGroup::Commands, score));
+            matched_cmds.push(command_to_item(spec, settings, score));
         }
     }
     matched_cmds.sort_by_key(|a| std::cmp::Reverse(a.score));
     candidates.extend(matched_cmds.into_iter().take(MAX_RESULTS_PER_GROUP));
 
-    for entry in SETTING_INDEX {
-        if entry.toggle_command == Some(CommandId::ToggleDarkAppearance) {
-            continue;
-        }
-        let score = match_score(&q_lower, entry.title, entry.keywords);
-        if score > 0 {
-            candidates.push(LauncherItem {
-                item_key: format!("setting:{}", entry.id),
-                group: ResultGroup::Settings,
-                title: entry.title.to_string(),
-                secondary: format!("Yank setting · {}", entry.page.title()),
-                icon: RowIcon::Named(entry.page.icon_name().to_string()),
-                action: LauncherAction::OpenPreference { page: entry.page },
-                score,
-                primary_verb: "Open",
-                pinned: false,
-            });
-        }
-    }
-
-    let mut out = Vec::new();
-    if let Some((best_idx, _)) = candidates
-        .iter()
-        .enumerate()
-        .max_by_key(|(_, item)| item.score)
-    {
-        let mut top = candidates.remove(best_idx);
-        top.group = ResultGroup::TopHit;
-        out.push(top);
-    }
-
-    let group_order = [
-        ResultGroup::Calculator,
-        ResultGroup::Clips,
-        ResultGroup::Applications,
-        ResultGroup::Files,
-        ResultGroup::Snippets,
-        ResultGroup::Commands,
-        ResultGroup::Settings,
-    ];
-    for group in group_order {
-        let mut group_items: Vec<LauncherItem> = candidates
-            .iter()
-            .filter(|c| c.group == group)
-            .cloned()
-            .collect();
-        group_items.sort_by_key(|a| std::cmp::Reverse(a.score));
-        out.extend(group_items);
-    }
+    let mut out = group_by_best_match(candidates);
 
     let encoded_query = url_encode(query);
     let url = settings
@@ -411,171 +267,65 @@ fn build_unified_search_results(
         item_key: format!("web:{query}"),
         group: ResultGroup::WebSearch,
         title: format!("Search the web for \"{query}\""),
-        secondary: "Web".to_string(),
+        secondary: String::new(),
+        title_mono: false,
+        secondary_mono: false,
         icon: RowIcon::Named("web-browser-symbolic".to_string()),
         action: LauncherAction::WebSearch { url },
         score: 0,
         primary_verb: "Search",
-        pinned: false,
+        saved: false,
     });
-
     out
 }
 
-fn build_snippet_results(
-    query: &str,
-    snippets: &[SnippetItem],
-    usage: &HashMap<&str, &ItemUsage>,
-) -> Vec<LauncherItem> {
-    let q_lower = query.to_ascii_lowercase();
-    let mut items: Vec<LauncherItem> = snippets
-        .iter()
-        .filter_map(|s| {
-            let score = if q_lower.is_empty() {
-                500
-            } else {
-                let kw = s.keyword.as_deref().unwrap_or("");
-                match_score(&q_lower, &s.title, &[kw, &s.content])
-            };
-            if score > 0 {
-                let key = format!("snippet:{}", s.id);
-                let pinned = usage.get(key.as_str()).map(|u| u.pinned).unwrap_or(false);
-                let mut item = snippet_to_item(s, ResultGroup::Snippets, score, pinned);
-                item.icon = RowIcon::None;
-                Some(item)
-            } else {
-                None
-            }
-        })
-        .collect();
+/// Saved items matching the query. A keyword followed by text fills the item's `{query}` blank.
+fn matched_saved_items(query: &str, snippets: &[SnippetItem]) -> Vec<LauncherItem> {
+    let bare = query.strip_prefix(KEYWORD_PREFIX).unwrap_or(query);
+    let q_lower = bare.to_ascii_lowercase();
+    let (first_word, argument) = match bare.split_once(char::is_whitespace) {
+        Some((word, rest)) => (word, rest.trim()),
+        None => (bare, ""),
+    };
+    let mut items: Vec<LauncherItem> = Vec::new();
+    for snippet in snippets {
+        let keyword = snippet.keyword.as_deref().unwrap_or("");
+        if !argument.is_empty()
+            && !keyword.is_empty()
+            && keyword.eq_ignore_ascii_case(first_word)
+            && snippet.content.contains(QUERY_BLANK)
+        {
+            let mut filled = snippet.clone();
+            filled.title = snippet.title.replace(QUERY_BLANK, argument);
+            filled.content = snippet.content.replace(QUERY_BLANK, argument);
+            items.push(snippet_to_item(&filled, ResultGroup::Saved, KEYWORD_MATCH_SCORE));
+            continue;
+        }
+        let score = match_score(&q_lower, &snippet.title, &[keyword, &snippet.content]);
+        if score > 0 {
+            items.push(snippet_to_item(snippet, ResultGroup::Saved, score));
+        }
+    }
     items.sort_by_key(|a| std::cmp::Reverse(a.score));
-    items.push(LauncherItem {
-        item_key: "cmd:new-snippet".to_string(),
-        group: ResultGroup::Commands,
-        title: "New snippet".to_string(),
-        secondary: "Create snippet".to_string(),
-        icon: RowIcon::Named("list-add-symbolic".to_string()),
-        action: LauncherAction::RunCommand {
-            command: CommandId::NewSnippet,
-        },
-        score: 10,
-        primary_verb: "Create",
-        pinned: false,
+    items
+}
+
+/// Orders groups by their best match, and rows inside a group by score.
+fn group_by_best_match(candidates: Vec<LauncherItem>) -> Vec<LauncherItem> {
+    let mut groups: Vec<(ResultGroup, Vec<LauncherItem>)> = Vec::new();
+    for item in candidates {
+        match groups.iter_mut().find(|(group, _)| *group == item.group) {
+            Some((_, items)) => items.push(item),
+            None => groups.push((item.group, vec![item])),
+        }
+    }
+    for (_, items) in groups.iter_mut() {
+        items.sort_by_key(|a| std::cmp::Reverse(a.score));
+    }
+    groups.sort_by_key(|(_, items)| {
+        std::cmp::Reverse(items.first().map(|item| item.score).unwrap_or(0))
     });
-    items
-}
-
-fn build_emoji_results(query: &str) -> Vec<LauncherItem> {
-    let q_lower = query.to_ascii_lowercase();
-    EMOJI_TABLE
-        .iter()
-        .filter_map(|(glyph, name, keywords)| {
-            let score = if q_lower.is_empty() {
-                500
-            } else {
-                match_score(&q_lower, name, keywords)
-            };
-            if score > 0 {
-                Some(LauncherItem {
-                    item_key: format!("emoji:{name}"),
-                    group: ResultGroup::Emoji,
-                    title: (*name).to_string(),
-                    secondary: keywords.first().copied().unwrap_or("").to_string(),
-                    icon: RowIcon::Emoji((*glyph).to_string()),
-                    action: LauncherAction::CopyText {
-                        text: (*glyph).to_string(),
-                        feedback: format!("Copied {glyph}"),
-                    },
-                    score,
-                    primary_verb: "Copy",
-                    pinned: false,
-                })
-            } else {
-                None
-            }
-        })
-        .take(20)
-        .collect()
-}
-
-fn build_calculator_results(query: &str) -> Vec<LauncherItem> {
-    if query.is_empty() {
-        return vec![LauncherItem {
-            item_key: "calc:hint".to_string(),
-            group: ResultGroup::Calculator,
-            title: "Type an expression, like 1280 * 1.21".to_string(),
-            secondary: "Calculator".to_string(),
-            icon: RowIcon::Named("accessories-calculator-symbolic".to_string()),
-            action: LauncherAction::CopyText {
-                text: String::new(),
-                feedback: "Type a math expression".to_string(),
-            },
-            score: 100,
-            primary_verb: "Copy",
-            pinned: false,
-        }];
-    }
-    match evaluate_expression(query) {
-        Some(answer) => vec![LauncherItem {
-            item_key: format!("calc:{query}"),
-            group: ResultGroup::Calculator,
-            title: answer.clone(),
-            secondary: format!("= {query}"),
-            icon: RowIcon::Named("accessories-calculator-symbolic".to_string()),
-            action: LauncherAction::CopyText {
-                text: answer.clone(),
-                feedback: format!("Copied {answer}"),
-            },
-            score: 1000,
-            primary_verb: "Copy",
-            pinned: false,
-        }],
-        None => vec![LauncherItem {
-            item_key: "calc:invalid".to_string(),
-            group: ResultGroup::Calculator,
-            title: format!("Keep typing: {query}"),
-            secondary: "Calculator".to_string(),
-            icon: RowIcon::Named("accessories-calculator-symbolic".to_string()),
-            action: LauncherAction::CopyText {
-                text: query.to_string(),
-                feedback: "Expression incomplete".to_string(),
-            },
-            score: 100,
-            primary_verb: "Copy",
-            pinned: false,
-        }],
-    }
-}
-
-fn build_command_results(
-    query: &str,
-    settings: &Settings,
-    usage: &HashMap<&str, &ItemUsage>,
-) -> Vec<LauncherItem> {
-    let q_lower = query.to_ascii_lowercase();
-    let mut items: Vec<LauncherItem> = COMMAND_CATALOGUE
-        .iter()
-        .filter(|spec| spec.show_in_launcher)
-        .filter_map(|spec| {
-            let mut score = if q_lower.is_empty() {
-                500
-            } else {
-                match_score(&q_lower, spec.title, spec.keywords)
-            };
-            if let Some(u) = usage.get(format!("cmd:{:?}", spec.id).as_str())
-                && score > 0
-            {
-                score += (u.use_count.min(20) * 3) as i32;
-            }
-            if score > 0 {
-                Some(command_to_item(spec, settings, ResultGroup::Commands, score))
-            } else {
-                None
-            }
-        })
-        .collect();
-    items.sort_by_key(|a| std::cmp::Reverse(a.score));
-    items
+    groups.into_iter().flat_map(|(_, items)| items).collect()
 }
 
 fn sorted_apps<'a>(
@@ -637,11 +387,8 @@ fn search_user_files(q_lower: &str, usage: &HashMap<&str, &ItemUsage>) -> Vec<La
                 continue;
             }
             let key = format!("file:{}", path.display());
-            let pinned = usage.get(key.as_str()).map(|u| u.pinned).unwrap_or(false);
-            if let Some(u) = usage.get(key.as_str())
-                && u.top_hit_query.as_deref() == Some(q_lower)
-            {
-                score += 500;
+            if let Some(u) = usage.get(key.as_str()) {
+                score += (u.use_count.min(20) * 4) as i32;
             }
             let parent_label = path
                 .parent()
@@ -655,11 +402,13 @@ fn search_user_files(q_lower: &str, usage: &HashMap<&str, &ItemUsage>) -> Vec<La
                 group: ResultGroup::Files,
                 title: name.to_string(),
                 secondary: parent_label,
+                title_mono: false,
+                secondary_mono: false,
                 icon,
                 action: LauncherAction::OpenFile { path },
                 score,
                 primary_verb: "Open",
-                pinned,
+                saved: false,
             });
         }
     }
@@ -675,12 +424,7 @@ fn file_icon_for_path(path: &Path) -> RowIcon {
     RowIcon::Gio(icon)
 }
 
-fn app_to_item(
-    app: &DesktopAppEntry,
-    group: ResultGroup,
-    score: i32,
-    pinned: bool,
-) -> LauncherItem {
+fn app_to_item(app: &DesktopAppEntry, group: ResultGroup, score: i32) -> LauncherItem {
     let icon = match &app.icon {
         Some(gicon) => RowIcon::Gio(gicon.clone()),
         None => RowIcon::Named("application-x-executable".to_string()),
@@ -689,108 +433,100 @@ fn app_to_item(
         item_key: format!("app:{}", app.desktop_id),
         group,
         title: app.name.clone(),
-        secondary: "Applications".to_string(),
+        secondary: String::new(),
+        title_mono: false,
+        secondary_mono: false,
         icon,
         action: LauncherAction::LaunchApp {
             desktop_id: app.desktop_id.clone(),
         },
         score,
         primary_verb: "Open",
-        pinned,
+        saved: false,
     }
 }
 
-fn clip_to_item(clip: &ClipItem, group: ResultGroup, score: i32) -> LauncherItem {
+fn clip_to_item(
+    clip: &ClipItem,
+    group: ResultGroup,
+    score: i32,
+    local_device: &str,
+) -> LauncherItem {
     let icon = if let Some(swatch) = clip.swatch_color() {
         RowIcon::ColorSwatch(swatch)
     } else {
         let name = match clip.kind {
-            ClipKind::Link => "web-browser-symbolic",
+            ClipKind::Link => "emblem-symbolic-link",
             ClipKind::Code => "utilities-terminal-symbolic",
             ClipKind::Image => "image-x-generic-symbolic",
-            _ => "edit-paste-symbolic",
+            _ => "text-x-generic-symbolic",
         };
         RowIcon::Named(name.to_string())
     };
-    let age = format_compact_age(clip.timestamp_ms);
-    let secondary = match &clip.source_app {
-        Some(app) if !app.is_empty() => format!("{app} · {age}"),
-        _ => age,
+    let origin = if clip.device_origin.is_empty() {
+        local_device
+    } else {
+        clip.device_origin.as_str()
     };
     LauncherItem {
         item_key: format!("clip:{}", clip.id),
         group,
         title: clip.display_title(),
-        secondary,
+        secondary: format!(
+            "{origin} · {}",
+            format_compact_age(clip.timestamp_ms)
+        ),
+        title_mono: clip.kind == ClipKind::Code,
+        secondary_mono: false,
         icon,
         action: LauncherAction::PasteClip {
             clip_id: clip.id.clone(),
             text: clip.text_content.clone(),
         },
         score,
-        primary_verb: "Copy",
-        pinned: clip.pinned,
+        primary_verb: "Paste",
+        saved: clip.pinned,
     }
 }
 
-fn snippet_to_item(
-    snippet: &SnippetItem,
-    group: ResultGroup,
-    score: i32,
-    pinned: bool,
-) -> LauncherItem {
+fn snippet_to_item(snippet: &SnippetItem, group: ResultGroup, score: i32) -> LauncherItem {
     LauncherItem {
         item_key: format!("snippet:{}", snippet.id),
         group,
         title: snippet.title.clone(),
         secondary: match &snippet.keyword {
-            Some(kw) if !kw.is_empty() => format!(";{kw}"),
-            _ => "Snippet".to_string(),
+            Some(kw) if !kw.is_empty() => format!("{KEYWORD_PREFIX}{kw}"),
+            _ => String::new(),
         },
+        title_mono: false,
+        secondary_mono: true,
         icon: RowIcon::Named("text-x-generic-symbolic".to_string()),
         action: LauncherAction::CopySnippet {
             content: snippet.content.clone(),
         },
         score,
-        primary_verb: "Copy",
-        pinned,
+        primary_verb: "Paste",
+        saved: true,
     }
 }
 
-fn command_to_item(
-    spec: &crate::commands::CommandSpec,
-    settings: &Settings,
-    group: ResultGroup,
-    score: i32,
-) -> LauncherItem {
+fn command_to_item(spec: &crate::commands::CommandSpec, settings: &Settings, score: i32) -> LauncherItem {
     let (secondary, primary_verb) = match spec.id {
-        CommandId::ToggleDarkAppearance => {
-            let is_dark = matches!(settings.appearance, crate::config::AppearanceMode::Dark);
-            if is_dark {
-                ("Yank setting · On".to_string(), "Turn off")
-            } else {
-                ("Yank setting · Off".to_string(), "Turn on")
-            }
-        }
-        CommandId::TogglePauseCapture => {
-            if settings.capture_paused {
-                ("Capture is paused".to_string(), "Resume")
-            } else {
-                ("Yank command".to_string(), "Pause")
-            }
-        }
-        _ => (spec.subtitle.to_string(), "Run"),
+        CommandId::TogglePauseCapture if settings.capture_paused => ("Paused", "Resume"),
+        _ => ("", "Run"),
     };
     LauncherItem {
         item_key: format!("cmd:{:?}", spec.id),
-        group,
+        group: ResultGroup::Commands,
         title: spec.title.to_string(),
-        secondary,
+        secondary: secondary.to_string(),
+        title_mono: false,
+        secondary_mono: false,
         icon: RowIcon::Named(spec.icon_name.to_string()),
         action: LauncherAction::RunCommand { command: spec.id },
         score,
         primary_verb,
-        pinned: false,
+        saved: false,
     }
 }
 
@@ -1027,35 +763,3 @@ impl<'a> CalcParser<'a> {
     }
 }
 
-const EMOJI_TABLE: &[(&str, &str, &[&str])] = &[
-    ("👍", "Thumbs up", &["ok", "yes", "approve", "good"]),
-    ("👎", "Thumbs down", &["no", "bad", "reject"]),
-    ("🎉", "Party popper", &["celebrate", "tada", "hooray"]),
-    ("🚀", "Rocket", &["launch", "ship", "fast", "deploy"]),
-    ("🔥", "Fire", &["hot", "lit", "flame"]),
-    ("✨", "Sparkles", &["magic", "shine", "new"]),
-    ("❤️", "Red heart", &["love", "heart", "like"]),
-    ("😊", "Smiling face", &["smile", "happy", "blush"]),
-    ("😂", "Face with tears of joy", &["laugh", "lol", "funny"]),
-    ("🤔", "Thinking face", &["think", "hmm", "wonder"]),
-    ("🙌", "Raising hands", &["yay", "celebrate", "praise"]),
-    ("👏", "Clapping hands", &["clap", "applause", "bravo"]),
-    ("🙏", "Folded hands", &["thanks", "please", "pray"]),
-    ("👋", "Waving hand", &["wave", "hello", "hi", "bye"]),
-    ("✅", "Check mark", &["done", "yes", "tick", "complete"]),
-    ("❌", "Cross mark", &["no", "cancel", "wrong", "delete"]),
-    ("⚠️", "Warning", &["alert", "caution", "warn"]),
-    ("💡", "Light bulb", &["idea", "tip", "bright"]),
-    ("📌", "Pushpin", &["pin", "bookmark", "save"]),
-    ("📋", "Clipboard", &["copy", "paste", "notes"]),
-    ("📎", "Paperclip", &["attach", "file", "link"]),
-    ("🔒", "Locked", &["lock", "secure", "private", "password"]),
-    ("🔑", "Key", &["key", "secret", "unlock", "recovery"]),
-    ("📅", "Calendar", &["date", "schedule", "meeting"]),
-    ("⏰", "Alarm clock", &["time", "timer", "reminder"]),
-    ("☕", "Hot beverage", &["coffee", "tea", "break"]),
-    ("🛠️", "Hammer and wrench", &["tools", "build", "fix"]),
-    ("🐛", "Bug", &["bug", "issue", "debug"]),
-    ("📦", "Package", &["box", "release", "ship"]),
-    ("🌍", "Globe", &["world", "web", "earth", "internet"]),
-];

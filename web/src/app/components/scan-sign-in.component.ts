@@ -4,18 +4,19 @@
 import { Component, OnDestroy, OnInit, ViewEncapsulation, computed, inject, signal } from '@angular/core';
 import { Router } from '@angular/router';
 import { QrCode, encodeQr } from '../qr/qr-code';
+import { QrImageComponent } from './qr-image.component';
 import { AuthService, BoundScanOffer } from '../services/auth.service';
 import { sleep } from '../services/sync-http';
 
 const POLL_INTERVAL_MS = 2000;
 const CHECK_GROUP_SIZE = 3;
-const QUIET_ZONE_MODULES = 4;
 
 type ScanOutcome = 'paired' | 'expired' | 'stopped' | 'failed';
 
 @Component({
   selector: 'yank-scan-sign-in',
   standalone: true,
+  imports: [QrImageComponent],
   encapsulation: ViewEncapsulation.None,
   template: `
     <div class="scan">
@@ -28,18 +29,8 @@ type ScanOutcome = 'paired' | 'expired' | 'stopped' | 'failed';
           <p class="confirm-caption">Confirm on your other device. It shows the same number.</p>
         </div>
         <button type="button" class="btn full" (click)="restart()">Cancel</button>
-      } @else if (qr()) {
-        <div class="qr">
-          <svg
-            [attr.width]="qrPixels"
-            [attr.height]="qrPixels"
-            [attr.viewBox]="viewBox()"
-            shape-rendering="crispEdges"
-            role="img"
-            aria-label="Pairing code">
-            <path class="qr-modules" [attr.d]="modulesPath()" />
-          </svg>
-        </div>
+      } @else if (qr(); as code) {
+        <yank-qr-image [code]="code" />
       } @else {
         <div class="list-state" role="status">
           <span class="spinner" aria-hidden="true"></span>
@@ -53,7 +44,6 @@ export class ScanSignInComponent implements OnInit, OnDestroy {
   private readonly auth = inject(AuthService);
   private readonly router = inject(Router);
 
-  readonly qrPixels = 150;
   readonly digits = signal<string | null>(null);
   readonly error = signal<string | null>(null);
   readonly qr = signal<QrCode | null>(null);
@@ -61,31 +51,6 @@ export class ScanSignInComponent implements OnInit, OnDestroy {
   readonly spacedDigits = computed(() => {
     const digits = this.digits() ?? '';
     return `${digits.slice(0, CHECK_GROUP_SIZE)} ${digits.slice(CHECK_GROUP_SIZE)}`;
-  });
-
-  readonly viewBox = computed(() => {
-    const size = (this.qr()?.size ?? 0) + QUIET_ZONE_MODULES * 2;
-    return `${-QUIET_ZONE_MODULES} ${-QUIET_ZONE_MODULES} ${size} ${size}`;
-  });
-
-  readonly modulesPath = computed(() => {
-    const code = this.qr();
-    const parts: string[] = [];
-    code?.modules.forEach((row, y) => {
-      let x = 0;
-      while (x < row.length) {
-        if (!row[x]) {
-          x++;
-          continue;
-        }
-        const start = x;
-        while (x < row.length && row[x]) {
-          x++;
-        }
-        parts.push(`M${start} ${y}h${x - start}v1h${start - x}z`);
-      }
-    });
-    return parts.join('');
   });
 
   private abort: AbortController | null = null;
