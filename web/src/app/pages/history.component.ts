@@ -35,6 +35,7 @@ import { ApiError } from '../services/sync-api.service';
 
 const inboxIdPrefixChars = 8;
 const SHARE_TOAST_MS = 4000;
+const SHARE_COPY_FAILED = 'Could not copy the link';
 const NARROW_VIEWPORT_PX = 768;
 const MS_PER_DAY = 86_400_000;
 
@@ -991,7 +992,7 @@ export class HistoryComponent implements OnInit, OnDestroy {
       } else {
         this.shareExpiresAt.set(link.expiresAt);
         this.createdShareUrl.set(link.url);
-        this.shareCopyError.set(copied.message);
+        this.shareCopyError.set(SHARE_COPY_FAILED);
         this.shareModalOpen.set(true);
       }
     } catch (err) {
@@ -1034,7 +1035,7 @@ export class HistoryComponent implements OnInit, OnDestroy {
       this.announcement.set('Copied');
     } else {
       this.shareCopied.set(false);
-      this.shareCopyError.set(result.message);
+      this.shareCopyError.set(SHARE_COPY_FAILED);
     }
   }
 
