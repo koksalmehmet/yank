@@ -10,10 +10,40 @@ struct PushIdentity: Codable, Equatable {
     let key: Data
 }
 
+/// What the extension records about a pushed message so that it shows only once.
+struct PushClaim {
+    let id: Data
+    /// The clip the message is about, or the notice record, or the message itself for a notice with no record.
+    let subject: Data
+    let expires: UInt64
+
+    init(_ clip: SyncPushClip) {
+        id = clip.id
+        subject = clip.clipID
+        expires = clip.expires
+    }
+
+    init(_ notice: SyncPushNotice) {
+        id = notice.id
+        subject = notice.notice ?? notice.id
+        expires = notice.expires
+    }
+}
+
 struct PushKeychain {
     static let payloadKey = "yank"
     static let openKey = "yankOpen"
+    static let noticeKey = "yankNotice"
     static let fallback = "A clip was sent to this device."
+    static let noticeFallback = "Yank has a notice for this device."
+
+    /// The text the relay shows when the extension could not open the message.
+    static func isFallbackBody(_ body: String) -> Bool { body == fallback || body == noticeFallback }
+
+    /// Whether a delivered notification carries a message the extension opened.
+    static func carriesMessage(_ userInfo: [AnyHashable: Any]) -> Bool {
+        userInfo[openKey] != nil || userInfo[noticeKey] != nil
+    }
 
     #if DEBUG
     private static let identityService = "YankPush.Identity.Debug"
@@ -93,8 +123,8 @@ struct PushKeychain {
         try delete(service: Self.claimService, account: nil)
     }
 
-    func removeClaim(_ message: SyncPushClip, identity: PushIdentity) throws {
-        try delete(service: Self.claimService, account: claimAccount(Wire.base64URL(message.id), identity: identity))
+    func removeClaim(_ claim: PushClaim, identity: PushIdentity) throws {
+        try delete(service: Self.claimService, account: claimAccount(Wire.base64URL(claim.id), identity: identity))
     }
 
     private struct Claim: Codable {
@@ -102,12 +132,12 @@ struct PushKeychain {
         let expires: UInt64
     }
 
-    func claim(_ message: SyncPushClip, identity: PushIdentity) throws -> Bool {
-        let account = claimAccount(Wire.base64URL(message.id), identity: identity)
+    func claim(_ claim: PushClaim, identity: PushIdentity) throws -> Bool {
+        let account = claimAccount(Wire.base64URL(claim.id), identity: identity)
         var item = query(service: Self.claimService, account: account)
         item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        item[kSecAttrGeneric as String] = Wire.integer(message.expires)
-        item[kSecValueData as String] = try JSONEncoder().encode(Claim(clipID: message.clipID, expires: message.expires))
+        item[kSecAttrGeneric as String] = Wire.integer(claim.expires)
+        item[kSecValueData as String] = try JSONEncoder().encode(Claim(clipID: claim.subject, expires: claim.expires))
         let status = SecItemAdd(item as CFDictionary, nil)
         if status == errSecDuplicateItem { return false }
         try check(status)

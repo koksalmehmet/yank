@@ -280,8 +280,8 @@ final class IOSAppLock {
             let notifications = await center.deliveredNotifications()
             let identifiers = notifications.compactMap { notification -> String? in
                 let content = notification.request.content
-                guard content.userInfo[PushKeychain.openKey] != nil,
-                      content.body != PushKeychain.fallback else {
+                guard PushKeychain.carriesMessage(content.userInfo),
+                      !PushKeychain.isFallbackBody(content.body) else {
                     return nil
                 }
                 return notification.request.identifier

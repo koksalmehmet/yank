@@ -24,4 +24,14 @@ final class IOSSyncedSettingsBridge: SyncedSettingsStore {
         settings.adoptHistoryLimit(syncedSettings)
         store?.enforceRetentionAndLimit()
     }
+
+    /// Treat the fields as absent when the App Group is unavailable.
+    var syncedFields: SyncedSettingFields {
+        settings.storageUnavailable ? SyncedSettingFields() : settings.syncedFields
+    }
+
+    func applySyncedFields(_ fields: SyncedSettingFields) {
+        guard !settings.storageUnavailable else { return }
+        settings.adoptSyncedFields(fields)
+    }
 }

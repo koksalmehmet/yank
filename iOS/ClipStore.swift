@@ -620,6 +620,23 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
         return successfulSources
     }
 
+    /// Keeps text a feature of the app produced, such as a scanned code or a dictation, as a clip with a
+    /// source label. Returns false when the clip could not be kept.
+    func addClip(text: String, source: String) async -> Bool {
+        await hydrate()
+        guard !storageUnavailable, !historyWritesDisabled, let inbox = appGroupContext?.shareInbox else { return false }
+        do {
+            try await Task.detached(priority: .userInitiated) {
+                try inbox.enqueue(text: text, sourceApp: source)
+            }.value
+        } catch {
+            clipStoreLog.error("Could not queue a clip from the app.")
+            return false
+        }
+        _ = await drainShareInbox()
+        return true
+    }
+
     private func isUnrecoverableSharePayloadError(_ error: any Error) -> Bool {
         guard let inboxError = error as? ShareCaptureInbox.Error else { return false }
         switch inboxError {
