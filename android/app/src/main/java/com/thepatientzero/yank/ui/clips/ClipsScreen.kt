@@ -565,7 +565,7 @@ fun ClipsScreen(
                         tab == SAVED_TAB && savedRows.isEmpty() ->
                             CenteredMessage(
                                 if (needle.isNotEmpty()) {
-                                    "Nothing saved matches “${query.trim()}”."
+                                    "No saved items match “${query.trim()}”."
                                 } else {
                                     "Save a clip. It shows up here."
                                 },
