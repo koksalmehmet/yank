@@ -49,6 +49,8 @@ const EMAIL_ON_FAILED: &str = "Could not turn this on. Try again.";
 const EMAIL_OFF_FAILED: &str = "Could not turn this off. Try again.";
 const EMAIL_OFF_TITLE: &str = "Turn off sending by email?";
 const EMAIL_OFF_BODY: &str = "The email address and the webhook address stop working straight away.";
+/// Yank never keeps what a password manager marks as secret, so the row only says so.
+const FORGET_SECRETS_TITLE: &str = "Forget passwords and one-time codes";
 const REMOVED_TITLE: &str = "This computer is no longer in the account.";
 const REMOVED_DETAIL: &str = "Your clips are still on this computer.";
 const TURN_OFF_TITLE: &str = "Turn off sync?";
@@ -274,6 +276,12 @@ fn build_history_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
         });
     }
     group.add(&retention_row);
+
+    let forget_row = adw::ActionRow::builder().title(FORGET_SECRETS_TITLE).use_markup(false).build();
+    let forget_state = gtk4::Label::new(Some("On"));
+    forget_state.add_css_class("dim-label");
+    forget_row.add_suffix(&forget_state);
+    group.add(&forget_row);
 
     let excluded = ctx.settings.borrow().excluded_apps.join(", ");
     let excluded_row = adw::EntryRow::builder()
