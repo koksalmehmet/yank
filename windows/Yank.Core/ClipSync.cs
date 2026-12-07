@@ -2171,7 +2171,7 @@ public sealed partial class SyncEngine
     }
 
     private static bool IsRecordWriteRefused(int status) =>
-        status is 400 or 401 or 403 or 404 or 409 or 410 or 412 or 413 or 423 or 429;
+        status is 400 or 401 or 403 or 404 or 409 or 412 or 413 or 429;
 
     private static List<(byte[] Id, ClipRecord Clip, byte[]? TextFile, byte[]? ImageFile)> BuildInboxClips(
         byte[] itemIdBytes,
