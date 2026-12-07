@@ -24,7 +24,7 @@ import { SyncApiService } from '../services/sync-api.service';
 
 const millisPerSecond = 1000;
 const secondsPerDay = 24 * 60 * 60;
-const STALE_PASSKEY_NOTICE = 'Your passkey still holds the old key, so add it again.';
+const STALE_PASSKEY_NOTICE = 'Your passkey still holds the old key. It updates the next time you sign in with it.';
 
 /** The line that names the devices a removal leaves unable to sync until they pair again. */
 function pairAgainLine(names: readonly string[]): string {
@@ -106,13 +106,13 @@ function removalMessage(name: string, result: RotationResult): string {
               }
             </div>
             <div class="form">
-              <yank-inbox-switch />
               @if (recoveryLabel(); as label) {
                 <div class="fr">
                   <span class="l">Recovery key</span>
                   <span class="fr-value">{{ label }}</span>
                 </div>
               }
+              <yank-inbox-switch />
               <div class="fr">
                 <span class="l">Server</span>
                 <span class="fr-value">{{ serverHost() }}</span>
