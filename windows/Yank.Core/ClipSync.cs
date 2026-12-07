@@ -43,7 +43,7 @@ public static class ClipWire
     [
         "type", "timestamp", "sourceApp", "textContent", "hasTextFile", "hasImageFile", "hasRichFile",
         "hasRichContent", "isPinned", "isBookmarked", "tags", "ocrText", "isTruncated", "originalSizeBytes",
-        "searchIndex", "aiTags", "aiTitle", "aiEnrichedAt", "modifiedAt", "deviceOrigin", "annotationClocks", "source",
+        "searchIndex", "aiTags", "aiTitle", "aiEnrichedAt", "modifiedAt", "deviceOrigin", "deviceName", "annotationClocks", "source",
     ];
 
     private static readonly HashSet<string> KnownClockKeys = ["pinnedAt", "bookmarkedAt", "tagsAt"];
@@ -102,6 +102,11 @@ public static class ClipWire
         if (clip.OcrText is not null)
         {
             live["ocrText"] = clip.OcrText;
+        }
+
+        if (DeviceNames.IsValid(clip.DeviceName))
+        {
+            live["deviceName"] = clip.DeviceName;
         }
 
         if (clip.OriginalSizeBytes is int originalSize)
@@ -225,6 +230,7 @@ public static class ClipWire
         var aiTitle = clip["aiTitle"]?.GetValue<string>();
         long? aiEnrichedAt = clip["aiEnrichedAt"] is JsonValue aiVal ? aiVal.GetValue<long>() : null;
         var deviceOrigin = clip["deviceOrigin"]?.GetValue<string>() ?? "";
+        var deviceName = clip["deviceName"]?.GetValue<string>() ?? "";
 
         var pinnedAt = modifiedAt;
         var bookmarkedAt = modifiedAt;
@@ -293,6 +299,7 @@ public static class ClipWire
             AiTitle = aiTitle,
             AiEnrichedAt = aiEnrichedAt,
             DeviceOrigin = deviceOrigin,
+            DeviceName = DeviceNames.IsValid(deviceName) ? deviceName : "",
             SourceJson = sourceJson,
             ExtrasJson = ExtractExtras(itemObj),
             FromInbox = sourceApp.StartsWith("From ", StringComparison.Ordinal),

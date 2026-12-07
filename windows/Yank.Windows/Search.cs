@@ -33,6 +33,8 @@ internal static class SavedText
 
 internal static class PanelSearch
 {
+    private const string OtherDevice = "Another device";
+
     public const string SectionRecent = "Recent";
     public const string SectionSaved = "Saved";
     public const string SectionAppsAndFiles = "Apps and files";
@@ -349,7 +351,13 @@ internal static class PanelSearch
     {
         var when = Ago(clip.Changed);
         var fromOtherDevice = clip.DeviceOrigin.Length > 0 && clip.DeviceOrigin != library.LocalDevice;
-        return fromOtherDevice && library.DeviceNames.TryGetValue(clip.DeviceOrigin, out var name) ? name + " · " + when : when;
+        if (!fromOtherDevice)
+        {
+            return when;
+        }
+
+        var name = clip.DeviceName.Length > 0 ? clip.DeviceName : library.DeviceNames.GetValueOrDefault(clip.DeviceOrigin, OtherDevice);
+        return name + " · " + when;
     }
 
     internal static string Ago(long value)
