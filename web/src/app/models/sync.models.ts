@@ -121,6 +121,8 @@ export interface ServerInfo {
   readonly maxWaitSeconds: number;
   readonly push: boolean;
   readonly oidc?: OidcServerConfig;
+  /** What this server can do, such as `key-rotation`. Missing on a server from before the feature list. */
+  readonly features?: readonly string[];
 }
 
 export type GrantScope = 'account' | 'session';
@@ -134,6 +136,58 @@ export interface DeviceEntry {
   readonly current: boolean;
   /** SHA-256 of the pairing request that approved this device, in unpadded base64url. */
   readonly requestHash: string | null;
+  readonly thumbprint: string | null;
+  readonly wrapKey: string | null;
+  readonly mac: string | null;
+  /** True while the device has not collected the wrap of the latest key. */
+  readonly wrapPending: boolean;
+}
+
+export interface DeviceList {
+  readonly gated: boolean;
+  /** How many times the account key has been rotated. */
+  readonly epoch: number;
+  /** True once the account has a recovery key of its own. */
+  readonly recovery: boolean;
+  readonly devices: readonly DeviceEntry[];
+}
+
+export interface DeviceWrap {
+  readonly epoch: number;
+  readonly sender: DeviceWrapSender;
+  readonly wrapped: string;
+}
+
+export interface DeviceWrapSender {
+  readonly thumbprint: string;
+  readonly wrapKey: string;
+  readonly mac: string;
+  readonly name: string;
+  readonly kind: 'app' | 'browser';
+}
+
+export interface RotationRecovery {
+  readonly handle: string;
+  readonly key: string;
+  readonly blob: string;
+}
+
+export interface RotationWrap {
+  readonly id: string;
+  readonly wrapKey: string;
+  readonly mac: string;
+  readonly sender?: DeviceWrapSender;
+  readonly wrapped: string;
+}
+
+export interface AccountRotation {
+  readonly from: number;
+  readonly to: number;
+  readonly remove: string;
+  readonly authority: string;
+  readonly recovery: RotationRecovery;
+  readonly wraps: readonly RotationWrap[];
+  readonly drop: readonly string[];
 }
 
 export interface PasskeySummary {
