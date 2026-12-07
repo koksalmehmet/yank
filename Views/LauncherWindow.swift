@@ -998,7 +998,7 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
         default: break
         }
         if let managed = LauncherManagedAction(action, for: item) {
-            if case .saved = managed, model.beginFill(for: item, action: action) { return }
+            if model.beginFill(for: item, action: action) { return }
             runManagedAction(managed, action: action, for: item)
             return
         }
@@ -1461,7 +1461,8 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func runManagedAction(
-        _ managed: LauncherManagedAction, action: LauncherCommand.Action, for item: LauncherItem
+        _ managed: LauncherManagedAction, action: LauncherCommand.Action, for item: LauncherItem,
+        fills: [String: String] = [:]
     ) {
         let targetApp = previousApp
         model.failedAction = nil
@@ -1474,7 +1475,7 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
         if managed.hidesLauncher { closeActionsPanel(restoreFocus: false) }
         let perform: @MainActor () -> Void = { [weak self] in
             self?.startAction { model in
-                await model.runManagedAction(managed, action: action, for: item, previousApp: targetApp)
+                await model.runManagedAction(managed, action: action, for: item, previousApp: targetApp, fills: fills)
             } complete: { controller, failure in
                 if let failure {
                     _ = controller.model.closeActions()
@@ -1495,10 +1496,8 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func submitFill() {
-        guard let done = model.submitFill() else { return }
-        runManagedAction(
-            .saved(done.saved, paste: done.action == .paste, fills: done.values), action: done.action, for: done.item
-        )
+        guard let done = model.submitFill(), let managed = LauncherManagedAction(done.action, for: done.item) else { return }
+        runManagedAction(managed, action: done.action, for: done.item, fills: done.values)
     }
 
     private func runConfirmedSystemCommand(_ confirmation: LauncherConfirmation.Target) {

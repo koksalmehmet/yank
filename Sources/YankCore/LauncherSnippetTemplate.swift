@@ -145,15 +145,22 @@ public struct LauncherSnippetTemplate: Sendable {
     public var fillInNames: [String] {
         var names: [String] = []
         for token in promptTokens {
-            if case let .fillIn(name) = token.kind, !names.contains(name) { names.append(name) }
+            let name: String
+            switch token.kind {
+            case let .fillIn(fillIn): name = fillIn
+            case .url: name = "url"
+            default: continue
+            }
+            if !names.contains(name) { names.append(name) }
         }
         return names
     }
 
-    /// `selection` and `fills` replace {selection} and the {name} fill-ins. Without them those stay as typed.
+    /// `selection` and `app` replace {selection} and {app}. `fills` replace the fill-ins, which are the
+    /// {name} placeholders and {url}. Without them those stay as typed.
     public func expand(
         clipboard: String, now: Date, locale: Locale, timeZone: TimeZone,
-        selection: String? = nil, fills: [String: String] = [:]
+        selection: String? = nil, app: String? = nil, fills: [String: String] = [:]
     ) -> Expansion {
         var output = ""
         var caretIndex: Int?
@@ -164,8 +171,8 @@ public struct LauncherSnippetTemplate: Sendable {
             case .cursor:
                 if caretIndex == nil { caretIndex = output.count }
             case .selection: output += selection ?? "{selection}"
-            case .app: output += "{app}"
-            case .url: output += "{url}"
+            case .app: output += app ?? "{app}"
+            case .url: output += fills["url"] ?? "{url}"
             case let .fillIn(name): output += fills[name] ?? "{\(name)}"
             case .date, .time, .formattedDate:
                 output += Self.formatted(part, now: now, locale: locale, timeZone: timeZone)
