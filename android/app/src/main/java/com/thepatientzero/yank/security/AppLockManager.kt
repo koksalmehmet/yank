@@ -163,7 +163,7 @@ class AppLockManager(
             BiometricManager.BIOMETRIC_SUCCESS -> AppLockAvailability.AVAILABLE to null
             BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED ->
                 AppLockAvailability.NONE_ENROLLED to
-                    "Set up a screen lock or biometric in Android Settings before turning on Lock Yank."
+                    "Set up a screen lock or biometric in Android Settings before turning on Require screen lock."
             BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE,
             BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE,
             -> AppLockAvailability.HARDWARE_UNAVAILABLE to
@@ -217,7 +217,7 @@ class AppLockManager(
                     }
                     markUnlockedNow()
                     val applied = applySettings(false, settingsStore.settings.value.appLockTimeout)
-                    onResult(applied, if (applied) null else "Could not turn off Lock Yank.")
+                    onResult(applied, if (applied) null else "Could not turn off Require screen lock.")
                 }
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
@@ -247,8 +247,8 @@ class AppLockManager(
         )
         activePrompt = prompt
         val info = BiometricPrompt.PromptInfo.Builder()
-            .setTitle("Turn off Lock Yank")
-            .setSubtitle("Verify your identity to turn off Lock Yank")
+            .setTitle("Turn off Require screen lock")
+            .setSubtitle("Verify your identity to turn off Require screen lock")
             .setAllowedAuthenticators(allowedAuthenticators())
             .build()
         prompt.authenticate(info)

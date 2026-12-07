@@ -102,15 +102,6 @@ interface ClipDao {
 
     @Query("SELECT * FROM clips WHERE deletedAtMs IS NULL AND pendingDeleteAtMs IS NULL AND isPinned = 0 AND isBookmarked = 0 AND timestampMs < :cutoffMs")
     suspend fun getClipsOlderThan(cutoffMs: Long): List<ClipEntity>
-
-    @Query(
-        """
-        SELECT * FROM clips
-        WHERE deletedAtMs IS NULL AND pendingDeleteAtMs IS NULL AND isPinned = 0 AND isBookmarked = 0
-        ORDER BY timestampMs DESC
-        """,
-    )
-    suspend fun getUnprotectedLiveClipsNewestFirst(): List<ClipEntity>
 }
 
 @Dao
