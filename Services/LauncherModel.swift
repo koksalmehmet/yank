@@ -241,7 +241,7 @@ struct LauncherItem: Identifiable {
         if let sharedLibraryName { return sharedLibraryName }
         return switch kind {
         case "Clip": "Recent"
-        case "Snippet", "Quicklink", "Bookmark": "Saved"
+        case "Saved", "Bookmark": "Saved"
         case "Application", "File": "Apps and files"
         default: "Commands"
         }
@@ -283,11 +283,6 @@ struct LauncherItem: Identifiable {
         if case let .replyDraft(.ready(text, _)) = content,
            text.contains(where: \.isNewline) || text.count > Self.singleLineTranslationLength { return text }
         return nil
-    }
-
-    var isTranslationReady: Bool {
-        if case .translationResult(.ready) = content { return true }
-        return false
     }
 
     var isRewrittenPreview: Bool {

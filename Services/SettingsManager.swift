@@ -74,7 +74,6 @@ final class SettingsManager {
     var hotkeyKeyCode: UInt16
     private(set) var caretLauncherEnabled = false
     private(set) var mcpServerEnabled = false
-    private(set) var launcherAppSortOrder = SettingsDefaults.launcherAppSortOrder
     private static let translationLanguageKey = "launcherTranslationLanguage"
     private(set) var translationLanguage: String? = UserDefaults.standard.string(forKey: translationLanguageKey)
 
@@ -191,8 +190,6 @@ final class SettingsManager {
         defaults.removeObject(forKey: launcherShortcutKey)
         self.caretLauncherEnabled = defaults.bool(forKey: caretLauncherEnabledKey)
         self.mcpServerEnabled = defaults.bool(forKey: mcpServerEnabledKey)
-        self.launcherAppSortOrder = defaults.string(forKey: SettingsKeys.launcherAppSortOrder)
-            .flatMap(LauncherAppSortOrder.init(rawValue:)) ?? SettingsDefaults.launcherAppSortOrder
 
         self.launchAtLogin = SMAppService.mainApp.status == .enabled
         
@@ -497,11 +494,6 @@ final class SettingsManager {
             excludedBundleIDs.remove(bundleID)
         }
         save()
-    }
-
-    func setLauncherAppSortOrder(_ order: LauncherAppSortOrder) {
-        launcherAppSortOrder = order
-        defaults.set(order.rawValue, forKey: SettingsKeys.launcherAppSortOrder)
     }
 
     func setCaretLauncherEnabled(_ enabled: Bool) {
