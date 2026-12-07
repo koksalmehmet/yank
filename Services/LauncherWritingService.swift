@@ -159,7 +159,7 @@ enum LauncherWritingService {
             focusSettleDelay: .milliseconds(100),
             validateTarget: {
                 guard let focused = focusedField(in: app), CFEqual(focused, selection.field),
-                      let currentText = FocusedInputFrameProvider.stringAttribute(
+                      let currentText = AccessibilityAttributes.stringAttribute(
                         focused, kAXSelectedTextAttribute as CFString
                       ),
                       currentText.utf8.elementsEqual(selection.text.utf8) else {
@@ -206,7 +206,7 @@ enum LauncherWritingService {
         guard var range = targetRange,
               let axRange = AXValueCreate(.cfRange, &range),
               AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, axRange) == .success,
-              let selectedNow = FocusedInputFrameProvider.stringAttribute(field, kAXSelectedTextAttribute as CFString),
+              let selectedNow = AccessibilityAttributes.stringAttribute(field, kAXSelectedTextAttribute as CFString),
               selectedNow.utf8.elementsEqual(replaced.utf8) else {
             return false
         }
@@ -216,7 +216,7 @@ enum LauncherWritingService {
             in: app,
             focusSettleDelay: .milliseconds(20),
             validateTarget: {
-                guard let current = FocusedInputFrameProvider.stringAttribute(
+                guard let current = AccessibilityAttributes.stringAttribute(
                     field, kAXSelectedTextAttribute as CFString
                 ) else { return false }
                 return current.utf8.elementsEqual(replaced.utf8)
@@ -261,7 +261,7 @@ enum LauncherWritingService {
     @MainActor
     private static func focusedField(in app: NSRunningApplication) -> AXUIElement? {
         guard let target = CaretLauncherTarget.application(pid: app.processIdentifier),
-              let field = FocusedInputFrameProvider.elementAttribute(target, kAXFocusedUIElementAttribute as CFString),
+              let field = AccessibilityAttributes.elementAttribute(target, kAXFocusedUIElementAttribute as CFString),
               CaretLauncherTarget.setMessagingTimeout(for: field) else {
             return nil
         }

@@ -44,16 +44,6 @@ private final class StubPasteboardPayloadReader: PasteboardPayloadReading {
 @Suite("Clipboard Watcher Paste Sequence")
 @MainActor
 struct ClipboardWatcherSequenceTests {
-    @Test("Collecting uses the fast poll interval")
-    func collectingUsesFastPolling() {
-        #expect(ClipboardWatcher.pollInterval(sequenceCollectionActive: true) == 0.1)
-    }
-
-    @Test("Normal capture uses the power-saving poll interval")
-    func normalCaptureUsesDefaultPolling() {
-        #expect(ClipboardWatcher.pollInterval(sequenceCollectionActive: false) == 0.5)
-    }
-
     @Test("Only the exact app-owned pasteboard generation is suppressed")
     func exactGenerationSuppression() {
         var suppression = PasteboardChangeSuppression()

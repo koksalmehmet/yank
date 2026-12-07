@@ -160,7 +160,7 @@ struct LauncherView: View {
 
     @ViewBuilder
     private func draftEditor(_ open: LauncherLibraryDraft) -> some View {
-        if open.kind == .snippet, AppLockController.shared.isLocked {
+        if open.kind == .text, AppLockController.shared.isLocked {
             AppLockPromptView(
                 title: "Unlock to edit snippet",
                 isAuthenticating: AppLockController.shared.isAuthenticating,
@@ -224,7 +224,6 @@ struct LauncherView: View {
         view
         .onChange(of: model.scope) { focusSearch() }
         .onChange(of: model.queryLink?.id) { focusSearch() }
-        .onChange(of: model.pasteStackCount) { model.refreshPasteStack() }
         .onChange(of: model.clipChangeToken) { model.refreshClips() }
         .onChange(of: model.clipSources) { model.refreshClips() }
         .onChange(of: model.pendingClipDeletion) { model.refreshClips() }
@@ -261,8 +260,7 @@ struct LauncherView: View {
             switch model.scope {
             case .all: "Search"
             case .clips: "Search clips"
-            case .snippets: "Search snippets"
-            case .quicklinks: "Search quicklinks"
+            case .snippets, .quicklinks: "Search Saved"
             }
         }
         let searchText = Binding(
@@ -464,7 +462,7 @@ struct LauncherView: View {
 
     private func isLockedPreviewItem(_ item: LauncherItem) -> Bool {
         switch item.content {
-        case .clip, .snippet, .historyAnswer, .memorySource, .lockedContent: return true
+        case .clip, .saved, .historyAnswer, .memorySource, .lockedContent: return true
         default: return false
         }
     }
@@ -496,6 +494,7 @@ struct LauncherView: View {
             showsKind: showsKind(for: item, index: index),
             historyCloud: historyCloud(for: item),
             historyHiddenNote: historyHiddenNote(for: item),
+            markedOrder: model.markOrder(of: item),
             onRun: { onRun(item, item.command.defaultAction) }
         )
         .onGeometryChange(for: CGRect?.self) { geometry in
@@ -562,6 +561,7 @@ private struct HistorySourceFade: ViewModifier {
 
     private var showsFooter: Bool {
         model.footerMeter != nil || model.recordingKeyFor != nil || model.toneCard != nil || model.draft != nil
+            || !model.markedClipIDs.isEmpty
     }
 
     private var footer: some View {
@@ -589,6 +589,12 @@ private struct HistorySourceFade: ViewModifier {
                     .tint(Color.yankAmber)
                     .foregroundStyle(Color.yankAmberInk)
                     .disabled(!model.canSaveDraft)
+            } else if !model.markedClipIDs.isEmpty {
+                Text("\(model.markedClipIDs.count) selected")
+                Button { _ = model.clearMarks() } label: { hint("Clear", keys: ["Esc"]) }
+                    .buttonStyle(.plain)
+                Button(action: onRunSelected) { hint("Paste in order", keys: ["↵"]) }
+                    .buttonStyle(.plain)
             }
         }
         .font(.system(size: TypeScale.control))
@@ -643,7 +649,7 @@ enum LauncherSearchPrefix: Character {
 
     var label: String {
         switch self {
-        case .snippets: "Snippets"
+        case .snippets: "Saved"
         case .calculate: "Calculate"
         case .commands: "Commands"
         case .emoji: "Emoji"

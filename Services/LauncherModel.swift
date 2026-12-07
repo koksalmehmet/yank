@@ -144,7 +144,7 @@ struct LauncherSourceSelection {
     let range: NSRange?
 
     static func selectedRange(in field: AXUIElement) -> NSRange? {
-        guard let value = FocusedInputFrameProvider.axValueAttribute(
+        guard let value = AccessibilityAttributes.axValueAttribute(
             field, kAXSelectedTextRangeAttribute as CFString, type: .cfRange
         ) else { return nil }
         var range = CFRange()
@@ -153,7 +153,7 @@ struct LauncherSourceSelection {
     }
 
     static func selectedRangeAllowingEmpty(in field: AXUIElement) -> NSRange? {
-        guard let value = FocusedInputFrameProvider.axValueAttribute(
+        guard let value = AccessibilityAttributes.axValueAttribute(
             field, kAXSelectedTextRangeAttribute as CFString, type: .cfRange
         ) else { return nil }
         var range = CFRange()
@@ -168,8 +168,7 @@ struct LauncherItem: Identifiable {
         case command
         case setting(LauncherSetting)
         case clip(ClipboardItem)
-        case snippet(LauncherSnippet)
-        case quicklink(LauncherQuicklink)
+        case saved(SavedItem)
         case webSearch(URL)
         case quitApplication(NSRunningApplication, name: String)
         case newSnippet(String)
@@ -266,8 +265,7 @@ struct LauncherItem: Identifiable {
         if let prefix = LauncherPrefix(rawValue: id.provider) { return prefix.kindLabel }
         switch scope {
         case .clips: return "Clip"
-        case .snippets: return "Snippet"
-        case .quicklinks: return "Quicklink"
+        case .snippets, .quicklinks: return "Saved"
         case .all: break
         }
         return switch icon {
@@ -323,7 +321,7 @@ struct LauncherItem: Identifiable {
     }
 
     var takesQuery: Bool {
-        if case let .quicklink(link) = content { return link.takesQuery }
+        if case let .saved(item) = content { return item.takesQuery }
         return false
     }
 
@@ -359,7 +357,7 @@ struct LauncherStartResults {
         let pinned = pins.compactMap { byID[$0] }
         let library = items.filter { item in
             switch item.content {
-            case .snippet, .quicklink: true
+            case .saved: true
             case let .clip(clip): clip.isPinned
             default: false
             }
@@ -441,6 +439,9 @@ final class LauncherModel {
     private var rowKeys: [String: [String]] = UserDefaults.standard.dictionary(forKey: "launcherRowKeys") as? [String: [String]] ?? [:]
 
     private(set) var selection = LauncherSelection()
+    /// Clips selected for one paste, in the order they were selected.
+    private(set) var markedClipIDs: [UUID] = []
+    @ObservationIgnored private var markAnchorID: LauncherCommand.ID?
     private(set) var openRequest = 0
     private(set) var isOpen = false
     private(set) var rowPress: LauncherRowPress?
@@ -451,7 +452,7 @@ final class LauncherModel {
     var failedAction: (id: LauncherCommand.ID, message: String)?
     var draft: LauncherLibraryDraft?
     private(set) var draftSaveFailed = false
-    private(set) var queryLink: LauncherQuicklink?
+    private(set) var queryLink: SavedItem?
     var linkQuery = "" {
         didSet {
             if queryLink != nil, oldValue != linkQuery { refresh(resetSelection: true) }
@@ -482,7 +483,6 @@ final class LauncherModel {
     @ObservationIgnored private var developerResults: LauncherDeveloperHelper.QueryResults?
     private var transformActions: (id: LauncherCommand.ID, actions: [LauncherCommand.Action])?
     @ObservationIgnored private var transformActionsTask: Task<Void, Never>?
-    private static let pasteStackProvider = "pasteStack"
     private static let developerSymbol = "chevron.left.forwardslash.chevron.right"
     private let windowSwitcher = LauncherWindowSwitcher()
     private let shortcuts = LauncherShortcuts()
@@ -509,6 +509,8 @@ final class LauncherModel {
     @ObservationIgnored private var historyTask: Task<Void, Never>?
     @ObservationIgnored private var historySettingObserver: NSObjectProtocol?
     @ObservationIgnored private var sharedLibrariesObserver: NSObjectProtocol?
+    @ObservationIgnored private var syncFinishedObserver: NSObjectProtocol?
+    @ObservationIgnored private var lastMigratedSync: Date?
     @ObservationIgnored private var aiSelection: LauncherSourceSelection?
     @ObservationIgnored private var aiExcludedClips: LauncherClipExclusions?
     @ObservationIgnored private var oneTimeCodeSourceNames: Set<String>?
@@ -595,8 +597,7 @@ final class LauncherModel {
 
     private struct Deletion {
         let id: LauncherCommand.ID
-        let content: LauncherItem.Content
-        let at: Date
+        let removal: SavedRemoval
         let usage: LauncherUsage.Entry?
     }
 
@@ -672,13 +673,11 @@ final class LauncherModel {
         return true
     }
 
-    var pasteStackCount: Int { store.pasteSequenceCoordinator?.stackCount ?? 0 }
-
     var clipChangeToken: Int? { textCommandsActive ? store.changeToken : nil }
     var clipSources: ClipSourceStore? { textCommandsActive ? store.sourcesForSync : nil }
     var pendingClipDeletion: PendingDeletion? { textCommandsActive ? store.pendingDeletion : nil }
     var canUndoDeletion: Bool { deletion != nil }
-    var queryURL: URL? { queryLink?.url(query: linkQuery) }
+    var queryURL: URL? { queryLink.flatMap { LauncherQuicklink.url(address: $0.content, query: linkQuery) } }
     var isEmojiSearch: Bool { prefixQuery?.0 == .emoji }
     var isLoadingEmoji: Bool { isEmojiSearch && emojiCatalog == nil }
     var showsAIResult: Bool { aiResult != nil }
@@ -845,7 +844,7 @@ final class LauncherModel {
     var editorError: LauncherLibraryError? {
         guard let draft else { return nil }
         do {
-            if draft.kind == .snippet, let libraryID = draft.libraryID,
+            if draft.kind == .text, let libraryID = draft.libraryID,
                let shared = pushAccount?.sharedLibraries.first(where: { $0.id == libraryID }) {
                 try draft.validate(in: LauncherLibrary(allSnippets: shared.allSnippets))
             } else {
@@ -858,7 +857,7 @@ final class LauncherModel {
     }
 
     var canSaveDraft: Bool {
-        if draft?.kind == .snippet, AppLockController.shared.isLocked { return false }
+        if draft?.kind == .text, AppLockController.shared.isLocked { return false }
         return draft?.hasRequiredFields == true && canWriteDraft && editorError == nil && aliasError == nil
     }
 
@@ -870,7 +869,7 @@ final class LauncherModel {
     var canPeekSelectedItem: Bool {
         return switch selectedItem?.content {
         case .definition?: true
-        case .snippet?: !AppLockController.shared.isLocked
+        case let .saved(item)?: item.kind == .text && !AppLockController.shared.isLocked
         case .command?:
             switch selectedItem?.icon {
             case .file?, .application?: true
@@ -965,14 +964,14 @@ final class LauncherModel {
               app.processIdentifier != NSRunningApplication.current.processIdentifier,
               !settings.excludedBundleIDs.contains(bundleID), AXIsProcessTrusted(),
               let target = CaretLauncherTarget.application(pid: app.processIdentifier),
-              let field = FocusedInputFrameProvider.elementAttribute(target, kAXFocusedUIElementAttribute as CFString),
+              let field = AccessibilityAttributes.elementAttribute(target, kAXFocusedUIElementAttribute as CFString),
               CaretLauncherTarget.setMessagingTimeout(for: field)
         else { return nil }
         var subrole: CFTypeRef?
         let status = AXUIElementCopyAttributeValue(field, kAXSubroleAttribute as CFString, &subrole)
         guard status == .attributeUnsupported || status == .noValue ||
                 (status == .success && (subrole as? String) != kAXSecureTextFieldSubrole),
-              let text = FocusedInputFrameProvider.stringAttribute(field, kAXSelectedTextAttribute as CFString),
+              let text = AccessibilityAttributes.stringAttribute(field, kAXSelectedTextAttribute as CFString),
               !text.allSatisfy(\.isWhitespace) else { return nil }
         let range = captureRange ? LauncherSourceSelection.selectedRange(in: field) : nil
         return LauncherSourceSelection(
@@ -1480,6 +1479,17 @@ final class LauncherModel {
                     MainActor.assumeIsolated { self?.refreshQuitApplications() }
                 }
             }
+        if syncFinishedObserver == nil {
+            syncFinishedObserver = NotificationCenter.default.addObserver(
+                forName: .yankSyncStatusChanged, object: nil, queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in self?.migrateAfterSync() }
+            }
+        }
+        Task { [weak self] in
+            await self?.store.hydrate()
+            self?.migrateToSaved()
+        }
         updateApplicationSearch()
     }
 
@@ -1520,6 +1530,10 @@ final class LauncherModel {
             NotificationCenter.default.removeObserver(historySettingObserver)
             self.historySettingObserver = nil
         }
+        if let syncFinishedObserver {
+            NotificationCenter.default.removeObserver(syncFinishedObserver)
+            self.syncFinishedObserver = nil
+        }
         if let sharedLibrariesObserver {
             NotificationCenter.default.removeObserver(sharedLibrariesObserver)
             self.sharedLibrariesObserver = nil
@@ -1559,6 +1573,13 @@ final class LauncherModel {
         rowPress = LauncherRowPress(id: id, request: (rowPress?.request ?? 0) &+ 1)
     }
 
+    /// Runs once for each finished sync, because clips that arrive from an older device may still be pinned.
+    private func migrateAfterSync() {
+        guard case let .healthy(lastSynced) = store.syncStatus, lastSynced != lastMigratedSync else { return }
+        lastMigratedSync = lastSynced
+        migrateToSaved()
+    }
+
     /// Moves pinned, bookmarked and tagged clips into Saved. It does nothing once none are left.
     private func migrateToSaved() {
         guard canWriteLibrary else { return }
@@ -1569,7 +1590,6 @@ final class LauncherModel {
 
     func prepareToOpen(targeting app: NSRunningApplication?) {
         invalidateToolResults()
-        migrateToSaved()
         isOpen = true
         isScrollingResults = false
         lastResultsScroll = -.infinity
@@ -1591,7 +1611,6 @@ final class LauncherModel {
         startIntegrations()
         #endif
         scope = .all
-        registerPasteStack()
         followsTopHit = true
         if query.isEmpty {
             refresh(resetSelection: true)
@@ -1602,6 +1621,7 @@ final class LauncherModel {
     }
 
     func didClose() {
+        clearMarks()
         isOpen = false
         let clearsNoteInput = prefixQuery?.0 == .note
         cancelFileSearch()
@@ -1767,7 +1787,6 @@ final class LauncherModel {
         keepTask?.cancel()
         isPeeking = false
         self.scope = scope
-        if scope == .all { registerPasteStack() }
         failedAction = nil
         developerResults = nil
         fileItems = []
@@ -1782,6 +1801,7 @@ final class LauncherModel {
     }
 
     func moveSelection(down: Bool) {
+        clearMarks()
         cancelConfirmation()
         followsTopHit = false
         let previous = selectedItem?.id
@@ -1798,6 +1818,82 @@ final class LauncherModel {
         }
     }
 
+    // MARK: - Several clips at once
+
+    var markedClips: [ClipboardItem] {
+        let clips = results.compactMap(markableClip)
+        return markedClipIDs.compactMap { id in clips.first { $0.id == id } }
+    }
+
+    func canMark(_ item: LauncherItem) -> Bool { markableClip(item) != nil }
+
+    func markOrder(of item: LauncherItem) -> Int? {
+        guard case let .clip(clip) = item.content else { return nil }
+        return markedClipIDs.firstIndex(of: clip.id).map { $0 + 1 }
+    }
+
+    /// Adds a clip to the paste, or takes it out again.
+    func toggleMark(_ item: LauncherItem) {
+        guard let clip = markableClip(item) else { return }
+        if markedClipIDs.isEmpty, let current = selectedItem.flatMap(markableClip), current.id != clip.id {
+            markedClipIDs = [current.id]
+        }
+        if let index = markedClipIDs.firstIndex(of: clip.id) {
+            markedClipIDs.remove(at: index)
+        } else {
+            markedClipIDs.append(clip.id)
+        }
+        markAnchorID = item.id
+        select(row: item)
+    }
+
+    /// Selects every clip from the anchor row to this one, in the order walked.
+    func markRange(to item: LauncherItem) {
+        guard let target = results.firstIndex(where: { $0.id == item.id }) else { return }
+        let anchorID = markAnchorID ?? selectedItem?.id ?? item.id
+        let anchor = results.firstIndex { $0.id == anchorID } ?? target
+        markAnchorID = results[anchor].id
+        let walked = anchor <= target ? Array(anchor...target) : Array((target...anchor).reversed())
+        markedClipIDs = walked.compactMap { markableClip(results[$0])?.id }
+        select(row: item)
+    }
+
+    /// Shift with an arrow key: moves one row and selects the clips passed. False when the row cannot be selected.
+    func extendMarks(down: Bool) -> Bool {
+        guard selection.actionIndex == nil, let item = selectedItem, canMark(item), let index = selection.resultIndex
+        else { return false }
+        let next = down ? index + 1 : index - 1
+        guard results.indices.contains(next) else { return true }
+        markRange(to: results[next])
+        return true
+    }
+
+    @discardableResult
+    func clearMarks() -> Bool {
+        guard !markedClipIDs.isEmpty else { return false }
+        markedClipIDs = []
+        markAnchorID = nil
+        return true
+    }
+
+    private func markableClip(_ item: LauncherItem) -> ClipboardItem? {
+        guard !AppLockController.shared.isLocked, case let .clip(clip) = item.content, clip.canPasteAsText else { return nil }
+        return clip
+    }
+
+    private func select(row item: LauncherItem) {
+        guard let index = results.firstIndex(where: { $0.id == item.id }) else { return }
+        followsTopHit = false
+        selection.reconcile(resultIndex: index, resultCount: results.count, actionCount: 0)
+    }
+
+    private func reconcileMarks() {
+        guard !markedClipIDs.isEmpty else { return }
+        let visible = Set(results.compactMap(markableClip).map(\.id))
+        markedClipIDs.removeAll { !visible.contains($0) }
+        if markedClipIDs.isEmpty { markAnchorID = nil }
+    }
+
     func openActions() {
         cancelConfirmation()
         if selection.actionIndex != nil {
@@ -1810,7 +1906,7 @@ final class LauncherModel {
         selection.selectAction(at: 0)
         guard selection.actionIndex != nil, let item = selectedItem, transformActionsTask == nil else { return }
         switch item.content {
-        case .clip, .snippet:
+        case .clip, .saved:
             let locale = Locale.current
             transformActionsTask = Task { [weak self, store] in
                 guard let self,
@@ -1865,27 +1961,6 @@ final class LauncherModel {
         }
     }
 
-    func refreshPasteStack() {
-        registerPasteStack()
-        if scope == .all { refresh(resetSelection: false) }
-    }
-
-    private func registerPasteStack() {
-        let count = pasteStackCount
-        let rows: [LauncherItem]
-        if count > 0 {
-            let command = LauncherCommand(
-                id: .init(provider: Self.pasteStackProvider, name: "stack"),
-                title: "Paste stack (\(count))", subtitle: nil, keywords: ["paste stack"],
-                defaultAction: .pasteStack, otherActions: [.clearPasteStack]
-            )
-            rows = [LauncherItem(command: command, icon: .symbol("list.clipboard"))]
-        } else {
-            rows = []
-        }
-        replaceCommands(of: Self.pasteStackProvider, with: rows, refreshResults: false)
-    }
-
     func refreshClips() {
         if scope == .clips || scope == .all { refresh(resetSelection: false) }
     }
@@ -1901,7 +1976,7 @@ final class LauncherModel {
     func peekText(for item: LauncherItem) async -> String? {
         guard !AppLockController.shared.isLocked else { return nil }
         switch item.content {
-        case let .snippet(snippet): return snippet.text
+        case let .saved(item) where item.kind == .text: return item.content
         case let .clip(clip): return await store.pasteAsTextContent(for: clip)
         default: return nil
         }
@@ -1909,6 +1984,7 @@ final class LauncherModel {
 
     func handleAppLockChanged(locked: Bool) {
         if locked {
+            clearMarks()
             if historySession != nil { cancelHistoryAsk() }
             clearClipboardContextParts()
             isPeeking = false
@@ -1917,7 +1993,7 @@ final class LauncherModel {
     }
 
     func beginQuery(for item: LauncherItem) -> Bool {
-        guard queryLink == nil, case let .quicklink(link) = item.content, link.takesQuery else { return false }
+        guard queryLink == nil, case let .saved(link) = item.content, link.takesQuery else { return false }
         _ = closeActions()
         cancelFileSearch()
         queryLink = link
@@ -1935,15 +2011,13 @@ final class LauncherModel {
     }
 
     func newDraft() {
-        openDraft(LauncherLibraryDraft(kind: scope == .quicklinks ? .quicklink : .snippet))
+        openDraft(LauncherLibraryDraft(kind: scope == .quicklinks ? .link : .text))
     }
 
     func edit(_ item: LauncherItem) {
         switch item.content {
-        case let .snippet(snippet):
-            openDraft(LauncherLibraryDraft(snippet, keyword: item.keyword,
-                                           libraryID: item.sharedLibraryID, libraryName: item.sharedLibraryName))
-        case let .quicklink(link): openDraft(LauncherLibraryDraft(link))
+        case let .saved(saved):
+            openDraft(LauncherLibraryDraft(saved, libraryID: item.sharedLibraryID, libraryName: item.sharedLibraryName))
         default: break
         }
     }
@@ -1957,8 +2031,9 @@ final class LauncherModel {
         if let prefix = LauncherPrefix(rawValue: item.id.provider), item.id == prefix.commandID { return true }
         switch item.content {
         case .developerResult, .developerPrompt: return true
-        case .clip, .snippet, .setting: return true
-        case .command, .quicklink, .quitApplication:
+        case .clip, .setting: return true
+        case let .saved(saved) where saved.kind == .text: return true
+        case .command, .saved, .quitApplication:
             if case .file = item.icon { return true }
             return items[item.id]?.command.hasStableIdentity == true
         default: return false
@@ -2015,7 +2090,7 @@ final class LauncherModel {
     }
 
     func newSnippetDraft(text: String) {
-        openDraft(LauncherLibraryDraft(kind: .snippet, content: text))
+        openDraft(LauncherLibraryDraft(kind: .text, content: text))
     }
 
     func saveAsSnippet(_ item: LauncherItem) {
@@ -2041,7 +2116,7 @@ final class LauncherModel {
 
     func moveEditorFocus(backward: Bool) {
         guard let draft else { return }
-        let fields = draft.kind.fields
+        let fields = draft.fields
         guard let index = fields.firstIndex(of: draft.focusedField) else { return }
         let next = (index + (backward ? fields.count - 1 : 1)) % fields.count
         self.draft?.focusedField = fields[next]
@@ -2060,7 +2135,7 @@ final class LauncherModel {
             if !draftSaveFailed { self.draft = nil }
             return
         }
-        if draft.kind == .snippet, let libraryID = draft.libraryID {
+        if draft.kind == .text, let libraryID = draft.libraryID {
             let trimmedKeyword = draft.keyword.trimmingCharacters(in: .whitespacesAndNewlines)
             let saved = pushAccount?.saveSharedSnippet(
                 libraryID: libraryID,
@@ -2080,8 +2155,9 @@ final class LauncherModel {
             return
         }
         var updated = library
+        let savedID: UUID
         do {
-            try draft.save(in: &updated, now: .now)
+            savedID = try draft.save(in: &updated, now: .now)
         } catch {
             draftSaveFailed = true
             Log.app.warning("Could not validate the launcher library draft.")
@@ -2091,8 +2167,9 @@ final class LauncherModel {
         guard !draftSaveFailed else { return }
         deletion = nil
         self.draft = nil
-        let provider = draft.kind == .snippet ? LauncherLibrary.snippetProvider : LauncherLibrary.quicklinkProvider
-        refresh(resetSelection: false, selecting: .init(provider: provider, name: draft.id.uuidString))
+        let provider = SavedItem.kind(of: draft.content) == .link
+            ? LauncherLibrary.quicklinkProvider : LauncherLibrary.snippetProvider
+        refresh(resetSelection: false, selecting: .init(provider: provider, name: savedID.uuidString))
     }
 
     private func persistAlias(_ value: String, for id: LauncherCommand.ID) -> Bool {
@@ -2122,8 +2199,8 @@ final class LauncherModel {
     }
 
     func delete(_ item: LauncherItem) {
-        if case let .snippet(snippet) = item.content, let libraryID = item.sharedLibraryID {
-            guard pushAccount?.deleteSharedSnippet(libraryID: libraryID, id: snippet.id) == true else { return }
+        if case let .saved(saved) = item.content, let libraryID = item.sharedLibraryID {
+            guard pushAccount?.deleteSharedSnippet(libraryID: libraryID, id: saved.id) == true else { return }
             _ = closeActions()
             isPeeking = false
             usage[item.id] = nil
@@ -2132,18 +2209,10 @@ final class LauncherModel {
             refresh(resetSelection: false)
             return
         }
+        guard case let .saved(saved) = item.content else { return }
         var updated = library
-        let now = Date.now
-        let removed: (content: LauncherItem.Content, deletedAt: Date)?
-        switch item.content {
-        case let .snippet(snippet):
-            removed = updated.deleteSnippet(snippet.id, now: now).map { (.snippet($0.item), $0.deletedAt) }
-        case let .quicklink(link):
-            removed = updated.deleteQuicklink(link.id, now: now).map { (.quicklink($0.item), $0.deletedAt) }
-        default: return
-        }
-        guard let removed, persistLibrary(updated) else { return }
-        let undo = Deletion(id: item.id, content: removed.content, at: removed.deletedAt, usage: usage[item.id])
+        guard let removal = updated.deleteSavedItem(saved.id, now: .now), persistLibrary(updated) else { return }
+        let undo = Deletion(id: item.id, removal: removal, usage: usage[item.id])
         _ = closeActions()
         isPeeking = false
         deletion = undo
@@ -2169,14 +2238,7 @@ final class LauncherModel {
     func undoDelete() {
         guard let deletion else { return }
         var updated = library
-        let now = Date.now
-        let restored: Bool
-        switch deletion.content {
-        case let .snippet(snippet): restored = updated.undoDelete(snippet, deletedAt: deletion.at, now: now)
-        case let .quicklink(link): restored = updated.undoDelete(link, deletedAt: deletion.at, now: now)
-        default: return
-        }
-        guard restored else {
+        guard updated.undoDelete(deletion.removal, now: .now) else {
             self.deletion = nil
             return
         }
@@ -2189,8 +2251,8 @@ final class LauncherModel {
 
     private func canUseDraft(_ kind: LauncherLibraryDraft.Kind) -> Bool {
         switch kind {
-        case .snippet: isToolEnabled(.snippets)
-        case .quicklink: isToolEnabled(.quicklinks)
+        case .text: isToolEnabled(.snippets)
+        case .link: isToolEnabled(.quicklinks)
         case let .alias(id): YankTool.id(forProvider: id.provider).map(isToolEnabled) ?? true
         }
     }
@@ -2299,8 +2361,11 @@ final class LauncherModel {
             onFeedback(succeeded)
         }
         switch item.content {
-        case let .quicklink(link):
-            guard action == .open, let url = link.url(query: nil) else { onFeedback(false); return }
+        case let .saved(saved) where saved.kind == .link:
+            guard action == .open, let url = LauncherQuicklink.url(address: saved.content, query: nil) else {
+                onFeedback(false)
+                return
+            }
             onFeedback(openQuicklink(url, id: item.id))
         case let .webSearch(url):
             onFeedback(action == .open && openQuicklink(url, id: item.id))
@@ -2484,7 +2549,7 @@ final class LauncherModel {
     func replaceLibrary(_ updated: LauncherLibrary) -> Bool {
         guard persistLibrary(updated) else { return false }
         if let queryLink {
-            guard let current = updated.quicklinks.first(where: { $0.id == queryLink.id }), current.takesQuery else {
+            guard let current = updated.savedItems.first(where: { $0.id == queryLink.id }), current.takesQuery else {
                 _ = leaveQuery()
                 return true
             }
@@ -2509,18 +2574,23 @@ final class LauncherModel {
     }
 
     private func registerLibrary() {
-        let snippets = zip(library.snippetCommands, library.snippets).map { command, snippet in
-            let kindSymbol = ClipKind.classify(text: snippet.text).glyph
-            #if DEBUG
-            let symbol = fixture?.symbol(for: snippet) ?? kindSymbol
-            #else
-            let symbol = kindSymbol
-            #endif
-            return LauncherItem(command: command, icon: .symbol(symbol), scope: .snippets,
-                                keyword: command.keywords.first, content: .snippet(snippet))
+        let saved = Dictionary(library.savedItems.map { ($0.id.uuidString, $0) }, uniquingKeysWith: { first, _ in first })
+        let snippets = library.snippetCommands.compactMap { command in
+            saved[command.id.name].map { item in
+                #if DEBUG
+                let symbol = fixture?.symbol(for: item) ?? ClipKind.classify(text: item.content).glyph
+                #else
+                let symbol = ClipKind.classify(text: item.content).glyph
+                #endif
+                return LauncherItem(command: command, icon: .symbol(symbol), scope: .snippets,
+                                    keyword: command.keywords.first, content: .saved(item))
+            }
         }
-        let quicklinks = zip(library.quicklinkCommands, library.quicklinks).map { command, link in
-            LauncherItem(command: command, icon: .none, scope: .quicklinks, content: .quicklink(link))
+        let quicklinks = library.quicklinkCommands.compactMap { command in
+            saved[command.id.name].map { item in
+                LauncherItem(command: command, icon: .none, scope: .quicklinks, keyword: command.keywords.first,
+                             content: .saved(item))
+            }
         }
         replaceCommands(of: LauncherLibrary.snippetProvider, with: snippets, refreshResults: false)
         replaceCommands(of: LauncherLibrary.quicklinkProvider, with: quicklinks, refreshResults: false)
@@ -2546,7 +2616,7 @@ final class LauncherModel {
                     icon: .symbol(symbol),
                     scope: .snippets,
                     keyword: snippet.keyword,
-                    content: .snippet(snippet),
+                    content: .saved(SavedItem(snippet)),
                     sharedLibraryID: lib.id,
                     sharedLibraryName: lib.name
                 ))
@@ -2690,6 +2760,7 @@ final class LauncherModel {
             insertKeepingHeading(row, at: fallback ?? results.endIndex)
         }
         if showsNoClipMatches, let first = results.first, headings[first.id] == nil { headings[first.id] = "Commands" }
+        reconcileMarks()
         let newIndex = (id ?? previousID).flatMap { target in results.firstIndex { $0.id == target } }
         if resetSelection || (showsStart && newIndex == nil)
             || (!showsStart && followsTopHit && id == nil && selection.actionIndex == nil) {
@@ -2798,7 +2869,7 @@ final class LauncherModel {
             if let text = prefixText(";") {
                 guard isToolEnabled(.snippets) else { return [] }
                 let hasShared = pushAccount?.sharedLibraries.contains { !$0.liveSnippets.isEmpty } == true
-                if library.snippets.isEmpty && !hasShared { return [emptySnippetRow()] }
+                if !hasSavedText && !hasShared { return [emptySnippetRow()] }
                 return commands(in: .snippets, matching: text)
             }
             if let text = prefixText("=") {
@@ -2826,7 +2897,7 @@ final class LauncherModel {
         if scope == .snippets {
             guard isToolEnabled(.snippets) else { return [] }
             let hasShared = pushAccount?.sharedLibraries.contains { !$0.liveSnippets.isEmpty } == true
-            if library.snippets.isEmpty && !hasShared { return [emptySnippetRow()] }
+            if !hasSavedText && !hasShared { return [emptySnippetRow()] }
         }
         if scope == .quicklinks, !isToolEnabled(.quicklinks) { return [] }
         #if DEBUG
@@ -2910,7 +2981,6 @@ final class LauncherModel {
         let settings = settingRows(matching: query)
         let exactLead = ranked.first.map { LauncherSearch.matchesExactly($0.command.title, query: query) } == true
         ranked.insert(contentsOf: settings, at: exactLead ? 1 : 0)
-        if ranked.count == 1, case .setting(.darkAppearance)? = ranked.first?.content { return ranked }
         guard isToolEnabled(.quicklinks) else { return ranked }
         let fallback = LauncherWebSearch.fallback(
             for: query, hasMatches: !ranked.isEmpty, library: library, usage: usage, now: now
@@ -2931,20 +3001,14 @@ final class LauncherModel {
             recordUse(of: id)
             return .init(message: "Opened \(setting.name)")
         }
-        let previousAppearance = NSApp.appearance
-        let previousOverride = setting == .darkAppearance ? settings.launcherAppearanceOverride : nil
         let value = !current
-        if let error = setting.set(value, settings: settings, store: store) {
+        if let error = setting.set(value, settings: settings) {
             return .init(message: error)
         }
         recordUse(of: id)
-        return .init(message: "\(setting.name) \(value ? "on" : "off")", undo: { [settings, store] in
+        return .init(message: "\(setting.name) \(value ? "on" : "off")", undo: { [settings] in
             guard setting.value(in: settings) == value else { return false }
-            if setting == .darkAppearance {
-                settings.restoreLauncherAppearance(previousOverride, appearance: previousAppearance)
-                return true
-            }
-            if let error = setting.set(current, settings: settings, store: store) {
+            if let error = setting.set(current, settings: settings) {
                 Log.app.warning("Could not undo a launcher setting: \(error, privacy: .public)")
                 return false
             }
@@ -2962,7 +3026,7 @@ final class LauncherModel {
             command: LauncherCommand(id: .init(provider: "settings", name: setting.rawValue),
                                      title: setting.name, subtitle: detail, keywords: setting.keywords,
                                      defaultAction: action),
-            icon: .symbol(setting == .darkAppearance ? "moon" : "gearshape"), content: .setting(setting)
+            icon: .symbol("gearshape"), content: .setting(setting)
         )
     }
 
@@ -3069,8 +3133,10 @@ final class LauncherModel {
         return clipboardWatcher.currentEligibleText
     }
 
+    private var hasSavedText: Bool { library.savedItems.contains { $0.kind == .text } }
+
     func refreshSnippetClipboard() {
-        if scope == .snippets, library.snippets.isEmpty { refresh(resetSelection: false) }
+        if scope == .snippets, !hasSavedText { refresh(resetSelection: false) }
     }
 
     private func emptySnippetRow() -> LauncherItem {
@@ -3132,10 +3198,7 @@ final class LauncherModel {
                 let detail = [clip.deviceName, clip.age(asOf: now)].compactMap { $0 }.joined(separator: " · ")
                 var actions: [LauncherCommand.Action] = [.copy]
                 if source != nil { actions.append(.openSource) }
-                if clip.canPasteAsText {
-                    if isToolEnabled(.snippets) { actions.append(.saveSnippet) }
-                    actions.append(.addToPasteStack)
-                }
+                if clip.canPasteAsText, isToolEnabled(.snippets) { actions.append(.saveSnippet) }
                 actions.append(.delete)
                 let command = LauncherCommand(
                     id: .init(provider: LauncherScope.clips.rawValue, name: clip.id.uuidString),
@@ -4032,9 +4095,10 @@ extension LauncherModel {
 
     private func expandedSnippet(named name: String) throws -> String {
         let query = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matches = library.snippets.filter { snippet in
-            snippet.name.compare(query, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
-                || snippet.keyword?.compare(query, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
+        let matches = library.savedItems.filter { saved in
+            saved.kind == .text
+                && (saved.name.compare(query, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
+                    || saved.keyword?.compare(query, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame)
         }
         guard matches.count == 1, let snippet = matches.first else {
             throw YankPlanError(matches.isEmpty
@@ -4042,7 +4106,7 @@ extension LauncherModel {
                 : "More than one snippet has that name.")
         }
         let clipboard = NSPasteboard.general.string(forType: .string) ?? ""
-        return LauncherSnippetTemplate(snippet.text).expand(
+        return LauncherSnippetTemplate(snippet.content).expand(
             clipboard: clipboard, now: .now, locale: .current, timeZone: .current
         ).text
     }

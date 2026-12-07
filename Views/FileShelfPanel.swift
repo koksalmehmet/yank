@@ -13,6 +13,8 @@ private enum FileShelfLayout {
     static let thumbnailSide: CGFloat = 56
     static let visibleRows = 5
     static let slide: CGFloat = 8
+    static let gap: CGFloat = 6
+    static let footerHeight: CGFloat = 32
     static let dropScale: CGFloat = 0.9
     static let dropBounce = 0.34
     static let openingKey = "shelfOpening"
@@ -133,7 +135,7 @@ final class FileShelfPanel {
         }
         select(item)
         guard preview == nil, let visible = (panel.screen ?? NSScreen.main)?.visibleFrame else { return }
-        let gap = ClipboardPanelLayout.gap
+        let gap = FileShelfLayout.gap
         let availableWidth = max(panel.frame.minX - visible.minX, visible.maxX - panel.frame.maxX) - gap
         let width = min(FileShelfLayout.previewSize.width, max(availableWidth, FileShelfLayout.width))
         let height = min(FileShelfLayout.previewSize.height, visible.height)
@@ -173,9 +175,9 @@ final class FileShelfPanel {
         let width = FileShelfLayout.width
         let rows = max(1, min(shelf.items.count, FileShelfLayout.visibleRows))
         let height = min(visible.height,
-                         CGFloat(rows) * FileShelfLayout.rowHeight + ClipboardPanelLayout.footerHeight + Hairline.width)
+                         CGFloat(rows) * FileShelfLayout.rowHeight + FileShelfLayout.footerHeight + Hairline.width)
         let x = min(max(visible.minX, (anchor?.midX ?? visible.midX) - width / 2), visible.maxX - width)
-        let top = min(visible.maxY, anchor?.minY ?? visible.maxY) - ClipboardPanelLayout.gap
+        let top = min(visible.maxY, anchor?.minY ?? visible.maxY) - FileShelfLayout.gap
         panel.setFrame(NSRect(x: x, y: max(visible.minY, top - height), width: width, height: height), display: true)
     }
 
@@ -239,7 +241,7 @@ private struct FileShelfView: View {
                     .disabled(controller?.shelf.items.isEmpty != false)
             }
             .padding(.horizontal, Space.lg)
-            .frame(height: ClipboardPanelLayout.footerHeight)
+            .frame(height: FileShelfLayout.footerHeight)
             LauncherRule()
             if controller?.shelf.items.isEmpty != false {
                 Text("Drop files on the Yank menu bar icon to keep them here.")

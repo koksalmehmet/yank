@@ -5,9 +5,15 @@ import Accessibility
 import AppKit
 import SwiftUI
 
+enum SyncSheetWidth {
+    static let standard: CGFloat = 520
+    static let confirmation: CGFloat = 380
+}
+
 struct SyncSheet<Content: View>: View {
     let title: String
     var alignment: HorizontalAlignment = .leading
+    var width: CGFloat = SyncSheetWidth.standard
     @ViewBuilder let content: Content
 
     var body: some View {
@@ -18,11 +24,40 @@ struct SyncSheet<Content: View>: View {
             content
         }
         .padding(Space.xxl)
-        .frame(width: 520)
+        .frame(width: width)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(title)
         .accessibilityAddTraits(.isModal)
         .onAppear { AccessibilityNotification.ScreenChanged().post() }
+    }
+}
+
+/// The six digits both devices show, as the confirmation boards draw them.
+private struct SyncPairingNumber: View {
+    private static let size: CGFloat = 22
+    private static let tracking: CGFloat = 3.5
+    private static let padding: CGFloat = 16
+
+    let check: SyncPairingCheck
+
+    var body: some View {
+        Text(check.display)
+            .font(.system(size: Self.size, weight: .semibold).monospacedDigit())
+            .tracking(Self.tracking)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, Self.padding)
+            .background(Color.yankSurface, in: RoundedRectangle(cornerRadius: Radius.md))
+            .accessibilityLabel("Number to compare")
+            .accessibilityValue(Text(check.digits).speechSpellsOutCharacters())
+    }
+}
+
+/// Both devices ask for the same check, so the question reads the same on each.
+private struct SyncPairingQuestion: View {
+    var body: some View {
+        Text("Check that it shows the same number.")
+            .font(.system(size: TypeScale.body))
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -133,13 +168,9 @@ struct SyncAddDeviceSheet: View {
     }
 
     private func confirmation(candidate: SyncPairingCandidate, check: SyncPairingCheck) -> some View {
-        SyncSheet(title: "Add “\(candidate.name)”?", alignment: .center) {
-            Text("Check that it shows the same number.")
-                .foregroundStyle(.secondary)
-            Text(check.display)
-                .font(.system(size: TypeScale.display, weight: .semibold, design: .monospaced))
-                .accessibilityLabel("Number to compare")
-                .accessibilityValue(Text(check.digits).speechSpellsOutCharacters())
+        SyncSheet(title: "Add “\(candidate.name)”?", width: SyncSheetWidth.confirmation) {
+            SyncPairingQuestion()
+            SyncPairingNumber(check: check)
             if mismatch {
                 Text("That didn’t match. Start again.").foregroundStyle(Color.yankDanger)
             }
@@ -177,13 +208,11 @@ struct SyncJoinSheet: View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             let seconds = expires.map { remainingSeconds(until: $0, at: context.date) }
             let noAnswer = seconds == 0
-            SyncSheet(title: "Add this Mac", alignment: .center) {
+            SyncSheet(title: "Add this Mac", alignment: check == nil ? .center : .leading,
+                      width: check == nil ? SyncSheetWidth.standard : SyncSheetWidth.confirmation) {
                 if let check {
-                    Text("Check that it shows the same number.").foregroundStyle(.secondary)
-                    Text(check.display)
-                        .font(.system(size: TypeScale.display, weight: .semibold, design: .monospaced))
-                        .accessibilityLabel("Number to compare")
-                        .accessibilityValue(Text(check.digits).speechSpellsOutCharacters())
+                    SyncPairingQuestion()
+                    SyncPairingNumber(check: check)
                 } else if let confirmation {
                     SyncCodeText(label: "Confirmation", code: confirmation, groupsPerLine: 4, pointSize: TypeScale.stat)
                     if !noAnswer {
