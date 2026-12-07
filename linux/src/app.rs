@@ -147,6 +147,9 @@ enum SyncUiMessage {
         generation: u64,
         kind: String,
     },
+    SignInNeeded {
+        generation: u64,
+    },
     SetupFinished {
         generation: u64,
     },
@@ -171,6 +174,7 @@ struct EnrollSuccess {
     persistence: SyncPersistence,
     start_worker: bool,
     hold: Option<String>,
+    notice: Option<SyncNotice>,
 }
 
 struct EnrollFailure {
@@ -210,6 +214,17 @@ pub struct ListedDevice {
 }
 
 #[derive(Clone)]
+/// A sync state the person has to act on. The Devices page shows it at the top until it is settled.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SyncNotice {
+    /// The server wants a separate sign-in before it lets this computer sync.
+    SignInAgain,
+    /// The saved account key is missing or does not match, so the computer has to pair again.
+    ReconnectRequired,
+    /// The keyring did not answer, so the saved account key could not be read.
+    KeyringUnavailable,
+}
+
 pub struct AppContext {
     pub app: adw::Application,
     pub settings: Rc<RefCell<Settings>>,
@@ -219,6 +234,7 @@ pub struct AppContext {
     pub runtime: Arc<tokio::runtime::Runtime>,
     pub sync_session: Rc<RefCell<Option<SyncSession>>>,
     pub sync_persistence: Rc<RefCell<Option<SyncPersistence>>>,
+    sync_notice: Rc<Cell<Option<SyncNotice>>>,
     server_devices: Rc<RefCell<Option<(ServerDeviceList, ServerInfo)>>>,
     unsaved_recovery: Rc<RefCell<Option<String>>>,
     /// The requests that set up or replace recovery data. While one is in flight, or a device list was fetched
@@ -527,6 +543,20 @@ impl AppContext {
         self.sync_session.borrow().is_some()
     }
 
+    /// The sync state the person has to act on, if there is one.
+    pub fn sync_notice(&self) -> Option<SyncNotice> {
+        self.sync_notice.get()
+    }
+
+    /// Starts sync again on the connected account. The notice comes back when the server still wants the sign-in.
+    pub fn sign_in_again(&self) {
+        let session = self.sync_session.borrow().clone();
+        let persistence = self.sync_persistence.borrow().clone();
+        if let (Some(session), Some(persistence)) = (session, persistence) {
+            self.install_sync_session(session, persistence);
+        }
+    }
+
     /// The server no longer knows this account. Clips stay; the person adds the computer again or turns sync off.
     pub fn account_removed(&self) -> bool {
         self.settings.borrow().sync_stopped == ACCOUNT_GONE
@@ -728,6 +758,7 @@ impl AppContext {
         }
         *self.sync_session.borrow_mut() = None;
         *self.sync_persistence.borrow_mut() = None;
+        self.sync_notice.set(None);
         let removed_account = old_account.clone().unwrap_or_default();
         let epoch = secret_store::begin_account_removal(&removed_account);
         let headers_epoch = secret_store::begin_headers_removal();
@@ -939,6 +970,7 @@ impl AppContext {
                         s.sync_stopped = kind;
                     });
                 }
+                this.sync_notice.set(success.notice);
                 if let Some(cb) = cb_opt.take() {
                     cb(Ok((success.recovery, success.persistence)));
                 }
@@ -1542,6 +1574,7 @@ impl AppContext {
             }
         };
         drop(self.stop_sync_worker());
+        self.sync_notice.set(None);
         if switched {
             self.refresh_clip_history();
         }
@@ -1781,6 +1814,7 @@ fn report_pass_end(
         }
         Some(PassOutcome::Oidc(text)) => {
             eprintln!("yank: sync needs a separate sign-in: {text}");
+            let _ = tx.send(SyncUiMessage::SignInNeeded { generation });
             PassAction::Return
         }
         Some(PassOutcome::Pause) => PassAction::Pause,
@@ -1985,6 +2019,7 @@ async fn run_enroll(
                             persistence,
                             start_worker: false,
                             hold: Some(kind),
+                            notice: None,
                         })));
                         return;
                     }
@@ -1996,6 +2031,7 @@ async fn run_enroll(
                             persistence,
                             start_worker: false,
                             hold: None,
+                            notice: Some(SyncNotice::SignInAgain),
                         })));
                         return;
                     }
@@ -2012,6 +2048,7 @@ async fn run_enroll(
         persistence,
         start_worker: true,
         hold: None,
+        notice: None,
     })));
 }
 
@@ -2480,6 +2517,7 @@ pub fn run_application() -> glib::ExitCode {
             runtime: runtime.clone(),
             sync_session: Rc::new(RefCell::new(None)),
             sync_persistence: Rc::new(RefCell::new(None)),
+            sync_notice: Rc::new(Cell::new(None)),
             server_devices: Rc::new(RefCell::new(None)),
             unsaved_recovery: Rc::new(RefCell::new(None)),
             recovery_requests: Arc::new(RecoveryActivity::default()),
@@ -2562,19 +2600,23 @@ pub fn run_application() -> glib::ExitCode {
                             }
                             Ok(_) => {
                                 eprintln!("yank: reconnect required, the stored key does not match the account");
+                                ctx_seed.sync_notice.set(Some(SyncNotice::ReconnectRequired));
                             }
                             Err(err) => {
                                 eprintln!("yank: reconnect required: {err}");
+                                ctx_seed.sync_notice.set(Some(SyncNotice::ReconnectRequired));
                             }
                         }
                         glib::ControlFlow::Break
                     }
                     Ok(Ok(None)) => {
                         eprintln!("yank: reconnect required, the saved account key was not found");
+                        ctx_seed.sync_notice.set(Some(SyncNotice::ReconnectRequired));
                         glib::ControlFlow::Break
                     }
                     Ok(Err(err)) => {
                         eprintln!("yank: the keyring is unavailable, sign in again: {err}");
+                        ctx_seed.sync_notice.set(Some(SyncNotice::KeyringUnavailable));
                         glib::ControlFlow::Break
                     }
                     Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {
@@ -2707,6 +2749,12 @@ pub fn run_application() -> glib::ExitCode {
                             ctx_s.update_settings(|s| {
                                 s.sync_stopped = kind;
                             });
+                        }
+                        SyncUiMessage::SignInNeeded { generation } => {
+                            if generation != current_gen || !ctx_s.has_active_sync() {
+                                continue;
+                            }
+                            ctx_s.sync_notice.set(Some(SyncNotice::SignInAgain));
                         }
                         SyncUiMessage::SetupFinished { generation } => {
                             if generation != current_gen || !ctx_s.has_active_sync() {
