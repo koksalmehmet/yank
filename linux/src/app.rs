@@ -1,8 +1,12 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
-use crate::clipboard::ClipboardMonitor;
+use crate::capture::{self, Captured};
+use crate::clipboard::{CleanLinkOutcome, ClipboardMonitor};
 use crate::commands::{CommandId, PreferencesPageId};
+use crate::keep_awake;
+use crate::sync::notices::{Notice, NoticeEntry, TYPE_KEEP_AWAKE};
+use crate::window_layout::{self, Placement, Rect};
 use crate::config::{
     APP_ID, RetentionDays, Settings, SyncMode, database_path, load_settings, save_settings,
 };
@@ -18,6 +22,7 @@ use crate::sync::{
         is_pairing2, normalize_server_address, random_bytes, recovery_handle_matches,
     },
     links::{InviteLink, PairingLink},
+    client::OUT_OF_SPACE_MESSAGE,
     models::{InboxToken, SHARE_LINK_DAYS, ServerDeviceList, ServerInfo},
     now_unix_seconds, secret_store,
 };
@@ -39,6 +44,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+mod ask;
+mod hand_off;
+
 const SYNC_POLL_WAIT_SECONDS: u64 = 20;
 const SYNC_RECONNECT_BACKOFF_SECONDS: u64 = 5;
 const PAIRING_POLL_INTERVAL_SECONDS: u64 = 2;
@@ -49,6 +57,16 @@ const NOT_CONNECTED_MESSAGE: &str = "Connect to a sync server first";
 const PRUNE_MIN_DELAY_MS: u64 = 1_000;
 const CLIP_DELETE_RETRY_DELAY: Duration = Duration::from_secs(1);
 const PRUNE_MAX_DELAY_MS: u64 = 3_600_000;
+const KEEP_AWAKE_NOTIFICATION_ID: &str = "keep-awake";
+const MILLISECONDS_PER_MINUTE: f64 = 60_000.0;
+const SECONDS_PER_MINUTE: u64 = 60;
+/// A little under the day the protocol allows, so a phone with a slow clock still accepts the alert.
+const PHONE_ALERT_LIFETIME_SECONDS: u64 = 23 * 60 * 60;
+const CAPTURE_SOURCE: &str = "Screen capture";
+const GRAB_TEXT_SOURCE: &str = "Grab text";
+const PICK_COLOUR_SOURCE: &str = "Colour picker";
+const CAPTURE_NOT_KEPT: &str = "Could not keep the capture";
+const PASTE_SEVERAL_HINT: &str = "Mark clips with Ctrl+Space, then press Enter";
 const SAVE_DIALOG_WIDTH: i32 = 440;
 const SAVE_DIALOG_TEXT_HEIGHT: i32 = 120;
 
@@ -254,6 +272,21 @@ pub struct AppContext {
     preferences_dialog: Rc<RefCell<Option<adw::PreferencesDialog>>>,
     bg_hold: Rc<RefCell<Option<gio::ApplicationHoldGuard>>>,
     enrollment_reserved: Rc<Cell<bool>>,
+    /// The window that was in front when the panel opened, the one a layout command moves.
+    front_window: Rc<RefCell<Option<String>>>,
+    /// Watches for agents while Keep awake for agents is on.
+    keep_awake: Rc<RefCell<Option<tokio::task::JoinHandle<()>>>>,
+    /// The frame each window had before Yank last moved it, for "Restore window".
+    window_frames: Rc<RefCell<HashMap<String, Rect>>>,
+}
+
+/// Names in a sentence: "Claude Code", "Claude Code and Codex", "Claude Code, Codex and Grok".
+fn join_names(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [only] => only.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
 }
 
 impl AppContext {
@@ -401,6 +434,19 @@ impl AppContext {
                 self.toast_active_window("Next copy will be ignored");
             }
             CommandId::NewSavedItem => self.open_save_dialog(None),
+            CommandId::CleanLink => self.clean_link_on_clipboard(),
+            CommandId::PasteSeveral => {
+                self.show_panel();
+                self.toast_active_window(PASTE_SEVERAL_HINT);
+            }
+            CommandId::Layout(placement) => self.place_front_window(placement),
+            CommandId::RestoreWindow => self.restore_front_window(),
+            CommandId::KeepAwakeForAgents => self.toggle_keep_awake(),
+            CommandId::Ask => self.open_ask_dialog(),
+            CommandId::HandOffToAgent => self.hand_off_to_agent(),
+            CommandId::CaptureArea => self.capture_area(),
+            CommandId::GrabText => self.grab_text(),
+            CommandId::PickColour => self.pick_colour(),
             CommandId::ClearClipboardHistory => {
                 let parent = self.active_parent_widget();
                 self.confirm_clear_clipboard_history(parent.as_ref(), None);
@@ -411,6 +457,215 @@ impl AppContext {
                 self.app.quit();
             }
         }
+    }
+
+    /// Keeps `clip` as the newest clip and tells the person.
+    fn keep_capture(&self, clip: ClipItem, message: &str) {
+        if self.clipboard.keep_own_clip(&clip, &self.storage) {
+            self.tell(message);
+        } else {
+            self.tell(CAPTURE_NOT_KEPT);
+        }
+    }
+
+    /// Starts watching for agents, or stops when it is already on.
+    fn toggle_keep_awake(&self) {
+        if let Some(task) = self.keep_awake.borrow_mut().take() {
+            let watching = !task.is_finished();
+            task.abort();
+            if watching {
+                self.tell("Keep awake for agents is off");
+                return;
+            }
+        }
+        let options = {
+            let settings = self.settings.borrow();
+            keep_awake::Options {
+                extra_programs: settings.keep_awake_programs.clone(),
+                lid_closed: settings.keep_awake_lid_closed,
+            }
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        *self.keep_awake.borrow_mut() = Some(self.runtime.spawn(keep_awake::watch(options, tx)));
+        let ctx = self.clone();
+        glib::spawn_future_local(async move {
+            while let Some(event) = rx.recv().await {
+                ctx.on_keep_awake_event(event);
+            }
+        });
+        self.tell("Keeping this computer awake while an agent runs");
+    }
+
+    fn on_keep_awake_event(&self, event: keep_awake::Event) {
+        match event {
+            keep_awake::Event::Finished { session, ended_at_ms } => {
+                let minutes = ((ended_at_ms - session.started_at_ms) as f64 / MILLISECONDS_PER_MINUTE).round().max(1.0);
+                self.keep_awake_alert(
+                    format!("{} finished", join_names(&session.agents)),
+                    format!("Ran for {minutes} min. This computer can sleep again."),
+                    "finished",
+                    &session,
+                    ended_at_ms,
+                );
+            }
+            keep_awake::Event::Stalled { session } => {
+                let minutes = keep_awake::STALL_WINDOW.as_secs() / SECONDS_PER_MINUTE;
+                self.keep_awake_alert(
+                    format!("{} stopped answering", join_names(&session.agents)),
+                    format!("No activity for {minutes} minutes. This computer is still awake."),
+                    "stalled",
+                    &session,
+                    now_millis(),
+                );
+            }
+            keep_awake::Event::NoAgent => self.tell("No agent started, so nothing is kept awake"),
+            keep_awake::Event::CannotHold => self.tell("Could not keep this computer awake"),
+            keep_awake::Event::LidHeld(true) => self.tell("Working with the lid closed"),
+            keep_awake::Event::LidHeld(false) => self.tell("On battery, so the lid works as usual"),
+            keep_awake::Event::LidFailed => self.tell("Could not keep working with the lid closed"),
+        }
+    }
+
+    /// Shows the alert on this computer and, when the person wants it, writes it to the `notices` collection and
+    /// sends it to their phones.
+    fn keep_awake_alert(&self, title: String, body: String, state: &str, session: &keep_awake::Session, ended_at_ms: i64) {
+        let note = gio::Notification::new(&title);
+        note.set_body(Some(&body));
+        self.app.send_notification(Some(KEEP_AWAKE_NOTIFICATION_ID), &note);
+        if self.settings.borrow().keep_awake_tell_phone {
+            self.send_keep_awake_notice(&title, &body, state, session, ended_at_ms);
+        }
+    }
+
+    fn send_keep_awake_notice(&self, title: &str, body: &str, state: &str, session: &keep_awake::Session, ended_at_ms: i64) {
+        let Some(sync) = self.sync_session.borrow().clone() else {
+            return;
+        };
+        let device_id = self.settings.borrow().device_id_hex.clone();
+        let record_id = hex::encode(random_bytes::<ID_SIZE>());
+        let detail = serde_json::json!({
+            "agent": join_names(&session.agents),
+            "state": state,
+            "startedAt": session.started_at_ms,
+            "endedAt": ended_at_ms,
+        });
+        let notice = Notice::alert(record_id.clone(), TYPE_KEEP_AWAKE, &device_id, now_millis())
+            .with_message(title, body)
+            .with_detail(detail);
+        if let Err(err) = self.storage.borrow().put_notice(&NoticeEntry::Live(notice)) {
+            eprintln!("yank: could not write an agent alert for the other devices: {err}");
+            return;
+        }
+        self.wake_sync();
+        let (title, body) = (title.to_string(), body.to_string());
+        let expires = now_unix_seconds() + PHONE_ALERT_LIFETIME_SECONDS;
+        self.runtime.spawn(async move {
+            if let Err(err) = sync
+                .push_notice_to_phones(TYPE_KEEP_AWAKE, &title, &body, Some(&record_id), expires)
+                .await
+            {
+                eprintln!("yank: could not alert the phones: {err}");
+            }
+        });
+    }
+
+    /// Notes the window in front, before the panel takes the focus.
+    pub fn note_front_window(&self) {
+        let front = if window_layout::available() { window_layout::front_window() } else { None };
+        *self.front_window.borrow_mut() = front;
+    }
+
+    fn place_front_window(&self, placement: Placement) {
+        let Some(window) = self.front_window.borrow().clone() else {
+            self.tell(window_layout::NO_WINDOW_TO_MOVE);
+            return;
+        };
+        let ctx = self.clone();
+        self.run_background(window_layout::work_area(), move |work_area| {
+            // The displays can only be read on the interface thread, so the move starts from here.
+            let screens = window_layout::screens(work_area);
+            let moved = window.clone();
+            let ctx_done = ctx.clone();
+            ctx.run_background(
+                async move { window_layout::place(&moved, placement, &screens).await },
+                move |result| match result {
+                    Ok(previous) => {
+                        ctx_done.window_frames.borrow_mut().insert(window, previous);
+                    }
+                    Err(message) => ctx_done.tell(&message),
+                },
+            );
+        });
+    }
+
+    fn restore_front_window(&self) {
+        let Some(window) = self.front_window.borrow().clone() else {
+            self.tell(window_layout::NO_WINDOW_TO_MOVE);
+            return;
+        };
+        let Some(frame) = self.window_frames.borrow_mut().remove(&window) else {
+            self.tell(window_layout::NOTHING_TO_RESTORE);
+            return;
+        };
+        let ctx = self.clone();
+        self.run_background(
+            async move { window_layout::restore(&window, frame).await },
+            move |result| {
+                if let Err(message) = result {
+                    ctx.tell(&message);
+                }
+            },
+        );
+    }
+
+    fn capture_area(&self) {
+        let ctx = self.clone();
+        self.run_background(capture::capture_area(), move |result| match result {
+            Ok(Captured::Done(bytes)) => {
+                let device_name = ctx.settings.borrow().device_name.clone();
+                let clip = ClipItem::new_image(bytes, Some(CAPTURE_SOURCE.to_string()), device_name);
+                ctx.keep_capture(clip, "Capture copied");
+            }
+            Ok(Captured::Cancelled) => {}
+            Err(message) => ctx.tell(&message),
+        });
+    }
+
+    fn grab_text(&self) {
+        let ctx = self.clone();
+        self.run_background(capture::grab_text(), move |result| match result {
+            Ok(Captured::Done(text)) => {
+                let device_name = ctx.settings.borrow().device_name.clone();
+                let clip = ClipItem::new_text(text, Some(GRAB_TEXT_SOURCE.to_string()), device_name);
+                ctx.keep_capture(clip, "Text copied");
+            }
+            Ok(Captured::Cancelled) => {}
+            Err(message) => ctx.tell(&message),
+        });
+    }
+
+    fn pick_colour(&self) {
+        let ctx = self.clone();
+        self.run_background(capture::pick_colour(), move |result| match result {
+            Ok(Captured::Done(hex)) => {
+                let device_name = ctx.settings.borrow().device_name.clone();
+                let clip = ClipItem::new_text(hex, Some(PICK_COLOUR_SOURCE.to_string()), device_name);
+                ctx.keep_capture(clip, "Colour copied");
+            }
+            Ok(Captured::Cancelled) => {}
+            Err(message) => ctx.tell(&message),
+        });
+    }
+
+    fn clean_link_on_clipboard(&self) {
+        let ctx = self.clone();
+        self.clipboard.clean_link_on_clipboard(move |outcome| {
+            ctx.tell(match outcome {
+                CleanLinkOutcome::Cleaned => "Link cleaned",
+                CleanLinkOutcome::NothingToClean => "No tracking found",
+                CleanLinkOutcome::Failed => "Could not clean the link",
+            });
+        });
     }
 
     pub fn refresh_clip_history(&self) {
@@ -1195,6 +1450,27 @@ impl AppContext {
         });
     }
 
+    /// Runs `task` on the runtime and waits for its result on the interface thread. `None` when the runtime
+    /// stopped before the task finished.
+    async fn on_runtime<T, Fut>(&self, task: Fut) -> Option<T>
+    where
+        T: Send + 'static,
+        Fut: Future<Output = T> + Send + 'static,
+    {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.runtime.spawn(async move {
+            let _ = tx.send(task.await);
+        });
+        rx.await.ok()
+    }
+
+    /// Hides the panel, once a command that kept it open is done.
+    fn hide_panel(&self) {
+        if let Some(panel) = self.panel.borrow().as_ref() {
+            panel.widget().set_visible(false);
+        }
+    }
+
     /// Runs `task` on the runtime and hands its result to `on_done` on the interface thread.
     fn run_background<T, Fut, F>(&self, task: Fut, on_done: F)
     where
@@ -1484,6 +1760,24 @@ impl AppContext {
         Some(abort_handle)
     }
 
+    /// Chooses a value for a setting that syncs. Returns false when it could not be saved.
+    pub fn set_synced_field(&self, key: &str, value: serde_json::Value) -> bool {
+        match self.storage.borrow().set_synced_field(key, value) {
+            Ok(true) => {
+                self.wake_sync();
+                true
+            }
+            Ok(false) => {
+                eprintln!("yank: the value for {key} is outside what the setting allows");
+                false
+            }
+            Err(err) => {
+                eprintln!("yank: could not save the {key} setting: {err}");
+                false
+            }
+        }
+    }
+
     pub fn wake_sync(&self) {
         if let Some(worker) = self.sync_worker.borrow().as_ref() {
             worker.wake.notify_one();
@@ -1745,6 +2039,22 @@ impl AppContext {
 
         let parent = self.active_parent_widget();
         dialog.present(parent.as_ref());
+    }
+
+    /// Says what a command did: as a toast when a Yank window is open, otherwise as a desktop notification.
+    pub fn tell(&self, message: &str) {
+        let panel_open = self
+            .panel
+            .borrow()
+            .as_ref()
+            .is_some_and(|panel| panel.widget().is_visible());
+        if panel_open || self.preferences_dialog.borrow().is_some() {
+            self.toast_active_window(message);
+            return;
+        }
+        let note = gio::Notification::new("Yank");
+        note.set_body(Some(message));
+        self.app.send_notification(Some("result"), &note);
     }
 
     fn toast_active_window(&self, msg: &str) {
@@ -2061,6 +2371,7 @@ async fn run_sync_worker(
     let mut inbox_key_retry_at: Option<Instant> = None;
     let mut inbox_key_failure_logged = false;
     let mut key_chain_check_at: Option<Instant> = None;
+    let mut out_of_space_shown = false;
 
     loop {
         if active_gen.load(Ordering::SeqCst) != my_gen {
@@ -2189,6 +2500,7 @@ async fn run_sync_worker(
                             &outcome.clips,
                             &outcome.snippets,
                             &devices,
+                            &outcome.notices,
                             &outcome.failed_retries,
                             &[],
                             Some(outcome.next_bookmark),
@@ -2266,6 +2578,7 @@ async fn run_sync_worker(
                         &r_clips,
                         &r_snips,
                         &dev_rows,
+                        &[],
                         &still_failed,
                         &resolved,
                         None,
@@ -2297,6 +2610,7 @@ async fn run_sync_worker(
 
         // Upload dirty clips, including tombstones, oldest change first.
         let mut upload_errors = 0usize;
+        let mut out_of_space = false;
         if !halt {
             let dirty_clips = match Storage::open(&db_path)
                 .and_then(|store| store.list_dirty_clip_ids(&scope))
@@ -2314,6 +2628,7 @@ async fn run_sync_worker(
                 }
                 if let Err(err) = session.upload_clip(&id, &db_path).await {
                     upload_errors += 1;
+                    out_of_space |= err.is_out_of_space();
                     eprintln!("yank: clip upload deferred for {id}: {err}");
                     match report_pass_end(&tx, my_gen, &err) {
                         PassAction::Return => return,
@@ -2329,6 +2644,7 @@ async fn run_sync_worker(
 
         if !halt && let Err(err) = session.delete_pending_clip_files(&db_path).await {
             upload_errors += 1;
+            out_of_space |= err.is_out_of_space();
             eprintln!("yank: deleted clip file cleanup deferred: {err}");
             match report_pass_end(&tx, my_gen, &err) {
                 PassAction::Return => return,
@@ -2347,7 +2663,39 @@ async fn run_sync_worker(
                 }
                 if let Err(err) = session.upload_snippet(&snippet, &db_path).await {
                     upload_errors += 1;
+                    out_of_space |= err.is_out_of_space();
                     eprintln!("yank: snippet upload deferred for {}: {err}", snippet.id);
+                    match report_pass_end(&tx, my_gen, &err) {
+                        PassAction::Return => return,
+                        PassAction::Pause => {
+                            halt = true;
+                            break;
+                        }
+                        PassAction::Continue => {}
+                    }
+                }
+            }
+        }
+
+        if !halt {
+            let now_ms = crate::storage::now_millis();
+            if let Err(err) = Storage::open(&db_path).and_then(|store| store.delete_expired_notices(now_ms)) {
+                eprintln!("yank: could not delete expired notices: {err}");
+            }
+            let dirty_notices = Storage::open(&db_path)
+                .and_then(|store| store.list_dirty_notices())
+                .unwrap_or_else(|err| {
+                    eprintln!("yank: could not list notices to send: {err}");
+                    Vec::new()
+                });
+            for dirty in dirty_notices {
+                if active_gen.load(Ordering::SeqCst) != my_gen {
+                    return;
+                }
+                if let Err(err) = session.upload_notice(&dirty, &db_path).await {
+                    upload_errors += 1;
+                    out_of_space |= err.is_out_of_space();
+                    eprintln!("yank: notice upload deferred for {}: {err}", dirty.entry.id());
                     match report_pass_end(&tx, my_gen, &err) {
                         PassAction::Return => return,
                         PassAction::Pause => {
@@ -2362,6 +2710,7 @@ async fn run_sync_worker(
 
         if !halt && let Err(err) = session.upload_settings(&db_path).await {
             upload_errors += 1;
+            out_of_space |= err.is_out_of_space();
             eprintln!("yank: settings upload deferred: {err}");
             match report_pass_end(&tx, my_gen, &err) {
                 PassAction::Return => return,
@@ -2373,6 +2722,15 @@ async fn run_sync_worker(
         if active_gen.load(Ordering::SeqCst) != my_gen {
             return;
         }
+
+        // Say once that the account is full; the retries every few seconds stay quiet until it has room again.
+        if out_of_space && !out_of_space_shown {
+            let _ = tx.send(SyncUiMessage::Error {
+                generation: my_gen,
+                message: OUT_OF_SPACE_MESSAGE.to_string(),
+            });
+        }
+        out_of_space_shown = out_of_space;
 
         if halt {
             tokio::select! {
@@ -2526,6 +2884,9 @@ pub fn run_application() -> glib::ExitCode {
             preferences_dialog: Rc::new(RefCell::new(None)),
             bg_hold: Rc::new(RefCell::new(Some(hold))),
             enrollment_reserved: Rc::new(Cell::new(false)),
+            front_window: Rc::new(RefCell::new(None)),
+            keep_awake: Rc::new(RefCell::new(None)),
+            window_frames: Rc::new(RefCell::new(HashMap::new())),
         };
 
         let panel = PanelWindow::new(app, ctx.clone());

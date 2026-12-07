@@ -151,6 +151,8 @@ pub struct AccountKeys {
     pub data_key: [u8; KEY_SIZE],
     pub inbox_key: [u8; KEY_SIZE],
     pub xwing_seed: [u8; KEY_SIZE],
+    /// Seals the alerts sent to phones. It comes from the first key of the chain and never leaves the devices.
+    pub push_key: [u8; KEY_SIZE],
     /// The data keys of earlier epochs, newest first. They still open the records written under them.
     pub retired_data_keys: Vec<[u8; KEY_SIZE]>,
 }
@@ -893,6 +895,7 @@ fn derive_seed_keys(seed: &[u8]) -> Result<AccountKeys, CryptoError> {
     let data_key_vec = hkdf_expand(&prk, &frame(&[b"yank-sync/1/data-key"]), KEY_SIZE)?;
     let inbox_key_vec = hkdf_expand(&prk, &frame(&[b"yank-sync/1/inbox-key"]), KEY_SIZE)?;
     let xwing_seed_vec = hkdf_expand(&prk, &frame(&[b"yank-sync/1/inbox-xwing-seed"]), KEY_SIZE)?;
+    let push_key_vec = hkdf_expand(&prk, &frame(&[b"yank-sync/1/push-key"]), KEY_SIZE)?;
 
     Ok(AccountKeys {
         seed: slice_to_array(seed)?,
@@ -902,6 +905,7 @@ fn derive_seed_keys(seed: &[u8]) -> Result<AccountKeys, CryptoError> {
         data_key: slice_to_array(&data_key_vec)?,
         inbox_key: slice_to_array(&inbox_key_vec)?,
         xwing_seed: slice_to_array(&xwing_seed_vec)?,
+        push_key: slice_to_array(&push_key_vec)?,
         retired_data_keys: Vec::new(),
     })
 }
@@ -1094,6 +1098,70 @@ pub fn seal_record(
         write_salt,
         ciphertext,
     })
+}
+
+/// The most a sealed push payload may hold, before it is written as base64url.
+const PUSH_PAYLOAD_LIMIT: usize = 2048;
+const PUSH_VERSION: u8 = 1;
+const PUSH_NOTICE_KIND: &str = "notice";
+pub const PUSH_TITLE_CHARS: usize = 64;
+pub const PUSH_BODY_CHARS: usize = 240;
+
+/// An alert for a phone, before it is sealed.
+pub struct PushNotice<'a> {
+    /// `keep-awake` or `meeting`.
+    pub type_name: &'a str,
+    pub title: &'a str,
+    pub body: &'a str,
+    /// The record of the same alert in the `notices` collection.
+    pub notice: Option<[u8; ID_SIZE]>,
+    /// In seconds since 1970, at most a day ahead.
+    pub expires: u64,
+}
+
+/// Seals an alert for one phone (docs/SYNC-PROTOCOL.md, "A notice sent to a phone"). The title and body are
+/// cut to their limits and the body is cut further, between characters, until the payload fits.
+pub fn seal_push_notice(
+    notice: &PushNotice<'_>,
+    account_id: &[u8; ID_SIZE],
+    device_id: &[u8; ID_SIZE],
+    push_key: &[u8; KEY_SIZE],
+) -> Result<Vec<u8>, CryptoError> {
+    let message_id = random_bytes::<ID_SIZE>();
+    let salt = random_bytes::<KEY_SIZE>();
+    let title: String = notice.title.chars().take(PUSH_TITLE_CHARS).collect();
+    let mut body: String = notice.body.chars().take(PUSH_BODY_CHARS).collect();
+    let budget = PUSH_PAYLOAD_LIMIT - (1 + KEY_SIZE + TAG_SIZE);
+    let encoded = loop {
+        let mut fields = serde_json::Map::new();
+        fields.insert("id".to_string(), URL_SAFE_NO_PAD.encode(message_id).into());
+        fields.insert("kind".to_string(), PUSH_NOTICE_KIND.into());
+        fields.insert("type".to_string(), notice.type_name.into());
+        fields.insert("title".to_string(), title.clone().into());
+        fields.insert("body".to_string(), body.clone().into());
+        if let Some(record) = notice.notice {
+            fields.insert("notice".to_string(), URL_SAFE_NO_PAD.encode(record).into());
+        }
+        fields.insert("expires".to_string(), notice.expires.into());
+        let json = serde_json::to_vec(&serde_json::Value::Object(fields)).map_err(|_| CryptoError::InvalidLength)?;
+        if json.len() <= budget {
+            break json;
+        }
+        if body.pop().is_none() {
+            return Err(CryptoError::InvalidLength);
+        }
+    };
+    let info = frame(&[b"yank-sync/1/push", device_id]);
+    let okm = hkdf_derive(&salt, push_key, &info, RECORD_OKM_LEN)?;
+    let key: [u8; KEY_SIZE] = slice_to_array(&okm[..KEY_SIZE])?;
+    let nonce: [u8; NONCE_SIZE] = slice_to_array(&okm[KEY_SIZE..RECORD_OKM_LEN])?;
+    let aad = frame(&[b"yank-sync/1/push-aad", account_id, device_id, &salt]);
+    let sealed = aes_gcm_seal(&key, &nonce, &encoded, &aad)?;
+    let mut payload = Vec::with_capacity(1 + KEY_SIZE + sealed.len());
+    payload.push(PUSH_VERSION);
+    payload.extend_from_slice(&salt);
+    payload.extend_from_slice(&sealed);
+    Ok(payload)
 }
 
 /// Opens a record with the newest data key that fits, so records written before a key change still open.

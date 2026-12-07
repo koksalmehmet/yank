@@ -3,9 +3,11 @@
 
 pub mod client;
 pub mod crypto;
+pub mod fields;
 pub mod key_chain;
 pub mod links;
 pub mod models;
+pub mod notices;
 pub mod pairing;
 pub mod reseal;
 pub mod rotation;
@@ -13,18 +15,19 @@ pub mod secret_store;
 
 use crate::config::RetentionDays;
 use crate::storage::{
-    ClipItem, ClipKind, SavedKind, SnippetItem, Storage, SyncRetryRecord,
+    ClipItem, ClipKind, DirtyNotice, SavedKind, SnippetItem, Storage, SyncRetryRecord,
     snippet_differs_from_remote,
 };
+use crate::sync::notices::NoticeEntry;
 use crate::sync::client::{SyncApiError, SyncClient};
 use crate::sync::crypto::{
     AccountKeys, CryptoError, FIXED_RECORD_ID, FIXED_RECORD_ID_HEX, FileDescriptor, ID_SIZE,
-    InboxPlaintext, KEY_SIZE, OpenedPairingRequest, PROTOCOL_VERSION, PairingOffer,
+    InboxPlaintext, KEY_SIZE, OpenedPairingRequest, PROTOCOL_VERSION, PairingOffer, PushNotice,
     PairingRequestState, SealedRecord, SharePayload, create_pairing_offer, create_pairing_request,
     create_pairing_response, decode_recovery_key, derive_account_keys, encode_recovery_key,
     inbox_attachment_id, is_pairing2, open_file, open_inbox_item, open_pairing_request_for_offer,
     open_pairing_response, open_record_for_account, open_recovery_blob, pairing_code_capability,
-    recovery_keys, seal_file, seal_record, seal_share, sealed_file_size, sha256,
+    recovery_keys, seal_file, seal_push_notice, seal_record, seal_share, sealed_file_size, sha256,
 };
 use crate::sync::models::{
     AccountMarker, ClipAnnotationClocks, ClipSourceWire, ClipWire, DeviceField, DeviceRecordWire,
@@ -51,6 +54,8 @@ const PUBLISHED_HISTORY_LIMIT: i64 = 1000;
 const KNOWN_HISTORY_LIMITS: [i64; 3] = [100, 500, 1000];
 const MINUTES_PER_DAY: i64 = 24 * 60;
 const SETTINGS_COLLECTION: &str = "settings";
+const NOTICES_COLLECTION: &str = "notices";
+const IOS_PLATFORM: &str = "iOS";
 const SETTINGS_KNOWN_KEYS: [&str; 4] = ["historyLimit", "retentionMinutes", "retentionDays", "updatedAt"];
 const DEVICE_NAME_MAX_BYTES: usize = 64;
 const SECONDS_PER_DAY: i64 = 24 * 60 * 60;
@@ -110,6 +115,13 @@ impl fmt::Display for SyncError {
 }
 
 impl std::error::Error for SyncError {}
+
+impl SyncError {
+    /// The server refused a write because the account is full.
+    pub fn is_out_of_space(&self) -> bool {
+        matches!(self, Self::Api(err) if err.is_out_of_space())
+    }
+}
 
 impl From<CryptoError> for SyncError {
     fn from(value: CryptoError) -> Self {
@@ -181,6 +193,8 @@ pub struct SyncPullOutcome {
     pub retention: Option<RemoteRetention>,
     pub snippets: Vec<SnippetItem>,
     pub devices: Vec<SyncedDevice>,
+    /// Notices from the server with the position of each record.
+    pub notices: Vec<(NoticeEntry, u64)>,
     pub failed_retries: Vec<SyncRetryRecord>,
     pub inbox_arrivals: usize,
     pub inbox_needs_device: usize,
@@ -666,11 +680,9 @@ impl SyncSession {
         Ok(())
     }
 
-    /// Polls the `devices` collection until another device publishes a verified record carrying `request_hash`.
-    pub async fn poll_pairing_device_joined(
-        &self,
-        request_hash: &[u8; KEY_SIZE],
-    ) -> Result<Option<SyncedDevice>, SyncError> {
+    /// Every record of the `devices` collection, oldest page first.
+    async fn fetch_device_records(&self) -> Result<Vec<RemoteRecord>, SyncError> {
+        let mut records = Vec::new();
         let mut cursor = DEVICES_CURSOR_START.to_string();
         loop {
             let page = self
@@ -694,22 +706,77 @@ impl SyncSession {
                 if entry.collection != "devices" {
                     continue;
                 }
-                let rec = self
-                    .client
-                    .get_record(&self.keys, "devices", &entry.id)
-                    .await?;
-                if let DecodeResult::Ready(dev) = self.decode_device_record(&rec)
-                    && dev.id != self.device_id
-                    && dev.request_hash.as_ref() == Some(request_hash)
-                {
-                    return Ok(Some(dev));
-                }
+                records.push(
+                    self.client
+                        .get_record(&self.keys, "devices", &entry.id)
+                        .await?,
+                );
             }
             if reached_other || !page.more || page.next == cursor {
-                return Ok(None);
+                return Ok(records);
             }
             cursor = page.next;
         }
+    }
+
+    /// Polls the `devices` collection until another device publishes a verified record carrying `request_hash`.
+    pub async fn poll_pairing_device_joined(
+        &self,
+        request_hash: &[u8; KEY_SIZE],
+    ) -> Result<Option<SyncedDevice>, SyncError> {
+        for rec in self.fetch_device_records().await? {
+            if let DecodeResult::Ready(dev) = self.decode_device_record(&rec)
+                && dev.id != self.device_id
+                && dev.request_hash.as_ref() == Some(request_hash)
+            {
+                return Ok(Some(dev));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Sends an alert to every iPhone and iPad of the account, sealed for each. Returns how many were reached; a
+    /// phone that could not be reached does not stop the others.
+    pub async fn push_notice_to_phones(
+        &self,
+        type_name: &str,
+        title: &str,
+        body: &str,
+        notice_id_hex: Option<&str>,
+        expires_secs: u64,
+    ) -> Result<usize, SyncError> {
+        let notice = match notice_id_hex {
+            Some(id) => Some(decode_hex_id(id)?),
+            None => None,
+        };
+        let alert = PushNotice {
+            type_name,
+            title,
+            body,
+            notice,
+            expires: expires_secs,
+        };
+        let mut reached = 0usize;
+        for rec in self.fetch_device_records().await? {
+            let Some(wire) = self.decode_device_wire(&rec) else {
+                continue;
+            };
+            let (Some(handle), true) = (wire.push_handle.value.as_deref(), wire.platform.value == IOS_PLATFORM)
+            else {
+                continue;
+            };
+            let device_id = decode_hex_id(&rec.id)?;
+            if device_id == self.device_id {
+                continue;
+            }
+            let payload = seal_push_notice(&alert, &self.keys.account_id, &device_id, &self.keys.push_key)?;
+            match self.client.push_notice(&self.keys, handle, &payload).await {
+                Ok(()) => reached += 1,
+                Err(err) if err.is_fatal_sync() => return Err(SyncError::Api(err)),
+                Err(err) => eprintln!("yank: could not alert a phone: {err}"),
+            }
+        }
+        Ok(reached)
     }
 
     pub async fn verify_account_marker(&self) -> Result<(), SyncError> {
@@ -1625,6 +1692,7 @@ impl SyncSession {
         let mut clips = Vec::new();
         let mut snippets = Vec::new();
         let mut devices = Vec::new();
+        let mut notices = Vec::new();
         let mut failed_retries = Vec::new();
         let mut retention: Option<RemoteRetention> = None;
 
@@ -1669,6 +1737,11 @@ impl SyncSession {
                         });
                     }
                 },
+                NOTICES_COLLECTION => match self.decode_notice_record(rec) {
+                    Ok(entry) => notices.push((entry, rec.position)),
+                    // A notice is short-lived and never changes, so one that cannot be read is skipped.
+                    Err(reason) => eprintln!("yank: notice {} skipped: {reason}", rec.id),
+                },
                 _ => {}
             }
         }
@@ -1678,6 +1751,7 @@ impl SyncSession {
             retention,
             snippets,
             devices,
+            notices,
             failed_retries,
             inbox_arrivals,
             inbox_needs_device,
@@ -1988,6 +2062,92 @@ impl SyncSession {
         DecodeResult::Ready(item)
     }
 
+    /// Opens a record and returns its envelope. For the collections whose items are plain JSON.
+    fn open_envelope(&self, rec: &RemoteRecord) -> Result<RecordEnvelope, String> {
+        let id_bytes = decode_hex_id(&rec.id).map_err(|err| format!("invalid record id: {err}"))?;
+        let salt = decode_fixed_b64::<KEY_SIZE>(&rec.salt).map_err(|err| format!("invalid record salt: {err}"))?;
+        let ciphertext = URL_SAFE_NO_PAD
+            .decode(&rec.ciphertext)
+            .map_err(|err| format!("invalid ciphertext encoding: {err}"))?;
+        let plain = open_record_for_account(&salt, &ciphertext, &self.keys, &rec.collection, &id_bytes)
+            .map_err(|err| format!("decrypt failed: {err}"))?;
+        let envelope = serde_json::from_slice::<RecordEnvelope>(&plain)
+            .map_err(|err| format!("invalid envelope JSON: {err}"))?;
+        if envelope.v != PROTOCOL_VERSION {
+            return Err("unknown record version".to_string());
+        }
+        Ok(envelope)
+    }
+
+    fn decode_notice_record(&self, rec: &RemoteRecord) -> Result<NoticeEntry, String> {
+        let envelope = self.open_envelope(rec)?;
+        NoticeEntry::from_item(&rec.id, &envelope.item)
+    }
+
+    /// Writes a notice. A notice never changes, so a record that is already on the server is left as it is,
+    /// except that a deletion replaces the live copy.
+    pub async fn upload_notice(&self, dirty: &DirtyNotice, db_path: &Path) -> Result<u64, SyncError> {
+        let id_bytes = decode_hex_id(dirty.entry.id())?;
+        let scope = self.account_scope();
+        let envelope = RecordEnvelope {
+            v: PROTOCOL_VERSION,
+            files: BTreeMap::new(),
+            item: dirty.entry.to_item(),
+        };
+        let json = serde_json::to_vec(&envelope).map_err(|err| SyncError::Serialization(err.to_string()))?;
+        let sealed = seal_record(
+            &json,
+            &self.keys.account_id,
+            &self.keys.data_key,
+            NOTICES_COLLECTION,
+            &id_bytes,
+        )?;
+        if (sealed.ciphertext.len() as u64) > self.server_info.max_record_bytes {
+            return Err(SyncError::RecordTooLarge);
+        }
+        match self
+            .client
+            .put_record(
+                &self.keys,
+                NOTICES_COLLECTION,
+                dirty.entry.id(),
+                &sealed.write_salt,
+                sealed.ciphertext,
+                dirty.remote_position,
+            )
+            .await
+        {
+            Ok(position) => {
+                match Storage::open(db_path) {
+                    Ok(store) => {
+                        if let Err(err) = store.mark_notice_synced(&dirty.entry, position, &scope) {
+                            eprintln!("yank: could not mark a notice as sent: {err}");
+                        }
+                    }
+                    Err(err) => eprintln!("yank: could not open the database to mark a notice as sent: {err}"),
+                }
+                Ok(position)
+            }
+            Err(SyncApiError::Status {
+                status: 412,
+                conflict_record: Some(current),
+                ..
+            }) => {
+                // The server holds a copy already. Merging it here marks the notice for another write only when
+                // ours (a deletion) wins over what the server holds.
+                let remote = self
+                    .decode_notice_record(&current)
+                    .map_err(SyncError::Serialization)?;
+                let mut store = Storage::open(db_path).map_err(|err| SyncError::Serialization(err.to_string()))?;
+                store
+                    .apply_pull_batch(&scope, &[], &[], &[], &[(remote, current.position)], &[], &[], None)
+                    .map_err(|err| SyncError::Serialization(err.to_string()))?;
+                Ok(current.position)
+            }
+            Err(err) => Err(SyncError::Api(err)),
+        }
+    }
+
     fn decode_snippet_record(&self, rec: &RemoteRecord) -> DecodeResult<SnippetItem> {
         let id_bytes = match decode_hex_id(&rec.id) {
             Ok(id) => id,
@@ -2129,26 +2289,34 @@ impl SyncSession {
         })
     }
 
-    /// Publishes the "Keep clips for" choice when it was made here after the record the server holds.
+    /// Publishes the "Keep clips for" choice when it was made here after the record the server holds, and the
+    /// synced settings that changed here after it. The rest of the record stays as the server holds it.
     pub async fn upload_settings(&self, db_path: &Path) -> Result<bool, SyncError> {
         let scope = self.account_scope();
         let open = || Storage::open(db_path).map_err(|err| SyncError::Serialization(err.to_string()));
         let (days, chosen_at) = open()?.keep_for_state();
-        let Some(days) = days.filter(|_| chosen_at > 0) else {
-            return Ok(false);
-        };
+        let chosen_days = days.filter(|_| chosen_at > 0);
         let mut ignore_stored_position = false;
 
         for _ in 0..CONFLICT_RETRIES {
-            let remote = open()?.remote_keep_for(&scope);
+            let (local_fields, remote) = {
+                let store = open()?;
+                (store.synced_fields(), store.remote_keep_for(&scope))
+            };
             let remote_item = remote
                 .as_ref()
-                .and_then(|(json, _)| serde_json::from_str::<serde_json::Value>(json).ok());
+                .and_then(|(json, _)| serde_json::from_str::<serde_json::Value>(json).ok())
+                .and_then(|item| match item {
+                    serde_json::Value::Object(object) => Some(object),
+                    _ => None,
+                });
             let remote_stamp = remote_item
                 .as_ref()
                 .and_then(|item| item.get("updatedAt"))
                 .and_then(serde_json::Value::as_i64);
-            if remote_stamp.is_some_and(|stamp| stamp >= chosen_at) {
+            let retention_days = chosen_days.filter(|_| remote_stamp.is_none_or(|stamp| stamp < chosen_at));
+            let changed_fields = local_fields.newer_than(remote_item.as_ref());
+            if retention_days.is_none() && changed_fields.is_empty() {
                 return Ok(false);
             }
             let base_position = remote
@@ -2156,22 +2324,41 @@ impl SyncSession {
                 .map(|(_, position)| *position)
                 .filter(|position| *position > 0 && !ignore_stored_position);
 
-            let wire = SettingsWire {
-                history_limit: PUBLISHED_HISTORY_LIMIT,
-                retention_minutes: Some(i64::from(days) * MINUTES_PER_DAY),
-                retention_days: Some(i64::from(days)),
-                updated_at: chosen_at,
-            };
-            let mut item_val = serde_json::to_value(&wire)
-                .map_err(|err| SyncError::Serialization(err.to_string()))?;
-            if let Some(serde_json::Value::Object(previous)) = &remote_item {
-                let extras: serde_json::Map<String, serde_json::Value> = previous
+            let mut item: serde_json::Map<String, serde_json::Value> = match retention_days {
+                Some(days) => {
+                    let wire = SettingsWire {
+                        history_limit: PUBLISHED_HISTORY_LIMIT,
+                        retention_minutes: Some(i64::from(days) * MINUTES_PER_DAY),
+                        retention_days: Some(i64::from(days)),
+                        updated_at: chosen_at,
+                    };
+                    match serde_json::to_value(&wire)
+                        .map_err(|err| SyncError::Serialization(err.to_string()))?
+                    {
+                        serde_json::Value::Object(object) => object,
+                        _ => serde_json::Map::new(),
+                    }
+                }
+                None => remote_item
                     .iter()
-                    .filter(|(key, _)| !SETTINGS_KNOWN_KEYS.contains(&key.as_str()))
+                    .flatten()
+                    .filter(|(key, _)| SETTINGS_KNOWN_KEYS.contains(&key.as_str()))
                     .map(|(key, value)| (key.clone(), value.clone()))
-                    .collect();
-                merge_json_extras(&mut item_val, &extras);
+                    .collect(),
+            };
+            // A device that never chose the retention publishes one that no reader acts on.
+            item.entry("historyLimit")
+                .or_insert_with(|| serde_json::Value::from(PUBLISHED_HISTORY_LIMIT));
+            item.entry("updatedAt").or_insert_with(|| serde_json::Value::from(0));
+            for (key, value) in remote_item.iter().flatten() {
+                if !SETTINGS_KNOWN_KEYS.contains(&key.as_str()) {
+                    item.insert(key.clone(), value.clone());
+                }
             }
+            for (key, field) in changed_fields {
+                item.insert(key.clone(), field.to_value());
+            }
+            let item_val = serde_json::Value::Object(item);
             let item_json = serde_json::to_string(&item_val)
                 .map_err(|err| SyncError::Serialization(err.to_string()))?;
             let envelope = RecordEnvelope {

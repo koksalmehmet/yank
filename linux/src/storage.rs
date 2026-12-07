@@ -3,11 +3,17 @@
 
 use crate::config::{ensure_private_dir, set_private_file_permissions};
 use crate::sync::crypto::{FileDescriptor, ID_SIZE, random_bytes};
+use crate::sync::notices::NoticeEntry;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::collections::{BTreeMap, HashSet};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+mod notices_store;
+mod synced_fields;
+
+pub use notices_store::DirtyNotice;
 
 const MERGE_BUMP_MS: i64 = 10;
 const SQLITE_BUSY_TIMEOUT_MS: i64 = 5000;
@@ -902,7 +908,9 @@ impl Storage {
                 request_hash_hex TEXT NOT NULL,
                 response_b64 TEXT NOT NULL
             );
+            {notices_schema}
             ",
+            notices_schema = notices_store::SCHEMA,
         ))?;
 
         migrate_schema(&conn)?;
@@ -1506,7 +1514,7 @@ impl Storage {
             self.set_sync_state("keepfor:days", &days.to_string())?;
             self.set_sync_state("keepfor:chosen_at", &updated_at.to_string())?;
         }
-        Ok(())
+        self.merge_remote_fields(json)
     }
 
     fn sync_state_value(&self, key: &str) -> Option<String> {
@@ -1699,6 +1707,7 @@ impl Storage {
         clips: &[ClipItem],
         snippets: &[SnippetItem],
         devices: &[(String, String, String, u64)],
+        notices: &[(NoticeEntry, u64)],
         failed_retries: &[SyncRetryRecord],
         resolved_retries: &[(String, String)],
         next_bookmark: Option<u64>,
@@ -1751,6 +1760,8 @@ impl Storage {
                 params![id_hex, name, platform, *changed_at as i64, scope],
             )?;
         }
+
+        notices_store::apply_remote_notices(&tx, scope, notices)?;
 
         for retry in failed_retries {
             tx.execute(

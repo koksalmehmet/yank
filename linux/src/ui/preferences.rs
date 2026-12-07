@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
+use crate::agent_cli::AgentCli;
 use crate::app::{
     AddDeviceProgress, AppContext, JoinStep, ListedDevice, PairingApproval, RecoverySummary, SyncNotice,
     SyncPersistence,
@@ -9,6 +10,7 @@ use crate::commands::{COMMAND_CATALOGUE, CommandId, PreferencesPageId};
 use crate::config::{PANEL_COMMAND, RetentionDays};
 use crate::storage::now_millis;
 use crate::sync::crypto::{PairingHello, PairingOffer};
+use crate::sync::fields::{AUTO_CLEAR_SECONDS, CLEAN_LINKS};
 use crate::sync::links::{SyncLink, pairing_link, parse_link, parse_recovery_note, recovery_note};
 use crate::sync::models::InboxToken;
 use crate::sync::{EmailKeys, now_unix_seconds};
@@ -25,6 +27,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
+const SAVE_SETTING_FAILED: &str = "Could not save the setting";
+/// What "Empty the clipboard after" offers, in seconds. Zero is off.
+const AUTO_CLEAR_CHOICES: [u32; 5] = [0, 30, 60, 300, 3_600];
 const SETTINGS_WIDTH: i32 = 740;
 const SETTINGS_HEIGHT: i32 = 520;
 const WAITING_FOR_DEVICE: &str = "Waiting for the other device";
@@ -189,8 +194,105 @@ fn build_general_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
     }
     startup_group.add(&tray_row);
     page.add(&startup_group);
+    page.add(&build_keep_awake_group(ctx));
+    page.add(&build_agent_group(ctx, dialog));
 
     page
+}
+
+/// The agent Yank may ask for answers. Yank runs the person's own command and stores no key for it.
+fn build_agent_group(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder().title("AI").build();
+    let choices: [Option<AgentCli>; 3] = [None, Some(AgentCli::ClaudeCode), Some(AgentCli::Codex)];
+    let labels: Vec<&str> = choices.iter().map(|choice| choice.map_or("Off", AgentCli::title)).collect();
+    let current = AgentCli::from_program(&ctx.settings.borrow().ai_agent);
+    let row = adw::ComboRow::builder()
+        .title("Ask your own agent")
+        .model(&gtk4::StringList::new(&labels))
+        .selected(choices.iter().position(|choice| *choice == current).unwrap_or(0) as u32)
+        .build();
+    let settled = Rc::new(Cell::new(row.selected()));
+    let reverting = Rc::new(Cell::new(false));
+    {
+        let ctx_c = ctx.clone();
+        let dlg = dialog.clone();
+        row.connect_selected_notify(move |row| {
+            if reverting.get() {
+                return;
+            }
+            let Some(choice) = choices.get(row.selected() as usize).copied() else {
+                return;
+            };
+            let (row, settled, reverting, dlg, ctx_c) =
+                (row.clone(), settled.clone(), reverting.clone(), dlg.clone(), ctx_c.clone());
+            glib::spawn_future_local(async move {
+                if ctx_c.choose_agent(choice).await {
+                    settled.set(row.selected());
+                    return;
+                }
+                if let Some(agent) = choice {
+                    dlg.add_toast(adw::Toast::new(&format!("{} was not found on this computer", agent.title())));
+                }
+                reverting.set(true);
+                row.set_selected(settled.get());
+                reverting.set(false);
+            });
+        });
+    }
+    group.add(&row);
+    group
+}
+
+/// The choices for "Keep awake for agents", which is started from the panel.
+fn build_keep_awake_group(ctx: &AppContext) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder().title("Keep awake").build();
+
+    let lid_row = adw::SwitchRow::builder()
+        .title("Keep working with the lid closed, on power")
+        .active(ctx.settings.borrow().keep_awake_lid_closed)
+        .build();
+    {
+        let ctx_s = ctx.clone();
+        lid_row.connect_active_notify(move |row| {
+            ctx_s.update_settings(|s| s.keep_awake_lid_closed = row.is_active());
+        });
+    }
+    group.add(&lid_row);
+
+    let phone_row = adw::SwitchRow::builder()
+        .title("Tell my iPhone when it ends or stalls")
+        .active(ctx.settings.borrow().keep_awake_tell_phone)
+        .build();
+    {
+        let ctx_s = ctx.clone();
+        phone_row.connect_active_notify(move |row| {
+            ctx_s.update_settings(|s| s.keep_awake_tell_phone = row.is_active());
+        });
+    }
+    group.add(&phone_row);
+
+    let programs_row = adw::EntryRow::builder()
+        .title("Also watch for")
+        .text(ctx.settings.borrow().keep_awake_programs.join(", "))
+        .show_apply_button(true)
+        .build();
+    {
+        let ctx_s = ctx.clone();
+        programs_row.connect_apply(move |row| {
+            let programs = program_names(row.text().as_str());
+            ctx_s.update_settings(|s| s.keep_awake_programs = programs);
+        });
+    }
+    group.add(&programs_row);
+    group
+}
+
+/// Program file names from what the person typed, separated by commas or spaces.
+fn program_names(text: &str) -> Vec<String> {
+    text.split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|name| !name.is_empty() && !name.contains('/'))
+        .map(str::to_string)
+        .collect()
 }
 
 fn build_history_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::PreferencesPage {
@@ -355,8 +457,68 @@ fn build_history_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
     }
     group.add(&clear_row);
     page.add(&group);
+    page.add(&build_clipboard_group(ctx, dialog));
 
     page
+}
+
+fn auto_clear_label(seconds: u32) -> String {
+    match seconds {
+        0 => "Never".to_string(),
+        60 => "1 minute".to_string(),
+        3_600 => "1 hour".to_string(),
+        s if s % 60 == 0 => format!("{} minutes", s / 60),
+        s => format!("{s} seconds"),
+    }
+}
+
+fn build_clipboard_group(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::new();
+
+    // A time chosen on another device that this list lacks stays in the list, so it shows as chosen.
+    let current = ctx.storage.borrow().synced_fields().auto_clear_seconds().unwrap_or(0);
+    let mut choices = AUTO_CLEAR_CHOICES.to_vec();
+    if !choices.contains(&current) {
+        choices.push(current);
+        choices.sort_unstable();
+    }
+    let labels: Vec<String> = choices.iter().map(|seconds| auto_clear_label(*seconds)).collect();
+    let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let selected = choices.iter().position(|seconds| *seconds == current).unwrap_or(0);
+    let clear_row = adw::ComboRow::builder()
+        .title("Empty the clipboard after")
+        .model(&gtk4::StringList::new(&label_refs))
+        .selected(selected as u32)
+        .build();
+    {
+        let ctx_c = ctx.clone();
+        let dlg = dialog.clone();
+        clear_row.connect_selected_notify(move |row| {
+            let Some(seconds) = choices.get(row.selected() as usize) else {
+                return;
+            };
+            if !ctx_c.set_synced_field(AUTO_CLEAR_SECONDS, serde_json::Value::from(*seconds)) {
+                dlg.add_toast(adw::Toast::new(SAVE_SETTING_FAILED));
+            }
+        });
+    }
+    group.add(&clear_row);
+
+    let clean_row = adw::SwitchRow::builder()
+        .title("Clean links when copied")
+        .active(ctx.storage.borrow().synced_fields().clean_links())
+        .build();
+    {
+        let ctx_c = ctx.clone();
+        let dlg = dialog.clone();
+        clean_row.connect_active_notify(move |row| {
+            if !ctx_c.set_synced_field(CLEAN_LINKS, serde_json::Value::from(row.is_active())) {
+                dlg.add_toast(adw::Toast::new(SAVE_SETTING_FAILED));
+            }
+        });
+    }
+    group.add(&clean_row);
+    group
 }
 
 fn build_commands_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::PreferencesPage {
@@ -364,7 +526,9 @@ fn build_commands_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw
     let group = adw::PreferencesGroup::new();
     for spec in COMMAND_CATALOGUE
         .iter()
-        .filter(|spec| !COMMANDS_WITH_OWN_CONTROL.contains(&spec.id))
+        .filter(|spec| spec.id.is_available(&ctx.settings.borrow())
+                && !spec.id.acts_on_front_window()
+                && !COMMANDS_WITH_OWN_CONTROL.contains(&spec.id))
     {
         let row = adw::ActionRow::builder().title(spec.title).build();
         let run = gtk4::Button::with_label("Run");
