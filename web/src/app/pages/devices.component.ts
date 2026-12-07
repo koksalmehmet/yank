@@ -28,6 +28,7 @@ import { composeSendKey } from '../services/send-key';
 import { SyncApiService } from '../services/sync-api.service';
 
 const millisPerSecond = 1000;
+const secondsPerDay = 24 * 60 * 60;
 const tokenKinds: readonly InboxTokenKind[] = ['webhook', 'agent', 'email'];
 const inboxSendGuideUrl = 'https://github.com/koksalmehmet/yank/blob/main/server/README.md#send-to-the-inbox';
 const EMAIL_TOKEN_LABEL = 'Email bearer token (YANK_EMAIL_TOKEN)';
@@ -614,13 +615,11 @@ export class DevicesComponent implements OnInit {
   }
 
   deviceMeta(item: DeviceEntry): string {
-    if (item.current) {
-      return 'Last used just now';
+    const seen = item.lastUsedAt > 0 ? item.lastUsedAt : item.createdAt;
+    if (item.current || Math.floor(Date.now() / millisPerSecond) - seen <= secondsPerDay) {
+      return 'Up to date';
     }
-    if (item.lastUsedAt > 0) {
-      return `Last used ${formatRelativeUsed(item.lastUsedAt)}`;
-    }
-    return `Added ${formatShortDate(item.createdAt)}`;
+    return `Can’t reach it since ${formatShortDate(seen)}`;
   }
 
   deviceErrorFor(deviceId: string): string | null {
