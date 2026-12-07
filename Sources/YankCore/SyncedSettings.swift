@@ -110,6 +110,13 @@ public protocol SyncedSettingsStore: AnyObject {
     /// Adopt a strictly newer remote value. `SyncedHistoryLimit.adopt` exists so every
     /// implementation keeps the remote stamp verbatim rather than stamping the write time.
     func applySyncedSettings(_ settings: SyncedSettings)
+
+    /// The settings that sync as fields of their own. A store without any returns none.
+    var syncedFields: SyncedSettingFields { get }
+
+    /// Adopts the fields the sync settled on, replacing the local ones. A key that is absent is back at its
+    /// default, and a key that is present keeps the change time it came with.
+    func applySyncedFields(_ fields: SyncedSettingFields)
 }
 
 /// Notifications for synced settings.

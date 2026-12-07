@@ -10,6 +10,22 @@ public struct SyncPushClip: Sendable, Equatable {
     public let expires: UInt64
 }
 
+/// What an alert is about. The wire names are the ones in `docs/SYNC-PROTOCOL.md`, Appendix C.
+public enum SyncNoticeType: String, Codable, Sendable {
+    case keepAwake = "keep-awake"
+    case meeting
+}
+
+public struct SyncPushNotice: Sendable, Equatable {
+    public let id: Data
+    public let type: SyncNoticeType
+    public let title: String
+    public let body: String
+    /// The id of the matching record in the `notices` collection, when there is one.
+    public let notice: Data?
+    public let expires: UInt64
+}
+
 private struct PushJSON: Codable {
     let id: String
     let clip: String
@@ -17,8 +33,22 @@ private struct PushJSON: Codable {
     let expires: UInt64
 }
 
+private struct NoticeJSON: Codable {
+    static let kind = "notice"
+
+    let id: String
+    let kind: String
+    let type: SyncNoticeType
+    let title: String
+    var body: String
+    let notice: String?
+    let expires: UInt64
+}
+
 public extension YankSync {
     static let pushPayloadLimit = 2048
+    static let noticeTitleLimit = 64
+    static let noticeBodyLimit = 240
 
     func sealPushClip(_ text: String, clipID: Data, expires: UInt64, now: UInt64,
                       accountID: Data, deviceID: Data, pushKey: Data) throws(SyncError) -> Data {
@@ -29,14 +59,7 @@ public extension YankSync {
 
     func openPushClip(_ payload: Data, now: UInt64, accountID: Data, deviceID: Data,
                       pushKey: Data) throws(SyncError) -> SyncPushClip {
-        guard payload.count <= Self.pushPayloadLimit else { throw .payloadTooLarge }
-        try Wire.checkVersion(payload)
-        guard payload.count >= Self.pushOverhead else { throw .invalidPayload }
-        let salt = Data(payload.dropFirst().prefix(Wire.keySize))
-        let material = try sealingMaterial(key: pushKey, salt: salt, info: pushInfo(deviceID: deviceID))
-        let aad = try pushAAD(accountID: accountID, deviceID: deviceID, salt: salt)
-        let bytes = try crypto.gcmOpen(key: material.key, nonce: material.nonce,
-                                       ciphertext: Data(payload.dropFirst(1 + Wire.keySize)), aad: aad)
+        let bytes = try openPushBytes(payload, accountID: accountID, deviceID: deviceID, pushKey: pushKey)
         let json: PushJSON
         do {
             json = try JSONDecoder().decode(PushJSON.self, from: bytes)
@@ -47,6 +70,37 @@ public extension YankSync {
               let clipID = Wire.readBase64URL(json.clip, count: Wire.idSize) else { throw .invalidPayload }
         try checkPushExpiry(json.expires, now: now)
         return SyncPushClip(id: id, clipID: clipID, text: json.text, expires: json.expires)
+    }
+
+    /// Seals an alert for a phone. The title and body are cut to their limits, and the body is cut further,
+    /// between characters, until the payload fits.
+    func sealPushNotice(type: SyncNoticeType, title: String, body: String, notice: Data?, expires: UInt64,
+                        now: UInt64, accountID: Data, deviceID: Data, pushKey: Data) throws(SyncError) -> Data {
+        try sealPushNotice(type: type, title: title, body: body, notice: notice, expires: expires, now: now,
+                           accountID: accountID, deviceID: deviceID, pushKey: pushKey,
+                           id: crypto.randomBytes(count: Wire.idSize), salt: crypto.randomBytes(count: Wire.keySize))
+    }
+
+    func openPushNotice(_ payload: Data, now: UInt64, accountID: Data, deviceID: Data,
+                        pushKey: Data) throws(SyncError) -> SyncPushNotice {
+        let bytes = try openPushBytes(payload, accountID: accountID, deviceID: deviceID, pushKey: pushKey)
+        let json: NoticeJSON
+        do {
+            json = try JSONDecoder().decode(NoticeJSON.self, from: bytes)
+        } catch {
+            throw .invalidPayload
+        }
+        guard json.kind == NoticeJSON.kind, json.title.count <= Self.noticeTitleLimit,
+              json.body.count <= Self.noticeBodyLimit,
+              let id = Wire.readBase64URL(json.id, count: Wire.idSize) else { throw .invalidPayload }
+        var notice: Data?
+        if let encoded = json.notice {
+            guard let record = Wire.readBase64URL(encoded, count: Wire.idSize) else { throw .invalidPayload }
+            notice = record
+        }
+        try checkPushExpiry(json.expires, now: now)
+        return SyncPushNotice(id: id, type: json.type, title: json.title, body: json.body, notice: notice,
+                              expires: json.expires)
     }
 }
 
@@ -69,10 +123,53 @@ extension YankSync {
                       deviceID: Data, pushKey: Data, id: Data, salt: Data) throws(SyncError) -> Data {
         try checkPushExpiry(expires, now: now)
         let json = try pushJSON(text, clipID: clipID, expires: expires, id: id)
+        return try sealPushBytes(json, accountID: accountID, deviceID: deviceID, pushKey: pushKey, salt: salt)
+    }
+
+    func sealPushNotice(type: SyncNoticeType, title: String, body: String, notice: Data?, expires: UInt64,
+                        now: UInt64, accountID: Data, deviceID: Data, pushKey: Data, id: Data,
+                        salt: Data) throws(SyncError) -> Data {
+        try checkPushExpiry(expires, now: now)
+        guard id.count == Wire.idSize, notice == nil || notice?.count == Wire.idSize else { throw .invalidLength }
+        var json = NoticeJSON(id: Wire.base64URL(id), kind: NoticeJSON.kind, type: type,
+                              title: String(title.prefix(Self.noticeTitleLimit)),
+                              body: String(body.prefix(Self.noticeBodyLimit)),
+                              notice: notice.map(Wire.base64URL), expires: expires)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let budget = Self.pushPayloadLimit - Self.pushOverhead
+        var encoded: Data
+        do {
+            encoded = try encoder.encode(json)
+            while encoded.count > budget, !json.body.isEmpty {
+                json.body.removeLast()
+                encoded = try encoder.encode(json)
+            }
+        } catch {
+            throw .invalidPayload
+        }
+        guard encoded.count <= budget else { throw .payloadTooLarge }
+        return try sealPushBytes(encoded, accountID: accountID, deviceID: deviceID, pushKey: pushKey, salt: salt)
+    }
+
+    private func sealPushBytes(_ json: Data, accountID: Data, deviceID: Data, pushKey: Data,
+                               salt: Data) throws(SyncError) -> Data {
         let material = try sealingMaterial(key: pushKey, salt: salt, info: pushInfo(deviceID: deviceID))
         let aad = try pushAAD(accountID: accountID, deviceID: deviceID, salt: salt)
         return try Data([Wire.version]) + salt + crypto.gcmSeal(key: material.key, nonce: material.nonce,
                                                                plaintext: json, aad: aad)
+    }
+
+    fileprivate func openPushBytes(_ payload: Data, accountID: Data, deviceID: Data,
+                                   pushKey: Data) throws(SyncError) -> Data {
+        guard payload.count <= Self.pushPayloadLimit else { throw .payloadTooLarge }
+        try Wire.checkVersion(payload)
+        guard payload.count >= Self.pushOverhead else { throw .invalidPayload }
+        let salt = Data(payload.dropFirst().prefix(Wire.keySize))
+        let material = try sealingMaterial(key: pushKey, salt: salt, info: pushInfo(deviceID: deviceID))
+        let aad = try pushAAD(accountID: accountID, deviceID: deviceID, salt: salt)
+        return try crypto.gcmOpen(key: material.key, nonce: material.nonce,
+                                  ciphertext: Data(payload.dropFirst(1 + Wire.keySize)), aad: aad)
     }
 
     @_spi(SelfTest) public func pushJSON(_ text: String, clipID: Data, expires: UInt64, id: Data) throws(SyncError) -> Data {

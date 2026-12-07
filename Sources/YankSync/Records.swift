@@ -4,7 +4,7 @@
 import Foundation
 
 public enum RecordCollection: String, Sendable {
-    case clips, snippets, quicklinks, memory, settings, devices, libraries, account
+    case clips, snippets, quicklinks, saved, notices, memory, settings, devices, libraries, account
 }
 
 public struct SealedSyncRecord: Sendable {

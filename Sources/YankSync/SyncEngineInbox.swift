@@ -364,7 +364,7 @@ extension SyncEngine {
 
     fileprivate func recordWriteRefused(_ error: SyncHTTPError) -> Bool {
         switch error {
-        case .exists, .conflict, .badRequest, .tooLarge, .rateLimited,
+        case .exists, .conflict, .badRequest, .tooLarge, .quotaExceeded, .rateLimited,
              .unauthorized, .invalidGrant, .invalidDPoP, .dpopNonce,
              .oidcRequired, .accountUnknown,
              .notFound, .forbidden:

@@ -43,6 +43,20 @@ enum YankCommandID: String, Sendable {
     case listTimers
     case openFile
     case openURL
+    case save
+    case note
+    case dictate
+    case pasteLastDictation
+    case readAloud
+    case captureArea
+    case readQR
+    case restoreWindow
+    case keepAwakeForAgents
+    case handOffToAgent
+    case pasteSeveral
+    case cleanLink
+    case meeting
+    case digest
 }
 
 struct YankCommand: Sendable, Identifiable {
@@ -606,7 +620,7 @@ enum YankCommandCatalog {
             "Snap window",
             "macwindow",
             tool: .windows,
-            detail: "Snap the front app’s focused window. Place is leftHalf, rightHalf, topHalf, bottomHalf, topLeft, topRight, bottomLeft, bottomRight, maximize, center, nextDisplay, or a title such as Left Half.",
+            detail: "Snap the front app’s focused window. Place is leftHalf, rightHalf, topHalf, bottomHalf, topLeft, topRight, bottomLeft, bottomRight, leftThird, centerThird, rightThird, leftTwoThirds, rightTwoThirds, maximize, center, nextDisplay, or a title such as Left half.",
             inputs: [.placement: .init(.string)],
             effect: .changes
         ),
@@ -691,6 +705,118 @@ enum YankCommandCatalog {
             detail: "Open an http or https link in the default browser.",
             inputs: [.url: .init(.string)],
             effect: .sends
+        ),
+        .init(
+            .save,
+            "Save",
+            "bookmark",
+            keywords: ["save", "keep", "remember", "bookmark", "clip"],
+            tool: .launcher,
+            launcher: YankCommand.Row(provider: yankProvider, name: "save", kind: .yank)
+        ),
+        .init(
+            .note,
+            "New note",
+            "note.text",
+            keywords: ["note", "write", "jot", "memo", "scratchpad"],
+            tool: .launcher,
+            launcher: YankCommand.Row(provider: yankProvider, name: "note", kind: .yank)
+        ),
+        .init(
+            .dictate,
+            "Dictate",
+            "mic",
+            keywords: ["dictate", "speak", "voice", "speech", "talk", "transcribe"],
+            tool: .launcher,
+            launcher: YankCommand.Row(provider: yankProvider, name: "dictate", kind: .yank)
+        ),
+        .init(
+            .pasteLastDictation,
+            "Paste last dictation",
+            "text.insert",
+            keywords: ["dictation", "paste", "again", "last", "voice"],
+            tool: .launcher,
+            launcher: YankCommand.Row(provider: yankProvider, name: "pasteLastDictation", kind: .yank)
+        ),
+        .init(
+            .readAloud,
+            "Read aloud",
+            "speaker.wave.2",
+            keywords: ["read", "aloud", "speak", "listen", "voice"],
+            tool: .launcher,
+            launcher: YankCommand.Row(provider: yankProvider, name: "readAloud", kind: .yank)
+        ),
+        .init(
+            .captureArea,
+            "Capture area",
+            "viewfinder",
+            keywords: ["screenshot", "capture", "area", "region", "snip", "screen"],
+            tool: .launcher,
+            launcher: YankCommand.Row(provider: yankProvider, name: "captureArea", kind: .yank)
+        ),
+        .init(
+            .readQR,
+            "Read QR code",
+            "qrcode.viewfinder",
+            keywords: ["qr", "code", "scan", "barcode"],
+            tool: .launcher,
+            launcher: YankCommand.Row(provider: yankProvider, name: "readQR", kind: .yank)
+        ),
+        .init(
+            .restoreWindow,
+            "Restore window",
+            "arrow.uturn.backward",
+            keywords: ["restore", "window", "previous", "undo", "size", "layout"],
+            tool: .launcher,
+            launcher: YankCommand.Row(provider: yankProvider, name: "restoreWindow", kind: .yank)
+        ),
+        .init(
+            .keepAwakeForAgents,
+            "Keep awake for agents",
+            "cup.and.saucer.fill",
+            keywords: ["awake", "agent", "claude", "codex", "sleep", "caffeinate", "lid"],
+            tool: .launcher,
+            launcher: YankCommand.Row(provider: yankProvider, name: "keepAwakeForAgents", kind: .yank)
+        ),
+        .init(
+            .handOffToAgent,
+            "Hand off to agent",
+            "arrow.up.forward.app",
+            keywords: ["agent", "claude", "codex", "hand off", "send", "terminal"],
+            tool: .launcher,
+            launcher: YankCommand.Row(provider: yankProvider, name: "handOffToAgent", kind: .yank)
+        ),
+        .init(
+            .pasteSeveral,
+            "Paste several",
+            "doc.on.clipboard",
+            keywords: ["paste", "several", "multiple", "stack", "sequence", "clips"],
+            tool: .launcher,
+            launcher: YankCommand.Row(provider: yankProvider, name: "pasteSeveral", kind: .yank)
+        ),
+        .init(
+            .cleanLink,
+            "Clean link",
+            "link.badge.plus",
+            keywords: ["link", "clean", "tracking", "utm", "url"],
+            tool: .launcher,
+            launcher: YankCommand.Row(provider: yankProvider, name: "cleanLink", kind: .yank)
+        ),
+        .init(
+            .meeting,
+            "Meeting notes",
+            "person.wave.2",
+            keywords: ["meeting", "transcribe", "notes", "record", "call", "summary"],
+            tool: .launcher,
+            launcher: YankCommand.Row(provider: yankProvider, name: "meeting", kind: .yank)
+        ),
+        .init(
+            .digest,
+            "Daily digest",
+            "sun.max",
+            keywords: ["digest", "today", "morning", "summary", "overnight"],
+            tool: .launcher,
+            launcher: YankCommand.Row(provider: yankProvider, name: "digest", kind: .yank)
         ),
     ]
 

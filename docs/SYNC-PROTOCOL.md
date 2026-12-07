@@ -450,11 +450,11 @@ is valid for one second to 30 days. `POST /v1/accounts` accepts it in `Yank-Enro
 token, once: the same token for the same account answers again, so a lost answer can be repeated. A
 client reads the address, the token and the headers from the link, so a person types none of them.
 `GET /v1/info` adds `"web"` (the web client address, when set) and `"features"` (a list that includes
-`pairing-2`, `devices` and `enrol-invites`) so that a client can tell what this server does.
+`pairing-2`, `devices`, `enrol-invites` and `notice-push`) so that a client can tell what this server does.
 
 ## 6. Records
 
-A record is one clip, one snippet, one quicklink, one memory item or forget marker, the synced settings, or the list of device names.
+A record is one clip, one snippet, one quicklink, one Saved note, page, meeting or file, one notice, one memory item or forget marker, the synced settings, or the list of device names.
 
 Stored by the server for each record: its **id** (16 random bytes; never derived from content), its
 **collection**, a 32-byte **write salt**, the **ciphertext**, and a **position**.
@@ -505,6 +505,16 @@ Images and long texts are stored as files beside their record.
 - A file belongs to one record. A device asks the server to delete a file only after the server
   has accepted its own write of that record which no longer names the file. It never deletes a
   file on the strength of an older copy of a record.
+
+**Large files.** Saved files, page text, meeting transcripts and file clips use the same sealing and
+the same route as images. The chunk size stays 1 MiB, because it is part of every file already stored.
+A client streams the source in pieces of 4 MiB, seals each piece as four chunks and keeps the hash
+running, so it never holds a whole file in memory. It uploads with one `PUT /v1/files/{id}`: there is no
+resumable upload, and a failed upload starts again. A download resumes with `Range`. A file is at most
+`maxFileBytes` from `/v1/info` (256 MiB unless the operator set another). A write that would take the
+account over its quota answers 413 `quota-exceeded`, which the client shows as a full account, not as a
+failed file. Devices that sync only through iCloud keep large files on the device where they were saved
+and say so.
 
 ## 7. Talking to the server
 
@@ -577,6 +587,15 @@ the app publisher's key, so pushes pass through one relay that the Yank project 
   storage before it shows any text, so a repeat shows nothing new. If the phone runs out of time, iOS shows the notification without content. A message that does not open, is addressed to another device, has expired
   or was already seen becomes a notification without content, because iOS shows something for
   every visible push.
+- **A notice.** Alerts from another device (keep-awake finished or stalled, a meeting about to start)
+  use the second visible kind, `notice`. The sending device seals a small message for the phone with the
+  same key, binding and replay claim as a clip, and the relay shows a fixed notification. Unlike a clip,
+  the sealed message carries its own title and body and says what kind of notice it is. The Notification
+  Service extension opens the message, claims its id, and replaces the fixed title and body with the
+  sealed ones. When the person turned on app lock, or the message does not open, the phone keeps the
+  fixed text. The same notice is also written to the `notices` collection (section 6), which is how
+  computers and Android receive it and how a day's history is built. A phone that cannot be reached by
+  the relay finds the record the next time the app syncs.
 - **Everything else.** After ordinary changes the device that made them may ask, through the
   server, for a silent wake-up that carries no data. The server and the relay allow at most
   three per phone and hour, as Apple asks. Apple may delay or drop it. The host app also
@@ -1395,11 +1414,12 @@ An error is a JSON object `{"error": "<code>"}` with a matching status.
 | 409 `rotation` | a library rotation whose parent already has a committed rotation with a different id |
 | 412 `conflict` | the record is not at the position the write named; the answer carries the current record |
 | 413 `too-large` | over a size limit from `/v1/info`, or an inbox item that will not fit |
+| 413 `quota-exceeded` | the write would take the account over its storage quota (`accountQuotaBytes`, 10 GiB unless the operator set another). Nothing was stored. Deleting items or files frees space |
 | 429 `slow-down` | rate limit, or a full inbox, token list, grant list or share list; `Retry-After` says how long |
 
 **Info.** No credential. `GET /v1/info` returns `{"versions":[1], "maxRecordBytes":N, "maxFileBytes":N,
 "maxWaitSeconds":N, "push":true|false, "oidc":{"issuer","clientId"}?, "web":"https://…"?,
-"features":["pairing-2","devices","enrol-invites","key-rotation"]}`. It does not say whether anyone supports ML-KEM.
+"features":["pairing-2","devices","enrol-invites","key-rotation","notice-push"]}`. It does not say whether anyone supports ML-KEM.
 
 **Sign-in.** `POST /v1/oauth/challenge` and `POST /v1/oauth/token` are
 `application/x-www-form-urlencoded`. Answers are JSON with `Cache-Control: no-store`. A 429 from
@@ -1505,8 +1525,8 @@ the nonce limit carries `Retry-After` and no `DPoP-Nonce`; every other answer ca
 - Everything under a pairing id is deleted ten minutes after its first message.
 
 **Push.** Access token of scope `account`. `POST /v1/push` with
-`{"handle","kind":"clip"|"wake","payload"}` asks the relay to
-notify one device. `payload` is present only for `clip`. The server passes it on unchanged and
+`{"handle","kind":"clip"|"notice"|"wake","payload"}` asks the relay to
+notify one device. `payload` is present only for `clip` and `notice`. The server passes it on unchanged and
 stores no handle: the device that sends a clip or makes a change reads the phone's handle from
 the encrypted list of devices and asks. Answers 202, or the relay's own error status.
 
@@ -1746,9 +1766,10 @@ write and a new invite answer 409 `rekey-required`, whatever the epoch. An accep
   `Yank-Handle` renews the same handle. A handle is 32 random bytes and expires after 30 days.
 - `DELETE /v1/register` with the same body and `Yank-Handle` removes the handle. Answers 204
   when removed or 404 when the handle, token or environment does not match.
-- `POST /v1/push` with `{"handle","kind":"clip"|"wake","payload"}`. For `clip` the relay sends
-  Apple a visible notification with a fixed title, `mutable-content` set, and the payload under
-  the key `yank`. For `wake` it sends a background notification with no data. Answers 202.
+- `POST /v1/push` with `{"handle","kind":"clip"|"notice"|"wake","payload"}`. For `clip` and `notice` the
+  relay sends Apple a visible notification with a fixed title (and a fixed body that differs between the
+  two), `mutable-content` set, and the payload under the key `yank`. A `notice` counts against the same
+  hourly limit as a `clip`. For `wake` it sends a background notification with no data. Answers 202.
 - The relay keeps, per handle, only the Apple token, the expiry and counters for its limits. It
   tells servers apart by their network address, for its limits only. A renewal must name the
   same Apple token and environment.
@@ -2038,8 +2059,8 @@ wrappedSeed    = nonce ‖ GCM(wrap key, nonce, chain, aad = F("yank-sync/1/pass
 `chain` is the whole chain (20 to 320 bytes), so `wrappedSeed` is 48 to 348 bytes. After a rotation a browser uploads the
 new chain again with `PUT /v1/web/passkeys/{id}/seed`.
 
-**Records.** The collections are `clips`, `snippets`, `quicklinks`, `memory`, `settings`, `devices`,
-`libraries` and `account`. A clip, snippet, quicklink or memory record has its item's own random id
+**Records.** The collections are `clips`, `snippets`, `quicklinks`, `saved`, `notices`, `memory`, `settings`,
+`devices`, `libraries` and `account`. A clip, snippet, quicklink, saved or notice record, or a memory record, has its item's own random id
 (a clip-forget marker in `memory` uses that clip's id). A device record has its device id. A
 `libraries` record has the shared library's id. The settings record and the account marker have the
 id of 16 zero bytes. Memory records carry acted-on text items (cleared when forgotten) and forget
@@ -2085,6 +2106,17 @@ unpadded base64url, the clip's 16-byte id likewise, the start of its text and th
 seconds since 1970. A payload is at most 2048 bytes before it is written as base64url; the text
 is cut between characters to fit. A phone that knows its account is gone shows no text from a
 payload.
+
+**A notice sent to a phone.** The `payload` is sealed exactly as a clip: the same `okm`, the same
+`0x01 ‖ salt ‖ GCM(...)` layout, the same additional data, the phone's device id. Only the JSON differs:
+`{"id", "kind":"notice", "type", "title", "body", "notice", "expires"}`. `id` is a random 16-byte message id in
+unpadded base64url, claimed once like a clip's. `kind` is the literal `"notice"`, so a clip message never
+opens as a notice and a notice never opens as a clip. `type` is `keep-awake` or `meeting`. `title` is at
+most 64 characters and `body` at most 240. `notice` is the id of the matching record in the `notices`
+collection, 16 bytes in unpadded base64url, or absent. `expires` is in seconds since 1970, at most one day
+ahead. The payload is at most 2048 bytes before it is written as base64url; the body is cut between
+characters to fit. A phone running an older build cannot read the JSON as a clip and shows the relay's
+fixed text, which is the intended fallback.
 
 **An inbox item.** Two seals. Both are HPKE base mode, one message, no pre-shared key, and `aad`
 is empty. The first nonce is the HPKE base nonce. Padding is the rule under Records. A device

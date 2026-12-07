@@ -186,7 +186,7 @@ func parsePush(body []byte) (pushInput, bool) {
 	switch input.Kind {
 	case "wake":
 		return input, len(input.Payload) == 0
-	case "clip":
+	case "clip", "notice":
 		var payload string
 		if err := json.Unmarshal(input.Payload, &payload); err != nil {
 			return pushInput{}, false

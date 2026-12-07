@@ -32,6 +32,9 @@ var (
 	errDisk   = errors.New("account storage unavailable")
 )
 
+// errItemTooLarge is one item over its own size limit, which is not the account running out of space.
+var errItemTooLarge = errors.New("item too large")
+
 type accountState struct {
 	Version      int              `json:"version"`
 	AuthorityKey []byte           `json:"authorityKey"`

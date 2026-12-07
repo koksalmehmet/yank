@@ -61,7 +61,7 @@ func DefaultConfig() Config {
 		DataDir:           "./data",
 		MaxRecordBytes:    1 << 20,
 		MaxFileBytes:      256 << 20,
-		AccountQuotaBytes: 2 << 30,
+		AccountQuotaBytes: 10 << 30,
 		MaxJSONBytes:      64 << 10,
 		PairingBytes:      8 << 20,
 		MaxWaitSeconds:    30,
