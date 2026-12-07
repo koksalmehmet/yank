@@ -23,265 +23,114 @@ struct FirstRunSetupView: View {
     @Bindable var settings: IOSSettings
     let onFinish: (_ finishedSetup: Bool) -> Void
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.verticalSizeClass) private var verticalSizeClass
-    @State private var keyboardAdded = false
-    @State private var contentHeight: CGFloat = 0
+    @State private var keyboardWorks = AppGroupContainer.keyboardSeen
+    @State private var tryText = ""
 
-    private static let appIconSize: CGFloat = 68
-    private static let appIconRadius: CGFloat = 16
-    private static let wordmarkSize: CGFloat = 32
-    private static let rowIconWidth: CGFloat = 28
+    private static let stepNumberWidth: CGFloat = 20
+    private static let stepSpacing: CGFloat = 14
+    private static let tryFieldHeight: CGFloat = 48
+    private static let keyboardPollInterval: Duration = .seconds(1)
 
-    private var syncAvailable: Bool {
-        CloudContainerProvisioning.isProvisioned(for: IOSCloudSyncController.containerID)
-    }
-
-    private var pasteEnabledBinding: Binding<Bool> {
-        Binding(
-            get: { settings.foregroundCaptureMode == .automatic },
-            set: { enabled in
-                IOSMotion.lightImpact(enabled: settings.hapticsEnabled)
-                settings.setForegroundCaptureMode(enabled ? .automatic : .explicitOnly)
-            }
-        )
-    }
-
-    private var syncEnabledBinding: Binding<Bool> {
-        Binding(
-            get: { settings.syncEnabled },
-            set: { enabled in
-                IOSMotion.lightImpact(enabled: settings.hapticsEnabled)
-                settings.syncEnabled = enabled
-            }
-        )
-    }
+    private let steps: [LocalizedStringKey] = [
+        "Open Settings, then **Keyboards**",
+        "Turn on **Yank** and **Allow Full Access**",
+        "Come back and try it below"
+    ]
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: Space.xxxl) {
-                header
-                setupGroup
-                continueButton
-            }
-            .padding(.horizontal, Space.xl)
-            .padding(.top, Space.xxxl)
-            .padding(.bottom, Space.xl)
-            .onGeometryChange(for: CGFloat.self, of: { $0.size.height.rounded(.up) }) {
-                contentHeight = $0
-            }
-        }
-        .scrollBounceBehavior(.basedOnSize)
-        .background(Color.yankSurface)
-        .presentationDetents([sheetDetent])
-        .presentationDragIndicator(.visible)
-        .onAppear {
-            keyboardAdded = settings.confirmedCaptureMethods.contains(.keyboard)
-        }
-    }
-
-    private var sheetDetent: PresentationDetent {
-        guard contentHeight > 0, !typeSize.isAccessibilitySize, verticalSizeClass != .compact else {
-            return .large
-        }
-        return .height(contentHeight)
-    }
-
-    private var setupGroup: some View {
-        VStack(spacing: Space.sm) {
-            if sections.contains(.methods) {
-                keyboardRow
-            }
-            if sections.contains(.clipboard) {
-                if sections.contains(.methods) { Divider() }
-                pasteRow
-            }
-            if sections.contains(.sync) {
-                if !sections.intersection([.methods, .clipboard]).isEmpty { Divider() }
-                syncRow
-            }
-        }
-        .padding(.horizontal, Space.xl)
-        .padding(.vertical, Space.md)
-        .background(Color.yankRaised, in: RoundedRectangle(cornerRadius: Radius.lg))
-    }
-
-    private var header: some View {
-        VStack(spacing: Space.md) {
-            AppIconMark(size: Self.appIconSize, cornerRadius: Self.appIconRadius)
-            YankWordmark(size: Self.wordmarkSize, dotColor: settings.theme.color)
-        }
-        .frame(maxWidth: .infinity)
-    }
-
-    private var keyboardRow: some View {
-        VStack(alignment: .leading, spacing: Space.sm) {
-            HStack(alignment: .top, spacing: Space.md) {
-                Image(systemName: "keyboard")
-                    .font(.yank(.title3))
-                    .foregroundStyle(.tint)
-                    .frame(width: Self.rowIconWidth)
-                    .accessibilityHidden(true)
-
-                VStack(alignment: .leading, spacing: Space.xxs) {
-                    Text("Add the keyboard")
-                        .font(.yank(.body))
-                    Text("Open Settings, choose Keyboards and turn on Yank.")
-                        .font(.yank(.footnote))
-                        .foregroundStyle(Color.yankTextTertiary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text("In a text field, hold the globe key and choose Yank.")
-                        .font(.yank(.footnote))
-                        .foregroundStyle(Color.yankTextTertiary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if keyboardAdded {
-                        Text("Marked as added")
-                            .font(.yank(.footnote))
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Paste from Yank in any app")
+                .font(.yank(.title, weight: .semibold))
+                .accessibilityAddTraits(.isHeader)
+                .padding(.top, Space.xxxl)
+            VStack(alignment: .leading, spacing: Space.xxl) {
+                ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
+                    HStack(alignment: .firstTextBaseline, spacing: Self.stepSpacing) {
+                        Text("\(index + 1)")
                             .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(width: Self.stepNumberWidth, alignment: .leading)
+                            .accessibilityHidden(true)
+                        Text(step)
                     }
+                    .accessibilityElement(children: .combine)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .font(.yank(.body))
+            .padding(.top, Space.xxxl + Space.md)
+            tryField
+                .padding(.top, Space.xxxl + Space.md)
+            Spacer(minLength: Space.xxxl)
+            buttons
+        }
+        .padding(.horizontal, Space.xxxl)
+        .padding(.bottom, Space.xxxl)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Color(.systemBackground))
+        .presentationDetents([.large])
+        .task { await watchForKeyboard() }
+    }
 
-            HStack(spacing: Space.sm) {
-                Button("Open Settings") {
+    private var tryField: some View {
+        TextField("Try the Yank keyboard here", text: $tryText)
+            .font(.yank(.body))
+            .padding(.horizontal, Space.xl)
+            .frame(minHeight: Self.tryFieldHeight)
+            .background(Color.yankSubtleFill, in: RoundedRectangle(cornerRadius: IOSMetric.controlRadius, style: .continuous))
+    }
+
+    private var buttons: some View {
+        VStack(spacing: Space.md) {
+            if keyboardWorks {
+                Button { finish(setupDone: true) } label: {
+                    primaryLabel("Done")
+                }
+                .buttonStyle(.plain)
+            } else {
+                Button {
                     IOSMotion.lightImpact(enabled: settings.hapticsEnabled)
                     AppSettingsLink.openAppSettings()
+                } label: {
+                    primaryLabel("Open Settings")
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-
-                if keyboardAdded {
-                    Button("Not added", role: .destructive) {
-                        IOSMotion.lightImpact(enabled: settings.hapticsEnabled)
-                        settings.setCaptureMethod(.keyboard, confirmed: false)
-                        withAnimation(IOSMotion.snappy(reduceMotion)) {
-                            keyboardAdded = false
-                        }
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                } else {
-                    Button("I added it") {
-                        IOSMotion.lightImpact(enabled: settings.hapticsEnabled)
-                        settings.setCaptureMethod(.keyboard, confirmed: true)
-                        withAnimation(IOSMotion.snappy(reduceMotion)) {
-                            keyboardAdded = true
-                        }
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .accessibilityHint("Confirms you added it. Yank cannot check the keyboard list.")
+                .buttonStyle(.plain)
+                Button { finish(setupDone: false) } label: {
+                    Text("Later")
+                        .font(.yank(.body, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .frame(maxWidth: .infinity, minHeight: IOSMetric.primaryButtonHeight)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
             }
-            .padding(.leading, Self.rowIconWidth + Space.md)
         }
-        .padding(.vertical, Space.xs)
-        .animation(IOSMotion.snappy(reduceMotion), value: keyboardAdded)
     }
 
-    private var pasteRow: some View {
-        HStack(spacing: Space.md) {
-            Image(systemName: "doc.on.clipboard")
-                .font(.yank(.title3))
-                .foregroundStyle(.tint)
-                .frame(width: Self.rowIconWidth)
-                .accessibilityHidden(true)
+    private func primaryLabel(_ title: String) -> some View {
+        Text(title)
+            .font(.yank(.body, weight: .semibold))
+            .foregroundStyle(Color.yankAmberInk)
+            .frame(maxWidth: .infinity, minHeight: IOSMetric.primaryButtonHeight)
+            .background(Color.yankAmber, in: RoundedRectangle(cornerRadius: IOSMetric.controlRadius, style: .continuous))
+    }
 
-            Toggle(isOn: pasteEnabledBinding) {
-                VStack(alignment: .leading, spacing: Space.xxs) {
-                    Text("Check clipboard on open")
-                        .font(.yank(.body))
-                    Text("iOS asks for paste permission")
-                        .font(.yank(.footnote))
-                        .foregroundStyle(Color.yankTextTertiary)
-                }
-                .fixedSize(horizontal: false, vertical: true)
+    /// The keyboard cannot be listed from the app, so it marks the shared container the first time it appears.
+    private func watchForKeyboard() async {
+        while !keyboardWorks, !Task.isCancelled {
+            try? await Task.sleep(for: Self.keyboardPollInterval)
+            if AppGroupContainer.keyboardSeen {
+                settings.setCaptureMethod(.keyboard, confirmed: true)
+                keyboardWorks = true
+                IOSMotion.successFeedback(enabled: settings.hapticsEnabled)
             }
-            .disabled(settings.storageUnavailable)
-        }
-        .padding(.vertical, Space.xs)
-    }
-
-    private var syncRow: some View {
-        HStack(spacing: Space.md) {
-            Image(systemName: "icloud")
-                .font(.yank(.title3))
-                .foregroundStyle(.tint)
-                .frame(width: Self.rowIconWidth)
-                .accessibilityHidden(true)
-
-            Toggle(isOn: syncEnabledBinding) {
-                VStack(alignment: .leading, spacing: Space.xxs) {
-                    Text("iCloud Sync")
-                        .font(.yank(.body))
-                    Text(syncAvailable ? "Keep clips across your devices" : "Available on signed-in devices")
-                        .font(.yank(.footnote))
-                        .foregroundStyle(Color.yankTextTertiary)
-                }
-                .fixedSize(horizontal: false, vertical: true)
-            }
-            .disabled(settings.storageUnavailable || !syncAvailable || settings.syncRoute == .yourServer)
-        }
-        .padding(.vertical, Space.xs)
-    }
-
-    private var continueButton: some View {
-        Button {
-            IOSMotion.lightImpact(enabled: settings.hapticsEnabled)
-            if sections.contains(.clipboard) && settings.foregroundCaptureMode == .undecided && !settings.storageUnavailable {
-                settings.setForegroundCaptureMode(.explicitOnly)
-            }
-            onFinish(sections.contains(.methods))
-        } label: {
-            Text("Continue")
-                .font(.yank(.headline))
-                .foregroundStyle(settings.theme.onAccent)
-                .frame(maxWidth: .infinity, minHeight: ControlTarget.touch)
-                .background(settings.theme.color, in: Capsule())
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-struct AppIconMark: View {
-    let size: CGFloat
-    var cornerRadius: CGFloat = 14
-
-    var body: some View {
-        if let icon = Self.appIconImage {
-            Image(uiImage: icon)
-                .resizable()
-                .scaledToFit()
-                .frame(width: size, height: size)
-                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .strokeBorder(Color.yankSubtleBorder, lineWidth: Hairline.width)
-                )
-                .accessibilityHidden(true)
-        } else {
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(AppTheme.amber.color.gradient)
-                .frame(width: size, height: size)
-                .overlay {
-                    YankBrandGlyph(size: size * 0.56)
-                }
-                .accessibilityHidden(true)
         }
     }
 
-    private static var appIconImage: UIImage? {
-        if let icons = Bundle.main.infoDictionary?["CFBundleIcons"] as? [String: Any],
-           let primary = icons["CFBundlePrimaryIcon"] as? [String: Any],
-           let files = primary["CFBundleIconFiles"] as? [String],
-           let last = files.last,
-           let image = UIImage(named: last) {
-            return image
+    /// Clipboard capture stays on request until the owner of the phone picks another mode in Settings.
+    private func finish(setupDone: Bool) {
+        if sections.contains(.clipboard) && settings.foregroundCaptureMode == .undecided && !settings.storageUnavailable {
+            settings.setForegroundCaptureMode(.explicitOnly)
         }
-        return UIImage(named: "AppIcon60x60") ?? UIImage(named: "AppIcon")
+        onFinish(setupDone && sections.contains(.methods))
     }
 }
 

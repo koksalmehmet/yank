@@ -1122,6 +1122,11 @@ private struct YankMainView: View {
                         syncEnabled: settings.syncEnabled,
                         syncAvailable: CloudContainerProvisioning.isProvisioned(for: IOSCloudSyncController.containerID)
                     )
+                    // The keyboard guide has nothing to add once set-up is complete: keep clipboard capture on request.
+                    if foregroundCaptureDisclosureSession.activeSections?.contains(.methods) == false {
+                        if !settings.storageUnavailable { settings.setForegroundCaptureMode(.explicitOnly) }
+                        closeFirstRunScreen()
+                    }
                 }
                 if runtime.isForeground {
                     await refreshForeground()
