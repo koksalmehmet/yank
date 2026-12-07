@@ -243,6 +243,11 @@ interface SavedClipNotice {
                   <yank-icon name="copy" />
                   {{ copiedClipId() === clip.id ? 'Copied' : 'Copy' }}
                 </button>
+                @if (clip.type === 'text') {
+                  <button type="button" class="btn" [disabled]="savedClipIds().has(clip.id) || savingClipId() === clip.id" (click)="saveSelected()">
+                    {{ savedClipIds().has(clip.id) ? 'Saved' : 'Save' }}
+                  </button>
+                }
                 <button type="button" class="btn" (click)="openShareModal()">Share link</button>
                 <button type="button" class="btn ghost" (click)="deleteSelected()">Delete</button>
               </div>
@@ -334,6 +339,11 @@ interface SavedClipNotice {
               <button type="button" class="btn primary" (click)="copySelected()">
                 {{ copiedClipId() === clip.id ? 'Copied' : 'Copy' }}
               </button>
+              @if (clip.type === 'text') {
+                <button type="button" class="btn" [disabled]="savedClipIds().has(clip.id) || savingClipId() === clip.id" (click)="saveSelected()">
+                  {{ savedClipIds().has(clip.id) ? 'Saved' : 'Save' }}
+                </button>
+              }
               <button type="button" class="btn" (click)="openShareModal()">Share link</button>
               <button type="button" class="btn ghost" (click)="deleteSelected()">Delete</button>
             </div>
@@ -486,6 +496,8 @@ export class HistoryComponent implements OnInit, OnDestroy {
   readonly mobilePreviewOpen = signal(false);
   readonly copiedClipId = signal<string | null>(null);
   readonly copyError = signal<string | null>(null);
+  readonly savingClipId = signal<string | null>(null);
+  readonly savedClipIds = signal<ReadonlySet<string>>(new Set());
   readonly fileError = signal<FileErrorState | null>(null);
   readonly discardingInboxId = signal<string | null>(null);
   readonly inboxDiscardError = signal<string | null>(null);
@@ -819,15 +831,11 @@ export class HistoryComponent implements OnInit, OnDestroy {
 
   rowMeta(clip: ClipEntry): string {
     const age = formatCompactAge(clip.timestamp);
-    return clip.sourceApp ? `${clip.sourceApp} · ${age}` : age;
+    return clip.deviceName ? `${clip.deviceName} · ${age}` : age;
   }
 
   previewSubtitle(clip: ClipEntry): string {
-    const age = formatCompactAge(clip.timestamp);
-    if (clip.sourceApp) {
-      return `From ${clip.sourceApp} · ${age}`;
-    }
-    return age === 'now' ? 'Copied just now' : `Copied ${age} ago`;
+    return `From ${clip.deviceName ?? 'another device'} · ${formatCompactAge(clip.timestamp)}`;
   }
 
   glyphFor(clip: ClipEntry): IconName {
@@ -1003,6 +1011,25 @@ export class HistoryComponent implements OnInit, OnDestroy {
     } catch (err) {
       console.warn('Could not copy the clip.', err);
       this.copyError.set('Could not copy this clip. Try again.');
+    }
+  }
+
+  async saveSelected(): Promise<void> {
+    const clip = this.selectedClip();
+    if (!clip || clip.type !== 'text' || this.savingClipId() !== null) {
+      return;
+    }
+    this.copyError.set(null);
+    this.savingClipId.set(clip.id);
+    try {
+      await this.store.saveClipText(clip);
+      this.savedClipIds.update((ids) => new Set(ids).add(clip.id));
+      this.announcement.set('Saved');
+    } catch (err) {
+      console.warn('Could not save the clip.', err);
+      this.copyError.set('Could not save this clip. Try again.');
+    } finally {
+      this.savingClipId.set(null);
     }
   }
 
