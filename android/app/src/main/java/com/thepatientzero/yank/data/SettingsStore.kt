@@ -12,8 +12,12 @@ enum class RetentionPeriod(val days: Int, val label: String) {
     WEEK(7, "1 week"),
     MONTH(30, "1 month"),
     QUARTER(90, "3 months"),
+    YEAR(365, "1 year"),
     FOREVER(0, "Forever"),
     ;
+
+    /** The window in minutes, as synced settings store it. Zero is forever. */
+    val minutes: Long get() = days.toLong() * MINUTES_PER_DAY
 
     fun isShorterThan(other: RetentionPeriod): Boolean {
         if (days <= 0) return false
@@ -26,6 +30,27 @@ enum class RetentionPeriod(val days: Int, val label: String) {
 
         /** A stored value the list no longer offers keeps everything instead of deleting clips. */
         fun fromDays(days: Int): RetentionPeriod = entries.firstOrNull { it.days == days } ?: FOREVER
+
+        private const val MINUTES_PER_DAY = 1440L
+
+        /** The choice a synced record names. Minutes win when their whole days match the days field; otherwise the days are used. */
+        fun fromSyncedWindow(minutes: Long?, days: Long?): RetentionPeriod? {
+            val usableMinutes = minutes?.takeIf { it >= 0L }
+            val usableDays = days?.takeIf { it >= 0L }
+            val windowMinutes = when {
+                usableMinutes != null &&
+                    (usableDays == null || (usableMinutes + MINUTES_PER_DAY - 1L) / MINUTES_PER_DAY == usableDays) -> usableMinutes
+                usableDays != null -> usableDays * MINUTES_PER_DAY
+                else -> null
+            }
+            return windowMinutes?.let { fromMinutes(it) }
+        }
+
+        /** The choice that keeps at least `minutes`: zero and anything beyond a year become Forever. */
+        fun fromMinutes(minutes: Long): RetentionPeriod {
+            if (minutes <= 0L) return FOREVER
+            return entries.firstOrNull { it != FOREVER && it.minutes >= minutes } ?: FOREVER
+        }
     }
 }
 
@@ -45,6 +70,8 @@ enum class AppLockTimeout(val seconds: Int) {
 
 data class YankSettings(
     val retention: RetentionPeriod = RetentionPeriod.DEFAULT,
+    /** When the person last chose "Keep clips for". Zero means they never did, so nothing is published. */
+    val retentionChosenAtMs: Long = 0L,
     val capturePaused: Boolean = false,
     val forgetSensitive: Boolean = true,
     val firstRunCompleted: Boolean = false,
@@ -64,6 +91,7 @@ class SettingsStore(context: Context) {
         } else {
             RetentionPeriod.DEFAULT
         },
+        retentionChosenAtMs = prefs.getLong(KEY_RETENTION_CHOSEN_AT_MS, 0L),
         capturePaused = prefs.getBoolean(KEY_CAPTURE_PAUSED, false),
         forgetSensitive = prefs.getBoolean(KEY_FORGET_SENSITIVE, true),
         firstRunCompleted = prefs.getBoolean(KEY_FIRST_RUN_COMPLETED, false),
@@ -74,9 +102,40 @@ class SettingsStore(context: Context) {
         ),
     )
 
+    /** The person's choice. The stamp always moves forward so the choice outranks what was synced before. */
     fun setRetention(retention: RetentionPeriod) {
-        prefs.edit().putInt(KEY_RETENTION_DAYS, retention.days).apply()
-        _settings.value = _settings.value.copy(retention = retention)
+        val chosenAt = maxOf(System.currentTimeMillis(), _settings.value.retentionChosenAtMs + 1L)
+        storeRetention(retention, chosenAt)
+    }
+
+    /** A choice another device synced, kept with the stamp it was made at. */
+    fun applySyncedRetention(retention: RetentionPeriod, chosenAtMs: Long) {
+        storeRetention(retention, chosenAtMs)
+    }
+
+    private fun storeRetention(retention: RetentionPeriod, chosenAtMs: Long) {
+        prefs.edit()
+            .putInt(KEY_RETENTION_DAYS, retention.days)
+            .putLong(KEY_RETENTION_CHOSEN_AT_MS, chosenAtMs)
+            .apply()
+        _settings.value = _settings.value.copy(retention = retention, retentionChosenAtMs = chosenAtMs)
+    }
+
+    /** The server position of the synced settings record last read or written, zero when none. */
+    val syncedSettingsPosition: Long get() = prefs.getLong(KEY_SYNCED_SETTINGS_POSITION, 0L)
+
+    /** The synced settings item last read or written, kept so a write carries the keys this app does not know. */
+    val syncedSettingsItemJson: String? get() = prefs.getString(KEY_SYNCED_SETTINGS_ITEM, null)
+
+    fun rememberSyncedSettings(position: Long, itemJson: String) {
+        prefs.edit()
+            .putLong(KEY_SYNCED_SETTINGS_POSITION, position)
+            .putString(KEY_SYNCED_SETTINGS_ITEM, itemJson)
+            .apply()
+    }
+
+    fun forgetSyncedSettings() {
+        prefs.edit().remove(KEY_SYNCED_SETTINGS_POSITION).remove(KEY_SYNCED_SETTINGS_ITEM).apply()
     }
 
     fun setForgetSensitive(enabled: Boolean) {
@@ -112,6 +171,9 @@ class SettingsStore(context: Context) {
     companion object {
         private const val PREFS_NAME = "yank_settings"
         private const val KEY_RETENTION_DAYS = "retention_days"
+        private const val KEY_RETENTION_CHOSEN_AT_MS = "retention_chosen_at_ms"
+        private const val KEY_SYNCED_SETTINGS_POSITION = "synced_settings_position"
+        private const val KEY_SYNCED_SETTINGS_ITEM = "synced_settings_item"
         private const val KEY_CAPTURE_PAUSED = "capture_paused"
         private const val KEY_FORGET_SENSITIVE = "forget_sensitive"
         private const val KEY_FIRST_RUN_COMPLETED = "first_run_completed"

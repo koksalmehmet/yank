@@ -4,6 +4,7 @@
 package com.thepatientzero.yank.data
 
 import android.util.Log
+import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.time.Instant
 import java.time.ZoneId
@@ -20,19 +21,21 @@ data class SnippetExpansion(
     val fullText: String get() = beforeCursor + afterCursor
 }
 
-class SnippetTemplate(rawText: String) {
+/** Text with blanks. {query} takes the text on the clipboard, percent-encoded when the text is a link address. */
+class SnippetTemplate(rawText: String, private val encodeQuery: Boolean = false) {
     private sealed interface Part {
         data class Literal(val value: String) : Part
         data object DateShort : Part
         data object TimeShort : Part
         data class FormattedDate(val pattern: String) : Part
         data object Clipboard : Part
+        data object Query : Part
         data object Cursor : Part
     }
 
     private val parts: List<Part> = parse(rawText)
 
-    val usesClipboard: Boolean = parts.any { it is Part.Clipboard }
+    val usesClipboard: Boolean = parts.any { it is Part.Clipboard || it is Part.Query }
 
     fun expand(
         clipboard: String,
@@ -49,6 +52,9 @@ class SnippetTemplate(rawText: String) {
             when (part) {
                 is Part.Literal -> target.append(part.value)
                 Part.Clipboard -> target.append(clipboard)
+                Part.Query -> target.append(
+                    if (encodeQuery) URLEncoder.encode(clipboard, Charsets.UTF_8.name()) else clipboard,
+                )
                 Part.Cursor -> cursorPlaced = true
                 Part.DateShort -> {
                     val formatted = DateTimeFormatter.ofLocalizedDate(FormatStyle.SHORT)
@@ -123,6 +129,7 @@ class SnippetTemplate(rawText: String) {
             token == "date" -> Part.DateShort
             token == "time" -> Part.TimeShort
             token == "clipboard" -> Part.Clipboard
+            token == "query" -> Part.Query
             token == "cursor" -> Part.Cursor
             token.startsWith(DATE_PREFIX) && token.length > DATE_PREFIX.length ->
                 Part.FormattedDate(token.removePrefix(DATE_PREFIX))

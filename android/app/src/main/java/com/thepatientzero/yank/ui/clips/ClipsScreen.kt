@@ -83,6 +83,7 @@ import com.thepatientzero.yank.data.ClipKind
 import com.thepatientzero.yank.data.ClipRepository
 import com.thepatientzero.yank.data.ClipTimeGroup
 import com.thepatientzero.yank.data.PendingDeleteController
+import com.thepatientzero.yank.data.QuicklinkEntity
 import com.thepatientzero.yank.data.SnippetEntity
 import com.thepatientzero.yank.data.SnippetTemplate
 import com.thepatientzero.yank.data.snippetKeywordLabel
@@ -146,6 +147,11 @@ private sealed interface SavedRow {
         override val title: String = snippet.name.ifBlank { snippet.text.lineSequence().firstOrNull().orEmpty() }
     }
 
+    data class Link(val link: QuicklinkEntity) : SavedRow {
+        override val key: String = "link_${link.id}"
+        override val title: String = link.name.ifBlank { link.address }
+    }
+
     data class Pinned(val clip: ClipEntity) : SavedRow {
         override val key: String = "clip_${clip.id}"
         override val title: String = ClipRepository.displayTitle(clip)
@@ -164,6 +170,7 @@ private fun readClipboardText(context: Context): String {
 fun ClipsScreen(
     clips: List<ClipEntity>?,
     snippets: List<SnippetEntity>,
+    quicklinks: List<QuicklinkEntity>,
     capturePaused: Boolean,
     appLockEnabled: Boolean,
     captureError: String?,
@@ -257,9 +264,8 @@ fun ClipsScreen(
         }
     }
 
-    fun copySnippet(snippet: SnippetEntity) {
+    fun copySaved(template: SnippetTemplate) {
         scope.launch {
-            val template = SnippetTemplate(snippet.text)
             val clipboard = if (template.usesClipboard) readClipboardText(context) else ""
             val text = template.expand(clipboard = clipboard).fullText
             if (ClipboardCapture.copyPlainText(context, repository, text)) {
@@ -384,16 +390,23 @@ fun ClipsScreen(
         }
     }
 
-    val savedRows = remember(liveClips, snippets, needle) {
+    val savedRows = remember(liveClips, snippets, quicklinks, needle) {
         val fromSnippets: List<SavedRow> = snippets.map { SavedRow.Snippet(it) }
+        val fromLinks: List<SavedRow> = quicklinks.map { SavedRow.Link(it) }
         val fromClips: List<SavedRow> = liveClips.filter { it.isPinned }.map { SavedRow.Pinned(it) }
-        (fromSnippets + fromClips)
+        (fromSnippets + fromLinks + fromClips)
             .filter { row ->
                 needle.isEmpty() || when (row) {
                     is SavedRow.Snippet ->
                         row.title.lowercase().contains(needle) ||
                             row.snippet.text.lowercase().contains(needle) ||
-                            row.snippet.keyword?.lowercase()?.contains(needle) == true
+                            row.snippet.keyword?.lowercase()?.contains(needle) == true ||
+                            row.snippet.group?.lowercase()?.contains(needle) == true
+                    is SavedRow.Link ->
+                        row.title.lowercase().contains(needle) ||
+                            row.link.address.lowercase().contains(needle) ||
+                            row.link.keyword?.lowercase()?.contains(needle) == true ||
+                            row.link.group?.lowercase()?.contains(needle) == true
                     is SavedRow.Pinned -> row.title.lowercase().contains(needle)
                 }
             }
@@ -576,7 +589,18 @@ fun ClipsScreen(
                                         trailing = snippetKeywordLabel(row.snippet.keyword).orEmpty(),
                                         trailingMono = true,
                                         showDivider = showDivider,
-                                        onClick = { copySnippet(row.snippet) },
+                                        onClick = { copySaved(SnippetTemplate(row.snippet.text)) },
+                                        onLongClick = null,
+                                        modifier = itemModifier,
+                                    )
+                                    is SavedRow.Link -> YankRow(
+                                        leading = { ClipGlyph(Icons.Outlined.Public) },
+                                        title = row.title,
+                                        titleMono = false,
+                                        trailing = snippetKeywordLabel(row.link.keyword).orEmpty(),
+                                        trailingMono = true,
+                                        showDivider = showDivider,
+                                        onClick = { copySaved(SnippetTemplate(row.link.address, encodeQuery = true)) },
                                         onLongClick = null,
                                         modifier = itemModifier,
                                     )

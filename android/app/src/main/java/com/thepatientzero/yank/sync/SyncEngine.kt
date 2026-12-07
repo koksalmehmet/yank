@@ -19,6 +19,10 @@ import com.thepatientzero.yank.BuildConfig
 import com.thepatientzero.yank.data.ClipEntity
 import com.thepatientzero.yank.data.ClipRepository
 import com.thepatientzero.yank.data.PendingFileRemovalEntity
+import com.thepatientzero.yank.data.QuicklinkEntity
+import com.thepatientzero.yank.data.RetentionPeriod
+import com.thepatientzero.yank.data.SavedFields
+import com.thepatientzero.yank.data.SettingsStore
 import com.thepatientzero.yank.data.SnippetEntity
 import com.thepatientzero.yank.data.StagedUploadEntity
 import com.thepatientzero.yank.data.StoredSyncConfig
@@ -83,6 +87,8 @@ data class SyncDeviceEntry(
     val name: String,
     val platform: String,
     val isCurrentDevice: Boolean,
+    /** True when idHex is the server's id for the device, so the server can end it. */
+    val canRemove: Boolean = false,
 )
 
 data class SyncUiState(
@@ -159,11 +165,13 @@ class SyncEngine(
     private val context: Context,
     private val database: YankDatabase,
     private val repository: ClipRepository,
+    private val settingsStore: SettingsStore,
     private val vault: SyncSeedVault,
     private val http: SyncHttpClient = SyncHttpClient(vault, deviceName = { repository.deviceName }),
 ) {
     private val clipDao = database.clipDao()
     private val snippetDao = database.snippetDao()
+    private val quicklinkDao = database.quicklinkDao()
     private val deviceDao = database.syncDeviceDao()
     private val stagedUploadDao = database.stagedUploadDao()
     private val pendingFileRemovalDao = database.pendingFileRemovalDao()
@@ -205,6 +213,23 @@ class SyncEngine(
         val config = vault.loadConfig() ?: return
         val devices = readDeviceEntries(config)
         _state.value = _state.value.copy(devices = devices)
+    }
+
+    /** Reads the account's device list from the server. Offline it shows the names other devices synced, which cannot be removed. */
+    suspend fun refreshDevices() {
+        val started = vault.beginAccountWork() ?: return
+        withContext(AccountGenerationElement(started.second)) {
+            _state.value = _state.value.copy(devices = loadDeviceEntries(started.first))
+        }
+    }
+
+    /** Ends one device. The others keep their keys and stay signed in. */
+    suspend fun removeDevice(deviceId: String) {
+        val started = vault.beginAccountWork() ?: throw IllegalStateException("Sync is not connected.")
+        withContext(AccountGenerationElement(started.second)) {
+            http.removeDevice(started.first.serverAddress, started.first.accountKeys, deviceId)
+            _state.value = _state.value.copy(devices = loadDeviceEntries(started.first))
+        }
     }
 
     fun isConnected(): Boolean = vault.loadConfig() != null
@@ -595,12 +620,14 @@ class SyncEngine(
                     clipDao.deleteTombstonesForAccount(oldAccountId)
                     clipDao.clearSyncMetadataForLiveAccountClips(oldAccountId)
                     snippetDao.deleteForAccount(oldAccountId)
+                    quicklinkDao.deleteForAccount(oldAccountId)
                     deviceDao.deleteForAccount(oldAccountId)
                     stagedUploadDao.deleteForAccount(oldAccountId)
                     pendingFileRemovalDao.deleteForAccount(oldAccountId)
                 }
             }
         }
+        settingsStore.forgetSyncedSettings()
         WorkManager.getInstance(context).cancelUniqueWork(PERIODIC_WORK_NAME)
         _state.value = SyncUiState(webClientAddress = vault.loadWebClientAddress())
         revokeCancelled?.let { throw it }
@@ -926,6 +953,8 @@ class SyncEngine(
                 applyClearHistoryBoundary(config.accountIdHex, config.pendingClearHistoryAtMs)
             }
 
+            if (pushSettingsReportingIssue(config)) hadRecordIssues = true
+
             val pushIssues = pushDirtyClips(config, info, unavailable)
             if (pushIssues) hadRecordIssues = true
 
@@ -940,7 +969,7 @@ class SyncEngine(
 
             val syncedAt = System.currentTimeMillis()
             vault.updateLastSyncedAt(syncedAt)
-            val devices = readDeviceEntries(config)
+            val devices = loadDeviceEntries(config)
             serverEndedAccount = false
             val notices = ArrayList<String>(2)
             if (reportedUnopenable) notices.add(InboxNeedsAnotherDeviceException.MESSAGE)
@@ -1220,12 +1249,7 @@ class SyncEngine(
         while (true) {
             val page = http.listRecords(config.serverAddress, config.accountKeys, after = cursor, limit = 100)
             for (entry in page.records) {
-                if (entry.collection != COLLECTION_CLIPS &&
-                    entry.collection != COLLECTION_SNIPPETS &&
-                    entry.collection != COLLECTION_DEVICES
-                ) {
-                    continue
-                }
+                if (entry.collection !in SYNCED_COLLECTIONS) continue
                 if (!needsInventoryFetch(config, entry)) continue
                 val recordKey = "${entry.collection}/${entry.id}"
                 try {
@@ -1278,6 +1302,11 @@ class SyncEngine(
                 val local = snippetDao.getById(entry.id) ?: return true
                 local.syncAccountId != config.accountIdHex || local.syncPosition < entry.position
             }
+            COLLECTION_QUICKLINKS -> {
+                val local = quicklinkDao.getById(entry.id) ?: return true
+                local.syncAccountId != config.accountIdHex || local.syncPosition < entry.position
+            }
+            COLLECTION_SETTINGS -> settingsStore.syncedSettingsPosition < entry.position
             COLLECTION_DEVICES -> {
                 val local = deviceDao.getById(config.accountIdHex, entry.id) ?: return true
                 local.syncPosition < entry.position
@@ -1327,12 +1356,7 @@ class SyncEngine(
         remote: RemoteRecord,
     ): Boolean {
         if (remote.collection == COLLECTION_ACCOUNT) return true
-        if (remote.collection != COLLECTION_CLIPS &&
-            remote.collection != COLLECTION_SNIPPETS &&
-            remote.collection != COLLECTION_DEVICES
-        ) {
-            return true
-        }
+        if (remote.collection !in SYNCED_COLLECTIONS) return true
         val plain = try {
             val recordId = SyncCrypto.hexDecode(remote.id)
             val ciphertext = SyncCrypto.base64UrlDecode(remote.ciphertext)
@@ -1369,6 +1393,14 @@ class SyncEngine(
                 COLLECTION_CLIPS -> mergeRemoteClip(config, info, remote.id, remote.position, item, filesObj)
                 COLLECTION_SNIPPETS -> {
                     mergeRemoteSnippet(config.accountIdHex, remote.id, remote.position, item)
+                    true
+                }
+                COLLECTION_QUICKLINKS -> {
+                    mergeRemoteQuicklink(config.accountIdHex, remote.id, remote.position, item)
+                    true
+                }
+                COLLECTION_SETTINGS -> {
+                    mergeRemoteSettings(remote.position, item)
                     true
                 }
                 COLLECTION_DEVICES -> {
@@ -1671,6 +1703,9 @@ class SyncEngine(
                     mergedClipMap["isTruncated"] = JsonPrimitive(winningCapture.isTruncated)
                     mergedClipMap["aiTags"] = JsonArray(mergedAiTags.map { JsonPrimitive(it) })
                     mergedClipMap["deviceOrigin"] = JsonPrimitive(winningCapture.deviceOrigin)
+                    if (winningCapture.deviceOrigin.isNotBlank()) {
+                        mergedClipMap["deviceName"] = JsonPrimitive(winningCapture.deviceOrigin)
+                    }
                     mergedClipMap["annotationClocks"] = JsonObject(
                         mapOf(
                             "pinnedAt" to JsonPrimitive(mergedPinnedAt),
@@ -1779,55 +1814,201 @@ class SyncEngine(
         item: JsonObject,
     ) {
         val createdAt = item["createdAt"]?.jsonPrimitive?.longOrNull ?: System.currentTimeMillis()
-        val nameField = item["name"]?.jsonObject ?: return
-        val textField = item["text"]?.jsonObject ?: return
-        val deletedField = item["deleted"]?.jsonObject
-        val keywordField = item["keyword"]?.jsonObject
-
-        val remoteName = nameField["value"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        val remoteNameAt = nameField["changedAt"]?.jsonPrimitive?.longOrNull ?: createdAt
-        val remoteText = textField["value"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        val remoteTextAt = textField["changedAt"]?.jsonPrimitive?.longOrNull ?: createdAt
-        val remoteKeyword = keywordField?.get("value")?.let { if (it is JsonNull) null else it.jsonPrimitive.contentOrNull }
-        val remoteKeywordAt = keywordField?.get("changedAt")?.jsonPrimitive?.longOrNull ?: createdAt
-        val remoteDeleted = deletedField?.get("value")?.jsonPrimitive?.booleanOrNull ?: false
-        val remoteDeletedAt = deletedField?.get("changedAt")?.jsonPrimitive?.longOrNull ?: createdAt
-
+        val (remoteText, remoteTextAt) = remoteStringField(item, "text", createdAt) ?: return
         database.withTransaction {
             val existing = snippetDao.getById(idHex)?.takeIf { it.syncAccountId == accountId }
-            val (name, nameAt) = mergeStringField(existing?.name, existing?.nameChangedAtMs, remoteName, remoteNameAt)
-            val (text, textAt) = mergeStringField(existing?.text, existing?.textChangedAtMs, remoteText, remoteTextAt)
-            val (keyword, keywordAt) = mergeNullableStringField(
-                existing?.keyword,
-                existing?.keywordChangedAtMs,
-                remoteKeyword,
-                remoteKeywordAt,
-            )
-            val (deleted, deletedAt) = mergeBoolField(
-                localValue = existing?.deleted,
-                localClock = existing?.deletedChangedAtMs,
-                localModified = existing?.deletedChangedAtMs,
-                remoteValue = remoteDeleted,
-                remoteClock = remoteDeletedAt,
-                remoteModified = remoteDeletedAt,
-            )
+            val saved = mergeSavedFields(existing, item, createdAt) ?: return@withTransaction
+            val (text, textAt) = mergeStringField(existing?.text, existing?.textChangedAtMs, remoteText.orEmpty(), remoteTextAt)
             snippetDao.upsert(
                 SnippetEntity(
                     id = idHex,
                     syncAccountId = accountId,
-                    name = name,
-                    nameChangedAtMs = nameAt,
-                    keyword = keyword,
-                    keywordChangedAtMs = keywordAt,
+                    name = saved.name,
+                    nameChangedAtMs = saved.nameChangedAtMs,
+                    keyword = saved.keyword,
+                    keywordChangedAtMs = saved.keywordChangedAtMs,
+                    group = saved.group,
+                    groupChangedAtMs = saved.groupChangedAtMs,
                     text = text,
                     textChangedAtMs = textAt,
                     createdAtMs = minOf(existing?.createdAtMs ?: createdAt, createdAt),
-                    deleted = deleted,
-                    deletedChangedAtMs = deletedAt,
+                    deleted = saved.deleted,
+                    deletedChangedAtMs = saved.deletedChangedAtMs,
                     syncPosition = maxOf(existing?.syncPosition ?: 0L, position),
                 ),
             )
         }
+    }
+
+    private suspend fun mergeRemoteQuicklink(
+        accountId: String,
+        idHex: String,
+        position: Long,
+        item: JsonObject,
+    ) {
+        val createdAt = item["createdAt"]?.jsonPrimitive?.longOrNull ?: System.currentTimeMillis()
+        val (remoteAddress, remoteAddressAt) = remoteStringField(item, "address", createdAt) ?: return
+        database.withTransaction {
+            val existing = quicklinkDao.getById(idHex)?.takeIf { it.syncAccountId == accountId }
+            val saved = mergeSavedFields(existing, item, createdAt) ?: return@withTransaction
+            val (address, addressAt) = mergeStringField(
+                existing?.address,
+                existing?.addressChangedAtMs,
+                remoteAddress.orEmpty(),
+                remoteAddressAt,
+            )
+            quicklinkDao.upsert(
+                QuicklinkEntity(
+                    id = idHex,
+                    syncAccountId = accountId,
+                    name = saved.name,
+                    nameChangedAtMs = saved.nameChangedAtMs,
+                    keyword = saved.keyword,
+                    keywordChangedAtMs = saved.keywordChangedAtMs,
+                    group = saved.group,
+                    groupChangedAtMs = saved.groupChangedAtMs,
+                    address = address,
+                    addressChangedAtMs = addressAt,
+                    createdAtMs = minOf(existing?.createdAtMs ?: createdAt, createdAt),
+                    deleted = saved.deleted,
+                    deletedChangedAtMs = saved.deletedChangedAtMs,
+                    syncPosition = maxOf(existing?.syncPosition ?: 0L, position),
+                ),
+            )
+        }
+    }
+
+    /** Merges the fields a text item and a link share. Null when the item has no name. */
+    private fun mergeSavedFields(existing: SavedFields?, item: JsonObject, createdAt: Long): MergedSavedFields? {
+        val (remoteName, remoteNameAt) = remoteStringField(item, "name", createdAt) ?: return null
+        val (remoteKeyword, remoteKeywordAt) = remoteStringField(item, "keyword", createdAt) ?: (null to createdAt)
+        val (remoteGroup, remoteGroupAt) = remoteStringField(item, "group", createdAt) ?: (null to createdAt)
+        val (remoteDeleted, remoteDeletedAt) = remoteDeletedField(item, createdAt)
+        val (name, nameAt) = mergeStringField(existing?.name, existing?.nameChangedAtMs, remoteName.orEmpty(), remoteNameAt)
+        val (keyword, keywordAt) = mergeNullableStringField(
+            existing?.keyword,
+            existing?.keywordChangedAtMs,
+            remoteKeyword,
+            remoteKeywordAt,
+        )
+        val (group, groupAt) = mergeNullableStringField(
+            existing?.group,
+            existing?.groupChangedAtMs,
+            remoteGroup,
+            remoteGroupAt,
+        )
+        val (deleted, deletedAt) = mergeBoolField(
+            localValue = existing?.deleted,
+            localClock = existing?.deletedChangedAtMs,
+            localModified = existing?.deletedChangedAtMs,
+            remoteValue = remoteDeleted,
+            remoteClock = remoteDeletedAt,
+            remoteModified = remoteDeletedAt,
+        )
+        return MergedSavedFields(name, nameAt, keyword, keywordAt, group, groupAt, deleted, deletedAt)
+    }
+
+    private class MergedSavedFields(
+        val name: String,
+        val nameChangedAtMs: Long,
+        val keyword: String?,
+        val keywordChangedAtMs: Long,
+        val group: String?,
+        val groupChangedAtMs: Long,
+        val deleted: Boolean,
+        val deletedChangedAtMs: Long,
+    )
+
+    /** Reads a field object of an item. An absent object is null; a null or missing value is a null string. */
+    private fun remoteStringField(item: JsonObject, key: String, fallbackClock: Long): Pair<String?, Long>? {
+        val field = item[key]?.jsonObject ?: return null
+        val value = field["value"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.contentOrNull
+        return value to (field["changedAt"]?.jsonPrimitive?.longOrNull ?: fallbackClock)
+    }
+
+    private fun remoteDeletedField(item: JsonObject, fallbackClock: Long): Pair<Boolean, Long> {
+        val field = item["deleted"]?.jsonObject
+        return (field?.get("value")?.jsonPrimitive?.booleanOrNull ?: false) to
+            (field?.get("changedAt")?.jsonPrimitive?.longOrNull ?: fallbackClock)
+    }
+
+    private fun mergeRemoteSettings(position: Long, item: JsonObject) {
+        val updatedAt = item["updatedAt"]?.jsonPrimitive?.longOrNull ?: return
+        val remote = RetentionPeriod.fromSyncedWindow(
+            minutes = item["retentionMinutes"]?.jsonPrimitive?.longOrNull,
+            days = item["retentionDays"]?.jsonPrimitive?.longOrNull,
+        )
+        if (remote != null && updatedAt > settingsStore.settings.value.retentionChosenAtMs) {
+            settingsStore.applySyncedRetention(remote, updatedAt)
+        }
+        settingsStore.rememberSyncedSettings(position, json.encodeToString(JsonObject.serializer(), item))
+    }
+
+    private suspend fun pushSettingsReportingIssue(config: StoredSyncConfig): Boolean {
+        return try {
+            pushSettings(config)
+            false
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: SyncHttpException) {
+            if (isFatalSyncHttpError(error)) throw error
+            Log.w(TAG, "Could not publish the settings: ${error.message}")
+            true
+        } catch (error: Exception) {
+            Log.w(TAG, "Could not publish the settings: ${error.message}")
+            true
+        }
+    }
+
+    /** Publishes "Keep clips for" when the person chose it after the stamp of the record on the server. */
+    private suspend fun pushSettings(config: StoredSyncConfig) {
+        repeat(SETTINGS_PUSH_ATTEMPTS) {
+            val local = settingsStore.settings.value
+            val remoteItem = parseJsonObjectOrEmpty(settingsStore.syncedSettingsItemJson)
+            val remoteUpdatedAt = remoteItem["updatedAt"]?.jsonPrimitive?.longOrNull ?: 0L
+            if (local.retentionChosenAtMs <= 0L || local.retentionChosenAtMs <= remoteUpdatedAt) return
+            val item = JsonObject(
+                remoteItem + mapOf(
+                    "historyLimit" to JsonPrimitive(PUBLISHED_HISTORY_LIMIT),
+                    "retentionMinutes" to JsonPrimitive(local.retention.minutes),
+                    "retentionDays" to JsonPrimitive(local.retention.days),
+                    "updatedAt" to JsonPrimitive(local.retentionChosenAtMs),
+                ),
+            )
+            val envelope = JsonObject(
+                mapOf(
+                    "v" to JsonPrimitive(1),
+                    "files" to JsonObject(emptyMap()),
+                    "item" to item,
+                ),
+            )
+            val sealed = SyncCrypto.sealRecord(
+                jsonBytes = canonicalJson(envelope).toByteArray(Charsets.UTF_8),
+                accountId = config.accountKeys.accountId,
+                dataKey = config.accountKeys.dataKey,
+                collection = COLLECTION_SETTINGS,
+                recordId = SyncCrypto.FIXED_RECORD_ID,
+            )
+            try {
+                val position = http.putRecord(
+                    config.serverAddress,
+                    config.accountKeys,
+                    COLLECTION_SETTINGS,
+                    SyncCrypto.FIXED_RECORD_ID_HEX,
+                    sealed.writeSalt,
+                    sealed.ciphertext,
+                    settingsStore.syncedSettingsPosition.takeIf { it > 0L },
+                )
+                settingsStore.rememberSyncedSettings(position, json.encodeToString(JsonObject.serializer(), item))
+                return
+            } catch (conflict: SyncHttpException) {
+                if (conflict.statusCode != 412) throw conflict
+                val current = conflict.conflictRecord
+                    ?: http.getRecord(config.serverAddress, config.accountKeys, COLLECTION_SETTINGS, SyncCrypto.FIXED_RECORD_ID_HEX)
+                applyRemoteRecord(config, ServerInfo(), current)
+            }
+        }
+        throw IllegalStateException("Could not publish the settings after repeated conflicts.")
     }
 
     private suspend fun mergeRemoteDevice(
@@ -1876,6 +2057,27 @@ class SyncEngine(
                     requestHashChangedAt = requestHashAt,
                     syncPosition = maxOf(existing?.syncPosition ?: 0L, position),
                 ),
+            )
+        }
+    }
+
+    private suspend fun loadDeviceEntries(config: StoredSyncConfig): List<SyncDeviceEntry> {
+        val listed = try {
+            http.listDevices(config.serverAddress, config.accountKeys)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w(TAG, "Could not read the device list: ${error.message}")
+            return readDeviceEntries(config)
+        }
+        val platformsByName = deviceDao.getDevicesForAccount(config.accountIdHex).associate { it.name to it.platform }
+        return listed.devices.map { device ->
+            SyncDeviceEntry(
+                idHex = device.id,
+                name = device.name,
+                platform = if (device.kind == SERVER_KIND_BROWSER) PLATFORM_WEB else platformsByName[device.name].orEmpty(),
+                isCurrentDevice = device.current,
+                canRemove = !device.current,
             )
         }
     }
@@ -2761,6 +2963,7 @@ class SyncEngine(
         if ("aiTags" !in liveClipMap) liveClipMap["aiTags"] = JsonArray(emptyList())
         liveClipMap["modifiedAt"] = JsonPrimitive(clip.modifiedAtMs)
         liveClipMap["deviceOrigin"] = JsonPrimitive(clip.deviceOrigin)
+        if (clip.deviceOrigin.isNotBlank()) liveClipMap["deviceName"] = JsonPrimitive(clip.deviceOrigin)
         liveClipMap["annotationClocks"] = JsonObject(
             mapOf(
                 "pinnedAt" to JsonPrimitive(clip.pinnedAtMs),
@@ -2985,7 +3188,9 @@ class SyncEngine(
         val tags = (clipObj["tags"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList()
         val textContent = clipObj["textContent"]?.let { if (it is JsonNull) null else it.jsonPrimitive.contentOrNull }
         val sourceApp = clipObj["sourceApp"]?.let { if (it is JsonNull) null else it.jsonPrimitive.contentOrNull }
-        val deviceOrigin = clipObj["deviceOrigin"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val deviceOrigin = (clipObj["deviceName"] ?: clipObj["deviceOrigin"])
+            ?.let { if (it is JsonNull) null else it.jsonPrimitive.contentOrNull }
+            .orEmpty()
         val hasTextFile = clipObj["hasTextFile"]?.jsonPrimitive?.booleanOrNull ?: false
         val hasImageFile = clipObj["hasImageFile"]?.jsonPrimitive?.booleanOrNull ?: false
         val hasRichFile = clipObj["hasRichFile"]?.jsonPrimitive?.booleanOrNull ?: false
@@ -3278,6 +3483,7 @@ class SyncEngine(
             error.accountGone || error.statusCode == 410 -> "This account moved. Pair again to continue."
             error.errorCode == "oidc-required" -> "This server requires a separate sign-in."
             error.statusCode == 423 -> "Paused while another device changes the key."
+            error.errorCode == DEVICE_NOT_APPROVED_CODE -> DEVICE_NOT_APPROVED_MESSAGE
             error.statusCode == 401 -> "This device is no longer authorised."
             else -> "Sync error (${error.errorCode})"
         }
@@ -3338,7 +3544,22 @@ class SyncEngine(
         private const val COLLECTION_ACCOUNT = "account"
         private const val COLLECTION_CLIPS = "clips"
         private const val COLLECTION_SNIPPETS = "snippets"
+        private const val COLLECTION_QUICKLINKS = "quicklinks"
+        private const val COLLECTION_SETTINGS = "settings"
+        private const val SERVER_KIND_BROWSER = "browser"
+        private const val PLATFORM_WEB = "web"
+        private const val SETTINGS_PUSH_ATTEMPTS = 3
+
+        /** The largest history limit older readers know. They read "Keep clips for" from the retention fields. */
+        private const val PUBLISHED_HISTORY_LIMIT = 1000
         private const val COLLECTION_DEVICES = "devices"
+        private val SYNCED_COLLECTIONS = setOf(
+            COLLECTION_CLIPS,
+            COLLECTION_SNIPPETS,
+            COLLECTION_QUICKLINKS,
+            COLLECTION_SETTINGS,
+            COLLECTION_DEVICES,
+        )
         private const val PERIODIC_WORK_NAME = "yank_periodic_sync"
         private const val IMMEDIATE_WORK_NAME = "yank_immediate_sync"
         private const val STATUS_WAITING_FOR_BACKGROUND_SYNC = "Waiting for background sync"
