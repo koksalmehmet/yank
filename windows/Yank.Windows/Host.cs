@@ -37,7 +37,7 @@ internal sealed class Host
     private const string AliasPrefix = "alias.";
     private const string SnippetIdPrefix = "snippet:";
     private const string LegacyLauncherKey = "Alt+Space";
-    private const string KeyRetention = "history.retentionDays";
+    private const string KeyRetention = KeepFor.DaysKey;
     private const string KeyForgetSecrets = "capture.forgetSecrets";
     private const string KeyServer = "sync.server";
     private const string KeyWebClient = "sync.webClient";
@@ -55,7 +55,7 @@ internal sealed class Host
 
     public static Host Shared { get; } = new();
 
-    public static IReadOnlyList<int> RetentionChoices { get; } = [7, 30, 90, 365, 0];
+    public static IReadOnlyList<int> RetentionChoices => KeepFor.Choices;
 
     private DispatcherQueue _queue = null!;
     private MessageHook _hook = null!;
@@ -1009,6 +1009,7 @@ internal sealed class Host
     {
         RetentionDays = RetentionChoices.Contains(days) ? days : 0;
         Database.SetSetting(KeyRetention, RetentionDays.ToString(CultureInfo.InvariantCulture));
+        Database.SetSetting(KeepFor.ChosenAtKey, NowMillis().ToString(CultureInfo.InvariantCulture));
         PruneOlderClips();
         AfterLocalChange();
     }
@@ -1259,6 +1260,8 @@ internal sealed class Host
                     }
 
                     _deviceNames = null;
+                    LoadRetention();
+                    PruneOlderClips();
                     MigratePinned();
                     RefreshOpen();
                     RefreshJumpList();
@@ -2716,15 +2719,21 @@ internal sealed class Host
         _syncCts = null;
     }
 
+    // The choice may also arrive from another device in a sync pass.
+    private void LoadRetention()
+    {
+        if (int.TryParse(Database.GetSetting(KeyRetention), out var retention) && RetentionChoices.Contains(retention))
+        {
+            RetentionDays = retention;
+        }
+    }
+
     private void LoadSettings()
     {
         Paused = Database.GetSetting(KeyPaused) == "1";
         StartWithWindows = Database.GetSetting(KeyStartup) == "1";
         ForgetSecrets = Database.GetSetting(KeyForgetSecrets) != "0";
-        if (int.TryParse(Database.GetSetting(KeyRetention), out var retention) && RetentionChoices.Contains(retention))
-        {
-            RetentionDays = retention;
-        }
+        LoadRetention();
 
         var savedKey = Database.GetSetting(KeyPanel);
         if (Database.GetSetting(KeyPanelMigrated) != "1")

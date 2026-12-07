@@ -13,6 +13,7 @@ public static class ClipSync
     public const string Clips = "clips";
     public const string Snippets = "snippets";
     public const string Quicklinks = "quicklinks";
+    public const string Settings = "settings";
     public const string Devices = "devices";
     public const string Account = "account";
     public static readonly byte[] FixedId = new byte[SyncCrypto.IdSize];
@@ -1115,7 +1116,7 @@ public sealed record SyncDeviceRecord(
 
 public sealed record SyncPassResult(int Pulled, int Pushed, int InboxImported, IReadOnlyList<string> Issues);
 
-public sealed class SyncEngine
+public sealed partial class SyncEngine
 {
     private const long InventoryIntervalSeconds = 7 * 24 * 60 * 60;
     private const int MaxConflictAttempts = 3;
@@ -1382,6 +1383,18 @@ public sealed class SyncEngine
             }
         }
 
+        try
+        {
+            if (await PushRetentionAsync(info, cancellationToken).ConfigureAwait(false))
+            {
+                pushed++;
+            }
+        }
+        catch (Exception ex) when (IsItemLevelFailure(ex))
+        {
+            issues.Add("Settings: " + ex.Message);
+        }
+
         await DeleteRemovedFilesAsync(cancellationToken).ConfigureAwait(false);
         return new SyncPassResult(pulled, pushed, inboxImported, issues);
     }
@@ -1397,7 +1410,7 @@ public sealed class SyncEngine
             var page = await _client.ListRecords(cursor, cancellationToken).ConfigureAwait(false);
             foreach (var entry in page.Records)
             {
-                if (entry.Collection is not (ClipSync.Clips or ClipSync.Snippets or ClipSync.Quicklinks or ClipSync.Devices))
+                if (entry.Collection is not (ClipSync.Clips or ClipSync.Snippets or ClipSync.Quicklinks or ClipSync.Settings or ClipSync.Devices))
                 {
                     continue;
                 }
@@ -1460,7 +1473,7 @@ public sealed class SyncEngine
 
             foreach (var record in page.Records)
             {
-                if (record.Collection is not (ClipSync.Clips or ClipSync.Snippets or ClipSync.Quicklinks or ClipSync.Devices))
+                if (record.Collection is not (ClipSync.Clips or ClipSync.Snippets or ClipSync.Quicklinks or ClipSync.Settings or ClipSync.Devices))
                 {
                     continue;
                 }
@@ -2296,6 +2309,12 @@ public sealed class SyncEngine
         if (record.Collection is ClipSync.Snippets or ClipSync.Quicklinks)
         {
             ApplyRemoteSnippetRecord(record);
+            return true;
+        }
+
+        if (record.Collection == ClipSync.Settings)
+        {
+            ApplyRemoteRetention(record);
             return true;
         }
 
