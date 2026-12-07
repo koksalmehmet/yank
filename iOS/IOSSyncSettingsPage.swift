@@ -174,7 +174,7 @@ struct IOSSyncSettingsPage: View {
             Button(hasSeparateRecoveryKey ? "Make new key" : "Set up") { Task { await server?.makeNewRecoveryKey() } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text(hasSeparateRecoveryKey ? "The old one stops working." : "Yank shows the new key once.")
+            Text(hasSeparateRecoveryKey ? "The old one stops working." : "Your devices keep working. Yank shows the new key once.")
         }
         .transaction { if reduceMotion { $0.disablesAnimations = true } }
         .onAppear(perform: initializeForm)
@@ -509,7 +509,7 @@ struct IOSSyncSettingsPage: View {
             if let server {
                 Section {
                     LabeledContent("Recovery key", value: recoveryKeyStatus(server))
-                    Button(hasSeparateRecoveryKey ? "Make a new one…" : "Set up a separate recovery key") {
+                    Button(hasSeparateRecoveryKey ? "Make a new one…" : "Set up a separate one…") {
                         dialog.makingRecoveryKey = true
                     }
                         .disabled(accountBusy || recoveryKeyIsUnsaved(server))
