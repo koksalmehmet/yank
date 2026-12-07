@@ -30,6 +30,7 @@ final class ClipboardController {
     private(set) var noticeStore: NoticeStore?
     private var featureCommands: FeatureCommands?
     private var commandKeys: CommandKeys?
+    private let agentCards = AgentCardPresenter()
     private var cloudSync: CloudKitSyncService?
     private(set) weak var launcherModel: LauncherModel?
     private var serverSync: ServerSyncController? { dependencies.appStatus.serverSync }
@@ -193,6 +194,7 @@ final class ClipboardController {
             showHistoryClip: { [weak self] id in self?.openPanel(focusing: id) }
         )
         launcherModel = launcher
+        launcher.presentAgentCard = { [agentCards] card in agentCards.show(card) }
         let launcherWindow = LauncherWindowController(
             store: store, model: launcher, hub: dependencies.hub
         )
@@ -289,6 +291,7 @@ final class ClipboardController {
         commandKeys?.unregister()
         commandKeys = nil
         featureCommands?.keepAwakeForAgents.stop()
+        agentCards.close()
         featureCommands = nil
         caretLauncherWatcher?.stop()
         caretLauncherWatcher = nil

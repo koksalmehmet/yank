@@ -5,6 +5,8 @@ import CFNetwork
 import Foundation
 
 struct ChatCompletionsLauncherAI: LauncherAIProvider {
+    var sendsOffDevice: Bool { true }
+
     struct Endpoint: Equatable, Sendable {
         let url: URL
         let isLoopback: Bool
