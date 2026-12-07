@@ -287,7 +287,7 @@ func (s *Server) endDeviceLocked(a *account, thumb [32]byte, now time.Time) erro
 				return err
 			}
 		}
-		if err := a.deleteGrantLocked(s.store, grant.id, true, now); err != nil {
+		if err := a.deleteGrantLocked(s.store, grant.id); err != nil {
 			return err
 		}
 		s.revokeOIDCThumb(a.id, thumb)

@@ -717,48 +717,7 @@ func (state storedLibrary) withoutMember(accountID string) storedLibrary {
 	return state
 }
 
-func (s *diskStore) detachMovedAccountLibraries(accountID string, movedAt time.Time) ([]string, error) {
-	var notifyIDs []string
-	var errs error
-	for _, lib := range s.allLibraries() {
-		lib.mu.Lock()
-		ids, err := s.detachMovedAccountLibraryLocked(lib, accountID, movedAt)
-		lib.mu.Unlock()
-		notifyIDs = append(notifyIDs, ids...)
-		errs = errors.Join(errs, err)
-	}
-	return notifyIDs, errs
-}
-
-func (s *diskStore) detachMovedAccountLibraryLocked(lib *sharedLibrary, accountID string, movedAt time.Time) ([]string, error) {
-	if lib.deleted || !lib.isMember(accountID) {
-		return nil, nil
-	}
-	state := lib.state
-	previousMembers := state.Members
-	if state.Owner == accountID {
-		if state.ClosesAt == 0 {
-			// Commit the deadline and the final snippet generation under the snippet write lock.
-			state.ClosesAt = movedAt.Add(libraryClosedRetention).Unix()
-		}
-		state.InviteGeneration++
-		if state.InviteGeneration == 0 {
-			return nil, errDisk
-		}
-	}
-	state = state.withoutMember(accountID)
-	if lib.failed || state.ClosesAt == 0 && state.InviteGeneration == 0 {
-		return nil, errDisk
-	}
-	members := lib.memberIDs()
-	if err := lib.saveState(state); err != nil {
-		return nil, err
-	}
-	s.unindexDepartedInvites(lib, previousMembers)
-	return members, s.pruneLibraryInvitesLocked(lib, movedAt)
-}
-
-// Account moves take the account lock before library locks. Keep both until the write commits.
+// The account lock is taken before library locks. Keep both until the write commits.
 func (s *Server) lockLibraryForWrite(w http.ResponseWriter, a *account, id string) (*sharedLibrary, func()) {
 	a.mu.Lock()
 	if err := a.check(s.now(), true); err != nil {
@@ -780,13 +739,7 @@ func (s *Server) lockLibraryForWrite(w http.ResponseWriter, a *account, id strin
 }
 
 func checkCanJoinLibraryLocked(a *account, now time.Time) error {
-	if err := a.check(now, true); err != nil {
-		return err
-	}
-	if a.state.Predecessor != "" {
-		return errNotReady
-	}
-	return nil
+	return a.check(now, true)
 }
 
 func (s *Server) createLibrary(w http.ResponseWriter, r *http.Request, a *account) {

@@ -616,32 +616,20 @@ type errorResponse struct {
 }
 
 func storeError(w http.ResponseWriter, err error) {
-	var moved movedError
 	switch {
 	case errors.Is(err, errQuota):
 		fail(w, http.StatusRequestEntityTooLarge, "too-large")
 	case errors.Is(err, errExists):
 		fail(w, http.StatusConflict, "exists")
-	case errors.Is(err, errFrozen):
-		fail(w, http.StatusLocked, "frozen")
 	case errors.Is(err, errFull):
 		slowDown(w, time.Minute)
 	case errors.Is(err, errForbidden):
 		fail(w, http.StatusForbidden, "forbidden")
-	case errors.Is(err, errNotReady):
-		fail(w, http.StatusConflict, "not-ready")
 	case errors.Is(err, errGrantRevoked):
 		failAccessToken(w)
-	case errors.As(err, &moved):
-		respond(w, http.StatusGone, movedResponse{"moved", moved.successor})
 	default:
 		fail(w, http.StatusInternalServerError, "internal")
 	}
-}
-
-type movedResponse struct {
-	Error     string `json:"error"`
-	Successor string `json:"successor"`
 }
 
 func slowDown(w http.ResponseWriter, delay time.Duration) {
