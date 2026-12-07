@@ -61,6 +61,7 @@ import androidx.compose.ui.window.SecureFlagPolicy
 import com.thepatientzero.yank.data.ClipEntity
 import com.thepatientzero.yank.data.ClipKind
 import com.thepatientzero.yank.data.ClipRepository
+import com.thepatientzero.yank.data.SavedContent
 import com.thepatientzero.yank.ui.components.decodeSampledBitmap
 import com.thepatientzero.yank.ui.theme.LocalYankColors
 import com.thepatientzero.yank.ui.theme.YankHairline
@@ -87,7 +88,8 @@ internal fun ClipActionsSheet(
     onDismiss: () -> Unit,
     onOpenImage: () -> Unit,
     onCopy: () -> Unit,
-    onToggleSaved: () -> Unit,
+    onSave: () -> Unit,
+    onRemoveFromSaved: () -> Unit,
     onEdit: () -> Unit,
     onShareLink: () -> Unit,
     onDelete: () -> Unit,
@@ -182,11 +184,11 @@ internal fun ClipActionsSheet(
             }
 
             ActionRow(Icons.Outlined.ContentCopy, "Copy", onCopy)
-            ActionRow(
-                icon = if (clip.isPinned) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
-                label = if (clip.isPinned) "Remove from Saved" else "Save",
-                onClick = onToggleSaved,
-            )
+            if (clip.isPinned) {
+                ActionRow(Icons.Filled.Bookmark, "Remove from Saved", onRemoveFromSaved)
+            } else if (SavedContent.textOf(clip) != null) {
+                ActionRow(Icons.Outlined.BookmarkBorder, "Save…", onSave)
+            }
             if (canShareLink) {
                 ActionRow(Icons.Outlined.IosShare, "Share link", onShareLink)
             }

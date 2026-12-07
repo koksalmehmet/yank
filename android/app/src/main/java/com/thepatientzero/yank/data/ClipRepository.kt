@@ -237,6 +237,192 @@ class ClipRepository(
         }
     }
 
+    /**
+     * Saves a clip to Saved under a name and an optional keyword. Text becomes a text item and an address becomes a
+     * link. The next sync uploads it. Returns what the person must fix, or null once it is saved.
+     */
+    suspend fun saveClipToSaved(clipId: String, name: String, keywordInput: String): String? = withContext(Dispatchers.IO) {
+        database.withTransaction {
+            val clip = clipDao.getById(clipId)?.takeIf { it.deletedAtMs == null }
+                ?: return@withTransaction "That clip is gone."
+            val text = SavedContent.textOf(clip) ?: return@withTransaction "Only text and links can be saved."
+            val title = name.trim()
+            if (title.isEmpty()) return@withTransaction "Give it a name."
+            val keyword = SavedContent.keywordFrom(keywordInput)
+            if (keyword.any { it.isWhitespace() }) return@withTransaction "A keyword has no spaces."
+            if (keyword.isNotEmpty() &&
+                (snippetDao.countLiveWithKeyword(keyword) > 0 || quicklinkDao.countLiveWithKeyword(keyword) > 0)
+            ) {
+                return@withTransaction "Another Saved item already uses ;$keyword."
+            }
+            val now = System.currentTimeMillis()
+            insertSaved(
+                id = SyncCrypto.hexEncode(SyncCrypto.randomBytes(SyncCrypto.ID_LENGTH)),
+                text = text,
+                name = title,
+                keyword = keyword.ifEmpty { null },
+                createdAtMs = now,
+                stamp = now,
+            )
+            null
+        }
+    }
+
+    /** Adds a text item or a link to Saved, whichever [text] is. It waits for upload. */
+    private suspend fun insertSaved(
+        id: String,
+        text: String,
+        name: String,
+        keyword: String?,
+        createdAtMs: Long,
+        stamp: Long,
+    ) {
+        val accountId = activeAccountProvider().orEmpty()
+        if (SavedContent.isLink(text)) {
+            quicklinkDao.upsert(
+                QuicklinkEntity(
+                    id = id,
+                    syncAccountId = accountId,
+                    name = name,
+                    nameChangedAtMs = stamp,
+                    keyword = keyword,
+                    keywordChangedAtMs = stamp,
+                    group = null,
+                    groupChangedAtMs = stamp,
+                    address = text.trim(),
+                    addressChangedAtMs = stamp,
+                    createdAtMs = createdAtMs,
+                    deleted = false,
+                    deletedChangedAtMs = stamp,
+                    syncPosition = 0L,
+                    dirty = true,
+                ),
+            )
+        } else {
+            snippetDao.upsert(
+                SnippetEntity(
+                    id = id,
+                    syncAccountId = accountId,
+                    name = name,
+                    nameChangedAtMs = stamp,
+                    keyword = keyword,
+                    keywordChangedAtMs = stamp,
+                    group = null,
+                    groupChangedAtMs = stamp,
+                    text = text,
+                    textChangedAtMs = stamp,
+                    createdAtMs = createdAtMs,
+                    deleted = false,
+                    deletedChangedAtMs = stamp,
+                    syncPosition = 0L,
+                    dirty = true,
+                ),
+            )
+        }
+    }
+
+    /** Removes a text item from Saved. It stays as a deletion, with empty content, until it has synced. */
+    suspend fun removeSnippet(id: String) = withContext(Dispatchers.IO) {
+        database.withTransaction {
+            val snippet = snippetDao.getById(id)?.takeIf { !it.deleted } ?: return@withTransaction
+            val now = deletionClock(snippet, snippet.textChangedAtMs)
+            snippetDao.upsert(
+                snippet.copy(
+                    name = "",
+                    nameChangedAtMs = now,
+                    keyword = null,
+                    keywordChangedAtMs = now,
+                    group = null,
+                    groupChangedAtMs = now,
+                    text = "",
+                    textChangedAtMs = now,
+                    deleted = true,
+                    deletedChangedAtMs = now,
+                    dirty = true,
+                ),
+            )
+        }
+    }
+
+    /** Removes a link from Saved. It stays as a deletion, with empty content, until it has synced. */
+    suspend fun removeQuicklink(id: String) = withContext(Dispatchers.IO) {
+        database.withTransaction {
+            val link = quicklinkDao.getById(id)?.takeIf { !it.deleted } ?: return@withTransaction
+            val now = deletionClock(link, link.addressChangedAtMs)
+            quicklinkDao.upsert(
+                link.copy(
+                    name = "",
+                    nameChangedAtMs = now,
+                    keyword = null,
+                    keywordChangedAtMs = now,
+                    group = null,
+                    groupChangedAtMs = now,
+                    address = "",
+                    addressChangedAtMs = now,
+                    deleted = true,
+                    deletedChangedAtMs = now,
+                    dirty = true,
+                ),
+            )
+        }
+    }
+
+    /** A time later than every clock of the item, so that a deletion wins over what other devices hold. */
+    private fun deletionClock(item: SavedFields, contentClock: Long): Long = maxOf(
+        System.currentTimeMillis(),
+        item.nameChangedAtMs + 1L,
+        item.keywordChangedAtMs + 1L,
+        item.groupChangedAtMs + 1L,
+        item.deletedChangedAtMs + 1L,
+        contentClock + 1L,
+    )
+
+    /**
+     * Moves pinned and bookmarked text clips into Saved. A Saved item keeps the clip's id and takes its field times
+     * from the clip, so a copy made on another device merges into it. The clip stays, without pin and bookmark.
+     * Images and long text cannot become Saved; they keep their pin. Running it again moves only what is new.
+     * Returns how many clips moved.
+     */
+    suspend fun migrateProtectedClipsToSaved(): Int = withContext(Dispatchers.IO) {
+        val activeAccount = activeAccountProvider()
+        database.withTransaction {
+            var moved = 0
+            for (clip in clipDao.getProtectedLiveClips()) {
+                val text = SavedContent.textOf(clip) ?: continue
+                if (snippetDao.getById(clip.id) == null && quicklinkDao.getById(clip.id) == null) {
+                    insertSaved(
+                        id = clip.id,
+                        text = text,
+                        name = SavedContent.nameFor(text),
+                        keyword = null,
+                        createdAtMs = clip.timestampMs,
+                        stamp = maxOf(clip.pinnedAtMs, clip.bookmarkedAtMs, clip.tagsAtMs),
+                    )
+                }
+                val releasedAt = maxOf(
+                    System.currentTimeMillis(),
+                    clip.pinnedAtMs + 1L,
+                    clip.bookmarkedAtMs + 1L,
+                    clip.tagsAtMs + 1L,
+                )
+                clipDao.upsert(
+                    clip.copy(
+                        isPinned = false,
+                        isBookmarked = false,
+                        pinnedAtMs = releasedAt,
+                        bookmarkedAtMs = releasedAt,
+                        tagsAtMs = releasedAt,
+                        modifiedAtMs = maxOf(clip.modifiedAtMs, releasedAt),
+                        dirty = clip.dirty || (activeAccount != null && clip.syncAccountId == activeAccount),
+                        localRevision = clip.localRevision + 1L,
+                    ),
+                )
+                moved += 1
+            }
+            moved
+        }
+    }
+
     suspend fun togglePin(id: String): ClipEntity? = withContext(Dispatchers.IO) {
         val activeAccount = activeAccountProvider()
         database.withTransaction {
@@ -545,6 +731,7 @@ class ClipRepository(
         const val TYPE_TEXT = "text"
         const val TYPE_IMAGE = "image"
         const val INLINE_TEXT_LIMIT_BYTES = 50_000
+
         const val PREVIEW_TEXT_LENGTH = 500
 
         /** The most clips kept whatever "Keep clips for" says; Saved clips do not count. */
