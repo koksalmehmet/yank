@@ -22,6 +22,7 @@ final class YankSyncState {
     var pendingSyncRoute: SyncRoute?
     var syncRouteChanging = false
     var showMakeNewRecoveryKey = false
+    var showSeparateRecoveryKey = false
     var removingDevice: SyncServerDevice?
     var deferredRecoveryKeyAccount: Data?
     var showNewToken = false
@@ -81,6 +82,7 @@ final class YankSyncState {
         showICloudAdd = false
         afterRoute = nil
         showMakeNewRecoveryKey = false
+        showSeparateRecoveryKey = false
         removingDevice = nil
         deferredRecoveryKeyAccount = nil
         showNewToken = false

@@ -82,7 +82,7 @@ extension YankSyncSettings {
 
     @ViewBuilder
     private func activeServer(_ controller: ServerSyncController) -> some View {
-        let busy = controller.isBusy || controller.keyChange != nil
+        let busy = controller.isBusy
         let recoveryKeyUnconfirmed = switch controller.accountStatus {
         case .active(_, true): true
         default: false
@@ -119,6 +119,9 @@ extension YankSyncSettings {
                         if recoveryKeyUnconfirmed {
                             Button("Save it…") { state.deferredRecoveryKeyAccount = nil }
                                 .disabled(controller.recoveryKey == nil || busy)
+                        } else if controller.serverDevices?.recovery == false {
+                            Button("Set up a separate one…") { state.showSeparateRecoveryKey = true }
+                                .disabled(busy || controller.recoveryKey != nil)
                         } else {
                             Button("Make a new one…") { state.showMakeNewRecoveryKey = true }
                                 .disabled(busy || controller.recoveryKey != nil)
