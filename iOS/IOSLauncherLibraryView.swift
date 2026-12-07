@@ -3,39 +3,65 @@
 
 import SwiftUI
 
-/// The Saved tab: saved text and links as one list. Tap copies the text, or opens the link.
+/// The Saved tab: text and links, notes, saved pages, meetings and files, in the groups the person made. Tap
+/// copies the text, opens the link, or opens the note, page, meeting or file.
 struct SavedListView: View {
     let library: IOSLauncherLibraryStore
+    let saved: IOSSavedStore
     let history: ClipStore
     let query: String
+    /// Files stay on this phone when the account does not sync them to a server.
+    let filesStayLocal: Bool
     let announce: (_ message: String, _ isError: Bool) -> Void
     @Binding var editor: SavedDraft?
 
     @State private var quicklinkQuery: IOSQuicklinkQuery?
+    @State private var presented: Presented?
+    @State private var grouping: SavedEntry?
+    @State private var renaming: SavedEntry?
+    @State private var newName = ""
     @State private var deletion: Deletion?
     @State private var loadFailed = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openURL) private var openURL
 
-    private struct Deletion {
-        let id = UUID()
-        let name: String
-        let removal: SavedRemoval
-    }
+    private enum Presented: Identifiable {
+        case note(UUID)
+        case page(UUID)
+        case file(UUID)
 
-    private var items: [SavedItem] {
-        let all = library.isReady ? library.libraryForSync.savedItems : []
-        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !needle.isEmpty else { return all }
-        return all.filter { item in
-            item.name.localizedCaseInsensitiveContains(needle)
-                || item.keyword?.localizedCaseInsensitiveContains(needle) == true
-                || item.content.localizedCaseInsensitiveContains(needle)
+        var id: UUID {
+            switch self {
+            case .note(let id), .page(let id), .file(let id): id
+            }
         }
     }
 
+    private enum Removal {
+        case item(SavedRemoval)
+        case record(SavedRecord)
+    }
+
+    private struct Deletion {
+        let id = UUID()
+        let name: String
+        let removal: Removal
+    }
+
+    private var sections: [SavedSection] {
+        SavedSection.sections(
+            items: library.isReady ? library.libraryForSync.savedItems : [],
+            records: saved.isReady ? saved.records : [],
+            query: query
+        )
+    }
+
+    private var groups: [String] {
+        Set(sections.compactMap(\.group)).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
+
     var body: some View {
-        let shown = items
+        let shown = sections
         Group {
             if loadFailed {
                 ContentUnavailableView {
@@ -50,12 +76,20 @@ struct SavedListView: View {
                     ContentUnavailableView { Text("No saved items match “\(query)”.") }
                 }
             } else {
-                List(shown) { item in
-                    Button { open(item) } label: { SavedRow(item: item) }
-                        .buttonStyle(.plain)
-                        .listRowInsets(EdgeInsets())
-                        .alignmentGuide(.listRowSeparatorLeading) { _ in IOSMetric.rowSeparatorLeading }
-                        .contextMenu { menu(for: item) }
+                List {
+                    ForEach(shown) { section in
+                        Section {
+                            ForEach(section.entries) { entry in
+                                Button { open(entry) } label: { SavedRow(entry: entry, detail: detail(for: entry)) }
+                                    .buttonStyle(.plain)
+                                    .listRowInsets(EdgeInsets())
+                                    .alignmentGuide(.listRowSeparatorLeading) { _ in IOSMetric.rowSeparatorLeading }
+                                    .contextMenu { menu(for: entry) }
+                            }
+                        } header: {
+                            if let group = section.group { Text(group) }
+                        }
+                    }
                 }
                 .listStyle(.plain)
             }
@@ -69,6 +103,20 @@ struct SavedListView: View {
             NavigationStack { IOSQuicklinkQueryView(query: pending, open: openLink) }
                 .presentationDetents([.medium])
         }
+        .sheet(item: $presented) { destination in
+            NavigationStack { destinationView(destination) }
+        }
+        .sheet(item: $grouping) { entry in
+            NavigationStack {
+                SavedGroupPicker(groups: groups, current: entry.group) { setGroup($0, for: entry) }
+            }
+            .presentationDetents([.medium, .large])
+        }
+        .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+            TextField("Name", text: $newName)
+            Button("Save") { if let renaming { rename(renaming) } }
+            Button("Cancel", role: .cancel) {}
+        }
         .task { load() }
         .task(id: deletion?.id) {
             guard let deleted = deletion?.id else { return }
@@ -77,17 +125,58 @@ struct SavedListView: View {
             } catch {
                 return
             }
-            if deletion?.id == deleted { withAnimation(IOSMotion.state(reduceMotion)) { deletion = nil } }
+            if deletion?.id == deleted {
+                withAnimation(IOSMotion.state(reduceMotion)) { deletion = nil }
+                saved.pruneDeletedFiles()
+            }
         }
     }
 
-    @ViewBuilder private func menu(for item: SavedItem) -> some View {
-        Button { open(item) } label: {
-            Label(item.kind == .link ? "Open" : "Copy", systemImage: item.kind == .link ? "arrow.up.right" : "doc.on.doc")
+    @ViewBuilder private func destinationView(_ destination: Presented) -> some View {
+        switch destination {
+        case .note(let id):
+            IOSSavedNoteEditor(store: saved, noteID: id)
+        case .page(let id):
+            IOSSavedReader(recordID: id, store: saved, groups: groups)
+        case .file(let id):
+            if let record = saved.record(id: id) {
+                IOSSavedFilePreview(record: record, store: saved)
+            }
         }
-        Button { editor = SavedDraft(item) } label: { Label("Edit…", systemImage: "pencil") }
+    }
+
+    @ViewBuilder private func menu(for entry: SavedEntry) -> some View {
+        switch entry {
+        case .item(let item):
+            Button { open(entry) } label: {
+                Label(item.kind == .link ? "Open" : "Copy", systemImage: item.kind == .link ? "arrow.up.right" : "doc.on.doc")
+            }
+            Button { editor = SavedDraft(item) } label: { Label("Edit…", systemImage: "pencil") }
+        case .record(let record):
+            Button { open(entry) } label: { Label("Open", systemImage: "arrow.up.right") }
+            if record.kind == .page, let address = record.address, let url = URL(string: address) {
+                Button { openURL(url) } label: { Label("Open original", systemImage: "safari") }
+            }
+            Button {
+                newName = record.name
+                renaming = entry
+            } label: { Label("Rename…", systemImage: "pencil") }
+        }
+        Button { grouping = entry } label: { Label("Group…", systemImage: "folder") }
         Divider()
-        Button(role: .destructive) { delete(item) } label: { Label("Delete", systemImage: "trash") }
+        Button(role: .destructive) { delete(entry) } label: { Label("Delete", systemImage: "trash") }
+    }
+
+    private func detail(for entry: SavedEntry) -> String? {
+        switch entry {
+        case .item(let item):
+            return item.keyword
+        case .record(let record):
+            return SavedRowWords.detail(
+                for: record, filesStayLocal: filesStayLocal,
+                fileIsHere: saved.hasFile(id: record.id, name: .content)
+            )
+        }
     }
 
     // MARK: - Actions
@@ -95,10 +184,30 @@ struct SavedListView: View {
     private func load() {
         do {
             try library.loadIfNeeded()
+            try saved.loadIfNeeded()
             loadFailed = false
         } catch {
             loadFailed = true
             clipStoreLog.error("Could not read the launcher library.")
+        }
+    }
+
+    private func open(_ entry: SavedEntry) {
+        switch entry {
+        case .item(let item):
+            open(item)
+        case .record(let record):
+            switch record.kind {
+            case .note: presented = .note(record.id)
+            case .page: presented = .page(record.id)
+            case .file:
+                guard saved.hasFile(id: record.id, name: .content) else {
+                    announce("This file isn’t on this phone yet.", true)
+                    return
+                }
+                presented = .file(record.id)
+            case .meeting, nil: break
+            }
         }
     }
 
@@ -143,15 +252,50 @@ struct SavedListView: View {
         }
     }
 
-    private func delete(_ item: SavedItem) {
+    private func setGroup(_ group: String?, for entry: SavedEntry) {
         do {
-            var current = library.libraryForSync
-            guard let removal = current.deleteSavedItem(item.id, now: try ItemTime(.now).date) else {
-                throw LauncherLibraryError.itemDeleted
+            switch entry {
+            case .item(let item):
+                var current = library.libraryForSync
+                try current.saveItem(id: item.id, name: item.name, keyword: item.keyword, content: item.content,
+                                     group: group, now: try ItemTime(.now).date)
+                try library.replaceLibraryForSync(current)
+            case .record(let record):
+                try saved.update(id: record.id) { $0.setGroup(group, now: $1) }
             }
-            try library.replaceLibraryForSync(current)
-            withAnimation(IOSMotion.state(reduceMotion)) { deletion = Deletion(name: item.name, removal: removal) }
-            UIAccessibility.post(notification: .announcement, argument: "Deleted “\(item.name)”. Double tap Undo to restore.")
+        } catch {
+            announce("Yank couldn’t change the group.", true)
+        }
+    }
+
+    private func rename(_ entry: SavedEntry) {
+        guard case .record(let record) = entry else { return }
+        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        do {
+            try saved.update(id: record.id) { $0.setName(name, now: $1) }
+        } catch {
+            announce("Yank couldn’t rename this.", true)
+        }
+    }
+
+    private func delete(_ entry: SavedEntry) {
+        do {
+            let removal: Removal
+            switch entry {
+            case .item(let item):
+                var current = library.libraryForSync
+                guard let removed = current.deleteSavedItem(item.id, now: try ItemTime(.now).date) else {
+                    throw LauncherLibraryError.itemDeleted
+                }
+                try library.replaceLibraryForSync(current)
+                removal = .item(removed)
+            case .record(let record):
+                guard let original = try saved.delete(id: record.id) else { throw LauncherLibraryError.itemDeleted }
+                removal = .record(original)
+            }
+            withAnimation(IOSMotion.state(reduceMotion)) { deletion = Deletion(name: entry.name, removal: removal) }
+            UIAccessibility.post(notification: .announcement, argument: "Deleted “\(entry.name)”. Double tap Undo to restore.")
         } catch {
             announce("Yank couldn’t delete this.", true)
         }
@@ -160,13 +304,18 @@ struct SavedListView: View {
     private func undo() {
         guard let deletion else { return }
         do {
-            var current = library.libraryForSync
-            guard current.undoDelete(deletion.removal, now: try ItemTime(.now).date) else {
-                self.deletion = nil
-                announce("This item has changed.", true)
-                return
+            switch deletion.removal {
+            case .item(let removal):
+                var current = library.libraryForSync
+                guard current.undoDelete(removal, now: try ItemTime(.now).date) else {
+                    self.deletion = nil
+                    announce("This item has changed.", true)
+                    return
+                }
+                try library.replaceLibraryForSync(current)
+            case .record(let original):
+                try saved.restore(original)
             }
-            try library.replaceLibraryForSync(current)
             withAnimation(IOSMotion.state(reduceMotion)) { self.deletion = nil }
         } catch {
             announce("Yank couldn’t undo the deletion.", true)
@@ -175,24 +324,32 @@ struct SavedListView: View {
 }
 
 private struct SavedRow: View {
-    let item: SavedItem
+    let entry: SavedEntry
+    let detail: String?
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
+    private var symbol: String {
+        switch entry {
+        case .item(let item): item.kind == .link ? "globe" : "text.alignleft"
+        case .record(let record): SavedRowWords.symbol(for: record)
+        }
+    }
+
     var body: some View {
         HStack(spacing: Space.lg) {
-            Image(systemName: item.kind == .link ? "globe" : "text.alignleft")
+            Image(systemName: symbol)
                 .font(.system(size: 18, weight: .regular))
                 .foregroundStyle(.secondary)
                 .frame(width: IOSMetric.listIconSize, height: IOSMetric.listIconSize)
                 .accessibilityHidden(true)
-            Text(item.name)
+            Text(entry.name)
                 .font(.yank(.body))
                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            if let keyword = item.keyword {
-                Text(keyword)
-                    .font(.system(.footnote, design: .monospaced))
+            if let detail, !detail.isEmpty {
+                Text(detail)
+                    .font(entryIsKeyword ? .system(.footnote, design: .monospaced) : .yank(.footnote))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
@@ -201,5 +358,9 @@ private struct SavedRow: View {
         .padding(.horizontal, IOSMetric.rowHorizontalPadding)
         .frame(minHeight: IOSMetric.listRowHeight)
         .contentShape(Rectangle())
+    }
+
+    private var entryIsKeyword: Bool {
+        if case .item = entry { true } else { false }
     }
 }

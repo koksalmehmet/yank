@@ -1,0 +1,186 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
+import Foundation
+import UniformTypeIdentifiers
+
+enum IOSPageSaveError: Error, Equatable {
+    case invalidAddress
+    case unreachable
+    case unavailable
+
+    var message: String {
+        switch self {
+        case .invalidAddress: "That is not a web address."
+        case .unreachable: "Yank couldn’t reach that page."
+        case .unavailable: "Yank couldn’t save that page."
+        }
+    }
+}
+
+/// Saves a web address to Saved. A page is fetched here, on the device that saves it, and kept as its address,
+/// its title and its readable text. An address that serves a PDF, an image or another file becomes a Saved file.
+@MainActor
+struct IOSPageSaver {
+    let store: IOSSavedStore
+
+    private static let maxAddressCharacters = 2_048
+    private static let maxPageBytes: UInt64 = 8 * 1_024 * 1_024
+    private static let maxFileBytes: UInt64 = 256 * 1_024 * 1_024
+    private static let timeout: TimeInterval = 30
+    private static let readableTypes: Set<String> = ["text/html", "application/xhtml+xml", "text/plain"]
+
+    /// The address as it is kept: web scheme and host in lower case, no fragment. Nil when it is not a web address.
+    static func normalized(_ text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count <= maxAddressCharacters, var parts = URLComponents(string: trimmed),
+              let scheme = parts.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = parts.host?.lowercased(), !host.isEmpty else { return nil }
+        parts.scheme = scheme
+        parts.host = host
+        parts.fragment = nil
+        guard let result = parts.string, result.count <= maxAddressCharacters else { return nil }
+        return result
+    }
+
+    /// Saves the page at `text`, or updates the record a saved copy of it already has.
+    @discardableResult
+    func save(address text: String) async throws(IOSPageSaveError) -> SavedRecord {
+        guard let address = Self.normalized(text), let url = URL(string: address) else { throw .invalidAddress }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = Self.timeout
+        let session = URLSession(configuration: configuration)
+        defer { session.finishTasksAndInvalidate() }
+        let downloaded: URL
+        let response: URLResponse
+        do {
+            (downloaded, response) = try await session.download(for: URLRequest(url: url))
+        } catch {
+            clipStoreLog.error("Could not fetch a page to save.")
+            throw .unreachable
+        }
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            remove(downloaded)
+            throw .unreachable
+        }
+        let mime = response.mimeType?.lowercased() ?? ""
+        do {
+            if Self.readableTypes.contains(mime) {
+                return try savePage(address: address, from: downloaded, response: response, isHTML: mime != "text/plain")
+            }
+            return try saveFile(from: downloaded, response: response, url: url, mime: mime)
+        } catch {
+            remove(downloaded)
+            clipStoreLog.error("Could not keep a fetched page.")
+            throw .unavailable
+        }
+    }
+
+    /// Imports what the share sheet queued and returns how many entries became Saved items. A page that cannot
+    /// be fetched is still kept, by its address.
+    func importQueued(from inbox: IOSSavedInbox) async -> Int {
+        let entries: [IOSSavedInbox.Entry]
+        do {
+            entries = try inbox.pending()
+        } catch {
+            clipStoreLog.error("Could not read the Saved inbox.")
+            return 0
+        }
+        var imported = 0
+        for entry in entries {
+            do {
+                switch entry.kind {
+                case .page:
+                    guard let address = entry.address else { break }
+                    do throws(IOSPageSaveError) {
+                        try await save(address: address)
+                        imported += 1
+                    } catch {
+                        if error != .invalidAddress, try keepAddressOnly(address) { imported += 1 }
+                    }
+                case .file:
+                    _ = try store.addFile(
+                        at: inbox.payloadURL(for: entry), fileName: entry.fileName ?? "File",
+                        mimeType: entry.mimeType ?? "", origin: "share"
+                    )
+                    imported += 1
+                }
+            } catch {
+                clipStoreLog.error("Could not import a shared item into Saved.")
+            }
+            do {
+                try inbox.remove(entry)
+            } catch {
+                clipStoreLog.error("Could not clear an imported item from the Saved inbox.")
+            }
+        }
+        return imported
+    }
+
+    /// Keeps a page that could not be fetched as its address alone. Returns false when it is already saved.
+    private func keepAddressOnly(_ text: String) throws -> Bool {
+        try store.loadIfNeeded()
+        guard let address = Self.normalized(text),
+              !store.savedForSync.contains(where: { !$0.isDeleted && $0.kind == .page && $0.address == address })
+        else { return false }
+        try store.save(.page(address: address, title: "", hasText: false, now: IOSSavedStore.now(),
+                             deviceOrigin: DeviceIdentity.current, deviceName: IOSDeviceWords.name))
+        return true
+    }
+
+    private func savePage(address: String, from file: URL, response: URLResponse, isHTML: Bool) throws -> SavedRecord {
+        defer { remove(file) }
+        try store.loadIfNeeded()
+        var title = ""
+        var text = ""
+        let size = (try FileManager.default.attributesOfItem(atPath: file.path)[.size] as? UInt64) ?? 0
+        if size <= Self.maxPageBytes {
+            let html = Self.string(from: try Data(contentsOf: file), encodingName: response.textEncodingName)
+            if isHTML {
+                let page = IOSReadableText.extract(from: html)
+                title = page.title
+                text = page.text
+            } else {
+                text = html.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        let keepsText = !text.isEmpty && text.utf8.count <= SavedRecord.maxPageTextBytes
+        let now = IOSSavedStore.now()
+        let existing = store.savedForSync.first { !$0.isDeleted && $0.kind == .page && $0.address == address }
+        var record = existing ?? .page(address: address, title: title, hasText: keepsText, now: now,
+                                       deviceOrigin: DeviceIdentity.current, deviceName: IOSDeviceWords.name)
+        if existing != nil {
+            record.set(.title, .string(title), now: now)
+            record.set(.hasText, .boolean(keepsText), now: now)
+            record.set(.name, .string(title.isEmpty ? address : title), now: now)
+        }
+        if keepsText { try store.writeFile(Data(text.utf8), id: record.id, name: .text) }
+        try store.save(record)
+        return record
+    }
+
+    private func saveFile(from file: URL, response: URLResponse, url: URL, mime: String) throws -> SavedRecord {
+        let size = (try FileManager.default.attributesOfItem(atPath: file.path)[.size] as? UInt64) ?? 0
+        guard size > 0, size <= Self.maxFileBytes else { throw CocoaError(.fileReadTooLarge) }
+        let name = response.suggestedFilename ?? url.lastPathComponent
+        let type = mime.isEmpty ? (UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "") : mime
+        return try store.addFile(at: file, fileName: name, mimeType: type, origin: "save")
+    }
+
+    private func remove(_ file: URL) {
+        guard FileManager.default.fileExists(atPath: file.path) else { return }
+        do {
+            try FileManager.default.removeItem(at: file)
+        } catch {
+            clipStoreLog.error("Could not remove a fetched page file.")
+        }
+    }
+
+    private static func string(from data: Data, encodingName: String?) -> String {
+        if let encodingName {
+            let encoding = CFStringConvertEncodingToNSStringEncoding(CFStringConvertIANACharSetNameToEncoding(encodingName as CFString))
+            if let decoded = String(data: data, encoding: String.Encoding(rawValue: encoding)) { return decoded }
+        }
+        return String(decoding: data, as: UTF8.self)
+    }
+}

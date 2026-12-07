@@ -135,6 +135,7 @@ final class IOSAppRuntime {
         guard active != isForeground else { return }
         isForeground = active
         if active {
+            Task { await importSharedSaves() }
             serverWakeTask?.cancel()
             if didSettleSettings { push.retryPendingRevocations() }
             startServerSync()
@@ -142,6 +143,14 @@ final class IOSAppRuntime {
             serverTask?.cancel()
             serverStartID = nil
             serverSync?.suspend()
+        }
+    }
+
+    /// Imports the pages and files the share sheet left for Saved.
+    private func importSharedSaves() async {
+        guard let inbox = AppGroupContainer.live()?.savedInbox else { return }
+        if await IOSPageSaver(store: saved).importQueued(from: inbox) > 0 {
+            settings.recordSuccessfulCaptureMethods(from: ["Share"])
         }
     }
 
@@ -451,7 +460,7 @@ final class IOSAppRuntime {
         await libraryLoad?.value
         do { try await store.prepareSourcesForCloudSync() }
         catch { clipStoreLog.error("Could not prepare clip sources.") }
-        do { try notices.deleteExpired(now: Date()) }
+        do { try notices.deleteExpired(now: IOSSavedStore.now()) }
         catch { clipStoreLog.error("Could not delete expired notices.") }
     }
 
