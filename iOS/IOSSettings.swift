@@ -157,7 +157,7 @@ final class IOSSettings {
         let confirmedCaptureMethods: Set<IOSCaptureMethod>
         let captureSetupCompleted: Bool
 
-        init(defaults: UserDefaults?) {
+        init(defaults: UserDefaults?, defaultsMayBeUnreadable: Bool = false) {
             themeID = defaults?.string(forKey: SettingsKeys.themeID) ?? SettingsDefaults.themeID
             viewMode = ClipViewMode(
                 rawValue: defaults?.string(forKey: SettingsKeys.viewMode) ?? ""
@@ -169,8 +169,9 @@ final class IOSSettings {
                 historyLimit: HistoryLimit(
                     rawValue: defaults?.integer(forKey: SettingsKeys.historyLimit) ?? -1
                 ) ?? SettingsDefaults.historyLimit,
-                retentionMinutes: defaults.map(SettingsDefaults.storedRetentionMinutes(in:))
-                    ?? SettingsDefaults.retentionMinutes,
+                retentionMinutes: defaults.map {
+                    IOSSettings.initialRetentionMinutes(in: $0, defaultsMayBeUnreadable: defaultsMayBeUnreadable)
+                } ?? SettingsDefaults.retentionMinutes,
                 updatedAt: defaults?.object(forKey: SettingsKeys.historyLimitUpdatedAt) as? Date
                     ?? .distantPast
             )
@@ -198,7 +199,7 @@ final class IOSSettings {
     init(defaults: UserDefaults? = AppGroupContext.live()?.defaults, defaultsMayBeUnreadable: Bool = false) {
         self.defaults = defaults
         self.storageUnavailable = defaults == nil
-        let stored = StoredValues(defaults: defaults)
+        let stored = StoredValues(defaults: defaults, defaultsMayBeUnreadable: defaultsMayBeUnreadable)
         self.themeID = stored.themeID
         self.viewMode = stored.viewMode
         self.density = stored.density
@@ -229,6 +230,20 @@ final class IOSSettings {
         hapticsEnabled = stored.hapticsEnabled
         appLockEnabled = stored.appLockEnabled
         appLockTimeout = stored.appLockTimeout
+    /// A fresh install, with no stored settings at all, starts at the default "Keep clips for" choice.
+    /// An install that stored settings keeps its window, and one that never chose stays at Forever.
+    /// Defaults that may read as empty before the first unlock never count as a fresh install.
+    private static func initialRetentionMinutes(in defaults: UserDefaults, defaultsMayBeUnreadable: Bool) -> Int {
+        let keys = [
+            SettingsKeys.themeID, SettingsKeys.historyLimit, SettingsKeys.retentionMinutes,
+            SettingsKeys.legacyRetentionDays
+        ]
+        guard defaultsMayBeUnreadable || keys.contains(where: { defaults.object(forKey: $0) != nil }) else {
+            return KeepFor.defaultChoice.minutes
+        }
+        return SettingsDefaults.storedRetentionMinutes(in: defaults)
+    }
+
         foregroundCaptureMode = stored.foregroundCaptureMode
         confirmedCaptureMethods = stored.confirmedCaptureMethods
         captureSetupCompleted = stored.captureSetupCompleted
