@@ -696,11 +696,6 @@ public actor SyncEngine {
                 guard visited.insert(id).inserted else { throw .adapter(.invalidRecord) }
                 if unavailable.contains(id) { continue }
                 do { try await pushItem(item, id: id, adapter: adapter, info: info) }
-                catch .http(.libraryClosed) where collection == .libraries {
-                    do { try await adapter.relinquishWrites(for: id.id) }
-                    catch { throw .adapter(error) }
-                    result.librariesChanged = true
-                }
                 catch { try await report(error, for: id, result: &result) }
             }
             let pending = await state.snapshot().pending
@@ -713,11 +708,6 @@ public actor SyncEngine {
                     } else {
                         try await discardPending(write, id: id)
                     }
-                }
-                catch .http(.libraryClosed) where collection == .libraries {
-                    do { try await adapter.relinquishWrites(for: id.id) }
-                    catch { throw .adapter(error) }
-                    result.librariesChanged = true
                 }
                 catch { try await report(error, for: id, result: &result) }
             }

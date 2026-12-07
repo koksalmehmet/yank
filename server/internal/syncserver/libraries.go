@@ -28,7 +28,6 @@ const (
 	maxLibraryMetaBytes      = 4 << 10
 	librarySnippetHeaderSize = 64
 	libraryInviteLifetime    = 7 * 24 * time.Hour
-	libraryClosedRetention   = 30 * 24 * time.Hour
 )
 
 type libraryMember struct {
@@ -58,7 +57,6 @@ type storedLibrary struct {
 	Members          []libraryMember `json:"members"`
 	RekeyRequired    bool            `json:"rekeyRequired,omitempty"`
 	InviteGeneration uint64          `json:"inviteGeneration,omitempty"`
-	ClosesAt         int64           `json:"closesAt,omitempty"`
 }
 
 type storedInvite struct {
@@ -108,8 +106,6 @@ type librarySummaryView struct {
 	KeyBox         *librarySeal        `json:"keyBox,omitempty"`
 	Activation     *librarySeal        `json:"activation,omitempty"`
 	RekeyRequired  bool                `json:"rekeyRequired,omitempty"`
-	Closed         bool                `json:"closed,omitempty"`
-	ClosesAt       int64               `json:"closesAt,omitempty"`
 }
 
 type libraryChangesPage struct {
@@ -366,7 +362,7 @@ func (l *sharedLibrary) loadInvites() error {
 		}
 		inv := libraryInviteEntry{id: id, epoch: stored.Epoch, r: stored.R,
 			generation: stored.Generation, expiresAt: stored.ExpiresAt}
-		if !l.keepInvite(inv) || l.consumedInvite(id) {
+		if !l.inviteCurrent(inv) || l.consumedInvite(id) {
 			if err := os.Remove(filepath.Join(dir, id)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return err
 			}
@@ -409,30 +405,18 @@ func (l *sharedLibrary) inviteCurrent(inv libraryInviteEntry) bool {
 	return inv.epoch == l.state.Epoch && inv.generation == l.state.InviteGeneration
 }
 
-func (l *sharedLibrary) keepInvite(inv libraryInviteEntry) bool {
-	return l.state.ClosesAt == 0 && l.inviteCurrent(inv)
-}
-
 func (l *sharedLibrary) consumedInvite(id string) bool {
 	return slices.ContainsFunc(l.state.Members, func(member libraryMember) bool {
 		return member.InviteID == id
 	})
 }
 
-func (l *sharedLibrary) expired(now time.Time) bool {
-	return l.state.ClosesAt != 0 && now.Unix() >= l.state.ClosesAt
-}
-
-func (l *sharedLibrary) checkAccess(w http.ResponseWriter, now time.Time, memberID string, requiresOpen bool) bool {
-	switch {
-	case l.deleted || l.expired(now) || memberID != "" && !l.isMember(memberID):
+func (l *sharedLibrary) checkAccess(w http.ResponseWriter, memberID string) bool {
+	if l.deleted || memberID != "" && !l.isMember(memberID) {
 		fail(w, http.StatusNotFound, "not-found")
-	case requiresOpen && l.state.ClosesAt != 0:
-		fail(w, http.StatusConflict, "library-closed")
-	default:
-		return true
+		return false
 	}
-	return false
+	return true
 }
 
 func (l *sharedLibrary) isMember(accountID string) bool {
@@ -567,12 +551,12 @@ func (s *diskStore) allLibraries() []*sharedLibrary {
 	return out
 }
 
-func (s *diskStore) countAccountLibraries(accountID string, now time.Time) int {
+func (s *diskStore) countAccountLibraries(accountID string) int {
 	libs := s.allLibraries()
 	count := 0
 	for _, lib := range libs {
 		lib.mu.Lock()
-		if !lib.deleted && !lib.expired(now) && lib.isMember(accountID) {
+		if !lib.deleted && lib.isMember(accountID) {
 			count++
 		}
 		lib.mu.Unlock()
@@ -580,24 +564,16 @@ func (s *diskStore) countAccountLibraries(accountID string, now time.Time) int {
 	return count
 }
 
-func (s *diskStore) purgeLibraries(now time.Time) ([]string, error) {
-	var notifyIDs []string
+func (s *diskStore) purgeLibraries(now time.Time) error {
 	var errs error
 	for _, lib := range s.allLibraries() {
 		lib.mu.Lock()
-		switch {
-		case lib.deleted:
-		case lib.expired(now):
-			errs = errors.Join(errs, s.removeLibraryLocked(lib))
-			if lib.deleted {
-				notifyIDs = append(notifyIDs, lib.memberIDs()...)
-			}
-		default:
+		if !lib.deleted {
 			errs = errors.Join(errs, s.pruneLibraryInvitesLocked(lib, now))
 		}
 		lib.mu.Unlock()
 	}
-	return notifyIDs, errs
+	return errs
 }
 
 func (s *diskStore) pruneLibraryInvitesLocked(lib *sharedLibrary, now time.Time) error {
@@ -606,7 +582,7 @@ func (s *diskStore) pruneLibraryInvitesLocked(lib *sharedLibrary, now time.Time)
 	kept := lib.invites[:0]
 	dir := filepath.Join(lib.dir, "invites")
 	for _, inv := range lib.invites {
-		if now.Before(inv.expiresAt) && lib.keepInvite(inv) {
+		if now.Before(inv.expiresAt) && lib.inviteCurrent(inv) {
 			kept = append(kept, inv)
 			continue
 		}
@@ -652,7 +628,7 @@ func (s *Server) notifyLibraryMembers(memberIDs []string) {
 func (s *Server) buildLibrarySummary(lib *sharedLibrary, viewerID string) (librarySummaryView, bool) {
 	lib.mu.Lock()
 	defer lib.mu.Unlock()
-	if lib.deleted || lib.expired(s.now()) || !lib.isMember(viewerID) {
+	if lib.deleted || !lib.isMember(viewerID) {
 		return librarySummaryView{}, false
 	}
 	view := summarizeLibrary(lib.id, lib.state, lib.rotations[lib.state.R].ParentR, viewerID, nil, nil)
@@ -686,8 +662,6 @@ func summarizeLibrary(id string, state storedLibrary, parentR, viewerID string, 
 		KeyBox:         librarySealFor(boxes, viewerID),
 		Activation:     librarySealFor(activations, viewerID),
 		RekeyRequired:  isOwner && state.RekeyRequired,
-		Closed:         state.ClosesAt != 0,
-		ClosesAt:       state.ClosesAt,
 	}
 }
 
@@ -710,10 +684,8 @@ func (state storedLibrary) withoutMember(accountID string) storedLibrary {
 	state.Members = slices.DeleteFunc(slices.Clone(state.Members), func(member libraryMember) bool {
 		return member.AccountID == accountID
 	})
-	if state.ClosesAt == 0 {
-		state.RekeyRequired = true
-		state.InviteGeneration++
-	}
+	state.RekeyRequired = true
+	state.InviteGeneration++
 	return state
 }
 
@@ -763,7 +735,7 @@ func (s *Server) createLibrary(w http.ResponseWriter, r *http.Request, a *accoun
 		storeError(w, err)
 		return
 	}
-	if s.store.countAccountLibraries(a.id, now) >= maxLibrariesPerAccount {
+	if s.store.countAccountLibraries(a.id) >= maxLibrariesPerAccount {
 		a.mu.Unlock()
 		slowDown(w, time.Minute)
 		return
@@ -875,7 +847,7 @@ func (s *Server) deleteLibrary(w http.ResponseWriter, r *http.Request, a *accoun
 	if lib == nil {
 		return
 	}
-	if !lib.checkAccess(w, s.now(), a.id, true) {
+	if !lib.checkAccess(w, a.id) {
 		unlock()
 		return
 	}
@@ -962,7 +934,7 @@ func (s *Server) createLibraryInvite(w http.ResponseWriter, r *http.Request, a *
 		return
 	}
 	defer unlock()
-	if !lib.checkAccess(w, s.now(), a.id, true) {
+	if !lib.checkAccess(w, a.id) {
 		return
 	}
 	if lib.state.Owner != a.id {
@@ -1055,15 +1027,12 @@ func (s *Server) previewLibraryInvite(w http.ResponseWriter, r *http.Request, a 
 	lib.mu.Lock()
 	defer lib.mu.Unlock()
 	now := s.now().UTC()
-	if !lib.checkAccess(w, now, "", false) {
+	if !lib.checkAccess(w, "") {
 		return
 	}
 	idx, found := slices.BinarySearchFunc(lib.invites, libraryInviteEntry{id: inviteID}, compareLibInvite)
 	if !found || !lib.inviteLive(lib.invites[idx], now) {
 		fail(w, http.StatusNotFound, "not-found")
-		return
-	}
-	if lib.state.ClosesAt != 0 && !lib.checkAccess(w, now, a.id, true) {
 		return
 	}
 	if lib.failed {
@@ -1119,7 +1088,7 @@ func (s *Server) redeemLibraryInvite(w http.ResponseWriter, a *account, inviteID
 		storeError(w, err)
 		return librarySummaryView{}, nil
 	}
-	atCapacity := s.store.countAccountLibraries(a.id, now) >= maxLibrariesPerAccount
+	atCapacity := s.store.countAccountLibraries(a.id) >= maxLibrariesPerAccount
 	lib := s.store.libraryForInvite(inviteID)
 	if lib == nil {
 		fail(w, http.StatusNotFound, "not-found")
@@ -1129,7 +1098,7 @@ func (s *Server) redeemLibraryInvite(w http.ResponseWriter, a *account, inviteID
 	lib.mu.Lock()
 	defer lib.mu.Unlock()
 	now = s.now().UTC()
-	if !lib.checkAccess(w, now, "", false) {
+	if !lib.checkAccess(w, "") {
 		return librarySummaryView{}, nil
 	}
 	idx, found := slices.BinarySearchFunc(lib.invites, libraryInviteEntry{id: inviteID}, compareLibInvite)
@@ -1145,10 +1114,6 @@ func (s *Server) redeemLibraryInvite(w http.ResponseWriter, a *account, inviteID
 	invite := lib.invites[idx]
 	if !now.Before(invite.expiresAt) || invite.epoch != lib.state.Epoch {
 		fail(w, http.StatusNotFound, "not-found")
-		return librarySummaryView{}, nil
-	}
-	if lib.state.ClosesAt != 0 {
-		fail(w, http.StatusConflict, "library-closed")
 		return librarySummaryView{}, nil
 	}
 	if lib.failed {
@@ -1212,7 +1177,7 @@ func (s *Server) leaveLibrary(w http.ResponseWriter, r *http.Request, a *account
 	if lib == nil {
 		return
 	}
-	if !lib.checkAccess(w, s.now(), a.id, false) {
+	if !lib.checkAccess(w, a.id) {
 		unlock()
 		return
 	}
@@ -1229,7 +1194,7 @@ func (s *Server) leaveLibrary(w http.ResponseWriter, r *http.Request, a *account
 	notifyIDs := lib.memberIDs()
 	previousMembers := lib.state.Members
 	state := lib.state.withoutMember(a.id)
-	if state.ClosesAt == 0 && state.InviteGeneration == 0 {
+	if state.InviteGeneration == 0 {
 		unlock()
 		storeError(w, errDisk)
 		return
@@ -1268,7 +1233,7 @@ func (s *Server) libraryChanges(w http.ResponseWriter, r *http.Request, a *accou
 	}
 	lib.mu.Lock()
 	defer lib.mu.Unlock()
-	if !lib.checkAccess(w, s.now(), a.id, false) {
+	if !lib.checkAccess(w, a.id) {
 		return
 	}
 	if lib.failed {
@@ -1322,7 +1287,7 @@ func (s *Server) getLibrarySnippet(w http.ResponseWriter, r *http.Request, a *ac
 	}
 	lib.mu.Lock()
 	defer lib.mu.Unlock()
-	if !lib.checkAccess(w, s.now(), a.id, false) {
+	if !lib.checkAccess(w, a.id) {
 		return
 	}
 	if lib.failed {
@@ -1366,7 +1331,7 @@ func (s *Server) putLibrarySnippet(w http.ResponseWriter, r *http.Request, a *ac
 	if lib == nil {
 		return
 	}
-	if !lib.checkAccess(w, s.now(), a.id, true) {
+	if !lib.checkAccess(w, a.id) {
 		unlock()
 		return
 	}

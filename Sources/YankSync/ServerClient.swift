@@ -166,7 +166,7 @@ public struct SyncRecordPage: Decodable, Sendable {
 }
 
 public enum SyncHTTPError: Error, Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
-    case badRequest, unauthorized, forbidden, notFound, exists, inboxKeyChanged, inboxKeyDowngrade, rekeyRequired, libraryClosed, tooLarge
+    case badRequest, unauthorized, forbidden, notFound, exists, inboxKeyChanged, inboxKeyDowngrade, rekeyRequired, tooLarge
     case invalidGrant, invalidDPoP, dpopNonce, oidcRequired, accountUnknown
     /// The account admits only devices that another device approved, and this device's key is not one of them.
     case deviceNotApproved
@@ -190,7 +190,6 @@ public enum SyncHTTPError: Error, Equatable, Sendable, CustomStringConvertible, 
         case .inboxKeyChanged: "inboxKeyChanged"
         case .inboxKeyDowngrade: "inboxKeyDowngrade"
         case .rekeyRequired: "rekeyRequired"
-        case .libraryClosed: "libraryClosed"
         case .tooLarge: "tooLarge"
         case .invalidGrant: "invalidGrant"
         case .invalidDPoP: "invalidDPoP"
@@ -598,7 +597,6 @@ enum SyncHTTPStatus {
         case (409, "inbox-key-changed"): throw .inboxKeyChanged
         case (409, "inbox-key-downgrade"): throw .inboxKeyDowngrade
         case (409, "rekey-required"): throw .rekeyRequired
-        case (409, "library-closed"): throw .libraryClosed
         case (412, "conflict"):
             throw .conflict(current: try decode(ConflictBody.self, response.body).record)
         case (413, "too-large"): throw .tooLarge

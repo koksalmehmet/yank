@@ -29,12 +29,10 @@ public struct SharedSnippetLibrary: Equatable, Codable, Identifiable, Sendable {
     public var dirtySnippetIDs: Set<UUID>
     public var isDeleted: Bool
     public var updatedAt: Date
-    public var closed: Bool
-    public var closesAt: Date?
     public var syncsWithAccount: Bool
 
     public var isLocalCopy: Bool {
-        !syncsWithAccount && closed && key.isEmpty && !isDeleted
+        !syncsWithAccount && key.isEmpty && !isDeleted
     }
 
     public var liveSnippets: [LauncherSnippet] {
@@ -50,7 +48,7 @@ public struct SharedSnippetLibrary: Equatable, Codable, Identifiable, Sendable {
                 snippetPositions: [UUID: UInt64] = [:], bookmark: UInt64 = 0,
                 serverPosition: UInt64 = 0, dirtySnippetIDs: Set<UUID> = [],
                 isDeleted: Bool = false, updatedAt: Date = Date(),
-                closed: Bool = false, closesAt: Date? = nil, syncsWithAccount: Bool = true) {
+                syncsWithAccount: Bool = true) {
         self.id = id
         self.name = name
         self.key = key
@@ -64,15 +62,13 @@ public struct SharedSnippetLibrary: Equatable, Codable, Identifiable, Sendable {
         self.dirtySnippetIDs = dirtySnippetIDs
         self.isDeleted = isDeleted
         self.updatedAt = updatedAt
-        self.closed = closed
-        self.closesAt = closesAt
         self.syncsWithAccount = syncsWithAccount
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, name, key, epoch, owner, members, allSnippets, snippetPositions
         case bookmark, serverPosition, dirtySnippetIDs, isDeleted, updatedAt
-        case closed, closesAt, syncsWithAccount
+        case syncsWithAccount
     }
 
     public init(from decoder: any Decoder) throws {
@@ -90,8 +86,6 @@ public struct SharedSnippetLibrary: Equatable, Codable, Identifiable, Sendable {
         dirtySnippetIDs = try values.decode(Set<UUID>.self, forKey: .dirtySnippetIDs)
         isDeleted = try values.decode(Bool.self, forKey: .isDeleted)
         updatedAt = try values.decode(Date.self, forKey: .updatedAt)
-        closed = try values.decodeIfPresent(Bool.self, forKey: .closed) ?? false
-        closesAt = try values.decodeIfPresent(Date.self, forKey: .closesAt)
         syncsWithAccount = try values.decodeIfPresent(Bool.self, forKey: .syncsWithAccount) ?? true
     }
 
@@ -110,8 +104,6 @@ public struct SharedSnippetLibrary: Equatable, Codable, Identifiable, Sendable {
         try values.encode(dirtySnippetIDs, forKey: .dirtySnippetIDs)
         try values.encode(isDeleted, forKey: .isDeleted)
         try values.encode(updatedAt, forKey: .updatedAt)
-        try values.encode(closed, forKey: .closed)
-        try values.encodeIfPresent(closesAt, forKey: .closesAt)
         try values.encode(syncsWithAccount, forKey: .syncsWithAccount)
     }
 }
@@ -166,18 +158,6 @@ public final class SharedLibraryStore {
         return commit(candidate, notifySync: true)
     }
 
-    @discardableResult
-    public func markClosed(id: UUID, closesAt: Date?) -> Bool {
-        guard let idx = allLibraries.firstIndex(where: { $0.id == id && !$0.isDeleted && !$0.isLocalCopy }) else {
-            return true
-        }
-        if allLibraries[idx].closed, closesAt == nil || allLibraries[idx].closesAt == closesAt { return true }
-        var candidate = allLibraries
-        candidate[idx].closed = true
-        if let closesAt { candidate[idx].closesAt = closesAt }
-        return commit(candidate, notifySync: false)
-    }
-
     /// Removes a saved copy from this device.
     public func removeLocalCopy(id: UUID) -> Bool {
         guard let idx = allLibraries.firstIndex(where: { $0.id == id }) else { return true }
@@ -196,7 +176,7 @@ public final class SharedLibraryStore {
             // A later invite can restore the server membership alongside this snapshot.
             return SharedSnippetLibrary(
                 id: UUID(), name: library.name, key: Data(), epoch: 0, owner: "",
-                allSnippets: snippets, updatedAt: library.updatedAt, closed: true, syncsWithAccount: false
+                allSnippets: snippets, updatedAt: library.updatedAt, syncsWithAccount: false
             )
         }
         guard candidate != allLibraries else { return true }
@@ -207,7 +187,7 @@ public final class SharedLibraryStore {
     public func applyRemoteSummary(
         id: UUID, name: String, key: Data, epoch: UInt64, owner: String,
         members: [SyncLibraryMember], serverPosition: UInt64,
-        closed: Bool? = nil, closesAt: Date? = nil, now: Date = Date()
+        now: Date = Date()
     ) -> (library: SharedSnippetLibrary, epochOrKeyChanged: Bool, saved: Bool) {
         var candidate = allLibraries
         if let idx = candidate.firstIndex(where: { $0.id == id }) {
@@ -219,9 +199,6 @@ public final class SharedLibraryStore {
             let nameChanged = current.name != name
             let ownerChanged = current.owner != owner
             let membersChanged = current.members != members
-            let closure = Self.resolvedClosure(closed: current.closed, closesAt: current.closesAt,
-                                               incomingClosed: closed, incomingClosesAt: closesAt)
-            let closureChanged = current.closed != closure.closed || current.closesAt != closure.closesAt
             let attachmentChanged = !current.syncsWithAccount
             if attachmentChanged {
                 current.allSnippets = []
@@ -244,11 +221,9 @@ public final class SharedLibraryStore {
             current.owner = owner
             current.members = members
             current.isDeleted = false
-            current.closed = closure.closed
-            current.closesAt = closure.closesAt
             current.syncsWithAccount = true
             let metadataChanged = wasDeleted || epochChanged || keyChanged || nameChanged || ownerChanged
-                || membersChanged || closureChanged || attachmentChanged
+                || membersChanged || attachmentChanged
             let positionChanged = candidate[idx].serverPosition != current.serverPosition
             if metadataChanged || positionChanged {
                 candidate[idx] = current
@@ -257,12 +232,9 @@ public final class SharedLibraryStore {
             }
             return (current, false, true)
         } else {
-            let closure = Self.resolvedClosure(closed: false, closesAt: nil,
-                                               incomingClosed: closed, incomingClosesAt: closesAt)
             let created = SharedSnippetLibrary(
                 id: id, name: name, key: key, epoch: epoch, owner: owner,
-                members: members, serverPosition: serverPosition, updatedAt: now,
-                closed: closure.closed, closesAt: closure.closesAt
+                members: members, serverPosition: serverPosition, updatedAt: now
             )
             candidate.append(created)
             let saved = commit(candidate, notifySync: true)
@@ -377,10 +349,6 @@ public final class SharedLibraryStore {
                 current.dirtySnippetIDs.remove(snippetID)
             }
         }
-        if let closed = summary.closed {
-            current.closed = closed
-            current.closesAt = closed ? (summary.closureDate ?? current.closesAt) : nil
-        }
         current.syncsWithAccount = true
         current.updatedAt = max(now, current.updatedAt.addingTimeInterval(0.001))
         candidate[idx] = current
@@ -390,7 +358,7 @@ public final class SharedLibraryStore {
     public func saveSnippet(in libraryID: UUID, id: UUID, name: String, keyword: String?,
                             text: String, now: Date = Date()) -> Bool {
         guard let idx = allLibraries.firstIndex(where: {
-            $0.id == libraryID && !$0.isDeleted && !$0.closed && $0.syncsWithAccount
+            $0.id == libraryID && !$0.isDeleted && $0.syncsWithAccount
         }) else {
             return false
         }
@@ -409,7 +377,7 @@ public final class SharedLibraryStore {
 
     public func deleteSnippet(in libraryID: UUID, id: UUID, now: Date = Date()) -> Bool {
         guard let idx = allLibraries.firstIndex(where: {
-            $0.id == libraryID && !$0.isDeleted && !$0.closed && $0.syncsWithAccount
+            $0.id == libraryID && !$0.isDeleted && $0.syncsWithAccount
         }) else {
             return false
         }
@@ -483,13 +451,6 @@ public final class SharedLibraryStore {
 
     private func syncedLibraryIndex(id: UUID, epoch: UInt64) -> Int? {
         allLibraries.firstIndex { $0.id == id && $0.epoch == epoch && !$0.isDeleted && $0.syncsWithAccount }
-    }
-
-    private static func resolvedClosure(closed: Bool, closesAt: Date?, incomingClosed: Bool?,
-                                       incomingClosesAt: Date?) -> (closed: Bool, closesAt: Date?) {
-        guard let incomingClosed else { return (closed, closesAt) }
-        if incomingClosed { return (true, incomingClosesAt ?? closesAt) }
-        return (false, nil)
     }
 
     private func load() {
@@ -604,14 +565,14 @@ public final class SharedLibrariesAdapter: SyncCollectionAdapter {
     }
 
     public func localItems() throws(SyncError) -> [SyncLocalItem] {
-        try store.allLibraries.filter { $0.syncsWithAccount && !$0.closed }.map { lib throws(SyncError) in
+        try store.allLibraries.filter(\.syncsWithAccount).map { lib throws(SyncError) in
             try makeLocalItem(lib)
         }
     }
 
     public func localItem(id: Data) throws(SyncError) -> SyncLocalItem? {
         let uuid = try UUID(syncBytes: id)
-        guard let lib = store.allLibraries.first(where: { $0.id == uuid && $0.syncsWithAccount && !$0.closed }) else {
+        guard let lib = store.allLibraries.first(where: { $0.id == uuid && $0.syncsWithAccount }) else {
             return nil
         }
         return try makeLocalItem(lib)
@@ -619,11 +580,6 @@ public final class SharedLibrariesAdapter: SyncCollectionAdapter {
 
     public func releaseAfterAccountSuccession() async throws(SyncError) {
         guard store.keepLocalCopies() else { throw .inputOutput }
-    }
-
-    public func relinquishWrites(for id: Data) async throws(SyncError) {
-        let uuid = try UUID(syncBytes: id)
-        guard store.markClosed(id: uuid, closesAt: nil) else { throw .inputOutput }
     }
 
     public func newestChange(in item: SyncIncomingItem) throws(SyncError) -> Date {

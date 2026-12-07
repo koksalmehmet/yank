@@ -46,42 +46,43 @@ type passkeyLoc struct {
 }
 
 type passkeyEntry struct {
-	id              string
-	credentialID    string
-	name            string
-	userHandle      []byte
-	credential      webauthn.Credential
-	hasPRF          bool
-	prfSalt         string
-	wrappedSeed     string
-	seedInvalidated bool
-	created         time.Time
-	lastUsed        time.Time
+	id           string
+	credentialID string
+	name         string
+	userHandle   []byte
+	credential   webauthn.Credential
+	hasPRF       bool
+	prfSalt      string
+	wrappedSeed  string
+	// device is the thumbprint of the device that registered the passkey. Removing that device removes the
+	// passkey, and a sign-in with it needs that device to be approved.
+	device   [32]byte
+	created  time.Time
+	lastUsed time.Time
 }
 
 type storedPasskey struct {
-	Version         int                 `json:"version"`
-	Name            string              `json:"name"`
-	UserHandle      []byte              `json:"userHandle"`
-	Credential      webauthn.Credential `json:"credential"`
-	HasPRF          bool                `json:"hasPrf"`
-	PRFSalt         string              `json:"prfSalt,omitempty"`
-	WrappedSeed     string              `json:"wrappedSeed,omitempty"`
-	SeedInvalidated bool                `json:"seedInvalidated,omitempty"`
-	Created         time.Time           `json:"created"`
-	LastUsed        time.Time           `json:"lastUsed,omitzero"`
+	Version     int                 `json:"version"`
+	Name        string              `json:"name"`
+	UserHandle  []byte              `json:"userHandle"`
+	Credential  webauthn.Credential `json:"credential"`
+	HasPRF      bool                `json:"hasPrf"`
+	PRFSalt     string              `json:"prfSalt,omitempty"`
+	WrappedSeed string              `json:"wrappedSeed,omitempty"`
+	Device      []byte              `json:"device,omitempty"`
+	Created     time.Time           `json:"created"`
+	LastUsed    time.Time           `json:"lastUsed,omitzero"`
 }
 
 type passkeyView struct {
-	ID              string `json:"id"`
-	CredentialID    string `json:"credentialId"`
-	UserID          string `json:"userId"`
-	Name            string `json:"name"`
-	HasPRF          bool   `json:"hasPrf"`
-	HasWrappedSeed  bool   `json:"hasWrappedSeed"`
-	SeedInvalidated bool   `json:"seedInvalidated"`
-	Created         int64  `json:"created"`
-	LastUsed        int64  `json:"lastUsed,omitempty"`
+	ID             string `json:"id"`
+	CredentialID   string `json:"credentialId"`
+	UserID         string `json:"userId"`
+	Name           string `json:"name"`
+	HasPRF         bool   `json:"hasPrf"`
+	HasWrappedSeed bool   `json:"hasWrappedSeed"`
+	Created        int64  `json:"created"`
+	LastUsed       int64  `json:"lastUsed,omitempty"`
 }
 
 type passkeyCeremony struct {
@@ -216,16 +217,16 @@ func hasRawAttestation(att webauthn.CredentialAttestation) bool {
 
 func marshalPasskey(entry passkeyEntry) ([]byte, error) {
 	data, err := json.Marshal(storedPasskey{
-		Version:         storageVersion,
-		Name:            entry.name,
-		UserHandle:      entry.userHandle,
-		Credential:      storedCredential(entry.credential),
-		HasPRF:          entry.hasPRF,
-		PRFSalt:         entry.prfSalt,
-		WrappedSeed:     entry.wrappedSeed,
-		SeedInvalidated: entry.seedInvalidated,
-		Created:         entry.created,
-		LastUsed:        entry.lastUsed,
+		Version:     storageVersion,
+		Name:        entry.name,
+		UserHandle:  entry.userHandle,
+		Credential:  storedCredential(entry.credential),
+		HasPRF:      entry.hasPRF,
+		PRFSalt:     entry.prfSalt,
+		WrappedSeed: entry.wrappedSeed,
+		Device:      entry.device[:],
+		Created:     entry.created,
+		LastUsed:    entry.lastUsed,
 	})
 	if err != nil {
 		return nil, err
@@ -269,19 +270,26 @@ func (a *account) loadPasskeys() error {
 		} else if stored.PRFSalt != "" && !validPRFSalt(stored.PRFSalt) {
 			return errInvalidPasskey
 		}
+		var device [32]byte
+		if len(stored.Device) != 0 {
+			if len(stored.Device) != len(device) {
+				return errInvalidPasskey
+			}
+			copy(device[:], stored.Device)
+		}
 		needsCompaction := rawSize > passkeyFileLimit || hasRawAttestation(stored.Credential.Attestation)
 		pk := passkeyEntry{
-			id:              entry.Name(),
-			credentialID:    binaryEncoding.EncodeToString(stored.Credential.ID),
-			name:            stored.Name,
-			userHandle:      stored.UserHandle,
-			credential:      storedCredential(stored.Credential),
-			hasPRF:          stored.HasPRF,
-			prfSalt:         stored.PRFSalt,
-			wrappedSeed:     stored.WrappedSeed,
-			seedInvalidated: stored.SeedInvalidated,
-			created:         stored.Created,
-			lastUsed:        stored.LastUsed,
+			id:           entry.Name(),
+			credentialID: binaryEncoding.EncodeToString(stored.Credential.ID),
+			name:         stored.Name,
+			userHandle:   stored.UserHandle,
+			credential:   storedCredential(stored.Credential),
+			hasPRF:       stored.HasPRF,
+			prfSalt:      stored.PRFSalt,
+			wrappedSeed:  stored.WrappedSeed,
+			device:       device,
+			created:      stored.Created,
+			lastUsed:     stored.LastUsed,
 		}
 		if needsCompaction {
 			if _, err := marshalPasskey(pk); err != nil {
@@ -377,15 +385,14 @@ func passkeyViewOf(entry passkeyEntry) passkeyView {
 		lastUsed = entry.lastUsed.Unix()
 	}
 	return passkeyView{
-		ID:              entry.id,
-		CredentialID:    entry.credentialID,
-		UserID:          binaryEncoding.EncodeToString(entry.userHandle),
-		Name:            entry.name,
-		HasPRF:          entry.hasPRF,
-		HasWrappedSeed:  entry.wrappedSeed != "",
-		SeedInvalidated: entry.seedInvalidated,
-		Created:         entry.created.Unix(),
-		LastUsed:        lastUsed,
+		ID:             entry.id,
+		CredentialID:   entry.credentialID,
+		UserID:         binaryEncoding.EncodeToString(entry.userHandle),
+		Name:           entry.name,
+		HasPRF:         entry.hasPRF,
+		HasWrappedSeed: entry.wrappedSeed != "",
+		Created:        entry.created.Unix(),
+		LastUsed:       lastUsed,
 	}
 }
 
@@ -531,7 +538,7 @@ func (s *Server) passkeyRegisterBegin(w http.ResponseWriter, r *http.Request, a 
 	})
 }
 
-func (s *Server) passkeyRegisterFinish(w http.ResponseWriter, r *http.Request, a *account) {
+func (s *Server) passkeyRegisterFinish(w http.ResponseWriter, r *http.Request, a *account, device [32]byte) {
 	body, ok := decodeStrictStdJSON[struct {
 		ChallengeID string          `json:"challengeId"`
 		Name        string          `json:"name"`
@@ -627,6 +634,7 @@ func (s *Server) passkeyRegisterFinish(w http.ResponseWriter, r *http.Request, a
 		hasPRF:       body.HasPRF,
 		prfSalt:      body.PRFSalt,
 		wrappedSeed:  body.WrappedSeed,
+		device:       device,
 		created:      now,
 	}
 	if _, err := marshalPasskey(entry); err != nil {
@@ -685,7 +693,6 @@ func (s *Server) updatePasskeySeed(w http.ResponseWriter, r *http.Request, a *ac
 	entry.hasPRF = true
 	entry.prfSalt = body.PRFSalt
 	entry.wrappedSeed = body.WrappedSeed
-	entry.seedInvalidated = false
 	if err := a.savePasskey(entry); err != nil {
 		a.failed = true
 		a.notify()
@@ -935,7 +942,12 @@ func (s *Server) passkeyLoginFinish(w http.ResponseWriter, r *http.Request) {
 		storeError(w, err)
 		return
 	}
-	issuing := entry.wrappedSeed != "" && !entry.seedInvalidated
+	if !matchedAccount.deviceApproved(entry.device) {
+		matchedAccount.mu.Unlock()
+		fail(w, http.StatusForbidden, "device-not-approved")
+		return
+	}
+	issuing := entry.wrappedSeed != ""
 	if issuing && matchedAccount.liveGrantCount(now, proof.thumb) >= maxGrants {
 		matchedAccount.mu.Unlock()
 		slowDown(w, time.Minute)
@@ -979,9 +991,7 @@ func (s *Server) passkeyLoginFinish(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !issuing {
 		reason := "no-prf"
-		if entry.seedInvalidated {
-			reason = "rotated"
-		} else if entry.hasPRF {
+		if entry.hasPRF {
 			reason = "unwrapped"
 		}
 		accountID := matchedAccount.id

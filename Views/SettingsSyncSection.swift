@@ -427,7 +427,7 @@ extension YankSyncSettings {
                 let isOwner = library.owner == controller.accountIDHex
                 let otherMembers = library.members.filter { $0.accountId != controller.accountIDHex }
                 let issue = controller.librarySyncIssues[library.idHex]
-                let canChangeMembership = library.syncsWithAccount && !library.closed
+                let canChangeMembership = library.syncsWithAccount
                 syncRow {
                     HStack(spacing: Space.sm) {
                         VStack(alignment: .leading, spacing: Space.xxs) {
@@ -437,13 +437,6 @@ extension YankSyncSettings {
                                 .font(.system(size: TypeScale.caption))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
-                            if library.closed {
-                                Text(library.closesAt.map { SyncCopy.closedLibraryNotice(closesAt: $0, locale: locale) }
-                                    ?? SyncCopy.libraryClosed)
-                                    .font(.system(size: TypeScale.caption))
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
                             if let issue {
                                 Text(issue)
                                     .font(.system(size: TypeScale.caption))
@@ -470,7 +463,7 @@ extension YankSyncSettings {
                             .buttonStyle(.bordered)
                             .disabled(busy)
                         }
-                        if library.isLocalCopy || (library.syncsWithAccount && (!library.closed || !isOwner)) {
+                        if library.isLocalCopy || library.syncsWithAccount {
                             Button(library.isLocalCopy ? "Delete" : "Leave", role: .destructive) {
                                 state.pendingLeaveLibrary = library
                             }

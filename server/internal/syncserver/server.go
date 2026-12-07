@@ -146,11 +146,9 @@ func (s *Server) RunMaintenance(ctx context.Context) {
 
 func (s *Server) sweep() {
 	now := s.now()
-	notifyIDs, err := s.store.purge(now)
-	if err != nil {
+	if err := s.store.purge(now); err != nil {
 		s.logger.Print("account or library cleanup failed")
 	}
-	s.notifyLibraryMembers(notifyIDs)
 	if err := s.enrolInvites.sweep(now); err != nil {
 		s.logger.Print("invite cleanup failed")
 	}
@@ -541,7 +539,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, route route) {
 	case "passkey-register-begin":
 		s.passkeyRegisterBegin(w, r, a)
 	case "passkey-register-finish":
-		s.passkeyRegisterFinish(w, r, a)
+		s.passkeyRegisterFinish(w, r, a, caller.grant.thumb)
 	case "update-passkey-seed":
 		s.updatePasskeySeed(w, r, a, route.key.ID)
 	case "delete-passkey":

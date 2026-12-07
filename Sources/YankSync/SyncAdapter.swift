@@ -86,7 +86,6 @@ public protocol SyncCollectionAdapter: Sendable {
     func fileForUpload(named name: String, in item: SyncLocalItem) async throws(SyncError) -> URL
     func rebase(on items: [SyncIncomingItem], baselines: [Data: SyncRebaseBaseline]) async throws(SyncError)
     func releaseAfterAccountSuccession() async throws(SyncError)
-    func relinquishWrites(for id: Data) async throws(SyncError)
 }
 
 public extension SyncCollectionAdapter {
@@ -100,6 +99,4 @@ public extension SyncCollectionAdapter {
     }
 
     func releaseAfterAccountSuccession() async throws(SyncError) {}
-
-    func relinquishWrites(for id: Data) async throws(SyncError) {}
 }
