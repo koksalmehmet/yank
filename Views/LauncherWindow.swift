@@ -731,8 +731,8 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
             return true
         }
         if modifiers == .shift, isReturn, model.selection.actionIndex == nil,
-           let item = model.selectedItem, case .clip = item.content {
-            if !event.isARepeat { run(.paste, for: item, pasteAlternate: true) }
+           let item = model.selectedItem, model.selectedActions.contains(.pastePlain) {
+            if !event.isARepeat { run(.pastePlain, for: item) }
             return true
         }
         if modifiers.isEmpty {
@@ -779,6 +779,7 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
                 updateActionsPanel()
                 return true
             case "e": return runShortcut(.edit)
+            case "s": return runShortcut(.save)
             case "n":
                 _ = model.leaveQuery()
                 model.newDraft()
@@ -892,8 +893,7 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func run(
-        _ action: LauncherCommand.Action, for item: LauncherItem, confirmed: LauncherConfirmation.Target? = nil,
-        pasteAlternate: Bool = false
+        _ action: LauncherCommand.Action, for item: LauncherItem, confirmed: LauncherConfirmation.Target? = nil
     ) {
         if case let .lockedContent(kind) = item.content {
             let reason = kind == .history ? "unlock your history" : "unlock your clips"
@@ -1026,7 +1026,7 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
                 model.delete(item)
             }
             return
-        case .saveSnippet, .keepClipboard, .newSnippet: model.saveAsSnippet(item); return
+        case .save, .keepClipboard, .newSnippet: model.saveAsSnippet(item); return
         case .setAlias: model.setAlias(for: item); return
         case .enterInput: model.beginDeveloperInput(for: item); return
         case .cancelTimer: model.run(action, for: item, previousApp: previousApp); return
@@ -1064,7 +1064,7 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
         let perform: @MainActor () -> Void = { [weak self] in
             guard let self else { return }
             let request = presentation
-            model.run(action, for: item, previousApp: targetApp, pasteAlternate: pasteAlternate,
+            model.run(action, for: item, previousApp: targetApp,
                       authorization: pasteAuth,
                       onPasteboardWrite: action == .paste ? onCopied : nil) { [weak self] succeeded in
                 if succeeded, action != .paste { onCopied?() }

@@ -139,6 +139,7 @@ enum LauncherManagedAction {
             let locale = Locale.current
             let text = await Task.detached(priority: .userInitiated) {
                 transform.changedText(input.text, hasNonPlainContent: input.hasNonPlainContent, locale: locale)
+                    ?? (transform == .plainText ? input.text : nil)
             }.value
             guard !Task.isCancelled, auth.isValid, let text, !text.isEmpty else { return .couldNotRun }
             return await Self.paste(text, pasteboard: pasteboard, intent: intent,

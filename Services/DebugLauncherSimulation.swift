@@ -155,7 +155,7 @@ struct DebugLauncherSimulation {
     private static func clip(_ title: String, source: String, symbol: String = ClipKind.note.glyph) -> LauncherItem {
         let clip = ClipboardItem(type: .text, textContent: title)
         return row(title, detail: source, icon: .symbol(symbol), scope: .clips, defaultAction: .paste,
-                   otherActions: [.copy, .saveSnippet], content: .clip(clip))
+                   otherActions: [.copy, .save], content: .clip(clip))
     }
 
     private static func snippet(

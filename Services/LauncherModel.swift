@@ -29,7 +29,8 @@ enum LauncherAction: String {
 }
 
 extension LauncherCommand.Action {
-    static let saveSnippet = Self(id: "saveSnippet", title: "Save as Snippet")
+    static let save = Self(id: "save", title: "Save…")
+    static let pastePlain = Self(id: PasteTextTransform.plainText.rawValue, title: "Paste as plain text")
     static let openSource = Self(id: "openSource", title: "Open Source")
     static let setAlias = Self(id: "setAlias", title: "Set alias…")
     static let giveKey = Self(id: "giveKey", title: "Set shortcut…")
@@ -52,6 +53,8 @@ extension LauncherCommand.Action {
     var keyHint: String? {
         switch id {
         case Self.paste.id, Self.quit.id: "↵"
+        case Self.pastePlain.id: "⇧↵"
+        case Self.save.id: "⌘S"
         case Self.edit.id: "⌘E"
         case Self.delete.id, Self.trashFile.id: "⌘⌫"
         case Self.pinResult.id, Self.unpinResult.id: "⇧⌘P"
@@ -61,7 +64,7 @@ extension LauncherCommand.Action {
 }
 
 enum LauncherSelectionCommand: String, CaseIterable {
-    case fix, changeTone, draftReplies, translate, define, searchWeb, saveSnippet, copyPlain, uppercase, lowercase, titleCase, countWords, askAI
+    case fix, changeTone, draftReplies, translate, define, searchWeb, save, copyPlain, uppercase, lowercase, titleCase, countWords, askAI
 
     static let provider = "selectedText"
 
@@ -70,8 +73,8 @@ enum LauncherSelectionCommand: String, CaseIterable {
         return switch self {
         case .define: "Define"
         case .searchWeb: "Search the web"
-        case .saveSnippet: "Save as Snippet"
-        case .copyPlain: "Copy as Plain Text"
+        case .save: "Save…"
+        case .copyPlain: "Copy as plain text"
         case .uppercase: "Make UPPERCASE"
         case .lowercase: "Make lowercase"
         case .titleCase: "Make Title Case"
@@ -86,7 +89,7 @@ enum LauncherSelectionCommand: String, CaseIterable {
         return switch self {
         case .define: LauncherTextResults.defineSymbol
         case .searchWeb: "globe"
-        case .saveSnippet: "text.badge.plus"
+        case .save: "text.badge.plus"
         case .copyPlain: "doc.on.doc"
         case .uppercase, .lowercase, .titleCase: "textformat"
         case .countWords: "number"
@@ -100,7 +103,7 @@ enum LauncherSelectionCommand: String, CaseIterable {
         return switch self {
         case .define: .define
         case .searchWeb: .quicklinks
-        case .saveSnippet: .snippets
+        case .save: .snippets
         case .askAI: .ai
         default: nil
         }
@@ -664,7 +667,7 @@ final class LauncherModel {
         if case let .selectionCommand(command) = item.content {
             return sourceSelection != nil && action == command.action
         }
-        if action == .saveSnippet { return isToolEnabled(.snippets) }
+        if action == .save { return isToolEnabled(.snippets) }
         if action == .translate { return isToolEnabled(.translate) }
         if LauncherPickedColour.Format.allCases.contains(where: { $0.action == action }) {
             return isToolEnabled(.colourPicker)
@@ -906,6 +909,9 @@ final class LauncherModel {
              .replyDraft(.working), .replyDraft(.failed), .selectionTextResult(nil, _): return []
         default: break
         }
+        if case let .clip(clip) = item.content, item.id.provider != HistoryMemory.provider {
+            return clipActions(for: clip)
+        }
         let transforms = transformActions?.id == item.id ? transformActions?.actions ?? [] : []
         var extraActions: [LauncherCommand.Action] = canSetAlias(for: item) ? [.setAlias] : []
         if case let .clip(clip) = item.content {
@@ -945,6 +951,24 @@ final class LauncherModel {
         }
         if case .file = item.icon { extraActions.append(.trashFile) }
         return [item.command.defaultAction] + otherActions + extraActions
+    }
+
+    /// The actions menu of a clip row, in the order the panel board draws it. Delete is always last.
+    private func clipActions(for clip: ClipboardItem) -> [LauncherCommand.Action] {
+        var list: [LauncherCommand.Action] = [.paste]
+        if clip.canPasteAsText { list += [.pastePlain, .copy, .save] } else { list.append(.copy) }
+        if let account = activePushAccount {
+            if account.canShare(clip) { list.append(.shareLink(.oneView)) }
+            list += account.phoneTargets(for: clip).map { .sendToPhone($0) }
+        }
+        if aiEnabled, allowsAI(clip, using: settings.launcherAI.provider) { list.append(LauncherAIRewrite.fix.action) }
+        if isToolEnabled(.translate) { list.append(.translate) }
+        if isToolEnabled(.colourPicker), Self.pickedColour(in: clip) != nil {
+            list += LauncherPickedColour.Format.allCases.map(\.action)
+        }
+        if store.clipSource(for: clip.id) != nil { list.append(.openSource) }
+        list.append(.delete)
+        return list
     }
 
     private var activePushAccount: ServerSyncController? {
@@ -1026,7 +1050,7 @@ final class LauncherModel {
             guard let row = webSearchRow(for: input.text).first, case let .webSearch(url) = row.content else { return nil }
             rememberWorkedOn(input.text, origin: .selectionAction, sourceApp: input.appName, sourceBundleID: input.bundleID)
             return .open(url, id: row.id)
-        case .saveSnippet:
+        case .save:
             rememberWorkedOn(input.text, origin: .selectionAction, sourceApp: input.appName, sourceBundleID: input.bundleID)
             newSnippetDraft(text: input.text)
         case .copyPlain:
@@ -1906,7 +1930,7 @@ final class LauncherModel {
         selection.selectAction(at: 0)
         guard selection.actionIndex != nil, let item = selectedItem, transformActionsTask == nil else { return }
         switch item.content {
-        case .clip, .saved:
+        case .saved:
             let locale = Locale.current
             transformActionsTask = Task { [weak self, store] in
                 guard let self,
@@ -2346,7 +2370,6 @@ final class LauncherModel {
 
     func run(
         _ action: LauncherCommand.Action, for item: LauncherItem, previousApp: NSRunningApplication?,
-        pasteAlternate: Bool = false,
         authorization: AppLockController.PasteAuthorization? = nil,
         onPasteboardWrite: (@MainActor () -> Void)? = nil,
         onFeedback: @escaping @MainActor (Bool) -> Void = { _ in }
@@ -2381,7 +2404,7 @@ final class LauncherModel {
                         complete(false)
                         return
                     }
-                    PasteController.paste(clip, store: store, policy: policy, flipDefault: pasteAlternate,
+                    PasteController.paste(clip, store: store, policy: policy,
                                           axPermission: axPermission, previousApp: previousApp,
                                           authorization: authorization, onCopied: onPasteboardWrite)
                     complete(true)
@@ -3197,17 +3220,12 @@ final class LauncherModel {
             .sorted { $0.timestamp > $1.timestamp }
             .map { clip in
                 let title = clip.previewText.split(whereSeparator: \.isNewline).first.map(String.init) ?? "Text"
-                let source = store.clipSource(for: clip.id)
                 let detail = [clip.deviceName, clip.age(asOf: now)].compactMap { $0 }.joined(separator: " · ")
-                var actions: [LauncherCommand.Action] = [.copy]
-                if source != nil { actions.append(.openSource) }
-                if clip.canPasteAsText, isToolEnabled(.snippets) { actions.append(.saveSnippet) }
-                actions.append(.delete)
                 let command = LauncherCommand(
                     id: .init(provider: LauncherScope.clips.rawValue, name: clip.id.uuidString),
                     title: title, subtitle: detail, keywords: [],
                     defaultAction: .paste,
-                    otherActions: actions
+                    otherActions: []
                 )
                 return LauncherItem(command: command, icon: .symbol(clip.kind.glyph), scope: .clips, content: .clip(clip))
             }
