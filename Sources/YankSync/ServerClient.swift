@@ -168,8 +168,8 @@ public struct SyncRecordPage: Decodable, Sendable {
 public enum SyncHTTPError: Error, Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
     case badRequest, unauthorized, forbidden, notFound, exists, inboxKeyChanged, inboxKeyDowngrade, rekeyRequired, libraryClosed, tooLarge, frozen
     case invalidGrant, invalidDPoP, notReady, dpopNonce, oidcRequired, accountUnknown
-    /// The account asks existing devices to approve a new one, and none has approved this device.
-    case deviceNotApproved
+    /// The account holds this device back until `availableAt` (seconds since 1970) unless a device approves it.
+    case devicePending(availableAt: UInt64)
     /// The device to remove is the one that asked.
     case currentDevice
     case moved(successor: Data?)
@@ -198,7 +198,7 @@ public enum SyncHTTPError: Error, Equatable, Sendable, CustomStringConvertible, 
         case .dpopNonce: "dpopNonce"
         case .oidcRequired: "oidcRequired"
         case .accountUnknown: "accountUnknown"
-        case .deviceNotApproved: "deviceNotApproved"
+        case .devicePending: "devicePending"
         case .currentDevice: "currentDevice"
         case .moved: "moved"
         case .conflict: "conflict"
@@ -620,7 +620,7 @@ enum SyncHTTPStatus {
         case (401, "oidc-required"): throw .oidcRequired
         case (401, _): throw .unauthorized
         case (403, "forbidden"): throw .forbidden
-        case (403, "device-not-approved"): throw .deviceNotApproved
+        case (403, "device-pending"): throw .devicePending(availableAt: try decode(PendingBody.self, response.body).availableAt)
         case (404, "not-found"): throw .notFound
         case (409, "exists"): throw .exists
         case (409, "current-device"): throw .currentDevice
@@ -650,6 +650,7 @@ enum SyncHTTPStatus {
 
     private struct MoveFailure: Decodable { let successor: String }
     private struct Position: Decodable { let position: UInt64 }
+    private struct PendingBody: Decodable { let availableAt: UInt64 }
     private struct ConflictBody: Decodable {
         let record: SyncRemoteRecord?
         init(from decoder: any Decoder) throws {

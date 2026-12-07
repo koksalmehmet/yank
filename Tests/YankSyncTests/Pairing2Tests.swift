@@ -57,6 +57,38 @@ struct Pairing2Tests {
         #expect(try sync.openPairingAck([foreignAck.message], request: request, now: 1040) == nil)
     }
 
+    @Test func anExistingDeviceCanScanTheCodeOfANewDevice() throws {
+        let sync = YankSync(primitives: try #require(TestBackend.primitives))
+        let address = try SyncServerAddress("https://sync.example")
+        let browserKey = try sync.crypto.x25519PrivateKey()
+        let browserPublic = try sync.crypto.x25519PublicKey(privateKey: browserKey)
+        let random = try sync.crypto.randomBytes(count: Wire.idSize)
+        let shown = try sync.makePairingOffer(address: address, now: 1000, privateKey: browserKey, random: random,
+                                              capability: 6)
+        let scanner = try sync.makeScannerOffer(code: shown.code, address: address, now: 1005)
+        #expect(scanner.pairingID == shown.pairingID)
+        #expect(throws: SyncError.invalidCode) {
+            try sync.makePairing2Request(code: shown.code, address: address, now: 1005,
+                                         profile: SyncDeviceProfile(name: "Pixel", platform: .android), thumbprint: Data(count: 32))
+        }
+
+        func hello(publicKey: Data, random: Data) throws -> Data {
+            let plaintext = try Wire.frame([publicKey, Data(), Data(repeating: 7, count: 32), Data("web".utf8),
+                                            Data("Firefox".utf8), random])
+            let aad = try Wire.labeled("pairing-hello", scanner.pairingID, address.bytes)
+            return try sync.sealPairingEnvelope(plaintext, key: scanner.keys.request,
+                                                nonce: sync.crypto.randomBytes(count: Wire.nonceSize), aad: aad)
+        }
+        let genuine = try hello(publicKey: browserPublic, random: random)
+        let forgedKey = try sync.crypto.x25519PublicKey(privateKey: sync.crypto.x25519PrivateKey())
+        let forged = try hello(publicKey: forgedKey, random: random)
+        let hellos = try sync.pairingHellos([forged, genuine], offer: scanner, now: 1010)
+        #expect(hellos.map(\.name) == ["Firefox"])
+        #expect(hellos.map(\.platform) == [.web])
+        #expect(hellos.map(\.publicKey) == [browserPublic])
+        _ = try sync.makePairingAck(for: hellos[0], offer: scanner, now: 1020)
+    }
+
     @Test func linksCarryTheServerAndTheCode() throws {
         let address = try SyncServerAddress("https://sync.example")
         let link = SyncPairingLink(address: address, code: "ABCD-EFGH")
