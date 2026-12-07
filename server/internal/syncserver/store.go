@@ -21,11 +21,7 @@ import (
 const (
 	storageVersion        = 1
 	accountStorageVersion = 2
-	accountMarkerID       = "00000000000000000000000000000000"
 	recordHeaderSize      = 56
-	freezeTime            = time.Hour
-	freezeAttempt         = 24 * time.Hour
-	maxFreezeSuccessors   = 64
 	movedRetention        = 30 * 24 * time.Hour
 	stagedRetention       = 7 * 24 * time.Hour
 	tempPrefix            = ".tmp-"

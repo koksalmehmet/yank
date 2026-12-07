@@ -32,7 +32,7 @@ public struct SyncPairingLink: Equatable, Sendable {
         self.code = code
     }
 
-    public var url: String { address.text + Self.path + "#" + code }
+    public var url: String { address.link + Self.path + "#" + code }
 
     public init?(parsing text: String) {
         guard let components = URLComponents(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),

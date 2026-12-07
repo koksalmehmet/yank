@@ -6,6 +6,7 @@ package syncserver
 import (
 	"crypto/subtle"
 	"encoding/hex"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -19,7 +20,8 @@ const (
 	recoveryFileLimit   = 1 << 10
 	maxRecoveryBlob     = 1 << 10
 	maxWrapBytes        = 1 << 9
-	maxKeyEpoch         = 15
+	maxChainKeys        = 16
+	maxEpoch            = math.MaxInt32
 	wrapKeySize         = 32
 	deviceMacSize       = 32
 	recoveryFetchWindow = "recovery-fetch"
@@ -210,7 +212,7 @@ func decodeSender(body wrapSenderBody) (wrapSender, bool) {
 	thumb, thumbOK := decodeFixed(body.Thumbprint, 32)
 	key, keyOK := decodeFixed(body.WrapKey, wrapKeySize)
 	macs := make([][]byte, 0, len(body.Macs))
-	macsOK := len(body.Macs) > 0 && len(body.Macs) <= maxKeyEpoch+1
+	macsOK := len(body.Macs) > 0 && len(body.Macs) < maxChainKeys
 	for _, text := range body.Macs {
 		tag, tagOK := decodeFixed(text, deviceMacSize)
 		macsOK = macsOK && tagOK
@@ -467,8 +469,12 @@ func (s *Server) rotate(w http.ResponseWriter, r *http.Request, c caller) {
 		storeError(w, err)
 		return
 	}
-	if input.From != a.state.Epoch || input.To != input.From+1 || input.To > maxKeyEpoch {
+	if input.From != a.state.Epoch || input.To != input.From+1 || input.To > maxEpoch {
 		fail(w, http.StatusConflict, "epoch-mismatch")
+		return
+	}
+	if len(sender.Macs) != min(input.To+1, maxChainKeys)-1 {
+		fail(w, http.StatusBadRequest, "bad-request")
 		return
 	}
 	callerIndex, callerOK := a.deviceByThumb(c.grant.thumb)
