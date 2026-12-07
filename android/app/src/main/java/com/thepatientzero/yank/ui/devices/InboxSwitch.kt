@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -180,9 +181,32 @@ internal fun InboxSwitchRow(
         }
     }
 
+    fun revoke(token: InboxTokenInfo) {
+        if (busy) return
+        busy = true
+        onProblem(null)
+        scope.launch {
+            try {
+                syncEngine.deleteInboxToken(token.id)
+                performYankHaptic(view, YankHaptic.CONFIRM)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(INBOX_TAG, "Could not revoke an inbox token: ${error.message}", error)
+                performYankHaptic(view, YankHaptic.REJECT)
+                onProblem("Could not revoke ${token.name}. Try again.")
+            } finally {
+                busy = false
+                refresh()
+            }
+        }
+    }
+
+    val otherTokens = tokens.filterNot(::isSwitchToken)
+
     GroupRow(
         title = "Send to Yank by email",
-        divider = false,
+        divider = otherTokens.isNotEmpty(),
         trailing = {
             YankSwitch(
                 checked = tokens.any(::isEmailToken),
@@ -198,6 +222,30 @@ internal fun InboxSwitchRow(
             )
         },
     )
+
+    if (otherTokens.isNotEmpty()) {
+        Text(
+            text = "Other tokens",
+            fontSize = YankType.meta,
+            color = colors.text2,
+            modifier = Modifier.padding(start = YankSpace.s4, end = YankSpace.s4, top = YankSpace.s3),
+        )
+        otherTokens.forEachIndexed { index, token ->
+            GroupRow(
+                title = token.name,
+                divider = index < otherTokens.lastIndex,
+                trailing = {
+                    TextButton(
+                        enabled = !busy,
+                        modifier = Modifier.semantics { contentDescription = "Revoke ${token.name}" },
+                        onClick = { revoke(token) },
+                    ) {
+                        Text(text = "Revoke", color = colors.bad)
+                    }
+                },
+            )
+        }
+    }
 
     if (offOpen) {
         AlertDialog(
