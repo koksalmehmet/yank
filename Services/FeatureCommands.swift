@@ -7,14 +7,18 @@ import AppKit
 @MainActor
 final class FeatureCommands {
     private static let emptyLaterSeconds = 60
+    private static let sourceName = "Yank – Capture"
+    /// The launcher is still closing when its command runs; the capture overlay waits until it is gone.
+    private static let launcherCloseDelay = Duration.milliseconds(250)
 
-    private let settings: SettingsManager
+    private let store: ClipboardStore
     private let axPermission: AccessibilityPermission
     private let hud = YankActionHUD()
+    private let screenText = LauncherScreenText()
     private var emptyLaterTask: Task<Void, Never>?
 
-    init(settings: SettingsManager, axPermission: AccessibilityPermission) {
-        self.settings = settings
+    init(store: ClipboardStore, axPermission: AccessibilityPermission) {
+        self.store = store
         self.axPermission = axPermission
     }
 
@@ -23,11 +27,13 @@ final class FeatureCommands {
         case .pastePlainText: pastePlainText()
         case .cleanLink: cleanLink()
         case .emptyClipboardLater: emptyClipboardLater()
+        case .captureArea: capture(.picture)
+        case .readQR: capture(.qrCode)
         default: break
         }
     }
 
-    /// A key from `CommandKeys`: a command id, or a window layout.
+    /// A key from `CommandKeys`, which names a command id.
     func run(key name: String) {
         if let command = YankCommandID(rawValue: name) { run(command) }
     }
@@ -58,6 +64,48 @@ final class FeatureCommands {
             return
         }
         say("Link cleaned")
+    }
+
+    private func capture(_ mode: LauncherScreenText.Mode) {
+        Task { [weak self] in
+            do { try await Task.sleep(for: Self.launcherCloseDelay) } catch { return }
+            self?.screenText.start(mode: mode) { [weak self] outcome in self?.finishCapture(outcome) }
+        }
+    }
+
+    private func finishCapture(_ outcome: LauncherScreenText.Outcome) {
+        switch outcome {
+        case let .copied(text, _):
+            guard PasteController.copyTextToClipboard(text) != nil, store.add(.text(text, sourceApp: Self.sourceName)) else {
+                say("Could not save the code")
+                return
+            }
+            say("Code copied")
+        case let .picture(png, _):
+            Task { await keepPicture(png) }
+        case .noCode:
+            say("No QR code found")
+        case .noText:
+            say("No text found")
+        case .permissionNeeded:
+            say("Allow Screen Recording in System Settings to capture")
+        case .failed:
+            say("Could not capture the screen")
+        case .cancelled:
+            break
+        }
+    }
+
+    private func keepPicture(_ png: Data) async {
+        let board = NSPasteboard.general
+        guard PasteController.performPasteboardWrite(to: board, { board.setData(png, forType: .png) }) != nil,
+              await store.addCaptured(
+                ClipboardItem(type: .image, sourceApp: Self.sourceName), primaryBlob: .image(png), richArchive: nil
+              ) else {
+            say("Could not save the picture")
+            return
+        }
+        say("Picture copied")
     }
 
     private func emptyClipboardLater() {

@@ -163,7 +163,7 @@ final class ClipboardController {
         let historyMemory = HistoryMemory()
         historyMemory.start(store: store, settings: dependencies.settings)
         self.historyMemory = historyMemory
-        let commands = FeatureCommands(settings: dependencies.settings, axPermission: dependencies.axPermission)
+        let commands = FeatureCommands(store: store, axPermission: dependencies.axPermission)
         featureCommands = commands
         let keys = CommandKeys { [weak commands] name in commands?.run(key: name) }
         keys.register()
