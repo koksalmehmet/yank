@@ -10,7 +10,7 @@ struct CaptureExclusionSection: View {
 
     private var excluded: [String] {
         settings.excludedBundleIDs.sorted {
-            appName(for: $0).localizedCaseInsensitiveCompare(appName(for: $1)) == .orderedAscending
+            Self.appName(for: $0).localizedCaseInsensitiveCompare(Self.appName(for: $1)) == .orderedAscending
         }
     }
 
@@ -44,7 +44,7 @@ struct CaptureExclusionSection: View {
 
     private func excludedRow(_ bundleID: String) -> some View {
         HStack(spacing: Space.md) {
-            Text(appName(for: bundleID)).font(.system(size: TypeScale.body)).lineLimit(1)
+            Text(Self.appName(for: bundleID)).font(.system(size: TypeScale.body)).lineLimit(1)
             Spacer(minLength: Space.sm)
             Button {
                 settings.setExclusion(bundleID: bundleID, enabled: false)
@@ -52,7 +52,7 @@ struct CaptureExclusionSection: View {
                 Image(systemName: "xmark.circle.fill")
             }
             .buttonStyle(.borderless)
-            .accessibilityLabel("Stop excluding \(appName(for: bundleID))")
+            .accessibilityLabel("Stop excluding \(Self.appName(for: bundleID))")
         }
         .padding(.vertical, Space.xs)
         .overlay(alignment: .bottom) {
@@ -84,7 +84,7 @@ struct CaptureExclusionSection: View {
         NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) != nil
     }
 
-    private func appName(for bundleID: String) -> String {
+    static func appName(for bundleID: String) -> String {
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
             return suggestedExclusions.first { $0.bundleID == bundleID }?.name ?? bundleID
         }

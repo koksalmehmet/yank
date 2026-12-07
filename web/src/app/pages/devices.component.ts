@@ -3,14 +3,15 @@
 
 import { Component, OnInit, ViewEncapsulation, computed, inject, signal } from '@angular/core';
 import { Router } from '@angular/router';
+import { AddDeviceComponent } from '../components/add-device.component';
+import { InboxSwitchComponent, isSwitchToken } from '../components/inbox-switch.component';
 import { ModalDialogDirective } from '../components/modal-dialog.directive';
 import { handleRadioGroupKeydown } from '../components/radio-group';
+import { IconComponent, IconName } from '../components/icon.component';
 import { TopbarComponent } from '../components/topbar.component';
-import { base64UrlEncode, utf8Encode } from '../crypto/bytes';
-import { x25519PublicFromPrivate } from '../crypto/primitives';
 import { detectPasskeySupport, signalAcceptedPasskeys, signalUnknownPasskey } from '../crypto/passkey';
 import {
-  ClientGrant,
+  DeviceEntry,
   InboxToken,
   InboxTokenKind,
   PasskeySummary,
@@ -22,11 +23,18 @@ import { AuthService } from '../services/auth.service';
 import { ClipStoreService } from '../services/clip-store.service';
 import { ClipboardService } from '../services/clipboard.service';
 import { LibraryStoreService } from '../services/library-store.service';
+import { AccountKeys } from '../crypto/protocol';
+import { composeSendKey } from '../services/send-key';
 import { SyncApiService } from '../services/sync-api.service';
 
 const millisPerSecond = 1000;
+const secondsPerDay = 24 * 60 * 60;
 const tokenKinds: readonly InboxTokenKind[] = ['webhook', 'agent', 'email'];
 const inboxSendGuideUrl = 'https://github.com/koksalmehmet/yank/blob/main/server/README.md#send-to-the-inbox';
+const EMAIL_TOKEN_LABEL = 'Email bearer token (YANK_EMAIL_TOKEN)';
+const EMAIL_ADDRESS_LABEL = 'Email intake URL (POST message/rfc822)';
+const AGENT_KEY_LABEL = 'Agent send key (YANK_SEND_KEY for yank-send mcp)';
+const WEBHOOK_KEY_LABEL = 'Webhook send key (YANK_SEND_KEY)';
 const inboxEmailGuideUrl = 'https://github.com/koksalmehmet/yank/blob/main/server/README.md#email-into-the-inbox';
 
 interface CreatedTokenDisplay {
@@ -43,7 +51,7 @@ interface CreatedTokenDisplay {
 @Component({
   selector: 'yank-devices',
   standalone: true,
-  imports: [ModalDialogDirective, TopbarComponent],
+  imports: [AddDeviceComponent, IconComponent, InboxSwitchComponent, ModalDialogDirective, TopbarComponent],
   encapsulation: ViewEncapsulation.None,
   template: `
     <div class="app-screen">
@@ -54,53 +62,66 @@ interface CreatedTokenDisplay {
           <section class="section-block" aria-labelledby="h-devices">
             <div class="section-head">
               <h1 id="h-devices">Devices</h1>
+              @if (canRemove()) {
+                <button type="button" class="btn primary" (click)="addDeviceOpen.set(true)">Add device</button>
+              }
             </div>
-            @if (grantsError(); as error) {
+            @if (devicesError(); as error) {
               <div class="section-error" role="alert">
                 <p class="error-text">{{ error }}</p>
-                <button type="button" class="btn compact" [disabled]="grantsLoading()" (click)="refreshGrants()">Retry</button>
+                <button type="button" class="btn compact" [disabled]="devicesLoading()" (click)="refreshDevices()">Retry</button>
               </div>
             }
-            <div [class.group]="!grantsLoading() && sortedGrants().length > 1">
-              @if (grantsLoading() && sortedGrants().length === 0) {
+            <div>
+              @if (devicesLoading() && sortedDevices().length === 0) {
                 <div class="list-state" role="status">
                   <span class="spinner" aria-hidden="true"></span>
                   <span>Loading devices…</span>
                 </div>
-              } @else if (sortedGrants().length === 0) {
-                @if (!grantsError()) {
+              } @else if (sortedDevices().length === 0) {
+                @if (!devicesError()) {
                   <div class="empty-row">No signed-in devices</div>
                 }
               } @else {
-                @for (item of sortedGrants(); track item.id) {
+                @for (item of sortedDevices(); track item.id) {
                   <div class="item-row">
+                    <span class="item-icon" aria-hidden="true">
+                      <yank-icon [name]="deviceIcon(item.kind)" [size]="20" />
+                    </span>
                     <div class="item-main">
-                      <div class="item-title-line">
-                        <span class="item-name">{{ item.name }}</span>
-                        @if (item.id === currentGrantId()) {
-                          <span class="muted-badge">This browser</span>
-                        }
-                      </div>
-                      <p class="item-meta">{{ grantMeta(item) }}</p>
-                      @if (busyId() === item.id && item.id !== currentGrantId()) {
-                        <p class="item-status" role="status">Signing out…</p>
-                      } @else if (grantErrorFor(item.id); as rowErr) {
+                      <span class="item-name">{{ item.name }}</span>
+                      <p class="item-meta">{{ deviceMeta(item) }}</p>
+                      @if (busyId() === item.id && !item.current) {
+                        <p class="item-status" role="status">Removing…</p>
+                      } @else if (deviceErrorFor(item.id); as rowErr) {
                         <p class="error-text item-row-error" role="alert">{{ rowErr }}</p>
                       }
                     </div>
-                    @if (canSignOut(item)) {
+                    @if (item.current) {
+                      <span class="item-tag">This browser</span>
+                    } @else if (canRemove()) {
                       <button
                         type="button"
-                        class="btn"
-                        [attr.aria-label]="grantActionAriaLabel(item)"
+                        class="btn ghost"
+                        [attr.aria-label]="'Remove ' + item.name"
                         [disabled]="busyId() === item.id"
-                        (click)="signOutGrant(item)">
-                        {{ grantActionLabel(item) }}
+                        (click)="openRemoveDevice(item)">
+                        Remove
                       </button>
                     }
                   </div>
                 }
               }
+            </div>
+            <div class="form">
+              <yank-inbox-switch (changed)="refreshTokens()" />
+              <div class="fr">
+                <button type="button" class="link-btn" (click)="openCreateModal()">New token…</button>
+              </div>
+              <div class="fr">
+                <span class="l">Server</span>
+                <span class="fr-value">{{ serverHost() }}</span>
+              </div>
             </div>
           </section>
 
@@ -125,7 +146,7 @@ interface CreatedTokenDisplay {
                 <button type="button" class="btn compact" [disabled]="passkeysLoading()" (click)="refreshPasskeys()">Retry</button>
               </div>
             }
-            <div [class.group]="!passkeysLoading() && passkeys().length > 1">
+            <div>
               @if (passkeysLoading() && passkeys().length === 0) {
                 <div class="list-state" role="status">
                   <span class="spinner" aria-hidden="true"></span>
@@ -163,54 +184,37 @@ interface CreatedTokenDisplay {
             </div>
           </section>
 
-          <section class="section-block" aria-labelledby="h-tokens">
-            <div class="section-head">
-              <h2 id="h-tokens">Inbox tokens</h2>
-              <button
-                type="button"
-                class="btn"
-                (click)="openCreateModal()">
-                New token
-              </button>
+          @if (tokensError(); as error) {
+            <div class="section-error" role="alert">
+              <p class="error-text">{{ error }}</p>
+              <button type="button" class="btn compact" (click)="refreshTokens()">Retry</button>
             </div>
-            @if (tokensError(); as error) {
-              <div class="section-error" role="alert">
-                <p class="error-text">{{ error }}</p>
-                <button type="button" class="btn compact" [disabled]="tokensLoading()" (click)="refreshTokens()">Retry</button>
+          }
+          @if (otherTokens().length > 0) {
+            <section class="section-block" aria-labelledby="h-tokens">
+              <div class="section-head">
+                <h2 id="h-tokens">Other tokens</h2>
               </div>
-            }
-            <div [class.group]="!tokensLoading() && tokens().length > 1">
-              @if (tokensLoading() && tokens().length === 0) {
-                <div class="list-state" role="status">
-                  <span class="spinner" aria-hidden="true"></span>
-                  <span>Loading inbox tokens…</span>
-                </div>
-              } @else if (tokens().length === 0) {
-                @if (!tokensError()) {
-                  <div class="empty-row">No inbox tokens yet.</div>
-                }
-              } @else {
-                @for (token of tokens(); track token.id) {
-                  <div class="item-row">
-                    <div class="item-main">
-                      <div class="item-title-line">
-                        <span class="item-name">{{ token.name }}</span>
-                      </div>
-                      <p class="item-meta">{{ tokenMeta(token) }}</p>
+              @for (token of otherTokens(); track token.id) {
+                <div class="item-row">
+                  <div class="item-main">
+                    <div class="item-title-line">
+                      <span class="item-name">{{ token.name }}</span>
                     </div>
-                    <button
-                      type="button"
-                      class="btn"
-                      [attr.aria-label]="'Revoke token ' + token.name"
-                      [disabled]="busyId() === token.id"
-                      (click)="openRevokeToken(token)">
-                      Revoke
-                    </button>
+                    <p class="item-meta">{{ tokenMeta(token) }}</p>
                   </div>
-                }
+                  <button
+                    type="button"
+                    class="btn"
+                    [attr.aria-label]="'Revoke token ' + token.name"
+                    [disabled]="busyId() === token.id"
+                    (click)="openRevokeToken(token)">
+                    Revoke
+                  </button>
+                </div>
               }
-            </div>
-          </section>
+            </section>
+          }
         </div>
       </main>
 
@@ -254,6 +258,29 @@ interface CreatedTokenDisplay {
         </dialog>
       }
 
+      @if (addDeviceOpen()) {
+        <yank-add-device (added)="onDeviceAdded($event)" (closed)="addDeviceOpen.set(false)" />
+      }
+
+      @if (removeDeviceTarget(); as target) {
+        <dialog
+          class="scrim"
+          yankDialog="dlg-title-remove-device"
+          (click)="busyId() !== target.id && closeRemoveDevice()"
+          (cancel)="onDialogCancel($event, busyId() === target.id, 'remove-device')">
+          <section class="sheet" (click)="$event.stopPropagation()">
+            <h2 id="dlg-title-remove-device">Remove {{ target.name }}?</h2>
+            <p class="sheet-note">It signs out of Yank straight away. Your other devices keep working.</p>
+            <div class="sheet-actions">
+              <button type="button" class="btn" [disabled]="busyId() === target.id" (click)="closeRemoveDevice()">Cancel</button>
+              <button type="button" class="btn primary" [disabled]="busyId() === target.id" (click)="confirmRemoveDevice(target)">
+                {{ busyId() === target.id ? 'Removing…' : 'Remove' }}
+              </button>
+            </div>
+          </section>
+        </dialog>
+      }
+
       @if (revokePasskeyTarget(); as target) {
         <dialog
           class="scrim"
@@ -268,7 +295,7 @@ interface CreatedTokenDisplay {
             }
             <div class="sheet-actions">
               <button type="button" class="btn" [disabled]="busyId() === target.id" (click)="closeRevokePasskey()">Cancel</button>
-              <button type="button" class="btn danger" [disabled]="busyId() === target.id" (click)="confirmRevokePasskey(target)">
+              <button type="button" class="btn primary" [disabled]="busyId() === target.id" (click)="confirmRevokePasskey(target)">
                 {{ busyId() === target.id ? 'Revoking…' : 'Revoke' }}
               </button>
             </div>
@@ -403,7 +430,7 @@ interface CreatedTokenDisplay {
             }
             <div class="sheet-actions">
               <button type="button" class="btn" [disabled]="busyId() === target.id" (click)="closeRevokeToken()">Cancel</button>
-              <button type="button" class="btn danger" [disabled]="busyId() === target.id" (click)="confirmRevoke(target)">
+              <button type="button" class="btn primary" [disabled]="busyId() === target.id" (click)="confirmRevoke(target)">
                 {{ busyId() === target.id ? 'Revoking…' : 'Revoke' }}
               </button>
             </div>
@@ -423,15 +450,14 @@ export class DevicesComponent implements OnInit {
   private readonly libraries = inject(LibraryStoreService);
   private readonly router = inject(Router);
 
-  readonly grantsLoading = signal(true);
-  readonly grantsError = signal<string | null>(null);
-  readonly grantErrors = signal<ReadonlyMap<string, string>>(new Map());
+  readonly devicesLoading = signal(true);
+  readonly devicesError = signal<string | null>(null);
+  readonly deviceErrors = signal<ReadonlyMap<string, string>>(new Map());
   readonly passkeysLoading = signal(true);
   readonly passkeysError = signal<string | null>(null);
-  readonly tokensLoading = signal(true);
   readonly tokensError = signal<string | null>(null);
 
-  readonly grants = signal<readonly ClientGrant[]>([]);
+  readonly devices = signal<readonly DeviceEntry[]>([]);
   readonly passkeys = signal<readonly PasskeySummary[]>([]);
   readonly tokens = signal<readonly InboxToken[]>([]);
   readonly busyId = signal<string | null>(null);
@@ -442,6 +468,8 @@ export class DevicesComponent implements OnInit {
   readonly addingPasskey = signal(false);
   readonly passkeyError = signal<string | null>(null);
   readonly passkeyNotice = signal<string | null>(null);
+  readonly addDeviceOpen = signal(false);
+  readonly removeDeviceTarget = signal<DeviceEntry | null>(null);
   readonly revokePasskeyTarget = signal<PasskeySummary | null>(null);
   readonly revokePasskeyError = signal<string | null>(null);
 
@@ -461,20 +489,23 @@ export class DevicesComponent implements OnInit {
   private passkeyUserId = '';
   private openPasskeyOnReady = false;
 
-  readonly currentGrantId = computed(() => this.auth.session()?.grantId ?? '');
+  readonly otherTokens = computed(() => this.tokens().filter((token) => !isSwitchToken(token)));
 
-  readonly sortedGrants = computed<readonly ClientGrant[]>(() => {
-    const currentId = this.currentGrantId();
-    return [...this.grants()].sort((a, b) => {
-      if (a.id === currentId) {
-        return -1;
-      }
-      if (b.id === currentId) {
-        return 1;
+  readonly serverHost = computed(() => {
+    const origin = this.auth.session()?.serverOrigin;
+    return origin ? new URL(origin).host : '';
+  });
+
+  readonly canRemove = computed(() => this.auth.session()?.scope === 'account');
+
+  readonly sortedDevices = computed<readonly DeviceEntry[]>(() =>
+    [...this.devices()].sort((a, b) => {
+      if (a.current !== b.current) {
+        return a.current ? -1 : 1;
       }
       return b.lastUsedAt - a.lastUsedAt;
-    });
-  });
+    })
+  );
 
   ngOnInit(): void {
     const navState = window.history.state as Record<string, unknown> | null;
@@ -492,27 +523,27 @@ export class DevicesComponent implements OnInit {
       this.openPasskeyModal();
     }
     await Promise.allSettled([
-      this.refreshGrants(),
+      this.refreshDevices(),
       this.refreshPasskeys(),
       this.refreshTokens(),
     ]);
   }
 
-  async refreshGrants(): Promise<void> {
+  async refreshDevices(): Promise<void> {
     const headers = this.auth.authHeaders;
     if (!headers) {
       return;
     }
-    this.grantsLoading.set(true);
-    this.grantsError.set(null);
+    this.devicesLoading.set(true);
+    this.devicesError.set(null);
     try {
-      const grants = await this.api.listGrants(headers);
-      this.grants.set(grants);
+      const devices = await this.api.listDevices(headers);
+      this.devices.set(devices);
     } catch (error) {
       console.warn('Could not load signed-in devices.', error);
-      this.grantsError.set('Could not load signed-in devices.');
+      this.devicesError.set('Could not load signed-in devices.');
     } finally {
-      this.grantsLoading.set(false);
+      this.devicesLoading.set(false);
     }
   }
 
@@ -542,7 +573,6 @@ export class DevicesComponent implements OnInit {
     if (!headers) {
       return;
     }
-    this.tokensLoading.set(true);
     this.tokensError.set(null);
     try {
       const tokens = await this.api.listInboxTokens(headers);
@@ -550,8 +580,6 @@ export class DevicesComponent implements OnInit {
     } catch (error) {
       console.warn('Could not load inbox tokens.', error);
       this.tokensError.set('Could not load inbox tokens.');
-    } finally {
-      this.tokensLoading.set(false);
     }
   }
 
@@ -570,44 +598,29 @@ export class DevicesComponent implements OnInit {
     }
   }
 
-  grantMeta(item: ClientGrant): string {
-    const kind = item.kind === 'browser' ? 'Browser' : 'App';
-    if (item.id === this.currentGrantId()) {
-      return `${kind} · Last used just now`;
+  deviceMeta(item: DeviceEntry): string {
+    const seen = item.lastUsedAt > 0 ? item.lastUsedAt : item.createdAt;
+    if (item.current || Math.floor(Date.now() / millisPerSecond) - seen <= secondsPerDay) {
+      return 'Up to date';
     }
-    return `${kind} · Last used ${formatRelativeUsed(item.lastUsedAt)}`;
+    return `Can’t reach it since ${formatShortDate(seen)}`;
   }
 
-  grantErrorFor(grantId: string): string | null {
-    return this.grantErrors().get(grantId) ?? null;
+  deviceErrorFor(deviceId: string): string | null {
+    return this.deviceErrors().get(deviceId) ?? null;
   }
 
-  grantActionLabel(item: ClientGrant): string {
-    if (this.busyId() === item.id) {
-      return 'Signing out…';
+  deviceIcon(kind: string): IconName {
+    switch (kind) {
+      case 'browser':
+        return 'browser';
+      case 'phone':
+        return 'phone';
+      case 'laptop':
+        return 'laptop';
+      default:
+        return 'desktop';
     }
-    if (this.grantErrors().has(item.id)) {
-      return 'Retry';
-    }
-    return 'Sign out';
-  }
-
-  grantActionAriaLabel(item: ClientGrant): string {
-    if (item.id === this.currentGrantId()) {
-      return `Sign out ${item.name} (this browser)`;
-    }
-    if (this.grantErrors().has(item.id)) {
-      return `Retry signing out ${item.name}`;
-    }
-    return `Sign out ${item.name}`;
-  }
-
-  canSignOut(item: ClientGrant): boolean {
-    const session = this.auth.session();
-    if (!session) {
-      return false;
-    }
-    return session.scope !== 'session' || item.id === session.grantId;
   }
 
   passkeyBadge(pk: PasskeySummary): string | null {
@@ -681,7 +694,7 @@ export class DevicesComponent implements OnInit {
   onDialogCancel(
     event: Event,
     busy: boolean,
-    which: 'passkey' | 'revoke-passkey' | 'create-token' | 'created-token' | 'revoke-token'
+    which: 'passkey' | 'remove-device' | 'revoke-passkey' | 'create-token' | 'created-token' | 'revoke-token'
   ): void {
     event.preventDefault();
     if (busy) {
@@ -689,6 +702,8 @@ export class DevicesComponent implements OnInit {
     }
     if (which === 'passkey') {
       this.closePasskeyModal();
+    } else if (which === 'remove-device') {
+      this.closeRemoveDevice();
     } else if (which === 'revoke-passkey') {
       this.closeRevokePasskey();
     } else if (which === 'create-token') {
@@ -707,30 +722,42 @@ export class DevicesComponent implements OnInit {
     return `${kind} · Created ${created} · ${used}`;
   }
 
-  async signOutGrant(item: ClientGrant): Promise<void> {
+  onDeviceAdded(name: string): void {
+    this.announcement.set(`${name} added`);
+    void this.refreshDevices();
+  }
+
+  openRemoveDevice(item: DeviceEntry): void {
+    this.removeDeviceTarget.set(item);
+  }
+
+  closeRemoveDevice(): void {
+    const target = this.removeDeviceTarget();
+    if (target && this.busyId() === target.id) {
+      return;
+    }
+    this.removeDeviceTarget.set(null);
+  }
+
+  async confirmRemoveDevice(item: DeviceEntry): Promise<void> {
+    await this.removeListedDevice(item);
+    this.removeDeviceTarget.set(null);
+  }
+
+  async removeListedDevice(item: DeviceEntry): Promise<void> {
     const headers = this.auth.authHeaders;
     if (!headers) {
       return;
     }
-    if (item.id === this.currentGrantId()) {
-      const pendingWrites = this.clips.detachDeletesForSignOut();
-      this.clips.stopSync();
-      this.libraries.clear();
-      this.auth.clearReturnUrl();
-      this.auth.setSessionNotice(null);
-      await this.auth.signOut(true, true, true, true, undefined, pendingWrites);
-      await this.router.navigateByUrl('/signin');
-      return;
-    }
-    this.setGrantError(item.id, null);
+    this.setDeviceError(item.id, null);
     this.busyId.set(item.id);
     try {
-      await this.api.deleteGrant(headers, item.id);
-      this.grants.update((list) => list.filter((entry) => entry.id !== item.id));
-      this.announcement.set(`Signed out ${item.name}`);
+      await this.api.removeDevice(headers, item.id);
+      this.devices.update((list) => list.filter((entry) => entry.id !== item.id));
+      this.announcement.set(`Removed ${item.name}`);
     } catch (err) {
-      console.warn('Could not sign out remote device.', err);
-      this.setGrantError(item.id, 'Could not sign out this device. Try again.');
+      console.warn('Could not remove the remote device.', err);
+      this.setDeviceError(item.id, 'Could not remove this device. Try again.');
     } finally {
       this.busyId.set(null);
     }
@@ -892,16 +919,16 @@ export class DevicesComponent implements OnInit {
     this.busyId.set(null);
     this.passkeyNotice.set(`${target.name} was revoked.`);
 
-    const [grantsResult, passkeysResult] = await Promise.allSettled([
-      this.api.listGrants(headers),
+    const [devicesResult, passkeysResult] = await Promise.allSettled([
+      this.api.listDevices(headers),
       this.api.listPasskeys(headers),
     ]);
-    if (grantsResult.status === 'fulfilled') {
-      this.grants.set(grantsResult.value);
-      this.grantsError.set(null);
+    if (devicesResult.status === 'fulfilled') {
+      this.devices.set(devicesResult.value);
+      this.devicesError.set(null);
     } else {
-      console.warn('Could not refresh signed-in devices after revoking passkey.', grantsResult.reason);
-      this.grantsError.set('Could not refresh signed-in devices.');
+      console.warn('Could not refresh signed-in devices after revoking passkey.', devicesResult.reason);
+      this.devicesError.set('Could not refresh signed-in devices.');
     }
     if (passkeysResult.status === 'fulfilled') {
       this.passkeyUserId = passkeysResult.value.userId;
@@ -955,30 +982,16 @@ export class DevicesComponent implements OnInit {
       return;
     }
     const serverOrigin = headers.serverOrigin;
-    const accountHeader = session.keys.accountHeader;
     this.creating.set(true);
     this.createError.set(null);
     try {
-      let inboxPublic: string | null = null;
-      if (kind !== 'email') {
-        const inboxPrivate = new Uint8Array(session.keys.inboxKey);
-        try {
-          inboxPublic = base64UrlEncode(await x25519PublicFromPrivate(inboxPrivate));
-        } finally {
-          inboxPrivate.fill(0);
-        }
-        if (!inboxPublic) {
-          throw new Error('Sign in again, then create the token.');
-        }
-      }
       const created = await this.api.createInboxToken(headers, name, kind);
-      const display = this.createdTokenDisplay(
+      const display = await this.createdTokenDisplay(
         name,
         kind,
         created.token,
         serverOrigin,
-        accountHeader,
-        inboxPublic
+        session.keys
       );
       this.createOpen.set(false);
       this.addressCopied.set(false);
@@ -1010,38 +1023,37 @@ export class DevicesComponent implements OnInit {
     }
   }
 
-  private createdTokenDisplay(
+  private async createdTokenDisplay(
     name: string,
     kind: InboxTokenKind,
     token: string,
     serverOrigin: string,
-    accountHeader: string,
-    inboxPublic: string | null
-  ): CreatedTokenDisplay {
+    keys: AccountKeys
+  ): Promise<CreatedTokenDisplay> {
     if (kind === 'email') {
       return {
         name,
         kind,
-        secretLabel: 'Email bearer token (YANK_EMAIL_TOKEN)',
+        secretLabel: EMAIL_TOKEN_LABEL,
         token,
-        addressLabel: 'Email intake URL (POST message/rfc822)',
+        addressLabel: EMAIL_ADDRESS_LABEL,
         addressUrl: `${serverOrigin}/v1/inbox/email`,
         guideLabel: this.tokenGuideLabel(kind),
         guideUrl: this.tokenGuideUrl(kind),
       };
     }
-    if (!inboxPublic) {
-      throw new Error('Sign in again, then revoke this token and create it once more.');
-    }
-    const payload = { server: serverOrigin, account: accountHeader, token, name, kind, inboxKey: inboxPublic };
     return {
       name,
       kind,
-      secretLabel:
-        kind === 'agent'
-          ? 'Agent send key (YANK_SEND_KEY for yank-send mcp)'
-          : 'Webhook send key (YANK_SEND_KEY)',
-      token: `yank-send-key-1:${base64UrlEncode(utf8Encode(JSON.stringify(payload)))}`,
+      secretLabel: kind === 'agent' ? AGENT_KEY_LABEL : WEBHOOK_KEY_LABEL,
+      token: await composeSendKey({
+        serverOrigin,
+        accountHeader: keys.accountHeader,
+        token,
+        name,
+        kind,
+        inboxKey: keys.inboxKey,
+      }),
       addressLabel: null,
       addressUrl: null,
       guideLabel: this.tokenGuideLabel(kind),
@@ -1103,13 +1115,13 @@ export class DevicesComponent implements OnInit {
     }
   }
 
-  private setGrantError(grantId: string, message: string | null): void {
-    const next = new Map(this.grantErrors());
+  private setDeviceError(deviceId: string, message: string | null): void {
+    const next = new Map(this.deviceErrors());
     if (message === null) {
-      next.delete(grantId);
+      next.delete(deviceId);
     } else {
-      next.set(grantId, message);
+      next.set(deviceId, message);
     }
-    this.grantErrors.set(next);
+    this.deviceErrors.set(next);
   }
 }

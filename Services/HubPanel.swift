@@ -45,21 +45,12 @@ struct HubSyncSummary: Equatable {
 @MainActor
 struct HubPrimaryPanel {
     let isPaused: Bool
-    let ignoreNextCopyArmed: Bool
-    let isPasteSequenceActive: Bool
-    let canRepeatPasteSequence: Bool
     let sync: HubSyncSummary
-    let launcherShortcut: ShortcutCandidate?
-    let clipboardShortcut: ShortcutCandidate
-    let onOpenHistory: @MainActor (NSRunningApplication?) -> Void
-    let onOpenLauncher: (@MainActor (NSRunningApplication?) -> Void)?
-    let onTogglePasteSequence: @MainActor () -> Void
-    let onRepeatPasteSequence: @MainActor (NSRunningApplication?) -> Void
+    let openShortcut: ShortcutCandidate
+    let onOpen: @MainActor (NSRunningApplication?) -> Void
     let onTogglePause: @MainActor () -> Void
-    let onIgnoreNextCopy: @MainActor () -> Void
     let onFixShortcut: (@MainActor () -> Void)?
     let onSettings: @MainActor () -> Void
     let onSyncNow: @MainActor () -> Void
-    let onSyncOpenSettings: @MainActor () -> Void
     let onAllowSleep: (@MainActor () -> Void)?
 }

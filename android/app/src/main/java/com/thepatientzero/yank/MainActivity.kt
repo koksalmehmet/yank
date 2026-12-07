@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.Button
@@ -53,18 +52,21 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.thepatientzero.yank.capture.CaptureResult
 import com.thepatientzero.yank.capture.ClipboardCapture
-import com.thepatientzero.yank.ui.history.HistoryScreen
+import com.thepatientzero.yank.ui.clips.ClipsScreen
+import com.thepatientzero.yank.ui.devices.AddDeviceScreen
+import com.thepatientzero.yank.ui.devices.ConnectServerScreen
+import com.thepatientzero.yank.ui.devices.DevicesScreen
+import com.thepatientzero.yank.ui.devices.RecoveryKeyGate
+import com.thepatientzero.yank.ui.devices.RecoveryKeyScreen
 import com.thepatientzero.yank.ui.onboarding.FirstRunScreen
 import com.thepatientzero.yank.ui.settings.SettingsScreen
-import com.thepatientzero.yank.ui.sync.SyncScreen
 import com.thepatientzero.yank.ui.theme.LocalReduceMotion
 import com.thepatientzero.yank.ui.theme.LocalYankColors
 import com.thepatientzero.yank.ui.theme.YankControlTarget
 import com.thepatientzero.yank.ui.theme.YankMotion
-import com.thepatientzero.yank.ui.theme.YankRadius
 import com.thepatientzero.yank.ui.theme.YankSpace
 import com.thepatientzero.yank.ui.theme.YankTheme
-import com.thepatientzero.yank.ui.theme.YankTypeScale
+import com.thepatientzero.yank.ui.theme.YankType
 import kotlinx.coroutines.launch
 
 class MainActivity : FragmentActivity() {
@@ -85,6 +87,8 @@ class MainActivity : FragmentActivity() {
         setContent {
             val settings by app.settingsStore.settings.collectAsState()
             val clips by app.clipRepository.observeLiveClips().collectAsState(initial = null)
+            val snippets by app.clipRepository.observeLiveSnippets().collectAsState(initial = emptyList())
+            val quicklinks by app.clipRepository.observeLiveQuicklinks().collectAsState(initial = emptyList())
             val syncState by app.syncEngine.state.collectAsState()
             val isLocked by app.appLockManager.isLocked.collectAsState()
             val unlockSequence by app.appLockManager.unlockSequence.collectAsState()
@@ -106,11 +110,7 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
-            YankTheme(
-                accent = settings.accent,
-                useDynamicColor = settings.useDynamicColor,
-                hapticsEnabled = settings.hapticsEnabled,
-            ) {
+            YankTheme {
                 val reduceMotion = LocalReduceMotion.current
                 val revealBlur = remember { Animatable(0f) }
                 val revealAlpha = remember { Animatable(1f) }
@@ -149,7 +149,7 @@ class MainActivity : FragmentActivity() {
                     )
                 } else {
                     val navController = rememberNavController()
-                    val startDestination = if (settings.firstRunCompleted) ROUTE_HISTORY else ROUTE_FIRST_RUN
+                    val startDestination = if (settings.firstRunCompleted) ROUTE_CLIPS else ROUTE_FIRST_RUN
 
                     val contentModifier = Modifier
                         .fillMaxSize()
@@ -170,22 +170,20 @@ class MainActivity : FragmentActivity() {
                             ) {
                                 composable(ROUTE_FIRST_RUN) {
                                     FirstRunScreen(
-                                        syncConnected = syncState.connected,
-                                        tileAdded = settings.tileAdded,
-                                        onTileAdded = { app.settingsStore.setTileAdded(true) },
-                                        onOpenSync = { navController.navigate(ROUTE_SYNC) },
                                         onContinue = {
                                             app.settingsStore.setFirstRunCompleted(true)
-                                            navController.navigate(ROUTE_HISTORY) {
+                                            navController.navigate(ROUTE_CLIPS) {
                                                 popUpTo(ROUTE_FIRST_RUN) { inclusive = true }
                                             }
                                         },
                                     )
                                 }
 
-                                composable(ROUTE_HISTORY) {
-                                    HistoryScreen(
+                                composable(ROUTE_CLIPS) {
+                                    ClipsScreen(
                                         clips = clips,
+                                        snippets = snippets,
+                                        quicklinks = quicklinks,
                                         capturePaused = settings.capturePaused,
                                         appLockEnabled = settings.appLockEnabled,
                                         captureError = captureErrorMessage,
@@ -197,7 +195,6 @@ class MainActivity : FragmentActivity() {
                                         syncState = syncState,
                                         appLockManager = app.appLockManager,
                                         onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
-                                        onOpenSync = { navController.navigate(ROUTE_SYNC) },
                                     )
                                 }
 
@@ -211,20 +208,55 @@ class MainActivity : FragmentActivity() {
                                         syncEngine = app.syncEngine,
                                         syncState = syncState,
                                         onBack = { navController.popBackStack() },
-                                        onOpenSync = { navController.navigate(ROUTE_SYNC) },
+                                        onOpenDevices = { navController.navigate(ROUTE_DEVICES) },
+                                        onAddDevice = { navController.navigate(ROUTE_ADD_DEVICE) },
                                     )
                                 }
 
-                                composable(ROUTE_SYNC) {
-                                    SyncScreen(
+                                composable(ROUTE_DEVICES) {
+                                    DevicesScreen(
                                         syncState = syncState,
                                         syncEngine = app.syncEngine,
                                         repository = app.clipRepository,
                                         onBack = { navController.popBackStack() },
+                                        onAddDevice = { navController.navigate(ROUTE_ADD_DEVICE) },
+                                        onUseRecoveryKey = { navController.navigate(ROUTE_RECOVERY_KEY) },
+                                        onConnectServer = { navController.navigate(ROUTE_CONNECT_SERVER) },
+                                    )
+                                }
+
+                                composable(ROUTE_ADD_DEVICE) {
+                                    AddDeviceScreen(
+                                        syncState = syncState,
+                                        syncEngine = app.syncEngine,
+                                        repository = app.clipRepository,
+                                        onClose = { navController.popBackStack() },
+                                    )
+                                }
+
+                                composable(ROUTE_RECOVERY_KEY) {
+                                    RecoveryKeyScreen(
+                                        syncEngine = app.syncEngine,
+                                        onClose = { navController.popBackStack() },
+                                        onDone = { navController.popBackStack(ROUTE_DEVICES, inclusive = false) },
+                                    )
+                                }
+
+                                composable(ROUTE_CONNECT_SERVER) {
+                                    ConnectServerScreen(
+                                        syncEngine = app.syncEngine,
+                                        onClose = { navController.popBackStack() },
+                                        onDone = { navController.popBackStack(ROUTE_DEVICES, inclusive = false) },
                                     )
                                 }
                             }
                         }
+
+                        RecoveryKeyGate(
+                            syncState = syncState,
+                            syncEngine = app.syncEngine,
+                            repository = app.clipRepository,
+                        )
 
                         if (!isActivityResumed && settings.appLockEnabled) {
                             Box(
@@ -287,13 +319,13 @@ class MainActivity : FragmentActivity() {
         if (!hasFocus || app.appLockManager.isLocked.value) return
         val currentSettings = app.settingsStore.settings.value
         lifecycleScope.launch {
-            if (currentSettings.captureOnOpen && !currentSettings.capturePaused) {
+            if (!currentSettings.capturePaused) {
                 when (
                     val result = ClipboardCapture.captureCurrentClipboard(
                         context = this@MainActivity,
                         repository = app.clipRepository,
                         retention = currentSettings.retention,
-                        historyLimit = currentSettings.historyLimit,
+                        forgetSensitive = currentSettings.forgetSensitive,
                     )
                 ) {
                     is CaptureResult.Saved -> {
@@ -307,7 +339,7 @@ class MainActivity : FragmentActivity() {
                     else -> Unit
                 }
             }
-            app.clipRepository.pruneHistory(currentSettings.retention, currentSettings.historyLimit)
+            app.clipRepository.pruneHistory(currentSettings.retention)
             if (app.syncEngine.isConnected()) {
                 app.syncEngine.syncNow()
             }
@@ -354,57 +386,61 @@ class MainActivity : FragmentActivity() {
         private const val TAG = "YankMainActivity"
         const val EXTRA_UNLOCK_REQUEST = "com.thepatientzero.yank.UNLOCK_REQUEST"
         private const val ROUTE_FIRST_RUN = "first_run"
-        private const val ROUTE_HISTORY = "history"
+        private const val ROUTE_CLIPS = "clips"
         private const val ROUTE_SETTINGS = "settings"
-        private const val ROUTE_SYNC = "sync"
+        private const val ROUTE_DEVICES = "devices"
+        private const val ROUTE_ADD_DEVICE = "add_device"
+        private const val ROUTE_RECOVERY_KEY = "recovery_key"
+        private const val ROUTE_CONNECT_SERVER = "connect_server"
         private const val UNLOCK_BLUR_DP = 10f
         private const val UNLOCK_INITIAL_ALPHA = 0.72f
     }
 }
+
+private val LOCK_ICON_SIZE = 36.dp
 
 @Composable
 private fun AppLockOverlay(
     errorMessage: String?,
     onUnlock: () -> Unit,
 ) {
-    val yankColors = LocalYankColors.current
+    val colors = LocalYankColors.current
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surface)
-            .padding(horizontal = YankSpace.xxxl),
+            .padding(horizontal = YankSpace.s5),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
         Icon(
             imageVector = Icons.Outlined.Lock,
             contentDescription = null,
-            tint = yankColors.secondaryInk,
-            modifier = Modifier.size(36.dp),
+            tint = colors.text2,
+            modifier = Modifier.size(LOCK_ICON_SIZE),
         )
-        Spacer(modifier = Modifier.height(YankSpace.xl))
+        Spacer(modifier = Modifier.height(YankSpace.s4))
         Text(
             text = "Yank is locked",
-            fontSize = YankTypeScale.stat,
+            fontSize = YankType.title,
             fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onSurface,
         )
         if (errorMessage != null) {
-            Spacer(modifier = Modifier.height(YankSpace.md))
+            Spacer(modifier = Modifier.height(YankSpace.s3))
             Text(
                 text = errorMessage,
-                fontSize = YankTypeScale.body,
-                color = yankColors.danger,
+                fontSize = YankType.body,
+                color = colors.bad,
                 textAlign = TextAlign.Center,
             )
         }
-        Spacer(modifier = Modifier.height(YankSpace.xxxl))
+        Spacer(modifier = Modifier.height(YankSpace.s5))
         Button(
             onClick = onUnlock,
-            shape = RoundedCornerShape(YankRadius.md),
             colors = ButtonDefaults.buttonColors(
-                containerColor = yankColors.accentFill,
-                contentColor = yankColors.onAccentFill,
+                containerColor = colors.accent,
+                contentColor = colors.accentInk,
             ),
             modifier = Modifier.heightIn(min = YankControlTarget.touch),
         ) {

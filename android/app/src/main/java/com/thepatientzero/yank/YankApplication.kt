@@ -41,7 +41,7 @@ class YankApplication : Application() {
         syncVault = SyncSeedVault(this)
         clipRepository = ClipRepository(this, database) { syncVault.activeAccountIdHex() }
         appLockManager = AppLockManager(this, settingsStore, applicationScope)
-        syncEngine = SyncEngine(this, database, clipRepository, syncVault)
+        syncEngine = SyncEngine(this, database, clipRepository, settingsStore, syncVault)
         pendingDeleteController = PendingDeleteController(clipRepository, syncEngine, applicationScope)
         applicationScope.launch {
             syncEngine.loadPersistedDevices()

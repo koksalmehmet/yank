@@ -73,6 +73,8 @@ final class IOSSettings {
     var retentionMinutes: Int {
         syncedHistoryLimit.current.retentionMinutes ?? SettingsDefaults.retentionMinutes
     }
+    /// The "Keep clips for" choice. A window an earlier build stored rounds up to the next choice, so nothing is deleted early.
+    var keepFor: KeepFor { KeepFor.migrated(fromMinutes: retentionMinutes) }
     private(set) var syncRoute: SyncRoute
     var syncEnabled: Bool {
         get { syncRoute == .icloud }
@@ -104,7 +106,6 @@ final class IOSSettings {
         defaults?.set(route.rawValue, forKey: SettingsKeys.syncRoute)
         defaults?.set(syncEnabled, forKey: SettingsKeys.syncEnabled)
     }
-    var spotlightIndexing: Bool { didSet { defaults?.set(spotlightIndexing, forKey: SettingsKeys.spotlightIndexing) } }
     var includeHistoryInBackups: Bool {
         didSet { defaults?.set(includeHistoryInBackups, forKey: SettingsKeys.includeHistoryInBackups) }
     }
@@ -146,7 +147,6 @@ final class IOSSettings {
         let density: ClipDensity
         let syncedHistoryLimit: SyncedHistoryLimit
         let syncRoute: SyncRoute
-        let spotlightIndexing: Bool
         let includeHistoryInBackups: Bool
         let hapticsEnabled: Bool
         let appLockEnabled: Bool
@@ -155,7 +155,7 @@ final class IOSSettings {
         let confirmedCaptureMethods: Set<IOSCaptureMethod>
         let captureSetupCompleted: Bool
 
-        init(defaults: UserDefaults?) {
+        init(defaults: UserDefaults?, defaultsMayBeUnreadable: Bool = false) {
             themeID = defaults?.string(forKey: SettingsKeys.themeID) ?? SettingsDefaults.themeID
             viewMode = ClipViewMode(
                 rawValue: defaults?.string(forKey: SettingsKeys.viewMode) ?? ""
@@ -167,8 +167,9 @@ final class IOSSettings {
                 historyLimit: HistoryLimit(
                     rawValue: defaults?.integer(forKey: SettingsKeys.historyLimit) ?? -1
                 ) ?? SettingsDefaults.historyLimit,
-                retentionMinutes: defaults.map(SettingsDefaults.storedRetentionMinutes(in:))
-                    ?? SettingsDefaults.retentionMinutes,
+                retentionMinutes: defaults.map {
+                    IOSSettings.initialRetentionMinutes(in: $0, defaultsMayBeUnreadable: defaultsMayBeUnreadable)
+                } ?? SettingsDefaults.retentionMinutes,
                 updatedAt: defaults?.object(forKey: SettingsKeys.historyLimitUpdatedAt) as? Date
                     ?? .distantPast
             )
@@ -176,8 +177,6 @@ final class IOSSettings {
             includeHistoryInBackups = defaults?.bool(forKey: SettingsKeys.includeHistoryInBackups) ?? false
             hapticsEnabled = defaults?.object(forKey: SettingsKeys.hapticsEnabled) as? Bool ?? true
             appLockEnabled = defaults?.bool(forKey: SettingsKeys.appLockEnabled) ?? SettingsDefaults.appLockEnabled
-            let storedSpotlight = defaults?.bool(forKey: SettingsKeys.spotlightIndexing) ?? false
-            spotlightIndexing = appLockEnabled ? false : storedSpotlight
             appLockTimeout = AppLockTimeout(storedSeconds: defaults?.object(forKey: SettingsKeys.appLockTimeoutSeconds) as? Int)
             foregroundCaptureMode = IOSForegroundCaptureMode(
                 rawValue: defaults?.string(forKey: IOSSettings.foregroundCaptureModeKey) ?? ""
@@ -196,13 +195,12 @@ final class IOSSettings {
     init(defaults: UserDefaults? = AppGroupContext.live()?.defaults, defaultsMayBeUnreadable: Bool = false) {
         self.defaults = defaults
         self.storageUnavailable = defaults == nil
-        let stored = StoredValues(defaults: defaults)
+        let stored = StoredValues(defaults: defaults, defaultsMayBeUnreadable: defaultsMayBeUnreadable)
         self.themeID = stored.themeID
         self.viewMode = stored.viewMode
         self.density = stored.density
         self.syncedHistoryLimit = stored.syncedHistoryLimit
         self.syncRoute = stored.syncRoute
-        self.spotlightIndexing = stored.spotlightIndexing
         self.includeHistoryInBackups = stored.includeHistoryInBackups
         self.hapticsEnabled = stored.hapticsEnabled
         self.appLockEnabled = stored.appLockEnabled
@@ -222,7 +220,6 @@ final class IOSSettings {
         density = stored.density
         syncedHistoryLimit = stored.syncedHistoryLimit
         syncRoute = stored.syncRoute
-        spotlightIndexing = stored.spotlightIndexing
         includeHistoryInBackups = stored.includeHistoryInBackups
         hapticsEnabled = stored.hapticsEnabled
         appLockEnabled = stored.appLockEnabled
@@ -231,6 +228,20 @@ final class IOSSettings {
         confirmedCaptureMethods = stored.confirmedCaptureMethods
         captureSetupCompleted = stored.captureSetupCompleted
         seedDefaults()
+    }
+
+    /// A fresh install, with no stored settings at all, starts at the default "Keep clips for" choice.
+    /// An install that stored settings keeps its window, and one that never chose stays at Forever.
+    /// Defaults that may read as empty before the first unlock never count as a fresh install.
+    private static func initialRetentionMinutes(in defaults: UserDefaults, defaultsMayBeUnreadable: Bool) -> Int {
+        let keys = [
+            SettingsKeys.themeID, SettingsKeys.historyLimit, SettingsKeys.retentionMinutes,
+            SettingsKeys.legacyRetentionDays
+        ]
+        guard defaultsMayBeUnreadable || keys.contains(where: { defaults.object(forKey: $0) != nil }) else {
+            return KeepFor.defaultChoice.minutes
+        }
+        return SettingsDefaults.storedRetentionMinutes(in: defaults)
     }
 
     /// Seed missing keys so the store and extensions apply the same limits as the UI.
@@ -258,9 +269,6 @@ final class IOSSettings {
             || defaults.object(forKey: SettingsKeys.syncEnabled) as? Bool != syncEnabled {
             setSyncRoute(syncRoute)
         }
-        if defaults.object(forKey: SettingsKeys.spotlightIndexing) == nil {
-            defaults.set(spotlightIndexing, forKey: SettingsKeys.spotlightIndexing)
-        }
         if defaults.object(forKey: SettingsKeys.hapticsEnabled) == nil {
             defaults.set(hapticsEnabled, forKey: SettingsKeys.hapticsEnabled)
         }
@@ -280,6 +288,14 @@ final class IOSSettings {
 
     func setHistoryLimit(_ value: HistoryLimit) {
         guard syncedHistoryLimit.choose(value) else { return }
+        NotificationCenter.default.post(name: .yankSyncedSettingsChanged, object: nil)
+    }
+
+    /// The count limit is no longer chosen, so a choice also publishes the largest limit older builds understand.
+    func setKeepFor(_ value: KeepFor) {
+        let limitChanged = syncedHistoryLimit.choose(.unlimited)
+        let windowChanged = syncedHistoryLimit.chooseRetentionMinutes(value.minutes)
+        guard limitChanged || windowChanged else { return }
         NotificationCenter.default.post(name: .yankSyncedSettingsChanged, object: nil)
     }
 

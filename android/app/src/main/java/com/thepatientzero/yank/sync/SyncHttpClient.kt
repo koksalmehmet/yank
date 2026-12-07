@@ -43,13 +43,36 @@ internal class AccountGenerationElement(val generation: Long) : AbstractCoroutin
     companion object Key : CoroutineContext.Key<AccountGenerationElement>
 }
 
+/** `GET /v1/info` lists this when the server runs pairing 2. */
+const val FEATURE_PAIRING_2 = "pairing-2"
+
+/** The answer of a gated account to a device that no existing device approved. */
+const val DEVICE_NOT_APPROVED_CODE = "device-not-approved"
+const val DEVICE_NOT_APPROVED_MESSAGE = "This phone isn't approved yet. Approve it on a device you already use."
+
 class SyncHttpException(
     val statusCode: Int,
     val errorCode: String,
     val conflictRecord: RemoteRecord? = null,
     val movedSuccessor: String? = null,
     val accountGone: Boolean = false,
-) : IOException("Sync server error $statusCode ($errorCode)")
+) : IOException(
+    if (errorCode == DEVICE_NOT_APPROVED_CODE) DEVICE_NOT_APPROVED_MESSAGE else "Sync server error $statusCode ($errorCode)",
+)
+
+/** A device signed in to the account on the server: an app, or a browser that signed in with a passkey. */
+@Serializable
+data class ServerDevice(
+    val id: String,
+    val name: String,
+    val kind: String,
+    val current: Boolean = false,
+)
+
+@Serializable
+data class ServerDeviceList(
+    val devices: List<ServerDevice> = emptyList(),
+)
 
 @Serializable
 data class ServerInfo(
@@ -58,6 +81,7 @@ data class ServerInfo(
     val maxFileBytes: Long = 268435456L,
     val maxWaitSeconds: Int = 30,
     val push: Boolean = false,
+    val features: List<String> = emptyList(),
 )
 
 @Serializable
@@ -473,6 +497,50 @@ class SyncHttpClient(
             method = "DELETE",
             serverAddress = serverAddress,
             path = "/v1/inbox/$itemIdHex",
+            keys = keys,
+        )
+        if (response.status != 204 && response.status != 404) throw parseError(response.status, response.body)
+    }
+
+    suspend fun listDevices(serverAddress: String, keys: AccountKeys): ServerDeviceList {
+        val response = account(
+            method = "GET",
+            serverAddress = serverAddress,
+            path = "/v1/devices",
+            keys = keys,
+        )
+        ensureOk(response.status, response.body)
+        return decodeJson(ServerDeviceList.serializer(), response.body)
+    }
+
+    /** Admits the DPoP key of a device that is about to join, so a gated account signs it in. */
+    suspend fun approveDevice(serverAddress: String, keys: AccountKeys, thumbprint: ByteArray, name: String) {
+        val payload =
+            """{"thumbprint":"${SyncCrypto.base64UrlEncode(thumbprint)}","name":${escapeJsonString(name)},"kind":"app"}"""
+                .toByteArray(Charsets.UTF_8)
+        val response = account(
+            method = "POST",
+            serverAddress = serverAddress,
+            path = "/v1/devices/approve",
+            keys = keys,
+            extraHeaders = mapOf("Content-Type" to "application/json"),
+            body = payload,
+        )
+        if (response.status != 204) throw parseError(response.status, response.body)
+    }
+
+    /** The thumbprint of the key this phone signs in with on [serverAddress]. */
+    suspend fun deviceKeyThumbprint(serverAddress: String): ByteArray = withContext(Dispatchers.IO) {
+        val (x, y) = deviceKeys.coordinates(serverAddress)
+        SyncCrypto.jwkThumbprint(x, y)
+    }
+
+    /** Ends one device on the server. A device that is already gone counts as removed; the asking device gets 409. */
+    suspend fun removeDevice(serverAddress: String, keys: AccountKeys, deviceId: String) {
+        val response = account(
+            method = "DELETE",
+            serverAddress = serverAddress,
+            path = "/v1/devices/$deviceId",
             keys = keys,
         )
         if (response.status != 204 && response.status != 404) throw parseError(response.status, response.body)
@@ -1400,6 +1468,7 @@ class SyncHttpClient(
             "invalid_dpop_proof",
             "oidc-required",
             "forbidden",
+            DEVICE_NOT_APPROVED_CODE,
         )
 
         private fun escapeJsonString(text: String): String {

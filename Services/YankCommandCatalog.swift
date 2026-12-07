@@ -4,7 +4,6 @@
 import Foundation
 
 enum YankCommandID: String, Sendable {
-    case clipboardHistory
     case settings
     case openYank
     case grabText
@@ -51,11 +50,6 @@ enum YankCommandID: String, Sendable {
 }
 
 struct YankCommand: Sendable, Identifiable {
-    enum Start: Sendable {
-        case leading
-        case commands
-    }
-
     enum Kind: Sendable {
         case yank
         case builtIn
@@ -63,7 +57,6 @@ struct YankCommand: Sendable, Identifiable {
     }
 
     enum Shortcut: Sendable {
-        case clipboard
         case fixed(String)
     }
 
@@ -71,7 +64,6 @@ struct YankCommand: Sendable, Identifiable {
         let provider: String
         let name: String
         let kind: Kind
-        let start: Start?
         let subtitle: String?
         let action: LauncherCommand.Action
         let colourFormats: Bool
@@ -81,7 +73,6 @@ struct YankCommand: Sendable, Identifiable {
             provider: String,
             name: String,
             kind: Kind = .builtIn,
-            start: Start? = .commands,
             subtitle: String? = nil,
             action: LauncherCommand.Action = .run,
             colourFormats: Bool = false,
@@ -90,7 +81,6 @@ struct YankCommand: Sendable, Identifiable {
             self.provider = provider
             self.name = name
             self.kind = kind
-            self.start = start
             self.subtitle = subtitle
             self.action = action
             self.colourFormats = colourFormats
@@ -207,12 +197,10 @@ struct YankCommand: Sendable, Identifiable {
         )
     }
 
-    func launcherItem(clipboardShortcut: String = "", translationInput: String? = nil) -> LauncherItem {
+    func launcherItem(translationInput: String? = nil) -> LauncherItem {
         guard let launcher else { preconditionFailure("\(title) is not a launcher command.") }
         let typed = builtin == .translate ? translationInput : nil
         let label: String? = switch shortcut {
-        case .clipboard:
-            clipboardShortcut
         case let .fixed(text):
             text
         case nil:
@@ -312,21 +300,6 @@ enum YankCommandCatalog {
 
     static let builtin: [YankCommand] = [
         .init(
-            .clipboardHistory,
-            "Clipboard history",
-            "clipboard",
-            tool: .launcher,
-            shortcut: .clipboard,
-            launcher: YankCommand.Row(
-                provider: yankProvider,
-                name: "clipboardHistory",
-                kind: .yank,
-                start: .leading,
-                action: .open
-            ),
-            menu: YankCommand.Menu()
-        ),
-        .init(
             .settings,
             "Settings",
             "gearshape",
@@ -336,7 +309,6 @@ enum YankCommandCatalog {
                 provider: yankProvider,
                 name: "settings",
                 kind: .yank,
-                start: .leading,
                 action: .open
             ),
             menu: YankCommand.Menu(title: "Settings…", key: ",")
@@ -477,8 +449,7 @@ enum YankCommandCatalog {
             tool: .keepAwake,
             launcher: YankCommand.Row(
                 provider: YankTool.ID.keepAwake.rawValue,
-                name: "awakeThreeHours",
-                start: nil
+                name: "awakeThreeHours"
             ),
             awake: .threeHours,
             detail: "Keep the display awake for three hours.",
@@ -492,8 +463,7 @@ enum YankCommandCatalog {
             tool: .keepAwake,
             launcher: YankCommand.Row(
                 provider: YankTool.ID.keepAwake.rawValue,
-                name: "awakeIndefinitely",
-                start: nil
+                name: "awakeIndefinitely"
             ),
             awake: .indefinite,
             detail: "Keep the display awake until Allow Sleep runs.",
@@ -520,7 +490,7 @@ enum YankCommandCatalog {
             "eraser",
             keywords: ["forget", "memory", "history", "app", "privacy", "erase"],
             tool: .launcher,
-            launcher: YankCommand.Row(provider: memoryProvider, name: "forgetMemoryApp", start: nil)
+            launcher: YankCommand.Row(provider: memoryProvider, name: "forgetMemoryApp")
         ),
         .init(
             .forgetMemoryToday,
@@ -528,7 +498,7 @@ enum YankCommandCatalog {
             "eraser",
             keywords: ["forget", "memory", "history", "today", "time", "range", "privacy", "erase"],
             tool: .launcher,
-            launcher: YankCommand.Row(provider: memoryProvider, name: "forgetMemoryToday", start: nil)
+            launcher: YankCommand.Row(provider: memoryProvider, name: "forgetMemoryToday")
         ),
         .init(
             .forgetMemoryLastWeek,
@@ -536,7 +506,7 @@ enum YankCommandCatalog {
             "eraser",
             keywords: ["forget", "memory", "history", "week", "7 days", "seven days", "time", "range", "privacy", "erase"],
             tool: .launcher,
-            launcher: YankCommand.Row(provider: memoryProvider, name: "forgetMemoryLastWeek", start: nil)
+            launcher: YankCommand.Row(provider: memoryProvider, name: "forgetMemoryLastWeek")
         ),
         .init(
             .forgetMemoryRange,
@@ -544,7 +514,7 @@ enum YankCommandCatalog {
             "eraser",
             keywords: ["forget", "memory", "history", "time", "range", "dates", "custom", "privacy", "erase"],
             tool: .launcher,
-            launcher: YankCommand.Row(provider: memoryProvider, name: "forgetMemoryRange", start: nil)
+            launcher: YankCommand.Row(provider: memoryProvider, name: "forgetMemoryRange")
         ),
         .init(
             .makeTool,
@@ -797,10 +767,10 @@ enum YankCommandCatalog {
         builtin.contains { $0.launcher?.kind == .builtIn && $0.tool == tool }
     }
 
-    static func yankItems(clipboardShortcut: String) -> [LauncherItem] {
+    static func yankItems() -> [LauncherItem] {
         builtin
             .filter { $0.launcher?.kind == .yank }
-            .map { $0.launcherItem(clipboardShortcut: clipboardShortcut) }
+            .map { $0.launcherItem() }
     }
 
     @MainActor
@@ -819,37 +789,6 @@ enum YankCommandCatalog {
                 return command.launcherItem()
             }
         }
-    }
-
-    @MainActor
-    static func startItems(
-        clipboardShortcut: String,
-        launcherEnabled: Bool,
-        toolEnabled: @MainActor (YankTool.ID) -> Bool,
-        keepingAwake: Bool,
-        userTools: [YankToolManifest],
-        toolShortcuts: [String: String] = [:],
-        lastUsed: @MainActor (LauncherCommand.ID) -> Date?
-    ) -> [LauncherItem] {
-        var rows = builtin.compactMap { command -> LauncherItem? in
-            guard command.launcher?.start == .commands else { return nil }
-            if command.launcher?.kind == .builtIn,
-               !(launcherEnabled
-                 && command.tool.map(toolEnabled) == true
-                 && (command.launcher?.onlyWhileAwake != true || keepingAwake)) {
-                return nil
-            }
-            return command.launcherItem()
-        }
-        rows += userTools.map { YankCommand.user($0, shortcutLabel: toolShortcuts[$0.id]).launcherItem() }
-        rows.sort { lhs, rhs in
-            let left = lastUsed(lhs.id) ?? .distantPast
-            let right = lastUsed(rhs.id) ?? .distantPast
-            if left != right { return left > right }
-            return lhs.command.title.localizedStandardCompare(rhs.command.title) == .orderedAscending
-        }
-        let yank = launcherEnabled ? yankItems(clipboardShortcut: clipboardShortcut) : []
-        return yank + rows
     }
 }
 

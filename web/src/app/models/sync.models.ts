@@ -20,6 +20,7 @@ export interface LiveClipWire {
   readonly type: ClipType;
   readonly timestamp: number;
   readonly sourceApp?: string;
+  readonly deviceName?: string;
   readonly textContent?: string;
   readonly hasTextFile: boolean;
   readonly hasImageFile: boolean;
@@ -65,6 +66,7 @@ export interface ClipEntry {
   readonly timestamp: number;
   readonly modifiedAt: number;
   readonly sourceApp: string | null;
+  readonly deviceName: string | null;
   readonly deviceOrigin: string;
   readonly textContent: string | null;
   readonly isPinned: boolean;
@@ -121,16 +123,17 @@ export interface ServerInfo {
   readonly oidc?: OidcServerConfig;
 }
 
-export type GrantKind = 'app' | 'browser';
 export type GrantScope = 'account' | 'session';
 
-export interface ClientGrant {
+export interface DeviceEntry {
   readonly id: string;
   readonly name: string;
-  readonly kind: GrantKind;
-  readonly scope: GrantScope;
+  readonly kind: string;
   readonly createdAt: number;
   readonly lastUsedAt: number;
+  readonly current: boolean;
+  /** SHA-256 of the pairing request that approved this device, in unpadded base64url. */
+  readonly requestHash: string | null;
 }
 
 export interface PasskeySummary {
@@ -411,6 +414,56 @@ export function clipTitle(type: ClipType, text: string | null, ocrText: string |
 function firstLine(text: string, limit: number): string {
   const line = text.split(/\r?\n/).find((part) => part.trim().length > 0)?.trim() ?? text.trim();
   return line.length > limit ? line.slice(0, limit - 1) + '…' : line;
+}
+
+export type SavedKind = 'text' | 'link';
+
+export interface SavedEntry {
+  readonly id: string;
+  readonly position: number;
+  readonly kind: SavedKind;
+  readonly name: string;
+  readonly keyword: string | null;
+  readonly content: string;
+  readonly group: string | null;
+}
+
+export const SAVED_TEXT_COLLECTION = 'snippets';
+export const SAVED_LINK_COLLECTION = 'quicklinks';
+
+function wireFieldValue(item: Record<string, unknown>, key: string): unknown {
+  const field = item[key];
+  return typeof field === 'object' && field !== null && 'value' in field ? field.value : undefined;
+}
+
+function nonEmptyString(value: unknown): string | null {
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+export function parseSavedItem(
+  collection: string,
+  id: string,
+  position: number,
+  item: Record<string, unknown>
+): SavedEntry | null {
+  if (wireFieldValue(item, 'deleted') === true) {
+    return null;
+  }
+  const isLink = collection === SAVED_LINK_COLLECTION;
+  const name = nonEmptyString(wireFieldValue(item, 'name'));
+  const content = nonEmptyString(wireFieldValue(item, isLink ? 'address' : 'text'));
+  if (name === null || content === null) {
+    return null;
+  }
+  return {
+    id,
+    position,
+    kind: isLink ? 'link' : 'text',
+    name,
+    keyword: nonEmptyString(wireFieldValue(item, 'keyword')),
+    content,
+    group: nonEmptyString(wireFieldValue(item, 'group')),
+  };
 }
 
 export function formatCompactAge(timestampMs: number, nowMs = Date.now()): string {

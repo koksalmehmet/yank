@@ -39,14 +39,13 @@ Before a public iOS build or release candidate, run the physical-device matrix i
 
 | File | Role |
 |---|---|
-| `iOS/YankApp.swift` | App entry; starts sync and Spotlight indexing when available |
+| `iOS/YankApp.swift` | App entry; starts sync when available |
 | `iOS/IOSAppRuntime.swift` | Creates the store, settings and sync controller once per process, so a background push can sync without a window |
 | `iOS/HistoryView.swift` | Browse/search synced clips, tap to open details, batch actions |
 | `iOS/ClipStore.swift` | iOS store backed by App Group JSON, conforms to `SyncableStore` |
 | `iOS/KeyboardViewController.swift` | Keyboard extension for inserting recent clips |
 | `iOS/ShareViewController.swift` | Share extension for capturing shared text, URLs, and images |
 | `iOS/CaptureClipIntent.swift` | App Intent for Shortcuts, Action Button, and Back Tap flows |
-| `Shared/SpotlightIndexer.swift` | Core Spotlight indexing shared with iOS app code |
 
 ## Xcode Targets
 
@@ -54,11 +53,11 @@ The iOS targets are declared in `project.yml`; `Yank.xcodeproj` is generated and
 
 | Target | Type | Bundle id | Core | App sources | Entitlements |
 |---|---|---|---|---|---|
-| `YankiOS` | Application | `com.thepatientzero.yank` | Full core, including CloudKit sync | iOS app UI, App Intent, Spotlight | `iOS/Yank-iOS.entitlements` |
+| `YankiOS` | Application | `com.thepatientzero.yank` | Full core, including CloudKit sync | iOS app UI, App Intent | `iOS/Yank-iOS.entitlements` |
 | `YankKeyboard` | App extension | `com.thepatientzero.yank.keyboard` | Lean core, no CloudKit | Keyboard controller | `iOS/Yank-iOS-Extension.entitlements` |
 | `YankShare` | App extension | `com.thepatientzero.yank.share` | Lean core, no CloudKit | Share controller | `iOS/Yank-iOS-Extension.entitlements` |
 | `YankNotificationService` | App extension | `com.thepatientzero.yank.notification-service` | Push payload primitives, no CloudKit | Notification service | `iOS/YankNotificationService.entitlements` |
-| `YankWidgets` | App extension | `com.thepatientzero.yank.widgets` | Lean core, no CloudKit | Pinned clips widget and controls | `iOS/Widgets/YankWidgets.entitlements` |
+| `YankWidgets` | App extension | `com.thepatientzero.yank.widgets` | Lean core, no CloudKit | Control Center controls | `iOS/Widgets/YankWidgets.entitlements` |
 
 The keyboard reads a bounded App Group projection, the share extension writes bounded handoff
 entries and a bounded keyboard preview of short shared text, and the container app alone owns

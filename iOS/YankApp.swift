@@ -3,7 +3,6 @@
 
 import SwiftUI
 import CloudKit
-import CoreSpotlight
 import UIKit
 import UniformTypeIdentifiers
 
@@ -1002,9 +1001,7 @@ struct YankApp: App {
     var body: some Scene {
         WindowGroup {
             #if DEBUG
-            if let fixture = IOSLibraryFixture.current {
-                fixture.view()
-            } else if let fixture = DebugSyncSettings.fixture {
+            if let fixture = DebugSyncSettings.fixture {
                 IOSSyncFixtureView(fixture: fixture)
             } else {
                 YankMainView(appDelegate: appDelegate, scenePhase: scenePhase)
@@ -1046,10 +1043,6 @@ private struct YankMainView: View {
         _syncController = State(initialValue: runtime.syncController)
     }
 
-    private var spotlightEnabled: Bool {
-        settings.spotlightIndexing && !settings.appLockEnabled
-    }
-
     var body: some View {
         Group {
             if appLock.isLocked {
@@ -1080,10 +1073,6 @@ private struct YankMainView: View {
                 .iosAppLockReveal(sequence: appLock.unlockSequence)
             }
         }
-            .onContinueUserActivity(CSSearchableItemActionType) { activity in
-                guard let clipID = SpotlightActivity.clipID(from: activity) else { return }
-                routeRequestedClip(clipID)
-            }
             .onOpenURL { url in
                 handleIncomingURL(url)
             }
@@ -1124,10 +1113,14 @@ private struct YankMainView: View {
                         syncEnabled: settings.syncEnabled,
                         syncAvailable: CloudContainerProvisioning.isProvisioned(for: IOSCloudSyncController.containerID)
                     )
+                    // The keyboard guide has nothing to add once set-up is complete: keep clipboard capture on request.
+                    if foregroundCaptureDisclosureSession.activeSections?.contains(.methods) == false {
+                        if !settings.storageUnavailable { settings.setForegroundCaptureMode(.explicitOnly) }
+                        closeFirstRunScreen()
+                    }
                 }
                 if runtime.isForeground {
                     await refreshForeground()
-                    await refreshSpotlightIndex()
                 }
             }
             .onChange(of: scenePhase, initial: true) { oldPhase, newPhase in
@@ -1158,7 +1151,6 @@ private struct YankMainView: View {
                         }
                         guard !appLock.isLocked else { return }
                         await refreshForeground()
-                        await refreshSpotlightIndex()
                     }
                 }
             }
@@ -1179,17 +1171,8 @@ private struct YankMainView: View {
                         libraryMakesSnippet = true
                         libraryRequest &+= 1
                     }
-                    Task {
-                        await refreshForeground()
-                        await refreshSpotlightIndex()
-                    }
+                    Task { await refreshForeground() }
                 }
-            }
-            .onChange(of: settings.appLockEnabled) { _, enabled in
-                if enabled && settings.spotlightIndexing {
-                    settings.spotlightIndexing = false
-                }
-                SpotlightIndexer.setAppLockEnabled(enabled)
             }
             .onChange(of: settings.syncEnabled) { _, enabled in
                 if enabled {
@@ -1222,7 +1205,6 @@ private struct YankMainView: View {
                 if !store.items.isEmpty && !settings.captureSetupCompleted {
                     settings.completeCaptureSetup()
                 }
-                if spotlightEnabled { SpotlightIndexer.schedule(store.items) }
             }
     }
 
@@ -1333,19 +1315,6 @@ private struct YankMainView: View {
                 await store.retryPendingForegroundCapture(pasteboardGeneration: generation)
             }
         )
-    }
-
-    /// Waits for the saved history: reconciling against an unloaded store would clear the whole
-    /// Yank Spotlight domain.
-    private func refreshSpotlightIndex() async {
-        SpotlightIndexer.setAppLockEnabled(settings.appLockEnabled)
-        await store.hydrate()
-        if spotlightEnabled {
-            SpotlightIndexer.index(store.items)
-        } else {
-            // Clear only Yank's Spotlight domain so a retry cannot affect other apps' results.
-            SpotlightIndexer.clear()
-        }
     }
 
 }

@@ -34,9 +34,7 @@ internal static class Radius
     public const double Xs = 4;
     public const double Sm = 6;
     public const double Md = 9;
-    public const double Lg = 13;
     public const double Window = 18;
-    public const double LauncherWindow = 24;
 }
 
 internal static class TypeScale
@@ -46,6 +44,7 @@ internal static class TypeScale
     public const double Control = 12;
     public const double Body = 13;
     public const double Input = 14;
+    public const double Field = 17;
     public const double Title = 16;
     public const double Stat = 20;
     public const double Display = 24;
@@ -60,64 +59,44 @@ internal static class MotionDuration
     public const int Navigation = 280;
 }
 
-internal readonly record struct AccentSpec(string Id, string Label, Color Fill, Color LightInk, Color DarkInk, Color OnAccent);
+internal readonly record struct AccentSpec(Color Fill, Color LightInk, Color DarkInk, Color OnAccent);
 
 internal static class Accents
 {
-    public static readonly AccentSpec Amber = new("amber", "Amber", Rgb(251, 191, 36), Rgb(130, 99, 18), Rgb(251, 191, 36), Rgb(26, 25, 22));
-    public static readonly AccentSpec Terracotta = new("terracotta", "Terracotta", Rgb(226, 104, 60), Rgb(178, 74, 34), Rgb(240, 138, 93), Rgb(26, 25, 22));
-    public static readonly AccentSpec Rose = new("rose", "Rose", Rgb(244, 63, 94), Rgb(192, 43, 71), Rgb(251, 113, 133), Rgb(26, 25, 22));
-    public static readonly AccentSpec Plum = new("plum", "Plum", Rgb(168, 85, 247), Rgb(139, 63, 214), Rgb(192, 132, 252), Rgb(0, 0, 0));
-    public static readonly AccentSpec Indigo = new("indigo", "Indigo", Rgb(99, 102, 241), Rgb(79, 70, 229), Rgb(129, 140, 248), Rgb(0, 0, 0));
-    public static readonly AccentSpec Teal = new("teal", "Teal", Rgb(20, 184, 166), Rgb(10, 112, 102), Rgb(45, 212, 191), Rgb(26, 25, 22));
-    public static readonly AccentSpec Forest = new("forest", "Forest", Rgb(34, 160, 107), Rgb(10, 120, 83), Rgb(52, 211, 153), Rgb(26, 25, 22));
-    public static readonly AccentSpec Graphite = new("graphite", "Graphite", Rgb(100, 116, 139), Rgb(92, 106, 127), Rgb(148, 163, 184), Rgb(255, 255, 255));
-
-    public static readonly AccentSpec[] All = [Amber, Terracotta, Rose, Plum, Indigo, Teal, Forest, Graphite];
-
-    public static AccentSpec FromId(string? id)
-    {
-        if (!string.IsNullOrWhiteSpace(id))
-        {
-            foreach (var accent in All)
-            {
-                if (string.Equals(accent.Id, id, StringComparison.OrdinalIgnoreCase))
-                {
-                    return accent;
-                }
-            }
-        }
-
-        return Amber;
-    }
+    public static readonly AccentSpec Amber = new(Rgb(242, 169, 0), Rgb(138, 90, 0), Rgb(242, 181, 51), Rgb(31, 22, 0));
 
     private static Color Rgb(byte r, byte g, byte b) => Color.FromArgb(255, r, g, b);
 }
 
 internal static class Metrics
 {
-    public const double LauncherWidth = 680;
+    public const double PanelWidth = 680;
     public const double FieldHeight = 52;
     public const double RowHeight = 40;
-    public const double FooterHeight = 40;
-    public const double SectionHeight = 24;
+    public const double PanelRowHeight = 32;
+    public const double PanelSectionHeight = 28;
+    public const double PanelInset = 6;
+    public const double PanelIconSize = 18;
+    public const double PanelRowRadius = 4;
+    public const double PanelRadius = 8;
+    public const double KeyCapSize = 18;
+    public const double MenuInset = 5;
+    public const double MenuRowRadius = 5;
+    public const double ControlHeight = 32;
+    public const double BannerHeight = 36;
     public const double Corner = Radius.Md;
-    public const double ClipboardWidth = 400;
-    public const double CaretGapBelow = Space.Sm;
-    public const double CaretGapLeft = Space.Md;
-    public const double SettingsWidth = 760;
-    public const double SettingsHeight = 540;
+    public const double SettingsWidth = 808;
+    public const double SettingsHeight = 500;
     public const double SidebarWidth = 200;
-    public const double WelcomeWidth = 520;
-    public const double WelcomeHeight = 420;
-    public const double LauncherTopFraction = 0.22;
-    public const double MaxLauncherHeight = 560;
+    public const double WelcomeWidth = 648;
+    public const double WelcomeHeight = 400;
+    public const double PanelTopFraction = 0.22;
+    public const double MaxPanelHeight = 560;
     public const double TrayMenuWidth = 252;
-    public const double ActionWidth = 280;
-    public const double ActionRowHeight = 32;
+    public const double ActionWidth = 248;
+    public const double ActionRowHeight = 26;
     public const double ToastWidth = 360;
     public const double IconSize = 24;
-    public const int HistoryDefault = Yank.Core.YankDatabase.DefaultHistoryLimit;
     public const int HistoryLimitMax = 100_000;
     public const int MaxImageBytes = Yank.Core.YankDatabase.MaxImageBytes;
     public const long MaxDecodedImageBytes = 256L * 1024 * 1024;
@@ -133,72 +112,58 @@ internal static class Metrics
     public const int HoldConfirmMilliseconds = 900;
     public const int TrayDipMilliseconds = MotionDuration.Quick;
     public const int TrayDipPixels = 2;
-    public const int EmptySuggestions = 5;
-    public const int EmptyApps = 8;
+    public const int EmptyRecent = 8;
+    public const int EmptySaved = 6;
     public const int GroupCap = 8;
-    public const int EmojiCap = 12;
     public const int SequenceCount = 5;
     public const int TitleLimit = 80;
     public const int FileScanCap = 5000;
     public const int FileScanDepth = 4;
-    public const int BindIdBase = 10;
     public const uint Windows11Build = 22000;
 }
 
 internal static class Theme
 {
-    public static readonly SolidColorBrush Ink = Make(26, 25, 22);
-    public static readonly SolidColorBrush Secondary = Make(110, 102, 90);
-    public static readonly SolidColorBrush SecondarySelected = Make(92, 85, 75);
+    public static readonly SolidColorBrush Ink = Make(29, 29, 31);
+    public static readonly SolidColorBrush Secondary = Make(107, 107, 112);
     public static readonly SolidColorBrush Amber = new(Accents.Amber.Fill);
     public static readonly SolidColorBrush AccentInk = new(Accents.Amber.LightInk);
     public static readonly SolidColorBrush Arrow = new(Accents.Amber.LightInk);
     public static readonly SolidColorBrush OnAmber = new(Accents.Amber.OnAccent);
     public static readonly SolidColorBrush Danger = Make(194, 55, 31);
     public static readonly SolidColorBrush Success = Make(37, 112, 74);
-    public static readonly SolidColorBrush Selection = new(Color.FromArgb(40, 251, 191, 36));
-    public static readonly SolidColorBrush Rule = Make(231, 224, 213);
-    public static readonly SolidColorBrush Surface = Make(246, 242, 236);
-    public static readonly SolidColorBrush Raised = Make(252, 249, 244);
-    public static readonly SolidColorBrush Panel = new(Color.FromArgb(224, 246, 242, 236));
-    public static readonly SolidColorBrush Group = new(Color.FromArgb(20, 26, 25, 22));
-    public static readonly SolidColorBrush KeyFill = new(Color.FromArgb(196, 252, 249, 244));
-    public static readonly SolidColorBrush KeyBorder = new(Color.FromArgb(40, 26, 25, 22));
+    public static readonly SolidColorBrush Selection = new(Color.FromArgb(13, 0, 0, 0));
+    public static readonly SolidColorBrush Rule = new(Color.FromArgb(23, 0, 0, 0));
+    public static readonly SolidColorBrush Surface = Make(245, 245, 247);
+    public static readonly SolidColorBrush Panel = Make(249, 249, 249);
+    public static readonly SolidColorBrush Group = new(Color.FromArgb(20, 0, 0, 0));
+    public static readonly SolidColorBrush KeyFill = new(Color.FromArgb(20, 0, 0, 0));
     public static readonly SolidColorBrush Transparent = new(Color.FromArgb(0, 0, 0, 0));
     public static readonly FontFamily Sans = new("Segoe UI Variable Text");
-    public static readonly FontFamily Serif = new("Georgia");
     public static readonly FontFamily Mono = new("Cascadia Mono, Consolas");
+    public static readonly FontFamily Icons = new("Segoe Fluent Icons, Segoe MDL2 Assets");
     public static bool Dark { get; private set; }
-    public static AccentSpec Accent { get; private set; } = Accents.Amber;
+    public static AccentSpec Accent { get; } = Accents.Amber;
     public static event Action? Changed;
 
     public static void Apply(bool dark)
     {
         Dark = dark;
-        Ink.Color = dark ? Rgb(246, 242, 236) : Rgb(26, 25, 22);
-        Secondary.Color = dark ? Rgb(156, 148, 138) : Rgb(110, 102, 90);
-        SecondarySelected.Color = dark ? Rgb(189, 181, 171) : Rgb(92, 85, 75);
+        Ink.Color = dark ? Rgb(242, 242, 244) : Rgb(29, 29, 31);
+        Secondary.Color = dark ? Rgb(161, 161, 166) : Rgb(107, 107, 112);
         Amber.Color = Accent.Fill;
         AccentInk.Color = dark ? Accent.DarkInk : Accent.LightInk;
         Arrow.Color = dark ? Accent.DarkInk : Accent.LightInk;
         OnAmber.Color = Accent.OnAccent;
-        Danger.Color = dark ? Rgb(255, 107, 90) : Rgb(194, 55, 31);
-        Success.Color = dark ? Rgb(72, 187, 120) : Rgb(37, 112, 74);
-        Selection.Color = Color.FromArgb(dark ? (byte)56 : (byte)46, Accent.Fill.R, Accent.Fill.G, Accent.Fill.B);
-        Rule.Color = dark ? Rgb(51, 48, 43) : Rgb(231, 224, 213);
-        Surface.Color = dark ? Rgb(26, 25, 22) : Rgb(246, 242, 236);
-        Raised.Color = dark ? Rgb(35, 34, 32) : Rgb(252, 249, 244);
-        Panel.Color = dark ? Color.FromArgb(224, 26, 25, 22) : Color.FromArgb(224, 246, 242, 236);
-        Group.Color = dark ? Color.FromArgb(28, 255, 255, 255) : Color.FromArgb(18, 26, 25, 22);
-        KeyFill.Color = dark ? Color.FromArgb(32, 255, 255, 255) : Color.FromArgb(196, 252, 249, 244);
-        KeyBorder.Color = dark ? Color.FromArgb(52, 255, 255, 255) : Color.FromArgb(40, 26, 25, 22);
+        Danger.Color = dark ? Rgb(255, 107, 90) : Rgb(194, 52, 44);
+        Success.Color = dark ? Rgb(72, 187, 120) : Rgb(30, 127, 69);
+        Selection.Color = dark ? Color.FromArgb(15, 255, 255, 255) : Color.FromArgb(13, 0, 0, 0);
+        Rule.Color = dark ? Color.FromArgb(26, 255, 255, 255) : Color.FromArgb(23, 0, 0, 0);
+        Surface.Color = dark ? Rgb(22, 22, 24) : Rgb(245, 245, 247);
+        Panel.Color = dark ? Rgb(35, 35, 37) : Rgb(249, 249, 249);
+        Group.Color = dark ? Color.FromArgb(26, 255, 255, 255) : Color.FromArgb(20, 0, 0, 0);
+        KeyFill.Color = dark ? Color.FromArgb(26, 255, 255, 255) : Color.FromArgb(20, 0, 0, 0);
         Changed?.Invoke();
-    }
-
-    public static void SetAccent(AccentSpec accent)
-    {
-        Accent = accent;
-        Apply(Dark);
     }
 
     private static SolidColorBrush Make(byte r, byte g, byte b) => new(Rgb(r, g, b));
@@ -269,6 +234,14 @@ internal sealed class Spring
         }
     }
 
+    public void Snap()
+    {
+        _timer.Stop();
+        _value = _target;
+        _velocity = 0;
+        Changed?.Invoke(_value);
+    }
+
     private void Step()
     {
         var displacement = _target - _value;
@@ -307,35 +280,14 @@ internal static class Widgets
     {
         return new Border
         {
-            Child = Text(label, TypeScale.Control, secondary: true),
-            Padding = new Thickness(Space.Sm, Space.Xxs, Space.Sm, Space.Xxs),
+            Child = Text(label, TypeScale.Caption),
+            Padding = new Thickness(Space.Xs, 0, Space.Xs, 0),
+            MinWidth = Metrics.KeyCapSize,
+            Height = Metrics.KeyCapSize,
             CornerRadius = new CornerRadius(Radius.Xs),
-            BorderBrush = Theme.KeyBorder,
-            BorderThickness = new Thickness(1),
             Background = Theme.KeyFill,
             VerticalAlignment = VerticalAlignment.Center,
-            RenderTransform = new ScaleTransform { ScaleX = 1, ScaleY = 1 },
-            RenderTransformOrigin = new Point(0.5, 0.5),
         };
-    }
-
-    public static void Press(Border cap)
-    {
-        if (!Motion.Effects || cap.RenderTransform is not ScaleTransform scale)
-        {
-            return;
-        }
-
-        scale.ScaleX = 0.94;
-        scale.ScaleY = 0.94;
-        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(MotionDuration.Instant) };
-        timer.Tick += (_, _) =>
-        {
-            scale.ScaleX = 1;
-            scale.ScaleY = 1;
-            timer.Stop();
-        };
-        timer.Start();
     }
 
     public static StackPanel Caps(string gesture)
@@ -351,16 +303,16 @@ internal static class Widgets
 
     public static Button Primary(string label)
     {
-        var caption = Text(label, TypeScale.Input, semibold: true);
+        var caption = Text(label, TypeScale.Body, semibold: true);
         caption.Foreground = Theme.OnAmber;
         return new Button
         {
             Content = caption,
             Background = Theme.Amber,
             BorderThickness = new Thickness(0),
-            CornerRadius = new CornerRadius(Radius.Md),
-            Padding = new Thickness(Space.Xl, Space.Sm, Space.Xl, Space.Sm),
-            MinHeight = 32,
+            CornerRadius = new CornerRadius(Radius.Xs),
+            Padding = new Thickness(Space.Xl, 0, Space.Xl, 0),
+            Height = Metrics.ControlHeight,
             HorizontalAlignment = HorizontalAlignment.Left,
         };
     }
@@ -369,12 +321,12 @@ internal static class Widgets
     {
         return new Button
         {
-            Content = Text(label, TypeScale.Input),
-            Background = Theme.Transparent,
+            Content = Text(label, TypeScale.Body),
+            Background = Theme.Group,
             BorderThickness = new Thickness(0),
-            CornerRadius = new CornerRadius(Radius.Md),
-            Padding = new Thickness(Space.Md, Space.Sm, Space.Md, Space.Sm),
-            MinHeight = 32,
+            CornerRadius = new CornerRadius(Radius.Xs),
+            Padding = new Thickness(Space.Xl, 0, Space.Xl, 0),
+            Height = Metrics.ControlHeight,
             HorizontalAlignment = HorizontalAlignment.Left,
         };
     }
@@ -613,27 +565,5 @@ internal static class Widgets
         grid.Children.Add(plate);
         grid.Children.Add(arrow);
         return grid;
-    }
-
-    public static StackPanel Wordmark(double size)
-    {
-        var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        row.Children.Add(new TextBlock
-        {
-            Text = "Yank",
-            FontFamily = Theme.Serif,
-            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-            FontSize = size,
-            Foreground = Theme.Ink,
-        });
-        row.Children.Add(new TextBlock
-        {
-            Text = ".",
-            FontFamily = Theme.Serif,
-            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-            FontSize = size,
-            Foreground = Theme.AccentInk,
-        });
-        return row;
     }
 }

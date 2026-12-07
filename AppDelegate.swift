@@ -9,7 +9,6 @@ import Darwin
 @Observable
 final class AppStatus {
     var hotkeyRegistrationFailed = false
-    var launcherHotkeyRegistrationFailed = false
     var serverSync: ServerSyncController?
     var mcpServer: MCPServerController?
     var hasServerSyncAccount: Bool {
@@ -90,8 +89,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     #if DEBUG
     private var noteFixture: FloatingNoteController?
     #endif
-    /// Spotlight requests received during a cold launch wait for the clipboard controller.
-    private var pendingSpotlightClipID: UUID?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if !DebugSyncSettings.usesFixture, startCloudKitBackfillCommandIfRequested() {
@@ -113,12 +110,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Restore staged update state before the hub registers its observers.
         if !DebugSyncSettings.usesFixture {
             settings.prepareYankWindowUpgrade()
+            settings.finishUpgradeSetup()
             clipboardStore.captureSettings = settings.captureSettings
             clipboardStore.setRememberClipSources(settings.rememberClipSources)
             UpdateService.shared.checkIfJustUpdated()
         }
 
-        settings.applyLauncherAppearance()
         AppLockController.shared.configure(enabled: settings.appLockEnabled, timeout: settings.appLockTimeout)
         let hub = HubController(footer: HubAppFooter(
             updateMenu: { UpdateService.shared.menuPresentation },
@@ -169,7 +166,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             #endif
             defer {
                 pendingYankReopen = false
-                pendingSpotlightClipID = nil
             }
             #if DEBUG
             if let place = DebugYankWindow.place {
@@ -178,15 +174,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             if DebugLauncherSimulation.opensAtLaunchAndStaysOpen { return }
             #endif
-            if let clipID = pendingSpotlightClipID {
-                clipboard.showHistoryWindow(focusing: clipID)
-            }
-            if pendingYankReopen || (settings.pendingYankSetup != nil && pendingSpotlightClipID == nil) {
+            if pendingYankReopen || settings.pendingYankSetup != nil {
                 openYankWindow()
             }
         }
 
         guard !DebugSyncSettings.usesFixture else { return }
+        Task { await RemovedFeatureCleanup.run(defaults: .standard) }
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(3))
             UpdateService.shared.checkOnLaunchIfNeeded()
@@ -233,20 +227,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         clipboardController?.handleRemoteChange()
     }
 
-    func application(
-        _ application: NSApplication,
-        continue userActivity: NSUserActivity,
-        restorationHandler: @escaping ([any NSUserActivityRestoring]) -> Void
-    ) -> Bool {
-        guard let clipID = SpotlightActivity.clipID(from: userActivity) else { return false }
-        if let clipboardController {
-            clipboardController.showHistoryWindow(focusing: clipID)
-        } else {
-            pendingSpotlightClipID = clipID
-        }
-        return true
-    }
-
     func application(_ application: NSApplication, didFailToRegisterForRemoteNotificationsWithError error: any Error) {
         Log.app.error("Could not register for remote notifications: \(error.localizedDescription, privacy: .public)")
     }
@@ -274,7 +254,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func openAboutFromMenu() {
-        openYankWindow(.about)
+        NSApp.orderFrontStandardAboutPanel(nil)
     }
 
     private func installMainMenu() {
@@ -305,7 +285,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func openLibraryInvite(_ link: String) {
-        openYankWindow(.sync)
+        openYankWindow(.devices)
         yankWindowController?.openJoinLibrary(link: link)
     }
 
@@ -325,8 +305,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let window = self?.yankWindowController?.window else { return }
                 clipboardController?.clearHistory(attachedTo: window)
             },
-            installShortcuts: { [weak clipboardController] (launcher: ShortcutCandidate?, clipboard: ShortcutCandidate) in
-                clipboardController?.installSetupShortcuts(launcher: launcher, clipboard: clipboard) ?? false
+            installShortcut: { [weak clipboardController] (key: ShortcutCandidate) in
+                clipboardController?.installSetupShortcut(key) ?? false
             }
         )
         let controller = YankWindowController(model: model) { [weak self] in

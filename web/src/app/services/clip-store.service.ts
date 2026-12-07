@@ -33,11 +33,15 @@ import {
   LiveClipWire,
   RecordEnvelope,
   RemoteRecord,
+  SAVED_LINK_COLLECTION,
+  SAVED_TEXT_COLLECTION,
+  SavedEntry,
   ShareExpiryChoice,
   canonicalJsonString,
   classifyClip,
   clipTitle,
   detectImageMime,
+  parseSavedItem,
 } from '../models/sync.models';
 import { ActiveSession, AuthService } from './auth.service';
 import { ServerConfigService } from './server-config.service';
@@ -127,6 +131,7 @@ export class ClipStoreService {
   private readonly serverConfig = inject(ServerConfigService);
 
   private readonly clipsMap = signal<Map<string, ClipEntry>>(new Map());
+  private readonly savedMap = signal<Map<string, SavedEntry>>(new Map());
   private readonly imageCache = signal<Map<string, LoadedImageFile>>(new Map());
   private readonly fullTextCache = signal<Map<string, string>>(new Map());
   private readonly loadingFiles = signal<Set<string>>(new Set());
@@ -206,6 +211,10 @@ export class ClipStoreService {
   readonly unreadableInbox = this.unreadableInboxState.asReadonly();
   readonly inboxWaitingOnAnotherDevice = this.inboxWaitingOnAnotherDeviceState.asReadonly();
 
+  readonly savedItems = computed<readonly SavedEntry[]>(() =>
+    [...this.savedMap().values()].sort((a, b) => a.name.localeCompare(b.name))
+  );
+
   readonly liveClips = computed<readonly ClipEntry[]>(() => {
     const pending = this.pendingDeletesState();
     const committing = this.committingDeleteIdsState();
@@ -281,6 +290,7 @@ export class ClipStoreService {
       URL.revokeObjectURL(img.blobUrl);
     }
     this.clipsMap.set(new Map());
+    this.savedMap.set(new Map());
     this.imageCache.set(new Map());
     this.fullTextCache.set(new Map());
     this.loadingFiles.set(new Set());
@@ -714,6 +724,7 @@ export class ClipStoreService {
       type: 'text',
       timestamp: nowMs,
       sourceApp: 'Yank Web',
+      deviceName: active.sessionName,
       textContent: trimmed,
       hasTextFile: false,
       hasImageFile: false,
@@ -732,21 +743,7 @@ export class ClipStoreService {
       files: {},
       item: { clip: liveClip },
     };
-    const sealed = await sealRecord(
-      utf8Encode(canonicalJsonString(envelope)),
-      active.keys.accountId,
-      active.keys.dataKey,
-      'clips',
-      idBytes
-    );
-    const position = await this.api.putRecord(
-      headers,
-      'clips',
-      idHex,
-      sealed.writeSalt,
-      sealed.ciphertext,
-      null
-    );
+    const position = await this.putNewRecord(active, headers, 'clips', idBytes, envelope);
     const entry = this.buildClipEntry(idHex, position, envelope, { clip: liveClip });
     if (this.sessionKey() === `${active.serverOrigin}:${active.keys.accountHeader}`) {
       const next = new Map(this.clipsMap());
@@ -754,6 +751,58 @@ export class ClipStoreService {
       this.clipsMap.set(next);
     }
     return entry;
+  }
+
+  async saveClipText(clip: ClipEntry): Promise<SavedEntry> {
+    const active = this.auth.session();
+    const headers = this.auth.authHeaders;
+    if (!active || !headers) {
+      throw new Error('Not signed in');
+    }
+    const text = await this.ensureTextLoaded(clip);
+    if (!text.trim()) {
+      throw new Error('Clip text cannot be empty');
+    }
+    const idBytes = randomBytes(16);
+    const idHex = hexEncode(idBytes);
+    const nowMs = Date.now();
+    const field = <T>(value: T): { readonly value: T; readonly changedAt: number } => ({ value, changedAt: nowMs });
+    const item: Record<string, unknown> = {
+      createdAt: nowMs,
+      name: field(clip.title),
+      keyword: field(null),
+      text: field(text),
+      deleted: field(false),
+    };
+    const envelope: RecordEnvelope = { v: 1, files: {}, item };
+    const position = await this.putNewRecord(active, headers, SAVED_TEXT_COLLECTION, idBytes, envelope);
+    const entry = parseSavedItem(SAVED_TEXT_COLLECTION, idHex, position, item);
+    if (!entry) {
+      throw new Error('Saved item could not be read back');
+    }
+    if (this.sessionKey() === `${active.serverOrigin}:${active.keys.accountHeader}`) {
+      const next = new Map(this.savedMap());
+      next.set(entry.id, entry);
+      this.savedMap.set(next);
+    }
+    return entry;
+  }
+
+  private async putNewRecord(
+    active: ActiveSession,
+    headers: AccountAuth,
+    collection: string,
+    idBytes: Uint8Array,
+    envelope: RecordEnvelope
+  ): Promise<number> {
+    const sealed = await sealRecord(
+      utf8Encode(canonicalJsonString(envelope)),
+      active.keys.accountId,
+      active.keys.dataKey,
+      collection,
+      idBytes
+    );
+    return this.api.putRecord(headers, collection, hexEncode(idBytes), sealed.writeSalt, sealed.ciphertext, null);
   }
 
   async deleteClip(clip: ClipEntry, initialDeletedAt = Date.now()): Promise<void> {
@@ -1091,38 +1140,55 @@ export class ClipStoreService {
     gen: number,
     owner: string
   ): Promise<void> {
-    const next = new Map(this.clipsMap());
-    let changed = false;
+    const nextClips = new Map(this.clipsMap());
+    const nextSaved = new Map(this.savedMap());
+    let clipsChanged = false;
+    let savedChanged = false;
     for (const record of records) {
       if (!this.isCurrent(gen, owner)) {
         return;
       }
-      if (record.collection !== 'clips') {
+      const isSaved = record.collection === SAVED_TEXT_COLLECTION || record.collection === SAVED_LINK_COLLECTION;
+      if (record.collection !== 'clips' && !isSaved) {
         continue;
       }
-      const existing = next.get(record.id);
-      if (existing && existing.position >= record.position) {
+      const known = isSaved ? nextSaved.get(record.id) : nextClips.get(record.id);
+      if (known && known.position >= record.position) {
         continue;
       }
-      const entry = await this.decodeRemoteRecord(record, accountId, dataKey);
+      const envelope = await this.openRemoteEnvelope(record, accountId, dataKey);
       if (!this.isCurrent(gen, owner)) {
         return;
       }
-      if (entry) {
-        next.set(entry.id, entry);
-        changed = true;
+      if (!envelope) {
+        continue;
       }
+      if (isSaved) {
+        const entry = parseSavedItem(record.collection, record.id, record.position, envelope.item);
+        if (entry) {
+          nextSaved.set(entry.id, entry);
+          savedChanged = true;
+        } else if (nextSaved.delete(record.id)) {
+          savedChanged = true;
+        }
+        continue;
+      }
+      nextClips.set(record.id, this.clipFromEnvelope(record, envelope));
+      clipsChanged = true;
     }
-    if (changed && this.isCurrent(gen, owner)) {
-      this.clipsMap.set(next);
+    if (clipsChanged && this.isCurrent(gen, owner)) {
+      this.clipsMap.set(nextClips);
+    }
+    if (savedChanged && this.isCurrent(gen, owner)) {
+      this.savedMap.set(nextSaved);
     }
   }
 
-  private async decodeRemoteRecord(
+  private async openRemoteEnvelope(
     record: RemoteRecord,
     accountId: Uint8Array,
     dataKey: Uint8Array
-  ): Promise<ClipEntry | null> {
+  ): Promise<RecordEnvelope | null> {
     try {
       const plain = await openRecord(
         base64UrlDecode(record.salt),
@@ -1136,11 +1202,23 @@ export class ClipStoreService {
       if (envelope.v !== 1 || typeof envelope.item !== 'object' || envelope.item === null) {
         return null;
       }
-      const wire = envelope.item as unknown as ClipWire;
-      return this.buildClipEntry(record.id, record.position, envelope, wire);
+      return envelope;
     } catch {
       return null;
     }
+  }
+
+  private clipFromEnvelope(record: RemoteRecord, envelope: RecordEnvelope): ClipEntry {
+    return this.buildClipEntry(record.id, record.position, envelope, envelope.item as unknown as ClipWire);
+  }
+
+  private async decodeRemoteRecord(
+    record: RemoteRecord,
+    accountId: Uint8Array,
+    dataKey: Uint8Array
+  ): Promise<ClipEntry | null> {
+    const envelope = await this.openRemoteEnvelope(record, accountId, dataKey);
+    return envelope ? this.clipFromEnvelope(record, envelope) : null;
   }
 
   private buildClipEntry(
@@ -1161,6 +1239,7 @@ export class ClipStoreService {
         timestamp: wire.deletedAt,
         modifiedAt: wire.deletedAt,
         sourceApp: null,
+        deviceName: null,
         deviceOrigin: '',
         textContent: null,
         isPinned: false,
@@ -1191,6 +1270,7 @@ export class ClipStoreService {
       timestamp: clip.timestamp,
       modifiedAt: clip.modifiedAt,
       sourceApp: clip.sourceApp ?? null,
+      deviceName: clip.deviceName ?? null,
       deviceOrigin: clip.deviceOrigin ?? '',
       textContent: clip.textContent ?? null,
       isPinned: Boolean(clip.isPinned),

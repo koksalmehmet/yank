@@ -2,28 +2,29 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use crate::app::AppContext;
+use crate::config::PANEL_COMMAND;
 use crate::portal::PortalShortcutsStatus;
-use crate::ui::{animated_tick_widget, app_icon_widget, set_trigger_caps, wordmark_widget};
+use crate::ui::set_trigger_caps;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
-use std::rc::Rc;
 
 const FIRST_RUN_WIDTH: i32 = 520;
-const FIRST_RUN_HEIGHT: i32 = 430;
+const FIRST_RUN_HEIGHT: i32 = 400;
+const TRY_IT_LINE: &str = "Lunch at 12:30 by the canal?";
+const KEY_NOT_BOUND: &str = "Set it in your system keyboard shortcuts";
+const PASTE_HELPER_MISSING: &str = "Install wtype (Wayland) or xdotool (X11)";
 
 #[derive(Clone)]
 pub struct FirstRunWindow {
     window: adw::ApplicationWindow,
     toast_overlay: adw::ToastOverlay,
-    clipboard_row: adw::ActionRow,
-    clipboard_caps: gtk4::Box,
-    bind_btn: gtk4::Button,
-    manual_clipboard_row: adw::ActionRow,
-    manual_launcher_row: adw::ActionRow,
-    launcher_caps: gtk4::Box,
-    clipboard_tick: Rc<dyn Fn()>,
-    launcher_tick: Rc<dyn Fn()>,
+    key_row: adw::ActionRow,
+    key_caps: gtk4::Box,
+    copy_command_btn: gtk4::Button,
+    paste_row: adw::ActionRow,
+    paste_state: gtk4::Label,
+    try_it: gtk4::Label,
     ctx: AppContext,
 }
 
@@ -52,102 +53,71 @@ impl FirstRunWindow {
         content.set_margin_end(32);
         content.set_vexpand(true);
 
-        let brand = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
-        brand.set_halign(gtk4::Align::Center);
-        brand.append(&app_icon_widget(64));
-        brand.append(&wordmark_widget());
-        content.append(&brand);
-
         let list = gtk4::ListBox::new();
         list.add_css_class("boxed-list");
         list.set_selection_mode(gtk4::SelectionMode::None);
 
-        let (clipboard_tick_widget, clipboard_tick) = animated_tick_widget(20);
-        let clipboard_row = adw::ActionRow::builder()
-            .title("Clipboard key")
-            .subtitle("Opens your clipboard history")
-            .build();
-        let clipboard_suffix = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-        clipboard_suffix.set_valign(gtk4::Align::Center);
-        let clipboard_caps = gtk4::Box::new(gtk4::Orientation::Horizontal, 3);
-        clipboard_caps.set_valign(gtk4::Align::Center);
-        clipboard_caps.set_visible(false);
-        clipboard_suffix.append(&clipboard_caps);
-        let bind_btn = gtk4::Button::with_label("Bind clipboard key");
-        bind_btn.set_valign(gtk4::Align::Center);
+        let key_row = adw::ActionRow::builder().title("Yank opens with").build();
+        let key_suffix = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        key_suffix.set_valign(gtk4::Align::Center);
+        let key_caps = gtk4::Box::new(gtk4::Orientation::Horizontal, 3);
+        key_caps.set_valign(gtk4::Align::Center);
+        key_caps.set_visible(false);
+        key_suffix.append(&key_caps);
+        let copy_command_btn = gtk4::Button::with_label("Copy command");
+        copy_command_btn.set_valign(gtk4::Align::Center);
+        copy_command_btn.set_visible(false);
+        {
+            let ctx_copy = ctx.clone();
+            let toast_ov = toast_overlay.clone();
+            copy_command_btn.connect_clicked(move |_| {
+                let msg = if ctx_copy.clipboard.copy_text(PANEL_COMMAND) {
+                    "Copied"
+                } else {
+                    "Could not copy the command"
+                };
+                toast_ov.add_toast(adw::Toast::new(msg));
+            });
+        }
+        key_suffix.append(&copy_command_btn);
+        let change_btn = gtk4::Button::with_label("Change key…");
+        change_btn.set_valign(gtk4::Align::Center);
         {
             let ctx_b = ctx.clone();
-            let row_b = clipboard_row.clone();
-            bind_btn.connect_clicked(move |_| {
-                row_b.set_subtitle("Waiting for system shortcut confirmation…");
+            let row_b = key_row.clone();
+            change_btn.connect_clicked(move |_| {
+                row_b.set_subtitle("Waiting for the system to confirm");
                 ctx_b.request_portal_shortcuts();
             });
         }
-        clipboard_suffix.append(&bind_btn);
-        clipboard_suffix.append(&clipboard_tick_widget);
-        clipboard_row.add_suffix(&clipboard_suffix);
-        list.append(&clipboard_row);
+        key_suffix.append(&change_btn);
+        key_row.add_suffix(&key_suffix);
+        list.append(&key_row);
 
-        let manual_expander = adw::ExpanderRow::builder()
-            .title("Set it up myself")
-            .subtitle("Copy commands for system keyboard settings")
+        let paste_row = adw::ActionRow::builder()
+            .title("Paste into the app you were in")
             .build();
-
-        let manual_clipboard_row = adw::ActionRow::builder()
-            .title("Clipboard command")
-            .subtitle("yank --clipboard")
-            .build();
-        let copy_clip_btn = gtk4::Button::with_label("Copy");
-        copy_clip_btn.set_valign(gtk4::Align::Center);
-        {
-            let ctx_copy = ctx.clone();
-            let toast_ov = toast_overlay.clone();
-            let tick = clipboard_tick.clone();
-            copy_clip_btn.connect_clicked(move |_| {
-                if ctx_copy.clipboard.copy_text("yank --clipboard") {
-                    tick();
-                    toast_ov.add_toast(adw::Toast::new("Copied"));
-                } else {
-                    toast_ov.add_toast(adw::Toast::new("Could not copy command"));
-                }
-            });
-        }
-        manual_clipboard_row.add_suffix(&copy_clip_btn);
-        manual_expander.add_row(&manual_clipboard_row);
-
-        let (launcher_tick_widget, launcher_tick) = animated_tick_widget(20);
-        let manual_launcher_row = adw::ActionRow::builder()
-            .title("Launcher command")
-            .subtitle("yank --launcher")
-            .build();
-        let launcher_suffix = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-        launcher_suffix.set_valign(gtk4::Align::Center);
-        let launcher_caps = gtk4::Box::new(gtk4::Orientation::Horizontal, 3);
-        launcher_caps.set_valign(gtk4::Align::Center);
-        launcher_caps.set_visible(false);
-        launcher_suffix.append(&launcher_caps);
-        let copy_launcher_btn = gtk4::Button::with_label("Copy");
-        copy_launcher_btn.set_valign(gtk4::Align::Center);
-        {
-            let ctx_copy = ctx.clone();
-            let toast_ov = toast_overlay.clone();
-            let tick = launcher_tick.clone();
-            copy_launcher_btn.connect_clicked(move |_| {
-                if ctx_copy.clipboard.copy_text("yank --launcher") {
-                    tick();
-                    toast_ov.add_toast(adw::Toast::new("Copied"));
-                } else {
-                    toast_ov.add_toast(adw::Toast::new("Could not copy command"));
-                }
-            });
-        }
-        launcher_suffix.append(&copy_launcher_btn);
-        launcher_suffix.append(&launcher_tick_widget);
-        manual_launcher_row.add_suffix(&launcher_suffix);
-        manual_expander.add_row(&manual_launcher_row);
-
-        list.append(&manual_expander);
+        let paste_state = gtk4::Label::new(None);
+        paste_state.set_valign(gtk4::Align::Center);
+        paste_row.add_suffix(&paste_state);
+        list.append(&paste_row);
         content.append(&list);
+
+        let try_it = gtk4::Label::new(None);
+        try_it.set_xalign(0.0);
+        try_it.set_wrap(true);
+        content.append(&try_it);
+
+        let sample = gtk4::Label::new(Some(TRY_IT_LINE));
+        sample.set_selectable(true);
+        sample.set_xalign(0.0);
+        sample.set_margin_top(8);
+        sample.set_margin_bottom(8);
+        sample.set_margin_start(12);
+        sample.set_margin_end(12);
+        let sample_frame = gtk4::Frame::new(None);
+        sample_frame.set_child(Some(&sample));
+        content.append(&sample_frame);
 
         let footer = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
         footer.set_vexpand(true);
@@ -157,21 +127,20 @@ impl FirstRunWindow {
         spacer.set_hexpand(true);
         footer.append(&spacer);
 
-        let start_btn = gtk4::Button::with_label("Start");
-        start_btn.add_css_class("suggested-action");
-        start_btn.add_css_class("pill");
-        start_btn.add_css_class("yank-primary-btn");
-        start_btn.set_width_request(110);
+        let done_btn = gtk4::Button::with_label("Done");
+        done_btn.add_css_class("suggested-action");
+        done_btn.add_css_class("pill");
+        done_btn.add_css_class("yank-primary-btn");
+        done_btn.set_width_request(110);
         {
-            let ctx_start = ctx.clone();
-            let win_start = window.clone();
-            start_btn.connect_clicked(move |_| {
-                ctx_start.complete_first_run();
-                win_start.set_visible(false);
-                ctx_start.show_clipboard();
+            let ctx_done = ctx.clone();
+            let win_done = window.clone();
+            done_btn.connect_clicked(move |_| {
+                ctx_done.complete_first_run();
+                win_done.set_visible(false);
             });
         }
-        footer.append(&start_btn);
+        footer.append(&done_btn);
         content.append(&footer);
 
         root.append(&content);
@@ -181,65 +150,52 @@ impl FirstRunWindow {
         Self {
             window,
             toast_overlay,
-            clipboard_row,
-            clipboard_caps,
-            bind_btn,
-            manual_clipboard_row,
-            manual_launcher_row,
-            launcher_caps,
-            clipboard_tick,
-            launcher_tick,
+            key_row,
+            key_caps,
+            copy_command_btn,
+            paste_row,
+            paste_state,
+            try_it,
             ctx,
         }
     }
 
     pub fn show(&self) {
         self.apply_portal_status(&self.ctx.portal_status.borrow());
+        self.apply_paste_state();
         self.window.present();
     }
 
+    fn apply_paste_state(&self) {
+        if self.ctx.clipboard.can_auto_paste() {
+            self.paste_state.set_text("Allowed");
+            self.paste_row.set_subtitle("");
+        } else {
+            self.paste_state.set_text("Not available");
+            self.paste_row.set_subtitle(PASTE_HELPER_MISSING);
+        }
+    }
+
     pub fn apply_portal_status(&self, status: &PortalShortcutsStatus) {
+        let trigger = status.panel_trigger();
+        set_trigger_caps(&self.key_caps, trigger);
         match status {
-            PortalShortcutsStatus::Ready {
-                clipboard_trigger,
-                launcher_trigger,
-            } => {
-                set_trigger_caps(&self.clipboard_caps, clipboard_trigger.as_deref());
-                if let Some(trigger) = clipboard_trigger {
-                    self.clipboard_row.set_subtitle(&format!("Ready ({trigger})"));
-                    self.bind_btn.set_visible(false);
-                    (self.clipboard_tick)();
-                } else {
-                    self.clipboard_row
-                        .set_subtitle("Set in system keyboard shortcuts");
-                    self.bind_btn.set_visible(true);
-                }
-                set_trigger_caps(&self.launcher_caps, launcher_trigger.as_deref());
-                if let Some(trigger) = launcher_trigger {
-                    self.manual_launcher_row
-                        .set_subtitle(&format!("Ready ({trigger})"));
-                    (self.launcher_tick)();
-                } else {
-                    self.manual_launcher_row.set_subtitle("yank --launcher");
-                }
-            }
-            PortalShortcutsStatus::Unavailable => {
-                set_trigger_caps(&self.clipboard_caps, None);
-                set_trigger_caps(&self.launcher_caps, None);
-                self.clipboard_row
-                    .set_subtitle("Set in system keyboard shortcuts");
-                self.bind_btn.set_visible(false);
-                self.manual_clipboard_row.set_subtitle("yank --clipboard");
-                self.manual_launcher_row.set_subtitle("yank --launcher");
+            PortalShortcutsStatus::Ready { .. } if trigger.is_some() => {
+                self.key_row.set_subtitle("");
+                self.copy_command_btn.set_visible(false);
             }
             PortalShortcutsStatus::Checking => {
-                set_trigger_caps(&self.clipboard_caps, None);
-                set_trigger_caps(&self.launcher_caps, None);
-                self.clipboard_row
-                    .set_subtitle("Opens your clipboard history");
-                self.bind_btn.set_visible(true);
+                self.key_row.set_subtitle("");
+                self.copy_command_btn.set_visible(false);
+            }
+            _ => {
+                self.key_row.set_subtitle(KEY_NOT_BOUND);
+                self.copy_command_btn.set_visible(true);
             }
         }
+        let key = trigger.unwrap_or("your Yank key");
+        self.try_it
+            .set_text(&format!("Try it: copy this line, press {key}, then ↵"));
     }
 
     pub fn show_toast(&self, msg: &str) {

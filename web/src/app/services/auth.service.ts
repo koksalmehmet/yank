@@ -27,9 +27,14 @@ import {
   AccountKeys,
   FIXED_RECORD_ID,
   FIXED_RECORD_ID_HEX,
+  PairingAck,
+  PairingHelloState,
   PairingRequestState,
+  createPairingHello,
+  createScanOffer,
   createPairingRequest,
   deriveAccountKeys,
+  openPairingAck,
   openPairingResponse,
   openRecord,
   sealRecord,
@@ -44,7 +49,7 @@ import { AccountAuth, ApiError, SyncApiService } from './sync-api.service';
 const insecureSignInMessage = 'Sign in needs HTTPS, or HTTP on this computer.';
 const framedPageMessage = 'Open Yank in its own browser tab to sign in.';
 const returnRouteStorageKey = 'yank.returnRoute';
-const allowedReturnRoutes: ReadonlySet<string> = new Set(['/history', '/libraries', '/devices']);
+const allowedReturnRoutes: ReadonlySet<string> = new Set(['/history', '/saved', '/devices']);
 const pendingWritesBeforeRevokeMs = 5_000;
 
 export function sanitizeReturnRoute(url: string | null | undefined): string | null {
@@ -76,6 +81,20 @@ export interface PendingPasskeyUnlock {
 export type BoundPairingRequest = PairingRequestState & {
   readonly serverOrigin: string;
 };
+
+export type BoundPairingHello = PairingHelloState & {
+  readonly serverOrigin: string;
+};
+
+export type BoundScanOffer = BoundPairingHello & {
+  /** What the QR code holds: the sync server address and the code after `#`. */
+  readonly link: string;
+};
+
+export type PairingProgress =
+  | { readonly state: 'waiting' }
+  | { readonly state: 'check'; readonly digits: string }
+  | { readonly state: 'paired' };
 
 export type PasskeySignInResult =
   | { readonly outcome: 'signed-in' }
@@ -579,31 +598,98 @@ export class AuthService {
   }
 
   async pollPairing(request: BoundPairingRequest, signal?: AbortSignal): Promise<'waiting' | 'paired'> {
-    const serverOrigin = this.requireSafeSignInOrigin();
-    if (request.serverOrigin !== serverOrigin) {
-      throw new Error('Sync server changed during pairing.');
-    }
-    const nowSeconds = Math.floor(Date.now() / 1000);
-    if (nowSeconds >= request.expires) {
-      throw new Error('Pairing code expired.');
-    }
-    const messages = await this.api.fetchPairingResponses(serverOrigin, request.pairingIdHex, signal);
+    const messages = await this.fetchOpenPairing(request, signal);
     if (messages.length === 0) {
       return 'waiting';
     }
     if (messages.length !== 1) {
       throw new Error('Unexpected pairing response.');
     }
-    const responseBytes = base64UrlDecode(messages[0]);
-    const seed = await openPairingResponse(responseBytes, request, Math.floor(Date.now() / 1000));
+    const seed = await openPairingResponse(messages[0], request, Math.floor(Date.now() / 1000));
+    await this.completePairing(request.serverOrigin, seed, request.requestHash);
+    return 'paired';
+  }
+
+  async beginPairing2(linkCode: string): Promise<BoundPairingHello> {
+    const serverOrigin = this.requireSafeSignInOrigin();
+    const serverAddress = normalizeServerAddress(serverOrigin);
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const thumbprint = await this.grants.deviceKeyThumbprint(serverOrigin);
+    const hello = await createPairingHello(linkCode, serverAddress, nowSeconds, thumbprint, 'web', detectBrowserName());
+    return this.postHello(serverOrigin, hello);
+  }
+
+  async beginScanSignIn(): Promise<BoundScanOffer> {
+    const serverOrigin = this.requireSafeSignInOrigin();
+    const serverAddress = normalizeServerAddress(serverOrigin);
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const thumbprint = await this.grants.deviceKeyThumbprint(serverOrigin);
+    const offer = await createScanOffer(serverAddress, nowSeconds, thumbprint, 'web', detectBrowserName());
+    const bound = await this.postHello(serverOrigin, offer.hello);
+    return { ...bound, link: `${serverOrigin}/pair#${offer.code}` };
+  }
+
+  private async postHello(serverOrigin: string, hello: PairingHelloState): Promise<BoundPairingHello> {
+    try {
+      await this.api.postPairingRequest(serverOrigin, hello.pairingIdHex, hello.message);
+    } catch (err) {
+      hello.mlkemSeed.fill(0);
+      throw this.mapSignInError(err, 'Could not start pairing.');
+    }
+    return { ...hello, serverOrigin };
+  }
+
+  async pollPairing2(hello: BoundPairingHello, signal?: AbortSignal): Promise<PairingProgress> {
+    const messages = await this.fetchOpenPairing(hello, signal);
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    let ack: PairingAck | null = null;
+    const others: Uint8Array<ArrayBuffer>[] = [];
+    for (const message of messages) {
+      const found = await openPairingAck(message, hello, nowSeconds);
+      if (found === null) {
+        others.push(message);
+      } else {
+        ack = found;
+      }
+    }
+    if (ack === null) {
+      return { state: 'waiting' };
+    }
+    if (others.length === 0) {
+      return { state: 'check', digits: ack.digits };
+    }
+    if (others.length !== 1) {
+      throw new Error('Unexpected pairing response.');
+    }
+    const trustedSender = hello.codeMaker === 'guest' ? ack.hostPublicKey : undefined;
+    const seed = await openPairingResponse(others[0], hello, nowSeconds, trustedSender);
+    await this.completePairing(hello.serverOrigin, seed, hello.requestHash);
+    return { state: 'paired' };
+  }
+
+  private async fetchOpenPairing(
+    request: { readonly serverOrigin: string; readonly expires: number; readonly pairingIdHex: string },
+    signal?: AbortSignal
+  ): Promise<Uint8Array<ArrayBuffer>[]> {
+    const serverOrigin = this.requireSafeSignInOrigin();
+    if (request.serverOrigin !== serverOrigin) {
+      throw new Error('Sync server changed during pairing.');
+    }
+    if (Math.floor(Date.now() / 1000) >= request.expires) {
+      throw new Error('Pairing code expired.');
+    }
+    const messages = await this.api.fetchPairing(serverOrigin, 'response', request.pairingIdHex, signal);
+    return messages.map((message) => base64UrlDecode(message));
+  }
+
+  private async completePairing(serverOrigin: string, seed: Uint8Array<ArrayBuffer>, requestHash: Uint8Array): Promise<void> {
     const hadPendingPasskey = this.pendingPasskey !== null;
-    await this.unlockWithSeed(serverOrigin, seed, request.requestHash);
+    await this.unlockWithSeed(serverOrigin, seed, requestHash);
     await this.rewrapPendingPasskeyIfReady();
     this.sessionNoticeState.set(null);
     if (!hadPendingPasskey) {
       this.suggestPasskeyState.set(true);
     }
-    return 'paired';
   }
 
   async signOut(
@@ -700,6 +786,9 @@ export class AuthService {
           return new Error('Your account is not allowed to use this server.');
         }
         return new Error('This client origin is not allowed by the sync server.');
+      }
+      if (err.status === 403 && err.code === 'device-not-approved') {
+        return new Error('This account only lets approved devices in. Approve this browser from Devices on one of your devices.');
       }
       if (err.status === 429) {
         return new Error('Too many attempts. Wait a moment and try again.');

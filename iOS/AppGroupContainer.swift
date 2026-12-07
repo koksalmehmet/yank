@@ -6,7 +6,15 @@ import Foundation
 struct AppGroupContainer: Sendable {
     static let identifier = "group.com.thepatientzero.yank"
 
+    private static let keyboardSeenKey = "yank.keyboardSeen"
+
     let url: URL
+
+    /// Whether the Yank keyboard has been shown at least once. The keyboard sets it; iOS has no way to ask.
+    static var keyboardSeen: Bool {
+        get { UserDefaults(suiteName: identifier)?.bool(forKey: keyboardSeenKey) ?? false }
+        set { UserDefaults(suiteName: identifier)?.set(newValue, forKey: keyboardSeenKey) }
+    }
 
     static func live(fileManager: FileManager = .default) -> AppGroupContainer? {
         guard let url = fileManager.containerURL(
@@ -17,10 +25,6 @@ struct AppGroupContainer: Sendable {
 
     var keyboardProjectionURL: URL {
         url.appendingPathComponent(KeyboardHistoryProjection.filename)
-    }
-
-    var pinnedWidgetProjectionURL: URL {
-        url.appendingPathComponent(PinnedWidgetProjection.filename)
     }
 
     var appLockStateURL: URL {

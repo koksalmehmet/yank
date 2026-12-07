@@ -1,0 +1,1047 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package com.thepatientzero.yank.ui.clips
+
+import android.content.ClipboardManager
+import android.content.Context
+import android.util.Log
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Notes
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberSwipeToDismissBoxState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.thepatientzero.yank.capture.ClipboardCapture
+import com.thepatientzero.yank.data.ClipEntity
+import com.thepatientzero.yank.data.ClipKind
+import com.thepatientzero.yank.data.ClipRepository
+import com.thepatientzero.yank.data.ClipTimeGroup
+import com.thepatientzero.yank.data.PendingDeleteController
+import com.thepatientzero.yank.data.QuicklinkEntity
+import com.thepatientzero.yank.data.SnippetEntity
+import com.thepatientzero.yank.data.SnippetTemplate
+import com.thepatientzero.yank.data.snippetKeywordLabel
+import com.thepatientzero.yank.security.AppLockManager
+import com.thepatientzero.yank.sync.ShareExpiryOption
+import com.thepatientzero.yank.sync.SyncEngine
+import com.thepatientzero.yank.sync.SyncUiState
+import com.thepatientzero.yank.ui.components.CLIP_MARK_SIZE
+import com.thepatientzero.yank.ui.components.ClipGlyph
+import com.thepatientzero.yank.ui.components.ClipPreview
+import com.thepatientzero.yank.ui.components.YankSegmented
+import com.thepatientzero.yank.ui.components.YankToast
+import com.thepatientzero.yank.ui.theme.LocalReduceMotion
+import com.thepatientzero.yank.ui.theme.LocalYankColors
+import com.thepatientzero.yank.ui.theme.YankHaptic
+import com.thepatientzero.yank.ui.theme.YankHairline
+import com.thepatientzero.yank.ui.theme.YankRadius
+import com.thepatientzero.yank.ui.theme.YankSpace
+import com.thepatientzero.yank.ui.theme.YankType
+import com.thepatientzero.yank.ui.theme.performYankHaptic
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private const val CLIPS_TAG = "YankClipsScreen"
+private const val TOAST_DURATION_MS = 1500L
+private const val QUERY_BLANK = "{query}"
+private val ROW_MIN_HEIGHT = 52.dp
+private val HEADER_HEIGHT = 56.dp
+private val SEARCH_HEIGHT = 48.dp
+private val SEARCH_ICON = 20.dp
+private val SEARCH_PADDING = 18.dp
+private val LATEST_PADDING_V = 14.dp
+private val GROUP_BOTTOM = 6.dp
+private val LATEST_COPY_HEIGHT = 36.dp
+private val STATUS_MIN_HEIGHT = 40.dp
+private val STATUS_DOT = 8.dp
+private val SKELETON_WIDTHS = listOf(260.dp, 200.dp, 300.dp)
+private val SKELETON_BAR = 10.dp
+private val SKELETON_MARK_CORNER = 4.dp
+private val TOAST_BOTTOM = YankSpace.s6
+private const val RECENT_TAB = 0
+private const val SAVED_TAB = 1
+private val TAB_LABELS = listOf("Recent", "Saved")
+
+private data class FileSearchHits(val needle: String, val ids: Set<String>)
+
+private sealed interface RecentRow {
+    data class Header(val group: ClipTimeGroup) : RecentRow
+    data class Item(val clip: ClipEntity, val showDivider: Boolean) : RecentRow
+}
+
+private sealed interface SavedRow {
+    val key: String
+    val title: String
+
+    data class Snippet(val snippet: SnippetEntity) : SavedRow {
+        override val key: String = "snippet_${snippet.id}"
+        override val title: String = snippet.name.ifBlank { snippet.text.lineSequence().firstOrNull().orEmpty() }
+    }
+
+    data class Link(val link: QuicklinkEntity) : SavedRow {
+        override val key: String = "link_${link.id}"
+        override val title: String = link.name.ifBlank { link.address }
+    }
+
+    data class Pinned(val clip: ClipEntity) : SavedRow {
+        override val key: String = "clip_${clip.id}"
+        override val title: String = ClipRepository.displayTitle(clip)
+    }
+}
+
+private fun readClipboardText(context: Context): String {
+    val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return ""
+    val primary = manager.primaryClip ?: return ""
+    if (primary.itemCount == 0) return ""
+    return primary.getItemAt(0).coerceToText(context)?.toString().orEmpty()
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@Composable
+fun ClipsScreen(
+    clips: List<ClipEntity>?,
+    snippets: List<SnippetEntity>,
+    quicklinks: List<QuicklinkEntity>,
+    capturePaused: Boolean,
+    appLockEnabled: Boolean,
+    captureError: String?,
+    onResumeCapture: () -> Unit,
+    onDismissCaptureError: () -> Unit,
+    repository: ClipRepository,
+    pendingDeleteController: PendingDeleteController,
+    syncEngine: SyncEngine,
+    syncState: SyncUiState,
+    appLockManager: AppLockManager,
+    onOpenSettings: () -> Unit,
+) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
+    val reduceMotion = LocalReduceMotion.current
+
+    val liveClips = clips.orEmpty()
+
+    var tab by rememberSaveable { mutableIntStateOf(RECENT_TAB) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var actionsClip by remember { mutableStateOf<ClipEntity?>(null) }
+    var fullImageClip by remember { mutableStateOf<ClipEntity?>(null) }
+    var editingClip by remember { mutableStateOf<ClipEntity?>(null) }
+    var editingInitialText by remember { mutableStateOf("") }
+    var dismissedSyncError by remember { mutableStateOf<String?>(null) }
+
+    var toastVisible by remember { mutableStateOf(false) }
+    var toastLabel by remember { mutableStateOf("Copied") }
+    var toastIsError by remember { mutableStateOf(false) }
+    var toastNonce by remember { mutableIntStateOf(0) }
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    val pendingDeleteBatch by pendingDeleteController.batch.collectAsState()
+
+    LaunchedEffect(toastNonce) {
+        if (toastNonce > 0) {
+            toastVisible = true
+            delay(TOAST_DURATION_MS)
+            toastVisible = false
+        }
+    }
+
+    fun showToast(label: String, isError: Boolean = false) {
+        toastLabel = label
+        toastIsError = isError
+        toastNonce += 1
+    }
+
+    fun restorePendingDeletes() {
+        scope.launch {
+            try {
+                val restored = pendingDeleteController.undo()
+                if (restored > 0) {
+                    performYankHaptic(view, YankHaptic.CONFIRM)
+                    showToast(if (restored == 1) "Clip restored" else "$restored clips restored")
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(CLIPS_TAG, "Could not restore deleted clips: ${error.message}", error)
+                performYankHaptic(view, YankHaptic.REJECT)
+                showToast("Could not restore clips", isError = true)
+            }
+        }
+    }
+
+    LaunchedEffect(pendingDeleteBatch.generation) {
+        snackbarHostState.currentSnackbarData?.dismiss()
+        val count = pendingDeleteBatch.ids.size
+        if (count == 0 || pendingDeleteBatch.commitFailed) return@LaunchedEffect
+        val result = snackbarHostState.showSnackbar(
+            message = if (count == 1) "Clip deleted" else "$count clips deleted",
+            actionLabel = "Undo",
+            duration = SnackbarDuration.Indefinite,
+        )
+        if (result == SnackbarResult.ActionPerformed) {
+            restorePendingDeletes()
+        }
+    }
+
+    fun copyClip(clip: ClipEntity) {
+        scope.launch {
+            if (ClipboardCapture.copyToClipboard(context, repository, clip)) {
+                performYankHaptic(view, YankHaptic.CONFIRM)
+                showToast("Copied")
+            } else {
+                performYankHaptic(view, YankHaptic.REJECT)
+                showToast("Could not copy clip", isError = true)
+            }
+        }
+    }
+
+    fun copySaved(template: SnippetTemplate) {
+        scope.launch {
+            val clipboard = if (template.usesClipboard) readClipboardText(context) else ""
+            val text = template.expand(clipboard = clipboard).fullText
+            if (ClipboardCapture.copyPlainText(context, repository, text)) {
+                performYankHaptic(view, YankHaptic.CONFIRM)
+                showToast("Copied")
+            } else {
+                performYankHaptic(view, YankHaptic.REJECT)
+                showToast("Could not copy", isError = true)
+            }
+        }
+    }
+
+    fun deleteClip(clip: ClipEntity) {
+        scope.launch {
+            try {
+                if (pendingDeleteController.stageDelete(setOf(clip.id)) > 0) {
+                    performYankHaptic(view, YankHaptic.TAP)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(CLIPS_TAG, "Could not delete clip: ${error.message}", error)
+                performYankHaptic(view, YankHaptic.REJECT)
+                showToast("Could not delete clip", isError = true)
+            }
+        }
+    }
+
+    fun toggleSaved(clip: ClipEntity) {
+        scope.launch {
+            val updated = repository.togglePin(clip.id)
+            syncEngine.requestBackgroundSync()
+            performYankHaptic(view, YankHaptic.TAP)
+            if (updated != null) {
+                showToast(if (updated.isPinned) "Saved" else "Removed from Saved")
+            }
+        }
+    }
+
+    fun createShareLink(clip: ClipEntity) {
+        if (appLockManager.refreshLockState()) return
+        val lockGeneration = appLockManager.currentLockGeneration()
+        val isAuthorized = {
+            !appLockManager.refreshLockState() && appLockManager.currentLockGeneration() == lockGeneration
+        }
+        scope.launch {
+            try {
+                val link = syncEngine.createShareLink(clip, ShareExpiryOption.ONE_VIEW, shouldContinue = isAuthorized)
+                if (!isAuthorized()) return@launch
+                if (ClipboardCapture.copyPlainText(context, repository, link)) {
+                    performYankHaptic(view, YankHaptic.CONFIRM)
+                    showToast("Link copied")
+                } else {
+                    performYankHaptic(view, YankHaptic.REJECT)
+                    showToast("Could not copy link", isError = true)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(CLIPS_TAG, "Could not create share link: ${error.message}", error)
+                performYankHaptic(view, YankHaptic.REJECT)
+                showToast(error.message ?: "Could not create link", isError = true)
+            }
+        }
+    }
+
+    var fileHits by remember { mutableStateOf(FileSearchHits(needle = "", ids = emptySet())) }
+    LaunchedEffect(liveClips, query) {
+        val needle = query.trim().lowercase()
+        if (needle.isEmpty()) {
+            fileHits = FileSearchHits(needle = "", ids = emptySet())
+            return@LaunchedEffect
+        }
+        val hits = withContext(Dispatchers.IO) {
+            buildSet {
+                for (clip in liveClips) {
+                    if (clip.textFilename == null) continue
+                    if (clip.textContent?.lowercase()?.contains(needle) == true) continue
+                    if (clip.sourceApp?.lowercase()?.contains(needle) == true) continue
+                    if (repository.textFileContains(clip, needle)) add(clip.id)
+                }
+            }
+        }
+        fileHits = FileSearchHits(needle = needle, ids = hits)
+    }
+
+    val needle = query.trim().lowercase()
+    val filteredClips = remember(liveClips, needle, fileHits) {
+        if (needle.isEmpty()) {
+            liveClips
+        } else {
+            val fileIds = if (fileHits.needle == needle) fileHits.ids else emptySet()
+            liveClips.filter { clip ->
+                (clip.textContent?.lowercase()?.contains(needle) == true) ||
+                    (clip.sourceApp?.lowercase()?.contains(needle) == true) ||
+                    clip.id in fileIds
+            }
+        }
+    }
+
+    val latestIncoming = remember(liveClips, needle) {
+        liveClips.firstOrNull()?.takeIf {
+            needle.isEmpty() && it.deviceOrigin.isNotBlank() && it.deviceOrigin != repository.deviceName
+        }
+    }
+
+    val recentRows = remember(filteredClips, latestIncoming) {
+        val grouped = linkedMapOf<ClipTimeGroup, MutableList<ClipEntity>>()
+        for (group in ClipTimeGroup.entries) grouped[group] = mutableListOf()
+        for (clip in filteredClips) {
+            if (clip.id == latestIncoming?.id) continue
+            grouped[ClipRepository.timeGroupFor(clip)]?.add(clip)
+        }
+        buildList {
+            for ((group, items) in grouped) {
+                if (items.isEmpty()) continue
+                add(RecentRow.Header(group))
+                items.forEachIndexed { index, clip ->
+                    add(RecentRow.Item(clip, showDivider = index < items.lastIndex))
+                }
+            }
+        }
+    }
+
+    val savedRows = remember(liveClips, snippets, quicklinks, needle) {
+        val fromSnippets: List<SavedRow> = snippets.map { SavedRow.Snippet(it) }
+        val fromLinks: List<SavedRow> = quicklinks.map { SavedRow.Link(it) }
+        val fromClips: List<SavedRow> = liveClips.filter { it.isPinned }.map { SavedRow.Pinned(it) }
+        (fromSnippets + fromLinks + fromClips)
+            .filter { row ->
+                needle.isEmpty() || when (row) {
+                    is SavedRow.Snippet ->
+                        row.title.lowercase().contains(needle) ||
+                            row.snippet.text.lowercase().contains(needle) ||
+                            row.snippet.keyword?.lowercase()?.contains(needle) == true ||
+                            row.snippet.group?.lowercase()?.contains(needle) == true
+                    is SavedRow.Link ->
+                        row.title.lowercase().contains(needle) ||
+                            row.link.address.lowercase().contains(needle) ||
+                            row.link.keyword?.lowercase()?.contains(needle) == true ||
+                            row.link.group?.lowercase()?.contains(needle) == true
+                    is SavedRow.Pinned -> row.title.lowercase().contains(needle)
+                }
+            }
+            .sortedBy { it.title.lowercase() }
+    }
+
+    val visibleSyncError = syncState.errorMessage?.takeIf {
+        syncState.connected && it != dismissedSyncError
+    }
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.surface,
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(HEADER_HEIGHT)
+                        .padding(start = YankSpace.s4, end = YankSpace.s1),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Yank",
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                    IconButton(onClick = onOpenSettings) {
+                        Icon(
+                            imageVector = Icons.Outlined.Settings,
+                            contentDescription = "Settings",
+                        )
+                    }
+                }
+
+                SearchField(
+                    query = query,
+                    onQueryChange = { query = it },
+                    modifier = Modifier.padding(start = YankSpace.s4, end = YankSpace.s4, top = YankSpace.s1, bottom = YankSpace.s3),
+                )
+
+                YankSegmented(
+                    options = TAB_LABELS,
+                    selectedIndex = tab,
+                    onSelect = { tab = it },
+                    modifier = Modifier.padding(horizontal = YankSpace.s4),
+                )
+
+                if (capturePaused) {
+                    StatusRow(
+                        message = "Paused. New copies are not kept.",
+                        isProblem = false,
+                        actionLabel = "Resume",
+                        onAction = onResumeCapture,
+                    )
+                }
+                if (captureError != null) {
+                    StatusRow(
+                        message = captureError,
+                        isProblem = true,
+                        actionLabel = "Dismiss",
+                        onAction = onDismissCaptureError,
+                    )
+                }
+                if (visibleSyncError != null) {
+                    StatusRow(
+                        message = visibleSyncError,
+                        isProblem = true,
+                        actionLabel = "Retry",
+                        onAction = {
+                            dismissedSyncError = null
+                            scope.launch { syncEngine.syncNow() }
+                        },
+                        secondaryLabel = "Dismiss",
+                        onSecondary = { dismissedSyncError = visibleSyncError },
+                    )
+                }
+                if (pendingDeleteBatch.commitFailed && pendingDeleteBatch.ids.isNotEmpty()) {
+                    StatusRow(
+                        message = if (pendingDeleteBatch.ids.size == 1) {
+                            "Could not delete clip. It stays hidden."
+                        } else {
+                            "Could not delete clips. They stay hidden."
+                        },
+                        isProblem = true,
+                        actionLabel = "Retry",
+                        onAction = { pendingDeleteController.retryCommit() },
+                        secondaryLabel = "Undo",
+                        onSecondary = { restorePendingDeletes() },
+                    )
+                }
+
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    when {
+                        clips == null -> LoadingRows()
+                        tab == RECENT_TAB && recentRows.isEmpty() && latestIncoming == null ->
+                            CenteredMessage(
+                                if (needle.isNotEmpty()) {
+                                    "No clips match “${query.trim()}”."
+                                } else {
+                                    "Copy something. It shows up here."
+                                },
+                            )
+                        tab == SAVED_TAB && savedRows.isEmpty() ->
+                            CenteredMessage(
+                                if (needle.isNotEmpty()) {
+                                    "Nothing saved matches “${query.trim()}”."
+                                } else {
+                                    "Save a clip. It shows up here."
+                                },
+                            )
+                        tab == RECENT_TAB -> LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(bottom = YankSpace.s5),
+                        ) {
+                            if (latestIncoming != null) {
+                                item(key = "latest") {
+                                    LatestCard(
+                                        clip = latestIncoming,
+                                        meta = ClipRepository.metaFor(latestIncoming, repository.deviceName),
+                                        onCopy = { copyClip(latestIncoming) },
+                                        modifier = if (reduceMotion) Modifier else Modifier.animateItem(),
+                                    )
+                                }
+                            }
+                            itemsIndexed(
+                                items = recentRows,
+                                key = { _, row ->
+                                    when (row) {
+                                        is RecentRow.Header -> "header_${row.group.name}"
+                                        is RecentRow.Item -> row.clip.id
+                                    }
+                                },
+                            ) { _, row ->
+                                val itemModifier = if (reduceMotion) Modifier else Modifier.animateItem()
+                                when (row) {
+                                    is RecentRow.Header -> GroupHeader(row.group.title, itemModifier)
+                                    is RecentRow.Item -> SwipeableClipRow(
+                                        clip = row.clip,
+                                        meta = ClipRepository.metaFor(row.clip, repository.deviceName),
+                                        showDivider = row.showDivider,
+                                        repository = repository,
+                                        onTap = { copyClip(row.clip) },
+                                        onLongPress = {
+                                            performYankHaptic(view, YankHaptic.LONG_PRESS)
+                                            actionsClip = row.clip
+                                        },
+                                        onSave = { toggleSaved(row.clip) },
+                                        onDelete = { deleteClip(row.clip) },
+                                        modifier = itemModifier,
+                                    )
+                                }
+                            }
+                        }
+                        else -> LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(bottom = YankSpace.s5),
+                        ) {
+                            itemsIndexed(items = savedRows, key = { _, row -> row.key }) { index, row ->
+                                val itemModifier = if (reduceMotion) Modifier else Modifier.animateItem()
+                                val showDivider = index < savedRows.lastIndex
+                                when (row) {
+                                    is SavedRow.Snippet -> YankRow(
+                                        leading = {
+                                            ClipGlyph(
+                                                if (row.snippet.text.contains(QUERY_BLANK)) {
+                                                    Icons.Outlined.Public
+                                                } else {
+                                                    Icons.AutoMirrored.Outlined.Notes
+                                                },
+                                            )
+                                        },
+                                        title = row.title,
+                                        titleMono = false,
+                                        trailing = snippetKeywordLabel(row.snippet.keyword).orEmpty(),
+                                        trailingMono = true,
+                                        showDivider = showDivider,
+                                        onClick = { copySaved(SnippetTemplate(row.snippet.text)) },
+                                        onLongClick = null,
+                                        modifier = itemModifier,
+                                    )
+                                    is SavedRow.Link -> YankRow(
+                                        leading = { ClipGlyph(Icons.Outlined.Public) },
+                                        title = row.title,
+                                        titleMono = false,
+                                        trailing = snippetKeywordLabel(row.link.keyword).orEmpty(),
+                                        trailingMono = true,
+                                        showDivider = showDivider,
+                                        onClick = { copySaved(SnippetTemplate(row.link.address, encodeQuery = true)) },
+                                        onLongClick = null,
+                                        modifier = itemModifier,
+                                    )
+                                    is SavedRow.Pinned -> YankRow(
+                                        leading = { ClipPreview(clip = row.clip, repository = repository) },
+                                        title = row.title,
+                                        titleMono = ClipRepository.classify(row.clip).kind == ClipKind.CODE,
+                                        trailing = "",
+                                        trailingMono = false,
+                                        showDivider = showDivider,
+                                        onClick = { copyClip(row.clip) },
+                                        onLongClick = {
+                                            performYankHaptic(view, YankHaptic.LONG_PRESS)
+                                            actionsClip = row.clip
+                                        },
+                                        modifier = itemModifier,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            YankToast(
+                visible = toastVisible,
+                label = toastLabel,
+                nonce = toastNonce,
+                isError = toastIsError,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = TOAST_BOTTOM),
+            )
+        }
+    }
+
+    val actionTarget = actionsClip
+    if (actionTarget != null) {
+        ClipActionsSheet(
+            clip = actionTarget,
+            repository = repository,
+            canShareLink = syncState.connected,
+            onDismiss = { actionsClip = null },
+            onOpenImage = {
+                actionsClip = null
+                fullImageClip = actionTarget
+            },
+            onCopy = {
+                actionsClip = null
+                copyClip(actionTarget)
+            },
+            onToggleSaved = {
+                actionsClip = null
+                toggleSaved(actionTarget)
+            },
+            onEdit = {
+                actionsClip = null
+                scope.launch {
+                    editingInitialText = repository.fullTextFor(actionTarget).orEmpty()
+                    editingClip = actionTarget
+                }
+            },
+            onShareLink = {
+                actionsClip = null
+                createShareLink(actionTarget)
+            },
+            onDelete = {
+                actionsClip = null
+                deleteClip(actionTarget)
+            },
+        )
+    }
+
+    val previewImageClip = fullImageClip
+    if (previewImageClip != null) {
+        ImagePreviewDialog(
+            clip = previewImageClip,
+            repository = repository,
+            appLockEnabled = appLockEnabled,
+            onDismiss = { fullImageClip = null },
+        )
+    }
+
+    val toEdit = editingClip
+    if (toEdit != null) {
+        EditClipDialog(
+            initialText = editingInitialText,
+            onDismiss = { editingClip = null },
+            onSave = { newText ->
+                editingClip = null
+                scope.launch {
+                    val updated = repository.updateText(toEdit.id, newText)
+                    if (updated != null) {
+                        syncEngine.requestBackgroundSync()
+                        performYankHaptic(view, YankHaptic.CONFIRM)
+                        showToast("Saved")
+                    }
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun SearchField(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalYankColors.current
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(SEARCH_HEIGHT)
+            .clip(CircleShape)
+            .background(colors.field)
+            .padding(start = SEARCH_PADDING, end = if (query.isNotEmpty()) YankSpace.s1 else SEARCH_PADDING),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(YankSpace.s3),
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.Search,
+            contentDescription = null,
+            tint = colors.text2,
+            modifier = Modifier.size(SEARCH_ICON),
+        )
+        Box(
+            modifier = Modifier.weight(1f),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            if (query.isEmpty()) {
+                Text(text = "Search", fontSize = YankType.body, color = colors.text2)
+            }
+            BasicTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                singleLine = true,
+                textStyle = TextStyle(fontSize = YankType.body, color = MaterialTheme.colorScheme.onSurface),
+                cursorBrush = SolidColor(colors.accentText),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics { contentDescription = "Search clips" },
+            )
+        }
+        if (query.isNotEmpty()) {
+            IconButton(onClick = { onQueryChange("") }) {
+                Icon(
+                    imageVector = Icons.Outlined.Close,
+                    contentDescription = "Clear search",
+                    tint = colors.text2,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatusRow(
+    message: String,
+    isProblem: Boolean,
+    actionLabel: String,
+    onAction: () -> Unit,
+    secondaryLabel: String? = null,
+    onSecondary: (() -> Unit)? = null,
+) {
+    val colors = LocalYankColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = YankSpace.s4)
+            .padding(top = YankSpace.s3)
+            .clip(RoundedCornerShape(YankRadius.row))
+            .background(colors.group)
+            .heightIn(min = STATUS_MIN_HEIGHT)
+            .padding(start = YankSpace.s3, end = YankSpace.s1),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(YankSpace.s2),
+    ) {
+        if (isProblem) {
+            Box(
+                modifier = Modifier
+                    .size(STATUS_DOT)
+                    .clip(CircleShape)
+                    .background(colors.bad),
+            )
+        }
+        Text(
+            text = message,
+            fontSize = YankType.meta,
+            modifier = Modifier.weight(1f),
+        )
+        if (secondaryLabel != null && onSecondary != null) {
+            TextButton(onClick = onSecondary) {
+                Text(text = secondaryLabel, fontSize = YankType.meta)
+            }
+        }
+        TextButton(onClick = onAction) {
+            Text(text = actionLabel, fontSize = YankType.meta)
+        }
+    }
+}
+
+@Composable
+private fun LatestCard(
+    clip: ClipEntity,
+    meta: String,
+    onCopy: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalYankColors.current
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = YankSpace.s4)
+            .padding(top = YankSpace.s3)
+            .clip(RoundedCornerShape(YankRadius.group))
+            .background(colors.group)
+            .padding(horizontal = YankSpace.s4, vertical = LATEST_PADDING_V),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(YankSpace.s3),
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "From $meta",
+                fontSize = YankType.meta,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.text2,
+            )
+            Text(
+                text = ClipRepository.displayTitle(clip),
+                fontSize = YankType.body,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = YankSpace.s1),
+            )
+        }
+        Button(
+            onClick = onCopy,
+            contentPadding = PaddingValues(horizontal = YankSpace.s4),
+            modifier = Modifier.height(LATEST_COPY_HEIGHT),
+        ) {
+            Text(text = "Copy", fontSize = YankType.body)
+        }
+    }
+}
+
+@Composable
+private fun GroupHeader(title: String, modifier: Modifier = Modifier) {
+    Text(
+        text = title,
+        fontSize = YankType.meta,
+        fontWeight = FontWeight.Medium,
+        color = LocalYankColors.current.text2,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(start = YankSpace.s4, end = YankSpace.s4, top = YankSpace.s4, bottom = GROUP_BOTTOM),
+    )
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun YankRow(
+    leading: @Composable () -> Unit,
+    title: String,
+    titleMono: Boolean,
+    trailing: String,
+    trailingMono: Boolean,
+    showDivider: Boolean,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalYankColors.current
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .padding(horizontal = YankSpace.s4),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        leading()
+        Spacer(modifier = Modifier.width(YankSpace.s3))
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = ROW_MIN_HEIGHT),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(YankSpace.s3),
+            ) {
+                Text(
+                    text = title,
+                    fontSize = if (titleMono) YankType.code else YankType.body,
+                    fontFamily = if (titleMono) FontFamily.Monospace else FontFamily.SansSerif,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (trailing.isNotEmpty()) {
+                    Text(
+                        text = trailing,
+                        fontSize = YankType.meta,
+                        fontFamily = if (trailingMono) FontFamily.Monospace else FontFamily.SansSerif,
+                        color = colors.text2,
+                        maxLines = 1,
+                    )
+                }
+            }
+            if (showDivider) {
+                HorizontalDivider(thickness = YankHairline.width, color = colors.line)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SwipeableClipRow(
+    clip: ClipEntity,
+    meta: String,
+    showDivider: Boolean,
+    repository: ClipRepository,
+    onTap: () -> Unit,
+    onLongPress: () -> Unit,
+    onSave: () -> Unit,
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalYankColors.current
+    val scope = rememberCoroutineScope()
+    val dismissState = rememberSwipeToDismissBoxState()
+
+    SwipeToDismissBox(
+        state = dismissState,
+        modifier = modifier,
+        onDismiss = { direction ->
+            when (direction) {
+                SwipeToDismissBoxValue.StartToEnd -> scope.launch {
+                    dismissState.snapTo(SwipeToDismissBoxValue.Settled)
+                    onSave()
+                }
+                SwipeToDismissBoxValue.EndToStart -> scope.launch {
+                    dismissState.snapTo(SwipeToDismissBoxValue.Settled)
+                    onDelete()
+                }
+                SwipeToDismissBoxValue.Settled -> Unit
+            }
+        },
+        backgroundContent = {
+            val direction = dismissState.dismissDirection
+            val saving = direction == SwipeToDismissBoxValue.StartToEnd
+            val deleting = direction == SwipeToDismissBoxValue.EndToStart
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        when {
+                            saving -> colors.accent
+                            deleting -> colors.bad
+                            else -> Color.Transparent
+                        },
+                    )
+                    .padding(horizontal = YankSpace.s5),
+                contentAlignment = if (saving) Alignment.CenterStart else Alignment.CenterEnd,
+            ) {
+                if (saving) {
+                    Icon(
+                        imageVector = Icons.Outlined.BookmarkBorder,
+                        contentDescription = if (clip.isPinned) "Remove from Saved" else "Save",
+                        tint = colors.accentInk,
+                    )
+                } else if (deleting) {
+                    Icon(
+                        imageVector = Icons.Outlined.Delete,
+                        contentDescription = "Delete",
+                        tint = Color.White,
+                    )
+                }
+            }
+        },
+    ) {
+        YankRow(
+            leading = { ClipPreview(clip = clip, repository = repository) },
+            title = ClipRepository.displayTitle(clip),
+            titleMono = ClipRepository.classify(clip).kind == ClipKind.CODE,
+            trailing = meta,
+            trailingMono = false,
+            showDivider = showDivider,
+            onClick = onTap,
+            onLongClick = onLongPress,
+        )
+    }
+}
+
+@Composable
+private fun CenteredMessage(text: String) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = YankSpace.s5),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            fontSize = YankType.body,
+            color = LocalYankColors.current.text2,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+@Composable
+private fun LoadingRows() {
+    val colors = LocalYankColors.current
+    Column(modifier = Modifier.fillMaxSize().padding(top = YankSpace.s4)) {
+        for (width in SKELETON_WIDTHS) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = ROW_MIN_HEIGHT)
+                    .padding(horizontal = YankSpace.s4)
+                    .semantics { contentDescription = "Loading" },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(YankSpace.s3),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(CLIP_MARK_SIZE)
+                        .clip(RoundedCornerShape(SKELETON_MARK_CORNER))
+                        .background(colors.field),
+                )
+                Box(
+                    modifier = Modifier
+                        .width(width)
+                        .height(SKELETON_BAR)
+                        .clip(RoundedCornerShape(SKELETON_BAR / 2))
+                        .background(colors.field),
+                )
+            }
+        }
+    }
+}

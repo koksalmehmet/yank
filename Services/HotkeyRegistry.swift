@@ -116,14 +116,13 @@ private final class CarbonHotkeyTap {
 @MainActor
 struct HotkeyRegistry {
     enum Slot: UInt32 {
-        case clipboard = 1
         case launcher = 2
         case setupProbe = 4
     }
 
     private let slot: Slot
 
-    init(slot: Slot = .clipboard) {
+    init(slot: Slot = .launcher) {
         self.slot = slot
     }
 

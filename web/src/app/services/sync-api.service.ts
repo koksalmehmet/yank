@@ -6,10 +6,8 @@ import { base64UrlEncode, toBuffer } from '../crypto/bytes';
 import type { StoredGrant } from '../crypto/device-store';
 import {
   ChangePage,
-  ClientGrant,
   CreatedInboxToken,
-  GrantKind,
-  GrantScope,
+  DeviceEntry,
   InboxListItem,
   InboxPage,
   InboxToken,
@@ -35,6 +33,15 @@ export { ApiError } from './sync-http';
 export interface AccountAuth {
   readonly serverOrigin: string;
   readonly accountId: string;
+}
+
+export type PairingMessageKind = 'request' | 'response';
+
+export interface DeviceApproval {
+  readonly thumbprint: Uint8Array;
+  readonly name: string;
+  readonly kind: 'app' | 'browser';
+  readonly requestHash: Uint8Array;
 }
 
 export interface DetachedAccountAuth {
@@ -276,8 +283,21 @@ export class SyncApiService {
   }
 
   async postPairingRequest(serverOrigin: string, pairingIdHex: string, message: Uint8Array): Promise<void> {
+    await this.postPairing(serverOrigin, 'request', pairingIdHex, message);
+  }
+
+  async postPairingResponse(serverOrigin: string, pairingIdHex: string, message: Uint8Array): Promise<void> {
+    await this.postPairing(serverOrigin, 'response', pairingIdHex, message);
+  }
+
+  private async postPairing(
+    serverOrigin: string,
+    kind: PairingMessageKind,
+    pairingIdHex: string,
+    message: Uint8Array
+  ): Promise<void> {
     const origin = this.assertBoundOrigin(serverOrigin);
-    const response = await syncFetch(`${origin}/v1/pairing/request`, origin, {
+    const response = await syncFetch(`${origin}/v1/pairing/${kind}`, origin, {
       method: 'POST',
       headers: this.withOidcHeader({ 'Content-Type': 'application/json' }, origin),
       body: JSON.stringify({ id: pairingIdHex, message: base64UrlEncode(message) }),
@@ -287,8 +307,9 @@ export class SyncApiService {
     }
   }
 
-  async fetchPairingResponses(
+  async fetchPairing(
     serverOrigin: string,
+    kind: PairingMessageKind,
     pairingIdHex: string,
     signal?: AbortSignal
   ): Promise<readonly string[]> {
@@ -299,23 +320,45 @@ export class SyncApiService {
       origin,
       {
         headers: this.withOidcHeader({ 'Content-Type': 'application/json' }, origin),
-        body: JSON.stringify({ id: pairingIdHex, kind: 'response' }),
+        body: JSON.stringify({ id: pairingIdHex, kind }),
         signal,
       }
     );
     return res.messages;
   }
 
-  async listGrants(auth: AccountAuth): Promise<readonly ClientGrant[]> {
-    const page = await this.accountJson<unknown>(auth, 'GET', '/v1/grants');
-    return parseGrantList(page);
+  /** Lets a device that proved its key sign in. `requestHash` is the hash of the pairing request it came through. */
+  async approveDevice(auth: AccountAuth, device: DeviceApproval): Promise<void> {
+    const response = await this.accountFetch(
+      auth,
+      'POST',
+      '/v1/devices/approve',
+      {
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          thumbprint: base64UrlEncode(device.thumbprint),
+          name: device.name,
+          kind: device.kind,
+          requestHash: base64UrlEncode(device.requestHash),
+        }),
+      },
+      'use'
+    );
+    if (!response.ok) {
+      await this.fail(response, auth);
+    }
   }
 
-  async deleteGrant(auth: AccountAuth, grantId: string, mode: GrantUse = 'use'): Promise<void> {
-    if (!isHexId(grantId)) {
-      throw new Error('Invalid grant id');
+  async listDevices(auth: AccountAuth): Promise<readonly DeviceEntry[]> {
+    const page = await this.accountJson<unknown>(auth, 'GET', '/v1/devices');
+    return parseDeviceList(page);
+  }
+
+  async removeDevice(auth: AccountAuth, deviceId: string, mode: GrantUse = 'use'): Promise<void> {
+    if (deviceId.length === 0) {
+      throw new Error('Invalid device id');
     }
-    const response = await this.accountFetch(auth, 'DELETE', `/v1/grants/${grantId}`, {}, mode);
+    const response = await this.accountFetch(auth, 'DELETE', `/v1/devices/${encodeURIComponent(deviceId)}`, {}, mode);
     if (!response.ok && response.status !== 404) {
       await this.fail(response, auth);
     }
@@ -685,45 +728,38 @@ function headersFrom(init: HeadersInit | undefined): Record<string, string> {
   return headers;
 }
 
-function parseGrantList(value: unknown): ClientGrant[] {
-  if (!isRecord(value) || !Array.isArray(value['grants'])) {
-    throw new Error('Invalid grant list');
+function parseDeviceList(value: unknown): DeviceEntry[] {
+  if (!isRecord(value) || !Array.isArray(value['devices'])) {
+    throw new Error('Invalid device list');
   }
-  const grants: ClientGrant[] = [];
-  for (const entry of value['grants']) {
-    const grant = parseClientGrant(entry);
-    if (grant) {
-      grants.push(grant);
+  const devices: DeviceEntry[] = [];
+  for (const entry of value['devices']) {
+    const device = parseDeviceEntry(entry);
+    if (device) {
+      devices.push(device);
     }
   }
-  return grants;
+  return devices;
 }
 
-function parseClientGrant(value: unknown): ClientGrant | null {
+function parseDeviceEntry(value: unknown): DeviceEntry | null {
   if (!isRecord(value)) {
     return null;
   }
   const id = value['id'];
   const name = value['name'];
   const kind = value['kind'];
-  const scope = value['scope'];
   const createdAt = value['createdAt'];
   const lastUsedAt = value['lastUsedAt'];
-  if (!isHexId(id) || typeof name !== 'string' || name.length === 0) {
+  const current = value['current'];
+  if (typeof id !== 'string' || id.length === 0 || typeof name !== 'string' || name.length === 0) {
     return null;
   }
-  if (kind !== 'app' && kind !== 'browser') {
+  if (typeof kind !== 'string' || !isUnixTime(createdAt) || !isUnixTime(lastUsedAt) || typeof current !== 'boolean') {
     return null;
   }
-  if (scope !== 'account' && scope !== 'session') {
-    return null;
-  }
-  if (!isUnixTime(createdAt) || !isUnixTime(lastUsedAt)) {
-    return null;
-  }
-  const parsedKind: GrantKind = kind;
-  const parsedScope: GrantScope = scope;
-  return { id, name, kind: parsedKind, scope: parsedScope, createdAt, lastUsedAt };
+  const requestHash = value['requestHash'];
+  return { id, name, kind, createdAt, lastUsedAt, current, requestHash: typeof requestHash === 'string' ? requestHash : null };
 }
 
 function parsePasskeyFinish(value: unknown): PasskeyLoginFinishResponse {

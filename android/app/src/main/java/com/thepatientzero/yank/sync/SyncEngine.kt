@@ -19,6 +19,10 @@ import com.thepatientzero.yank.BuildConfig
 import com.thepatientzero.yank.data.ClipEntity
 import com.thepatientzero.yank.data.ClipRepository
 import com.thepatientzero.yank.data.PendingFileRemovalEntity
+import com.thepatientzero.yank.data.QuicklinkEntity
+import com.thepatientzero.yank.data.RetentionPeriod
+import com.thepatientzero.yank.data.SavedFields
+import com.thepatientzero.yank.data.SettingsStore
 import com.thepatientzero.yank.data.SnippetEntity
 import com.thepatientzero.yank.data.StagedUploadEntity
 import com.thepatientzero.yank.data.StoredSyncConfig
@@ -76,6 +80,18 @@ sealed interface PairingApprovalResult {
     data class Paired(val deviceName: String) : PairingApprovalResult
 }
 
+/** A device asking to join through this phone's code. */
+data class PairingCandidate(val id: String, val name: String, val platform: String)
+
+/** How far a phone that scanned a code has come. */
+sealed interface PairingJoinProgress {
+    data object Waiting : PairingJoinProgress
+
+    /** The other device answered and proved itself; the person compares these six digits with the ones it shows. */
+    data class Check(val digits: String) : PairingJoinProgress
+    data object Joined : PairingJoinProgress
+}
+
 class PairingExpiredException(message: String = "Pairing code expired. Start again.") : Exception(message)
 
 data class SyncDeviceEntry(
@@ -83,6 +99,8 @@ data class SyncDeviceEntry(
     val name: String,
     val platform: String,
     val isCurrentDevice: Boolean,
+    /** True when idHex is the server's id for the device, so the server can end it. */
+    val canRemove: Boolean = false,
 )
 
 data class SyncUiState(
@@ -104,6 +122,9 @@ private data class ActiveOutgoingPairing(
     val approvedRequestHashBase64: String? = null,
     val approvedResponseBytes: ByteArray? = null,
     val responseSent: Boolean = false,
+    val hellos: List<PairingHello> = emptyList(),
+    val ackedHelloId: String? = null,
+    val ackDigits: String? = null,
 )
 
 private data class PreparedClipUpload(
@@ -159,11 +180,13 @@ class SyncEngine(
     private val context: Context,
     private val database: YankDatabase,
     private val repository: ClipRepository,
+    private val settingsStore: SettingsStore,
     private val vault: SyncSeedVault,
     private val http: SyncHttpClient = SyncHttpClient(vault, deviceName = { repository.deviceName }),
 ) {
     private val clipDao = database.clipDao()
     private val snippetDao = database.snippetDao()
+    private val quicklinkDao = database.quicklinkDao()
     private val deviceDao = database.syncDeviceDao()
     private val stagedUploadDao = database.stagedUploadDao()
     private val pendingFileRemovalDao = database.pendingFileRemovalDao()
@@ -207,10 +230,37 @@ class SyncEngine(
         _state.value = _state.value.copy(devices = devices)
     }
 
+    /** Reads the account's device list from the server. Offline it shows the names other devices synced, which cannot be removed. */
+    suspend fun refreshDevices() {
+        val started = vault.beginAccountWork() ?: return
+        withContext(AccountGenerationElement(started.second)) {
+            _state.value = _state.value.copy(devices = loadDeviceEntries(started.first))
+        }
+    }
+
+    /** Ends one device. The others keep their keys and stay signed in. */
+    suspend fun removeDevice(deviceId: String) {
+        val started = vault.beginAccountWork() ?: throw IllegalStateException("Sync is not connected.")
+        withContext(AccountGenerationElement(started.second)) {
+            http.removeDevice(started.first.serverAddress, started.first.accountKeys, deviceId)
+            _state.value = _state.value.copy(devices = loadDeviceEntries(started.first))
+        }
+    }
+
     fun isConnected(): Boolean = vault.loadConfig() != null
 
     fun parseAddress(raw: String): SyncServerAddress =
         SyncServerAddress.parse(raw, allowEmulatorHost = BuildConfig.DEBUG)
+
+    /** Sets up the first device of a server from its single-use invite link, so nothing is typed. */
+    suspend fun createAccountFromInvite(link: SyncInviteLink): String {
+        check(vault.loadConfig() == null) { "This device already has an account." }
+        if (link.headers.isNotEmpty()) commitRequestHeaders(link.serverAddress, link.headers)
+        link.webClientAddress?.let { address ->
+            updateWebClientAddress(address)?.let { problem -> Log.w(TAG, "Ignored the web address of the invite: $problem") }
+        }
+        return createAccount(link.serverAddress, link.token)
+    }
 
     suspend fun createAccount(rawAddress: String, enrolToken: String): String = syncMutex.withLock {
         val address = parseAddress(rawAddress).canonical
@@ -335,33 +385,52 @@ class SyncEngine(
     suspend fun startPairingJoin(rawAddress: String, pairingCode: String): PairingRequestState {
         val address = parseAddress(rawAddress).canonical
         val now = System.currentTimeMillis() / 1000L
-        val request = SyncCrypto.createPairingRequest(pairingCode, address, now)
+        val (_, capability) = SyncCrypto.decodePairingCode(pairingCode)
+        require(!SyncCrypto.isScannedCode(capability)) { SCANNED_CODE_ON_NEW_DEVICE }
+        val request = if (SyncCrypto.isPairing2(capability)) {
+            SyncCrypto.createPairingHello(
+                code = pairingCode,
+                serverAddress = address,
+                nowSeconds = now,
+                thumbprint = http.deviceKeyThumbprint(address),
+                platform = PLATFORM_ANDROID,
+                name = SyncCrypto.deviceLabel(repository.deviceName),
+            )
+        } else {
+            SyncCrypto.createPairingRequest(pairingCode, address, now)
+        }
         http.postPairingRequest(address, request.pairingIdHex, request.message)
         return request
     }
 
-    suspend fun pollPairingJoin(request: PairingRequestState, generation: Long): Boolean = syncMutex.withLock {
-        if (generation != pairingJoinGeneration.get()) return false
+    suspend fun pollPairingJoin(request: PairingRequestState, generation: Long): PairingJoinProgress = syncMutex.withLock {
+        if (generation != pairingJoinGeneration.get()) return PairingJoinProgress.Waiting
         val nowBefore = System.currentTimeMillis() / 1000L
         if (nowBefore >= request.expiresAt) {
             throw PairingExpiredException("Pairing code expired. Ask for a new code.")
         }
         val responses = http.fetchPairingMessages(request.serverAddress, request.pairingIdHex, "response")
-        if (generation != pairingJoinGeneration.get()) return false
+        if (generation != pairingJoinGeneration.get()) return PairingJoinProgress.Waiting
         val nowAfter = System.currentTimeMillis() / 1000L
         if (nowAfter >= request.expiresAt) {
             throw PairingExpiredException("Pairing code expired. Ask for a new code.")
         }
-        if (responses.isEmpty()) return false
-        if (responses.size > 1) {
-            throw SyncCryptoException("Multiple pairing responses received")
+        if (responses.isEmpty()) return PairingJoinProgress.Waiting
+        val seedMessage = if (SyncCrypto.isPairing2(request.capability)) {
+            val digits = SyncCrypto.openPairingAck(request, responses) ?: return PairingJoinProgress.Waiting
+            if (responses.size < PAIRING_2_RESPONSES) return PairingJoinProgress.Check(digits)
+            if (responses.size > PAIRING_2_RESPONSES) throw SyncCryptoException("Multiple pairing responses received")
+            responses.last()
+        } else {
+            if (responses.size > 1) throw SyncCryptoException("Multiple pairing responses received")
+            responses.first()
         }
-        val seed = SyncCrypto.openPairingResponse(responses.first(), request, nowAfter)
+        val seed = SyncCrypto.openPairingResponse(seedMessage, request, nowAfter)
         val keys = SyncCrypto.deriveAccountKeys(seed)
         signInAndCheckMarker(request.serverAddress, keys)
         currentCoroutineContext().ensureActive()
         val requestHashB64 = Base64.getEncoder().encodeToString(request.requestHash)
-        if (generation != pairingJoinGeneration.get()) return false
+        if (generation != pairingJoinGeneration.get()) return PairingJoinProgress.Waiting
         serverEndedAccount = false
 
         vault.saveAccount(
@@ -383,13 +452,28 @@ class SyncEngine(
             statusText = "Paired",
         )
         runSyncUnlocked()
-        true
+        PairingJoinProgress.Joined
     }
 
     suspend fun startPairingOffer(): PairingOffer = pairingMutex.withLock {
         val config = vault.loadConfig() ?: throw IllegalStateException("Sync is not connected.")
         val now = System.currentTimeMillis() / 1000L
-        val offer = SyncCrypto.createPairingOffer(config.serverAddress, now)
+        val pairing2 = FEATURE_PAIRING_2 in http.getInfo(config.serverAddress).features
+        val offer = SyncCrypto.createPairingOffer(config.serverAddress, now, pairing2)
+        val pairingIdHex = SyncCrypto.hexEncode(offer.pairingKeys.pairingId)
+        if (vault.isPairingCodeClaimed(pairingIdHex, now)) {
+            throw IllegalStateException("This pairing code was already used.")
+        }
+        activeOutgoingPairing = ActiveOutgoingPairing(offer = offer)
+        offer
+    }
+
+    /** An existing device scanned the code a new device shows: wait for that device's hello and compare digits. */
+    suspend fun startScannedPairing(link: SyncPairingLink): PairingOffer = pairingMutex.withLock {
+        val config = vault.loadConfig() ?: throw IllegalStateException("Sync is not connected.")
+        require(link.serverAddress == config.serverAddress) { SCANNED_CODE_OTHER_SERVER }
+        val now = System.currentTimeMillis() / 1000L
+        val offer = SyncCrypto.createScannedOffer(link.pairingCode, config.serverAddress, now)
         val pairingIdHex = SyncCrypto.hexEncode(offer.pairingKeys.pairingId)
         if (vault.isPairingCodeClaimed(pairingIdHex, now)) {
             throw IllegalStateException("This pairing code was already used.")
@@ -455,31 +539,137 @@ class SyncEngine(
             }
             val selected = matches.firstOrNull() ?: return PairingApprovalResult.NoMatchingRequest
             val (raw, opened) = selected
-            val requestHash = SyncCrypto.sha256(raw)
-            val requestHashB64 = Base64.getEncoder().encodeToString(requestHash)
-            val response = SyncCrypto.createPairingResponse(
-                offer,
-                config.accountKeys.seed,
-                opened.recipientPublicKey,
-                opened.mlkemPublicKey,
-                requestHash,
+            postApprovedResponse(
+                base = ActiveOutgoingPairing(offer = offer),
+                config = config,
+                generation = generation,
+                requestHash = SyncCrypto.sha256(raw),
+                recipientPublicKey = opened.recipientPublicKey,
+                mlkemPublicKey = opened.mlkemPublicKey,
             )
-            if (!vault.claimPairingCode(pairingIdHex, offer.expiresAt, nowAfterFetch)) {
-                activeOutgoingPairing = null
-                throw IllegalStateException("This pairing code was already used or has expired.")
-            }
-            activeOutgoingPairing = ActiveOutgoingPairing(
-                offer = offer,
-                approvedRequestHashBase64 = requestHashB64,
-                approvedResponseBytes = response,
-                responseSent = false,
-            )
-            withContext(AccountGenerationElement(generation)) {
-                http.postPairingResponse(offer.serverAddress, pairingIdHex, response)
-            }
-            activeOutgoingPairing = activeOutgoingPairing?.copy(responseSent = true)
-            PairingApprovalResult.WaitingForDevice
         }
+
+    /** The devices that asked to join through a pairing 2 code, as hellos this phone could open. */
+    suspend fun pollPairingCandidates(offer: PairingOffer): List<PairingCandidate> = pairingMutex.withLock {
+        val started = vault.beginAccountWork() ?: throw IllegalStateException("Sync is not connected.")
+        val active = requireActivePairing(offer)
+        val messages = withContext(AccountGenerationElement(started.second)) {
+            http.fetchPairingMessages(offer.serverAddress, SyncCrypto.hexEncode(offer.pairingKeys.pairingId), "request")
+        }
+        val hellos = LinkedHashMap<String, PairingHello>()
+        for (raw in messages) {
+            try {
+                val hello = SyncCrypto.openPairingHello(offer, raw)
+                hellos.putIfAbsent(SyncCrypto.hexEncode(hello.requestHash), hello)
+            } catch (error: SyncCryptoException) {
+                Log.w(TAG, "Skipping unreadable pairing hello: ${error.message}")
+            }
+        }
+        activeOutgoingPairing = active.copy(hellos = hellos.values.toList())
+        hellos.map { (id, hello) -> PairingCandidate(id, hello.name, hello.platform) }
+    }
+
+    /**
+     * Answers the device the person picked and returns the six digits to show. A code gets one answer, so
+     * a second device is refused; asking again for the same device returns the same digits.
+     */
+    suspend fun showPairingCheck(offer: PairingOffer, candidateId: String): String = pairingMutex.withLock {
+        val started = vault.beginAccountWork() ?: throw IllegalStateException("Sync is not connected.")
+        val active = requireActivePairing(offer)
+        val answered = active.ackedHelloId
+        if (answered != null) {
+            if (answered != candidateId) throw IllegalStateException(ANOTHER_DEVICE_ANSWERED)
+            return checkNotNull(active.ackDigits)
+        }
+        val hello = active.hellos.firstOrNull { SyncCrypto.hexEncode(it.requestHash) == candidateId }
+            ?: throw IllegalStateException("That device is no longer asking.")
+        val ack = SyncCrypto.createPairingAck(offer, hello)
+        withContext(AccountGenerationElement(started.second)) {
+            http.postPairingResponse(offer.serverAddress, SyncCrypto.hexEncode(offer.pairingKeys.pairingId), ack.message)
+        }
+        activeOutgoingPairing = active.copy(ackedHelloId = candidateId, ackDigits = ack.digits)
+        ack.digits
+    }
+
+    /** The person saw the same digits on both devices: admit the new device's key and send it the account seed. */
+    suspend fun approvePairingCandidate(offer: PairingOffer, candidateId: String): PairingApprovalResult =
+        pairingMutex.withLock {
+            val started = vault.beginAccountWork() ?: throw IllegalStateException("Sync is not connected.")
+            val config = started.first
+            val active = requireActivePairing(offer)
+            if (active.ackedHelloId != candidateId) throw IllegalStateException("Check the number on both devices first.")
+            val hello = active.hellos.first { SyncCrypto.hexEncode(it.requestHash) == candidateId }
+            val saved = active.approvedResponseBytes
+            if (saved != null) {
+                if (!active.responseSent) {
+                    withContext(AccountGenerationElement(started.second)) {
+                        http.postPairingResponse(offer.serverAddress, SyncCrypto.hexEncode(offer.pairingKeys.pairingId), saved)
+                    }
+                    activeOutgoingPairing = active.copy(responseSent = true)
+                }
+                return PairingApprovalResult.WaitingForDevice
+            }
+            withContext(AccountGenerationElement(started.second)) {
+                http.approveDevice(config.serverAddress, config.accountKeys, hello.thumbprint, hello.name)
+            }
+            postApprovedResponse(
+                base = active,
+                config = config,
+                generation = started.second,
+                requestHash = hello.requestHash,
+                recipientPublicKey = hello.publicKey,
+                mlkemPublicKey = hello.mlkemPublicKey,
+            )
+        }
+
+    private fun requireActivePairing(offer: PairingOffer): ActiveOutgoingPairing {
+        val active = activeOutgoingPairing
+        if (active == null ||
+            !active.offer.pairingKeys.pairingId.contentEquals(offer.pairingKeys.pairingId)
+        ) {
+            throw IllegalStateException("Pairing session is no longer active.")
+        }
+        if (System.currentTimeMillis() / 1000L >= offer.expiresAt) {
+            activeOutgoingPairing = null
+            throw PairingExpiredException("Pairing code expired. Start again.")
+        }
+        return active
+    }
+
+    /** Seals the account seed for the device behind [requestHash], marks the code used and posts the answer. */
+    private suspend fun postApprovedResponse(
+        base: ActiveOutgoingPairing,
+        config: StoredSyncConfig,
+        generation: Long,
+        requestHash: ByteArray,
+        recipientPublicKey: ByteArray,
+        mlkemPublicKey: ByteArray,
+    ): PairingApprovalResult {
+        val offer = base.offer
+        val pairingIdHex = SyncCrypto.hexEncode(offer.pairingKeys.pairingId)
+        val response = SyncCrypto.createPairingResponse(
+            offer,
+            config.accountKeys.seed,
+            recipientPublicKey,
+            mlkemPublicKey,
+            requestHash,
+        )
+        if (!vault.claimPairingCode(pairingIdHex, offer.expiresAt, System.currentTimeMillis() / 1000L)) {
+            activeOutgoingPairing = null
+            throw IllegalStateException("This pairing code was already used or has expired.")
+        }
+        val approved = base.copy(
+            approvedRequestHashBase64 = Base64.getEncoder().encodeToString(requestHash),
+            approvedResponseBytes = response,
+            responseSent = false,
+        )
+        activeOutgoingPairing = approved
+        withContext(AccountGenerationElement(generation)) {
+            http.postPairingResponse(offer.serverAddress, pairingIdHex, response)
+        }
+        activeOutgoingPairing = approved.copy(responseSent = true)
+        return PairingApprovalResult.WaitingForDevice
+    }
 
     suspend fun pollPairingOfferCompletion(offer: PairingOffer): PairingApprovalResult = pairingMutex.withLock {
         val started = vault.beginAccountWork() ?: throw IllegalStateException("Sync is not connected.")
@@ -595,12 +785,14 @@ class SyncEngine(
                     clipDao.deleteTombstonesForAccount(oldAccountId)
                     clipDao.clearSyncMetadataForLiveAccountClips(oldAccountId)
                     snippetDao.deleteForAccount(oldAccountId)
+                    quicklinkDao.deleteForAccount(oldAccountId)
                     deviceDao.deleteForAccount(oldAccountId)
                     stagedUploadDao.deleteForAccount(oldAccountId)
                     pendingFileRemovalDao.deleteForAccount(oldAccountId)
                 }
             }
         }
+        settingsStore.forgetSyncedSettings()
         WorkManager.getInstance(context).cancelUniqueWork(PERIODIC_WORK_NAME)
         _state.value = SyncUiState(webClientAddress = vault.loadWebClientAddress())
         revokeCancelled?.let { throw it }
@@ -926,6 +1118,8 @@ class SyncEngine(
                 applyClearHistoryBoundary(config.accountIdHex, config.pendingClearHistoryAtMs)
             }
 
+            if (pushSettingsReportingIssue(config)) hadRecordIssues = true
+
             val pushIssues = pushDirtyClips(config, info, unavailable)
             if (pushIssues) hadRecordIssues = true
 
@@ -940,7 +1134,7 @@ class SyncEngine(
 
             val syncedAt = System.currentTimeMillis()
             vault.updateLastSyncedAt(syncedAt)
-            val devices = readDeviceEntries(config)
+            val devices = loadDeviceEntries(config)
             serverEndedAccount = false
             val notices = ArrayList<String>(2)
             if (reportedUnopenable) notices.add(InboxNeedsAnotherDeviceException.MESSAGE)
@@ -1117,13 +1311,13 @@ class SyncEngine(
     private suspend fun registerOwnDevice(config: StoredSyncConfig, requestHash: ByteArray?) {
         val deviceIdBytes = vault.deviceIdBytes()
         val deviceIdHex = SyncCrypto.hexEncode(deviceIdBytes)
-        val nowSeconds = System.currentTimeMillis() / 1000L
+        val nowMillis = System.currentTimeMillis()
         val stdBase64 = Base64.getEncoder()
         val requestHashB64 = requestHash?.let { stdBase64.encodeToString(it) }
         val existing = deviceDao.getById(config.accountIdHex, deviceIdHex)
-        val nameChangedAt = maxOf(nowSeconds, (existing?.nameChangedAt ?: 0L) + 1L)
-        val platformChangedAt = maxOf(nowSeconds, (existing?.platformChangedAt ?: 0L) + 1L)
-        val requestHashChangedAt = maxOf(nowSeconds, (existing?.requestHashChangedAt ?: 0L) + 1L)
+        val nameChangedAt = maxOf(nowMillis, (existing?.nameChangedAt?.let(::deviceClockMillis) ?: 0L) + 1L)
+        val platformChangedAt = maxOf(nowMillis, (existing?.platformChangedAt?.let(::deviceClockMillis) ?: 0L) + 1L)
+        val requestHashChangedAt = maxOf(nowMillis, (existing?.requestHashChangedAt?.let(::deviceClockMillis) ?: 0L) + 1L)
 
         val deviceObj = JsonObject(
             mapOf(
@@ -1131,7 +1325,7 @@ class SyncEngine(
                 "id" to JsonPrimitive(stdBase64.encodeToString(deviceIdBytes)),
                 "name" to JsonObject(mapOf("value" to JsonPrimitive(repository.deviceName), "changedAt" to JsonPrimitive(nameChangedAt))),
                 "platform" to JsonObject(mapOf("value" to JsonPrimitive("android"), "changedAt" to JsonPrimitive(platformChangedAt))),
-                "pushHandle" to JsonObject(mapOf("value" to JsonNull, "changedAt" to JsonPrimitive(nowSeconds))),
+                "pushHandle" to JsonObject(mapOf("value" to JsonNull, "changedAt" to JsonPrimitive(nowMillis))),
                 "requestHash" to JsonObject(
                     mapOf(
                         "value" to (requestHashB64?.let { JsonPrimitive(it) } ?: JsonNull),
@@ -1220,12 +1414,7 @@ class SyncEngine(
         while (true) {
             val page = http.listRecords(config.serverAddress, config.accountKeys, after = cursor, limit = 100)
             for (entry in page.records) {
-                if (entry.collection != COLLECTION_CLIPS &&
-                    entry.collection != COLLECTION_SNIPPETS &&
-                    entry.collection != COLLECTION_DEVICES
-                ) {
-                    continue
-                }
+                if (entry.collection !in SYNCED_COLLECTIONS) continue
                 if (!needsInventoryFetch(config, entry)) continue
                 val recordKey = "${entry.collection}/${entry.id}"
                 try {
@@ -1278,6 +1467,11 @@ class SyncEngine(
                 val local = snippetDao.getById(entry.id) ?: return true
                 local.syncAccountId != config.accountIdHex || local.syncPosition < entry.position
             }
+            COLLECTION_QUICKLINKS -> {
+                val local = quicklinkDao.getById(entry.id) ?: return true
+                local.syncAccountId != config.accountIdHex || local.syncPosition < entry.position
+            }
+            COLLECTION_SETTINGS -> settingsStore.syncedSettingsPosition < entry.position
             COLLECTION_DEVICES -> {
                 val local = deviceDao.getById(config.accountIdHex, entry.id) ?: return true
                 local.syncPosition < entry.position
@@ -1327,12 +1521,7 @@ class SyncEngine(
         remote: RemoteRecord,
     ): Boolean {
         if (remote.collection == COLLECTION_ACCOUNT) return true
-        if (remote.collection != COLLECTION_CLIPS &&
-            remote.collection != COLLECTION_SNIPPETS &&
-            remote.collection != COLLECTION_DEVICES
-        ) {
-            return true
-        }
+        if (remote.collection !in SYNCED_COLLECTIONS) return true
         val plain = try {
             val recordId = SyncCrypto.hexDecode(remote.id)
             val ciphertext = SyncCrypto.base64UrlDecode(remote.ciphertext)
@@ -1369,6 +1558,14 @@ class SyncEngine(
                 COLLECTION_CLIPS -> mergeRemoteClip(config, info, remote.id, remote.position, item, filesObj)
                 COLLECTION_SNIPPETS -> {
                     mergeRemoteSnippet(config.accountIdHex, remote.id, remote.position, item)
+                    true
+                }
+                COLLECTION_QUICKLINKS -> {
+                    mergeRemoteQuicklink(config.accountIdHex, remote.id, remote.position, item)
+                    true
+                }
+                COLLECTION_SETTINGS -> {
+                    mergeRemoteSettings(remote.position, item)
                     true
                 }
                 COLLECTION_DEVICES -> {
@@ -1671,6 +1868,9 @@ class SyncEngine(
                     mergedClipMap["isTruncated"] = JsonPrimitive(winningCapture.isTruncated)
                     mergedClipMap["aiTags"] = JsonArray(mergedAiTags.map { JsonPrimitive(it) })
                     mergedClipMap["deviceOrigin"] = JsonPrimitive(winningCapture.deviceOrigin)
+                    if (winningCapture.deviceOrigin.isNotBlank()) {
+                        mergedClipMap["deviceName"] = JsonPrimitive(winningCapture.deviceOrigin)
+                    }
                     mergedClipMap["annotationClocks"] = JsonObject(
                         mapOf(
                             "pinnedAt" to JsonPrimitive(mergedPinnedAt),
@@ -1779,55 +1979,201 @@ class SyncEngine(
         item: JsonObject,
     ) {
         val createdAt = item["createdAt"]?.jsonPrimitive?.longOrNull ?: System.currentTimeMillis()
-        val nameField = item["name"]?.jsonObject ?: return
-        val textField = item["text"]?.jsonObject ?: return
-        val deletedField = item["deleted"]?.jsonObject
-        val keywordField = item["keyword"]?.jsonObject
-
-        val remoteName = nameField["value"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        val remoteNameAt = nameField["changedAt"]?.jsonPrimitive?.longOrNull ?: createdAt
-        val remoteText = textField["value"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        val remoteTextAt = textField["changedAt"]?.jsonPrimitive?.longOrNull ?: createdAt
-        val remoteKeyword = keywordField?.get("value")?.let { if (it is JsonNull) null else it.jsonPrimitive.contentOrNull }
-        val remoteKeywordAt = keywordField?.get("changedAt")?.jsonPrimitive?.longOrNull ?: createdAt
-        val remoteDeleted = deletedField?.get("value")?.jsonPrimitive?.booleanOrNull ?: false
-        val remoteDeletedAt = deletedField?.get("changedAt")?.jsonPrimitive?.longOrNull ?: createdAt
-
+        val (remoteText, remoteTextAt) = remoteStringField(item, "text", createdAt) ?: return
         database.withTransaction {
             val existing = snippetDao.getById(idHex)?.takeIf { it.syncAccountId == accountId }
-            val (name, nameAt) = mergeStringField(existing?.name, existing?.nameChangedAtMs, remoteName, remoteNameAt)
-            val (text, textAt) = mergeStringField(existing?.text, existing?.textChangedAtMs, remoteText, remoteTextAt)
-            val (keyword, keywordAt) = mergeNullableStringField(
-                existing?.keyword,
-                existing?.keywordChangedAtMs,
-                remoteKeyword,
-                remoteKeywordAt,
-            )
-            val (deleted, deletedAt) = mergeBoolField(
-                localValue = existing?.deleted,
-                localClock = existing?.deletedChangedAtMs,
-                localModified = existing?.deletedChangedAtMs,
-                remoteValue = remoteDeleted,
-                remoteClock = remoteDeletedAt,
-                remoteModified = remoteDeletedAt,
-            )
+            val saved = mergeSavedFields(existing, item, createdAt) ?: return@withTransaction
+            val (text, textAt) = mergeStringField(existing?.text, existing?.textChangedAtMs, remoteText.orEmpty(), remoteTextAt)
             snippetDao.upsert(
                 SnippetEntity(
                     id = idHex,
                     syncAccountId = accountId,
-                    name = name,
-                    nameChangedAtMs = nameAt,
-                    keyword = keyword,
-                    keywordChangedAtMs = keywordAt,
+                    name = saved.name,
+                    nameChangedAtMs = saved.nameChangedAtMs,
+                    keyword = saved.keyword,
+                    keywordChangedAtMs = saved.keywordChangedAtMs,
+                    group = saved.group,
+                    groupChangedAtMs = saved.groupChangedAtMs,
                     text = text,
                     textChangedAtMs = textAt,
                     createdAtMs = minOf(existing?.createdAtMs ?: createdAt, createdAt),
-                    deleted = deleted,
-                    deletedChangedAtMs = deletedAt,
+                    deleted = saved.deleted,
+                    deletedChangedAtMs = saved.deletedChangedAtMs,
                     syncPosition = maxOf(existing?.syncPosition ?: 0L, position),
                 ),
             )
         }
+    }
+
+    private suspend fun mergeRemoteQuicklink(
+        accountId: String,
+        idHex: String,
+        position: Long,
+        item: JsonObject,
+    ) {
+        val createdAt = item["createdAt"]?.jsonPrimitive?.longOrNull ?: System.currentTimeMillis()
+        val (remoteAddress, remoteAddressAt) = remoteStringField(item, "address", createdAt) ?: return
+        database.withTransaction {
+            val existing = quicklinkDao.getById(idHex)?.takeIf { it.syncAccountId == accountId }
+            val saved = mergeSavedFields(existing, item, createdAt) ?: return@withTransaction
+            val (address, addressAt) = mergeStringField(
+                existing?.address,
+                existing?.addressChangedAtMs,
+                remoteAddress.orEmpty(),
+                remoteAddressAt,
+            )
+            quicklinkDao.upsert(
+                QuicklinkEntity(
+                    id = idHex,
+                    syncAccountId = accountId,
+                    name = saved.name,
+                    nameChangedAtMs = saved.nameChangedAtMs,
+                    keyword = saved.keyword,
+                    keywordChangedAtMs = saved.keywordChangedAtMs,
+                    group = saved.group,
+                    groupChangedAtMs = saved.groupChangedAtMs,
+                    address = address,
+                    addressChangedAtMs = addressAt,
+                    createdAtMs = minOf(existing?.createdAtMs ?: createdAt, createdAt),
+                    deleted = saved.deleted,
+                    deletedChangedAtMs = saved.deletedChangedAtMs,
+                    syncPosition = maxOf(existing?.syncPosition ?: 0L, position),
+                ),
+            )
+        }
+    }
+
+    /** Merges the fields a text item and a link share. Null when the item has no name. */
+    private fun mergeSavedFields(existing: SavedFields?, item: JsonObject, createdAt: Long): MergedSavedFields? {
+        val (remoteName, remoteNameAt) = remoteStringField(item, "name", createdAt) ?: return null
+        val (remoteKeyword, remoteKeywordAt) = remoteStringField(item, "keyword", createdAt) ?: (null to createdAt)
+        val (remoteGroup, remoteGroupAt) = remoteStringField(item, "group", createdAt) ?: (null to createdAt)
+        val (remoteDeleted, remoteDeletedAt) = remoteDeletedField(item, createdAt)
+        val (name, nameAt) = mergeStringField(existing?.name, existing?.nameChangedAtMs, remoteName.orEmpty(), remoteNameAt)
+        val (keyword, keywordAt) = mergeNullableStringField(
+            existing?.keyword,
+            existing?.keywordChangedAtMs,
+            remoteKeyword,
+            remoteKeywordAt,
+        )
+        val (group, groupAt) = mergeNullableStringField(
+            existing?.group,
+            existing?.groupChangedAtMs,
+            remoteGroup,
+            remoteGroupAt,
+        )
+        val (deleted, deletedAt) = mergeBoolField(
+            localValue = existing?.deleted,
+            localClock = existing?.deletedChangedAtMs,
+            localModified = existing?.deletedChangedAtMs,
+            remoteValue = remoteDeleted,
+            remoteClock = remoteDeletedAt,
+            remoteModified = remoteDeletedAt,
+        )
+        return MergedSavedFields(name, nameAt, keyword, keywordAt, group, groupAt, deleted, deletedAt)
+    }
+
+    private class MergedSavedFields(
+        val name: String,
+        val nameChangedAtMs: Long,
+        val keyword: String?,
+        val keywordChangedAtMs: Long,
+        val group: String?,
+        val groupChangedAtMs: Long,
+        val deleted: Boolean,
+        val deletedChangedAtMs: Long,
+    )
+
+    /** Reads a field object of an item. An absent object is null; a null or missing value is a null string. */
+    private fun remoteStringField(item: JsonObject, key: String, fallbackClock: Long): Pair<String?, Long>? {
+        val field = item[key]?.jsonObject ?: return null
+        val value = field["value"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.contentOrNull
+        return value to (field["changedAt"]?.jsonPrimitive?.longOrNull ?: fallbackClock)
+    }
+
+    private fun remoteDeletedField(item: JsonObject, fallbackClock: Long): Pair<Boolean, Long> {
+        val field = item["deleted"]?.jsonObject
+        return (field?.get("value")?.jsonPrimitive?.booleanOrNull ?: false) to
+            (field?.get("changedAt")?.jsonPrimitive?.longOrNull ?: fallbackClock)
+    }
+
+    private fun mergeRemoteSettings(position: Long, item: JsonObject) {
+        val updatedAt = item["updatedAt"]?.jsonPrimitive?.longOrNull ?: return
+        val remote = RetentionPeriod.fromSyncedWindow(
+            minutes = item["retentionMinutes"]?.jsonPrimitive?.longOrNull,
+            days = item["retentionDays"]?.jsonPrimitive?.longOrNull,
+        )
+        if (remote != null && updatedAt > settingsStore.settings.value.retentionChosenAtMs) {
+            settingsStore.applySyncedRetention(remote, updatedAt)
+        }
+        settingsStore.rememberSyncedSettings(position, json.encodeToString(JsonObject.serializer(), item))
+    }
+
+    private suspend fun pushSettingsReportingIssue(config: StoredSyncConfig): Boolean {
+        return try {
+            pushSettings(config)
+            false
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: SyncHttpException) {
+            if (isFatalSyncHttpError(error)) throw error
+            Log.w(TAG, "Could not publish the settings: ${error.message}")
+            true
+        } catch (error: Exception) {
+            Log.w(TAG, "Could not publish the settings: ${error.message}")
+            true
+        }
+    }
+
+    /** Publishes "Keep clips for" when the person chose it after the stamp of the record on the server. */
+    private suspend fun pushSettings(config: StoredSyncConfig) {
+        repeat(SETTINGS_PUSH_ATTEMPTS) {
+            val local = settingsStore.settings.value
+            val remoteItem = parseJsonObjectOrEmpty(settingsStore.syncedSettingsItemJson)
+            val remoteUpdatedAt = remoteItem["updatedAt"]?.jsonPrimitive?.longOrNull ?: 0L
+            if (local.retentionChosenAtMs <= 0L || local.retentionChosenAtMs <= remoteUpdatedAt) return
+            val item = JsonObject(
+                remoteItem + mapOf(
+                    "historyLimit" to JsonPrimitive(PUBLISHED_HISTORY_LIMIT),
+                    "retentionMinutes" to JsonPrimitive(local.retention.minutes),
+                    "retentionDays" to JsonPrimitive(local.retention.days),
+                    "updatedAt" to JsonPrimitive(local.retentionChosenAtMs),
+                ),
+            )
+            val envelope = JsonObject(
+                mapOf(
+                    "v" to JsonPrimitive(1),
+                    "files" to JsonObject(emptyMap()),
+                    "item" to item,
+                ),
+            )
+            val sealed = SyncCrypto.sealRecord(
+                jsonBytes = canonicalJson(envelope).toByteArray(Charsets.UTF_8),
+                accountId = config.accountKeys.accountId,
+                dataKey = config.accountKeys.dataKey,
+                collection = COLLECTION_SETTINGS,
+                recordId = SyncCrypto.FIXED_RECORD_ID,
+            )
+            try {
+                val position = http.putRecord(
+                    config.serverAddress,
+                    config.accountKeys,
+                    COLLECTION_SETTINGS,
+                    SyncCrypto.FIXED_RECORD_ID_HEX,
+                    sealed.writeSalt,
+                    sealed.ciphertext,
+                    settingsStore.syncedSettingsPosition.takeIf { it > 0L },
+                )
+                settingsStore.rememberSyncedSettings(position, json.encodeToString(JsonObject.serializer(), item))
+                return
+            } catch (conflict: SyncHttpException) {
+                if (conflict.statusCode != 412) throw conflict
+                val current = conflict.conflictRecord
+                    ?: http.getRecord(config.serverAddress, config.accountKeys, COLLECTION_SETTINGS, SyncCrypto.FIXED_RECORD_ID_HEX)
+                applyRemoteRecord(config, ServerInfo(), current)
+            }
+        }
+        throw IllegalStateException("Could not publish the settings after repeated conflicts.")
     }
 
     private suspend fun mergeRemoteDevice(
@@ -1841,26 +2187,31 @@ class SyncEngine(
         val requestHashField = item["requestHash"]?.jsonObject
 
         val remoteName = nameField["value"]?.jsonPrimitive?.contentOrNull ?: return
-        val remoteNameAt = nameField["changedAt"]?.jsonPrimitive?.longOrNull ?: 0L
+        val remoteNameAt = deviceClockMillis(nameField["changedAt"]?.jsonPrimitive?.longOrNull ?: 0L)
         val remotePlatform = platformField["value"]?.jsonPrimitive?.contentOrNull ?: "unknown"
-        val remotePlatformAt = platformField["changedAt"]?.jsonPrimitive?.longOrNull ?: 0L
+        val remotePlatformAt = deviceClockMillis(platformField["changedAt"]?.jsonPrimitive?.longOrNull ?: 0L)
         val remoteRequestHash = requestHashField?.get("value")?.let {
             if (it is JsonNull) null else it.jsonPrimitive.contentOrNull
         }
-        val remoteRequestHashAt = requestHashField?.get("changedAt")?.jsonPrimitive?.longOrNull ?: 0L
+        val remoteRequestHashAt = deviceClockMillis(requestHashField?.get("changedAt")?.jsonPrimitive?.longOrNull ?: 0L)
 
         database.withTransaction {
             val existing = deviceDao.getById(accountId, idHex)
-            val (name, nameAt) = mergeStringField(existing?.name, existing?.nameChangedAt, remoteName, remoteNameAt)
+            val (name, nameAt) = mergeStringField(
+                existing?.name,
+                existing?.nameChangedAt?.let(::deviceClockMillis),
+                remoteName,
+                remoteNameAt,
+            )
             val (platform, platformAt) = mergeStringField(
                 existing?.platform,
-                existing?.platformChangedAt,
+                existing?.platformChangedAt?.let(::deviceClockMillis),
                 remotePlatform,
                 remotePlatformAt,
             )
             val (requestHash, requestHashAt) = mergeNullableStringField(
                 existing?.requestHashBase64,
-                existing?.requestHashChangedAt,
+                existing?.requestHashChangedAt?.let(::deviceClockMillis),
                 remoteRequestHash,
                 remoteRequestHashAt,
             )
@@ -1876,6 +2227,27 @@ class SyncEngine(
                     requestHashChangedAt = requestHashAt,
                     syncPosition = maxOf(existing?.syncPosition ?: 0L, position),
                 ),
+            )
+        }
+    }
+
+    private suspend fun loadDeviceEntries(config: StoredSyncConfig): List<SyncDeviceEntry> {
+        val listed = try {
+            http.listDevices(config.serverAddress, config.accountKeys)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w(TAG, "Could not read the device list: ${error.message}")
+            return readDeviceEntries(config)
+        }
+        val platformsByName = deviceDao.getDevicesForAccount(config.accountIdHex).associate { it.name to it.platform }
+        return listed.devices.map { device ->
+            SyncDeviceEntry(
+                idHex = device.id,
+                name = device.name,
+                platform = if (device.kind == SERVER_KIND_BROWSER) PLATFORM_WEB else platformsByName[device.name].orEmpty(),
+                isCurrentDevice = device.current,
+                canRemove = !device.current,
             )
         }
     }
@@ -2761,6 +3133,7 @@ class SyncEngine(
         if ("aiTags" !in liveClipMap) liveClipMap["aiTags"] = JsonArray(emptyList())
         liveClipMap["modifiedAt"] = JsonPrimitive(clip.modifiedAtMs)
         liveClipMap["deviceOrigin"] = JsonPrimitive(clip.deviceOrigin)
+        if (clip.deviceOrigin.isNotBlank()) liveClipMap["deviceName"] = JsonPrimitive(clip.deviceOrigin)
         liveClipMap["annotationClocks"] = JsonObject(
             mapOf(
                 "pinnedAt" to JsonPrimitive(clip.pinnedAtMs),
@@ -2985,7 +3358,9 @@ class SyncEngine(
         val tags = (clipObj["tags"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList()
         val textContent = clipObj["textContent"]?.let { if (it is JsonNull) null else it.jsonPrimitive.contentOrNull }
         val sourceApp = clipObj["sourceApp"]?.let { if (it is JsonNull) null else it.jsonPrimitive.contentOrNull }
-        val deviceOrigin = clipObj["deviceOrigin"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val deviceOrigin = (clipObj["deviceName"] ?: clipObj["deviceOrigin"])
+            ?.let { if (it is JsonNull) null else it.jsonPrimitive.contentOrNull }
+            .orEmpty()
         val hasTextFile = clipObj["hasTextFile"]?.jsonPrimitive?.booleanOrNull ?: false
         val hasImageFile = clipObj["hasImageFile"]?.jsonPrimitive?.booleanOrNull ?: false
         val hasRichFile = clipObj["hasRichFile"]?.jsonPrimitive?.booleanOrNull ?: false
@@ -3181,6 +3556,13 @@ class SyncEngine(
         return left.size > right.size
     }
 
+    /**
+     * A device record's change time is in milliseconds. Records written before that rule hold seconds; a
+     * value below the limit cannot be a millisecond time of this century, so it is read as seconds.
+     */
+    private fun deviceClockMillis(clock: Long): Long =
+        if (clock < DEVICE_CLOCK_SECONDS_LIMIT) clock * MILLIS_PER_SECOND else clock
+
     private fun mergeStringField(
         localValue: String?,
         localClock: Long?,
@@ -3278,6 +3660,7 @@ class SyncEngine(
             error.accountGone || error.statusCode == 410 -> "This account moved. Pair again to continue."
             error.errorCode == "oidc-required" -> "This server requires a separate sign-in."
             error.statusCode == 423 -> "Paused while another device changes the key."
+            error.errorCode == DEVICE_NOT_APPROVED_CODE -> DEVICE_NOT_APPROVED_MESSAGE
             error.statusCode == 401 -> "This device is no longer authorised."
             else -> "Sync error (${error.errorCode})"
         }
@@ -3338,7 +3721,29 @@ class SyncEngine(
         private const val COLLECTION_ACCOUNT = "account"
         private const val COLLECTION_CLIPS = "clips"
         private const val COLLECTION_SNIPPETS = "snippets"
+        private const val COLLECTION_QUICKLINKS = "quicklinks"
+        private const val COLLECTION_SETTINGS = "settings"
+        private const val DEVICE_CLOCK_SECONDS_LIMIT = 100_000_000_000L
+        private const val MILLIS_PER_SECOND = 1000L
+        private const val PLATFORM_ANDROID = "android"
+        private const val PAIRING_2_RESPONSES = 2
+        private const val SCANNED_CODE_ON_NEW_DEVICE = "Scan this code with Yank on a device that is already set up."
+        private const val SCANNED_CODE_OTHER_SERVER = "That code is for a different server."
+        private const val ANOTHER_DEVICE_ANSWERED = "Another device is already being added. Start again with a new code."
+        private const val SERVER_KIND_BROWSER = "browser"
+        private const val PLATFORM_WEB = "web"
+        private const val SETTINGS_PUSH_ATTEMPTS = 3
+
+        /** The largest history limit older readers know. They read "Keep clips for" from the retention fields. */
+        private const val PUBLISHED_HISTORY_LIMIT = 1000
         private const val COLLECTION_DEVICES = "devices"
+        private val SYNCED_COLLECTIONS = setOf(
+            COLLECTION_CLIPS,
+            COLLECTION_SNIPPETS,
+            COLLECTION_QUICKLINKS,
+            COLLECTION_SETTINGS,
+            COLLECTION_DEVICES,
+        )
         private const val PERIODIC_WORK_NAME = "yank_periodic_sync"
         private const val IMMEDIATE_WORK_NAME = "yank_immediate_sync"
         private const val STATUS_WAITING_FOR_BACKGROUND_SYNC = "Waiting for background sync"

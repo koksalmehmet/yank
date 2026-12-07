@@ -20,7 +20,6 @@ final class BackupExclusion: Sendable {
             HistorySnapshotTransaction.transactionURL(for: context.historyURL),
             context.tombstonesURL,
             context.keyboardProjectionURL,
-            context.pinnedWidgetProjectionURL,
             inbox.processedURL
         ]
         // A directory's backup exclusion also covers files created inside it.

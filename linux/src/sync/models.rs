@@ -5,34 +5,8 @@ use crate::sync::crypto::FileDescriptor;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ShareExpiryChoice {
-    OneView,
-    OneDay,
-    SevenDays,
-}
-
-impl ShareExpiryChoice {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::OneView => "Opens once · expires in 7 days",
-            Self::OneDay => "Expires in 1 day",
-            Self::SevenDays => "Expires in 7 days",
-        }
-    }
-
-    pub fn is_one_view(self) -> bool {
-        matches!(self, Self::OneView)
-    }
-
-    pub fn ttl_seconds(self) -> i64 {
-        const DAY: i64 = 24 * 60 * 60;
-        match self {
-            Self::OneView | Self::SevenDays => 7 * DAY,
-            Self::OneDay => DAY,
-        }
-    }
-}
+/// A shared link opens once and expires after this many days.
+pub const SHARE_LINK_DAYS: i64 = 7;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -174,6 +148,8 @@ pub struct LiveClipWire {
     pub modified_at: i64,
     #[serde(default)]
     pub device_origin: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub annotation_clocks: Option<ClipAnnotationClocks>,
     #[serde(skip_serializing_if = "Option::is_none")]

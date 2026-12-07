@@ -78,8 +78,7 @@ enum YankShortcutGate {
         ignoring storageKey: String?,
         rowKeys: [String: [String]],
         toolKeys: [String: YankToolKey],
-        launcher: ShortcutCandidate?,
-        clipboard: ShortcutCandidate
+        open: ShortcutCandidate
     ) -> String? {
         if candidate.conflictsWithReservedShortcut {
             return "\(candidate.displayString) is reserved by macOS."
@@ -91,7 +90,7 @@ enum YankShortcutGate {
             || (mods.command && mods.shift && !mods.option && !mods.control && name == "P")
             || (mods.command && mods.option && !mods.shift && !mods.control && name == "C")
             || (commandOnly && [36, 51, 76].contains(candidate.keyCode))
-        if candidate == launcher || candidate == clipboard || candidate == SpotlightShortcut.current() || yankChord {
+        if candidate == open || candidate == SpotlightShortcut.current() || yankChord {
             return "\(candidate.displayString) is already in use."
         }
         let value = [String(candidate.keyCode)] + mods.toArray()

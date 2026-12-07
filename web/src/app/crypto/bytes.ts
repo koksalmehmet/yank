@@ -135,6 +135,28 @@ export function unframe(bytes: Uint8Array, expectedSizes: readonly number[]): Ui
   return out;
 }
 
+/** Reads exactly `count` framed fields of any length. */
+export function unframeAny(bytes: Uint8Array, count: number): Uint8Array<ArrayBuffer>[] {
+  const out: Uint8Array<ArrayBuffer>[] = [];
+  let offset = 0;
+  for (let index = 0; index < count; index++) {
+    if (offset + 4 > bytes.byteLength) {
+      throw new Error('Truncated framed field header');
+    }
+    const len = readU32be(bytes, offset);
+    offset += 4;
+    if (offset + len > bytes.byteLength) {
+      throw new Error('Invalid framed field length');
+    }
+    out.push(asUint8Array(bytes.subarray(offset, offset + len)));
+    offset += len;
+  }
+  if (offset !== bytes.byteLength) {
+    throw new Error('Trailing bytes in framed payload');
+  }
+  return out;
+}
+
 export function hexEncode(bytes: Uint8Array): string {
   let out = '';
   for (let i = 0; i < bytes.byteLength; i++) {

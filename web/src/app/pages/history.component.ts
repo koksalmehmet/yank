@@ -19,6 +19,8 @@ import {
 import { Router } from '@angular/router';
 import { ModalDialogDirective } from '../components/modal-dialog.directive';
 import { handleRadioGroupKeydown } from '../components/radio-group';
+import { IconComponent, IconName } from '../components/icon.component';
+import { TabsComponent } from '../components/tabs.component';
 import { TopbarComponent } from '../components/topbar.component';
 import { detectPasskeySupport } from '../crypto/passkey';
 import {
@@ -34,10 +36,28 @@ import { ApiError } from '../services/sync-api.service';
 
 const inboxIdPrefixChars = 8;
 const shareChoices: readonly ShareExpiryChoice[] = ['one-view', '1-day', '7-days'];
+const NARROW_VIEWPORT_PX = 768;
+const MS_PER_DAY = 86_400_000;
 
 interface FileErrorState {
   readonly message: string;
   readonly retryable: boolean;
+}
+
+function dayLabel(timestamp: number, daysAgo: number): string {
+  if (daysAgo === 0) {
+    return 'Today';
+  }
+  if (daysAgo === 1) {
+    return 'Yesterday';
+  }
+  return new Date(timestamp).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+}
+
+interface ClipGroup {
+  readonly key: string;
+  readonly label: string;
+  readonly clips: readonly ClipEntry[];
 }
 
 interface SavedClipNotice {
@@ -48,17 +68,33 @@ interface SavedClipNotice {
 @Component({
   selector: 'yank-history',
   standalone: true,
-  imports: [ModalDialogDirective, TopbarComponent],
+  imports: [IconComponent, ModalDialogDirective, TabsComponent, TopbarComponent],
   encapsulation: ViewEncapsulation.None,
   template: `
     <div class="app-screen">
       <yank-topbar
-        [mobileBackLabel]="mobilePreviewOpen() ? 'History' : null"
-        (mobileBack)="closeMobilePreview()" />
+        [mobileBackLabel]="mobilePreviewOpen() ? 'Recent' : null"
+        (mobileBack)="closeMobilePreview()">
+        <div slot-search class="topbar-search" [class.is-hidden]="mobilePreviewOpen()">
+          <yank-icon name="search" />
+          <input
+            #searchInput
+            id="search-clips-input"
+            type="search"
+            placeholder="Search"
+            aria-label="Search clips"
+            [value]="query()"
+            (input)="onSearchInput($event)" />
+        </div>
+        <yank-tabs slot-tabs class="tabs-top" />
+      </yank-topbar>
+      @if (!mobilePreviewOpen()) {
+        <yank-tabs class="tabs-row" />
+      }
 
       @if (auth.suggestPasskey() && passkeySupported()) {
         <div class="inline-banner" role="region" aria-label="Passkey setup">
-          <span class="inline-banner-text">Add a passkey so this browser can sign in without a pairing code.</span>
+          <span class="inline-banner-text">Add a passkey to sign in on this browser without your phone.</span>
           <div class="inline-banner-actions">
             <button type="button" class="btn primary compact" (click)="startAddPasskey()">Add passkey</button>
             <button type="button" class="btn compact" (click)="dismissPasskeyPrompt()">Not now</button>
@@ -66,30 +102,9 @@ interface SavedClipNotice {
         </div>
       }
 
-      <h1 class="sr-only">History</h1>
+      <h1 class="sr-only">Recent</h1>
       <div class="split" [class.mobile-preview-open]="mobilePreviewOpen()">
-        <aside class="list-pane" aria-label="Clipboard history">
-          <div class="search-wrap">
-            <div class="search-box">
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="var(--secondary)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="7" cy="7" r="4" />
-                <path d="m10 10 3.5 3.5" />
-              </svg>
-              <input
-                #searchInput
-                id="search-clips-input"
-                type="search"
-                placeholder="Search clips"
-                aria-label="Search clips"
-                [value]="query()"
-                (input)="onSearchInput($event)" />
-              @if (!query()) {
-                <span class="kbd">/</span>
-              }
-            </div>
-            <button type="button" class="btn" [class.primary]="store.initialSyncDone() && store.liveClips().length === 0" (click)="openNewClipModal()">New clip</button>
-          </div>
-
+        <aside class="list-pane" aria-label="Clips">
           @if (store.syncStatus() === 'error' && (store.liveClips().length > 0 || store.initialSyncDone())) {
             <div class="sync-banner" role="status">
               <span class="sync-banner-text">{{ reconnectingLabel() }}</span>
@@ -100,13 +115,13 @@ interface SavedClipNotice {
           @if (savedClipNotice(); as notice) {
             <div class="sync-banner" role="status">
               <span class="sync-banner-text">
-                {{ notice.hiddenBySearch ? 'Clip saved. Hidden by your current search.' : 'Clip saved.' }}
+                {{ notice.hiddenBySearch ? 'Clip added. Hidden by your current search.' : 'Clip added.' }}
               </span>
               <div class="inline-banner-actions">
                 @if (notice.hiddenBySearch) {
                   <button type="button" class="btn compact" (click)="revealSavedClip(notice.id)">Show clip</button>
                 }
-                <button type="button" class="link-btn" aria-label="Dismiss saved clip notice" (click)="dismissSavedClipNotice()">Dismiss</button>
+                <button type="button" class="link-btn" aria-label="Dismiss notice" (click)="dismissSavedClipNotice()">Dismiss</button>
               </div>
             </div>
           }
@@ -128,7 +143,7 @@ interface SavedClipNotice {
                   <span class="inbox-failure-label">{{ unreadableInboxLabel(item.id) }}</span>
                   <button
                     type="button"
-                    class="btn danger"
+                    class="btn"
                     [attr.aria-label]="'Discard ' + unreadableInboxLabel(item.id)"
                     [disabled]="discardingInboxId() === item.id"
                     (click)="discardInboxItem(item.id)">
@@ -159,116 +174,48 @@ interface SavedClipNotice {
                 <button type="button" class="btn compact" (click)="store.retrySync()">Retry</button>
               </div>
             } @else {
-              @if (pinnedClips().length > 0) {
-                <p class="section-label">Pinned</p>
-                @for (clip of pinnedClips(); track clip.id) {
-                  <button
-                    type="button"
-                    class="clip-row"
-                    role="option"
-                    [attr.data-clip-id]="clip.id"
-                    [attr.tabindex]="selectedClip()?.id === clip.id ? 0 : -1"
-                    [class.selected]="selectedClip()?.id === clip.id"
-                    [attr.aria-selected]="selectedClip()?.id === clip.id"
-                    (click)="selectClip(clip, true)">
-                    @if (clip.displayKind === 'image') {
-                      <span class="clip-thumb" aria-hidden="true">
-                        @if (imageFor(clip.id); as thumb) {
-                          <img [src]="thumb.blobUrl" alt="" />
-                        } @else {
-                          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="var(--secondary)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                            <rect x="2" y="3" width="12" height="10" rx="1.5" />
-                            <circle cx="6" cy="6.5" r="1" />
-                            <path d="m3.5 11.5 3-3 2 2 2-2 2 3" />
+              @for (group of groups(); track group.key) {
+                <p class="section-label">{{ group.label }}</p>
+                @for (clip of group.clips; track clip.id) {
+                  <div class="clip-line" role="presentation" [class.selected]="selectedClip()?.id === clip.id">
+                    <button
+                      type="button"
+                      class="clip-row"
+                      role="option"
+                      [attr.data-clip-id]="clip.id"
+                      [attr.tabindex]="selectedClip()?.id === clip.id ? 0 : -1"
+                      [attr.aria-selected]="selectedClip()?.id === clip.id"
+                      (click)="activateRow(clip)">
+                      @if (clip.displayKind === 'image') {
+                        <span class="clip-thumb" aria-hidden="true">
+                          @if (imageFor(clip.id); as thumb) {
+                            <img [src]="thumb.blobUrl" alt="" />
+                          } @else {
+                            <yank-icon name="image" />
+                          }
+                        </span>
+                      } @else if (clip.displayKind === 'color' && clip.swatchColor) {
+                        <span class="clip-glyph" aria-hidden="true">
+                          <svg class="clip-swatch" width="14" height="14" viewBox="0 0 14 14">
+                            <rect width="14" height="14" [attr.fill]="clip.swatchColor" />
                           </svg>
-                        }
-                      </span>
-                    } @else if (clip.displayKind === 'color' && clip.swatchColor) {
-                      <svg class="clip-swatch" width="22" height="22" viewBox="0 0 22 22" aria-hidden="true">
-                        <rect width="22" height="22" [attr.fill]="clip.swatchColor" />
-                      </svg>
-                    } @else if (clip.displayKind === 'link') {
-                      <span class="clip-glyph" aria-hidden="true">
-                        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
-                          <circle cx="8" cy="8" r="5.5" />
-                          <ellipse cx="8" cy="8" rx="2.5" ry="5.5" />
-                          <path d="M2.5 8h11" />
-                        </svg>
-                      </span>
-                    } @else if (clip.displayKind === 'code') {
-                      <span class="clip-glyph" aria-hidden="true">
-                        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                          <path d="m4 5.5 3 2.5-3 2.5M8.5 11H12" />
-                        </svg>
-                      </span>
-                    }
-                    <span class="clip-body">
+                        </span>
+                      } @else {
+                        <span class="clip-glyph" aria-hidden="true">
+                          <yank-icon [name]="glyphFor(clip)" />
+                        </span>
+                      }
                       <span class="clip-title" [class.mono]="clip.displayKind === 'color' || clip.displayKind === 'code'">{{ clip.title }}</span>
-                      <span class="clip-sub">{{ rowMeta(clip) }}</span>
-                    </span>
-                    <span class="clip-meta">{{ rowMeta(clip) }}</span>
-                    <svg class="clip-chevron" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <path d="m6 4 4 4-4 4" />
-                    </svg>
-                  </button>
-                }
-                @if (recentClips().length > 0) {
-                  <div class="group-sep" aria-hidden="true"></div>
-                }
-              }
-
-              @if (recentClips().length > 0) {
-                <p class="section-label">Recent</p>
-                @for (clip of recentClips(); track clip.id) {
-                  <button
-                    type="button"
-                    class="clip-row"
-                    role="option"
-                    [attr.data-clip-id]="clip.id"
-                    [attr.tabindex]="selectedClip()?.id === clip.id ? 0 : -1"
-                    [class.selected]="selectedClip()?.id === clip.id"
-                    [attr.aria-selected]="selectedClip()?.id === clip.id"
-                    (click)="selectClip(clip, true)">
-                    @if (clip.displayKind === 'image') {
-                      <span class="clip-thumb" aria-hidden="true">
-                        @if (imageFor(clip.id); as thumb) {
-                          <img [src]="thumb.blobUrl" alt="" />
-                        } @else {
-                          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="var(--secondary)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                            <rect x="2" y="3" width="12" height="10" rx="1.5" />
-                            <circle cx="6" cy="6.5" r="1" />
-                            <path d="m3.5 11.5 3-3 2 2 2-2 2 3" />
-                          </svg>
-                        }
-                      </span>
-                    } @else if (clip.displayKind === 'color' && clip.swatchColor) {
-                      <svg class="clip-swatch" width="22" height="22" viewBox="0 0 22 22" aria-hidden="true">
-                        <rect width="22" height="22" [attr.fill]="clip.swatchColor" />
-                      </svg>
-                    } @else if (clip.displayKind === 'link') {
-                      <span class="clip-glyph" aria-hidden="true">
-                        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
-                          <circle cx="8" cy="8" r="5.5" />
-                          <ellipse cx="8" cy="8" rx="2.5" ry="5.5" />
-                          <path d="M2.5 8h11" />
-                        </svg>
-                      </span>
-                    } @else if (clip.displayKind === 'code') {
-                      <span class="clip-glyph" aria-hidden="true">
-                        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                          <path d="m4 5.5 3 2.5-3 2.5M8.5 11H12" />
-                        </svg>
-                      </span>
-                    }
-                    <span class="clip-body">
-                      <span class="clip-title" [class.mono]="clip.displayKind === 'color' || clip.displayKind === 'code'">{{ clip.title }}</span>
-                      <span class="clip-sub">{{ rowMeta(clip) }}</span>
-                    </span>
-                    <span class="clip-meta">{{ rowMeta(clip) }}</span>
-                    <svg class="clip-chevron" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <path d="m6 4 4 4-4 4" />
-                    </svg>
-                  </button>
+                      <span class="clip-meta">{{ rowMeta(clip) }}</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="clip-more"
+                      [attr.aria-label]="'More for ' + clip.title"
+                      (click)="openRowActions(clip)">
+                      <yank-icon name="more" />
+                    </button>
+                  </div>
                 }
               }
 
@@ -278,7 +225,7 @@ interface SavedClipNotice {
                     <p class="empty-list-title">No clips matching “{{ query().trim() }}”</p>
                   } @else {
                     <p class="empty-list-title">No clips yet</p>
-                    <p class="empty-note">Copy on a connected device or choose New clip.</p>
+                    <p class="empty-note">Copy on a connected device, or paste here to add one.</p>
                   }
                 </div>
               }
@@ -289,16 +236,20 @@ interface SavedClipNotice {
         <main class="preview-pane" aria-label="Selected clip">
           @if (selectedClip(); as clip) {
             <div class="preview-head">
-              <div class="preview-title-block">
-                <h2 #previewHeading tabindex="-1">{{ clip.title }}</h2>
-                <p class="preview-source">{{ previewSubtitle(clip) }}</p>
-              </div>
+              <p class="preview-source">{{ previewSubtitle(clip) }}</p>
+              <h2 #previewHeading tabindex="-1">{{ clip.title }}</h2>
               <div class="actions">
                 <button type="button" class="btn primary" (click)="copySelected()">
+                  <yank-icon name="copy" />
                   {{ copiedClipId() === clip.id ? 'Copied' : 'Copy' }}
                 </button>
+                @if (clip.type === 'text') {
+                  <button type="button" class="btn" [disabled]="savedClipIds().has(clip.id) || savingClipId() === clip.id" (click)="saveSelected()">
+                    {{ savedClipIds().has(clip.id) ? 'Saved' : 'Save' }}
+                  </button>
+                }
                 <button type="button" class="btn" (click)="openShareModal()">Share link</button>
-                <button type="button" class="btn danger" (click)="deleteSelected()">Delete</button>
+                <button type="button" class="btn ghost" (click)="deleteSelected()">Delete</button>
               </div>
             </div>
 
@@ -388,12 +339,24 @@ interface SavedClipNotice {
               <button type="button" class="btn primary" (click)="copySelected()">
                 {{ copiedClipId() === clip.id ? 'Copied' : 'Copy' }}
               </button>
+              @if (clip.type === 'text') {
+                <button type="button" class="btn" [disabled]="savedClipIds().has(clip.id) || savingClipId() === clip.id" (click)="saveSelected()">
+                  {{ savedClipIds().has(clip.id) ? 'Saved' : 'Save' }}
+                </button>
+              }
               <button type="button" class="btn" (click)="openShareModal()">Share link</button>
-              <button type="button" class="btn danger" (click)="deleteSelected()">Delete</button>
+              <button type="button" class="btn ghost" (click)="deleteSelected()">Delete</button>
             </div>
           }
         </main>
       </div>
+
+      @if (copiedClipId()) {
+        <div class="toast" aria-hidden="true">
+          <yank-icon name="check" />
+          Copied
+        </div>
+      }
 
       @if (shareModalOpen()) {
         <dialog
@@ -533,6 +496,8 @@ export class HistoryComponent implements OnInit, OnDestroy {
   readonly mobilePreviewOpen = signal(false);
   readonly copiedClipId = signal<string | null>(null);
   readonly copyError = signal<string | null>(null);
+  readonly savingClipId = signal<string | null>(null);
+  readonly savedClipIds = signal<ReadonlySet<string>>(new Set());
   readonly fileError = signal<FileErrorState | null>(null);
   readonly discardingInboxId = signal<string | null>(null);
   readonly inboxDiscardError = signal<string | null>(null);
@@ -602,6 +567,29 @@ export class HistoryComponent implements OnInit, OnDestroy {
   readonly pinnedClips = computed(() => this.filteredClips().filter((clip) => clip.isPinned));
   readonly recentClips = computed(() => this.filteredClips().filter((clip) => !clip.isPinned));
   readonly orderedClips = computed<readonly ClipEntry[]>(() => [...this.pinnedClips(), ...this.recentClips()]);
+
+  readonly groups = computed<readonly ClipGroup[]>(() => {
+    const result: ClipGroup[] = [];
+    const pinned = this.pinnedClips();
+    if (pinned.length > 0) {
+      result.push({ key: 'pinned', label: 'Pinned', clips: pinned });
+    }
+    const startOfToday = new Date().setHours(0, 0, 0, 0);
+    const byDay = new Map<number, ClipEntry[]>();
+    for (const clip of this.recentClips()) {
+      const daysAgo = Math.max(0, Math.ceil((startOfToday - clip.timestamp) / MS_PER_DAY));
+      const bucket = byDay.get(daysAgo);
+      if (bucket) {
+        bucket.push(clip);
+      } else {
+        byDay.set(daysAgo, [clip]);
+      }
+    }
+    for (const [daysAgo, clips] of byDay) {
+      result.push({ key: `day-${daysAgo}`, label: dayLabel(clips[0].timestamp, daysAgo), clips });
+    }
+    return result;
+  });
 
   readonly selectedClip = computed<ClipEntry | null>(() => {
     const list = this.orderedClips();
@@ -709,10 +697,6 @@ export class HistoryComponent implements OnInit, OnDestroy {
       return;
     }
 
-    if (event.key === 'n' && !inEditable && !event.metaKey && !event.ctrlKey && !event.altKey) {
-      event.preventDefault();
-      this.openNewClipModal();
-    }
   }
 
   onListKeydown(event: KeyboardEvent): void {
@@ -763,7 +747,7 @@ export class HistoryComponent implements OnInit, OnDestroy {
 
   selectClip(clip: ClipEntry, openMobile: boolean): void {
     this.selectedClipId.set(clip.id);
-    if (openMobile && window.innerWidth < 768) {
+    if (openMobile && window.innerWidth < NARROW_VIEWPORT_PX) {
       this.mobileOriginClipId = clip.id;
       if (!this.mobilePreviewOpen()) {
         window.history.pushState({ yankMobilePreview: true }, '');
@@ -847,13 +831,33 @@ export class HistoryComponent implements OnInit, OnDestroy {
 
   rowMeta(clip: ClipEntry): string {
     const age = formatCompactAge(clip.timestamp);
-    return clip.sourceApp ? `${clip.sourceApp} · ${age}` : age;
+    return clip.deviceName ? `${clip.deviceName} · ${age}` : age;
   }
 
   previewSubtitle(clip: ClipEntry): string {
-    const age = formatCompactAge(clip.timestamp);
-    const when = age === 'now' ? 'just now' : `${age} ago`;
-    return `Copied ${when}`;
+    return `From ${clip.deviceName ?? 'another device'} · ${formatCompactAge(clip.timestamp)}`;
+  }
+
+  glyphFor(clip: ClipEntry): IconName {
+    switch (clip.displayKind) {
+      case 'link':
+        return 'link';
+      case 'code':
+        return 'code';
+      default:
+        return 'text';
+    }
+  }
+
+  activateRow(clip: ClipEntry): void {
+    this.selectClip(clip, false);
+    if (window.innerWidth < NARROW_VIEWPORT_PX) {
+      void this.copySelected();
+    }
+  }
+
+  openRowActions(clip: ClipEntry): void {
+    this.selectClip(clip, true);
   }
 
   kindLabel(clip: ClipEntry): string {
@@ -1007,6 +1011,25 @@ export class HistoryComponent implements OnInit, OnDestroy {
     } catch (err) {
       console.warn('Could not copy the clip.', err);
       this.copyError.set('Could not copy this clip. Try again.');
+    }
+  }
+
+  async saveSelected(): Promise<void> {
+    const clip = this.selectedClip();
+    if (!clip || clip.type !== 'text' || this.savingClipId() !== null) {
+      return;
+    }
+    this.copyError.set(null);
+    this.savingClipId.set(clip.id);
+    try {
+      await this.store.saveClipText(clip);
+      this.savedClipIds.update((ids) => new Set(ids).add(clip.id));
+      this.announcement.set('Saved');
+    } catch (err) {
+      console.warn('Could not save the clip.', err);
+      this.copyError.set('Could not save this clip. Try again.');
+    } finally {
+      this.savingClipId.set(null);
     }
   }
 

@@ -22,8 +22,8 @@ use crate::sync::crypto::{
 };
 use crate::sync::models::{
     AccountMarker, ClipAnnotationClocks, ClipSourceWire, ClipWire, DeviceField, DeviceRecordWire,
-    LiveClipWire, RecordEnvelope, RemoteRecord, ServerInfo, ShareExpiryChoice, SnippetFieldWire,
-    SnippetWire,
+    LiveClipWire, RecordEnvelope, RemoteRecord, SHARE_LINK_DAYS, ServerInfo,
+    SnippetFieldWire, SnippetWire,
 };
 use base64::{
     Engine as _,
@@ -38,6 +38,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const INLINE_TEXT_LIMIT: usize = 50_000;
 const PREVIEW_CHARS: usize = 500;
 const CONFLICT_RETRIES: usize = 3;
+const DEVICE_NAME_MAX_BYTES: usize = 64;
+const SECONDS_PER_DAY: i64 = 24 * 60 * 60;
 const DEVICES_CURSOR_START: &str = "clips/ffffffffffffffffffffffffffffffff";
 
 #[derive(Debug)]
@@ -889,6 +891,11 @@ impl SyncSession {
             }
         }
 
+        let origin = if clip.device_origin.is_empty() {
+            self.device_name.clone()
+        } else {
+            clip.device_origin.clone()
+        };
         let live = LiveClipWire {
             clip_type: if clip.kind == ClipKind::Image {
                 "image".to_string()
@@ -913,11 +920,8 @@ impl SyncSession {
             ai_title: clip.ai_title.clone(),
             ai_enriched_at: clip.ai_enriched_at_ms,
             modified_at: clip.modified_at_ms,
-            device_origin: if clip.device_origin.is_empty() {
-                self.device_name.clone()
-            } else {
-                clip.device_origin.clone()
-            },
+            device_origin: origin.clone(),
+            device_name: Some(origin).filter(|name| !name.is_empty() && name.len() <= DEVICE_NAME_MAX_BYTES),
             annotation_clocks: Some(ClipAnnotationClocks {
                 pinned_at: clip.pinned_at_ms,
                 bookmarked_at: clip.bookmarked_at_ms,
@@ -1605,7 +1609,6 @@ impl SyncSession {
     pub async fn create_share_link(
         &self,
         clip: &ClipItem,
-        choice: ShareExpiryChoice,
         web_client_origin: &str,
     ) -> Result<String, SyncError> {
         let trimmed_client = web_client_origin.trim();
@@ -1645,14 +1648,14 @@ impl SyncSession {
             }
         };
         let sealed = seal_share(&payload)?;
-        let expires_at = now_unix_seconds() as i64 + choice.ttl_seconds();
+        let expires_at = now_unix_seconds() as i64 + SHARE_LINK_DAYS * SECONDS_PER_DAY;
         self.client
             .create_share(
                 &self.keys,
                 &sealed.id_hex,
                 &sealed.ciphertext,
                 expires_at,
-                choice.is_one_view(),
+                true,
             )
             .await?;
         let server_origin = strip_default_port(self.client.base_url());
@@ -1798,7 +1801,10 @@ impl SyncSession {
             original_size_bytes: live.original_size_bytes,
             has_rich_content: live.has_rich_content,
             has_rich_file: live.has_rich_file,
-            device_origin: live.device_origin,
+            device_origin: live
+                .device_name
+                .filter(|name| !name.is_empty())
+                .unwrap_or(live.device_origin),
             remote_files: envelope.files,
             remote_extras: extras,
             remote_position: Some(rec.position),
@@ -2004,6 +2010,7 @@ fn build_inbox_clips(
                 ai_enriched_at: None,
                 modified_at: when_ms,
                 device_origin: String::new(),
+                device_name: None,
                 annotation_clocks: None,
                 source: None,
             };
@@ -2128,6 +2135,7 @@ fn make_inbox_text_clip(
         ai_enriched_at: None,
         modified_at: when_ms,
         device_origin: String::new(),
+        device_name: None,
         annotation_clocks: None,
         source: None,
     };

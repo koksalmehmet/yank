@@ -121,8 +121,8 @@ struct DebugLauncherSimulation {
         return library
     }
 
-    func symbol(for snippet: LauncherSnippet) -> String? {
-        snippets.first { $0.snippet.id == snippet.id && $0.snippet.text == snippet.text }?.symbol
+    func symbol(for item: SavedItem) -> String? {
+        snippets.first { $0.snippet.id == item.id && $0.snippet.text == item.content }?.symbol
     }
 
     func rows(for query: String, scope: LauncherScope) -> [LauncherItem]? {

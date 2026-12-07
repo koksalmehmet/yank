@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import Cocoa
-import Carbon.HIToolbox
 import CloudKit
 
 @MainActor
@@ -23,10 +22,8 @@ final class ClipboardController {
 
     private let dependencies: ClipboardDependencies
     private var clipboardWatcher: ClipboardWatcher?
-    private var clipboardPanel: ClipboardPanelController?
     private var launcherWindowController: LauncherWindowController?
     private var caretLauncherWatcher: CaretLauncherWatcher?
-    private let launcherHotkey = HotkeyRegistry(slot: .launcher)
     private var enrichmentService: ClipEnrichmentService?
     private var historyMemory: HistoryMemory?
     private var cloudSync: CloudKitSyncService?
@@ -61,7 +58,6 @@ final class ClipboardController {
     /// Remove the workspace observer from its own notification centre.
     private var wakeObserverToken: NSObjectProtocol?
     private var periodicRemotePullTask: Task<Void, Never>?
-    private var pasteSequenceCoordinator: PasteSequenceCoordinator?
 
     private static let cloudSyncStartRetryDelays: [Duration] = [.seconds(30), .seconds(120), .seconds(600)]
     /// Periodic pulls cover best-effort silent pushes missed during sleep or throttling.
@@ -96,7 +92,6 @@ final class ClipboardController {
 
     func start() {
         let watcher = ClipboardWatcher(store: store, settings: dependencies.settings.captureSettings)
-        let pasteSequenceCoordinator = makePasteSequenceCoordinator(for: watcher)
         // Resume baselines the pasteboard change count so copies made during a saved pause are skipped.
         if dependencies.settings.capturePaused { watcher.pause() }
         if !DebugSyncSettings.usesFixture { watcher.startWatching() }
@@ -114,42 +109,11 @@ final class ClipboardController {
             }
         )
 
-        // Off by default — clips can hold secrets; see `SettingsManager.spotlightIndexingEnabled`.
-        SpotlightIndexer.setAppLockEnabled(dependencies.settings.appLockEnabled)
-        if dependencies.settings.spotlightIndexingEnabled && !dependencies.settings.appLockEnabled {
-            SpotlightIndexer.index(store.items)
-        }
-        observerTokens.append(
-            NotificationCenter.default.addObserver(forName: .yankLocalStoreDidChange,
-                                                   object: store, queue: .main) { [weak self] _ in
-                Task { @MainActor in
-                    guard let self,
-                          self.dependencies.settings.spotlightIndexingEnabled,
-                          !self.dependencies.settings.appLockEnabled else { return }
-                    SpotlightIndexer.schedule(self.store.items)
-                }
-            }
-        )
-        observerTokens.append(
-            NotificationCenter.default.addObserver(forName: .yankSpotlightIndexingChanged,
-                                                   object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in
-                    guard let self else { return }
-                    if self.dependencies.settings.spotlightIndexingEnabled && !self.dependencies.settings.appLockEnabled {
-                        SpotlightIndexer.index(self.store.items)
-                    } else {
-                        SpotlightIndexer.clear()
-                    }
-                }
-            }
-        )
         observerTokens.append(
             NotificationCenter.default.addObserver(forName: .yankAppLockDidLock,
                                                    object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor in
                     guard let self else { return }
-                    self.pasteSequenceCoordinator?.discard()
-                    self.clipboardPanel?.handleAppLockChanged(locked: true)
                     self.launcherModel?.handleAppLockChanged(locked: true)
                     self.updateTooltip()
                 }
@@ -191,14 +155,6 @@ final class ClipboardController {
             }
         )
 
-        clipboardPanel = ClipboardPanelController(
-            store: store, settings: dependencies.settings, permission: dependencies.axPermission,
-            appStatus: dependencies.appStatus, statusAnchor: dependencies.hub.statusItemAnchorFrame,
-            hub: dependencies.hub,
-            openSettings: { [weak self] in self?.openYankWindow() },
-            startSequence: { [weak pasteSequenceCoordinator] in pasteSequenceCoordinator?.start() },
-            isSequenceActive: { [weak pasteSequenceCoordinator] in pasteSequenceCoordinator?.isActive ?? false }
-        )
         let historyMemory = HistoryMemory()
         historyMemory.start(store: store, settings: dependencies.settings)
         self.historyMemory = historyMemory
@@ -210,20 +166,13 @@ final class ClipboardController {
             onKeepAwakeExpired: { [weak self] in self?.launcherWindowController?.keepAwakeExpired() },
             runYankCommand: { [weak self] command in
                 switch command {
-                case .clipboardHistory: self?.clipboardPanel?.show()
                 case .settings: self?.openYankWindow()
                 default: break
                 }
             },
             historyMemory: historyMemory,
-            showHistoryClip: { [weak self] id in
-                self?.clipboardPanel?.show(tall: true, focus: id)
-            }
+            showHistoryClip: { [weak self] id in self?.openPanel(focusing: id) }
         )
-        launcher.visibleSelectedClips = { [weak self] in
-            guard let panel = self?.clipboardPanel, panel.window?.isVisible == true else { return [] }
-            return panel.model.selectedClips
-        }
         launcherModel = launcher
         let launcherWindow = LauncherWindowController(
             store: store, model: launcher, hub: dependencies.hub
@@ -262,10 +211,7 @@ final class ClipboardController {
         if !DebugSyncSettings.usesFixture {
             caretLauncherWatcher = CaretLauncherWatcher(
                 settings: dependencies.settings, permission: dependencies.axPermission, store: store,
-                library: { [weak launcher] in launcher?.library ?? LauncherLibrary() },
-                showClipboard: { [weak self] (caret: ClipboardCaretSession, app: NSRunningApplication) in
-                    self?.clipboardPanel?.show(caret: caret, from: app)
-                }
+                library: { [weak launcher] in launcher?.library ?? LauncherLibrary() }
             )
         }
 
@@ -291,14 +237,12 @@ final class ClipboardController {
                                                    object: nil, queue: .main) { [weak self] notification in
                 guard let id = notification.object as? YankTool.ID else { return }
                 MainActor.assumeIsolated {
-                    if id == .launcher { self?.registerLauncherHotkey() }
                     if id == .clipboard { self?.applyCapturePause() }
                 }
             }
         )
 
         registerHotkey()
-        registerLauncherHotkey()
         observerTokens.append(
             NotificationCenter.default.addObserver(
                 forName: .yankHotkeyChanged,
@@ -308,16 +252,8 @@ final class ClipboardController {
                 Task { @MainActor in
                     guard let self else { return }
                     self.registerHotkey()
-                    if !self.launcherHotkey.isRegistered() { self.registerLauncherHotkey() }
                     self.updateTooltip()
                 }
-            }
-        )
-        observerTokens.append(
-            NotificationCenter.default.addObserver(
-                forName: .yankLauncherHotkeyChanged, object: nil, queue: .main
-            ) { [weak self] _ in
-                Task { @MainActor in self?.registerLauncherHotkey() }
             }
         )
 
@@ -331,31 +267,12 @@ final class ClipboardController {
         #endif
     }
 
-    private func makePasteSequenceCoordinator(for watcher: ClipboardWatcher) -> PasteSequenceCoordinator {
-        let coordinator = PasteSequenceCoordinator(
-            dependencies: dependencies,
-            watcher: watcher,
-            onActivityChanged: { [weak self] in self?.updateTooltip() }
-        )
-        pasteSequenceCoordinator = coordinator
-        watcher.onEligibleTextCopy = { [weak coordinator] generation, text, capturedAt in
-            coordinator?.record(
-                pasteboardGeneration: generation,
-                text: text,
-                capturedAt: capturedAt
-            )
-        }
-        return coordinator
-    }
-
     func stop() {
         serverRestoreTask?.cancel()
         serverSync?.stop()
         dependencies.appStatus.serverSync = nil
         dependencies.appStatus.changeSyncRoute = nil
         tearDownCloudSync()
-        pasteSequenceCoordinator?.stop()
-        pasteSequenceCoordinator = nil
         observerTokens.forEach { NotificationCenter.default.removeObserver($0) }
         observerTokens.removeAll()
         clipboardWatcher?.stopWatching()
@@ -363,7 +280,6 @@ final class ClipboardController {
         PasteController.cancelPendingPaste()
         store.discardExpiringClips(among: Set(store.expiringClips.map(\.item.id)))
         dependencies.hotkeys.unregister()
-        launcherHotkey.unregister()
         caretLauncherWatcher?.stop()
         caretLauncherWatcher = nil
         dependencies.appStatus.mcpServer?.stop()
@@ -374,8 +290,6 @@ final class ClipboardController {
         dependencies.hub.dismissShelf()
         // Visual reset only: quitting and the update relaunch keep the saved pause.
         dependencies.hub.showCapturePaused(false)
-        clipboardPanel?.close()
-        clipboardPanel = nil
         enrichmentService?.stop()
         enrichmentService = nil
     }
@@ -525,7 +439,7 @@ final class ClipboardController {
             await serverSync.restore()
             guard !Task.isCancelled, self?.dependencies.settings.syncRoute == .yourServer else { return }
             if serverSync.recoveryKey != nil || serverSync.keyChange != nil {
-                self?.openYankWindow(.sync)
+                self?.openYankWindow(.devices)
             }
             self?.serverRestoreTask = nil
         }
@@ -558,76 +472,35 @@ final class ClipboardController {
         return true
     }
 
-    func installSetupShortcuts(launcher: ShortcutCandidate?, clipboard: ShortcutCandidate) -> Bool {
-        let spotlight = SpotlightShortcut.current()
-        guard clipboard != spotlight else { return false }
+    func installSetupShortcut(_ shortcut: ShortcutCandidate) -> Bool {
+        guard shortcut != SpotlightShortcut.current() else { return false }
         dependencies.hotkeys.unregister()
-        launcherHotkey.unregister()
-        guard bindClipboardShortcut(clipboard) else {
+        guard bindShortcut(shortcut) else {
             registerHotkey()
-            registerLauncherHotkey()
             return false
         }
         dependencies.appStatus.hotkeyRegistrationFailed = false
-        if let launcher, launcher != clipboard {
-            dependencies.appStatus.launcherHotkeyRegistrationFailed = !bindLauncherShortcut(launcher)
-        } else {
-            dependencies.appStatus.launcherHotkeyRegistrationFailed = false
-        }
         updateHubShortcutAttention()
         return true
     }
 
     private func registerHotkey() {
         defer { updateHubShortcutAttention() }
-        let settings = dependencies.settings
-        let shortcut = settings.clipboardShortcut
-        if settings.launcherShortcut == shortcut {
-            launcherHotkey.unregister()
-        }
-        let registered = bindClipboardShortcut(shortcut)
+        let registered = bindShortcut(dependencies.settings.openShortcut)
         dependencies.appStatus.hotkeyRegistrationFailed = !registered
         if !registered {
             Log.hotkey.warning("Global hotkey registration failed — conflicting app or permission denied.")
-            pasteSequenceCoordinator?.hotkeyRegistrationDidFail()
         }
     }
 
-    private func bindClipboardShortcut(_ shortcut: ShortcutCandidate) -> Bool {
+    private func bindShortcut(_ shortcut: ShortcutCandidate) -> Bool {
         if shortcut == SpotlightShortcut.current() {
             dependencies.hotkeys.unregister()
             return false
         }
-        return dependencies.hotkeys.register(keyCode: shortcut.keyCode, modifiers: shortcut.modifiers) { [weak self] in
+        return dependencies.hotkeys.register(keyCode: shortcut.keyCode, modifiers: shortcut.modifiers) { [weak self] time in
             guard let self, !recordRegisteredShortcut(shortcut) else { return }
-            handleGlobalShortcut()
-        }
-    }
-
-    private func registerLauncherHotkey() {
-        defer { updateHubShortcutAttention() }
-        let settings = dependencies.settings
-        guard settings.isToolEnabled(.launcher), let shortcut = settings.launcherShortcut else {
-            launcherHotkey.unregister()
-            dependencies.appStatus.launcherHotkeyRegistrationFailed = false
-            return
-        }
-        guard shortcut != settings.clipboardShortcut else {
-            launcherHotkey.unregister()
-            dependencies.appStatus.launcherHotkeyRegistrationFailed = true
-            return
-        }
-        dependencies.appStatus.launcherHotkeyRegistrationFailed = !bindLauncherShortcut(shortcut)
-    }
-
-    private func bindLauncherShortcut(_ shortcut: ShortcutCandidate) -> Bool {
-        if shortcut == SpotlightShortcut.current() {
-            launcherHotkey.unregister()
-            return false
-        }
-        return launcherHotkey.register(keyCode: shortcut.keyCode, modifiers: shortcut.modifiers) { [weak self] time in
-            guard let self, !recordRegisteredShortcut(shortcut) else { return }
-            launcherWindowController?.handleGlobalShortcut(at: time)
+            handleGlobalShortcut(at: time)
         }
     }
 
@@ -830,33 +703,21 @@ final class ClipboardController {
         }
     }
 
-    private func handleGlobalShortcut() {
+    private func handleGlobalShortcut(at time: TimeInterval) {
         AppLockController.shared.checkIdleExpiry()
-        if AppLockController.shared.isLocked {
-            pasteSequenceCoordinator?.discard()
-            clipboardPanel?.clipboardShortcut(canCycle: false)
-            return
-        }
-        if pasteSequenceCoordinator?.handleShortcut() == true { return }
-        let settings = dependencies.settings
-        let chord = settings.hotkeyKeyCode == UInt16(kVK_ANSI_V)
-            && settings.hotkeyModifiers == HotkeyModifiers(shift: true, command: true)
-        let held = NSEvent.modifierFlags.isSuperset(of: [.command, .shift])
-        clipboardPanel?.clipboardShortcut(canCycle: chord && held)
+        launcherWindowController?.handleGlobalShortcut(at: time)
     }
 
-    func showHistoryWindow(focusing clipID: UUID? = nil) {
-        clipboardPanel?.show(tall: true, focus: clipID)
+    func openPanel(focusing clipID: UUID? = nil) {
+        launcherWindowController?.showWindow(nil)
+        if let clipID { launcherModel?.select(clip: clipID) }
     }
 
     private func updateTooltip() {
-        let settings = dependencies.settings
-        let shortcut = settings.clipboardShortcut.displayString
-        let isSequenceActive = pasteSequenceCoordinator?.isActive == true
         dependencies.hub.setTooltip(
-            headline: isSequenceActive ? "Paste next — \(shortcut)" : "Yank",
+            headline: "Yank",
             syncProblem: syncSummary.problemLine,
-            hint: isSequenceActive ? "Click for paste sequence controls" : "Click to open the Yank menu"
+            hint: "Click to open the Yank menu"
         )
     }
 
@@ -873,70 +734,38 @@ final class ClipboardController {
 
     private func makePrimaryPanel() -> HubPrimaryPanel {
         let settings = dependencies.settings
-        let openLauncher: @MainActor (NSRunningApplication?) -> Void = { [weak self] (app: NSRunningApplication?) in
-            self?.launcherWindowController?.showWindow(nil, targeting: app)
-        }
         let status = dependencies.appStatus
-        let shortcut = status.hotkeyRegistrationFailed ? LauncherSetting.shortcut : .launcher
         let fixShortcut: @MainActor () -> Void = { [weak self] in
-            self?.openYankWindow(.general, setting: shortcut.rawValue)
+            self?.openYankWindow(.general, setting: LauncherSetting.launcher.rawValue)
         }
         let allowSleep: @MainActor () -> Void = { [weak self] in self?.launcherWindowController?.allowSleepFromMenu() }
-        AppLockController.shared.checkIdleExpiry()
-        let isLocked = AppLockController.shared.isLocked
         return HubPrimaryPanel(
             isPaused: clipboardWatcher?.isPaused ?? false,
-            ignoreNextCopyArmed: clipboardWatcher?.ignoreNextChange ?? false,
-            isPasteSequenceActive: !isLocked && (pasteSequenceCoordinator?.isActive ?? false),
-            canRepeatPasteSequence: !isLocked && (pasteSequenceCoordinator?.canRepeatPrevious ?? false),
             sync: syncSummary,
-            launcherShortcut: settings.launcherShortcut,
-            clipboardShortcut: settings.clipboardShortcut,
-            onOpenHistory: { [weak self] (app: NSRunningApplication?) in
-                self?.clipboardPanel?.show(tall: true, statusItem: true, from: app)
-            },
-            onOpenLauncher: settings.isToolEnabled(.launcher) ? openLauncher : nil,
-            onTogglePasteSequence: { [weak self] in
-                AppLockController.shared.checkIdleExpiry()
-                guard !AppLockController.shared.isLocked else {
-                    self?.pasteSequenceCoordinator?.discard()
-                    self?.clipboardPanel?.show(tall: false, statusItem: true)
-                    return
-                }
-                self?.pasteSequenceCoordinator?.toggle()
-            },
-            onRepeatPasteSequence: { [weak self] (previousApp: NSRunningApplication?) in
-                AppLockController.shared.checkIdleExpiry()
-                guard !AppLockController.shared.isLocked else {
-                    self?.pasteSequenceCoordinator?.discard()
-                    self?.clipboardPanel?.show(tall: false, statusItem: true, from: previousApp)
-                    return
-                }
-                self?.pasteSequenceCoordinator?.repeatPrevious(previousApp: previousApp)
+            openShortcut: settings.openShortcut,
+            onOpen: { [weak self] (app: NSRunningApplication?) in
+                self?.launcherWindowController?.showWindow(nil, targeting: app)
             },
             onTogglePause: { [weak self] in
                 guard let self else { return }
                 dependencies.settings.setCapturePaused(!dependencies.settings.capturePaused)
             },
-            onIgnoreNextCopy: { [weak self] in self?.clipboardWatcher?.ignoreNextCopy() },
-            onFixShortcut: status.hotkeyRegistrationFailed || status.launcherHotkeyRegistrationFailed ? fixShortcut : nil,
+            onFixShortcut: status.hotkeyRegistrationFailed ? fixShortcut : nil,
             onSettings: { [weak self] in self?.openYankWindow() },
             onSyncNow: { [weak self] in self?.syncNow() },
-            onSyncOpenSettings: { [weak self] in self?.openYankWindow(.sync) },
             onAllowSleep: launcherModel?.isKeepingAwake == true ? allowSleep : nil
         )
     }
 
     private func updateHubShortcutAttention() {
         let status = dependencies.appStatus
-        dependencies.hub.showShortcutProblem(status.hotkeyRegistrationFailed || status.launcherHotkeyRegistrationFailed)
+        dependencies.hub.showShortcutProblem(status.hotkeyRegistrationFailed)
     }
 
     private func applyCapturePause() {
         let paused = dependencies.settings.capturePaused
         if let watcher = clipboardWatcher {
             if paused {
-                if pasteSequenceCoordinator?.isActive == true { pasteSequenceCoordinator?.cancel() }
                 watcher.pause()
             } else {
                 watcher.resume()
@@ -966,7 +795,6 @@ final class ClipboardController {
     }
 
     private func confirmClearHistory() {
-        pasteSequenceCoordinator?.discard()
         if dependencies.settings.syncEnabled {
             CloudKitSyncService.requestHistoryClear(containerIdentifier: Self.cloudContainerID)
         }

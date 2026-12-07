@@ -44,6 +44,8 @@ public final class ServerSyncSession {
             "Sync with your server was interrupted."
         case .http(.frozen):
             "Paused while another device changes the key"
+        case .http(.deviceNotApproved):
+            YankSyncPresentation.deviceNotApproved
         default:
             "Sync with your server failed. Try again."
         }

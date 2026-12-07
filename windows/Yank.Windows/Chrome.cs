@@ -10,8 +10,7 @@ namespace Yank.Windows;
 
 internal enum WindowRole
 {
-    Launcher,
-    Clipboard,
+    Panel,
     Menu,
     Hud,
     Toast,
@@ -33,7 +32,7 @@ internal static class Chrome
         presenter.IsResizable = switcher;
         presenter.IsMaximizable = switcher;
         presenter.IsMinimizable = switcher;
-        presenter.IsAlwaysOnTop = role is WindowRole.Launcher or WindowRole.Clipboard or WindowRole.Menu or WindowRole.Hud or WindowRole.Toast or WindowRole.Picker;
+        presenter.IsAlwaysOnTop = role is WindowRole.Panel or WindowRole.Menu or WindowRole.Hud or WindowRole.Toast or WindowRole.Picker;
         window.AppWindow.SetPresenter(presenter);
         if (switcher)
         {

@@ -7,18 +7,11 @@ import Carbon.HIToolbox
 @preconcurrency import CoreGraphics
 
 @MainActor
-struct ClipboardCaretSession {
-    let anchor: NSRect?
-    let library: LauncherLibrary
-    let makeDispatchGuard: () -> PasteController.DispatchGuard
-    let accept: (ClipboardPanelRow, Bool, (@MainActor () -> Void)?) -> Void
-}
-
-@MainActor
 final class CaretLauncherWatcher {
     static let preferenceChanged = Notification.Name("yankCaretLauncherPreferenceChanged")
     private static let textSettleLimit: Duration = .milliseconds(125)
-    private static let triggerRetryInterval: Duration = .milliseconds(15)
+    private static let textRetryInterval: Duration = .milliseconds(15)
+    private static let longestKeyword = 40
     private static let focusSettleDelay: Duration = .milliseconds(40)
     private static let permissionCheckInterval: Duration = .milliseconds(250)
     private static let timeoutRetryDelay: Duration = .milliseconds(100)
@@ -39,7 +32,6 @@ final class CaretLauncherWatcher {
     private let permission: AccessibilityPermission
     private let store: ClipboardStore
     private let library: () -> LauncherLibrary
-    private let showClipboard: (ClipboardCaretSession, NSRunningApplication) -> Void
     private var observers: [NSObjectProtocol] = []
     private var workspaceObservers: [NSObjectProtocol] = []
     private var keyboardObserver: NSObjectProtocol?
@@ -61,20 +53,18 @@ final class CaretLauncherWatcher {
     private var keyboardTask: Task<Void, Never>?
     private var focusTask: Task<Void, Never>?
     private var commitTask: Task<Void, Never>?
-    private var presentationTask: Task<Void, Never>?
+    private var typed: String?
     private var session = 0
     private var mouseButtons: Set<Int64> = []
     private var shortcutHeld = false
     private var interveningKey = false
 
     init(settings: SettingsManager, permission: AccessibilityPermission, store: ClipboardStore,
-         library: @escaping () -> LauncherLibrary,
-         showClipboard: @escaping (ClipboardCaretSession, NSRunningApplication) -> Void) {
+         library: @escaping () -> LauncherLibrary) {
         self.settings = settings
         self.permission = permission
         self.store = store
         self.library = library
-        self.showClipboard = showClipboard
         let center = NotificationCenter.default
         observers = [(Self.preferenceChanged, settings as AnyObject),
                      (AccessibilityPermission.trustDidChange, permission as AnyObject)].map { name, sender in
@@ -163,8 +153,6 @@ final class CaretLauncherWatcher {
         monitorTask = nil
         keyboardTask?.cancel()
         keyboardTask = nil
-        presentationTask?.cancel()
-        presentationTask = nil
         focusTask?.cancel()
         focusTask = nil
         focusConfirmed = false
@@ -409,13 +397,60 @@ final class CaretLauncherWatcher {
             return false
         }
         if canMoveFocus { invalidateFocus(after: Self.focusSettleDelay) }
-        if case let .text(text) = translated, text == String(CaretLauncherInput.trigger),
-           !composing, event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
-            queuePresentation(for: target)
-        } else if presentationTask != nil {
-            endSession()
-        }
+        track(translated, code: code, target: target, composing: composing,
+              isRepeat: event.getIntegerValueField(.keyboardEventAutorepeat) != 0)
         return false
+    }
+
+    /// Follows what is typed after the trigger. A keyword that matches a text Saved item is pasted over the typed
+    /// letters as soon as nothing longer could still match. When a longer keyword starts with it, the match waits
+    /// for a space, tab, return or punctuation mark, and that mark stays after the pasted text.
+    private func track(
+        _ key: CaretLauncherKeyboardLayout.Key, code: Int, target: CaretLauncherTarget, composing: Bool, isRepeat: Bool
+    ) {
+        if case let .text(text) = key, text == String(CaretLauncherInput.trigger) {
+            typed = composing || isRepeat ? nil : text
+            return
+        }
+        guard let current = typed else { return }
+        if code == kVK_Delete, current.count > 1 {
+            typed = String(current.dropLast())
+            return
+        }
+        let character: String? = if case let .text(text) = key, !text.contains(where: \.isWhitespace) { text } else { nil }
+        let saved = library()
+        if let character, current.count < Self.longestKeyword {
+            let next = current + character
+            if saved.hasKeyword(startingWith: next) {
+                typed = next
+                if let item = saved.expandableSavedItem(typed: next) {
+                    scheduleAcceptance(item, target: target, typed: next, delimiter: "")
+                }
+                return
+            }
+        }
+        if let delimiter = Self.delimiter(key, code: code), let item = saved.savedItem(spelled: current) {
+            scheduleAcceptance(item, target: target, typed: current, delimiter: delimiter)
+            return
+        }
+        guard let character, current.count < Self.longestKeyword else {
+            endSession()
+            return
+        }
+        typed = current + character
+    }
+
+    /// The text a key leaves in the field when it ends a keyword: a space, tab, return or punctuation mark.
+    private static func delimiter(_ key: CaretLauncherKeyboardLayout.Key, code: Int) -> String? {
+        switch code {
+        case kVK_Return, kVK_ANSI_KeypadEnter: return "\n"
+        case kVK_Tab: return "\t"
+        default: break
+        }
+        guard case let .text(text) = key, text.count == 1 else { return nil }
+        let isSpace = text == " "
+        let isPunctuation = text.unicodeScalars.allSatisfy { CharacterSet.punctuationCharacters.contains($0) }
+        return isSpace || isPunctuation ? text : nil
     }
 
     private func disableAfterTimeouts() {
@@ -438,78 +473,10 @@ final class CaretLauncherWatcher {
     private func endSession() {
         commitTask?.cancel()
         commitTask = nil
-        presentationTask?.cancel()
-        presentationTask = nil
+        typed = nil
         interveningKey = false
         deadKeyPending = false
         session &+= 1
-    }
-
-    private func queuePresentation(for target: CaretLauncherTarget) {
-        presentationTask?.cancel()
-        presentationTask = Task { @MainActor [weak self] in
-            let deadline = ContinuousClock.now + Self.textSettleLimit
-            let trigger = String(CaretLauncherInput.trigger)
-            while !Task.isCancelled {
-                guard let self else { return }
-                guard isCurrent(target) else {
-                    presentationTask = nil
-                    return
-                }
-                if let range = target.verifiedRange(for: trigger, startingAt: nil),
-                   let application = NSWorkspace.shared.frontmostApplication {
-                    presentationTask = nil
-                    guard target.permitsTrigger(at: range.location) else { return }
-                    present(target, trigger: trigger, range: range, application: application)
-                    return
-                }
-                if ContinuousClock.now >= deadline {
-                    presentationTask = nil
-                    return
-                }
-                do { try await Task.sleep(for: Self.triggerRetryInterval) }
-                catch is CancellationError { return }
-                catch {
-                    Log.hotkey.error("Could not wait for the caret trigger: \(error.localizedDescription)")
-                    presentationTask = nil
-                    return
-                }
-            }
-        }
-    }
-
-    private func present(_ target: CaretLauncherTarget, trigger: String, range: NSRange,
-                         application: NSRunningApplication) {
-        let makeDispatchGuard: () -> PasteController.DispatchGuard = { [weak self] in
-            let inputCounts = PasteController.caretInputCounts()
-            return { [weak self] (run: (CGKeyCode?) -> Bool) -> Bool in
-                guard let self, isPasteTarget(target), let pasteKey = keyboard?.pasteKey,
-                      PasteController.caretInputCounts() == inputCounts,
-                      target.verifiedRange(for: trigger, startingAt: range.location) == range,
-                      target.permitsTrigger(at: range.location),
-                      target.select(range) else {
-                    self?.showNotice("The insertion point changed.")
-                    return false
-                }
-                if target.hasSelection(range, containing: trigger), run(pasteKey) { return true }
-                if isPasteTarget(target), target.hasSelection(range, containing: trigger),
-                   !target.select(NSRange(location: NSMaxRange(range), length: 0)) {
-                    Log.paste.error("Could not restore the insertion point after a failed paste.")
-                }
-                showNotice("Could not paste at the insertion point.")
-                return false
-            }
-        }
-        let accept: (ClipboardPanelRow, Bool, (@MainActor () -> Void)?) -> Void = { [weak self] row, copy, onCopied in
-            self?.scheduleAcceptance(row, action: copy ? .copy : .paste, target: target,
-                                     start: range.location, typed: trigger, onCopied: onCopied)
-        }
-        showClipboard(.init(anchor: target.anchor(for: range), library: library(), makeDispatchGuard: makeDispatchGuard, accept: accept),
-                      application)
-    }
-
-    private func isCurrent(_ target: CaretLauncherTarget) -> Bool {
-        focusConfirmed && eligiblePID() == target.pid && isPasteTarget(target)
     }
 
     private func isPasteTarget(_ target: CaretLauncherTarget) -> Bool {
@@ -520,48 +487,49 @@ final class CaretLauncherWatcher {
         return target.isEligibleFocus
     }
 
-    private func scheduleAcceptance(
-        _ payload: ClipboardPanelRow, action: LauncherCommand.Action, target: CaretLauncherTarget, start: Int,
-        typed: String, onCopied: (@MainActor () -> Void)?
-    ) {
+    private func scheduleAcceptance(_ item: SavedItem, target: CaretLauncherTarget, typed: String, delimiter: String) {
         endSession()
         let session = self.session
         let inputCounts = PasteController.caretInputCounts()
         commitTask = Task(priority: .userInitiated) { @MainActor [weak self] in
             guard let self, self.session == session else { return }
             defer { if self.session == session { self.commitTask = nil } }
-            await self.accept(payload, action: action, target: target, start: start, typed: typed,
-                              session: session, inputCounts: inputCounts, onCopied: onCopied)
+            await self.accept(item, target: target, typed: typed, delimiter: delimiter, session: session,
+                              inputCounts: inputCounts)
         }
     }
 
+    private func settledRange(of typed: String, in target: CaretLauncherTarget) async -> NSRange? {
+        let deadline = ContinuousClock.now + Self.textSettleLimit
+        while !Task.isCancelled {
+            if let range = target.verifiedRange(for: typed, startingAt: nil) { return range }
+            guard ContinuousClock.now < deadline else { return nil }
+            do { try await Task.sleep(for: Self.textRetryInterval) } catch { return nil }
+        }
+        return nil
+    }
+
     private func accept(
-        _ payload: ClipboardPanelRow, action: LauncherCommand.Action, target: CaretLauncherTarget,
-        start: Int, typed: String, session: Int, inputCounts: [UInt32], onCopied: (@MainActor () -> Void)?
+        _ item: SavedItem, target: CaretLauncherTarget, typed typedKeyword: String, delimiter: String, session: Int,
+        inputCounts: [UInt32]
     ) async {
+        let typed = typedKeyword + delimiter
         func inputIsUnchanged() -> Bool {
             !Task.isCancelled && self.session == session && !interveningKey && PasteController.caretInputCounts() == inputCounts
         }
         guard inputIsUnchanged() else { return }
         let pasteboard = NSPasteboard.general
         let intent = PasteController.deferredWriteCoordinator.begin(for: pasteboard)
-        guard let expansion = await expand(payload), !expansion.text.isEmpty, inputIsUnchanged(),
-              isPasteTarget(target), let range = target.verifiedRange(for: typed, startingAt: start),
-              target.permitsTrigger(at: start) else { return }
-        if action == .copy {
-            guard PasteController.deferredWriteCoordinator.claim(intent, for: pasteboard) else { return }
-            if PasteController.copyTextToClipboard(expansion.text, pasteboard: pasteboard) != nil {
-                onCopied?()
-            } else {
-                Log.paste.error("Could not copy the caret launcher result")
-                showNotice("Could not copy the result.")
-            }
-            return
-        }
-        let caretAfterInsertion = NSRange(location: range.location + expansion.text.utf16.count, length: 0)
+        guard let expansion = await LauncherManagedAction.expand(item.content, store: store, settings: settings),
+              !expansion.text.isEmpty, inputIsUnchanged(), isPasteTarget(target),
+              let range = await settledRange(of: typed, in: target), inputIsUnchanged(),
+              target.permitsTrigger(at: range.location) else { return }
+        let pasted = expansion.text + delimiter
+        let caretOffset = expansion.caretOffset > 0 ? expansion.caretOffset + delimiter.utf16.count : 0
+        let caretAfterInsertion = NSRange(location: range.location + pasted.utf16.count, length: 0)
         guard CGPreflightPostEventAccess(), let pasteKey = keyboard?.pasteKey,
               let dispatch = PasteController.preparePaste(
-                caretOffset: expansion.caretOffset, targetPID: target.pid, pasteKey: pasteKey,
+                caretOffset: caretOffset, targetPID: target.pid, pasteKey: pasteKey,
                 canMoveCaret: { [weak self] in
                     self?.isPasteTarget(target) == true && target.hasSelection(caretAfterInsertion)
                 }
@@ -569,7 +537,7 @@ final class CaretLauncherWatcher {
             Log.paste.error("Could not prepare the caret launcher paste")
             return
         }
-        guard let write = PasteController.prepareTemporaryTextWrite(expansion.text, to: pasteboard) else {
+        guard let write = PasteController.prepareTemporaryTextWrite(pasted, to: pasteboard) else {
             Log.paste.error("Could not preserve the clipboard for the caret launcher paste")
             showNotice("Could not preserve the clipboard.")
             return
@@ -600,18 +568,6 @@ final class CaretLauncherWatcher {
         guard dispatched else {
             PasteController.restoreTemporaryText(receipt, on: pasteboard)
             return
-        }
-        onCopied?()
-    }
-
-    private func expand(_ payload: ClipboardPanelRow) async -> LauncherSnippetTemplate.Expansion? {
-        switch payload {
-        case let .snippet(snippet):
-            return await LauncherManagedAction.expand(snippet, store: store, settings: settings)
-        case .clip:
-            return nil
-        case let .value(value):
-            return .init(text: value.title, caretOffset: 0)
         }
     }
 
@@ -720,5 +676,35 @@ private struct CaretLauncherKeyboardLayout {
     func key(code: Int, flags: CGEventFlags) -> Key {
         guard (0..<Self.virtualKeyCount).contains(code) else { return .other }
         return keys[flags.intersection(Self.modifierMask).rawValue]?[code] ?? .other
+    }
+}
+
+private extension LauncherLibrary {
+    /// Every text Saved item with its keyword spelled as it is typed: with the trigger, in lower case.
+    var spelledTextKeywords: [(item: SavedItem, keyword: String)] {
+        let trigger = String(CaretLauncherInput.trigger)
+        return savedItems.compactMap { item in
+            guard item.kind == .text, let keyword = item.keyword else { return nil }
+            return (item, (keyword.hasPrefix(trigger) ? keyword : trigger + keyword).lowercased())
+        }
+    }
+
+    /// The text Saved item whose keyword is exactly what was typed.
+    func savedItem(spelled typed: String) -> SavedItem? {
+        let wanted = typed.lowercased()
+        return spelledTextKeywords.first { $0.keyword == wanted }?.item
+    }
+
+    func hasKeyword(startingWith typed: String) -> Bool {
+        let wanted = typed.lowercased()
+        return spelledTextKeywords.contains { $0.keyword.hasPrefix(wanted) }
+    }
+
+    /// The exact match, when no other keyword continues it.
+    func expandableSavedItem(typed: String) -> SavedItem? {
+        let wanted = typed.lowercased()
+        guard let item = savedItem(spelled: typed),
+              !spelledTextKeywords.contains(where: { $0.keyword != wanted && $0.keyword.hasPrefix(wanted) }) else { return nil }
+        return item
     }
 }

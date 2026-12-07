@@ -5,53 +5,44 @@ import Foundation
 import Testing
 @testable import YankiOS
 
-/// Adopting another device's history limit trims this device immediately and without asking —
+/// Adopting another device's "Keep clips for" trims this device immediately and without asking —
 /// the confirmation happened on the device that made the choice. That makes the protection
 /// contract the only thing standing between a remote choice and someone's kept clips, so it is
 /// pinned here rather than left to the shared retention unit test.
 @Suite("iOS synced settings bridge")
 @MainActor
 struct IOSSyncedSettingsBridgeTests {
-    @Test("Adopting a smaller limit prunes only unprotected clips")
-    func adoptingASmallerLimitKeepsProtectedClips() throws {
+    @Test("Adopting a shorter window removes only unprotected clips")
+    func adoptingAShorterWindowKeepsProtectedClips() throws {
         let fixture = try makeFixture()
         defer { fixture.cleanUp() }
-        // Start above the tier being adopted so nothing is capped until the adoption itself.
-        fixture.context.defaults.set(
-            HistoryLimit.unlimited.rawValue,
-            forKey: SettingsKeys.historyLimit
-        )
 
-        // The protected three are also the *oldest*, so a cap that ignored protection would
-        // evict exactly them.
-        let pinned = item(text: "pinned", at: 1, isPinned: true)
-        let bookmarked = item(text: "bookmarked", at: 2, isBookmarked: true)
-        let tagged = item(text: "tagged", at: 3, tags: ["keep"])
-        let plain = (0..<102).map { item(text: "plain-\($0)", at: TimeInterval(100 + $0)) }
-        let oldestPlain = try #require(plain.first)
-        let newestPlain = try #require(plain.last)
-        try writeHistory([pinned, bookmarked, tagged] + plain, in: fixture)
+        // The protected three are as old as the stale clip, so a window that ignored protection
+        // would remove exactly them.
+        let now = Date.now.timeIntervalSinceReferenceDate
+        let monthAgo = now - 30 * TimeInterval(SyncedSettings.minutesPerDay) * 60
+        let pinned = item(text: "pinned", at: monthAgo, isPinned: true)
+        let bookmarked = item(text: "bookmarked", at: monthAgo, isBookmarked: true)
+        let tagged = item(text: "tagged", at: monthAgo, tags: ["keep"])
+        let stale = item(text: "stale", at: monthAgo)
+        let fresh = item(text: "fresh", at: now)
+        try writeHistory([pinned, bookmarked, tagged, stale, fresh], in: fixture)
 
         let store = ClipStore(context: fixture.context)
         let settings = IOSSettings(defaults: fixture.context.defaults)
         let bridge = IOSSyncedSettingsBridge(settings: settings, store: store)
-        #expect(store.items.count == 105)
+        #expect(store.items.count == 5)
 
         bridge.applySyncedSettings(
-            SyncedSettings(
-                historyLimit: .essential,
-                updatedAt: Date(timeIntervalSinceReferenceDate: 900)
-            )
+            SyncedSettings(keepFor: .week, updatedAt: Date(timeIntervalSinceReferenceDate: 900))
         )
 
         let keptIDs = Set(store.items.map(\.id))
         #expect(keptIDs.contains(pinned.id))
         #expect(keptIDs.contains(bookmarked.id))
         #expect(keptIDs.contains(tagged.id))
-        // 100 budget: the 3 protected clips plus the newest 97 plain ones.
-        #expect(store.items.count == 100)
-        #expect(keptIDs.contains(newestPlain.id))
-        #expect(!keptIDs.contains(oldestPlain.id))
+        #expect(keptIDs.contains(fresh.id))
+        #expect(!keptIDs.contains(stale.id))
     }
 
     @Test("Adoption keeps the origin device's stamp so the value cannot bounce back")

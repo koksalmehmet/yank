@@ -87,7 +87,7 @@ struct IOSSyncSettingsPage: View {
         }
         if let change = server.keyChange { return .changeKey(change) }
         if dialog.removing { return .removeDevice }
-        if let offer = server.pairingOffer {
+        if let offer = server.pairingOffer, !server.pairingMatchesDigits {
             return .addDevice(address: offer.address.text, code: offer.code,
                               expires: Date(timeIntervalSince1970: Double(offer.expires)), now: nil,
                               approved: server.pairingApproved)
@@ -131,6 +131,9 @@ struct IOSSyncSettingsPage: View {
         }
         .fullScreenCover(isPresented: Binding(get: { flow != nil }, set: { _ in })) {
             IOSSyncFlowHost { flowPage }
+        }
+        .fullScreenCover(isPresented: Binding(get: { server?.pairingMatchesDigits == true }, set: { _ in })) {
+            if let server { IOSAddDeviceHostView(server: server, settings: settings) }
         }
         .fullScreenCover(isPresented: Binding(get: { dialog.scanning }, set: { dialog.scanning = $0 })) {
             IOSPairingScanner(
@@ -942,11 +945,22 @@ struct IOSSyncSettingsPage: View {
         }
     }
 
-    private func applyScannedCode(address scannedAddress: SyncServerAddress, code: String) {
-        address = scannedAddress.text
+    private func applyScannedCode(_ link: IOSScannedLink) {
+        switch link {
+        case .pairing(let scannedAddress, let code):
+            address = scannedAddress.text
+            credential = code
+            clearIssue(for: .pairingCode)
+        case .invite(let invite):
+            selectWay(.newAccount)
+            address = invite.address.text
+            credential = invite.token
+            clearIssue(for: .token)
+            if !invite.headers.isEmpty {
+                Task { _ = await server?.saveRequestHeaders(invite.headers, for: invite.address) }
+            }
+        }
         persistAddressDraft()
-        credential = code
-        clearIssue(for: .pairingCode)
         dialog.scanning = false
         IOSMotion.lightImpact(enabled: settings.hapticsEnabled)
     }

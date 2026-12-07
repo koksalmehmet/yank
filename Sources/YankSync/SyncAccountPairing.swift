@@ -60,6 +60,16 @@ struct IncomingSyncPairing: Sendable {
 }
 
 extension SyncAccountCoordinator {
+    /// Whether the account's server lists `feature`, such as `pairing-2`, in what it says it can do.
+    public func serverSupports(_ feature: String) async throws(SyncAccountError) -> Bool {
+        try begin()
+        defer { end() }
+        do {
+            let access = try await activeAccess()
+            return try await access.client.info().supports(feature)
+        } catch { throw .wrap(error) }
+    }
+
     /// `pairing2` makes a code and link for pairing 2 (see `pendingPairingRequests`). Without it the code is typed.
     public func startAddingDevice(pairing2: Bool = false) async throws(SyncAccountError) -> SyncPairingCodePresentation {
         try begin()

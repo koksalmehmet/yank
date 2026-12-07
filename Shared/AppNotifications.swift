@@ -6,10 +6,7 @@ import Foundation
 extension Notification.Name {
     static let yankIgnoreNextChange = Notification.Name("yankIgnoreNextChange")
     static let yankHotkeyChanged = Notification.Name("yankHotkeyChanged")
-    static let yankLauncherHotkeyChanged = Notification.Name("yankLauncherHotkeyChanged")
     static let yankMenuBarVisibilityChanged = Notification.Name("yankMenuBarVisibilityChanged")
-    static let yankMenuBarIconStyleChanged = Notification.Name("yankMenuBarIconStyleChanged")
-    static let yankSpotlightIndexingChanged = Notification.Name("yankSpotlightIndexingChanged")
     static let yankHistoryMemoryChanged = Notification.Name("yankHistoryMemoryChanged")
     static let yankReconciledStoreDidChange = Notification.Name("yankReconciledStoreDidChange")
     static let yankAITaggingChanged = Notification.Name("yankAITaggingChanged")

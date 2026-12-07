@@ -52,7 +52,6 @@ struct LauncherView: View {
                 .frame(maxHeight: .infinity, alignment: .top)
                 .tint(AppTheme.active.foreground)
                 .defaultFocus($focusedSearchRequest, model.isOpen ? model.openRequest : nil)
-                .animation(foldAnimation, value: model.foldState.isUnfolded)
         )))
     }
 
@@ -74,25 +73,19 @@ struct LauncherView: View {
                 keyRecorder(for: item)
             } else {
                 searchField
-                if model.foldState.isUnfolded {
-                    VStack(spacing: 0) {
-                        LauncherRule()
-                        results
-                            .appLockReveal(sequence: AppLockController.shared.unlockSequence)
-                    }
-                    .transition(reduceMotion ? .opacity : .asymmetric(
-                        insertion: .identity,
-                        removal: .offset(y: -Space.xs).combined(with: .opacity)
-                    ))
-                    .task(id: model.openRequest) {
-                        await Task.yield()
-                        guard !Task.isCancelled else { return }
-                        revealedRequest = model.openRequest
-                    }
+                VStack(spacing: 0) {
+                    LauncherRule()
+                    results
+                        .appLockReveal(sequence: AppLockController.shared.unlockSequence)
+                }
+                .task(id: model.openRequest) {
+                    await Task.yield()
+                    guard !Task.isCancelled else { return }
+                    revealedRequest = model.openRequest
                 }
             }
             if model.doPlan == nil, model.contextPack == nil, model.screenAsk == nil,
-               model.promptComposer == nil, model.showsExpandedPanel {
+               model.promptComposer == nil, showsFooter {
                 VStack(spacing: 0) {
                     LauncherRule()
                     footer
@@ -167,7 +160,7 @@ struct LauncherView: View {
 
     @ViewBuilder
     private func draftEditor(_ open: LauncherLibraryDraft) -> some View {
-        if open.kind == .snippet, AppLockController.shared.isLocked {
+        if open.kind == .text, AppLockController.shared.isLocked {
             AppLockPromptView(
                 title: "Unlock to edit snippet",
                 isAuthenticating: AppLockController.shared.isAuthenticating,
@@ -191,9 +184,6 @@ struct LauncherView: View {
 
     private func observingFocus(_ view: some View) -> some View {
         view
-        .onChange(of: model.foldState.isUnfolded) { _, unfolded in
-            if !unfolded { revealedRequest = nil }
-        }
         .onChange(of: model.openRequest, initial: true) { _, request in
             guard model.isOpen, model.draft == nil, model.toneCard == nil, !model.agentCard else { return }
             focusedSearchRequest = request
@@ -234,7 +224,6 @@ struct LauncherView: View {
         view
         .onChange(of: model.scope) { focusSearch() }
         .onChange(of: model.queryLink?.id) { focusSearch() }
-        .onChange(of: model.pasteStackCount) { model.refreshPasteStack() }
         .onChange(of: model.clipChangeToken) { model.refreshClips() }
         .onChange(of: model.clipSources) { model.refreshClips() }
         .onChange(of: model.pendingClipDeletion) { model.refreshClips() }
@@ -242,13 +231,6 @@ struct LauncherView: View {
         .onChange(of: AppLockController.shared.isLocked) { _, locked in
             model.handleAppLockChanged(locked: locked)
         }
-    }
-
-    private var foldAnimation: Animation {
-        if reduceMotion { return .easeOut(duration: MotionDuration.instant) }
-        return model.foldState.isUnfolded
-            ? .spring(response: LauncherLayout.unfoldingDuration, dampingFraction: 0.86)
-            : .easeOut(duration: LauncherLayout.foldingDuration)
     }
 
     private func focusSearch() {
@@ -276,10 +258,9 @@ struct LauncherView: View {
             "Query"
         } else {
             switch model.scope {
-            case .all: model.aiEnabled ? "Search or ask" : "Search apps, files and commands"
+            case .all: "Search"
             case .clips: "Search clips"
-            case .snippets: "Search snippets"
-            case .quicklinks: "Search quicklinks"
+            case .snippets, .quicklinks: "Search Saved"
             }
         }
         let searchText = Binding(
@@ -287,7 +268,9 @@ struct LauncherView: View {
             set: { model.editSearchField($0, editor: searchEditor) }
         )
         return HStack(spacing: Space.lg) {
-            YankBrandGlyph(size: IconSize.launcherGlyph)
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: LauncherLayout.fieldType))
+                .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
             if let link = model.queryLink {
                 searchPill(link.name)
@@ -326,8 +309,8 @@ struct LauncherView: View {
         }
         .padding(.horizontal, Space.xl)
         .frame(height: LauncherLayout.searchHeight)
-        .animation(reduceMotion ? nil : .spring(duration: LauncherLayout.foldingDuration), value: prefix)
-        .animation(reduceMotion ? nil : .spring(duration: LauncherLayout.foldingDuration), value: sourceSelection)
+        .animation(reduceMotion ? nil : .spring(duration: LauncherLayout.transitionDuration), value: prefix)
+        .animation(reduceMotion ? nil : .spring(duration: LauncherLayout.transitionDuration), value: sourceSelection)
     }
 
     private func searchPill(_ label: String, preview: String? = nil) -> some View {
@@ -347,23 +330,26 @@ struct LauncherView: View {
     }
 
     private var results: some View {
-        let dividers = model.results.contains { if case .webSearch = $0.content { return true }; return false }
         let historyAnswer = model.results.contains { if case .historyAnswer = $0.content { return true }; return false }
         let height = CGFloat(max(1, model.results.count)) * LauncherLayout.rowHeight
             + (historyAnswer ? LauncherLayout.rowHeight : 0)
             + CGFloat(model.headings.count) * LauncherLayout.headingHeight
-            + 2 * Space.sm + (dividers ? 2 * Space.xs + Hairline.width : 0)
-        let hasLearningPreview = model.translationLearning != nil && model.selectedItem?.isTranslationReady == true
-        let hasPreview = model.isPeeking || hasLearningPreview || model.selectedItem?.expandedText != nil
+            + (showsPausedBanner ? LauncherLayout.bannerHeight : 0)
+            + (model.showsNoClipMatches ? LauncherLayout.headingHeight + LauncherLayout.noClipsHeight : 0)
+            + 2 * Space.sm
+        let hasPreview = model.isPeeking || model.selectedItem?.expandedText != nil
         let available = max(LauncherLayout.rowHeight,
                             model.maxContentHeight - (hasPreview ? LauncherLayout.previewHeight : 0))
         return VStack(spacing: 0) {
             if model.results.isEmpty {
-                Text(model.isLoadingEmoji ? "Loading…" : model.query.isEmpty ? "Type to search." : "No matches for “\(model.query)”")
-                    .font(.system(size: TypeScale.body))
-                    .foregroundStyle(Color.yankTextTertiarySelected)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .frame(height: min(height, available))
+                VStack(spacing: Space.md) {
+                    if showsPausedBanner { pausedBanner }
+                    Text(emptyMessage)
+                        .font(.system(size: TypeScale.body))
+                        .foregroundStyle(Color.yankTextTertiarySelected)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                    .frame(height: max(min(height, available), LauncherLayout.emptyHeight))
                     .onAppear { onResultsAtTop(true) }
                     .onGeometryChange(for: CGRect.self, of: {
                         $0.frame(in: .named(LauncherLayout.coordinateSpace))
@@ -372,19 +358,10 @@ struct LauncherView: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(spacing: 0) {
+                            if showsPausedBanner { pausedBanner }
+                            if model.showsNoClipMatches { noClipMatches }
                             ForEach(Array(model.results.enumerated()), id: \.element.id) { index, item in
-                                if let heading = model.headings[item.id] {
-                                    Text(heading)
-                                        .font(.system(size: TypeScale.caption, weight: .semibold))
-                                        .foregroundStyle(Color.yankTextTertiarySelected)
-                                        .padding(.horizontal, Space.md)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .frame(height: LauncherLayout.headingHeight)
-                                        .accessibilityAddTraits(.isHeader)
-                                }
-                                if isFirstWebRow(item, at: index) {
-                                    LauncherRule().padding(.horizontal, Space.md).padding(.vertical, Space.xs)
-                                }
+                                if let heading = model.headings[item.id] { groupHeading(heading) }
                                 row(item, index: index)
                                     .id(item.id)
                                     .transition(reduceMotion ? .identity : .opacity)
@@ -413,10 +390,7 @@ struct LauncherView: View {
                 .onGeometryChange(for: CGRect.self, of: {
                     $0.frame(in: .named(LauncherLayout.coordinateSpace))
                 }, action: onResultsViewport)
-                if let learning = model.translationLearning, model.selectedItem?.isTranslationReady == true {
-                    LauncherLearningTranslationView(state: learning)
-                        .id(learning.id)
-                } else if let item = model.selectedItem, let expanded = item.expandedText {
+                if let item = model.selectedItem, let expanded = item.expandedText {
                     if item.isRewrittenPreview {
                         ZStack {
                             previewText(expanded)
@@ -429,22 +403,66 @@ struct LauncherView: View {
                     }
                 } else if model.isPeeking, let item = model.selectedItem,
                           !AppLockController.shared.isLocked || !isLockedPreviewItem(item) {
-                    LauncherResultPreview(item: item, store: store) { await model.peekText(for: item) }
+                    LauncherResultPreview(item: item, store: store, onPaste: { onRun(item, .paste) }) {
+                        await model.peekText(for: item)
+                    }
                         .id(item.id)
                 }
             }
         }
     }
 
-    private func isFirstWebRow(_ item: LauncherItem, at index: Int) -> Bool {
-        guard case .webSearch = item.content else { return false }
-        if index > 0, case .webSearch = model.results[index - 1].content { return false }
-        return true
+    private var showsPausedBanner: Bool { model.showsStart && model.capturePaused }
+
+    private var emptyMessage: String {
+        if model.isLoadingEmoji { return "Loading…" }
+        return model.query.isEmpty ? "Copy something. It shows up here." : "No matches for “\(model.query)”"
+    }
+
+    private func groupHeading(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: TypeScale.caption, weight: .semibold))
+            .foregroundStyle(Color.yankTextTertiarySelected)
+            .padding(.horizontal, LauncherLayout.rowGap)
+            .padding(.bottom, Space.xs)
+            .frame(maxWidth: .infinity, alignment: .bottomLeading)
+            .frame(height: LauncherLayout.headingHeight)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private var noClipMatches: some View {
+        VStack(spacing: 0) {
+            groupHeading("Recent")
+            Text("No clips match “\(model.query)”.")
+                .font(.system(size: TypeScale.body))
+                .foregroundStyle(Color.yankTextTertiarySelected)
+                .padding(.horizontal, LauncherLayout.rowGap)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: LauncherLayout.noClipsHeight)
+        }
+    }
+
+    private var pausedBanner: some View {
+        HStack(spacing: LauncherLayout.rowGap) {
+            Image(systemName: "pause")
+                .frame(width: LauncherLayout.iconSize)
+                .accessibilityHidden(true)
+            Text("Paused. New copies are not kept.")
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Resume") { model.resumeCapture() }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+        }
+        .font(.system(size: TypeScale.body))
+        .padding(.horizontal, LauncherLayout.rowGap)
+        .frame(height: LauncherLayout.bannerHeight - Space.md)
+        .background(Color.yankSubtleFill, in: RoundedRectangle(cornerRadius: LauncherLayout.rowRadius))
+        .padding(.bottom, Space.md)
     }
 
     private func isLockedPreviewItem(_ item: LauncherItem) -> Bool {
         switch item.content {
-        case .clip, .snippet, .historyAnswer, .memorySource, .lockedContent: return true
+        case .clip, .saved, .historyAnswer, .memorySource, .lockedContent: return true
         default: return false
         }
     }
@@ -467,15 +485,16 @@ struct LauncherView: View {
         let failure = model.failedAction?.id == item.id ? model.failedAction?.message : nil
         return LauncherRow(
             item: item, store: store, status: fixing ?? (selected ? model.pendingConfirmation?.prompt : nil) ?? failure,
-            number: model.showsStart && model.startPinnedRange.contains(index)
-                ? index - model.startPinnedRange.lowerBound + 1 : nil,
+            number: index < LauncherLayout.numberedLimit ? index + 1 : nil,
             alias: model.alias(for: item),
             shortcut: model.settingShortcut(for: item)?.displayString ?? item.shortcutLabel,
             selected: selected,
+            hint: selected ? rowHint(for: item) : nil,
             selectionHighlight: reduceMotion || model.suppressesResultMotion ? nil : selectionHighlight,
             showsKind: showsKind(for: item, index: index),
             historyCloud: historyCloud(for: item),
             historyHiddenNote: historyHiddenNote(for: item),
+            markedOrder: model.markOrder(of: item),
             onRun: { onRun(item, item.command.defaultAction) }
         )
         .onGeometryChange(for: CGRect?.self) { geometry in
@@ -493,9 +512,14 @@ struct LauncherView: View {
         .opacity(revealed ? 1 : 0)
         .offset(y: revealed || reduceMotion ? 0 : Space.xs)
         .animation(reduceMotion ? .easeOut(duration: MotionDuration.instant) : .easeOut(
-            duration: LauncherLayout.foldingDuration
+            duration: LauncherLayout.transitionDuration
         ).delay(Double(index) * LauncherLayout.rowStagger), value: revealed)
         .modifier(HistorySourceFade(order: model.historySourceOrder(item.id), reveal: model.historyReveal))
+    }
+
+    private func rowHint(for item: LauncherItem) -> String? {
+        if model.pendingConfirmation != nil { return "Confirm" }
+        return item.takesQuery ? "Query" : model.selectedAction?.title
     }
 
     private func showsKind(for item: LauncherItem, index: Int) -> Bool {
@@ -535,6 +559,11 @@ private struct HistorySourceFade: ViewModifier {
     }
 }
 
+    private var showsFooter: Bool {
+        model.footerMeter != nil || model.recordingKeyFor != nil || model.toneCard != nil || model.draft != nil
+            || !model.markedClipIDs.isEmpty
+    }
+
     private var footer: some View {
         HStack(spacing: Space.xl) {
             if let meter = model.footerMeter {
@@ -554,36 +583,18 @@ private struct HistorySourceFade: ViewModifier {
                     .buttonStyle(.plain)
                     .disabled(tone.readyText == nil)
             } else if model.draft != nil {
-                Button(action: onRunSelected) { hint("Save", keys: ["⌘", "↵"]) }
-                    .buttonStyle(.plain)
+                Button("Cancel") { _ = model.cancelDraft() }
+                Button("Save", action: onRunSelected)
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color.yankAmber)
+                    .foregroundStyle(Color.yankAmberInk)
                     .disabled(!model.canSaveDraft)
-            } else if let item = model.selectedItem, case .doRequest = item.content {
-                Button(action: onRunSelected) { hint(item.command.defaultAction.title, keys: ["↵"]) }
+            } else if !model.markedClipIDs.isEmpty {
+                Text("\(model.markedClipIDs.count) selected")
+                Button { _ = model.clearMarks() } label: { hint("Clear", keys: ["Esc"]) }
                     .buttonStyle(.plain)
-            } else {
-                if model.canUndoDeletion { hint("Undo", keys: ["⌘", "Z"]) }
-                if model.selectedItem?.isTranslationReady == true,
-                   model.translationLearning?.document.annotatedWords.isEmpty == false {
-                    hint("Words", keys: ["←", "→"])
-                }
-                if model.selectedItem?.takesQuery == true { hint("Query", keys: ["⇥"]) }
-                Button(action: onRunSelected) {
-                    hint(model.pendingConfirmation != nil ? "Confirm" : (model.selectedAction?.title ?? "Open"), keys: ["↵"])
-                }
-                .buttonStyle(.plain)
-                .disabled(model.selectedAction == nil)
-                if let item = model.selectedItem, item.canCopyWithReturn(inSelectionMode: model.isInSelectionMode) {
-                    Button { onRun(item, .copy) } label: { hint("Copy", keys: ["⌘", "↵"]) }
-                        .buttonStyle(.plain)
-                }
-                if model.selectedItem.map({ item in
-                    if case let .setting(setting) = item.content { return setting != .darkAppearance }
-                    return true
-                }) ?? true {
-                    Button { model.openActions() } label: { hint("Actions", keys: ["⌘", "K"]) }
-                        .buttonStyle(.plain)
-                        .disabled(model.selectedActions.isEmpty)
-                }
+                Button(action: onRunSelected) { hint("Paste in order", keys: ["↵"]) }
+                    .buttonStyle(.plain)
             }
         }
         .font(.system(size: TypeScale.control))
@@ -638,7 +649,7 @@ enum LauncherSearchPrefix: Character {
 
     var label: String {
         switch self {
-        case .snippets: "Snippets"
+        case .snippets: "Saved"
         case .calculate: "Calculate"
         case .commands: "Commands"
         case .emoji: "Emoji"
@@ -728,14 +739,30 @@ private func previewText(_ text: String) -> some View {
 private struct LauncherResultPreview: View {
     let item: LauncherItem
     let store: ClipboardStore
+    let onPaste: () -> Void
     let load: () async -> String?
     @State private var content: String?
     @State private var thumbnail: NSImage?
+    @State private var draft: String?
+    @State private var saveFailed = false
+
+    private var editableClip: ClipboardItem? {
+        guard case let .clip(clip) = item.content, clip.type == .text, content != nil else { return nil }
+        return clip
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             LauncherRule()
-            if case let .clip(clip) = item.content, clip.type == .image {
+            if draft != nil {
+                TextEditor(text: Binding(get: { draft ?? "" }, set: { draft = $0 }))
+                    .font(.system(size: TypeScale.body))
+                    .scrollContentBackground(.hidden)
+                    .padding(.horizontal, Space.lg)
+                    .padding(.vertical, Space.sm)
+                    .frame(height: LauncherLayout.previewHeight)
+                    .accessibilityLabel("Clip text")
+            } else if case let .clip(clip) = item.content, clip.type == .image {
                 ClipThumbnail(item: clip, store: store, contentMode: .fit)
                     .frame(height: LauncherLayout.previewHeight)
             } else if let thumbnail {
@@ -743,6 +770,29 @@ private struct LauncherResultPreview: View {
                     .frame(height: LauncherLayout.previewHeight)
             } else if let content {
                 previewText(content)
+            }
+            if case .clip = item.content {
+                LauncherRule()
+                HStack(spacing: Space.md) {
+                    VStack(alignment: .leading, spacing: Space.xxs) {
+                        Text(item.command.title).lineLimit(1)
+                        if saveFailed {
+                            Text("Could not save the change.")
+                                .font(.system(size: TypeScale.caption))
+                                .foregroundStyle(Color.yankDanger)
+                        } else if let detail = item.command.subtitle {
+                            Text(detail)
+                                .font(.system(size: TypeScale.caption))
+                                .foregroundStyle(Color.yankTextTertiarySelected)
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    actions
+                }
+                .font(.system(size: TypeScale.body))
+                .padding(.horizontal, Space.xl)
+                .padding(.vertical, Space.md)
             }
         }
         .task {
@@ -760,6 +810,41 @@ private struct LauncherResultPreview: View {
                 content = url.path
             } else {
                 content = await load()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        if let text = draft, let clip = editableClip {
+            Button("Cancel") {
+                draft = nil
+                saveFailed = false
+            }
+            Button("Save") { save(text, in: clip) }
+                .buttonStyle(.borderedProminent)
+                .tint(Color.yankAmber)
+                .foregroundStyle(Color.yankAmberInk)
+                .disabled(text.allSatisfy(\.isWhitespace))
+        } else {
+            if editableClip != nil {
+                Button("Edit…") { draft = content }
+            }
+            Button("Paste", action: onPaste)
+                .buttonStyle(.borderedProminent)
+                .tint(Color.yankAmber)
+                .foregroundStyle(Color.yankAmberInk)
+        }
+    }
+
+    private func save(_ text: String, in clip: ClipboardItem) {
+        Task {
+            if await store.editText(text, in: clip) {
+                content = text
+                draft = nil
+                saveFailed = false
+            } else {
+                saveFailed = true
             }
         }
     }

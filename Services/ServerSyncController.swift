@@ -11,8 +11,7 @@ extension ServerSyncController {
         self.init(store: store, settings: SettingsSyncBridge(settings: settings, store: store),
                   directory: directory, vault: vault, deviceKeys: deviceKeys, grants: grants,
                   requestHeaders: requestHeaders, deviceDescription: "Mac", deviceProfile: { () throws(SyncError) -> SyncDeviceProfile in
-            let name = Host.current().localizedName
-            return try SyncDeviceProfile(name: name.flatMap { $0.isEmpty ? nil : $0 } ?? "This Mac", platform: .macOS)
+            try SyncDeviceProfile(name: ThisMac.name, platform: .macOS)
         }, makeLauncher: { _ in launcher }, makeMemory: { _ in memory })
     }
 }

@@ -8,55 +8,16 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-enum class YankAccent(
-    val id: String,
-    val label: String,
-    val fillRgb: Long,
-    val onAccentRgb: Long,
-    val lightForegroundRgb: Long,
-    val darkForegroundRgb: Long,
-) {
-    AMBER("amber", "Amber", 0xFFFBBF24, 0xFF1A1916, 0xFF826312, 0xFFFBBF24),
-    TERRACOTTA("terracotta", "Terracotta", 0xFFE2683C, 0xFF1A1916, 0xFFB24A22, 0xFFF08A5D),
-    ROSE("rose", "Rose", 0xFFF43F5E, 0xFF1A1916, 0xFFC02B47, 0xFFFB7185),
-    PLUM("plum", "Plum", 0xFFA855F7, 0xFF000000, 0xFF8B3FD6, 0xFFC084FC),
-    INDIGO("indigo", "Indigo", 0xFF6366F1, 0xFF000000, 0xFF4F46E5, 0xFF818CF8),
-    TEAL("teal", "Teal", 0xFF14B8A6, 0xFF1A1916, 0xFF0A7066, 0xFF2DD4BF),
-    FOREST("forest", "Forest", 0xFF22A06B, 0xFF1A1916, 0xFF0A7853, 0xFF34D399),
-    GRAPHITE("graphite", "Graphite", 0xFF64748B, 0xFFFFFFFF, 0xFF5C6A7F, 0xFF94A3B8),
-    ;
-
-    companion object {
-        fun fromId(id: String?): YankAccent = entries.firstOrNull { it.id == id } ?: AMBER
-    }
-}
-
-enum class HistoryClipLimit(val count: Int, val label: String) {
-    CLIPS_100(100, "100 clips"),
-    CLIPS_500(500, "500 clips"),
-    CLIPS_1000(1000, "1,000 clips"),
-    UNLIMITED(0, "No limit"),
-    ;
-
-    fun isLowerThan(other: HistoryClipLimit): Boolean {
-        if (count <= 0) return false
-        if (other.count <= 0) return true
-        return count < other.count
-    }
-
-    companion object {
-        val DEFAULT: HistoryClipLimit = CLIPS_1000
-
-        fun fromCount(count: Int): HistoryClipLimit = entries.firstOrNull { it.count == count } ?: DEFAULT
-    }
-}
-
 enum class RetentionPeriod(val days: Int, val label: String) {
-    DAYS_7(7, "7 days"),
-    DAYS_30(30, "30 days"),
-    DAYS_90(90, "90 days"),
+    WEEK(7, "1 week"),
+    MONTH(30, "1 month"),
+    QUARTER(90, "3 months"),
+    YEAR(365, "1 year"),
     FOREVER(0, "Forever"),
     ;
+
+    /** The window in minutes, as synced settings store it. Zero is forever. */
+    val minutes: Long get() = days.toLong() * MINUTES_PER_DAY
 
     fun isShorterThan(other: RetentionPeriod): Boolean {
         if (days <= 0) return false
@@ -65,15 +26,39 @@ enum class RetentionPeriod(val days: Int, val label: String) {
     }
 
     companion object {
-        fun fromDays(days: Int): RetentionPeriod = entries.firstOrNull { it.days == days } ?: DAYS_30
+        val DEFAULT: RetentionPeriod = MONTH
+
+        /** A stored value the list no longer offers keeps everything instead of deleting clips. */
+        fun fromDays(days: Int): RetentionPeriod = entries.firstOrNull { it.days == days } ?: FOREVER
+
+        private const val MINUTES_PER_DAY = 1440L
+
+        /** The choice a synced record names. Minutes win when their whole days match the days field; otherwise the days are used. */
+        fun fromSyncedWindow(minutes: Long?, days: Long?): RetentionPeriod? {
+            val usableMinutes = minutes?.takeIf { it >= 0L }
+            val usableDays = days?.takeIf { it >= 0L }
+            val windowMinutes = when {
+                usableMinutes != null &&
+                    (usableDays == null || (usableMinutes + MINUTES_PER_DAY - 1L) / MINUTES_PER_DAY == usableDays) -> usableMinutes
+                usableDays != null -> usableDays * MINUTES_PER_DAY
+                else -> null
+            }
+            return windowMinutes?.let { fromMinutes(it) }
+        }
+
+        /** The choice that keeps at least `minutes`: zero and anything beyond a year become Forever. */
+        fun fromMinutes(minutes: Long): RetentionPeriod {
+            if (minutes <= 0L) return FOREVER
+            return entries.firstOrNull { it != FOREVER && it.minutes >= minutes } ?: FOREVER
+        }
     }
 }
 
-enum class AppLockTimeout(val seconds: Int, val label: String) {
-    IMMEDIATELY(0, "Immediately"),
-    ONE_MINUTE(60, "1 minute"),
-    FIFTEEN_MINUTES(900, "15 minutes"),
-    ONE_HOUR(3600, "1 hour"),
+enum class AppLockTimeout(val seconds: Int) {
+    IMMEDIATELY(0),
+    ONE_MINUTE(60),
+    FIFTEEN_MINUTES(900),
+    ONE_HOUR(3600),
     ;
 
     companion object {
@@ -84,13 +69,11 @@ enum class AppLockTimeout(val seconds: Int, val label: String) {
 }
 
 data class YankSettings(
-    val accent: YankAccent = YankAccent.AMBER,
-    val useDynamicColor: Boolean = true,
-    val hapticsEnabled: Boolean = true,
-    val historyLimit: HistoryClipLimit = HistoryClipLimit.DEFAULT,
-    val retention: RetentionPeriod = RetentionPeriod.DAYS_30,
+    val retention: RetentionPeriod = RetentionPeriod.DEFAULT,
+    /** When the person last chose "Keep clips for". Zero means they never did, so nothing is published. */
+    val retentionChosenAtMs: Long = 0L,
     val capturePaused: Boolean = false,
-    val captureOnOpen: Boolean = true,
+    val forgetSensitive: Boolean = true,
     val firstRunCompleted: Boolean = false,
     val tileAdded: Boolean = false,
     val appLockEnabled: Boolean = false,
@@ -98,32 +81,19 @@ data class YankSettings(
 )
 
 class SettingsStore(context: Context) {
-    private val appContext = context.applicationContext
-    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val _settings = MutableStateFlow(load())
     val settings: StateFlow<YankSettings> = _settings.asStateFlow()
 
-    private fun resolveHistoryLimit(): HistoryClipLimit {
-        if (prefs.contains(KEY_HISTORY_LIMIT_COUNT)) {
-            return HistoryClipLimit.fromCount(
-                prefs.getInt(KEY_HISTORY_LIMIT_COUNT, HistoryClipLimit.DEFAULT.count),
-            )
-        }
-        val isExistingInstall = prefs.all.isNotEmpty() ||
-            appContext.getDatabasePath(YankDatabase.DATABASE_NAME).exists()
-        val initial = if (isExistingInstall) HistoryClipLimit.UNLIMITED else HistoryClipLimit.DEFAULT
-        prefs.edit().putInt(KEY_HISTORY_LIMIT_COUNT, initial.count).apply()
-        return initial
-    }
-
     private fun load(): YankSettings = YankSettings(
-        accent = YankAccent.fromId(prefs.getString(KEY_ACCENT, YankAccent.AMBER.id)),
-        useDynamicColor = prefs.getBoolean(KEY_DYNAMIC_COLOR, true),
-        hapticsEnabled = prefs.getBoolean(KEY_HAPTICS, true),
-        historyLimit = resolveHistoryLimit(),
-        retention = RetentionPeriod.fromDays(prefs.getInt(KEY_RETENTION_DAYS, RetentionPeriod.DAYS_30.days)),
+        retention = if (prefs.contains(KEY_RETENTION_DAYS)) {
+            RetentionPeriod.fromDays(prefs.getInt(KEY_RETENTION_DAYS, RetentionPeriod.DEFAULT.days))
+        } else {
+            RetentionPeriod.DEFAULT
+        },
+        retentionChosenAtMs = prefs.getLong(KEY_RETENTION_CHOSEN_AT_MS, 0L),
         capturePaused = prefs.getBoolean(KEY_CAPTURE_PAUSED, false),
-        captureOnOpen = prefs.getBoolean(KEY_CAPTURE_ON_OPEN, true),
+        forgetSensitive = prefs.getBoolean(KEY_FORGET_SENSITIVE, true),
         firstRunCompleted = prefs.getBoolean(KEY_FIRST_RUN_COMPLETED, false),
         tileAdded = prefs.getBoolean(KEY_TILE_ADDED, false),
         appLockEnabled = prefs.getBoolean(KEY_APP_LOCK_ENABLED, false),
@@ -132,39 +102,50 @@ class SettingsStore(context: Context) {
         ),
     )
 
-    fun setAccent(accent: YankAccent) {
-        prefs.edit().putString(KEY_ACCENT, accent.id).apply()
-        _settings.value = _settings.value.copy(accent = accent)
-    }
-
-    fun setUseDynamicColor(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_DYNAMIC_COLOR, enabled).apply()
-        _settings.value = _settings.value.copy(useDynamicColor = enabled)
-    }
-
-    fun setHapticsEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_HAPTICS, enabled).apply()
-        _settings.value = _settings.value.copy(hapticsEnabled = enabled)
-    }
-
-    fun setHistoryLimit(limit: HistoryClipLimit) {
-        prefs.edit().putInt(KEY_HISTORY_LIMIT_COUNT, limit.count).apply()
-        _settings.value = _settings.value.copy(historyLimit = limit)
-    }
-
+    /** The person's choice. The stamp always moves forward so the choice outranks what was synced before. */
     fun setRetention(retention: RetentionPeriod) {
-        prefs.edit().putInt(KEY_RETENTION_DAYS, retention.days).apply()
-        _settings.value = _settings.value.copy(retention = retention)
+        val chosenAt = maxOf(System.currentTimeMillis(), _settings.value.retentionChosenAtMs + 1L)
+        storeRetention(retention, chosenAt)
+    }
+
+    /** A choice another device synced, kept with the stamp it was made at. */
+    fun applySyncedRetention(retention: RetentionPeriod, chosenAtMs: Long) {
+        storeRetention(retention, chosenAtMs)
+    }
+
+    private fun storeRetention(retention: RetentionPeriod, chosenAtMs: Long) {
+        prefs.edit()
+            .putInt(KEY_RETENTION_DAYS, retention.days)
+            .putLong(KEY_RETENTION_CHOSEN_AT_MS, chosenAtMs)
+            .apply()
+        _settings.value = _settings.value.copy(retention = retention, retentionChosenAtMs = chosenAtMs)
+    }
+
+    /** The server position of the synced settings record last read or written, zero when none. */
+    val syncedSettingsPosition: Long get() = prefs.getLong(KEY_SYNCED_SETTINGS_POSITION, 0L)
+
+    /** The synced settings item last read or written, kept so a write carries the keys this app does not know. */
+    val syncedSettingsItemJson: String? get() = prefs.getString(KEY_SYNCED_SETTINGS_ITEM, null)
+
+    fun rememberSyncedSettings(position: Long, itemJson: String) {
+        prefs.edit()
+            .putLong(KEY_SYNCED_SETTINGS_POSITION, position)
+            .putString(KEY_SYNCED_SETTINGS_ITEM, itemJson)
+            .apply()
+    }
+
+    fun forgetSyncedSettings() {
+        prefs.edit().remove(KEY_SYNCED_SETTINGS_POSITION).remove(KEY_SYNCED_SETTINGS_ITEM).apply()
+    }
+
+    fun setForgetSensitive(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_FORGET_SENSITIVE, enabled).apply()
+        _settings.value = _settings.value.copy(forgetSensitive = enabled)
     }
 
     fun setCapturePaused(paused: Boolean) {
         prefs.edit().putBoolean(KEY_CAPTURE_PAUSED, paused).apply()
         _settings.value = _settings.value.copy(capturePaused = paused)
-    }
-
-    fun setCaptureOnOpen(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_CAPTURE_ON_OPEN, enabled).apply()
-        _settings.value = _settings.value.copy(captureOnOpen = enabled)
     }
 
     fun setFirstRunCompleted(completed: Boolean) {
@@ -189,13 +170,12 @@ class SettingsStore(context: Context) {
 
     companion object {
         private const val PREFS_NAME = "yank_settings"
-        private const val KEY_ACCENT = "accent"
-        private const val KEY_DYNAMIC_COLOR = "dynamic_color"
-        private const val KEY_HAPTICS = "haptics"
-        private const val KEY_HISTORY_LIMIT_COUNT = "history_limit_count"
         private const val KEY_RETENTION_DAYS = "retention_days"
+        private const val KEY_RETENTION_CHOSEN_AT_MS = "retention_chosen_at_ms"
+        private const val KEY_SYNCED_SETTINGS_POSITION = "synced_settings_position"
+        private const val KEY_SYNCED_SETTINGS_ITEM = "synced_settings_item"
         private const val KEY_CAPTURE_PAUSED = "capture_paused"
-        private const val KEY_CAPTURE_ON_OPEN = "capture_on_open"
+        private const val KEY_FORGET_SENSITIVE = "forget_sensitive"
         private const val KEY_FIRST_RUN_COMPLETED = "first_run_completed"
         private const val KEY_TILE_ADDED = "tile_added"
         private const val KEY_APP_LOCK_ENABLED = "app_lock_enabled"

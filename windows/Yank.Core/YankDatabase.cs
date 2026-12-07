@@ -36,6 +36,7 @@ public sealed class ClipRecord
     public string? AiTitle { get; set; }
     public long? AiEnrichedAt { get; set; }
     public string DeviceOrigin { get; set; } = "";
+    public string DeviceName { get; set; } = "";
     public string? SourceJson { get; set; }
     public string? ExtrasJson { get; set; }
     public bool FromInbox { get; set; }
@@ -77,6 +78,7 @@ public sealed class ClipRecord
         AiTitle = AiTitle,
         AiEnrichedAt = AiEnrichedAt,
         DeviceOrigin = DeviceOrigin,
+        DeviceName = DeviceName,
         SourceJson = SourceJson,
         ExtrasJson = ExtrasJson,
         FromInbox = FromInbox,
@@ -114,6 +116,7 @@ public sealed class ClipRecord
         AiTitle = null;
         AiEnrichedAt = null;
         DeviceOrigin = "";
+        DeviceName = "";
         SourceJson = null;
         ExtrasJson = null;
         FromInbox = false;
@@ -130,7 +133,9 @@ public sealed record ClipSummary(
     long Changed,
     bool Pinned,
     string FilePath,
-    string? SearchIndex);
+    string? SearchIndex,
+    string DeviceOrigin,
+    string DeviceName);
 
 public sealed class SnippetRecord
 {
@@ -191,7 +196,6 @@ public sealed record SyncRecordState(ulong RemotePosition, string EnvelopeDigest
 
 public sealed class YankDatabase : IDisposable
 {
-    public const int DefaultHistoryLimit = 500;
     public const int MaxImageBytes = 32 * 1024 * 1024;
     public const int MaxTextBytes = 16 * 1024 * 1024;
 
@@ -262,7 +266,7 @@ public sealed class YankDatabase : IDisposable
         {
             using var command = _connection.CreateCommand();
             command.CommandText = """
-                SELECT id, kind, title, body, source_app, changed, pinned, file_path, search_index
+                SELECT id, kind, title, body, source_app, changed, pinned, file_path, search_index, device_origin, device_name
                 FROM clips
                 WHERE deleted=0
                 ORDER BY pinned DESC, changed DESC, created DESC
@@ -280,7 +284,9 @@ public sealed class YankDatabase : IDisposable
                     reader.GetInt64(5),
                     reader.GetInt64(6) != 0,
                     reader.GetString(7),
-                    reader.IsDBNull(8) ? null : reader.GetString(8)));
+                    reader.IsDBNull(8) ? null : reader.GetString(8),
+                    reader.GetString(9),
+                    reader.GetString(10)));
             }
 
             return clips;
@@ -369,22 +375,6 @@ public sealed class YankDatabase : IDisposable
         }
     }
 
-    public int CountClipsExceedingLimit(int limit)
-    {
-        lock (_gate)
-        {
-            if (limit < 1)
-            {
-                return 0;
-            }
-
-            using var command = _connection.CreateCommand();
-            command.CommandText = "SELECT COUNT(*) FROM clips WHERE deleted=0 AND pinned=0";
-            var total = Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture);
-            return Math.Max(0, total - limit);
-        }
-    }
-
     public int CountClipsOlderThan(long cutoffMs)
     {
         lock (_gate)
@@ -413,7 +403,7 @@ public sealed class YankDatabase : IDisposable
                     deleted=1, deleted_at=created, file_path='', image=NULL, text_blob=NULL,
                     has_rich_content=0, ocr_text=NULL, is_truncated=0, original_size_bytes=NULL,
                     search_index=NULL, ai_tags_json='[]', ai_title=NULL, ai_enriched_at=NULL,
-                    device_origin='', source_json=NULL, extras_json=NULL, from_inbox=0, inbox_source='',
+                    device_origin='', device_name='', source_json=NULL, extras_json=NULL, from_inbox=0, inbox_source='',
                     local_revision=local_revision+1, dirty=1, dirty_scope=$scope
                 WHERE deleted=0 AND pinned=0 AND bookmarked=0
                   AND (tags_json IS NULL OR tags_json='' OR tags_json='[]')
@@ -449,7 +439,7 @@ public sealed class YankDatabase : IDisposable
                     deleted=1, deleted_at=$now, file_path='', image=NULL, text_blob=NULL,
                     has_rich_content=0, ocr_text=NULL, is_truncated=0, original_size_bytes=NULL,
                     search_index=NULL, ai_tags_json='[]', ai_title=NULL, ai_enriched_at=NULL,
-                    device_origin='', source_json=NULL, extras_json=NULL, from_inbox=0, inbox_source='',
+                    device_origin='', device_name='', source_json=NULL, extras_json=NULL, from_inbox=0, inbox_source='',
                     local_revision=local_revision+1,
                     dirty=CASE WHEN $scope <> '' THEN 1 ELSE 0 END,
                     dirty_scope=$scope
@@ -484,7 +474,7 @@ public sealed class YankDatabase : IDisposable
                     deleted=1, deleted_at=$now, file_path='', image=NULL, text_blob=NULL,
                     has_rich_content=0, ocr_text=NULL, is_truncated=0, original_size_bytes=NULL,
                     search_index=NULL, ai_tags_json='[]', ai_title=NULL, ai_enriched_at=NULL,
-                    device_origin='', source_json=NULL, extras_json=NULL, from_inbox=0, inbox_source='',
+                    device_origin='', device_name='', source_json=NULL, extras_json=NULL, from_inbox=0, inbox_source='',
                     local_revision=local_revision+1, dirty=1, dirty_scope=$scope
                 WHERE deleted=0 AND pinned=0 AND kind <> 'files' AND id NOT IN (
                   SELECT id FROM clips WHERE deleted=0 AND pinned=0 ORDER BY created DESC LIMIT $limit
@@ -1101,6 +1091,7 @@ public sealed class YankDatabase : IDisposable
               ai_title TEXT,
               ai_enriched_at INTEGER,
               device_origin TEXT NOT NULL DEFAULT '',
+              device_name TEXT NOT NULL DEFAULT '',
               source_json TEXT,
               extras_json TEXT,
               from_inbox INTEGER NOT NULL,
@@ -1193,6 +1184,7 @@ public sealed class YankDatabase : IDisposable
             ("ai_title", "TEXT"),
             ("ai_enriched_at", "INTEGER"),
             ("device_origin", "TEXT NOT NULL DEFAULT ''"),
+            ("device_name", "TEXT NOT NULL DEFAULT ''"),
             ("source_json", "TEXT"),
             ("extras_json", "TEXT"),
             ("local_revision", "INTEGER NOT NULL DEFAULT 0"),
@@ -1263,7 +1255,7 @@ public sealed class YankDatabase : IDisposable
               pinned, pinned_at, bookmarked, bookmarked_at, tags_json, tags_at,
               deleted, deleted_at, file_path, image, text_blob,
               has_rich_content, ocr_text, is_truncated, original_size_bytes, search_index,
-              ai_tags_json, ai_title, ai_enriched_at, device_origin, source_json, extras_json,
+              ai_tags_json, ai_title, ai_enriched_at, device_origin, device_name, source_json, extras_json,
               from_inbox, inbox_source, local_revision, dirty, dirty_scope
             )
             VALUES (
@@ -1271,7 +1263,7 @@ public sealed class YankDatabase : IDisposable
               $pinned, $pinnedAt, $bookmarked, $bookmarkedAt, $tagsJson, $tagsAt,
               $deleted, $deletedAt, $path, $image, $textBlob,
               $hasRich, $ocrText, $isTruncated, $originalSize, $searchIndex,
-              $aiTagsJson, $aiTitle, $aiEnrichedAt, $deviceOrigin, $sourceJson, $extrasJson,
+              $aiTagsJson, $aiTitle, $aiEnrichedAt, $deviceOrigin, $deviceName, $sourceJson, $extrasJson,
               $inbox, $inboxSource, $localRevision, $dirty, $dirtyScope
             )
             ON CONFLICT(id) DO UPDATE SET
@@ -1281,7 +1273,7 @@ public sealed class YankDatabase : IDisposable
               file_path=$path, image=$image, text_blob=$textBlob, has_rich_content=$hasRich,
               ocr_text=$ocrText, is_truncated=$isTruncated, original_size_bytes=$originalSize,
               search_index=$searchIndex, ai_tags_json=$aiTagsJson, ai_title=$aiTitle,
-              ai_enriched_at=$aiEnrichedAt, device_origin=$deviceOrigin, source_json=$sourceJson,
+              ai_enriched_at=$aiEnrichedAt, device_origin=$deviceOrigin, device_name=$deviceName, source_json=$sourceJson,
               extras_json=$extrasJson, from_inbox=$inbox, inbox_source=$inboxSource,
               local_revision=$localRevision, dirty=$dirty, dirty_scope=$dirtyScope
             """;
@@ -1452,6 +1444,7 @@ public sealed class YankDatabase : IDisposable
         command.Parameters.AddWithValue("$aiTitle", clip.AiTitle ?? (object)DBNull.Value);
         command.Parameters.AddWithValue("$aiEnrichedAt", clip.AiEnrichedAt ?? (object)DBNull.Value);
         command.Parameters.AddWithValue("$deviceOrigin", clip.DeviceOrigin);
+        command.Parameters.AddWithValue("$deviceName", clip.DeviceName);
         command.Parameters.AddWithValue("$sourceJson", clip.SourceJson ?? (object)DBNull.Value);
         command.Parameters.AddWithValue("$extrasJson", clip.ExtrasJson ?? (object)DBNull.Value);
         command.Parameters.AddWithValue("$inbox", clip.FromInbox ? 1 : 0);
@@ -1490,6 +1483,7 @@ public sealed class YankDatabase : IDisposable
         AiTitle = ReadNullableString(reader, "ai_title"),
         AiEnrichedAt = ReadNullableLong(reader, "ai_enriched_at"),
         DeviceOrigin = reader.GetString(reader.GetOrdinal("device_origin")),
+        DeviceName = reader.GetString(reader.GetOrdinal("device_name")),
         SourceJson = ReadNullableString(reader, "source_json"),
         ExtrasJson = ReadNullableString(reader, "extras_json"),
         FromInbox = reader.GetInt64(reader.GetOrdinal("from_inbox")) != 0,
