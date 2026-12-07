@@ -17,6 +17,8 @@ internal enum WindowRole
     Settings,
     Anchor,
     Picker,
+    Capture,
+    Card,
 }
 
 internal static class Chrome
@@ -32,16 +34,24 @@ internal static class Chrome
         presenter.IsResizable = switcher;
         presenter.IsMaximizable = switcher;
         presenter.IsMinimizable = switcher;
-        presenter.IsAlwaysOnTop = role is WindowRole.Panel or WindowRole.Menu or WindowRole.Hud or WindowRole.Toast or WindowRole.Picker;
+        presenter.IsAlwaysOnTop = role is WindowRole.Panel or WindowRole.Menu or WindowRole.Hud or WindowRole.Toast or WindowRole.Picker or WindowRole.Capture or WindowRole.Card;
         window.AppWindow.SetPresenter(presenter);
         if (switcher)
         {
             window.ExtendsContentIntoTitleBar = true;
         }
 
-        window.SystemBackdrop = switcher ? new MicaBackdrop() : new DesktopAcrylicBackdrop();
+        if (role != WindowRole.Capture)
+        {
+            window.SystemBackdrop = switcher ? new MicaBackdrop() : new DesktopAcrylicBackdrop();
+        }
+
         Native.Style(hwnd, hideFromTaskbar: !switcher, noActivate: role is WindowRole.Hud or WindowRole.Toast or WindowRole.Anchor);
-        Native.Round(hwnd);
+        if (role != WindowRole.Capture)
+        {
+            Native.Round(hwnd);
+        }
+
         SetIcon(window);
         if (role == WindowRole.Anchor)
         {

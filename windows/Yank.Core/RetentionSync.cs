@@ -111,26 +111,42 @@ public sealed partial class SyncEngine
         return json is not null && JsonNode.Parse(json) is JsonObject item ? RetentionRecord.Decode(item) : null;
     }
 
-    /// <summary>Publishes the choice when it was made here after the record the server holds.</summary>
-    public async Task<bool> PushRetentionAsync(ServerInfo info, CancellationToken cancellationToken)
+    /// <summary>
+    /// Publishes the "Keep clips for" choice when it was made here after the record the server holds, and the
+    /// synced settings fields that win against the ones on that record.
+    /// </summary>
+    public async Task<bool> PushSettingsAsync(ServerInfo info, CancellationToken cancellationToken)
     {
         var chosenAt = LocalRetentionChosenAt;
-        if (chosenAt <= 0 || !int.TryParse(_database.GetSetting(KeepFor.DaysKey), NumberStyles.None, CultureInfo.InvariantCulture, out var days))
-        {
-            return false;
-        }
-
+        int? choice = chosenAt > 0 && int.TryParse(_database.GetSetting(KeepFor.DaysKey), NumberStyles.None, CultureInfo.InvariantCulture, out var parsed) ? parsed : null;
+        var synced = new SyncedSettings(_database);
         var idHex = SyncCrypto.Hex(ClipSync.FixedId);
         for (var attempt = 0; attempt < MaxConflictAttempts; attempt++)
         {
             var remote = LastRemoteRetention();
-            if (remote is not null && remote.UpdatedAt >= chosenAt)
+            JsonObject item;
+            if (choice is { } days && (remote is null || remote.UpdatedAt < chosenAt))
+            {
+                item = RetentionRecord.Encode(days, chosenAt, remote?.Source);
+            }
+            else if (remote is not null)
+            {
+                item = (JsonObject)remote.Source.DeepClone();
+            }
+            else if (synced.Snapshot().Count > 0)
+            {
+                // A device that never chose how long to keep clips publishes the neutral record: readers treat updatedAt 0 as no opinion.
+                item = new JsonObject { ["historyLimit"] = KeepFor.PublishedHistoryLimit, ["updatedAt"] = 0L };
+            }
+            else
             {
                 return false;
             }
 
+            synced.ApplyTo(item);
+
             var recordState = _database.GetSyncRecordState(_scope, ClipSync.Settings, idHex);
-            var envelopeBytes = new SyncRecordEnvelope(RetentionRecord.Encode(days, chosenAt, remote?.Source), new Dictionary<string, SyncFileDescriptor>()).Encode();
+            var envelopeBytes = new SyncRecordEnvelope(item, new Dictionary<string, SyncFileDescriptor>()).Encode();
             var envelopeDigest = SyncCrypto.Hex(SyncCrypto.Sha256(envelopeBytes));
             if (recordState is not null && string.Equals(recordState.EnvelopeDigest, envelopeDigest, StringComparison.Ordinal))
             {
@@ -166,7 +182,7 @@ public sealed partial class SyncEngine
         throw new InvalidOperationException("Settings sync conflicted too many times.");
     }
 
-    /// <summary>A newer record from another device replaces the local choice and keeps its own time.</summary>
+    /// <summary>A newer record from another device replaces the local choice and keeps its own time, and its newer fields replace the local ones.</summary>
     private void ApplyRemoteRetention(StoredRecord record)
     {
         var idBytes = SyncCrypto.FromHex(record.Id);
@@ -180,6 +196,7 @@ public sealed partial class SyncEngine
         var remote = RetentionRecord.Decode(envelope.Item);
         var digest = SyncCrypto.Hex(SyncCrypto.Sha256(envelope.Encode()));
         _database.SetSetting(RemoteRetentionSettingKey, CanonicalJson.Serialize(envelope.Item));
+        new SyncedSettings(_database).MergeRemote(envelope.Item);
         if (remote is { Readable: true, Days: { } days } && remote.UpdatedAt > LocalRetentionChosenAt)
         {
             _database.SetSetting(KeepFor.DaysKey, days.ToString(CultureInfo.InvariantCulture));

@@ -10,7 +10,7 @@ using Windows.System;
 
 namespace Yank.Windows;
 
-internal sealed class YankWindow
+internal sealed partial class YankWindow
 {
     private const string PasteLinkName = "Link the other device shows";
     private const string ConnectFieldName = "Invite link";
@@ -44,6 +44,8 @@ internal sealed class YankWindow
         History,
         Devices,
         Commands,
+        Awake,
+        Ai,
     }
 
     private const string UpToDate = "Up to date";
@@ -57,6 +59,8 @@ internal sealed class YankWindow
         (Place.History, "History", ""),
         (Place.Devices, "Devices", ""),
         (Place.Commands, "Commands", ""),
+        (Place.Awake, "Keep awake", "\uE706"),
+        (Place.Ai, "AI", "\uE8BD"),
     ];
 
     private readonly Host _host;
@@ -320,6 +324,8 @@ internal sealed class YankWindow
             Place.History => HistoryPage(),
             Place.Devices => DevicesPage(),
             Place.Commands => CommandsPage(),
+            Place.Awake => AwakePage(),
+            Place.Ai => AiPage(),
             _ => GeneralPage(),
         };
         page.Margin = new Thickness(PagePadding, Space.Xl, 0, PagePadding);
@@ -409,6 +415,14 @@ internal sealed class YankWindow
         _host.ShowInTray ? "1" : "0",
         _host.Paused ? "1" : "0",
         _host.ForgetSecrets ? "1" : "0",
+        _host.AutoClearSeconds.ToString(CultureInfo.InvariantCulture),
+        _host.CleanLinks ? "1" : "0",
+        _host.AwakeStatus,
+        _host.HandOffFolder,
+        _host.ChosenAgent?.Id ?? "",
+        string.Join(',', AgentTool.All.Select(tool => _host.AgentFound(tool) ? tool.Id : "")),
+        _host.LidClosedWorks ? "1" : "0",
+        _host.TellPhoneWhenAwakeEnds ? "1" : "0",
         _host.EmailOn ? "1" : "0",
         _host.EmailBusy ? "1" : "0",
         string.Join(',', _host.OtherTokens.Select(static token => token.Id)),
@@ -720,6 +734,8 @@ internal sealed class YankWindow
         {
             RetentionRow(),
             ToggleRow("Forget passwords and one-time codes", _host.ForgetSecrets, _host.SetForgetSecrets),
+            AutoClearRow(),
+            ToggleRow("Clean links when copied", _host.CleanLinks, _host.SetCleanLinks),
             NeverKeepRow(),
             ToggleRow("Pause", _host.Paused, value =>
             {
@@ -744,6 +760,40 @@ internal sealed class YankWindow
         };
         page.Children.Add(clear);
         return page;
+    }
+
+    private static string AutoClearLabel(int seconds) => seconds switch
+    {
+        0 => "Never",
+        < 60 => seconds.ToString(CultureInfo.InvariantCulture) + " seconds",
+        60 => "1 minute",
+        _ when seconds % 60 == 0 => (seconds / 60).ToString(CultureInfo.InvariantCulture) + " minutes",
+        _ => seconds.ToString(CultureInfo.InvariantCulture) + " seconds",
+    };
+
+    private UIElement AutoClearRow()
+    {
+        var options = Host.AutoClearChoices.ToList();
+        if (!options.Contains(_host.AutoClearSeconds))
+        {
+            options.Add(_host.AutoClearSeconds);
+        }
+
+        var box = new ComboBox { Width = ControlWidth, SelectedIndex = options.IndexOf(_host.AutoClearSeconds) };
+        AutomationProperties.SetName(box, "Clear the clipboard after");
+        foreach (var seconds in options)
+        {
+            box.Items.Add(AutoClearLabel(seconds));
+        }
+
+        box.SelectionChanged += (_, _) =>
+        {
+            if (box.SelectedIndex >= 0 && box.SelectedIndex < options.Count && options[box.SelectedIndex] != _host.AutoClearSeconds)
+            {
+                _host.SetAutoClearSeconds(options[box.SelectedIndex]);
+            }
+        };
+        return Row("Clear the clipboard after", box);
     }
 
     private static string RetentionLabel(int days) => days switch
