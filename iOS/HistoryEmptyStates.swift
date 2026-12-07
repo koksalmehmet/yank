@@ -173,11 +173,8 @@ extension HistoryView {
 
     var readyEmptyState: some View {
         EmptyStateView(glyphOpacity: 0.85) {
-            Text("No clips yet")
+            Text(emptyMessage)
                 .font(.yank(.headline))
-            Text(emptyNextStep)
-                .font(.yank(.subheadline))
-                .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
             if let onReviewCaptureMethods, settings.foregroundCaptureMode == .undecided {
                 Button("Set Up", action: onReviewCaptureMethods)
@@ -187,19 +184,23 @@ extension HistoryView {
         }
     }
 
-    private var emptyNextStep: String {
+    private var emptyMessage: String {
         switch settings.foregroundCaptureMode {
         case .automatic:
-            "Copy something, then open Yank."
+            "Copy something. It shows up here."
         case .explicitOnly:
-            "Use Save to Yank in Share, or Save Clipboard."
+            "Paused. New copies are not kept."
         case .undecided:
             "Set up how Yank saves clips."
         }
     }
 
     var noMatchesState: some View {
-        ContentUnavailableView.search(text: query)
+        EmptyStateView(glyphOpacity: 0.85) {
+            Text("No clips match “\(appliedQuery)”.")
+                .font(.yank(.headline))
+                .multilineTextAlignment(.center)
+        }
     }
 
     var pendingDeleteState: some View {
