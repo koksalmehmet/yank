@@ -1629,9 +1629,10 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
 
     private func copyContext(_ text: String) {
         let undo = LauncherCopyUndo(pasteboard: .general)
-        let copied = PasteController.copyTextToClipboard(text) != nil
+        let clip = ClipboardItem.text(text, sourceApp: "Yank – Pack context")
+        guard copyToolText(text, clip: clip, on: activeScreen) else { return }
         dismiss()
-        showFeedback(.init(message: copied ? "Context copied" : "Could not copy", undo: copied ? undo?.afterCopy() : nil))
+        showFeedback(.init(message: "Context copied", undo: undo?.afterCopy()))
     }
 
     private func runDoPlan() {
