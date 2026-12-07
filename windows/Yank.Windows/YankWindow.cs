@@ -166,6 +166,11 @@ internal sealed class YankWindow
             _offerStatusBlock.Text = _host.OfferStatus;
         }
 
+        if (_host.EmailKeysToShow is { } emailKeys && !_dialogOpen)
+        {
+            _ = ShowEmailKeysAsync(emailKeys);
+        }
+
         var nextKey = SettingsStructureKey();
         if (string.Equals(nextKey, _lastStructureKey, StringComparison.Ordinal))
         {
@@ -410,8 +415,11 @@ internal sealed class YankWindow
         _place?.ToString() ?? "",
         Theme.Dark ? "1" : "0",
         _host.StartWithWindows ? "1" : "0",
+        _host.ShowInTray ? "1" : "0",
         _host.Paused ? "1" : "0",
         _host.ForgetSecrets ? "1" : "0",
+        _host.EmailOn ? "1" : "0",
+        _host.EmailBusy ? "1" : "0",
         _host.RetentionDays.ToString(CultureInfo.InvariantCulture),
         _host.PanelKey.Text,
         _arming ? "1" : "0",
@@ -670,6 +678,7 @@ internal sealed class YankWindow
         {
             KeyRow(),
             ToggleRow("Open at login", _host.StartWithWindows, _host.SetStartWithWindows),
+            ToggleRow("Show in tray", _host.ShowInTray, _host.SetShowInTray),
             ToggleRow("Require Windows Hello", _host.Lock.IsEnabled, value =>
             {
                 if (value != _host.Lock.IsEnabled)
@@ -1074,6 +1083,7 @@ internal sealed class YankWindow
             Row("Server", Widgets.Text(_host.Server, TypeScale.Input, secondary: true)),
             Row("Sync", sync),
             Row("Recovery key", newRecovery),
+            EmailRow(),
             Row("Web client address", webClientControls),
         }));
         if (_webClientError.Length > 0)
@@ -1768,6 +1778,102 @@ internal sealed class YankWindow
         {
             _dialogOpen = false;
         }
+    }
+
+    private UIElement EmailRow()
+    {
+        const string title = "Send to Yank by email";
+        var toggle = new ToggleSwitch { IsOn = _host.EmailOn, IsEnabled = !_host.EmailBusy, OnContent = "", OffContent = "", MinWidth = 0 };
+        AutomationProperties.SetName(toggle, title);
+        toggle.Toggled += async (_, _) =>
+        {
+            if (toggle.IsOn == _host.EmailOn)
+            {
+                return;
+            }
+
+            if (toggle.IsOn)
+            {
+                _host.TurnOnEmail();
+            }
+            else if (await ConfirmDestructiveAsync("Turn off sending by email?", "The email address and the webhook address stop working straight away.", "Turn off"))
+            {
+                _host.TurnOffEmail();
+            }
+
+            if (!_host.EmailBusy)
+            {
+                RefreshSettingsContent(activate: false);
+            }
+        };
+        return Row(title, toggle);
+    }
+
+    /// <summary>Shows the keys of the email switch once. They are not stored anywhere on this PC.</summary>
+    private async Task ShowEmailKeysAsync(EmailKeys keys)
+    {
+        if (_dialogOpen || _window.Content?.XamlRoot is not XamlRoot root)
+        {
+            return;
+        }
+
+        _dialogOpen = true;
+        try
+        {
+            var body = new StackPanel { Spacing = Space.Lg };
+            body.Children.Add(Widgets.Text("Shown once. Save these before closing.", TypeScale.Input, secondary: true));
+            body.Children.Add(CopyField("Email intake URL (POST message/rfc822)", keys.Address));
+            body.Children.Add(CopyField("Email bearer token (YANK_EMAIL_TOKEN)", keys.EmailToken));
+            body.Children.Add(CopyField("Webhook send key (YANK_SEND_KEY)", keys.SendKey));
+            var dialog = new ContentDialog
+            {
+                Title = "Send to Yank by email",
+                Content = body,
+                PrimaryButtonText = "Done",
+                DefaultButton = ContentDialogButton.Primary,
+                RequestedTheme = Theme.Dark ? ElementTheme.Dark : ElementTheme.Light,
+                XamlRoot = root,
+            };
+            await dialog.ShowAsync();
+        }
+        finally
+        {
+            _dialogOpen = false;
+            _host.EmailKeysSeen();
+        }
+    }
+
+    private UIElement CopyField(string label, string value)
+    {
+        var field = new Grid { ColumnSpacing = Space.Md };
+        field.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        field.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var box = new TextBox
+        {
+            Text = value,
+            IsReadOnly = true,
+            FontFamily = Theme.Mono,
+            FontSize = TypeScale.Input,
+            Height = Metrics.RowHeight,
+            Background = Theme.Group,
+        };
+        AutomationProperties.SetName(box, label);
+        field.Children.Add(box);
+        var copy = Widgets.Quiet("Copy");
+        AutomationProperties.SetName(copy, "Copy " + label);
+        copy.Click += (_, _) =>
+        {
+            if (_host.CopyTextSafe(value, excludeFromHistory: true))
+            {
+                FlashCopied(copy);
+            }
+        };
+        Grid.SetColumn(copy, 1);
+        field.Children.Add(copy);
+        var stack = new StackPanel { Spacing = Space.Xs };
+        stack.Children.Add(Widgets.Text(label, TypeScale.Caption, secondary: true));
+        stack.Children.Add(field);
+        return stack;
     }
 
     private ContentControl Frame(UIElement child)

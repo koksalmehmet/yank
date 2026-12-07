@@ -40,6 +40,7 @@ internal sealed partial class Host
     private const string LegacyLauncherKey = "Alt+Space";
     private const string KeyRetention = KeepFor.DaysKey;
     private const string KeyForgetSecrets = "capture.forgetSecrets";
+    private const string KeyShowInTray = "ui.showInTray";
     private const string KeyServer = "sync.server";
     private const string KeyWebClient = "sync.webClient";
     private const string KeyProtected = "sync.protected";
@@ -134,6 +135,7 @@ internal sealed partial class Host
     public int RetentionDays { get; private set; }
     public bool ForgetSecrets { get; private set; } = true;
     public bool StartWithWindows { get; private set; }
+    public bool ShowInTray { get; private set; } = true;
     public string OfferCode { get; private set; } = "";
     public string OfferStatus { get; private set; } = "";
     public long OfferExpiresAt => _offer?.ExpiresAt ?? 0;
@@ -184,7 +186,7 @@ internal sealed partial class Host
             RefreshJumpList();
             Changed?.Invoke();
         };
-        _tray = new TrayIcon(_hook.Handle);
+        _tray = new TrayIcon(_hook.Handle, ShowInTray);
         _tray.SetPaused(Paused);
         RegisterSavedHotkeys();
         var debounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(Metrics.SyncDelayMilliseconds) };
@@ -1006,6 +1008,14 @@ internal sealed partial class Host
         }
     }
 
+    public void SetShowInTray(bool visible)
+    {
+        ShowInTray = visible;
+        Database.SetSetting(KeyShowInTray, visible ? "1" : "0");
+        _tray.SetVisible(visible);
+        Changed?.Invoke();
+    }
+
     public int CountOlderClips(int days) =>
         days <= 0 ? 0 : Database.CountClipsOlderThan(NowMillis() - days * 86_400_000L);
 
@@ -1254,7 +1264,7 @@ internal sealed partial class Host
                 }
 
                 var result = await engine.SyncOnceAsync(token).ConfigureAwait(false);
-                var (listed, info) = await ReadServerDevicesAsync(client, token).ConfigureAwait(false);
+                var (listed, info, tokens) = await ReadServerDevicesAsync(client, token).ConfigureAwait(false);
                 _queue.TryEnqueue(() =>
                 {
                     if (generation != _accountGeneration)
@@ -1265,6 +1275,7 @@ internal sealed partial class Host
                     _syncing = false;
                     _serverEndedAccount = false;
                     _serverDevices = listed ?? _serverDevices;
+                    _inboxTokens = tokens ?? _inboxTokens;
                     if (info is not null)
                     {
                         _serverRotatesKeys = info.RotatesKeys && info.ListsDevices;
@@ -1378,6 +1389,9 @@ internal sealed partial class Host
         _client = null;
         _engine = null;
         _keys = null;
+        _serverDevices = null;
+        _inboxTokens = [];
+        EmailKeysToShow = null;
         Server = "";
         SyncStatus = "Not syncing";
         try
@@ -1445,18 +1459,19 @@ internal sealed partial class Host
     }
 
     // The device list is a convenience: when the server cannot be reached the rows come from the encrypted list.
-    private static async Task<(ServerDeviceList? Listed, ServerInfo? Info)> ReadServerDevicesAsync(SyncClient client, CancellationToken token)
+    private static async Task<(ServerDeviceList? Listed, ServerInfo? Info, IReadOnlyList<InboxTokenInfo>? Tokens)> ReadServerDevicesAsync(SyncClient client, CancellationToken token)
     {
         try
         {
             var info = await client.Info(token).ConfigureAwait(false);
             var listed = await client.ListDevices(token).ConfigureAwait(false);
-            return (listed, info);
+            var tokens = await client.ListInboxTokens(token).ConfigureAwait(false);
+            return (listed, info, tokens);
         }
         catch (Exception ex) when (ex is SyncException or HttpRequestException)
         {
             Log.Write("Devices", ex);
-            return (null, null);
+            return (null, null, null);
         }
     }
 
@@ -2792,6 +2807,7 @@ internal sealed partial class Host
         Paused = Database.GetSetting(KeyPaused) == "1";
         StartWithWindows = Database.GetSetting(KeyStartup) == "1";
         ForgetSecrets = Database.GetSetting(KeyForgetSecrets) != "0";
+        ShowInTray = Database.GetSetting(KeyShowInTray) != "0";
         LoadRetention();
 
         var savedKey = Database.GetSetting(KeyPanel);

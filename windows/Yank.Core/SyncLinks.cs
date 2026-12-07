@@ -127,7 +127,7 @@ public static class SyncLinks
     }
 
     /// <summary>A canonical address keeps its port; a link drops the one its scheme implies.</summary>
-    private static string ShortAddress(string address) => address switch
+    public static string ShortAddress(string address) => address switch
     {
         _ when address.StartsWith("https://", StringComparison.Ordinal) && address.EndsWith(DefaultHttpsSuffix, StringComparison.Ordinal) => address[..^DefaultHttpsSuffix.Length],
         _ when address.StartsWith("http://", StringComparison.Ordinal) && address.EndsWith(DefaultHttpSuffix, StringComparison.Ordinal) => address[..^DefaultHttpSuffix.Length],

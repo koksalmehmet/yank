@@ -14,10 +14,12 @@ internal sealed class TrayIcon
     private nint _icon;
     private bool _paused;
     private bool _added;
+    private bool _visible;
 
-    public TrayIcon(nint hwnd)
+    public TrayIcon(nint hwnd, bool visible)
     {
         _hwnd = hwnd;
+        _visible = visible;
         _dip.Tick += (_, _) =>
         {
             _dip.Stop();
@@ -26,9 +28,28 @@ internal sealed class TrayIcon
         Update(shift: 0);
     }
 
+    /// <summary>Shows or hides the icon without forgetting its state. A hidden icon stays hidden through every later update.</summary>
+    public void SetVisible(bool visible)
+    {
+        if (_visible == visible)
+        {
+            return;
+        }
+
+        _visible = visible;
+        if (visible)
+        {
+            Update(shift: 0);
+        }
+        else
+        {
+            Remove();
+        }
+    }
+
     public void SetPaused(bool paused)
     {
-        if (_paused == paused && _added)
+        if (_paused == paused && (_added || !_visible))
         {
             return;
         }
@@ -65,6 +86,11 @@ internal sealed class TrayIcon
 
     private void Update(int shift)
     {
+        if (!_visible)
+        {
+            return;
+        }
+
         var next = Native.BrandIcon(shift, _paused);
         var data = Data();
         data.hIcon = next;
