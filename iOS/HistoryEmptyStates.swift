@@ -125,10 +125,10 @@ struct FirstRunSetupView: View {
         }
     }
 
-    /// Clipboard capture stays on request until the owner of the phone picks another mode in Settings.
+    /// Clips are saved from the clipboard until the owner of the phone turns on Pause in Settings.
     private func finish(setupDone: Bool) {
         if sections.contains(.clipboard) && settings.foregroundCaptureMode == .undecided && !settings.storageUnavailable {
-            settings.setForegroundCaptureMode(.explicitOnly)
+            settings.setForegroundCaptureMode(.automatic)
         }
         onFinish(setupDone && sections.contains(.methods))
     }

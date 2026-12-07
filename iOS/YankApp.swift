@@ -1116,11 +1116,15 @@ private struct YankMainView: View {
                         mode: settings.foregroundCaptureMode,
                         captureSetupCompleted: settings.captureSetupCompleted
                     )
-                    // The keyboard guide has nothing to add once set-up is complete: keep clipboard capture on request.
+                    // The keyboard guide has nothing to add once set-up is complete: clips are saved unless Pause is on.
                     if foregroundCaptureDisclosureSession.activeSections?.contains(.methods) == false {
-                        if !settings.storageUnavailable { settings.setForegroundCaptureMode(.explicitOnly) }
+                        if !settings.storageUnavailable { settings.setForegroundCaptureMode(.automatic) }
                         closeFirstRunScreen()
                     }
+                } else if !DebugSyncSettings.openAtLaunch, !settings.storageUnavailable,
+                          settings.foregroundCaptureMode == .undecided {
+                    // A phone on a server never shows the first-run screen: it saves clips unless Pause is on.
+                    settings.setForegroundCaptureMode(.automatic)
                 }
                 if runtime.isForeground {
                     await refreshForeground()
