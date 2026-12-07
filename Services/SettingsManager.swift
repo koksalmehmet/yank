@@ -10,8 +10,6 @@ import Observation
 enum MenuBarIconStyle: String, CaseIterable, Hashable, Identifiable, Sendable {
     /// The full-colour brand mark.
     case color
-    /// A single-colour mark that follows the menu bar's text colour.
-    case plain
 
     var id: String { rawValue }
 
