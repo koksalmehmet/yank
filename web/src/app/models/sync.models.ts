@@ -358,8 +358,6 @@ export interface PublicShareInfo {
   readonly ciphertext?: string;
 }
 
-export type ShareExpiryChoice = 'one-view' | '1-day' | '7-days';
-
 export function canonicalJsonString(value: unknown): string {
   if (value === null || typeof value !== 'object') {
     return JSON.stringify(value);

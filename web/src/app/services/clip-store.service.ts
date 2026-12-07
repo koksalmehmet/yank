@@ -36,7 +36,6 @@ import {
   SAVED_LINK_COLLECTION,
   SAVED_TEXT_COLLECTION,
   SavedEntry,
-  ShareExpiryChoice,
   canonicalJsonString,
   classifyClip,
   clipTitle,
@@ -63,6 +62,7 @@ const inlineTextBytes = 50_000;
 const textPreviewChars = 500;
 const millisPerSecond = 1000;
 const deleteUndoWindowMs = 10_000;
+const shareLifetimeSeconds = 7 * 24 * 60 * 60;
 const inboxTokenNameMaxBytes = 64;
 const inboxCommitAttempts = 3;
 const inboxCommitRetryMs = 250;
@@ -1008,7 +1008,8 @@ export class ClipStoreService {
     return typeof value === 'number' && Number.isFinite(value) ? value : entry.modifiedAt;
   }
 
-  async createShareLink(clip: ClipEntry, choice: ShareExpiryChoice): Promise<string> {
+  /** Makes a link that opens once and expires after seven days. */
+  async createShareLink(clip: ClipEntry): Promise<{ readonly url: string; readonly expiresAt: number }> {
     const headers = this.auth.authHeaders;
     const owner = this.sessionKey();
     if (!headers || !owner) {
@@ -1039,19 +1040,18 @@ export class ClipStoreService {
       };
     }
 
-    const nowSec = Math.floor(Date.now() / 1000);
-    const oneDay = 24 * 60 * 60;
-    const sevenDays = 7 * oneDay;
-    const oneView = choice === 'one-view';
-    const expiresAt = choice === '1-day' ? nowSec + oneDay : nowSec + sevenDays;
+    const expiresAt = Math.floor(Date.now() / millisPerSecond) + shareLifetimeSeconds;
 
     if (this.sessionKey() !== owner) {
       throw new Error('Not signed in');
     }
     const sealed = await sealShare(payload);
-    await this.api.createShare(headers, sealed.idHex, sealed.ciphertext, expiresAt, oneView);
+    await this.api.createShare(headers, sealed.idHex, sealed.ciphertext, expiresAt, true);
     const serverOrigin = this.serverConfig.requireOrigin();
-    return `${window.location.origin}/#/s/${encodeURIComponent(serverOrigin)}/${sealed.idHex}/${sealed.keyFragment}`;
+    return {
+      url: `${window.location.origin}/#/s/${encodeURIComponent(serverOrigin)}/${sealed.idHex}/${sealed.keyFragment}`,
+      expiresAt,
+    };
   }
 
   private async runLoop(signal: AbortSignal, gen: number, owner: string): Promise<void> {

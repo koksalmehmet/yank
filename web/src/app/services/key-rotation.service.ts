@@ -2,8 +2,24 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { Injectable, inject } from '@angular/core';
-import { base64UrlDecode, base64UrlEncode, concatBytes, equalBytes, hexDecode, randomBytes } from '../crypto/bytes';
-import { WrapKeys, deviceMac, recoveryMac, sealKeyWrap, sealRecoveryBlob } from '../crypto/key-rotation';
+import {
+  base64UrlDecode,
+  base64UrlEncode,
+  equalBytes,
+  hexDecode,
+  normalizeServerAddress,
+  randomBytes,
+} from '../crypto/bytes';
+import { deleteNextChain, saveNextChain, withLock } from '../crypto/device-store';
+import {
+  WrapKeys,
+  chainAfterRotation,
+  deviceMac,
+  entryVouchedBy,
+  recoveryMac,
+  sealKeyWrap,
+  sealRecoveryBlob,
+} from '../crypto/key-rotation';
 import { x25519PublicFromPrivate } from '../crypto/primitives';
 import {
   AccountKeys,
@@ -31,10 +47,13 @@ import { ApiError } from './sync-http';
 import { WrapKeyService } from './wrap-key.service';
 
 const KEY_ROTATION_FEATURE = 'key-rotation';
+/** Held while a key check or a rotation runs, so a check never settles a rotation that is still being sent. */
+const ROTATION_LOCK = 'yank-key-rotation';
 const MAINTAIN_INTERVAL_MS = 15_000;
 const DIGEST_SIZE = 32;
 const BROWSER_KIND = 'browser';
 export const RECOVERY_REQUIRED_MESSAGE = 'Set up a separate recovery key in a Yank app, then remove the device.';
+const KEY_CHANGED_MESSAGE = 'The account key changed on another device. Try again.';
 
 /** What a removal tells the person. */
 export interface RotationResult {
@@ -86,7 +105,7 @@ export class KeyRotationService {
       return Promise.resolve(false);
     }
     this.lastRun = Date.now();
-    this.running = this.maintainNow().finally(() => {
+    this.running = withLock(ROTATION_LOCK, () => this.maintainNow()).finally(() => {
       this.running = null;
     });
     return this.running;
@@ -101,7 +120,12 @@ export class KeyRotationService {
       if (!(await this.supported(signed.headers.serverOrigin))) {
         return false;
       }
-      await this.collectWrap(signed);
+      await this.settleRotation(signed);
+      const settled = this.signedIn();
+      if (!settled) {
+        return false;
+      }
+      await this.collectWrap(settled);
       const current = this.signedIn();
       if (!current) {
         return false;
@@ -115,12 +139,21 @@ export class KeyRotationService {
   }
 
   /** Changes the account key and ends `removedId`. Every other approved device collects the new key at its next sync. */
-  async removeDevice(removedId: string): Promise<RotationResult> {
+  removeDevice(removedId: string): Promise<RotationResult> {
+    return withLock(ROTATION_LOCK, () => this.removeDeviceNow(removedId));
+  }
+
+  private async removeDeviceNow(removedId: string): Promise<RotationResult> {
     const first = this.signedIn();
     if (!first || !(await this.supported(first.headers.serverOrigin))) {
       throw new Error('This server cannot change the account key.');
     }
-    await this.collectWrap(first);
+    await this.settleRotation(first);
+    const settled = this.signedIn();
+    if (!settled) {
+      throw new Error('Sign in again, then remove the device.');
+    }
+    await this.collectWrap(settled);
     const signed = this.signedIn();
     if (!signed) {
       throw new Error('Sign in again, then remove the device.');
@@ -156,6 +189,25 @@ export class KeyRotationService {
     );
     await this.api.setWrapKey(headers, pair.publicKeyBytes, mac);
     return { pair, list: await this.api.listDevices(headers) };
+  }
+
+  /**
+   * After a rotation this browser sent but did not see finish (the tab closed or the connection dropped): adopts the
+   * saved chain when the server holds this browser's entry made under it. The saved chain stays until the passkey
+   * holds it too, so the next passkey sign-in can finish the job.
+   */
+  private async settleRotation(signed: Signed): Promise<void> {
+    const { headers, session } = signed;
+    const chain = await this.collector.settleRotation(headers, session.keys);
+    if (!chain) {
+      return;
+    }
+    const accountId = session.keys.accountHeader;
+    if (await this.auth.adoptKeyChain(chain)) {
+      await this.collector.clearSavedRotation(headers, accountId);
+      return;
+    }
+    await this.auth.signOut(false, false, true, true, PASSKEY_RETRY_MESSAGE);
   }
 
   /** Takes the wrap of a newer key that another device made for this browser, and stores it under the passkey. */
@@ -194,11 +246,16 @@ export class KeyRotationService {
     const keys = session.keys;
     const held = keys.chain.byteLength / SEED_SIZE;
     if (held !== chainKeyCount(list.epoch)) {
-      throw new Error('The account key changed on another device. Try again.');
+      throw new Error(KEY_CHANGED_MESSAGE);
     }
     const own = list.devices.find((device) => device.current);
     if (!own) {
       throw new Error('This browser is not ready to change the key. Try again.');
+    }
+    // Only a device that holds the newest key chain can have set its own mac under it, so a stale browser stops here.
+    const ownThumbprint = await this.grants.deviceKeyThumbprint(headers.serverOrigin);
+    if (!(await entryVouchedBy(keys, own, ownThumbprint, pair.publicKeyBytes))) {
+      throw new Error(KEY_CHANGED_MESSAGE);
     }
     if (own.id === removedId) {
       throw new Error('You cannot remove the browser you are using.');
@@ -216,10 +273,8 @@ export class KeyRotationService {
     if (slides) {
       await this.resealDroppedRecords(headers, keys);
     }
-    const kept = slides ? concatBytes(keys.chain.subarray(0, SEED_SIZE), keys.chain.subarray(2 * SEED_SIZE)) : keys.chain;
-    const chain = concatBytes(kept, randomBytes(SEED_SIZE));
+    const chain = chainAfterRotation(keys.chain, randomBytes(SEED_SIZE));
     const next = await deriveAccountKeys(chain);
-    const ownThumbprint = await this.grants.deviceKeyThumbprint(headers.serverOrigin);
     const sender: DeviceWrapSender = {
       thumbprint: base64UrlEncode(ownThumbprint),
       wrapKey: base64UrlEncode(pair.publicKeyBytes),
@@ -252,6 +307,9 @@ export class KeyRotationService {
     if (slides) {
       await this.resealDroppedRecords(headers, keys);
     }
+    const address = normalizeServerAddress(headers.serverOrigin);
+    // Keep the new chain before sending, so a tab that closes mid-call can settle the rotation at its next start.
+    await saveNextChain(address, keys.accountHeader, chain);
     await this.api.rotateAccount(headers, {
       from: list.epoch,
       to: epoch,
@@ -263,6 +321,10 @@ export class KeyRotationService {
       drop: dropped.map((device) => device.id),
     });
     const passkeyUpdated = await this.auth.adoptKeyChain(chain);
+    if (passkeyUpdated) {
+      // Otherwise the chain stays, and the next sign-in with that passkey settles it.
+      await deleteNextChain(address, keys.accountHeader);
+    }
     return { devicesToAddAgain: dropped.map((device) => device.name), passkeyUpdated };
   }
 
