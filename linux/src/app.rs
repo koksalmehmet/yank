@@ -4,10 +4,10 @@
 use crate::clipboard::ClipboardMonitor;
 use crate::commands::{CommandId, PreferencesPageId};
 use crate::config::{
-    APP_ID, AppearanceMode, Settings, SyncMode, database_path, load_settings, save_settings,
+    APP_ID, Settings, SyncMode, database_path, load_settings, save_settings,
 };
 use crate::portal::{
-    PortalEvent, PortalShortcutsStatus, SHORTCUT_ID_CLIPBOARD, SHORTCUT_ID_LAUNCHER,
+    PortalEvent, PortalShortcutsStatus, SHORTCUT_ID_PANEL,
     bind_global_shortcuts, init_portals, request_background_portal,
 };
 use crate::storage::{ClipItem, SnippetItem, Storage, now_millis};
@@ -22,8 +22,7 @@ use crate::sync::{
 };
 use crate::theme::{apply_theme, install_theme_watchers};
 use crate::ui::{
-    clipboard_window::ClipboardWindow, first_run::FirstRunWindow, launcher::LauncherWindow,
-    preferences::present_preferences,
+    first_run::FirstRunWindow, panel::PanelWindow, preferences::present_preferences,
 };
 use gtk4::gio;
 use gtk4::glib;
@@ -43,6 +42,8 @@ const PAIRING_POLL_INTERVAL_SECONDS: u64 = 2;
 const PRUNE_MIN_DELAY_MS: u64 = 1_000;
 const CLIP_DELETE_RETRY_DELAY: Duration = Duration::from_secs(1);
 const PRUNE_MAX_DELAY_MS: u64 = 3_600_000;
+const SAVE_DIALOG_WIDTH: i32 = 440;
+const SAVE_DIALOG_TEXT_HEIGHT: i32 = 120;
 
 #[derive(Debug, Clone)]
 pub enum SyncPersistence {
@@ -160,8 +161,7 @@ pub struct AppContext {
     clip_delete_timer: Rc<RefCell<Option<glib::SourceId>>>,
     sync_ui_tx: tokio::sync::mpsc::UnboundedSender<SyncUiMessage>,
     portal_tx: tokio::sync::mpsc::UnboundedSender<PortalEvent>,
-    launcher: Rc<RefCell<Option<LauncherWindow>>>,
-    clipboard_win: Rc<RefCell<Option<ClipboardWindow>>>,
+    panel: Rc<RefCell<Option<PanelWindow>>>,
     first_run: Rc<RefCell<Option<FirstRunWindow>>>,
     preferences_dialog: Rc<RefCell<Option<adw::PreferencesDialog>>>,
     bg_hold: Rc<RefCell<Option<gio::ApplicationHoldGuard>>>,
@@ -170,18 +170,15 @@ pub struct AppContext {
 
 impl AppContext {
     pub fn update_settings<F: FnOnce(&mut Settings)>(&self, f: F) {
-        let snapshot = {
+        {
             let mut s = self.settings.borrow_mut();
             f(&mut s);
             if let Err(err) = save_settings(&s) {
                 eprintln!("yank: could not save settings: {err}");
             }
-            s.clone()
-        };
-        // Release the settings borrow before calling libadwaita, which notifies synchronously.
-        apply_theme(&snapshot);
-        if let Some(launcher) = self.launcher.borrow().as_ref() {
-            launcher.refresh_if_visible();
+        }
+        if let Some(panel) = self.panel.borrow().as_ref() {
+            panel.refresh_if_visible();
         }
     }
 
@@ -189,26 +186,14 @@ impl AppContext {
         self.clipboard.capture_now(&self.storage, &self.settings);
     }
 
-    pub fn show_launcher(&self) {
-        if let Some(w) = self.launcher.borrow().as_ref() {
-            w.show_folded();
-        }
-    }
-
-    pub fn toggle_launcher(&self) {
-        if let Some(w) = self.launcher.borrow().as_ref() {
-            w.toggle();
-        }
-    }
-
-    pub fn show_clipboard(&self) {
-        if let Some(w) = self.clipboard_win.borrow().as_ref() {
+    pub fn show_panel(&self) {
+        if let Some(w) = self.panel.borrow().as_ref() {
             w.show();
         }
     }
 
-    pub fn toggle_clipboard(&self) {
-        if let Some(w) = self.clipboard_win.borrow().as_ref() {
+    pub fn toggle_panel(&self) {
+        if let Some(w) = self.panel.borrow().as_ref() {
             w.toggle();
         }
     }
@@ -225,11 +210,10 @@ impl AppContext {
 
     pub fn request_portal_shortcuts(&self) {
         let s = self.settings.borrow();
-        let l_pref = s.launcher_shortcut.clone();
-        let c_pref = s.clipboard_shortcut.clone();
+        let panel_pref = s.panel_shortcut.clone();
         let tx = self.portal_tx.clone();
         self.runtime.spawn(async move {
-            bind_global_shortcuts(l_pref, c_pref, tx).await;
+            bind_global_shortcuts(panel_pref, tx).await;
         });
     }
 
@@ -302,36 +286,20 @@ impl AppContext {
     }
 
     fn active_parent_widget(&self) -> Option<gtk4::Widget> {
-        if let Some(cb) = self.clipboard_win.borrow().as_ref()
-            && cb.widget().is_visible()
+        if let Some(panel) = self.panel.borrow().as_ref()
+            && panel.widget().is_visible()
         {
-            return Some(cb.widget().clone().upcast());
-        }
-        if let Some(l) = self.launcher.borrow().as_ref()
-            && l.widget().is_visible()
-        {
-            return Some(l.widget().clone().upcast());
+            return Some(panel.widget().clone().upcast());
         }
         None
     }
 
     pub fn run_command(&self, cmd: CommandId) {
         match cmd {
-            CommandId::OpenLauncher => self.show_launcher(),
-            CommandId::OpenClipboard => self.show_clipboard(),
+            CommandId::OpenPanel => self.show_panel(),
             CommandId::OpenPreferences => self.open_preferences(None),
-            CommandId::OpenSyncSettings => self.open_preferences(Some(PreferencesPageId::Sync)),
+            CommandId::OpenDevices => self.open_preferences(Some(PreferencesPageId::Devices)),
             CommandId::OpenFirstRun => self.show_first_run(),
-            CommandId::ToggleDarkAppearance => {
-                let is_dark = adw::StyleManager::default().is_dark();
-                self.update_settings(|s| {
-                    s.appearance = if is_dark {
-                        AppearanceMode::Light
-                    } else {
-                        AppearanceMode::Dark
-                    };
-                });
-            }
             CommandId::TogglePauseCapture => {
                 let paused = !self.settings.borrow().capture_paused;
                 self.update_settings(|s| s.capture_paused = paused);
@@ -348,9 +316,7 @@ impl AppContext {
             CommandId::SyncNow => {
                 self.trigger_sync_once();
             }
-            CommandId::NewSnippet => {
-                self.open_new_snippet_dialog();
-            }
+            CommandId::NewSavedItem => self.open_save_dialog(None),
             CommandId::ClearClipboardHistory => {
                 let parent = self.active_parent_widget();
                 self.confirm_clear_clipboard_history(parent.as_ref(), None);
@@ -364,18 +330,15 @@ impl AppContext {
     }
 
     pub fn refresh_clip_history(&self) {
-        if let Some(cb) = self.clipboard_win.borrow().as_ref() {
-            cb.refresh();
-        }
-        if let Some(l) = self.launcher.borrow().as_ref() {
-            l.refresh_if_visible();
+        if let Some(panel) = self.panel.borrow().as_ref() {
+            panel.refresh_if_visible();
         }
     }
 
     fn finalize_clip_deletions(&self) {
         let result = self.storage.borrow().finalize_expired_clip_deletes(self.sync_configured());
-        if let Some(cb) = self.clipboard_win.borrow().as_ref() {
-            cb.refresh_undo_toast();
+        if let Some(panel) = self.panel.borrow().as_ref() {
+            panel.refresh_undo_toast();
         }
         match result {
             Ok(count) => {
@@ -425,29 +388,6 @@ impl AppContext {
         }
     }
 
-    pub fn apply_history_limit(&self) {
-        let Some(max_clips) = self.settings.borrow().history_limit.max_clips() else {
-            return;
-        };
-        match self.storage.borrow().prune_excess_clips(max_clips, self.sync_configured()) {
-            Ok(pruned) => {
-                if pruned > 0 {
-                    self.wake_sync();
-                    if let Some(cb) = self.clipboard_win.borrow().as_ref() {
-                        cb.refresh();
-                    }
-                    if let Some(l) = self.launcher.borrow().as_ref() {
-                        l.refresh_if_visible();
-                    }
-                }
-                self.schedule_next_prune();
-            }
-            Err(err) => {
-                eprintln!("yank: could not trim clips over limit: {err}");
-            }
-        }
-    }
-
     pub fn prune_expired_clips(&self) {
         let mut pruned_total = 0usize;
         let max_age = self.settings.borrow().retention.max_age_millis();
@@ -462,12 +402,7 @@ impl AppContext {
         }
         if pruned_total > 0 {
             self.wake_sync();
-            if let Some(cb) = self.clipboard_win.borrow().as_ref() {
-                cb.refresh();
-            }
-            if let Some(l) = self.launcher.borrow().as_ref() {
-                l.refresh_if_visible();
-            }
+            self.refresh_clip_history();
         }
         self.schedule_next_prune();
     }
@@ -1283,10 +1218,11 @@ impl AppContext {
         }
     }
 
-    fn open_new_snippet_dialog(&self) {
+    /// Saves text under a name and an optional keyword. Without a prefill the dialog asks for the text too.
+    pub fn open_save_dialog(&self, prefill: Option<(String, String)>) {
         let dialog = adw::Dialog::builder()
-            .title("New snippet")
-            .content_width(440)
+            .title(if prefill.is_some() { "Save clip" } else { "New Saved item" })
+            .content_width(SAVE_DIALOG_WIDTH)
             .build();
 
         let wrapper = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
@@ -1297,11 +1233,13 @@ impl AppContext {
         let cancel_btn = gtk4::Button::with_label("Cancel");
         {
             let dlg = dialog.clone();
-            cancel_btn.connect_clicked(move |_| { dlg.close(); });
+            cancel_btn.connect_clicked(move |_| {
+                dlg.close();
+            });
         }
         header.pack_start(&cancel_btn);
 
-        let save_btn = gtk4::Button::with_label("Save snippet");
+        let save_btn = gtk4::Button::with_label("Save");
         save_btn.add_css_class("suggested-action");
         save_btn.add_css_class("yank-primary-btn");
         save_btn.set_sensitive(false);
@@ -1315,31 +1253,43 @@ impl AppContext {
         form.set_margin_end(20);
 
         let fields_group = adw::PreferencesGroup::new();
-        let title_entry = adw::EntryRow::builder().title("Title").build();
-        let keyword_entry = adw::EntryRow::builder().title("Keyword (optional)").build();
+        let title_entry = adw::EntryRow::builder().title("Name").build();
+        let keyword_entry = adw::EntryRow::builder().title("Keyword").build();
         fields_group.add(&title_entry);
         fields_group.add(&keyword_entry);
         form.append(&fields_group);
 
-        let content_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
-        let content_label = gtk4::Label::new(Some("Content"));
-        content_label.add_css_class("heading");
-        content_label.set_xalign(0.0);
+        let keyword_help = gtk4::Label::new(None);
+        keyword_help.add_css_class("dim-label");
+        keyword_help.set_xalign(0.0);
+        keyword_help.set_visible(false);
+        form.append(&keyword_help);
+        {
+            let help = keyword_help.clone();
+            keyword_entry.connect_changed(move |entry| {
+                let keyword = entry.text().trim().trim_start_matches(';').to_string();
+                help.set_visible(!keyword.is_empty());
+                help.set_text(&format!("Type ;{keyword} in Yank to paste it."));
+            });
+        }
+
         let content_view = gtk4::TextView::builder()
             .wrap_mode(gtk4::WrapMode::WordChar)
-            .height_request(120)
+            .height_request(SAVE_DIALOG_TEXT_HEIGHT)
             .top_margin(8)
             .bottom_margin(8)
             .left_margin(8)
             .right_margin(8)
             .build();
-        content_view.update_property(&[gtk4::accessible::Property::Label("Content")]);
-        content_label.set_mnemonic_widget(Some(&content_view));
-        let frame = gtk4::Frame::new(None);
-        frame.set_child(Some(&content_view));
-        content_box.append(&content_label);
-        content_box.append(&frame);
-        form.append(&content_box);
+        content_view.update_property(&[gtk4::accessible::Property::Label("Text")]);
+        if let Some((name, body)) = &prefill {
+            title_entry.set_text(name);
+            content_view.buffer().set_text(body);
+        } else {
+            let frame = gtk4::Frame::new(None);
+            frame.set_child(Some(&content_view));
+            form.append(&frame);
+        }
 
         let update_save_state = {
             let t_e = title_entry.clone();
@@ -1360,9 +1310,10 @@ impl AppContext {
             title_entry.connect_changed(move |_| update());
         }
         {
-            let update = update_save_state;
+            let update = update_save_state.clone();
             content_view.buffer().connect_changed(move |_| update());
         }
+        update_save_state();
 
         {
             let this = self.clone();
@@ -1383,14 +1334,12 @@ impl AppContext {
                 }
                 let snippet = SnippetItem::new(title, keyword, content);
                 if let Err(err) = this.storage.borrow().upsert_snippet(&snippet) {
-                    eprintln!("yank: could not save snippet: {err}");
-                    this.toast_active_window(&format!("Could not save snippet: {err}"));
+                    eprintln!("yank: could not save to Saved: {err}");
+                    this.toast_active_window(&format!("Could not save: {err}"));
                 } else {
                     this.wake_sync();
-                    if let Some(l) = this.launcher.borrow().as_ref() {
-                        l.refresh_if_visible();
-                    }
-                    this.toast_active_window("Snippet saved");
+                    this.refresh_clip_history();
+                    this.toast_active_window("Saved");
                 }
                 dlg.close();
             });
@@ -1404,16 +1353,10 @@ impl AppContext {
     }
 
     fn toast_active_window(&self, msg: &str) {
-        if let Some(cb) = self.clipboard_win.borrow().as_ref()
-            && cb.widget().is_visible()
+        if let Some(panel) = self.panel.borrow().as_ref()
+            && panel.widget().is_visible()
         {
-            cb.show_toast(msg, None);
-            return;
-        }
-        if let Some(l) = self.launcher.borrow().as_ref()
-            && l.widget().is_visible()
-        {
-            l.show_toast(msg, None);
+            panel.show_toast(msg);
             return;
         }
         if let Some(dlg) = self.preferences_dialog.borrow().as_ref() {
@@ -2021,21 +1964,24 @@ pub fn run_application() -> glib::ExitCode {
         .build();
 
     app.add_main_option(
-        "launcher",
+        "panel",
         glib::Char::from(b'l'),
         glib::OptionFlags::NONE,
         glib::OptionArg::None,
-        "Toggle the Yank launcher window",
+        "Toggle the Yank panel",
         None,
     );
-    app.add_main_option(
-        "clipboard",
-        glib::Char::from(b'c'),
-        glib::OptionFlags::NONE,
-        glib::OptionArg::None,
-        "Toggle the Clipboard History window",
-        None,
-    );
+    // Kept so key bindings made for earlier versions keep working.
+    for legacy in ["launcher", "clipboard"] {
+        app.add_main_option(
+            legacy,
+            glib::Char::from(0),
+            glib::OptionFlags::NONE,
+            glib::OptionArg::None,
+            "Same as --panel",
+            None,
+        );
+    }
     app.add_main_option(
         "preferences",
         glib::Char::from(b'p'),
@@ -2066,8 +2012,8 @@ pub fn run_application() -> glib::ExitCode {
     let ctx_startup = ctx_slot.clone();
     app.connect_startup(move |app| {
         let settings = Rc::new(RefCell::new(load_settings()));
-        apply_theme(&settings.borrow());
-        install_theme_watchers(settings.clone());
+        apply_theme();
+        install_theme_watchers();
 
         let storage = match Storage::open(&database_path()) {
             Ok(s) => Rc::new(RefCell::new(s)),
@@ -2109,50 +2055,35 @@ pub fn run_application() -> glib::ExitCode {
             clip_delete_timer: Rc::new(RefCell::new(None)),
             sync_ui_tx,
             portal_tx: portal_tx.clone(),
-            launcher: Rc::new(RefCell::new(None)),
-            clipboard_win: Rc::new(RefCell::new(None)),
+            panel: Rc::new(RefCell::new(None)),
             first_run: Rc::new(RefCell::new(None)),
             preferences_dialog: Rc::new(RefCell::new(None)),
             bg_hold: Rc::new(RefCell::new(Some(hold))),
             enrollment_reserved: Rc::new(Cell::new(false)),
         };
 
-        let launcher = LauncherWindow::new(app, ctx.clone());
-        let clipboard_win = ClipboardWindow::new(app, ctx.clone());
+        let panel = PanelWindow::new(app, ctx.clone());
         let first_run = FirstRunWindow::new(app, ctx.clone());
 
-        *ctx.launcher.borrow_mut() = Some(launcher);
-        *ctx.clipboard_win.borrow_mut() = Some(clipboard_win);
+        *ctx.panel.borrow_mut() = Some(panel);
         *ctx.first_run.borrow_mut() = Some(first_run);
 
         {
             let ctx_cap = ctx.clone();
             clipboard.on_clip_captured(move |_clip| {
-                let max_clips = ctx_cap.settings.borrow().history_limit.max_clips();
-                if let Some(max_clips) = max_clips
-                    && let Err(err) = ctx_cap.storage.borrow().prune_excess_clips(max_clips, ctx_cap.sync_configured())
-                {
-                    eprintln!("yank: could not apply the history limit: {err}");
-                }
                 ctx_cap.wake_sync();
                 ctx_cap.schedule_next_prune();
-                if let Some(cb) = ctx_cap.clipboard_win.borrow().as_ref() {
-                    cb.refresh();
-                }
-                if let Some(l) = ctx_cap.launcher.borrow().as_ref() {
-                    l.refresh_if_visible();
-                }
+                ctx_cap.refresh_clip_history();
             });
         }
 
         {
             let s = settings.borrow();
-            let l_pref = s.launcher_shortcut.clone();
-            let c_pref = s.clipboard_shortcut.clone();
+            let panel_pref = s.panel_shortcut.clone();
             let autostart = s.start_at_login;
             let show_tray = s.show_tray_icon;
             runtime.spawn(async move {
-                init_portals(l_pref, c_pref, autostart, show_tray, portal_tx).await;
+                init_portals(panel_pref, autostart, show_tray, portal_tx).await;
             });
         }
 
@@ -2235,10 +2166,8 @@ pub fn run_application() -> glib::ExitCode {
                 while let Ok(event) = portal_rx.try_recv() {
                     match event {
                         PortalEvent::ShortcutActivated(id) => {
-                            if id == SHORTCUT_ID_LAUNCHER {
-                                ctx_p.toggle_launcher();
-                            } else if id == SHORTCUT_ID_CLIPBOARD {
-                                ctx_p.toggle_clipboard();
+                            if id == SHORTCUT_ID_PANEL {
+                                ctx_p.toggle_panel();
                             }
                         }
                         PortalEvent::ShortcutsStatus(status) => {
@@ -2251,7 +2180,7 @@ pub fn run_application() -> glib::ExitCode {
                             eprintln!("yank: background portal unavailable: {err}");
                         }
                         PortalEvent::BackgroundStatus(Ok(_)) => {}
-                        PortalEvent::TrayActivate => ctx_p.toggle_clipboard(),
+                        PortalEvent::TrayActivate => ctx_p.toggle_panel(),
                         PortalEvent::TrayTogglePause => {
                             ctx_p.run_command(CommandId::TogglePauseCapture);
                         }
@@ -2283,12 +2212,7 @@ pub fn run_application() -> glib::ExitCode {
                                 ctx_s.format_synced_status(pending_issues);
                             if updated > 0 || deleted > 0 || inbox > 0 || snippets_changed {
                                 ctx_s.schedule_next_prune();
-                                if let Some(cb) = ctx_s.clipboard_win.borrow().as_ref() {
-                                    cb.refresh();
-                                }
-                                if let Some(l) = ctx_s.launcher.borrow().as_ref() {
-                                    l.refresh_if_visible();
-                                }
+                                ctx_s.refresh_clip_history();
                             }
                             if inbox > 0 {
                                 ctx_s.toast_active_window(&format!(
@@ -2371,10 +2295,8 @@ pub fn run_application() -> glib::ExitCode {
             return glib::ExitCode::FAILURE;
         };
 
-        if options.contains("launcher") {
-            ctx.toggle_launcher();
-        } else if options.contains("clipboard") {
-            ctx.toggle_clipboard();
+        if options.contains("panel") || options.contains("launcher") || options.contains("clipboard") {
+            ctx.toggle_panel();
         } else if options.contains("preferences") {
             ctx.open_preferences(None);
         } else if options.contains("first-run") {
@@ -2383,7 +2305,7 @@ pub fn run_application() -> glib::ExitCode {
         } else if !ctx.settings.borrow().first_run_completed {
             ctx.show_first_run();
         } else {
-            ctx.show_launcher();
+            ctx.show_panel();
         }
 
         glib::ExitCode::SUCCESS

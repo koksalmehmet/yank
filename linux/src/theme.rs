@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
-use crate::config::{AccentChoice, AppearanceMode, Settings};
 use gtk4::gdk;
 use libadwaita as adw;
 use std::cell::RefCell;
@@ -25,7 +24,6 @@ pub mod radius {
 }
 
 pub mod motion {
-    pub const INSTANT_MS: u32 = 100;
     pub const QUICK_MS: u32 = 140;
     pub const STATE_MS: u32 = 200;
 }
@@ -36,8 +34,13 @@ mod type_scale {
     pub const BODY: &str = "0.8125rem";
     pub const INPUT: &str = "0.875rem";
     pub const STAT: &str = "1.25rem";
-    pub const DISPLAY: &str = "1.5rem";
 }
+
+const AMBER_RGB: (u8, u8, u8) = (251, 191, 36);
+const AMBER_FILL: &str = "#FBBF24";
+const AMBER_INK_LIGHT: &str = "#826312";
+const AMBER_INK_DARK: &str = "#FBBF24";
+const ON_AMBER: &str = "#1A1916";
 
 thread_local! {
     static ACTIVE_CSS: RefCell<Option<gtk4::CssProvider>> = const { RefCell::new(None) };
@@ -49,51 +52,33 @@ pub fn animations_enabled() -> bool {
         .unwrap_or(true)
 }
 
-pub fn apply_theme(settings: &Settings) {
-    let style_manager = adw::StyleManager::default();
-    let scheme = match settings.appearance {
-        AppearanceMode::System => adw::ColorScheme::Default,
-        AppearanceMode::Light => adw::ColorScheme::ForceLight,
-        AppearanceMode::Dark => adw::ColorScheme::ForceDark,
-    };
-    style_manager.set_color_scheme(scheme);
-
-    let is_dark = style_manager.is_dark();
-    install_css(settings.accent, is_dark, animations_enabled());
+pub fn apply_theme() {
+    install_css(adw::StyleManager::default().is_dark(), animations_enabled());
 }
 
-pub fn install_theme_watchers(settings: std::rc::Rc<std::cell::RefCell<Settings>>) {
-    let style_manager = adw::StyleManager::default();
-    let settings_dark = settings.clone();
-    style_manager.connect_dark_notify(move |sm| {
-        if let Ok(s) = settings_dark.try_borrow() {
-            install_css(s.accent, sm.is_dark(), animations_enabled());
-        }
+pub fn install_theme_watchers() {
+    adw::StyleManager::default().connect_dark_notify(|sm| {
+        install_css(sm.is_dark(), animations_enabled());
     });
 
     if let Some(gtk_settings) = gtk4::Settings::default() {
-        let settings_anim = settings;
-        gtk_settings.connect_gtk_enable_animations_notify(move |gs| {
-            if let Ok(s) = settings_anim.try_borrow() {
-                let sm = adw::StyleManager::default();
-                install_css(s.accent, sm.is_dark(), gs.is_gtk_enable_animations());
-            }
+        gtk_settings.connect_gtk_enable_animations_notify(|gs| {
+            install_css(
+                adw::StyleManager::default().is_dark(),
+                gs.is_gtk_enable_animations(),
+            );
         });
     }
 }
 
-fn install_css(accent: AccentChoice, is_dark: bool, animated: bool) {
+fn install_css(is_dark: bool, animated: bool) {
     let Some(display) = gdk::Display::default() else {
         return;
     };
-    let (r, g, b) = accent.rgb();
-    let accent_bg = accent.hex();
-    let accent_color = if is_dark {
-        accent.dark_ink_hex()
-    } else {
-        accent.light_ink_hex()
-    };
-    let accent_fg = accent.on_accent_hex();
+    let (r, g, b) = AMBER_RGB;
+    let accent_bg = AMBER_FILL;
+    let accent_color = if is_dark { AMBER_INK_DARK } else { AMBER_INK_LIGHT };
+    let accent_fg = ON_AMBER;
     let panel_bg = if is_dark { "#1A1916" } else { "#F6F2EC" };
     let panel_border = if is_dark {
         "rgba(255, 255, 255, 0.12)"
@@ -120,15 +105,6 @@ fn install_css(accent: AccentChoice, is_dark: bool, animated: bool) {
     } else {
         "none".to_string()
     };
-    let transition_kbd = if animated {
-        format!(
-            "transform {}ms ease, background-color {}ms ease",
-            motion::INSTANT_MS,
-            motion::QUICK_MS
-        )
-    } else {
-        "none".to_string()
-    };
 
     let s_xxs = space::XXS;
     let s_xs = space::XS;
@@ -147,7 +123,6 @@ fn install_css(accent: AccentChoice, is_dark: bool, animated: bool) {
     let t_body = type_scale::BODY;
     let t_input = type_scale::INPUT;
     let t_stat = type_scale::STAT;
-    let t_display = type_scale::DISPLAY;
 
     let css = format!(
         r#"
@@ -173,37 +148,14 @@ window.yank-floating.yank-launcher-window {{
   border-radius: {r_launcher}px;
 }}
 
-.yank-clipboard-panel {{
-  background-color: {panel_bg};
-  border-radius: {r_win}px;
-}}
-
-.yank-preview-pane {{
-  background-color: {panel_bg};
-  border: 1px solid {panel_border};
-  border-radius: {r_lg}px;
-  padding: {s_xl}px;
-}}
-
 .yank-search-bar {{
   min-height: 52px;
   padding: 0 {s_xl}px;
 }}
 
-.yank-search-bar.unfolded {{
-  border-bottom: 1px solid {rule};
-}}
-
-.yank-search-bar:focus-within,
-.yank-filter-bar:focus-within {{
+.yank-search-bar:focus-within {{
   outline: 2px solid {accent_color};
   outline-offset: -2px;
-}}
-
-.yank-filter-bar {{
-  min-height: 40px;
-  padding: {s_xs}px {s_lg}px;
-  border-bottom: 1px solid {rule};
 }}
 
 entry.yank-search-entry {{
@@ -233,15 +185,6 @@ entry.yank-filter-entry {{
   border-radius: {r_sm}px;
 }}
 
-.yank-prefix-pill {{
-  background-color: {accent_bg};
-  color: {accent_fg};
-  border-radius: {r_sm}px;
-  padding: {s_xxs}px {s_md}px;
-  font-size: {t_control};
-  font-weight: 600;
-}}
-
 .yank-section-title {{
   color: {secondary};
   font-size: {t_caption};
@@ -265,10 +208,6 @@ list.yank-list > row.yank-launcher-row {{
   min-height: 40px;
 }}
 
-list.yank-list > row.yank-clip-row {{
-  min-height: 34px;
-}}
-
 list.yank-list > row:selected {{
   background-color: {selection_bg};
   color: inherit;
@@ -280,10 +219,6 @@ list.yank-list > row:selected label.yank-row-secondary {{
 
 .yank-row-title {{
   font-size: {t_input};
-}}
-
-.yank-clip-title {{
-  font-size: {t_body};
 }}
 
 .yank-row-secondary {{
@@ -318,51 +253,11 @@ list.yank-list > row:selected label.yank-row-secondary {{
   font-size: {t_caption};
   font-weight: 500;
   min-height: 18px;
-  transition: {transition_kbd};
-}}
-
-.yank-kbd.pressed {{
-  transform: translateY(1px) scale(0.95);
-  background-color: {selection_bg};
-  border-color: {accent_color};
 }}
 
 .yank-swatch {{
   border-radius: {r_sm}px;
   border: 1px solid {panel_border};
-}}
-
-.yank-wordmark {{
-  font-family: "Noto Serif", "Nimbus Roman", Georgia, serif;
-  font-size: {t_display};
-  font-weight: 600;
-  letter-spacing: -0.02em;
-}}
-
-.yank-wordmark-dot {{
-  font-family: "Noto Serif", "Nimbus Roman", Georgia, serif;
-  font-size: {t_display};
-  font-weight: 600;
-  color: {accent_color};
-}}
-
-.yank-accent-swatch {{
-  min-width: 24px;
-  min-height: 24px;
-  border-radius: 999px;
-  padding: 0;
-  border: 2px solid transparent;
-}}
-
-.yank-accent-swatch:focus-visible {{
-  outline: 2px solid {accent_color};
-  outline-offset: 2px;
-}}
-
-.yank-accent-swatch:checked,
-.yank-accent-swatch.active {{
-  border-color: {accent_color};
-  box-shadow: 0 0 0 2px {panel_bg} inset;
 }}
 
 .yank-code-mono {{
@@ -395,22 +290,6 @@ button.yank-hold-btn {{
   overflow: hidden;
 }}
 
-button.yank-accent-amber,
-togglebutton.yank-accent-amber {{ background-color: #FBBF24; }}
-button.yank-accent-terracotta,
-togglebutton.yank-accent-terracotta {{ background-color: #E2683C; }}
-button.yank-accent-rose,
-togglebutton.yank-accent-rose {{ background-color: #F43F5E; }}
-button.yank-accent-plum,
-togglebutton.yank-accent-plum {{ background-color: #A855F7; }}
-button.yank-accent-indigo,
-togglebutton.yank-accent-indigo {{ background-color: #6366F1; }}
-button.yank-accent-teal,
-togglebutton.yank-accent-teal {{ background-color: #14B8A6; }}
-button.yank-accent-forest,
-togglebutton.yank-accent-forest {{ background-color: #22A06B; }}
-button.yank-accent-graphite,
-togglebutton.yank-accent-graphite {{ background-color: #64748B; }}
 "#
     );
 

@@ -13,8 +13,20 @@ internal enum EntryKind
     Application,
     Command,
     Web,
-    Emoji,
     Calculation,
+}
+
+internal enum RowIcon
+{
+    Shell,
+    Link,
+    Text,
+    Code,
+    File,
+    Image,
+    Swatch,
+    Globe,
+    Command,
 }
 
 internal sealed class Entry
@@ -24,6 +36,10 @@ internal sealed class Entry
     public required ResultGroup Group { get; init; }
     public required string Title { get; init; }
     public string Detail { get; init; } = "";
+    public RowIcon Icon { get; init; } = RowIcon.Shell;
+    public string Swatch { get; init; } = "";
+    public string Keyword { get; init; } = "";
+    public string Argument { get; init; } = "";
     public string IconPath { get; init; } = "";
     public bool Directory { get; init; }
     public string Payload { get; init; } = "";
@@ -32,7 +48,6 @@ internal sealed class Entry
     public double Usage { get; init; }
     public long LastUsed { get; init; }
     public string Section { get; set; } = "";
-    public bool DividerBefore { get; set; }
 }
 
 internal sealed class RowAction
@@ -59,3 +74,5 @@ internal sealed class IndexedFile
     public bool Directory { get; init; }
     public long Modified { get; init; }
 }
+
+internal sealed record PairedDevice(string Id, string Name, string Platform, bool IsThisDevice);

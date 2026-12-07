@@ -6,20 +6,8 @@ using System.Text;
 
 namespace Yank.Core;
 
-public enum QueryMode
-{
-    Search,
-    Snippets,
-    Emoji,
-    Calculator,
-    Commands,
-}
-
 public enum ResultGroup
 {
-    Top,
-    Suggestions,
-    Pinned,
     Clips,
     Files,
     Snippets,
@@ -37,34 +25,6 @@ public sealed class RankedItem
     public IReadOnlyList<string> Keywords { get; init; } = [];
     public double UsageWeight { get; init; }
     public long LastUsed { get; init; }
-}
-
-public static class QueryPrefix
-{
-    public static (QueryMode Mode, string Remainder) Parse(string text)
-    {
-        if (text.StartsWith(';'))
-        {
-            return (QueryMode.Snippets, text[1..].TrimStart());
-        }
-
-        if (text.StartsWith(':'))
-        {
-            return (QueryMode.Emoji, text[1..].TrimStart());
-        }
-
-        if (text.StartsWith('='))
-        {
-            return (QueryMode.Calculator, text[1..].TrimStart());
-        }
-
-        if (text.StartsWith('>'))
-        {
-            return (QueryMode.Commands, text[1..].TrimStart());
-        }
-
-        return (QueryMode.Search, text);
-    }
 }
 
 public static class Ranking

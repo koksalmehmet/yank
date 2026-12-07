@@ -663,9 +663,6 @@ pub struct ItemUsage {
     pub item_key: String,
     pub use_count: u64,
     pub last_used_ms: i64,
-    pub pinned: bool,
-    pub alias: Option<String>,
-    pub top_hit_query: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -1085,66 +1082,6 @@ impl Storage {
         .map(|n| n.max(0) as usize)
     }
 
-    pub fn count_clips_exceeding_limit(&self, limit: usize) -> Result<usize, rusqlite::Error> {
-        let total: i64 = self.conn.query_row(
-            "SELECT COUNT(*)
-             FROM clips
-             WHERE pinned = 0
-               AND bookmarked = 0
-               AND (tags_json IS NULL OR tags_json = '[]' OR tags_json = '')
-               AND deleted_at_ms IS NULL",
-            [],
-            |row| row.get(0),
-        )?;
-        Ok((total.max(0) as usize).saturating_sub(limit))
-    }
-
-    pub fn prune_excess_clips(&self, limit: usize, sync_configured: bool) -> Result<usize, rusqlite::Error> {
-        let tx = self.conn.unchecked_transaction()?;
-        let deleted_local = tx.execute(
-            &format!("DELETE FROM clips
-             WHERE pinned = 0
-               AND bookmarked = 0
-               AND (tags_json IS NULL OR tags_json = '[]' OR tags_json = '')
-               AND deleted_at_ms IS NULL
-               AND {DISCARD_CLIP_LOCALLY}
-               AND id NOT IN (
-                   SELECT id FROM clips
-                   WHERE pinned = 0
-                     AND bookmarked = 0
-                     AND (tags_json IS NULL OR tags_json = '[]' OR tags_json = '')
-                     AND deleted_at_ms IS NULL
-                   ORDER BY timestamp_ms DESC
-                   LIMIT ?1
-               )"),
-            params![limit as i64, sync_configured],
-        )?;
-        let tombstoned_synced = tx.execute(
-            &format!("UPDATE clips
-             SET deleted_at_ms = timestamp_ms,
-                 modified_at_ms = MAX(modified_at_ms, timestamp_ms) + 1,
-                 {SCRUB_CLIP},
-                 needs_sync = 1
-             WHERE pinned = 0
-               AND bookmarked = 0
-               AND (tags_json IS NULL OR tags_json = '[]' OR tags_json = '')
-               AND deleted_at_ms IS NULL
-               AND (remote_position IS NOT NULL OR upload_scope IS NOT NULL)
-               AND id NOT IN (
-                   SELECT id FROM clips
-                   WHERE pinned = 0
-                     AND bookmarked = 0
-                     AND (tags_json IS NULL OR tags_json = '[]' OR tags_json = '')
-                     AND deleted_at_ms IS NULL
-                   ORDER BY timestamp_ms DESC
-                   LIMIT ?1
-               )"),
-            params![limit as i64],
-        )?;
-        tx.commit()?;
-        Ok(deleted_local + tombstoned_synced)
-    }
-
     pub fn prune_older_than(&self, cutoff_ms: i64, sync_configured: bool) -> Result<usize, rusqlite::Error> {
         let tx = self.conn.unchecked_transaction()?;
         let deleted_local = tx.execute(
@@ -1415,36 +1352,9 @@ impl Storage {
         Ok(())
     }
 
-    pub fn toggle_item_pinned(&self, item_key: &str) -> Result<bool, rusqlite::Error> {
-        let current: Option<i32> = self
-            .conn
-            .query_row(
-                "SELECT pinned FROM usage WHERE item_key = ?1",
-                params![item_key],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let next = current.unwrap_or(0) == 0;
-        self.conn.execute(
-            "INSERT INTO usage (item_key, pinned) VALUES (?1, ?2)
-             ON CONFLICT(item_key) DO UPDATE SET pinned = excluded.pinned",
-            params![item_key, i32::from(next)],
-        )?;
-        Ok(next)
-    }
-
-    pub fn set_item_top_hit(&self, item_key: &str, query: &str) -> Result<(), rusqlite::Error> {
-        self.conn.execute(
-            "INSERT INTO usage (item_key, top_hit_query) VALUES (?1, ?2)
-             ON CONFLICT(item_key) DO UPDATE SET top_hit_query = excluded.top_hit_query",
-            params![item_key, query.to_ascii_lowercase()],
-        )?;
-        Ok(())
-    }
-
     pub fn list_usage(&self) -> Result<Vec<ItemUsage>, rusqlite::Error> {
         let mut stmt = self.conn.prepare(
-            "SELECT item_key, use_count, last_used_ms, pinned, alias, top_hit_query
+            "SELECT item_key, use_count, last_used_ms
              FROM usage",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -1452,9 +1362,6 @@ impl Storage {
                 item_key: row.get(0)?,
                 use_count: row.get::<_, i64>(1)?.max(0) as u64,
                 last_used_ms: row.get(2)?,
-                pinned: row.get::<_, i32>(3)? != 0,
-                alias: row.get(4)?,
-                top_hit_query: row.get(5)?,
             })
         })?;
         let mut out = Vec::new();

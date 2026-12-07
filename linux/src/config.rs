@@ -11,181 +11,10 @@ use std::path::{Path, PathBuf};
 use std::os::unix::fs::PermissionsExt;
 
 pub const APP_ID: &str = "app.yank.Yank";
-pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
-
+pub const DEFAULT_PANEL_SHORTCUT: &str = "Super+V";
+const LEGACY_LAUNCHER_SHORTCUT: &str = "Alt+Space";
 const PRIVATE_DIR_MODE: u32 = 0o700;
 const PRIVATE_FILE_MODE: u32 = 0o600;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum AppearanceMode {
-    System,
-    Light,
-    Dark,
-}
-
-impl AppearanceMode {
-    pub fn from_index(idx: u32) -> Self {
-        match idx {
-            1 => Self::Light,
-            2 => Self::Dark,
-            _ => Self::System,
-        }
-    }
-
-    pub fn to_index(self) -> u32 {
-        match self {
-            Self::System => 0,
-            Self::Light => 1,
-            Self::Dark => 2,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum AccentChoice {
-    Amber,
-    #[serde(alias = "coral")]
-    Terracotta,
-    Rose,
-    #[serde(alias = "violet")]
-    Plum,
-    #[serde(alias = "cobalt")]
-    Indigo,
-    Teal,
-    Forest,
-    #[serde(alias = "slate")]
-    Graphite,
-}
-
-impl AccentChoice {
-    pub const ALL: [AccentChoice; 8] = [
-        Self::Amber,
-        Self::Terracotta,
-        Self::Rose,
-        Self::Plum,
-        Self::Indigo,
-        Self::Teal,
-        Self::Forest,
-        Self::Graphite,
-    ];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Amber => "Amber",
-            Self::Terracotta => "Terracotta",
-            Self::Rose => "Rose",
-            Self::Plum => "Plum",
-            Self::Indigo => "Indigo",
-            Self::Teal => "Teal",
-            Self::Forest => "Forest",
-            Self::Graphite => "Graphite",
-        }
-    }
-
-    pub fn hex(self) -> &'static str {
-        match self {
-            Self::Amber => "#FBBF24",
-            Self::Terracotta => "#E2683C",
-            Self::Rose => "#F43F5E",
-            Self::Plum => "#A855F7",
-            Self::Indigo => "#6366F1",
-            Self::Teal => "#14B8A6",
-            Self::Forest => "#22A06B",
-            Self::Graphite => "#64748B",
-        }
-    }
-
-    pub fn light_ink_hex(self) -> &'static str {
-        match self {
-            Self::Amber => "#826312",
-            Self::Terracotta => "#B24A22",
-            Self::Rose => "#C02B47",
-            Self::Plum => "#8B3FD6",
-            Self::Indigo => "#4F46E5",
-            Self::Teal => "#0A7066",
-            Self::Forest => "#0A7853",
-            Self::Graphite => "#5C6A7F",
-        }
-    }
-
-    pub fn dark_ink_hex(self) -> &'static str {
-        match self {
-            Self::Amber => "#FBBF24",
-            Self::Terracotta => "#F08A5D",
-            Self::Rose => "#FB7185",
-            Self::Plum => "#C084FC",
-            Self::Indigo => "#818CF8",
-            Self::Teal => "#2DD4BF",
-            Self::Forest => "#34D399",
-            Self::Graphite => "#94A3B8",
-        }
-    }
-
-    pub fn on_accent_hex(self) -> &'static str {
-        match self {
-            Self::Plum | Self::Indigo => "#000000",
-            Self::Graphite => "#FFFFFF",
-            _ => "#1A1916",
-        }
-    }
-
-    pub fn rgb(self) -> (u8, u8, u8) {
-        match self {
-            Self::Amber => (251, 191, 36),
-            Self::Terracotta => (226, 104, 60),
-            Self::Rose => (244, 63, 94),
-            Self::Plum => (168, 85, 247),
-            Self::Indigo => (99, 102, 241),
-            Self::Teal => (20, 184, 166),
-            Self::Forest => (34, 160, 107),
-            Self::Graphite => (100, 116, 139),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum HistoryLimit {
-    OneHundred,
-    FiveHundred,
-    OneThousand,
-    NoLimit,
-}
-
-impl HistoryLimit {
-    pub fn upgraded_default() -> Self {
-        Self::NoLimit
-    }
-
-    pub fn from_index(idx: u32) -> Self {
-        match idx {
-            0 => Self::OneHundred,
-            1 => Self::FiveHundred,
-            2 => Self::OneThousand,
-            _ => Self::NoLimit,
-        }
-    }
-
-    pub fn to_index(self) -> u32 {
-        match self {
-            Self::OneHundred => 0,
-            Self::FiveHundred => 1,
-            Self::OneThousand => 2,
-            Self::NoLimit => 3,
-        }
-    }
-
-    pub fn max_clips(self) -> Option<usize> {
-        match self {
-            Self::OneHundred => Some(100),
-            Self::FiveHundred => Some(500),
-            Self::OneThousand => Some(1000),
-            Self::NoLimit => None,
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -193,25 +22,37 @@ pub enum RetentionDays {
     Seven,
     Thirty,
     Ninety,
+    Year,
     Forever,
 }
 
 impl RetentionDays {
+    pub const ALL: [RetentionDays; 5] = [
+        Self::Seven,
+        Self::Thirty,
+        Self::Ninety,
+        Self::Year,
+        Self::Forever,
+    ];
+
     pub fn from_index(idx: u32) -> Self {
-        match idx {
-            0 => Self::Seven,
-            1 => Self::Thirty,
-            2 => Self::Ninety,
-            _ => Self::Forever,
-        }
+        Self::ALL.get(idx as usize).copied().unwrap_or(Self::Forever)
     }
 
     pub fn to_index(self) -> u32 {
+        Self::ALL
+            .iter()
+            .position(|choice| *choice == self)
+            .unwrap_or(Self::ALL.len() - 1) as u32
+    }
+
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Seven => 0,
-            Self::Thirty => 1,
-            Self::Ninety => 2,
-            Self::Forever => 3,
+            Self::Seven => "1 week",
+            Self::Thirty => "1 month",
+            Self::Ninety => "3 months",
+            Self::Year => "1 year",
+            Self::Forever => "Forever",
         }
     }
 
@@ -221,6 +62,7 @@ impl RetentionDays {
             Self::Seven => Some(7 * DAY_MS),
             Self::Thirty => Some(30 * DAY_MS),
             Self::Ninety => Some(90 * DAY_MS),
+            Self::Year => Some(365 * DAY_MS),
             Self::Forever => None,
         }
     }
@@ -234,24 +76,6 @@ pub enum AppSortOrder {
     Name,
 }
 
-impl AppSortOrder {
-    pub fn from_index(idx: u32) -> Self {
-        match idx {
-            1 => Self::RecentlyUsed,
-            2 => Self::Name,
-            _ => Self::MostUsed,
-        }
-    }
-
-    pub fn to_index(self) -> u32 {
-        match self {
-            Self::MostUsed => 0,
-            Self::RecentlyUsed => 1,
-            Self::Name => 2,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SyncMode {
@@ -263,15 +87,13 @@ pub enum SyncMode {
 #[serde(default)]
 pub struct Settings {
     pub first_run_completed: bool,
-    pub launcher_shortcut: String,
-    pub clipboard_shortcut: String,
+    #[serde(alias = "launcher_shortcut")]
+    pub panel_shortcut: String,
+    #[serde(default)]
+    pub shortcut_migrated: bool,
     pub start_at_login: bool,
     pub show_tray_icon: bool,
-    pub appearance: AppearanceMode,
-    pub accent: AccentChoice,
     pub capture_paused: bool,
-    #[serde(default = "HistoryLimit::upgraded_default")]
-    pub history_limit: HistoryLimit,
     pub retention: RetentionDays,
     pub excluded_apps: Vec<String>,
     pub ignore_short_copies: bool,
@@ -312,14 +134,11 @@ impl Default for Settings {
             .unwrap_or_else(|| "Linux".to_string());
         Self {
             first_run_completed: false,
-            launcher_shortcut: "Alt+Space".to_string(),
-            clipboard_shortcut: "Ctrl+Shift+V".to_string(),
+            panel_shortcut: DEFAULT_PANEL_SHORTCUT.to_string(),
+            shortcut_migrated: true,
             start_at_login: true,
             show_tray_icon: true,
-            appearance: AppearanceMode::System,
-            accent: AccentChoice::Amber,
             capture_paused: false,
-            history_limit: HistoryLimit::FiveHundred,
             retention: RetentionDays::Thirty,
             excluded_apps: vec![
                 "org.keepassxc.KeePassXC".to_string(),
@@ -353,7 +172,6 @@ impl Default for Settings {
 impl Settings {
     fn blocked_default() -> Self {
         Self {
-            history_limit: HistoryLimit::NoLimit,
             persist_blocked: true,
             ..Self::default()
         }
@@ -430,8 +248,8 @@ pub fn load_settings() -> Settings {
         eprintln!("yank: could not restrict settings.json: {err}");
     }
     match fs::read_to_string(&path) {
-        Ok(raw) => match serde_json::from_str(&raw) {
-            Ok(settings) => settings,
+        Ok(raw) => match serde_json::from_str::<Settings>(&raw) {
+            Ok(settings) => migrate_settings(settings),
             Err(err) => {
                 eprintln!(
                     "yank: settings.json could not be parsed ({err}); leaving the file unchanged"
@@ -439,18 +257,23 @@ pub fn load_settings() -> Settings {
                 Settings::blocked_default()
             }
         },
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            let mut settings = Settings::default();
-            if database_path().exists() {
-                settings.history_limit = HistoryLimit::NoLimit;
-            }
-            settings
-        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Settings::default(),
         Err(err) => {
             eprintln!("yank: could not read settings.json ({err}); leaving the file unchanged");
             Settings::blocked_default()
         }
     }
+}
+
+/// Moves settings written by earlier versions onto the single panel key.
+fn migrate_settings(mut settings: Settings) -> Settings {
+    if !settings.shortcut_migrated {
+        if settings.panel_shortcut == LEGACY_LAUNCHER_SHORTCUT {
+            settings.panel_shortcut = DEFAULT_PANEL_SHORTCUT.to_string();
+        }
+        settings.shortcut_migrated = true;
+    }
+    settings
 }
 
 pub fn save_settings(settings: &Settings) -> Result<(), std::io::Error> {

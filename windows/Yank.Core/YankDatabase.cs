@@ -130,7 +130,8 @@ public sealed record ClipSummary(
     long Changed,
     bool Pinned,
     string FilePath,
-    string? SearchIndex);
+    string? SearchIndex,
+    string DeviceOrigin);
 
 public sealed class SnippetRecord
 {
@@ -191,7 +192,6 @@ public sealed record SyncRecordState(ulong RemotePosition, string EnvelopeDigest
 
 public sealed class YankDatabase : IDisposable
 {
-    public const int DefaultHistoryLimit = 500;
     public const int MaxImageBytes = 32 * 1024 * 1024;
     public const int MaxTextBytes = 16 * 1024 * 1024;
 
@@ -262,7 +262,7 @@ public sealed class YankDatabase : IDisposable
         {
             using var command = _connection.CreateCommand();
             command.CommandText = """
-                SELECT id, kind, title, body, source_app, changed, pinned, file_path, search_index
+                SELECT id, kind, title, body, source_app, changed, pinned, file_path, search_index, device_origin
                 FROM clips
                 WHERE deleted=0
                 ORDER BY pinned DESC, changed DESC, created DESC
@@ -280,7 +280,8 @@ public sealed class YankDatabase : IDisposable
                     reader.GetInt64(5),
                     reader.GetInt64(6) != 0,
                     reader.GetString(7),
-                    reader.IsDBNull(8) ? null : reader.GetString(8)));
+                    reader.IsDBNull(8) ? null : reader.GetString(8),
+                    reader.GetString(9)));
             }
 
             return clips;
@@ -366,22 +367,6 @@ public sealed class YankDatabase : IDisposable
             }
 
             return clips;
-        }
-    }
-
-    public int CountClipsExceedingLimit(int limit)
-    {
-        lock (_gate)
-        {
-            if (limit < 1)
-            {
-                return 0;
-            }
-
-            using var command = _connection.CreateCommand();
-            command.CommandText = "SELECT COUNT(*) FROM clips WHERE deleted=0 AND pinned=0";
-            var total = Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture);
-            return Math.Max(0, total - limit);
         }
     }
 
