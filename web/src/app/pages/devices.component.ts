@@ -150,7 +150,7 @@ function removalMessage(name: string, result: RotationResult): string {
               } @else if (passkeys().length === 0) {
                 @if (!passkeysError()) {
                   <div class="empty-row">
-                    {{ passkeySupported() ? 'No passkeys yet. Add one to sign in without scanning a code.' : 'Passkeys are not supported in this browser.' }}
+                    {{ passkeySupported() ? 'No passkeys yet.' : 'Passkeys are not supported in this browser.' }}
                   </div>
                 }
               } @else {
