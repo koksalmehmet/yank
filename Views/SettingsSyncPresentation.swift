@@ -164,6 +164,7 @@ extension YankSyncSettings {
 
     private func remove(_ device: SyncServerDevice) {
         guard let controller = syncController else { return }
+        state.deferredRecoveryKeyAccount = nil
         Task {
             let mustPairAgain = await controller.removeDevice(device.id)
             state.removingDevice = nil
