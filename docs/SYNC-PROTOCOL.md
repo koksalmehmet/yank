@@ -514,9 +514,10 @@ the original seed. Devices keep the whole chain, wrapped by their own keychain o
   separate recovery key" on an updated device: it makes a recovery key `R`, seals the chain to the recovery seal key
   and uploads the recovery data with `POST /v1/recovery`, which also turns the gate on (admitting every key that holds
   a live grant). No device is dropped and the account key does not change, but from then on a key that only knows the
-  account key, such as a device removed before this, can no longer sign in. Until then a device cannot be removed
-  (`recoverySetupNeeded`), because a rotation seals the new chain to the recovery seal key. The first removal after
-  that rotates the key. An app from before draft 14 keeps working until the first rotation, after which it cannot sign
+  account key, such as a device removed before this, can no longer sign in. A rotation seals the new chain to the
+  recovery seal key, so a device that removes a device on an account without recovery data first makes the recovery
+  key and uploads it (`POST /v1/recovery`), then rotates, in the same action; the person is shown the new recovery key
+  once, and the remove dialog says so beforehand. The rotation after that keeps the recovery key. An app from before draft 14 keeps working until the first rotation, after which it cannot sign
   in, because the authority key changed, and shows that the device must pair again. A device whose refresh token has
   expired (60 days without use) cannot fetch its wrap after a rotation, because its old authority key is refused, and
   pairs again.

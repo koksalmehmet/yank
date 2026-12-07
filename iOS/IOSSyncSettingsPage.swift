@@ -159,10 +159,12 @@ struct IOSSyncSettingsPage: View {
             Button("Cancel", role: .cancel) {}
         } message: { device in
             let pairAgain = devicesToPairAgain(removing: device)
+            let recoveryLine = server?.removalMakesRecoveryKey == true
+                ? " Yank also makes your recovery key. Save it when it appears." : ""
             if pairAgain.isEmpty {
-                Text(Self.removeMessage)
+                Text(Self.removeMessage + recoveryLine)
             } else {
-                Text("\(Self.removeMessage) \(ListFormatter.localizedString(byJoining: pairAgain)) will need to pair again.")
+                Text("\(Self.removeMessage)\(recoveryLine) \(ListFormatter.localizedString(byJoining: pairAgain)) will need to pair again.")
             }
         }
         .confirmationDialog(
