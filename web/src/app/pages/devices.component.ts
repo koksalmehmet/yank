@@ -4,16 +4,13 @@
 import { Component, OnInit, ViewEncapsulation, computed, inject, signal } from '@angular/core';
 import { Router } from '@angular/router';
 import { AddDeviceComponent } from '../components/add-device.component';
-import { InboxSwitchComponent, isSwitchToken } from '../components/inbox-switch.component';
+import { InboxSwitchComponent } from '../components/inbox-switch.component';
 import { ModalDialogDirective } from '../components/modal-dialog.directive';
-import { handleRadioGroupKeydown } from '../components/radio-group';
 import { IconComponent, IconName } from '../components/icon.component';
 import { TopbarComponent } from '../components/topbar.component';
 import { detectPasskeySupport, signalAcceptedPasskeys, signalUnknownPasskey } from '../crypto/passkey';
 import {
   DeviceEntry,
-  InboxToken,
-  InboxTokenKind,
   PasskeySummary,
   detectBrowserName,
   formatRelativeUsed,
@@ -21,44 +18,22 @@ import {
 } from '../models/sync.models';
 import { AuthService } from '../services/auth.service';
 import { ClipStoreService } from '../services/clip-store.service';
-import { ClipboardService } from '../services/clipboard.service';
 import { KeyRotationService, RECOVERY_REQUIRED_MESSAGE, RotationResult } from '../services/key-rotation.service';
 import { LibraryStoreService } from '../services/library-store.service';
-import { AccountKeys } from '../crypto/protocol';
-import { composeSendKey } from '../services/send-key';
 import { SyncApiService } from '../services/sync-api.service';
 
 const millisPerSecond = 1000;
 const secondsPerDay = 24 * 60 * 60;
-const tokenKinds: readonly InboxTokenKind[] = ['webhook', 'agent', 'email'];
-const inboxSendGuideUrl = 'https://github.com/koksalmehmet/yank/blob/main/server/README.md#send-to-the-inbox';
-const EMAIL_TOKEN_LABEL = 'Email bearer token (YANK_EMAIL_TOKEN)';
-const EMAIL_ADDRESS_LABEL = 'Email intake URL (POST message/rfc822)';
-const AGENT_KEY_LABEL = 'Agent send key (YANK_SEND_KEY for yank-send mcp)';
-const WEBHOOK_KEY_LABEL = 'Webhook send key (YANK_SEND_KEY)';
-const inboxEmailGuideUrl = 'https://github.com/koksalmehmet/yank/blob/main/server/README.md#email-into-the-inbox';
+const STALE_PASSKEY_NOTICE = 'Your passkey still holds the old key, so add it again.';
 
-interface CreatedTokenDisplay {
-  readonly name: string;
-  readonly kind: InboxTokenKind;
-  readonly secretLabel: string;
-  readonly token: string;
-  readonly addressLabel: string | null;
-  readonly addressUrl: string | null;
-  readonly guideLabel: string;
-  readonly guideUrl: string;
+/** The line that names the devices a removal leaves unable to sync until they pair again. */
+function pairAgainLine(names: readonly string[]): string {
+  return `${new Intl.ListFormat('en', { style: 'long', type: 'conjunction' }).format(names)} will need to pair again.`;
 }
 
 function removalMessage(name: string, result: RotationResult): string {
-  const parts = [`${name} removed.`];
-  if (result.devicesToAddAgain.length > 0) {
-    const names = new Intl.ListFormat('en', { style: 'long', type: 'conjunction' }).format(result.devicesToAddAgain);
-    parts.push(`${names} must be added again.`);
-  }
-  if (!result.passkeyUpdated) {
-    parts.push('Your passkey still holds the old key, so add it again.');
-  }
-  return parts.join(' ');
+  const removed = `${name} removed.`;
+  return result.devicesToAddAgain.length > 0 ? `${removed} ${pairAgainLine(result.devicesToAddAgain)}` : removed;
 }
 
 @Component({
@@ -131,10 +106,7 @@ function removalMessage(name: string, result: RotationResult): string {
               }
             </div>
             <div class="form">
-              <yank-inbox-switch (changed)="refreshTokens()" />
-              <div class="fr">
-                <button type="button" class="link-btn" (click)="openCreateModal()">New token…</button>
-              </div>
+              <yank-inbox-switch />
               @if (recoveryLabel(); as label) {
                 <div class="fr">
                   <span class="l">Recovery key</span>
@@ -206,38 +178,6 @@ function removalMessage(name: string, result: RotationResult): string {
               }
             </div>
           </section>
-
-          @if (tokensError(); as error) {
-            <div class="section-error" role="alert">
-              <p class="error-text">{{ error }}</p>
-              <button type="button" class="btn compact" (click)="refreshTokens()">Retry</button>
-            </div>
-          }
-          @if (otherTokens().length > 0) {
-            <section class="section-block" aria-labelledby="h-tokens">
-              <div class="section-head">
-                <h2 id="h-tokens">Other tokens</h2>
-              </div>
-              @for (token of otherTokens(); track token.id) {
-                <div class="item-row">
-                  <div class="item-main">
-                    <div class="item-title-line">
-                      <span class="item-name">{{ token.name }}</span>
-                    </div>
-                    <p class="item-meta">{{ tokenMeta(token) }}</p>
-                  </div>
-                  <button
-                    type="button"
-                    class="btn"
-                    [attr.aria-label]="'Revoke token ' + token.name"
-                    [disabled]="busyId() === token.id"
-                    (click)="openRevokeToken(token)">
-                    Revoke
-                  </button>
-                </div>
-              }
-            </section>
-          }
         </div>
       </main>
 
@@ -293,7 +233,7 @@ function removalMessage(name: string, result: RotationResult): string {
           (cancel)="onDialogCancel($event, busyId() === target.id, 'remove-device')">
           <section class="sheet" (click)="$event.stopPropagation()">
             <h2 id="dlg-title-remove-device">Remove {{ target.name }}?</h2>
-            <p class="sheet-note">It signs out of Yank straight away and the account key changes. Your other devices keep working.</p>
+            <p class="sheet-note">It stops syncing. Your other devices keep working.</p>
             @if (addAgainNote(target); as note) {
               <p class="sheet-note">{{ note }}</p>
             }
@@ -332,141 +272,6 @@ function removalMessage(name: string, result: RotationResult): string {
         </dialog>
       }
 
-      @if (createOpen() || createdToken()) {
-        <dialog
-          class="scrim"
-          [yankDialog]="createdToken() ? 'dlg-title-created' : 'dlg-title-create'"
-          (click)="!createdToken() && !creating() && closeCreateModal()"
-          (cancel)="onDialogCancel($event, creating(), createdToken() ? 'created-token' : 'create-token')">
-          <section class="sheet" (click)="$event.stopPropagation()">
-            @if (!createdToken()) {
-              <h2 id="dlg-title-create">New token</h2>
-              <form (submit)="submitCreate($event)">
-                <div class="field-group">
-                  <label class="field-label" for="token-name-input">Name</label>
-                  <input
-                    id="token-name-input"
-                    autofocus
-                    type="text"
-                    class="text-input"
-                    [class.invalid]="createError() !== null"
-                    [disabled]="creating()"
-                    maxlength="64"
-                    autocomplete="off"
-                    [value]="newName()"
-                    (input)="onNameInput($event)" />
-                </div>
-
-                <div class="field-group">
-                  <span class="field-label" id="token-type-label">Type</span>
-                  <div
-                    class="segmented three"
-                    role="radiogroup"
-                    aria-labelledby="token-type-label"
-                    (keydown)="onTokenKindKeydown($event)">
-                    <button
-                      type="button"
-                      role="radio"
-                      [attr.aria-checked]="newKind() === 'webhook'"
-                      [attr.tabindex]="newKind() === 'webhook' ? 0 : -1"
-                      [disabled]="creating()"
-                      (click)="newKind.set('webhook')">
-                      Webhook
-                    </button>
-                    <button
-                      type="button"
-                      role="radio"
-                      [attr.aria-checked]="newKind() === 'agent'"
-                      [attr.tabindex]="newKind() === 'agent' ? 0 : -1"
-                      [disabled]="creating()"
-                      (click)="newKind.set('agent')">
-                      Agent
-                    </button>
-                    <button
-                      type="button"
-                      role="radio"
-                      [attr.aria-checked]="newKind() === 'email'"
-                      [attr.tabindex]="newKind() === 'email' ? 0 : -1"
-                      [disabled]="creating()"
-                      (click)="newKind.set('email')">
-                      Email
-                    </button>
-                  </div>
-                  <p class="helper-text">
-                    {{ tokenKindDescription(newKind()) }}
-                    <a class="inline-doc-link" [href]="tokenGuideUrl(newKind())" target="_blank" rel="noopener noreferrer">{{ tokenGuideLabel(newKind()) }}</a>
-                  </p>
-                </div>
-
-                @if (createError()) {
-                  <p class="error-text sheet-error" role="alert">{{ createError() }}</p>
-                }
-
-                <div class="sheet-actions">
-                  <button type="button" class="btn" [disabled]="creating()" (click)="closeCreateModal()">Cancel</button>
-                  <button type="submit" class="btn primary" [disabled]="creating()">
-                    {{ creating() ? 'Creating…' : 'Create' }}
-                  </button>
-                </div>
-              </form>
-            } @else if (createdToken(); as created) {
-              <h2 id="dlg-title-created">Token created</h2>
-              <p class="sheet-note">
-                Shown once. Save it before closing.
-                <a class="inline-doc-link" [href]="created.guideUrl" target="_blank" rel="noopener noreferrer">{{ created.guideLabel }}</a>
-              </p>
-              <div class="token-name-row">
-                <span>Name</span>
-                <strong>{{ created.name }} · {{ kindLabel(created.kind) }}</strong>
-              </div>
-              <div class="copy-field">
-                <span class="copy-label">{{ created.secretLabel }}</span>
-                <div class="copy-box" tabindex="0" autofocus>{{ created.token }}</div>
-              </div>
-              @if (created.addressUrl && created.addressLabel) {
-                <div class="copy-field">
-                  <span class="copy-label">{{ created.addressLabel }}</span>
-                  <div class="copy-row">
-                    <div class="copy-box" tabindex="0">{{ created.addressUrl }}</div>
-                    <button type="button" class="btn" [attr.aria-label]="'Copy ' + created.addressLabel" (click)="copyAddress(created.addressUrl)">
-                      {{ addressCopied() ? 'Copied' : 'Copy' }}
-                    </button>
-                  </div>
-                </div>
-              }
-              @if (copyError(); as err) {
-                <p class="error-text sheet-error" role="alert">{{ err }}</p>
-              }
-              <div class="sheet-actions">
-                <button type="button" class="btn primary" (click)="dismissCreatedToken()">Done</button>
-              </div>
-            }
-          </section>
-        </dialog>
-      }
-
-      @if (revokeTarget(); as target) {
-        <dialog
-          class="scrim"
-          yankDialog="dlg-title-revoke"
-          (click)="busyId() !== target.id && closeRevokeToken()"
-          (cancel)="onDialogCancel($event, busyId() === target.id, 'revoke-token')">
-          <section class="sheet" (click)="$event.stopPropagation()">
-            <h2 id="dlg-title-revoke">Revoke token</h2>
-            <p class="sheet-note">{{ target.name }} will stop working immediately.</p>
-            @if (revokeError()) {
-              <p class="error-text sheet-error" role="alert">{{ revokeError() }}</p>
-            }
-            <div class="sheet-actions">
-              <button type="button" class="btn" [disabled]="busyId() === target.id" (click)="closeRevokeToken()">Cancel</button>
-              <button type="button" class="btn primary" [disabled]="busyId() === target.id" (click)="confirmRevoke(target)">
-                {{ busyId() === target.id ? 'Revoking…' : 'Revoke' }}
-              </button>
-            </div>
-          </section>
-        </dialog>
-      }
-
       <span class="sr-only" role="status" aria-live="polite">{{ announcement() }}</span>
     </div>
   `,
@@ -474,7 +279,6 @@ function removalMessage(name: string, result: RotationResult): string {
 export class DevicesComponent implements OnInit {
   private readonly api = inject(SyncApiService);
   private readonly auth = inject(AuthService);
-  private readonly clipboard = inject(ClipboardService);
   private readonly clips = inject(ClipStoreService);
   private readonly libraries = inject(LibraryStoreService);
   private readonly rotation = inject(KeyRotationService);
@@ -484,11 +288,9 @@ export class DevicesComponent implements OnInit {
   readonly devicesError = signal<string | null>(null);
   readonly passkeysLoading = signal(true);
   readonly passkeysError = signal<string | null>(null);
-  readonly tokensError = signal<string | null>(null);
 
   readonly devices = signal<readonly DeviceEntry[]>([]);
   readonly passkeys = signal<readonly PasskeySummary[]>([]);
-  readonly tokens = signal<readonly InboxToken[]>([]);
   readonly busyId = signal<string | null>(null);
 
   readonly passkeySupported = signal(true);
@@ -503,10 +305,14 @@ export class DevicesComponent implements OnInit {
   readonly recoveryRequiredMessage = RECOVERY_REQUIRED_MESSAGE;
   private readonly hasRecoveryData = signal(false);
   readonly canRemoveDevices = computed(() => this.canRemove() && this.rotationSupported() && this.hasRecoveryData());
-  private readonly recoverySetAt = signal<number | null>(null);
+  /** Undefined until the device list has loaded; null when no recovery key was ever saved. */
+  private readonly recoverySetAt = signal<number | null | undefined>(undefined);
   readonly recoveryLabel = computed(() => {
     const setAt = this.recoverySetAt();
-    return setAt === null ? null : `Saved ${formatShortDate(setAt)}`;
+    if (setAt === undefined) {
+      return null;
+    }
+    return setAt === null ? 'Not saved yet' : `Saved ${formatShortDate(setAt)}`;
   });
   readonly removalNotice = signal<string | null>(null);
   /** False on a server that cannot change the account key, where removing a device would leave the old key working. */
@@ -514,23 +320,10 @@ export class DevicesComponent implements OnInit {
   readonly revokePasskeyTarget = signal<PasskeySummary | null>(null);
   readonly revokePasskeyError = signal<string | null>(null);
 
-  readonly createOpen = signal(false);
-  readonly newName = signal('');
-  readonly newKind = signal<InboxTokenKind>('webhook');
-  readonly creating = signal(false);
-  readonly createError = signal<string | null>(null);
-
-  readonly createdToken = signal<CreatedTokenDisplay | null>(null);
-  readonly addressCopied = signal(false);
-  readonly copyError = signal<string | null>(null);
-  readonly revokeTarget = signal<InboxToken | null>(null);
-  readonly revokeError = signal<string | null>(null);
   readonly announcement = signal('');
 
   private passkeyUserId = '';
   private openPasskeyOnReady = false;
-
-  readonly otherTokens = computed(() => this.tokens().filter((token) => !isSwitchToken(token)));
 
   readonly serverHost = computed(() => {
     const origin = this.auth.session()?.serverOrigin;
@@ -564,11 +357,7 @@ export class DevicesComponent implements OnInit {
       this.openPasskeyOnReady = false;
       this.openPasskeyModal();
     }
-    await Promise.allSettled([
-      this.refreshDevices(),
-      this.refreshPasskeys(),
-      this.refreshTokens(),
-    ]);
+    await Promise.allSettled([this.refreshDevices(), this.refreshPasskeys()]);
   }
 
   private async loadRotationSupport(): Promise<void> {
@@ -621,21 +410,6 @@ export class DevicesComponent implements OnInit {
       this.passkeysError.set('Could not load passkeys.');
     } finally {
       this.passkeysLoading.set(false);
-    }
-  }
-
-  async refreshTokens(): Promise<void> {
-    const headers = this.auth.authHeaders;
-    if (!headers) {
-      return;
-    }
-    this.tokensError.set(null);
-    try {
-      const tokens = await this.api.listInboxTokens(headers);
-      this.tokens.set([...tokens].sort((a, b) => b.created - a.created));
-    } catch (error) {
-      console.warn('Could not load inbox tokens.', error);
-      this.tokensError.set('Could not load inbox tokens.');
     }
   }
 
@@ -700,53 +474,10 @@ export class DevicesComponent implements OnInit {
     return `Unlocks keys directly · Added ${added} · ${used}`;
   }
 
-  kindLabel(kind: InboxTokenKind): string {
-    if (kind === 'agent') {
-      return 'Agent';
-    }
-    if (kind === 'email') {
-      return 'Email';
-    }
-    return 'Webhook';
-  }
-
-  tokenKindDescription(kind: InboxTokenKind): string {
-    if (kind === 'agent') {
-      return 'Creates a send key for local AI tools using yank-send mcp.';
-    }
-    if (kind === 'email') {
-      return 'Creates a bearer token and intake URL for forwarding email into Yank.';
-    }
-    return 'Creates a send key for scripts and webhooks using yank-send.';
-  }
-
-  tokenGuideUrl(kind: InboxTokenKind): string {
-    return kind === 'email' ? inboxEmailGuideUrl : inboxSendGuideUrl;
-  }
-
-  tokenGuideLabel(kind: InboxTokenKind): string {
-    if (kind === 'agent') {
-      return 'MCP setup guide';
-    }
-    if (kind === 'email') {
-      return 'Email setup guide';
-    }
-    return 'Send to inbox guide';
-  }
-
-  onTokenKindKeydown(event: KeyboardEvent): void {
-    if (this.creating()) {
-      return;
-    }
-    handleRadioGroupKeydown(event, tokenKinds, this.newKind(), (next) => {
-      this.newKind.set(next);
-    });
-  }
-
   onDialogCancel(
     event: Event,
     busy: boolean,
-    which: 'passkey' | 'remove-device' | 'revoke-passkey' | 'create-token' | 'created-token' | 'revoke-token'
+    which: 'passkey' | 'remove-device' | 'revoke-passkey'
   ): void {
     event.preventDefault();
     if (busy) {
@@ -756,22 +487,9 @@ export class DevicesComponent implements OnInit {
       this.closePasskeyModal();
     } else if (which === 'remove-device') {
       this.closeRemoveDevice();
-    } else if (which === 'revoke-passkey') {
-      this.closeRevokePasskey();
-    } else if (which === 'create-token') {
-      this.closeCreateModal();
-    } else if (which === 'created-token') {
-      this.dismissCreatedToken();
     } else {
-      this.closeRevokeToken();
+      this.closeRevokePasskey();
     }
-  }
-
-  tokenMeta(token: InboxToken): string {
-    const kind = this.kindLabel(token.kind);
-    const created = formatShortDate(token.created);
-    const used = token.lastUsed ? `Last used ${formatRelativeUsed(token.lastUsed)}` : 'Never used';
-    return `${kind} · Created ${created} · ${used}`;
   }
 
   onDeviceAdded(name: string): void {
@@ -787,7 +505,7 @@ export class DevicesComponent implements OnInit {
     if (names.length === 0) {
       return null;
     }
-    return `${new Intl.ListFormat('en', { style: 'long', type: 'conjunction' }).format(names)} must be added again.`;
+    return pairAgainLine(names);
   }
 
   openRemoveDevice(item: DeviceEntry): void {
@@ -811,6 +529,9 @@ export class DevicesComponent implements OnInit {
       const result = await this.rotation.removeDevice(item.id);
       this.removeDeviceTarget.set(null);
       this.removalNotice.set(removalMessage(item.name, result));
+      if (!result.passkeyUpdated) {
+        this.passkeyNotice.set(STALE_PASSKEY_NOTICE);
+      }
       this.announcement.set(`Removed ${item.name}`);
       await this.refreshDevices();
     } catch (err) {
@@ -997,179 +718,6 @@ export class DevicesComponent implements OnInit {
     } else {
       console.warn('Could not refresh passkeys after revoking one.', passkeysResult.reason);
       this.passkeysError.set('Passkey revoked, but the list could not be refreshed.');
-    }
-  }
-
-  openCreateModal(): void {
-    this.newName.set('');
-    this.newKind.set('webhook');
-    this.createError.set(null);
-    this.createOpen.set(true);
-  }
-
-  closeCreateModal(): void {
-    if (this.creating()) {
-      return;
-    }
-    this.createOpen.set(false);
-    this.createError.set(null);
-  }
-
-  onNameInput(event: Event): void {
-    this.newName.set((event.target as HTMLInputElement).value);
-    if (this.createError()) {
-      this.createError.set(null);
-    }
-  }
-
-  async submitCreate(event: Event): Promise<void> {
-    event.preventDefault();
-    const headers = this.auth.authHeaders;
-    if (!headers || this.creating()) {
-      return;
-    }
-    const name = this.newName().trim();
-    if (!name) {
-      this.createError.set('Enter a token name.');
-      return;
-    }
-    const kind = this.newKind();
-    const session = this.auth.session();
-    if (!session || session.serverOrigin !== headers.serverOrigin) {
-      this.createError.set('Sign in again, then create the token.');
-      return;
-    }
-    const serverOrigin = headers.serverOrigin;
-    this.creating.set(true);
-    this.createError.set(null);
-    try {
-      const created = await this.api.createInboxToken(headers, name, kind);
-      const display = await this.createdTokenDisplay(
-        name,
-        kind,
-        created.token,
-        serverOrigin,
-        session.keys
-      );
-      this.createOpen.set(false);
-      this.addressCopied.set(false);
-      this.copyError.set(null);
-      this.createdToken.set(display);
-      try {
-        const updated = await this.api.listInboxTokens(headers);
-        this.tokens.set([...updated].sort((a, b) => b.created - a.created));
-        this.tokensError.set(null);
-      } catch (err) {
-        console.warn('Could not refresh inbox tokens after creating one.', err);
-        const createdAt = Math.floor(Date.now() / millisPerSecond);
-        this.tokens.update((list) => {
-          const next = list.some((entry) => entry.id === created.id)
-            ? list
-            : [{ id: created.id, name, kind, created: createdAt }, ...list];
-          return [...next].sort((a, b) => b.created - a.created);
-        });
-        this.tokensError.set('Token created, but the list could not be refreshed.');
-      }
-    } catch (err) {
-      if (this.createdToken()) {
-        console.warn('Could not finish showing the new token.', err);
-        return;
-      }
-      this.createError.set(err instanceof Error ? err.message : 'Unable to create token.');
-    } finally {
-      this.creating.set(false);
-    }
-  }
-
-  private async createdTokenDisplay(
-    name: string,
-    kind: InboxTokenKind,
-    token: string,
-    serverOrigin: string,
-    keys: AccountKeys
-  ): Promise<CreatedTokenDisplay> {
-    if (kind === 'email') {
-      return {
-        name,
-        kind,
-        secretLabel: EMAIL_TOKEN_LABEL,
-        token,
-        addressLabel: EMAIL_ADDRESS_LABEL,
-        addressUrl: `${serverOrigin}/v1/inbox/email`,
-        guideLabel: this.tokenGuideLabel(kind),
-        guideUrl: this.tokenGuideUrl(kind),
-      };
-    }
-    return {
-      name,
-      kind,
-      secretLabel: kind === 'agent' ? AGENT_KEY_LABEL : WEBHOOK_KEY_LABEL,
-      token: await composeSendKey({
-        serverOrigin,
-        accountHeader: keys.accountHeader,
-        token,
-        name,
-        kind,
-        inboxKey: keys.inboxKey,
-      }),
-      addressLabel: null,
-      addressUrl: null,
-      guideLabel: this.tokenGuideLabel(kind),
-      guideUrl: this.tokenGuideUrl(kind),
-    };
-  }
-
-  dismissCreatedToken(): void {
-    this.createdToken.set(null);
-    this.addressCopied.set(false);
-    this.copyError.set(null);
-  }
-
-  async copyAddress(value: string): Promise<void> {
-    this.copyError.set(null);
-    const result = await this.clipboard.copyText(value);
-    if (result.ok) {
-      this.addressCopied.set(true);
-      this.announcement.set('Copied');
-      setTimeout(() => {
-        this.addressCopied.set(false);
-      }, 1500);
-    } else {
-      this.addressCopied.set(false);
-      this.copyError.set(result.message);
-    }
-  }
-
-  openRevokeToken(token: InboxToken): void {
-    this.revokeError.set(null);
-    this.revokeTarget.set(token);
-  }
-
-  closeRevokeToken(): void {
-    const target = this.revokeTarget();
-    if (target && this.busyId() === target.id) {
-      return;
-    }
-    this.revokeTarget.set(null);
-    this.revokeError.set(null);
-  }
-
-  async confirmRevoke(target: InboxToken): Promise<void> {
-    const headers = this.auth.authHeaders;
-    if (!headers || this.busyId() === target.id) {
-      return;
-    }
-    this.revokeError.set(null);
-    this.busyId.set(target.id);
-    try {
-      await this.api.deleteInboxToken(headers, target.id);
-      this.tokens.update((list) => list.filter((entry) => entry.id !== target.id));
-      this.revokeTarget.set(null);
-      this.announcement.set(`Revoked ${target.name}`);
-    } catch (err) {
-      this.revokeError.set(err instanceof Error ? err.message : 'Unable to revoke token.');
-    } finally {
-      this.busyId.set(null);
     }
   }
 }

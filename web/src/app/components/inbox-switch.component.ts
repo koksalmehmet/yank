@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { Component, OnInit, ViewEncapsulation, computed, inject, output, signal } from '@angular/core';
+import { Component, OnInit, ViewEncapsulation, computed, inject, signal } from '@angular/core';
 import { InboxToken } from '../models/sync.models';
 import { AuthService } from '../services/auth.service';
 import { ClipboardService } from '../services/clipboard.service';
@@ -31,7 +31,7 @@ function isSwitchWebhook(token: InboxToken): boolean {
 }
 
 /** A token the switch owns: the email token and the webhook token it made. */
-export function isSwitchToken(token: InboxToken): boolean {
+function isSwitchToken(token: InboxToken): boolean {
   return isEmailToken(token) || isSwitchWebhook(token);
 }
 
@@ -117,9 +117,6 @@ export class InboxSwitchComponent implements OnInit {
   readonly copiedLabel = signal<string | null>(null);
   readonly copyError = signal<string | null>(null);
 
-  /** Fires after the switch changed the person's inbox tokens. */
-  readonly changed = output<void>();
-
   readonly on = computed(() => this.tokens().some(isEmailToken));
 
   ngOnInit(): void {
@@ -190,7 +187,6 @@ export class InboxSwitchComponent implements OnInit {
     } finally {
       this.busy.set(false);
       await this.refresh();
-      this.changed.emit();
     }
   }
 
@@ -243,7 +239,6 @@ export class InboxSwitchComponent implements OnInit {
     } finally {
       this.busy.set(false);
       await this.refresh();
-      this.changed.emit();
     }
   }
 
