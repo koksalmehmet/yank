@@ -28,6 +28,7 @@ final class ClipboardController {
     private var historyMemory: HistoryMemory?
     private(set) var savedStore: SavedStore?
     private(set) var noticeStore: NoticeStore?
+    private var fileClips: FileClips?
     private var featureCommands: FeatureCommands?
     private var commandKeys: CommandKeys?
     private let agentCards = AgentCardPresenter()
@@ -101,7 +102,7 @@ final class ClipboardController {
         if dependencies.settings.capturePaused { watcher.pause() }
         if !DebugSyncSettings.usesFixture { watcher.startWatching() }
         clipboardWatcher = watcher
-        dependencies.hub.onFilesDropped = { [weak watcher] urls in await watcher?.captureDroppedFiles(urls) ?? false }
+        dependencies.hub.onFilesDropped = { [weak self] urls in await self?.fileClips?.add(urls) ?? false }
 
         observerTokens.append(
             NotificationCenter.default.addObserver(forName: .yankCaptureSettingsChanged,
@@ -163,6 +164,7 @@ final class ClipboardController {
             }
         )
 
+        startSavedStores()
         let historyMemory = HistoryMemory()
         historyMemory.start(store: store, settings: dependencies.settings)
         self.historyMemory = historyMemory
@@ -391,22 +393,38 @@ final class ClipboardController {
         dependencies.openYankWindow(destination, setting)
     }
 
+    /// Opens the Saved items and notices, then turns what the old file shelf held into file clips and deletes the
+    /// file clips that are past "Keep clips for".
+    private func startSavedStores() {
+        let root = store.blobStore.storageDirectory
+        let savedStore = SavedStore(directory: root.appendingPathComponent("Saved", isDirectory: true))
+        let noticeStore = NoticeStore(directory: root.appendingPathComponent("Notices", isDirectory: true))
+        self.savedStore = savedStore
+        self.noticeStore = noticeStore
+        do {
+            try savedStore.loadIfNeeded()
+            try noticeStore.loadIfNeeded()
+        } catch {
+            Log.store.error("Could not read Saved items or notices from this Mac.")
+            return
+        }
+        guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return
+        }
+        let files = FileClips(saved: savedStore, clips: store, applicationSupport: support)
+        fileClips = files
+        let keepingMinutes = dependencies.settings.captureSettings.retentionMinutes
+        Task {
+            await files.migrateShelf()
+            files.removeExpired(keepingMinutes: keepingMinutes)
+        }
+    }
+
     private func configureSyncServices(launcher: LauncherModel) {
         guard !DebugSyncSettings.usesFixture else { return }
-        if let bundleIdentifier = Bundle.main.bundleIdentifier, let historyMemory {
+        if let bundleIdentifier = Bundle.main.bundleIdentifier, let historyMemory, let savedStore, let noticeStore {
             do {
-                let root = store.blobStore.storageDirectory
-                let savedStore = SavedStore(directory: root.appendingPathComponent("Saved", isDirectory: true))
-                let noticeStore = NoticeStore(directory: root.appendingPathComponent("Notices", isDirectory: true))
-                self.savedStore = savedStore
-                self.noticeStore = noticeStore
-                do {
-                    try savedStore.loadIfNeeded()
-                    try noticeStore.loadIfNeeded()
-                } catch {
-                    Log.store.error("Could not read Saved items or notices from this Mac.")
-                }
-                let directory = root.appendingPathComponent("ServerSync", isDirectory: true)
+                let directory = store.blobStore.storageDirectory.appendingPathComponent("ServerSync", isDirectory: true)
                 let vault = try makeSyncSeedVault(directory: directory, bundleIdentifier: bundleIdentifier)
                 let deviceKeys = try makeSyncDeviceKeyStore(directory: directory, bundleIdentifier: bundleIdentifier)
                 let grants = try makeSyncGrantStore(directory: directory, bundleIdentifier: bundleIdentifier)
