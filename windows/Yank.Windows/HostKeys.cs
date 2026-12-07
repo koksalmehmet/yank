@@ -18,6 +18,9 @@ internal sealed partial class Host
     private PairingHello? _pickedHello;
 
     public bool OfferPairingTwo { get; private set; }
+
+    /// <summary>True when this PC answers a code that the new device shows, so there is nothing to scan here.</summary>
+    public bool OfferScanned { get; private set; }
     public string OfferDigits { get; private set; } = "";
     public string JoinDigits { get; private set; } = "";
     public bool JoinPairingTwo { get; private set; }
@@ -337,6 +340,7 @@ internal sealed partial class Host
         _hellos.Clear();
         _pickedHello = null;
         OfferPairingTwo = false;
+        OfferScanned = false;
         OfferDigits = "";
         JoinDigits = "";
         JoinPairingTwo = false;

@@ -13,6 +13,7 @@ namespace Yank.Windows;
 
 internal sealed class YankWindow
 {
+    private const string PasteLinkName = "Link the other device shows";
     private const double TitleBarHeight = 32;
     private const double PagePadding = 32;
     private const double SidebarInset = 10;
@@ -436,6 +437,7 @@ internal sealed class YankWindow
         _host.OfferAwaitingConfirmation ? "1" : "0",
         _host.OfferWaitingForDevice ? "1" : "0",
         _host.OfferPairingTwo ? "1" : "0",
+        _host.OfferScanned ? "1" : "0",
         _host.OfferDigits,
         string.Join(',', _host.OfferGuests),
         _host.JoinConfirmation,
@@ -1246,7 +1248,7 @@ internal sealed class YankWindow
         var stack = new StackPanel { Spacing = Space.Xl };
 
         var showingDigits = _host.OfferPairingTwo && _host.OfferAwaitingConfirmation;
-        if (!expired && !_host.OfferWaitingForDevice && !showingDigits)
+        if (!expired && !_host.OfferWaitingForDevice && !showingDigits && !_host.OfferScanned)
         {
             var scan = new Grid { ColumnSpacing = Space.Xxxl };
             scan.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -1278,6 +1280,20 @@ internal sealed class YankWindow
                 Foreground = Theme.Secondary,
                 IsTextSelectionEnabled = true,
             });
+            if (_host.OfferPairingTwo)
+            {
+                var paste = Field("Paste link");
+                AutomationProperties.SetName(paste, PasteLinkName);
+                paste.TextChanged += (_, _) =>
+                {
+                    if (paste.Text.Contains('#', StringComparison.Ordinal))
+                    {
+                        _host.BeginScannedOffer(paste.Text);
+                    }
+                };
+                explain.Children.Add(paste);
+            }
+
             Grid.SetColumn(explain, 1);
             scan.Children.Add(explain);
             stack.Children.Add(scan);
