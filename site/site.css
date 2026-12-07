@@ -67,18 +67,6 @@ a:focus-visible, summary:focus-visible { outline: 2px solid var(--focus); outlin
 .nav nav a, .brand { display: inline-flex; align-items: center; min-height: var(--touch); }
 .brand { gap: var(--s2); font-weight: 600; }
 .brand:hover { text-decoration: none; }
-.logo {
-  display: grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  border-radius: 6px;
-  background: var(--accent);
-  color: var(--accent-ink);
-  font-size: 13px;
-  font-weight: 600;
-}
-
 .hero {
   max-width: var(--page);
   margin: 0 auto;
