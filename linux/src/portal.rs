@@ -7,8 +7,7 @@ use futures_util::StreamExt;
 use std::sync::{Arc, Mutex};
 use zbus::{Connection, interface};
 
-pub const SHORTCUT_ID_LAUNCHER: &str = "yank-launcher";
-pub const SHORTCUT_ID_CLIPBOARD: &str = "yank-clipboard";
+pub const SHORTCUT_ID_PANEL: &str = "yank-panel";
 const SNI_WATCHER_BUS: &str = "org.kde.StatusNotifierWatcher";
 const SNI_WATCHER_PATH: &str = "/StatusNotifierWatcher";
 const SNI_WATCHER_IFACE: &str = "org.kde.StatusNotifierWatcher";
@@ -17,28 +16,14 @@ const SNI_ITEM_PATH: &str = "/StatusNotifierItem";
 #[derive(Debug, Clone)]
 pub enum PortalShortcutsStatus {
     Checking,
-    Ready {
-        launcher_trigger: Option<String>,
-        clipboard_trigger: Option<String>,
-    },
+    Ready { panel_trigger: Option<String> },
     Unavailable,
 }
 
 impl PortalShortcutsStatus {
-    pub fn launcher_trigger(&self) -> Option<&str> {
+    pub fn panel_trigger(&self) -> Option<&str> {
         match self {
-            Self::Ready {
-                launcher_trigger, ..
-            } => launcher_trigger.as_deref(),
-            _ => None,
-        }
-    }
-
-    pub fn clipboard_trigger(&self) -> Option<&str> {
-        match self {
-            Self::Ready {
-                clipboard_trigger, ..
-            } => clipboard_trigger.as_deref(),
+            Self::Ready { panel_trigger } => panel_trigger.as_deref(),
             _ => None,
         }
     }
@@ -54,8 +39,7 @@ pub enum PortalEvent {
 }
 
 pub async fn init_portals(
-    launcher_pref: String,
-    clipboard_pref: String,
+    panel_pref: String,
     autostart: bool,
     show_tray: bool,
     tx: tokio::sync::mpsc::UnboundedSender<PortalEvent>,
@@ -75,16 +59,15 @@ pub async fn init_portals(
 
     let sc_tx = tx.clone();
     tokio::spawn(async move {
-        run_global_shortcuts(launcher_pref, clipboard_pref, sc_tx).await;
+        run_global_shortcuts(panel_pref, sc_tx).await;
     });
 }
 
 pub async fn bind_global_shortcuts(
-    launcher_pref: String,
-    clipboard_pref: String,
+    panel_pref: String,
     tx: tokio::sync::mpsc::UnboundedSender<PortalEvent>,
 ) {
-    run_global_shortcuts(launcher_pref, clipboard_pref, tx).await;
+    run_global_shortcuts(panel_pref, tx).await;
 }
 
 pub async fn request_background_portal(autostart: bool) -> Result<bool, String> {
@@ -100,8 +83,7 @@ pub async fn request_background_portal(autostart: bool) -> Result<bool, String> 
 }
 
 async fn run_global_shortcuts(
-    launcher_pref: String,
-    clipboard_pref: String,
+    panel_pref: String,
     tx: tokio::sync::mpsc::UnboundedSender<PortalEvent>,
 ) {
     let Ok(proxy) = GlobalShortcuts::new().await else {
@@ -118,14 +100,9 @@ async fn run_global_shortcuts(
         return;
     };
 
-    let launcher_xdg = to_xdg_trigger(&launcher_pref);
-    let clipboard_xdg = to_xdg_trigger(&clipboard_pref);
-    let shortcuts = [
-        NewShortcut::new(SHORTCUT_ID_LAUNCHER, "Open Yank launcher")
-            .preferred_trigger(Some(launcher_xdg.as_str())),
-        NewShortcut::new(SHORTCUT_ID_CLIPBOARD, "Open Clipboard History")
-            .preferred_trigger(Some(clipboard_xdg.as_str())),
-    ];
+    let panel_xdg = to_xdg_trigger(&panel_pref);
+    let shortcuts = [NewShortcut::new(SHORTCUT_ID_PANEL, "Open Yank")
+        .preferred_trigger(Some(panel_xdg.as_str()))];
 
     match proxy
         .bind_shortcuts(&session, &shortcuts, None, Default::default())
@@ -133,22 +110,14 @@ async fn run_global_shortcuts(
     {
         Ok(req) => match req.response() {
             Ok(bound) => {
-                let mut launcher_trigger = None;
-                let mut clipboard_trigger = None;
-                for sc in bound.shortcuts() {
-                    let desc = sc.trigger_description().trim();
-                    if desc.is_empty() {
-                        continue;
-                    }
-                    if sc.id() == SHORTCUT_ID_LAUNCHER {
-                        launcher_trigger = Some(desc.to_string());
-                    } else if sc.id() == SHORTCUT_ID_CLIPBOARD {
-                        clipboard_trigger = Some(desc.to_string());
-                    }
-                }
+                let panel_trigger = bound
+                    .shortcuts()
+                    .iter()
+                    .find(|sc| sc.id() == SHORTCUT_ID_PANEL)
+                    .map(|sc| sc.trigger_description().trim().to_string())
+                    .filter(|desc| !desc.is_empty());
                 let _ = tx.send(PortalEvent::ShortcutsStatus(PortalShortcutsStatus::Ready {
-                    launcher_trigger,
-                    clipboard_trigger,
+                    panel_trigger,
                 }));
             }
             Err(_) => {
