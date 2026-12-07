@@ -18,6 +18,7 @@ internal enum WindowRole
     Anchor,
     Picker,
     Capture,
+    Card,
 }
 
 internal static class Chrome
@@ -33,7 +34,7 @@ internal static class Chrome
         presenter.IsResizable = switcher;
         presenter.IsMaximizable = switcher;
         presenter.IsMinimizable = switcher;
-        presenter.IsAlwaysOnTop = role is WindowRole.Panel or WindowRole.Menu or WindowRole.Hud or WindowRole.Toast or WindowRole.Picker or WindowRole.Capture;
+        presenter.IsAlwaysOnTop = role is WindowRole.Panel or WindowRole.Menu or WindowRole.Hud or WindowRole.Toast or WindowRole.Picker or WindowRole.Capture or WindowRole.Card;
         window.AppWindow.SetPresenter(presenter);
         if (switcher)
         {

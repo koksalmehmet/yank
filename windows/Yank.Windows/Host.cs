@@ -70,6 +70,7 @@ internal sealed partial class Host
     private MenuWindow _menu = null!;
     private YankWindow _yank = null!;
     private PickerWindow _picker = null!;
+    private AgentCardWindow _agentCard = null!;
     private Window _anchor = null!;
     private UISettings _ui = null!;
     private readonly CngDeviceKeyStore _deviceKeys = new();
@@ -178,6 +179,7 @@ internal sealed partial class Host
         _menu = new MenuWindow(this);
         _yank = new YankWindow(this);
         _picker = new PickerWindow(this);
+        _agentCard = new AgentCardWindow(this);
         _hook = new MessageHook(Chrome.Handle(_anchor), this, _queue);
         Lock.Changed += () =>
         {
@@ -317,6 +319,7 @@ internal sealed partial class Host
         _panel.Hide();
         _menu.Hide();
         _picker.Hide();
+        _agentCard.Hide();
     }
 
     public void FinishWelcome()
@@ -599,6 +602,9 @@ internal sealed partial class Host
                     return;
                 case EntryKind.Command:
                     Run(entry.Payload, _panelQuery);
+                    return;
+                case EntryKind.Ask:
+                    AskAgent(entry.Payload);
                     return;
                 case EntryKind.Web:
                     Open("https://www.bing.com/search?q=" + Uri.EscapeDataString(entry.Payload));
@@ -2877,6 +2883,7 @@ internal sealed partial class Host
         StartWithWindows = Database.GetSetting(KeyStartup) == "1";
         ForgetSecrets = Database.GetSetting(KeyForgetSecrets) != "0";
         LoadAwakeSettings();
+        LoadAgentSettings();
         ShowInTray = Database.GetSetting(KeyShowInTray) != "0";
         LoadRetention();
 
@@ -3195,6 +3202,7 @@ internal sealed partial class Host
             Usage = usage,
             DeviceNames = DeviceNamesById(),
             LocalDevice = SyncCrypto.Hex(Database.DeviceId()),
+            AskAgent = AskAgentTitle,
         };
     }
 
@@ -3230,7 +3238,7 @@ internal sealed partial class Host
         return false;
     }
 
-    private bool IsOurs(nint hwnd) => hwnd == Chrome.Handle(_anchor) || hwnd == Chrome.Handle(_panel.Window) || hwnd == Chrome.Handle(_menu.Window) || hwnd == Chrome.Handle(_yank.Window) || hwnd == Chrome.Handle(_picker.Window);
+    private bool IsOurs(nint hwnd) => hwnd == Chrome.Handle(_anchor) || hwnd == Chrome.Handle(_panel.Window) || hwnd == Chrome.Handle(_menu.Window) || hwnd == Chrome.Handle(_yank.Window) || hwnd == Chrome.Handle(_picker.Window) || hwnd == Chrome.Handle(_agentCard.Window);
 
     private void Suppress() => _suppressUntil = Environment.TickCount64 + Metrics.ClipboardSuppressMilliseconds;
 

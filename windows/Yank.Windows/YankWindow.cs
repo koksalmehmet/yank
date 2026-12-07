@@ -45,6 +45,7 @@ internal sealed partial class YankWindow
         Devices,
         Commands,
         Awake,
+        Ai,
     }
 
     private const string UpToDate = "Up to date";
@@ -59,6 +60,7 @@ internal sealed partial class YankWindow
         (Place.Devices, "Devices", ""),
         (Place.Commands, "Commands", ""),
         (Place.Awake, "Keep awake", "\uE706"),
+        (Place.Ai, "AI", "\uE8BD"),
     ];
 
     private readonly Host _host;
@@ -323,6 +325,7 @@ internal sealed partial class YankWindow
             Place.Devices => DevicesPage(),
             Place.Commands => CommandsPage(),
             Place.Awake => AwakePage(),
+            Place.Ai => AiPage(),
             _ => GeneralPage(),
         };
         page.Margin = new Thickness(PagePadding, Space.Xl, 0, PagePadding);
@@ -415,6 +418,8 @@ internal sealed partial class YankWindow
         _host.AutoClearSeconds.ToString(CultureInfo.InvariantCulture),
         _host.CleanLinks ? "1" : "0",
         _host.AwakeStatus,
+        _host.ChosenAgent?.Id ?? "",
+        string.Join(',', AgentTool.All.Select(tool => _host.AgentFound(tool) ? tool.Id : "")),
         _host.LidClosedWorks ? "1" : "0",
         _host.TellPhoneWhenAwakeEnds ? "1" : "0",
         _host.EmailOn ? "1" : "0",

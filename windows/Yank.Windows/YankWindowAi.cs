@@ -1,0 +1,64 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+
+namespace Yank.Windows;
+
+/// <summary>The AI page of the settings window.</summary>
+internal sealed partial class YankWindow
+{
+    private const string NoAgentLabel = "Nothing";
+
+    private StackPanel AiPage()
+    {
+        var page = new StackPanel { Spacing = Space.Xxxl };
+        page.Children.Add(PageHeader("AI"));
+        var rows = new List<UIElement> { AskWithRow() };
+        foreach (var tool in AgentTool.All)
+        {
+            rows.Add(Row(tool.Title, Widgets.Text(_host.AgentFound(tool) ? "Found on this PC" : "Not found", TypeScale.Input, secondary: true)));
+        }
+
+        var look = Widgets.Quiet("Look again");
+        look.Click += (_, _) => _host.LookForAgents();
+        rows.Add(Row("Find your agents", look));
+        page.Children.Add(Form(rows));
+        return page;
+    }
+
+    private UIElement AskWithRow()
+    {
+        var found = AgentTool.All.Where(_host.AgentFound).ToList();
+        var chosen = _host.ChosenAgent;
+        if (chosen is not null && !found.Contains(chosen))
+        {
+            found.Add(chosen);
+        }
+
+        var box = new ComboBox { Width = ControlWidth, SelectedIndex = chosen is null ? 0 : found.IndexOf(chosen) + 1 };
+        AutomationProperties.SetName(box, "Ask with");
+        box.Items.Add(NoAgentLabel);
+        foreach (var tool in found)
+        {
+            box.Items.Add(tool.Title);
+        }
+
+        box.SelectionChanged += (_, _) =>
+        {
+            if (_filling || box.SelectedIndex < 0)
+            {
+                return;
+            }
+
+            var next = box.SelectedIndex == 0 ? null : found[box.SelectedIndex - 1];
+            if (next?.Id != _host.ChosenAgent?.Id)
+            {
+                _host.SetAgentProvider(next);
+            }
+        };
+        return Row("Ask with", box);
+    }
+}

@@ -91,6 +91,7 @@ internal sealed class RowView : Grid
         EntryKind.Clip or EntryKind.Snippet or EntryKind.Calculation => "Paste",
         EntryKind.Command => "Run",
         EntryKind.Web => "Search",
+        EntryKind.Ask => "Ask",
         _ => "Open",
     };
 

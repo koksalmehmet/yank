@@ -14,6 +14,7 @@ internal enum EntryKind
     Command,
     Web,
     Calculation,
+    Ask,
 }
 
 internal enum RowIcon
