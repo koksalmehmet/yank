@@ -668,6 +668,7 @@ class SyncEngine(
                 }
                 return PairingApprovalResult.WaitingForDevice
             }
+            claimPairingCode(offer)
             val kind = if (hello.platform == PLATFORM_WEB) SERVER_KIND_BROWSER else SERVER_KIND_APP
             val mac = SyncCrypto.deviceMac(
                 dataKey = config.accountKeys.dataKey,
@@ -696,8 +697,18 @@ class SyncEngine(
                 requestHash = hello.requestHash,
                 recipientPublicKey = hello.publicKey,
                 mlkemPublicKey = hello.mlkemPublicKey,
+                codeClaimed = true,
             )
         }
+
+    /** Records the code as used, so that no second device can be admitted through it. */
+    private fun claimPairingCode(offer: PairingOffer) {
+        val pairingIdHex = SyncCrypto.hexEncode(offer.pairingKeys.pairingId)
+        if (!vault.claimPairingCode(pairingIdHex, offer.expiresAt, System.currentTimeMillis() / 1000L)) {
+            activeOutgoingPairing = null
+            throw IllegalStateException("This pairing code was already used or has expired.")
+        }
+    }
 
     private fun requireActivePairing(offer: PairingOffer): ActiveOutgoingPairing {
         val active = activeOutgoingPairing
@@ -713,7 +724,10 @@ class SyncEngine(
         return active
     }
 
-    /** Seals the account seed for the device behind [requestHash], marks the code used and posts the answer. */
+    /**
+     * Seals the account seed for the device behind [requestHash], marks the code used unless [codeClaimed] says it
+     * already was, and posts the answer.
+     */
     private suspend fun postApprovedResponse(
         base: ActiveOutgoingPairing,
         config: StoredSyncConfig,
@@ -721,6 +735,7 @@ class SyncEngine(
         requestHash: ByteArray,
         recipientPublicKey: ByteArray,
         mlkemPublicKey: ByteArray,
+        codeClaimed: Boolean = false,
     ): PairingApprovalResult {
         val offer = base.offer
         val pairingIdHex = SyncCrypto.hexEncode(offer.pairingKeys.pairingId)
@@ -731,10 +746,7 @@ class SyncEngine(
             mlkemPublicKey,
             requestHash,
         )
-        if (!vault.claimPairingCode(pairingIdHex, offer.expiresAt, System.currentTimeMillis() / 1000L)) {
-            activeOutgoingPairing = null
-            throw IllegalStateException("This pairing code was already used or has expired.")
-        }
+        if (!codeClaimed) claimPairingCode(offer)
         val approved = base.copy(
             approvedRequestHashBase64 = Base64.getEncoder().encodeToString(requestHash),
             approvedResponseBytes = response,
