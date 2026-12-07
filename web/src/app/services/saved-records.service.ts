@@ -228,8 +228,11 @@ export class SavedRecordsService implements CollectionSink {
     const body = text.trim();
     if (isWebAddress(body)) {
       await this.savePage(body, title ?? '', pageText, null, itemIdHex);
-    } else if (!this.items().some((item) => item.kind === 'note' && item.text === text)) {
-      await this.createNote(text, null, itemIdHex);
+    } else {
+      const note = truncateUtf8(text, NOTE_MAX_BYTES);
+      if (!this.items().some((item) => item.kind === 'note' && item.text === note)) {
+        await this.createNote(note, null, itemIdHex);
+      }
     }
   }
 

@@ -1613,7 +1613,15 @@ export class ClipStoreService {
         console.warn('Could not read the page text of an inbox item.', item.id, err);
       }
     }
-    await this.savedRecords.importFromBrowser(item.id, opened.text, opened.title, pageText);
+    try {
+      await this.savedRecords.importFromBrowser(item.id, opened.text, opened.title, pageText);
+    } catch (err) {
+      if (err instanceof SavedFormError) {
+        console.warn('Could not save an item from the browser.', item.id, err);
+        return 'unreadable';
+      }
+      throw err;
+    }
     return 'imported';
   }
 
