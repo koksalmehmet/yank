@@ -11,7 +11,7 @@ import Observation
 final class SettingsManager {
     static let shared = SettingsManager()
     
-    private let defaults = UserDefaults.standard
+    let defaults = UserDefaults.standard
     let launcherAI = LauncherAISettings()
     enum SetupKind { case fresh, updating }
 
@@ -46,6 +46,8 @@ final class SettingsManager {
     private let cleanPasteAppsKey = "cleanPasteApps"
     private let smartPasteKey = "smartPaste"
     private let forgetPrivateClipsKey = "forgetPrivateClips"
+    private let awakeLidClosedKey = "awakeLidClosed"
+    private let awakeTellPhoneKey = "awakeTellPhone"
     private let privateClipLifetimeKey = "privateClipLifetime"
     private let hapticFeedbackKey = "hapticFeedback"
     private let soundEffectsKey = "soundEffects"
@@ -84,6 +86,10 @@ final class SettingsManager {
     var historyLimitUpdatedAt: Date { syncedHistoryLimit.updatedAt }
     var syncedSettings: SyncedSettings { syncedHistoryLimit.current }
 
+    /// The settings that sync as fields of their own, beside the history choice. Changed through
+    /// `chooseSyncedField` and `adoptSyncedFields`, in `SettingsManager+SyncedFields.swift`.
+    var syncedFields = SyncedSettingFields()
+
     var excludedBundleIDs: Set<String> = []
 
     /// Zero disables the minimum capture length.
@@ -105,6 +111,11 @@ final class SettingsManager {
     var cleanPasteApps: Set<String> = []
     var smartPaste = true
     var forgetPrivateClips = false
+    /// Keep awake for agents also holds the Mac awake with the lid closed, while on power. It asks for an
+    /// administrator password each run.
+    var awakeLidClosed = false
+    /// Keep awake for agents tells the person's phones when the work ends or stalls.
+    var awakeTellPhone = true
     var privateClipLifetime: ClipLifetime = .oneMinute
 
     var cleanPastePolicy: CleanPastePolicy {
@@ -135,7 +146,9 @@ final class SettingsManager {
             retentionMinutes: KeepFor.migrated(fromMinutes: retentionMinutes).minutes,
             minCaptureLength: minCaptureLength,
             excludedBundleIDs: excludedBundleIDs,
-            privateClipLifetime: forgetPrivateClips ? privateClipLifetime : nil
+            privateClipLifetime: forgetPrivateClips ? privateClipLifetime : nil,
+            autoClearSeconds: autoClearSeconds,
+            cleanLinks: cleanLinks
         )
     }
 
@@ -175,7 +188,8 @@ final class SettingsManager {
         self.mcpServerEnabled = defaults.bool(forKey: mcpServerEnabledKey)
 
         self.launchAtLogin = SMAppService.mainApp.status == .enabled
-        
+        self.syncedFields = Self.storedSyncedFields(in: defaults)
+
         let rawLimit = defaults.integer(forKey: SettingsKeys.historyLimit)
         self.syncedHistoryLimit = SyncedHistoryLimit(
             historyLimit: HistoryLimit(rawValue: rawLimit) ?? SettingsDefaults.historyLimit,
@@ -211,6 +225,8 @@ final class SettingsManager {
         self.cleanPasteApps = Set(defaults.stringArray(forKey: cleanPasteAppsKey) ?? [])
         self.smartPaste = defaults.object(forKey: smartPasteKey) as? Bool ?? true
         self.forgetPrivateClips = defaults.bool(forKey: forgetPrivateClipsKey)
+        self.awakeLidClosed = defaults.bool(forKey: awakeLidClosedKey)
+        self.awakeTellPhone = defaults.object(forKey: awakeTellPhoneKey) as? Bool ?? true
         self.privateClipLifetime = ClipLifetime(rawValue: defaults.integer(forKey: privateClipLifetimeKey)) ?? .oneMinute
         self.hapticFeedbackEnabled = defaults.object(forKey: hapticFeedbackKey) as? Bool ?? true
         self.soundEffectsEnabled = defaults.object(forKey: soundEffectsKey) as? Bool ?? false
@@ -265,6 +281,8 @@ final class SettingsManager {
         defaults.set(cleanPasteApps.sorted(), forKey: cleanPasteAppsKey)
         defaults.set(smartPaste, forKey: smartPasteKey)
         defaults.set(forgetPrivateClips, forKey: forgetPrivateClipsKey)
+        defaults.set(awakeLidClosed, forKey: awakeLidClosedKey)
+        defaults.set(awakeTellPhone, forKey: awakeTellPhoneKey)
         defaults.set(privateClipLifetime.rawValue, forKey: privateClipLifetimeKey)
         defaults.set(hapticFeedbackEnabled, forKey: hapticFeedbackKey)
         defaults.set(soundEffectsEnabled, forKey: soundEffectsKey)

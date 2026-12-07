@@ -26,6 +26,12 @@ final class ClipboardController {
     private var launcherWindowController: LauncherWindowController?
     private var caretLauncherWatcher: CaretLauncherWatcher?
     private var historyMemory: HistoryMemory?
+    private(set) var savedStore: SavedStore?
+    private(set) var noticeStore: NoticeStore?
+    private var fileClips: FileClips?
+    private var featureCommands: FeatureCommands?
+    private var commandKeys: CommandKeys?
+    private let agentCards = AgentCardPresenter()
     private var cloudSync: CloudKitSyncService?
     private(set) weak var launcherModel: LauncherModel?
     private var serverSync: ServerSyncController? { dependencies.appStatus.serverSync }
@@ -96,7 +102,7 @@ final class ClipboardController {
         if dependencies.settings.capturePaused { watcher.pause() }
         if !DebugSyncSettings.usesFixture { watcher.startWatching() }
         clipboardWatcher = watcher
-        dependencies.hub.onFilesDropped = { [weak watcher] urls in await watcher?.captureDroppedFiles(urls) ?? false }
+        dependencies.hub.onFilesDropped = { [weak self] urls in await self?.fileClips?.add(urls) ?? false }
 
         observerTokens.append(
             NotificationCenter.default.addObserver(forName: .yankCaptureSettingsChanged,
@@ -158,9 +164,23 @@ final class ClipboardController {
             }
         )
 
+        startSavedStores()
         let historyMemory = HistoryMemory()
         historyMemory.start(store: store, settings: dependencies.settings)
         self.historyMemory = historyMemory
+        let lid = LidClosedAwake(directory: store.blobStore.storageDirectory.appendingPathComponent("KeepAwake", isDirectory: true))
+        let agentAwake = KeepAwakeForAgents(
+            settings: dependencies.settings, lid: lid,
+            notices: { [weak self] in self?.noticeStore },
+            account: { [weak self] in self?.dependencies.appStatus.serverSync }
+        )
+        Task { await lid.cleanUp() }
+        let commands = FeatureCommands(store: store, axPermission: dependencies.axPermission, keepAwakeForAgents: agentAwake,
+            handOff: HandOffToAgent(directory: store.blobStore.storageDirectory.appendingPathComponent("HandOff", isDirectory: true)))
+        featureCommands = commands
+        let keys = CommandKeys { [weak commands] name in commands?.run(key: name) }
+        keys.register()
+        commandKeys = keys
         let launcher = LauncherModel(
             store: store, settings: dependencies.settings, axPermission: dependencies.axPermission, clipboardWatcher: watcher,
             openYankWindowSetting: dependencies.openYankWindow,
@@ -170,13 +190,14 @@ final class ClipboardController {
             runYankCommand: { [weak self] command in
                 switch command {
                 case .settings: self?.openYankWindow()
-                default: break
+                default: self?.featureCommands?.run(command)
                 }
             },
             historyMemory: historyMemory,
             showHistoryClip: { [weak self] id in self?.openPanel(focusing: id) }
         )
         launcherModel = launcher
+        launcher.presentAgentCard = { [agentCards] card in agentCards.show(card) }
         let launcherWindow = LauncherWindowController(
             store: store, model: launcher, hub: dependencies.hub
         )
@@ -270,6 +291,11 @@ final class ClipboardController {
         PasteController.cancelPendingPaste()
         store.discardExpiringClips(among: Set(store.expiringClips.map(\.item.id)))
         dependencies.hotkeys.unregister()
+        commandKeys?.unregister()
+        commandKeys = nil
+        featureCommands?.keepAwakeForAgents.stop()
+        agentCards.close()
+        featureCommands = nil
         caretLauncherWatcher?.stop()
         caretLauncherWatcher = nil
         dependencies.appStatus.mcpServer?.stop()
@@ -367,9 +393,36 @@ final class ClipboardController {
         dependencies.openYankWindow(destination, setting)
     }
 
+    /// Opens the Saved items and notices, then turns what the old file shelf held into file clips and deletes the
+    /// file clips that are past "Keep clips for".
+    private func startSavedStores() {
+        let root = store.blobStore.storageDirectory
+        let savedStore = SavedStore(directory: root.appendingPathComponent("Saved", isDirectory: true))
+        let noticeStore = NoticeStore(directory: root.appendingPathComponent("Notices", isDirectory: true))
+        self.savedStore = savedStore
+        self.noticeStore = noticeStore
+        do {
+            try savedStore.loadIfNeeded()
+            try noticeStore.loadIfNeeded()
+        } catch {
+            Log.store.error("Could not read Saved items or notices from this Mac.")
+            return
+        }
+        guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return
+        }
+        let files = FileClips(saved: savedStore, clips: store, applicationSupport: support)
+        fileClips = files
+        let keepingMinutes = dependencies.settings.captureSettings.retentionMinutes
+        Task {
+            await files.migrateShelf()
+            files.removeExpired(keepingMinutes: keepingMinutes)
+        }
+    }
+
     private func configureSyncServices(launcher: LauncherModel) {
         guard !DebugSyncSettings.usesFixture else { return }
-        if let bundleIdentifier = Bundle.main.bundleIdentifier, let historyMemory {
+        if let bundleIdentifier = Bundle.main.bundleIdentifier, let historyMemory, let savedStore, let noticeStore {
             do {
                 let directory = store.blobStore.storageDirectory.appendingPathComponent("ServerSync", isDirectory: true)
                 let vault = try makeSyncSeedVault(directory: directory, bundleIdentifier: bundleIdentifier)
@@ -378,7 +431,7 @@ final class ClipboardController {
                 let requestHeaders = try KeychainSyncRequestHeaderStore(bundleIdentifier: bundleIdentifier)
                 dependencies.appStatus.serverSync = ServerSyncController(
                     store: store, settings: dependencies.settings, launcher: launcher, memory: historyMemory,
-                    directory: directory, vault: vault, deviceKeys: deviceKeys, grants: grants,
+                    saved: savedStore, notices: noticeStore, directory: directory, vault: vault, deviceKeys: deviceKeys, grants: grants,
                     requestHeaders: requestHeaders
                 )
                 launcher.pushAccount = dependencies.appStatus.serverSync

@@ -7,11 +7,29 @@ import QuartzCore
 import ScreenCaptureKit
 import Vision
 
+private extension LauncherScreenText.Mode {
+    var commandID: YankCommandID {
+        switch self {
+        case .text: .grabText
+        case .qrCode: .readQR
+        case .picture: .captureArea
+        }
+    }
+}
+
 @MainActor
 final class LauncherScreenText: NSObject, NSWindowDelegate {
+    /// What the selected area is turned into.
+    enum Mode {
+        case text, qrCode, picture
+    }
+
     enum Outcome {
+        /// Text read from the area, or the text inside a QR code.
         case copied(String, CGRect)
+        case picture(Data, CGRect)
         case noText
+        case noCode
         case permissionNeeded
         case failed
         case cancelled
@@ -25,6 +43,7 @@ final class LauncherScreenText: NSObject, NSWindowDelegate {
     private enum CaptureError: Error {
         case displayUnavailable
         case invalidPixelSize
+        case pictureUnavailable
     }
 
     private static let screenNumber = NSDeviceDescriptionKey("NSScreenNumber")
@@ -32,14 +51,16 @@ final class LauncherScreenText: NSObject, NSWindowDelegate {
     private var panel: LauncherPanel?
     private var captureTask: Task<Void, Never>?
     private var completion: (@MainActor (Outcome) -> Void)?
+    private var mode = Mode.text
 
     isolated deinit {
         captureTask?.cancel()
         closeOverlay()
     }
 
-    func start(completion: @escaping @MainActor (Outcome) -> Void) {
+    func start(mode: Mode = .text, completion: @escaping @MainActor (Outcome) -> Void) {
         cancel()
+        self.mode = mode
         guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
             Log.app.info("Screen Recording permission is required to grab text.")
             completion(.permissionNeeded)
@@ -58,7 +79,7 @@ final class LauncherScreenText: NSObject, NSWindowDelegate {
         let screenFrame = screen.frame
         let panel = LauncherPanel(contentRect: CGRect(origin: .zero, size: screenFrame.size),
                                   styleMask: [.borderless, .nonactivatingPanel],
-                                  accessibilityTitle: YankCommandID.grabText.command.title)
+                                  accessibilityTitle: mode.commandID.command.title)
         panel.setFrame(screenFrame, display: false)
         panel.level = .screenSaver
         panel.hasShadow = false
@@ -93,13 +114,15 @@ final class LauncherScreenText: NSObject, NSWindowDelegate {
         let selectedFrame = panel.convertToScreen(rect)
         let sourceRect = CGRect(x: rect.minX, y: screenFrame.height - rect.maxY, width: rect.width, height: rect.height)
         let overlayID = CGWindowID(exactly: panel.windowNumber)
+        let mode = mode
         closeOverlay()
 
         captureTask = Task { [weak self] in
             let outcome: Outcome
             do {
-                let text = try await Self.captureText(displayID: displayID, rect: sourceRect, overlayID: overlayID)
-                outcome = text.isEmpty ? .noText : .copied(text, selectedFrame)
+                outcome = try await Self.capture(
+                    mode, displayID: displayID, rect: sourceRect, overlayID: overlayID, selectedFrame: selectedFrame
+                )
             } catch {
                 guard !Task.isCancelled else { return }
                 let failure = error as NSError
@@ -127,7 +150,9 @@ final class LauncherScreenText: NSObject, NSWindowDelegate {
         panel = nil
     }
 
-    private static func captureText(displayID: CGDirectDisplayID, rect: CGRect, overlayID: CGWindowID?) async throws -> String {
+    private static func capture(
+        _ mode: Mode, displayID: CGDirectDisplayID, rect: CGRect, overlayID: CGWindowID?, selectedFrame: CGRect
+    ) async throws -> Outcome {
         try Task.checkCancellation()
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
         try Task.checkCancellation()
@@ -148,15 +173,30 @@ final class LauncherScreenText: NSObject, NSWindowDelegate {
         configuration.showsCursor = false
         let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
         try Task.checkCancellation()
-        let recognition = Task.detached(priority: .userInitiated) {
-            try Task.checkCancellation()
-            return try recognizeText(in: image)
+        if mode == .picture {
+            guard let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
+                throw CaptureError.pictureUnavailable
+            }
+            return .picture(png, selectedFrame)
         }
-        return try await withTaskCancellationHandler {
+        let recognition = Task.detached(priority: .userInitiated) { () throws -> String in
+            try Task.checkCancellation()
+            return try mode == .qrCode ? readCode(in: image) : recognizeText(in: image)
+        }
+        let text = try await withTaskCancellationHandler {
             try await recognition.value
         } onCancel: {
             recognition.cancel()
         }
+        guard !text.isEmpty else { return mode == .qrCode ? .noCode : .noText }
+        return .copied(text, selectedFrame)
+    }
+
+    private nonisolated static func readCode(in image: CGImage) throws -> String {
+        let request = VNDetectBarcodesRequest()
+        request.symbologies = [.qr, .microQR]
+        try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+        return request.results?.compactMap(\.payloadStringValue).first { !$0.isEmpty } ?? ""
     }
 
     private nonisolated static func recognizeText(in image: CGImage) throws -> String {

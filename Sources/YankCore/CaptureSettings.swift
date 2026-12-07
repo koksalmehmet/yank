@@ -20,18 +20,28 @@ struct CaptureSettings: Equatable, Sendable {
     var excludedBundleIDs: Set<String>
     var privateClipLifetime: ClipLifetime?
 
+    /// Clear the system clipboard this many seconds after any copy. `0` is off.
+    var autoClearSeconds: Int
+
+    /// Copy links without tracking parameters. The original stays in history.
+    var cleanLinks: Bool
+
     init(
         historyLimit: Int,
         retentionMinutes: Int,
         minCaptureLength: Int,
         excludedBundleIDs: Set<String>,
-        privateClipLifetime: ClipLifetime? = nil
+        privateClipLifetime: ClipLifetime? = nil,
+        autoClearSeconds: Int = 0,
+        cleanLinks: Bool = false
     ) {
         self.historyLimit = historyLimit
         self.retentionMinutes = retentionMinutes
         self.minCaptureLength = minCaptureLength
         self.excludedBundleIDs = excludedBundleIDs
         self.privateClipLifetime = privateClipLifetime
+        self.autoClearSeconds = autoClearSeconds
+        self.cleanLinks = cleanLinks
     }
 
     /// A no-capture-rules baseline: unbounded history, no expiry, no min length, no

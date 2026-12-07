@@ -9,6 +9,18 @@ enum LauncherWindows {
     static let provider = "windows"
     private static let permissionCommand = "accessibility"
 
+    /// Where a window was before a layout moved it, so Restore window can put it back.
+    private struct Remembered {
+        let window: AXUIElement
+        let original: CGRect
+        var placed: CGRect
+    }
+
+    private static var remembered: [Remembered] = []
+    private static let rememberedLimit = 16
+    /// How far a window may sit from where a layout put it and still count as untouched.
+    private static let placementTolerance: CGFloat = 2
+
     static var items: [LauncherItem] {
         let commands = LauncherWindowPlacement.allCases
         guard AXIsProcessTrusted() else {
@@ -52,6 +64,7 @@ enum LauncherWindows {
             next = LauncherWindowPlacement.accessibilityFrame(nextScreen.visibleFrame, primaryScreenTop: primaryTop)
         }
         guard let target = command.targetFrame(in: visible, nextScreen: next, window: current) else { return false }
+        remember(window, current: current)
 
         var origin = target.origin
         var requestedSize = target.size
@@ -67,8 +80,53 @@ enum LauncherWindows {
                 origin = adjusted.origin
             }
         }
-        guard let value = AXValueCreate(.cgPoint, &origin) else { return false }
-        return AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, value) == .success
+        guard let value = AXValueCreate(.cgPoint, &origin),
+              AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, value) == .success else {
+            return false
+        }
+        recordPlaced(window)
+        return true
+    }
+
+    /// Puts the front window back where it was before its first layout, one layout press or many.
+    static func restore(for app: NSRunningApplication?) -> Bool {
+        guard AXIsProcessTrusted(), let app, !app.isTerminated,
+              app.processIdentifier > 0, app.processIdentifier != NSRunningApplication.current.processIdentifier else {
+            return false
+        }
+        let appElement = AXUIElementCreateApplication(app.processIdentifier)
+        guard let window = windowAttribute(kAXFocusedWindowAttribute, of: appElement)
+                ?? windowAttribute(kAXMainWindowAttribute, of: appElement),
+              let index = remembered.firstIndex(where: { CFEqual($0.window, window) }) else { return false }
+        let original = remembered.remove(at: index).original
+        do {
+            try setPosition(original.origin, of: window)
+            try setSize(original.size, of: window)
+            try setPosition(original.origin, of: window)
+        } catch {
+            Log.app.warning("Could not restore a window to where it was.")
+            return false
+        }
+        return true
+    }
+
+    private static func remember(_ window: AXUIElement, current: CGRect) {
+        if let index = remembered.firstIndex(where: { CFEqual($0.window, window) }) {
+            let entry = remembered[index]
+            if abs(entry.placed.minX - current.minX) <= placementTolerance,
+               abs(entry.placed.minY - current.minY) <= placementTolerance,
+               abs(entry.placed.width - current.width) <= placementTolerance,
+               abs(entry.placed.height - current.height) <= placementTolerance { return }
+            remembered.remove(at: index)
+        }
+        remembered.append(Remembered(window: window, original: current, placed: current))
+        if remembered.count > rememberedLimit { remembered.removeFirst() }
+    }
+
+    private static func recordPlaced(_ window: AXUIElement) {
+        guard let index = remembered.firstIndex(where: { CFEqual($0.window, window) }),
+              let position = position(of: window), let size = size(of: window) else { return }
+        remembered[index].placed = CGRect(origin: position, size: size)
     }
 
     struct WindowTarget {

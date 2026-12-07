@@ -172,6 +172,26 @@ struct HotkeyRegistry {
         CarbonHotkeyTap.shared.unbind(identifier: slot)
     }
 
+    /// Slots after the tool slots, for the keys Yank itself gives its commands.
+    static let commandSlotBase: UInt32 = toolSlotBase + toolSlotCount
+    static let commandSlotCount: UInt32 = 64
+
+    @discardableResult
+    static func registerCommand(
+        slot: UInt32, keyCode: UInt16, modifiers: HotkeyModifiers, onFire: @escaping @MainActor () -> Void
+    ) -> Bool {
+        guard slot >= commandSlotBase, slot < commandSlotBase + commandSlotCount else { return false }
+        return CarbonHotkeyTap.shared.bind(
+            identifier: slot, keyCode: UInt32(keyCode), modifierMask: carbonModifierMask(for: modifiers),
+            onFire: { _ in onFire() }
+        )
+    }
+
+    static func unregisterCommand(slot: UInt32) {
+        guard slot >= commandSlotBase, slot < commandSlotBase + commandSlotCount else { return }
+        CarbonHotkeyTap.shared.unbind(identifier: slot)
+    }
+
     static func canRegister(_ candidate: ShortcutCandidate) -> Bool {
         CarbonHotkeyTap.shared.canBind(
             keyCode: UInt32(candidate.keyCode), modifierMask: carbonModifierMask(for: candidate.modifiers)

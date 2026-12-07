@@ -559,6 +559,8 @@ final class LauncherModel {
         }
     }
     var presentLauncher: (@MainActor () -> Void)?
+    /// Shows an agent's answer as a card.
+    var presentAgentCard: (@MainActor (AgentCard) -> Void)?
     var hideForColourSample: (@MainActor () -> Void)?
     var onToolRunInvalidated: (@MainActor () -> Void)?
     private let settings: SettingsManager
@@ -1124,8 +1126,10 @@ final class LauncherModel {
         }
         if case let .aiQuestion(question) = item.content {
             guard !question.isEmpty, aiEnabled else { return true }
+            let instructions = settings.launcherAI.answersAsCards
+                ? AgentCLIProvider.cardInstructions : "Answer the question directly."
             startAI(for: item, title: action.title) {
-                .init(instructions: "Answer the question directly.", text: question)
+                .init(instructions: instructions, text: question)
             }
             return true
         }
@@ -1176,7 +1180,7 @@ final class LauncherModel {
                 let provider = try provider.get()
                 let input = try await request()
                 try Task.checkCancellation()
-                let cloud = provider is ChatCompletionsLauncherAI
+                let cloud = provider.sendsOffDevice
                 let outbound = LauncherOutbound.prepare(
                     input.text, cloud: cloud, hideSecrets: settings.launcherAI.hideSecrets
                 )
@@ -1194,7 +1198,13 @@ final class LauncherModel {
                 guard let text = aiResult?.value.text, !text.allSatisfy(\.isWhitespace) else {
                     throw LauncherAIError("The model returned no text.")
                 }
-                updateAI(.ready(text))
+                if provider.answersAsCards {
+                    let card = AgentCard.parse(text)
+                    if case .text = card.body {} else { presentAgentCard?(card) }
+                    updateAI(.ready(card.plainText))
+                } else {
+                    updateAI(.ready(text))
+                }
             } catch {
                 guard !Task.isCancelled else { return }
                 let message = switch error {
@@ -3103,7 +3113,7 @@ final class LauncherModel {
                 settings: settings.launcherAI,
                 allowsOffDevice: allowsOffDevice
             )
-            let cloud = provider is ChatCompletionsLauncherAI
+            let cloud = provider.sendsOffDevice
             let outbound = LauncherOutbound.prepare(
                 selection.text, cloud: cloud, hideSecrets: settings.launcherAI.hideSecrets
             )
@@ -3223,7 +3233,7 @@ final class LauncherModel {
                 }
                 try Task.checkCancellation()
                 let provider = try providerResult.get()
-                let cloud = provider is ChatCompletionsLauncherAI
+                let cloud = provider.sendsOffDevice
                 let outbound = LauncherOutbound.prepare(
                     state.selection.text, cloud: cloud, hideSecrets: settings.launcherAI.hideSecrets
                 )
@@ -4765,7 +4775,7 @@ extension LauncherModel {
         }
         switch settings.launcherAI.provider {
         case .ownService:
-            return (try settings.launcherAI.makeCloudProvider(), true, true)
+            return (try settings.launcherAI.makeCloudProvider(), true, settings.launcherAI.serviceKind == .endpoint)
         case .onDevice:
             if let reason = MacLauncherAI.unavailableReason { throw LauncherAIError(reason) }
             return (MacLauncherAI(), false, false)
