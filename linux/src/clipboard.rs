@@ -759,6 +759,20 @@ impl ClipboardMonitor {
         false
     }
 
+    /// Keeps a clip that Yank made itself, such as a capture, and puts it on the clipboard. The watcher does not
+    /// capture it a second time.
+    pub fn keep_own_clip(&self, clip: &ClipItem, storage: &Rc<RefCell<Storage>>) -> bool {
+        if let Err(err) = storage.borrow().upsert_clip(clip) {
+            eprintln!("yank: failed to save a clip made by Yank: {err}");
+            return false;
+        }
+        if !self.copy_clip(clip, false) {
+            eprintln!("yank: could not put a clip made by Yank on the clipboard");
+        }
+        self.notify(clip);
+        true
+    }
+
     fn notify(&self, clip: &ClipItem) {
         let state = self.inner.borrow();
         for listener in &state.listeners {

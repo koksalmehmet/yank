@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
+use crate::capture::{self, Captured};
 use crate::clipboard::{CleanLinkOutcome, ClipboardMonitor};
 use crate::commands::{CommandId, PreferencesPageId};
 use crate::config::{
@@ -50,6 +51,10 @@ const NOT_CONNECTED_MESSAGE: &str = "Connect to a sync server first";
 const PRUNE_MIN_DELAY_MS: u64 = 1_000;
 const CLIP_DELETE_RETRY_DELAY: Duration = Duration::from_secs(1);
 const PRUNE_MAX_DELAY_MS: u64 = 3_600_000;
+const CAPTURE_SOURCE: &str = "Screen capture";
+const GRAB_TEXT_SOURCE: &str = "Grab text";
+const PICK_COLOUR_SOURCE: &str = "Colour picker";
+const CAPTURE_NOT_KEPT: &str = "Could not keep the capture";
 const PASTE_SEVERAL_HINT: &str = "Mark clips with Ctrl+Space, then press Enter";
 const SAVE_DIALOG_WIDTH: i32 = 440;
 const SAVE_DIALOG_TEXT_HEIGHT: i32 = 120;
@@ -408,6 +413,9 @@ impl AppContext {
                 self.show_panel();
                 self.toast_active_window(PASTE_SEVERAL_HINT);
             }
+            CommandId::CaptureArea => self.capture_area(),
+            CommandId::GrabText => self.grab_text(),
+            CommandId::PickColour => self.pick_colour(),
             CommandId::ClearClipboardHistory => {
                 let parent = self.active_parent_widget();
                 self.confirm_clear_clipboard_history(parent.as_ref(), None);
@@ -418,6 +426,54 @@ impl AppContext {
                 self.app.quit();
             }
         }
+    }
+
+    /// Keeps `clip` as the newest clip and tells the person.
+    fn keep_capture(&self, clip: ClipItem, message: &str) {
+        if self.clipboard.keep_own_clip(&clip, &self.storage) {
+            self.tell(message);
+        } else {
+            self.tell(CAPTURE_NOT_KEPT);
+        }
+    }
+
+    fn capture_area(&self) {
+        let ctx = self.clone();
+        self.run_background(capture::capture_area(), move |result| match result {
+            Ok(Captured::Done(bytes)) => {
+                let device_name = ctx.settings.borrow().device_name.clone();
+                let clip = ClipItem::new_image(bytes, Some(CAPTURE_SOURCE.to_string()), device_name);
+                ctx.keep_capture(clip, "Capture copied");
+            }
+            Ok(Captured::Cancelled) => {}
+            Err(message) => ctx.tell(&message),
+        });
+    }
+
+    fn grab_text(&self) {
+        let ctx = self.clone();
+        self.run_background(capture::grab_text(), move |result| match result {
+            Ok(Captured::Done(text)) => {
+                let device_name = ctx.settings.borrow().device_name.clone();
+                let clip = ClipItem::new_text(text, Some(GRAB_TEXT_SOURCE.to_string()), device_name);
+                ctx.keep_capture(clip, "Text copied");
+            }
+            Ok(Captured::Cancelled) => {}
+            Err(message) => ctx.tell(&message),
+        });
+    }
+
+    fn pick_colour(&self) {
+        let ctx = self.clone();
+        self.run_background(capture::pick_colour(), move |result| match result {
+            Ok(Captured::Done(hex)) => {
+                let device_name = ctx.settings.borrow().device_name.clone();
+                let clip = ClipItem::new_text(hex, Some(PICK_COLOUR_SOURCE.to_string()), device_name);
+                ctx.keep_capture(clip, "Colour copied");
+            }
+            Ok(Captured::Cancelled) => {}
+            Err(message) => ctx.tell(&message),
+        });
     }
 
     fn clean_link_on_clipboard(&self) {

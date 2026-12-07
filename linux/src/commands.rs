@@ -11,8 +11,21 @@ pub enum CommandId {
     NewSavedItem,
     CleanLink,
     PasteSeveral,
+    CaptureArea,
+    GrabText,
+    PickColour,
     ClearClipboardHistory,
     Quit,
+}
+
+impl CommandId {
+    /// Whether this computer can run the command. A command it cannot run is not shown anywhere.
+    pub fn is_available(self) -> bool {
+        match self {
+            Self::GrabText => crate::capture::text_recognition_available(),
+            _ => true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,6 +104,24 @@ pub const COMMAND_CATALOGUE: &[CommandSpec] = &[
         title: "Clean link",
         icon_name: "insert-link-symbolic",
         keywords: &["link", "clean", "tracking", "utm", "url"],
+    },
+    CommandSpec {
+        id: CommandId::CaptureArea,
+        title: "Capture area",
+        icon_name: "applets-screenshooter-symbolic",
+        keywords: &["screenshot", "capture", "area", "region", "snip", "screen"],
+    },
+    CommandSpec {
+        id: CommandId::GrabText,
+        title: "Grab text",
+        icon_name: "insert-text-symbolic",
+        keywords: &["ocr", "text", "screen", "capture", "copy text"],
+    },
+    CommandSpec {
+        id: CommandId::PickColour,
+        title: "Pick colour",
+        icon_name: "color-select-symbolic",
+        keywords: &["color", "colour", "eyedropper", "hex", "picker"],
     },
     CommandSpec {
         id: CommandId::OpenPreferences,

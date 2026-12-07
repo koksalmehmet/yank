@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 mod app;
+mod capture;
 mod clipboard;
 mod commands;
 mod config;
