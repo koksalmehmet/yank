@@ -113,6 +113,8 @@ final class ClipboardController {
         SpotlightIndexer.setAppLockEnabled(dependencies.settings.appLockEnabled)
         if dependencies.settings.spotlightIndexingEnabled && !dependencies.settings.appLockEnabled {
             SpotlightIndexer.index(store.items)
+        } else {
+            SpotlightIndexer.clear()
         }
         observerTokens.append(
             NotificationCenter.default.addObserver(forName: .yankLocalStoreDidChange,
@@ -765,7 +767,7 @@ final class ClipboardController {
         let settings = dependencies.settings
         let status = dependencies.appStatus
         let fixShortcut: @MainActor () -> Void = { [weak self] in
-            self?.openYankWindow(.general, setting: LauncherSetting.shortcut.rawValue)
+            self?.openYankWindow(.general, setting: LauncherSetting.launcher.rawValue)
         }
         let allowSleep: @MainActor () -> Void = { [weak self] in self?.launcherWindowController?.allowSleepFromMenu() }
         return HubPrimaryPanel(

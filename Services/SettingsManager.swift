@@ -36,6 +36,9 @@ final class SettingsManager {
     private static let defaultOpenKeyCode: UInt16 = 49  // Space
     private static let migratedSettingsKey = "yankWindowSettingsMigrated"
     private static let welcomeSeenKey = "yankWelcomeSeen"
+    private static let removedSettingsMovedKey = "yankRemovedSettingsMoved"
+    /// Stored values of settings that are gone; the appearance override stays on the system's.
+    private static let removedSettingKeys = ["launcherDarkAppearance", "keepHistoryWindowOpen", "clickToPasteInQuickViews"]
     
     private let hotkeyModifiersKey = "hotkeyModifiers"
     private let hotkeyKeyCodeKey = "hotkeyKeyCode"
@@ -52,12 +55,10 @@ final class SettingsManager {
     private let showMenuBarIconKey = "showMenuBarIcon"
     private let menuBarIconStyleKey = "menuBarIconStyle"
     private let capturePausedKey = "capturePaused"
-    private let keepHistoryWindowOpenKey = "keepHistoryWindowOpen"
     private let aiTaggingEnabledKey = "aiTaggingEnabled"
     private let rememberClipSourcesKey = "rememberClipSources"
     private let askYourHistoryKey = "askYourHistory"
     private let rememberWorkedOnTextKey = "rememberWorkedOnText"
-    private let clickToPasteInQuickViewsKey = "clickToPasteInQuickViews"
     private let cleanPasteModeKey = "cleanPasteMode"
     private let cleanPasteAppsKey = "cleanPasteApps"
     private let smartPasteKey = "smartPaste"
@@ -118,11 +119,7 @@ final class SettingsManager {
     /// The capture pause is device-local and survives relaunch.
     private(set) var capturePaused: Bool = false
 
-    var keepHistoryWindowOpen: Bool = false
-
     var aiTaggingEnabled: Bool = false
-
-    var clickToPasteInQuickViews: Bool = true
 
     var cleanPasteMode: CleanPasteMode = .off
     var cleanPasteApps: Set<String> = []
@@ -228,10 +225,7 @@ final class SettingsManager {
             storedRawValue: defaults.string(forKey: menuBarIconStyleKey)
         )
         self.capturePaused = defaults.bool(forKey: capturePausedKey)
-        self.keepHistoryWindowOpen = defaults.object(forKey: keepHistoryWindowOpenKey) as? Bool ?? false
         self.aiTaggingEnabled = defaults.bool(forKey: aiTaggingEnabledKey)
-        self.clickToPasteInQuickViews =
-            defaults.object(forKey: clickToPasteInQuickViewsKey) as? Bool ?? true
         self.cleanPasteMode = CleanPasteMode(rawValue: defaults.string(forKey: cleanPasteModeKey) ?? "") ?? .off
         self.cleanPasteApps = Set(defaults.stringArray(forKey: cleanPasteAppsKey) ?? [])
         self.smartPaste = defaults.object(forKey: smartPasteKey) as? Bool ?? true
@@ -244,8 +238,10 @@ final class SettingsManager {
             ?? .defaultChoice
         self.spotlightIndexingEnabled = defaults.bool(forKey: SettingsKeys.spotlightIndexing)
         self.rememberClipSources = defaults.object(forKey: rememberClipSourcesKey) as? Bool ?? true
-        self.askYourHistory = defaults.object(forKey: askYourHistoryKey) as? Bool ?? true
-        self.rememberWorkedOnText = defaults.object(forKey: rememberWorkedOnTextKey) as? Bool ?? true
+        // Two switches became one; if either was off, history memory stays off.
+        let remembersWorkedOnText = defaults.object(forKey: rememberWorkedOnTextKey) as? Bool ?? true
+        self.askYourHistory = (defaults.object(forKey: askYourHistoryKey) as? Bool ?? true) && remembersWorkedOnText
+        self.rememberWorkedOnText = askYourHistory
         self.syncRoute = SyncRoute(
             stored: defaults.string(forKey: SettingsKeys.syncRoute),
             legacyICloudEnabled: defaults.object(forKey: SettingsKeys.syncEnabled) as? Bool ?? SettingsDefaults.syncEnabled
@@ -260,6 +256,24 @@ final class SettingsManager {
         self.appLockTimeout = AppLockTimeout(storedSeconds: storedLockTimeout)
         self.launcherIntegrations = defaults.dictionary(forKey: launcherIntegrationsKey) as? [String: Bool] ?? [:]
         self.toolsEnabled = defaults.dictionary(forKey: toolsEnabledKey) as? [String: Bool] ?? [:]
+        if !defaults.bool(forKey: Self.removedSettingsMovedKey) {
+            moveRemovedSettings()
+            defaults.set(true, forKey: Self.removedSettingsMovedKey)
+        }
+    }
+
+    /// The Settings pages no longer offer these, so each goes back to the value the product now fixes.
+    private func moveRemovedSettings() {
+        aiTaggingEnabled = false
+        cleanPasteMode = .always
+        cleanPasteApps = []
+        smartPaste = true
+        minCaptureLength = 0
+        rememberClipSources = true
+        soundEffectsEnabled = false
+        spotlightIndexingEnabled = false
+        for key in Self.removedSettingKeys { defaults.removeObject(forKey: key) }
+        save()
     }
 
     func save() {
@@ -273,9 +287,7 @@ final class SettingsManager {
         defaults.set(showMenuBarIcon, forKey: showMenuBarIconKey)
         defaults.set(menuBarIconStyle.rawValue, forKey: menuBarIconStyleKey)
         defaults.set(capturePaused, forKey: capturePausedKey)
-        defaults.set(keepHistoryWindowOpen, forKey: keepHistoryWindowOpenKey)
         defaults.set(aiTaggingEnabled, forKey: aiTaggingEnabledKey)
-        defaults.set(clickToPasteInQuickViews, forKey: clickToPasteInQuickViewsKey)
         defaults.set(cleanPasteMode.rawValue, forKey: cleanPasteModeKey)
         defaults.set(cleanPasteApps.sorted(), forKey: cleanPasteAppsKey)
         defaults.set(smartPaste, forKey: smartPasteKey)
@@ -298,31 +310,6 @@ final class SettingsManager {
     }
 
 
-    var launcherDarkAppearance: Bool {
-        (NSApp.appearance ?? NSApp.effectiveAppearance).bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-    }
-
-    var launcherAppearanceOverride: Bool? { defaults.object(forKey: "launcherDarkAppearance") as? Bool }
-
-    func applyLauncherAppearance() {
-        guard let dark = launcherAppearanceOverride else { return }
-        NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-    }
-
-    func setLauncherDarkAppearance(_ dark: Bool) {
-        defaults.set(dark, forKey: "launcherDarkAppearance")
-        applyLauncherAppearance()
-    }
-
-    func restoreLauncherAppearance(_ dark: Bool?, appearance: NSAppearance?) {
-        if let dark {
-            defaults.set(dark, forKey: "launcherDarkAppearance")
-        } else {
-            defaults.removeObject(forKey: "launcherDarkAppearance")
-        }
-        NSApp.appearance = appearance
-    }
-
     func setShowMenuBarIcon(_ value: Bool) {
         showMenuBarIcon = value
         save()
@@ -342,25 +329,9 @@ final class SettingsManager {
         NotificationCenter.default.post(name: Self.toolDidChange, object: YankTool.ID.clipboard)
     }
 
-    func setSpotlightIndexingEnabled(_ value: Bool) {
-        if value && appLockEnabled {
-            spotlightIndexingEnabled = false
-            save()
-            NotificationCenter.default.post(name: .yankSpotlightIndexingChanged, object: nil)
-            return
-        }
-        spotlightIndexingEnabled = value
-        save()
-        NotificationCenter.default.post(name: .yankSpotlightIndexingChanged, object: nil)
-    }
-
+    /// One switch: what Yank remembers and what you can ask about it go on and off together.
     func setAskYourHistory(_ value: Bool) {
         askYourHistory = value
-        save()
-        NotificationCenter.default.post(name: .yankHistoryMemoryChanged, object: nil)
-    }
-
-    func setRememberWorkedOnText(_ value: Bool) {
         rememberWorkedOnText = value
         save()
         NotificationCenter.default.post(name: .yankHistoryMemoryChanged, object: nil)
@@ -369,12 +340,6 @@ final class SettingsManager {
     func setRememberClipSources(_ value: Bool) {
         rememberClipSources = value
         defaults.set(value, forKey: rememberClipSourcesKey)
-    }
-
-    func setAITaggingEnabled(_ value: Bool) {
-        aiTaggingEnabled = value
-        save()
-        NotificationCenter.default.post(name: .yankAITaggingChanged, object: nil)
     }
 
     func setAppLockEnabled(_ value: Bool) {
@@ -498,25 +463,12 @@ final class SettingsManager {
     func prepareYankWindowUpgrade() {
         guard pendingYankSetup == .updating, !defaults.bool(forKey: Self.migratedSettingsKey) else { return }
         Self.migrateLegacyRetention(&syncedHistoryLimit, in: defaults)
-        restoreLauncherAppearance(nil, appearance: nil)
         if launchAtLogin { toggleLaunchAtLogin(false) }
         showMenuBarIcon = true
         menuBarIconStyle = .color
         capturePaused = false
-        keepHistoryWindowOpen = false
-        aiTaggingEnabled = false
-        rememberClipSources = true
-        defaults.set(rememberClipSources, forKey: rememberClipSourcesKey)
-        rememberWorkedOnText = true
-        defaults.set(rememberWorkedOnText, forKey: rememberWorkedOnTextKey)
-        clickToPasteInQuickViews = true
-        cleanPasteMode = .off
-        cleanPasteApps = []
-        minCaptureLength = 0
         hapticFeedbackEnabled = true
-        soundEffectsEnabled = false
         soundEffectChoice = .defaultChoice
-        spotlightIndexingEnabled = false
         caretLauncherEnabled = false
         defaults.set(caretLauncherEnabled, forKey: caretLauncherEnabledKey)
         mcpServerEnabled = false

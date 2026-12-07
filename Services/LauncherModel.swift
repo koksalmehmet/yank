@@ -2981,7 +2981,6 @@ final class LauncherModel {
         let settings = settingRows(matching: query)
         let exactLead = ranked.first.map { LauncherSearch.matchesExactly($0.command.title, query: query) } == true
         ranked.insert(contentsOf: settings, at: exactLead ? 1 : 0)
-        if ranked.count == 1, case .setting(.darkAppearance)? = ranked.first?.content { return ranked }
         guard isToolEnabled(.quicklinks) else { return ranked }
         let fallback = LauncherWebSearch.fallback(
             for: query, hasMatches: !ranked.isEmpty, library: library, usage: usage, now: now
@@ -3002,20 +3001,14 @@ final class LauncherModel {
             recordUse(of: id)
             return .init(message: "Opened \(setting.name)")
         }
-        let previousAppearance = NSApp.appearance
-        let previousOverride = setting == .darkAppearance ? settings.launcherAppearanceOverride : nil
         let value = !current
-        if let error = setting.set(value, settings: settings, store: store) {
+        if let error = setting.set(value, settings: settings) {
             return .init(message: error)
         }
         recordUse(of: id)
-        return .init(message: "\(setting.name) \(value ? "on" : "off")", undo: { [settings, store] in
+        return .init(message: "\(setting.name) \(value ? "on" : "off")", undo: { [settings] in
             guard setting.value(in: settings) == value else { return false }
-            if setting == .darkAppearance {
-                settings.restoreLauncherAppearance(previousOverride, appearance: previousAppearance)
-                return true
-            }
-            if let error = setting.set(current, settings: settings, store: store) {
+            if let error = setting.set(current, settings: settings) {
                 Log.app.warning("Could not undo a launcher setting: \(error, privacy: .public)")
                 return false
             }
@@ -3033,7 +3026,7 @@ final class LauncherModel {
             command: LauncherCommand(id: .init(provider: "settings", name: setting.rawValue),
                                      title: setting.name, subtitle: detail, keywords: setting.keywords,
                                      defaultAction: action),
-            icon: .symbol(setting == .darkAppearance ? "moon" : "gearshape"), content: .setting(setting)
+            icon: .symbol("gearshape"), content: .setting(setting)
         )
     }
 
