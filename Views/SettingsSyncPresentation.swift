@@ -161,7 +161,7 @@ extension YankSyncSettings {
 
     private func devicesToPairAgain(removing removed: SyncServerDevice) -> [String] {
         (syncController?.serverDevices?.devices ?? [])
-            .filter { $0.id != removed.id && !$0.current && $0.needsPairingAfterKeyChange }
+            .filter { $0.id != removed.id && SyncListedDevice($0, record: nil).needsToPairAgainAfterRemoval }
             .map(\.name)
     }
 

@@ -113,7 +113,7 @@ extension YankSyncSettings {
             syncRow(.recoveryKey) {
                 LabeledContent("Recovery key") {
                     HStack(spacing: Space.md) {
-                        Text(recoveryKeyUnconfirmed ? "Not saved yet" : "Saved").foregroundStyle(.secondary)
+                        Text(recoveryKeyStatus(controller)).foregroundStyle(.secondary)
                         if recoveryKeyUnconfirmed {
                             Button("Save it…") { state.deferredRecoveryKeyAccount = nil }
                                 .disabled(controller.recoveryKey == nil || busy)
@@ -309,6 +309,13 @@ extension YankSyncSettings {
             state.pendingSyncRoute = nil
             if changed { finishRouteChange() } else { state.afterRoute = nil }
         }
+    }
+
+    private func recoveryKeyStatus(_ controller: ServerSyncController) -> String {
+        if recoveryKeyUnconfirmed { return "Not saved yet" }
+        guard let saved = controller.serverDevices?.recoverySavedAt else { return "Saved" }
+        let date = Date(timeIntervalSince1970: TimeInterval(saved)).formatted(.dateTime.day().month(.abbreviated))
+        return "Saved \(date)"
     }
 
     private func setEmailSwitch(_ controller: ServerSyncController, on: Bool) {
