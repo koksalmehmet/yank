@@ -4,7 +4,7 @@
 use crate::clipboard::ClipboardMonitor;
 use crate::commands::{CommandId, PreferencesPageId};
 use crate::config::{
-    APP_ID, Settings, SyncMode, database_path, load_settings, save_settings,
+    APP_ID, RetentionDays, Settings, SyncMode, database_path, load_settings, save_settings,
 };
 use crate::portal::{
     PortalEvent, PortalShortcutsStatus, SHORTCUT_ID_PANEL,
@@ -383,6 +383,28 @@ impl AppContext {
                 this.finalize_clip_deletions();
             });
             *self.clip_delete_timer.borrow_mut() = Some(timer);
+        }
+    }
+
+    /// The person's "Keep clips for" choice: kept here and published to the other devices.
+    pub fn choose_retention(&self, choice: RetentionDays) {
+        self.update_settings(|s| s.retention = choice);
+        if let Err(err) = self.storage.borrow().choose_keep_for(choice.days()) {
+            eprintln!("yank: could not record the Keep clips for choice: {err}");
+        }
+        self.prune_expired_clips();
+        self.wake_sync();
+    }
+
+    /// Takes the choice another device synced.
+    fn adopt_synced_retention(&self) {
+        let (days, _) = self.storage.borrow().keep_for_state();
+        let Some(choice) = days.and_then(RetentionDays::from_days) else {
+            return;
+        };
+        if self.settings.borrow().retention != choice {
+            self.update_settings(|s| s.retention = choice);
+            self.prune_expired_clips();
         }
     }
 
@@ -1746,6 +1768,18 @@ async fn run_sync_worker(
                         Ok((u, d)) => {
                             total_updated += u;
                             total_deleted += d;
+                            if let Some(remote) = &outcome.retention
+                                && let Err(err) = Storage::open(&db_path).and_then(|store| {
+                                    store.store_remote_keep_for(
+                                        &scope,
+                                        &remote.json,
+                                        remote.position,
+                                        remote.days.map(|days| (days, remote.updated_at)),
+                                    )
+                                })
+                            {
+                                eprintln!("yank: could not store the synced Keep clips for choice: {err}");
+                            }
                         }
                         Err(err) => {
                             eprintln!("yank: failed to commit pulled sync batch: {err}");
@@ -1912,6 +1946,16 @@ async fn run_sync_worker(
                         PassAction::Continue => {}
                     }
                 }
+            }
+        }
+
+        if !halt && let Err(err) = session.upload_settings(&db_path).await {
+            upload_errors += 1;
+            eprintln!("yank: settings upload deferred: {err}");
+            match report_pass_end(&tx, my_gen, &err) {
+                PassAction::Return => return,
+                PassAction::Pause => halt = true,
+                PassAction::Continue => {}
             }
         }
 
@@ -2211,6 +2255,7 @@ pub fn run_application() -> glib::ExitCode {
                             }
                             *ctx_s.sync_status.borrow_mut() =
                                 ctx_s.format_synced_status(pending_issues);
+                            ctx_s.adopt_synced_retention();
                             if updated > 0 || deleted > 0 || inbox > 0 || snippets_changed {
                                 ctx_s.schedule_next_prune();
                                 ctx_s.refresh_clip_history();

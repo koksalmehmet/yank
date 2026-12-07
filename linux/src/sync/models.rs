@@ -188,6 +188,18 @@ pub struct SnippetWire {
     pub deleted: SnippetFieldWire<bool>,
 }
 
+/// The settings record: one flat object with the "Keep clips for" choice and the time it was chosen.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsWire {
+    pub history_limit: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention_minutes: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention_days: Option<i64>,
+    pub updated_at: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceField<T> {

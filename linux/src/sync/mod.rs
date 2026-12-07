@@ -6,6 +6,7 @@ pub mod crypto;
 pub mod models;
 pub mod secret_store;
 
+use crate::config::RetentionDays;
 use crate::storage::{
     ClipItem, ClipKind, SavedKind, SnippetItem, Storage, SyncRetryRecord,
     snippet_differs_from_remote,
@@ -23,7 +24,7 @@ use crate::sync::crypto::{
 use crate::sync::models::{
     AccountMarker, ClipAnnotationClocks, ClipSourceWire, ClipWire, DeviceField, DeviceRecordWire,
     LiveClipWire, RecordEnvelope, RemoteRecord, SHARE_LINK_DAYS, ServerInfo,
-    SnippetFieldWire, SnippetWire,
+    SettingsWire, SnippetFieldWire, SnippetWire,
 };
 use base64::{
     Engine as _,
@@ -38,6 +39,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const INLINE_TEXT_LIMIT: usize = 50_000;
 const PREVIEW_CHARS: usize = 500;
 const CONFLICT_RETRIES: usize = 3;
+/// The largest history limit that builds before "Keep clips for" understand. The count limit is no longer chosen.
+const PUBLISHED_HISTORY_LIMIT: i64 = 1000;
+const KNOWN_HISTORY_LIMITS: [i64; 3] = [100, 500, 1000];
+const MINUTES_PER_DAY: i64 = 24 * 60;
+const SETTINGS_COLLECTION: &str = "settings";
+const SETTINGS_KNOWN_KEYS: [&str; 4] = ["historyLimit", "retentionMinutes", "retentionDays", "updatedAt"];
 const DEVICE_NAME_MAX_BYTES: usize = 64;
 const SECONDS_PER_DAY: i64 = 24 * 60 * 60;
 const DEVICES_CURSOR_START: &str = "clips/ffffffffffffffffffffffffffffffff";
@@ -120,9 +127,20 @@ pub struct SyncedDevice {
     pub request_hash: Option<[u8; KEY_SIZE]>,
 }
 
+/// The settings record as the server holds it.
+#[derive(Debug, Clone)]
+pub struct RemoteRetention {
+    pub json: String,
+    pub position: u64,
+    pub updated_at: i64,
+    /// The choice, when the record names a history limit this build knows and a window.
+    pub days: Option<u32>,
+}
+
 #[derive(Debug, Clone)]
 pub struct SyncPullOutcome {
     pub clips: Vec<ClipItem>,
+    pub retention: Option<RemoteRetention>,
     pub snippets: Vec<SnippetItem>,
     pub devices: Vec<SyncedDevice>,
     pub failed_retries: Vec<SyncRetryRecord>,
@@ -1449,9 +1467,16 @@ impl SyncSession {
         let mut snippets = Vec::new();
         let mut devices = Vec::new();
         let mut failed_retries = Vec::new();
+        let mut retention: Option<RemoteRetention> = None;
 
         for rec in &page.records {
             match rec.collection.as_str() {
+                SETTINGS_COLLECTION => match self.decode_settings_record(rec) {
+                    DecodeResult::Ready(remote) => retention = Some(remote),
+                    DecodeResult::Failed(reason) => {
+                        eprintln!("yank: settings record skipped: {reason}");
+                    }
+                },
                 "clips" => match self.decode_clip_record(rec).await {
                     DecodeResult::Ready(clip) => clips.push(clip),
                     DecodeResult::Failed(reason) => {
@@ -1491,6 +1516,7 @@ impl SyncSession {
 
         Ok(SyncPullOutcome {
             clips,
+            retention,
             snippets,
             devices,
             failed_retries,
@@ -1886,6 +1912,179 @@ impl SyncSession {
             account_scope: Some(self.account_scope()),
             remote_extras: extras,
         })
+    }
+
+    fn decode_settings_record(&self, rec: &RemoteRecord) -> DecodeResult<RemoteRetention> {
+        let id_bytes = match decode_hex_id(&rec.id) {
+            Ok(id) => id,
+            Err(err) => return DecodeResult::Failed(format!("invalid settings id: {err}")),
+        };
+        let salt = match decode_fixed_b64::<KEY_SIZE>(&rec.salt) {
+            Ok(s) => s,
+            Err(err) => return DecodeResult::Failed(format!("invalid record salt: {err}")),
+        };
+        let ct = match URL_SAFE_NO_PAD.decode(&rec.ciphertext) {
+            Ok(bytes) => bytes,
+            Err(err) => return DecodeResult::Failed(format!("invalid ciphertext encoding: {err}")),
+        };
+        let plain = match open_record(
+            &salt,
+            &ct,
+            &self.keys.account_id,
+            &self.keys.data_key,
+            &rec.collection,
+            &id_bytes,
+        ) {
+            Ok(p) => p,
+            Err(err) => return DecodeResult::Failed(format!("settings decrypt failed: {err}")),
+        };
+        let envelope = match serde_json::from_slice::<RecordEnvelope>(&plain) {
+            Ok(env) => env,
+            Err(err) => return DecodeResult::Failed(format!("invalid envelope JSON: {err}")),
+        };
+        if envelope.v != PROTOCOL_VERSION || !envelope.files.is_empty() {
+            return DecodeResult::Failed("invalid settings envelope".to_string());
+        }
+        let json = match serde_json::to_string(&envelope.item) {
+            Ok(json) => json,
+            Err(err) => return DecodeResult::Failed(format!("invalid settings JSON: {err}")),
+        };
+        let wire = match serde_json::from_value::<SettingsWire>(envelope.item) {
+            Ok(w) => w,
+            Err(err) => return DecodeResult::Failed(format!("invalid settings JSON: {err}")),
+        };
+        let minutes = match (wire.retention_days, wire.retention_minutes) {
+            (Some(days), _) if days < 0 => None,
+            (Some(days), Some(minutes))
+                if minutes >= 0 && (minutes + MINUTES_PER_DAY - 1) / MINUTES_PER_DAY == days =>
+            {
+                Some(minutes)
+            }
+            (Some(days), _) => days.checked_mul(MINUTES_PER_DAY),
+            (None, _) => None,
+        };
+        let days = minutes
+            .filter(|_| KNOWN_HISTORY_LIMITS.contains(&wire.history_limit))
+            .map(|m| RetentionDays::from_minutes(m).days());
+        DecodeResult::Ready(RemoteRetention {
+            json,
+            position: rec.position,
+            updated_at: wire.updated_at,
+            days,
+        })
+    }
+
+    /// Publishes the "Keep clips for" choice when it was made here after the record the server holds.
+    pub async fn upload_settings(&self, db_path: &Path) -> Result<bool, SyncError> {
+        let scope = self.account_scope();
+        let open = || Storage::open(db_path).map_err(|err| SyncError::Serialization(err.to_string()));
+        let (days, chosen_at) = open()?.keep_for_state();
+        let Some(days) = days.filter(|_| chosen_at > 0) else {
+            return Ok(false);
+        };
+        let mut ignore_stored_position = false;
+
+        for _ in 0..CONFLICT_RETRIES {
+            let remote = open()?.remote_keep_for(&scope);
+            let remote_item = remote
+                .as_ref()
+                .and_then(|(json, _)| serde_json::from_str::<serde_json::Value>(json).ok());
+            let remote_stamp = remote_item
+                .as_ref()
+                .and_then(|item| item.get("updatedAt"))
+                .and_then(serde_json::Value::as_i64);
+            if remote_stamp.is_some_and(|stamp| stamp >= chosen_at) {
+                return Ok(false);
+            }
+            let base_position = remote
+                .as_ref()
+                .map(|(_, position)| *position)
+                .filter(|position| *position > 0 && !ignore_stored_position);
+
+            let wire = SettingsWire {
+                history_limit: PUBLISHED_HISTORY_LIMIT,
+                retention_minutes: Some(i64::from(days) * MINUTES_PER_DAY),
+                retention_days: Some(i64::from(days)),
+                updated_at: chosen_at,
+            };
+            let mut item_val = serde_json::to_value(&wire)
+                .map_err(|err| SyncError::Serialization(err.to_string()))?;
+            if let Some(serde_json::Value::Object(previous)) = &remote_item {
+                let extras: serde_json::Map<String, serde_json::Value> = previous
+                    .iter()
+                    .filter(|(key, _)| !SETTINGS_KNOWN_KEYS.contains(&key.as_str()))
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect();
+                merge_json_extras(&mut item_val, &extras);
+            }
+            let item_json = serde_json::to_string(&item_val)
+                .map_err(|err| SyncError::Serialization(err.to_string()))?;
+            let envelope = RecordEnvelope {
+                v: PROTOCOL_VERSION,
+                files: BTreeMap::new(),
+                item: item_val,
+            };
+            let json = serde_json::to_vec(&envelope)
+                .map_err(|err| SyncError::Serialization(err.to_string()))?;
+            let sealed = seal_record(
+                &json,
+                &self.keys.account_id,
+                &self.keys.data_key,
+                SETTINGS_COLLECTION,
+                &FIXED_RECORD_ID,
+            )?;
+            if (sealed.ciphertext.len() as u64) > self.server_info.max_record_bytes {
+                return Err(SyncError::RecordTooLarge);
+            }
+
+            match self
+                .client
+                .put_record(
+                    &self.keys,
+                    SETTINGS_COLLECTION,
+                    FIXED_RECORD_ID_HEX,
+                    &sealed.write_salt,
+                    sealed.ciphertext,
+                    base_position,
+                )
+                .await
+            {
+                Ok(position) => {
+                    open()?
+                        .store_remote_keep_for(&scope, &item_json, position, None)
+                        .map_err(|err| SyncError::Serialization(err.to_string()))?;
+                    return Ok(true);
+                }
+                Err(SyncApiError::Status {
+                    status: 412,
+                    conflict_record,
+                    ..
+                }) => {
+                    let Some(current) = conflict_record else {
+                        ignore_stored_position = true;
+                        continue;
+                    };
+                    match self.decode_settings_record(&current) {
+                        DecodeResult::Ready(remote) => {
+                            open()?
+                                .store_remote_keep_for(
+                                    &scope,
+                                    &remote.json,
+                                    remote.position,
+                                    remote.days.map(|days| (days, remote.updated_at)),
+                                )
+                                .map_err(|err| SyncError::Serialization(err.to_string()))?;
+                        }
+                        DecodeResult::Failed(reason) => return Err(SyncError::Serialization(reason)),
+                    }
+                }
+                Err(err) => return Err(SyncError::Api(err)),
+            }
+        }
+
+        Err(SyncError::Serialization(
+            "too many version conflicts while uploading settings".to_string(),
+        ))
     }
 
     fn decode_device_wire(&self, rec: &RemoteRecord) -> Option<DeviceRecordWire> {

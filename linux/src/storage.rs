@@ -1464,6 +1464,70 @@ impl Storage {
             .unwrap_or(0)
     }
 
+    /// What the person chose for "Keep clips for" here or on another device, and when. A choice with
+    /// time zero was never made, so it is never published.
+    pub fn keep_for_state(&self) -> (Option<u32>, i64) {
+        let days = self.sync_state_value("keepfor:days").and_then(|v| v.parse::<u32>().ok());
+        let chosen_at = self
+            .sync_state_value("keepfor:chosen_at")
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(0);
+        (days, chosen_at)
+    }
+
+    pub fn choose_keep_for(&self, days: u32) -> Result<(), rusqlite::Error> {
+        self.set_sync_state("keepfor:days", &days.to_string())?;
+        self.set_sync_state("keepfor:chosen_at", &now_millis().to_string())
+    }
+
+    /// The settings record last seen on the server for this account, with its position.
+    pub fn remote_keep_for(&self, scope: &str) -> Option<(String, u64)> {
+        let json = self.sync_state_value(&format!("keepfor:remote:{scope}"))?;
+        let position = self
+            .sync_state_value(&format!("keepfor:position:{scope}"))
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(0);
+        Some((json, position))
+    }
+
+    /// Remembers the server's settings record and adopts its choice when it is newer than the local one.
+    pub fn store_remote_keep_for(
+        &self,
+        scope: &str,
+        json: &str,
+        position: u64,
+        adopt: Option<(u32, i64)>,
+    ) -> Result<(), rusqlite::Error> {
+        self.set_sync_state(&format!("keepfor:remote:{scope}"), json)?;
+        self.set_sync_state(&format!("keepfor:position:{scope}"), &position.to_string())?;
+        if let Some((days, updated_at)) = adopt
+            && updated_at > self.keep_for_state().1
+        {
+            self.set_sync_state("keepfor:days", &days.to_string())?;
+            self.set_sync_state("keepfor:chosen_at", &updated_at.to_string())?;
+        }
+        Ok(())
+    }
+
+    fn sync_state_value(&self, key: &str) -> Option<String> {
+        self.conn
+            .query_row(
+                "SELECT value FROM sync_state WHERE key = ?1",
+                params![key],
+                |row| row.get::<_, String>(0),
+            )
+            .ok()
+    }
+
+    fn set_sync_state(&self, key: &str, value: &str) -> Result<(), rusqlite::Error> {
+        self.conn.execute(
+            "INSERT INTO sync_state (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
     pub fn prepare_account_scope(&self, new_scope: &str) -> Result<bool, rusqlite::Error> {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         let previous: Option<String> = tx

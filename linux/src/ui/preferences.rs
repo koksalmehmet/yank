@@ -204,8 +204,7 @@ fn build_history_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
             };
             if affected == 0 {
                 prev_ret.set(next);
-                ctx_s.update_settings(|s| s.retention = next);
-                ctx_s.prune_expired_clips();
+                ctx_s.choose_retention(next);
                 return;
             }
             let noun = if affected == 1 { "clip" } else { "clips" };
@@ -230,8 +229,7 @@ fn build_history_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
             alert.connect_response(None, move |_dlg, response| {
                 if response == "confirm" {
                     prev_c.set(next);
-                    ctx_c.update_settings(|s| s.retention = next);
-                    ctx_c.prune_expired_clips();
+                    ctx_c.choose_retention(next);
                 } else {
                     sup_c.set(true);
                     row_c.set_selected(prev.to_index());
