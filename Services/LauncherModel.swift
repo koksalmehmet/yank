@@ -2190,6 +2190,20 @@ final class LauncherModel {
         refresh(resetSelection: false)
     }
 
+    func deleteClip(_ clip: ClipboardItem) -> PendingDeletion? {
+        store.delete(clip)
+        guard let pending = store.pendingDeletion else { return nil }
+        _ = closeActions()
+        isPeeking = false
+        refresh(resetSelection: false)
+        return pending
+    }
+
+    func undoClipDelete() {
+        guard store.undoPendingDelete() else { return }
+        refresh(resetSelection: false)
+    }
+
     func undoDelete() {
         guard let deletion else { return }
         var updated = library
@@ -3161,6 +3175,7 @@ final class LauncherModel {
                     if isToolEnabled(.snippets) { actions.append(.saveSnippet) }
                     actions.append(.addToPasteStack)
                 }
+                actions.append(.delete)
                 let command = LauncherCommand(
                     id: .init(provider: LauncherScope.clips.rawValue, name: clip.id.uuidString),
                     title: title, subtitle: detail, keywords: [],

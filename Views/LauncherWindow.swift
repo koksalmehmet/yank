@@ -197,6 +197,7 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
     private var dismissalSwipe: CGFloat?
     private var isPresented = false
     private var actionTask: Task<Void, Never>?
+    private var clipDeleteCommit: Task<Void, Never>?
     private var pressTask: Task<Void, Never>?
     private var toolRunTask: Task<Void, Never>?
     private var toolRunID: UUID?
@@ -1007,7 +1008,13 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
         }
         switch action {
         case .edit: model.edit(item); return
-        case .delete: model.delete(item); return
+        case .delete:
+            if case let .clip(clip) = item.content {
+                deleteClip(clip, titled: item.command.title)
+            } else {
+                model.delete(item)
+            }
+            return
         case .saveSnippet, .keepClipboard, .newSnippet: model.saveAsSnippet(item); return
         case .setAlias: model.setAlias(for: item); return
         case .enterInput: model.beginDeveloperInput(for: item); return
@@ -1549,6 +1556,31 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
                 controller.model.failedAction = (confirmation.commandID, "Could not run \(title)")
             }
         }
+    }
+
+    private func deleteClip(_ clip: ClipboardItem, titled title: String) {
+        guard let pending = model.deleteClip(clip) else { return }
+        let undoWindow = Duration.seconds(PendingDeletePolicy.undoWindowSeconds)
+        clipDeleteCommit?.cancel()
+        clipDeleteCommit = Task { [weak self, store] in
+            do {
+                try await Task.sleep(for: undoWindow)
+            } catch is CancellationError {
+                return
+            } catch {
+                Log.store.error("Could not wait to commit clip deletion: \(error.localizedDescription)")
+            }
+            guard store.pendingDeletion?.id == pending.id else { return }
+            store.commitPendingDeleteIfNeeded()
+            self?.clipDeleteCommit = nil
+        }
+        hud.show(.init(message: "Deleted “\(title)”", undo: { [weak self] in
+            guard let self, store.pendingDeletion?.id == pending.id else { return false }
+            clipDeleteCommit?.cancel()
+            clipDeleteCommit = nil
+            model.undoClipDelete()
+            return true
+        }), on: activeScreen, holdTime: undoWindow, preservesUndoOnWindowOpen: true)
     }
 
     private func showFeedback(_ feedback: YankActionHUD.Feedback) {
