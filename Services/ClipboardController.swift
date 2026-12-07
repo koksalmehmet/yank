@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import Cocoa
-import Carbon.HIToolbox
 import CloudKit
 
 @MainActor
