@@ -49,9 +49,8 @@ internal sealed partial class Host
             ? []
             : _serverDevices.Devices.Where(device => !device.Current && device.Id != removedId && device.WrapKey is null).Select(static device => device.Name).ToList();
 
-    /// <summary>Names as a sentence part: "A", "A and B", "A, B and C".</summary>
-    public static string JoinNames(IReadOnlyList<string> names) =>
-        names.Count <= 1 ? string.Join("", names) : string.Join(", ", names.Take(names.Count - 1)) + " and " + names[^1];
+    /// <summary>Names as a sentence part in the person's language: "A", "A and B", "A, B and C".</summary>
+    public static string JoinNames(IReadOnlyList<string> names) => ListFormat.Join(names);
 
     public string OfferGuestName => _pickedHello?.Name ?? "";
 
