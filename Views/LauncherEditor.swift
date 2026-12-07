@@ -59,7 +59,8 @@ struct LauncherEditor: View {
                         }
                     }
                     singleLine(.name, text: $draft.name)
-                    singleLine(.keyword, text: $draft.keyword, width: LauncherLayout.keywordFieldWidth)
+                    singleLine(.keyword, text: $draft.keyword, width: LauncherLayout.keywordFieldWidth,
+                               help: keywordHelp)
                     field(.text) {
                         TextEditor(text: $draft.content)
                             .font(.system(size: TypeScale.input))
@@ -144,6 +145,12 @@ struct LauncherEditor: View {
                 fieldDetail(detail, isError: message != nil)
             }
         }
+    }
+
+    private var keywordHelp: String? {
+        let keyword = draft.keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !keyword.isEmpty else { return nil }
+        return "Type \(keyword.hasPrefix(";") ? keyword : ";" + keyword) in any app to paste it."
     }
 
     private var saveStatus: String {

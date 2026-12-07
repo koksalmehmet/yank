@@ -585,8 +585,11 @@ private struct HistorySourceFade: ViewModifier {
                     .buttonStyle(.plain)
                     .disabled(tone.readyText == nil)
             } else if model.draft != nil {
-                Button(action: onRunSelected) { hint("Save", keys: ["⌘", "↵"]) }
-                    .buttonStyle(.plain)
+                Button("Cancel") { _ = model.cancelDraft() }
+                Button("Save", action: onRunSelected)
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color.yankAmber)
+                    .foregroundStyle(Color.yankAmberInk)
                     .disabled(!model.canSaveDraft)
             }
         }
