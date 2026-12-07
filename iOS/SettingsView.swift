@@ -253,7 +253,7 @@ struct SettingsView: View {
                 } message: {
                     Text([
                         usesServerSync
-                            ? "This permanently deletes every clip on \(IOSDeviceWords.onThisDevice). Clips \(IOSDeviceWords.onThisDevice) knows about will also be deleted from other devices as they sync."
+                            ? "This permanently deletes every clip on \(IOSDeviceWords.onThisDevice). Clips \(IOSDeviceWords.onThisDevice) knows about will also be deleted from other devices as they sync. Saved items stay."
                             : SyncCopy.clearHistoryMessage(syncEnabled: settings.syncEnabled),
                         HeldClipsNotice.clearWarning(count: store.heldClipCount)
                     ].compactMap { $0 }.joined(separator: " "))
