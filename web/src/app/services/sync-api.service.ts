@@ -277,6 +277,36 @@ export class SyncApiService {
     }
   }
 
+  /** Uploads sealed bytes held in a Blob, which the browser keeps outside the script heap. */
+  async putFileBlob(auth: AccountAuth, fileIdHex: string, stored: Blob): Promise<void> {
+    const response = await this.accountFetch(auth, 'PUT', `/v1/files/${fileIdHex}`, {
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: stored,
+    }, 'use');
+    if (!response.ok) {
+      await this.fail(response);
+    }
+  }
+
+  /** Reads stored bytes `start` to `endInclusive` of a file, so a download can resume. */
+  async getFileRange(
+    auth: AccountAuth,
+    fileIdHex: string,
+    start: number,
+    endInclusive: number,
+    signal?: AbortSignal
+  ): Promise<Uint8Array<ArrayBuffer>> {
+    const response = await this.accountFetch(auth, 'GET', `/v1/files/${fileIdHex}`, {
+      headers: { Range: `bytes=${start}-${endInclusive}` },
+      signal,
+    }, 'use');
+    if (!response.ok) {
+      await this.fail(response);
+    }
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    return response.status === 206 ? bytes : bytes.slice(start, endInclusive + 1);
+  }
+
   async deleteFile(auth: AccountAuth, fileIdHex: string): Promise<void> {
     const response = await this.accountFetch(auth, 'DELETE', `/v1/files/${fileIdHex}`, {}, 'use');
     if (!response.ok && response.status !== 404) {

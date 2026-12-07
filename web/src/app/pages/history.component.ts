@@ -32,6 +32,7 @@ import { AuthService } from '../services/auth.service';
 import { ClipStoreService, LoadedImageFile, SavedFormError } from '../services/clip-store.service';
 import { ClipboardService } from '../services/clipboard.service';
 import { ApiError } from '../services/sync-api.service';
+import { writeFailureMessage } from '../services/sync-http';
 
 const inboxIdPrefixChars = 8;
 const SHARE_TOAST_MS = 4000;
@@ -1048,7 +1049,7 @@ export class HistoryComponent implements OnInit, OnDestroy {
         this.saveClipError.set(err.message);
       } else {
         console.warn('Could not save the clip.', err);
-        this.saveClipError.set('Could not save this clip. Try again.');
+        this.saveClipError.set(writeFailureMessage(err, 'Could not save this clip. Try again.'));
       }
     } finally {
       this.saveClipBusy.set(false);
@@ -1175,7 +1176,7 @@ export class HistoryComponent implements OnInit, OnDestroy {
       this.newClipText.set('');
       this.showSavedClipNotice({ id: created.id, hiddenBySearch: !visibleInSearch });
     } catch (err) {
-      this.newClipError.set(err instanceof Error ? err.message : 'Unable to save clip.');
+      this.newClipError.set(writeFailureMessage(err, err instanceof Error ? err.message : 'Unable to save clip.'));
     } finally {
       this.newClipBusy.set(false);
     }
