@@ -388,6 +388,12 @@ final class ClipboardController {
                 let noticeStore = NoticeStore(directory: root.appendingPathComponent("Notices", isDirectory: true))
                 self.savedStore = savedStore
                 self.noticeStore = noticeStore
+                do {
+                    try savedStore.loadIfNeeded()
+                    try noticeStore.loadIfNeeded()
+                } catch {
+                    Log.store.error("Could not read Saved items or notices from this Mac.")
+                }
                 let directory = root.appendingPathComponent("ServerSync", isDirectory: true)
                 let vault = try makeSyncSeedVault(directory: directory, bundleIdentifier: bundleIdentifier)
                 let deviceKeys = try makeSyncDeviceKeyStore(directory: directory, bundleIdentifier: bundleIdentifier)
