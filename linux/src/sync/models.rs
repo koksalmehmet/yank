@@ -56,12 +56,18 @@ pub struct ServerDevice {
     pub last_seen_at: i64,
     #[serde(default)]
     pub last_used_at: i64,
+    #[serde(default)]
+    pub created_at: i64,
 }
 
 impl ServerDevice {
-    /// The server's own sighting; the older field is for a server that has none.
+    /// The server's own sighting; the older field is for a server that has none, and a device never seen falls
+    /// back to the day it was added.
     pub fn seen_at(&self) -> i64 {
-        if self.last_seen_at > 0 { self.last_seen_at } else { self.last_used_at }
+        [self.last_seen_at, self.last_used_at, self.created_at]
+            .into_iter()
+            .find(|at| *at > 0)
+            .unwrap_or(0)
     }
 }
 

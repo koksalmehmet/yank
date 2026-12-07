@@ -85,6 +85,8 @@ internal sealed partial class Host
     private TimeSpan? _awakeFor;
     private Action? _undo;
     private UndoScope _undoScope;
+    private const int ToastTitleChars = 40;
+    private string _lastDeletedTitle = "";
     private readonly List<ClipRecord> _pendingDeletedClips = [];
     private readonly List<SnippetRecord> _pendingDeletedSnippets = [];
     private IReadOnlyList<IndexedApp> _apps = [];
@@ -748,6 +750,7 @@ internal sealed partial class Host
             clip.ApplyTombstone(now);
             Database.SaveLocalClip(clip, ActiveScope);
             _pendingDeletedClips.Add(snapshot);
+            _lastDeletedTitle = ShortTitle(entry.Title);
             ArmPendingDeletionUndo();
         }
         else if (entry.Kind == EntryKind.Snippet)
@@ -761,11 +764,15 @@ internal sealed partial class Host
             var snapshot = snippet.Clone();
             Database.DeleteSnippet(snippet.Id, now, ActiveScope);
             _pendingDeletedSnippets.Add(snapshot);
+            _lastDeletedTitle = ShortTitle(entry.Title);
             ArmPendingDeletionUndo();
         }
 
         AfterLocalChange();
     }
+
+    private static string ShortTitle(string title) =>
+        title.Length > ToastTitleChars ? title[..ToastTitleChars] + "…" : title;
 
     private void ArmPendingDeletionUndo()
     {
@@ -776,8 +783,8 @@ internal sealed partial class Host
         }
 
         var undoLabel = count == 1
-            ? "Deleted · Ctrl+Z"
-            : $"{count.ToString(CultureInfo.InvariantCulture)} deleted · Ctrl+Z";
+            ? $"Deleted “{_lastDeletedTitle}”"
+            : $"{count.ToString(CultureInfo.InvariantCulture)} deleted";
         var scope = _pendingDeletedClips.Count > 0 ? UndoScope.Clip : UndoScope.Snippet;
         ArmUndo(undoLabel, scope, RestorePendingDeletions);
     }
@@ -1096,19 +1103,19 @@ internal sealed partial class Host
         Changed?.Invoke();
     }
 
-    public void CreateAccount(string server, string enrol)
+    public void CreateAccount(string inviteLink)
     {
         if (RequireUnlocked(SyncLockedMessage))
         {
-            _ = CreateAccountAsync(server, enrol);
+            _ = CreateAccountAsync(inviteLink);
         }
     }
 
-    public void Join(string server, string code)
+    public void Join(string pairingLink)
     {
         if (RequireUnlocked(SyncLockedMessage))
         {
-            _ = JoinAsync(server, code);
+            _ = JoinAsync(pairingLink);
         }
     }
 
@@ -1118,19 +1125,6 @@ internal sealed partial class Host
         {
             _ = RecoveryAsync(server, recovery);
         }
-    }
-
-    public IReadOnlyList<SyncRequestHeader> LoadSyncHeaders(string server) =>
-        Lock.IsLocked ? [] : _grants.LoadHeaders(server);
-
-    public void SaveSyncHeaders(string server, IReadOnlyList<SyncRequestHeader> headers)
-    {
-        if (Lock.IsLocked)
-        {
-            throw new InvalidOperationException(SyncLockedMessage);
-        }
-
-        _grants.SaveHeaders(server, headers);
     }
 
     public bool CopyRecoveryKey()
@@ -1639,14 +1633,8 @@ internal sealed partial class Host
             return;
         }
 
-        if (string.IsNullOrWhiteSpace(WebClientAddress))
-        {
-            ShowHud("Set a web client address in Sync settings before sharing links.", undo: false);
-            return;
-        }
-
         var engine = _engine;
-        var webClient = WebClientAddress;
+        var webClient = string.IsNullOrWhiteSpace(WebClientAddress) ? Server : WebClientAddress;
         var lockGeneration = Lock.LockGeneration;
         _shareCts ??= new CancellationTokenSource();
         var linked = _syncCts is not null
@@ -1678,7 +1666,7 @@ internal sealed partial class Host
                     }
 
                     CopyText(created.Link, excludeFromHistory: true);
-                    ShowHud("Link copied.", undo: false);
+                    ShowHud($"Link copied · opens once, expires {DateTime.Now.Add(lifetime).ToString("d MMM", CultureInfo.CurrentCulture)}", undo: false);
                 });
             }
             catch (OperationCanceledException)
@@ -2201,7 +2189,7 @@ internal sealed partial class Host
         ShowHud("Sleep is allowed.", undo: false);
     }
 
-    private async Task CreateAccountAsync(string server, string enrol)
+    private async Task CreateAccountAsync(string inviteLink)
     {
         if (SyncBusy)
         {
@@ -2216,25 +2204,22 @@ internal sealed partial class Host
         string? webClient = null;
         try
         {
-            if (string.IsNullOrWhiteSpace(enrol))
+            if (string.IsNullOrWhiteSpace(inviteLink))
             {
-                throw new InvalidOperationException("Enter the invite link from your server.");
+                throw new InvalidOperationException("Paste the invite link from your server.");
             }
 
-            var token = enrol.Trim();
-            if (SyncLinks.Parse(token) is InviteLink invite)
-            {
-                server = invite.ServerAddress;
-                token = invite.Token;
-                webClient = invite.WebClientAddress;
-                if (invite.Headers.Count > 0)
-                {
-                    _grants.SaveHeaders(invite.ServerAddress, invite.Headers);
-                }
-            }
-            else if (token.Contains('#', StringComparison.Ordinal) || token.Contains("://", StringComparison.Ordinal))
+            if (SyncLinks.Parse(inviteLink) is not InviteLink invite)
             {
                 throw new InvalidOperationException("That invite link is not valid.");
+            }
+
+            var server = invite.ServerAddress;
+            var token = invite.Token;
+            webClient = invite.WebClientAddress;
+            if (invite.Headers.Count > 0)
+            {
+                _grants.SaveHeaders(invite.ServerAddress, invite.Headers);
             }
 
             var createdKeys = ReservePendingSeed(server);
@@ -2301,18 +2286,22 @@ internal sealed partial class Host
         }
     }
 
-    private async Task JoinAsync(string server, string code)
+    private async Task JoinAsync(string pairingLink)
     {
         if (SyncBusy)
         {
             return;
         }
 
-        if (SyncLinks.Parse(code) is PairingLink link)
+        if (SyncLinks.Parse(pairingLink) is not PairingLink link)
         {
-            server = link.ServerAddress;
-            code = link.Code;
+            SyncError = "That is not a pairing link.";
+            Changed?.Invoke();
+            return;
         }
+
+        var server = link.ServerAddress;
+        var code = link.Code;
 
         CancelPairing();
         SyncBusy = true;
