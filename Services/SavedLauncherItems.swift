@@ -8,9 +8,11 @@ enum SavedLauncherItems {
     static let provider = "savedLibrary"
     private static let searchableCharacters = 400
 
+    /// One row for each item. The same page or note that arrived by two routes shows once, as the oldest copy.
     static func items(_ records: [SavedRecord]) -> [LauncherItem] {
-        records.compactMap { record in
-            guard let kind = record.kind else { return nil }
+        var seen: Set<String> = []
+        return records.sorted { $0.createdAt < $1.createdAt }.compactMap { record in
+            guard let kind = record.kind, seen.insert(sameness(of: record, kind: kind)).inserted else { return nil }
             let command = LauncherCommand(
                 id: .init(provider: provider, name: record.id.uuidString),
                 title: record.name.isEmpty ? kind.fallbackTitle : record.name,
@@ -24,6 +26,15 @@ enum SavedLauncherItems {
 
     static func recordID(of item: LauncherCommand.ID) -> UUID? {
         item.provider == provider ? UUID(uuidString: item.name) : nil
+    }
+
+    private static func sameness(of record: SavedRecord, kind: SavedRecord.Kind) -> String {
+        switch kind {
+        case .page: "page \(record.address ?? record.id.uuidString)"
+        case .note: "note \(record.text)"
+        case .file: "file \(record.sha256 ?? record.id.uuidString)"
+        case .meeting: record.id.uuidString
+        }
     }
 
     private static func subtitle(for record: SavedRecord, kind: SavedRecord.Kind) -> String {

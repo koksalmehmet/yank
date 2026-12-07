@@ -28,6 +28,9 @@ final class YankSyncState {
     var showTurnOffEmail = false
     var emailSwitching = false
     var emailKeys: EmailSwitchKeys?
+    var showTurnOffBrowserSave = false
+    var browserSaveSwitching = false
+    var browserSaveKey: String?
     var showNewLibrary = false
     var showJoinLibrary = false
     var pendingJoinLibraryLink: String?
@@ -79,6 +82,8 @@ final class YankSyncState {
         deferredRecoveryKeyAccount = nil
         showTurnOffEmail = false
         emailKeys = nil
+        showTurnOffBrowserSave = false
+        browserSaveKey = nil
         showNewLibrary = false
         showJoinLibrary = false
         pendingJoinLibraryLink = nil
