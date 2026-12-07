@@ -30,6 +30,11 @@ function isSwitchWebhook(token: InboxToken): boolean {
   return token.kind === 'webhook' && token.name === WEBHOOK_TOKEN_NAME;
 }
 
+/** A token the switch owns: the email token and the webhook token it made. */
+export function isSwitchToken(token: InboxToken): boolean {
+  return isEmailToken(token) || isSwitchWebhook(token);
+}
+
 /** The "Send to Yank by email" switch: one email token and one webhook token behind a single control. */
 @Component({
   selector: 'yank-inbox-switch',
@@ -174,7 +179,7 @@ export class InboxSwitchComponent implements OnInit {
     this.busy.set(true);
     this.error.set(null);
     try {
-      for (const token of this.tokens().filter((entry) => isEmailToken(entry) || isSwitchWebhook(entry))) {
+      for (const token of this.tokens().filter(isSwitchToken)) {
         await this.api.deleteInboxToken(headers, token.id);
       }
       this.offOpen.set(false);
