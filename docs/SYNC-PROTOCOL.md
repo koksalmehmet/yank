@@ -466,6 +466,12 @@ the original seed. Devices keep the whole chain, wrapped by their own keychain o
   has, it cannot read records of the new epoch; it keeps working otherwise. Until a device has collected its wrap, a
   removed device that also controls the server can forge a wrap for it, because the sender's mac is made with the
   old data key, which the removed device still holds; a device that collects promptly closes this.
+- **Passkey browsers.** A browser that has published a wrap key is a remaining device like any other: a rotation does
+  not drop it and does not delete its passkey. Its stored `wrappedSeed` still holds the old chain until the browser
+  replaces it. At its next launch the browser signs in with the passkey (the grant has scope `session`), unwraps the
+  old chain, fetches its wrap with `GET /v1/devices/self/wrap`, signs in with the new authority key, uploads the new
+  chain with `PUT /v1/web/passkeys/{id}/seed` and acknowledges the wrap. A wrapped seed holds a chain of up to 16 keys.
+  A browser whose passkey has no PRF output never has a seed to unwrap, and pairs again as it does at every launch.
 - The app shows the new recovery key once: "Your recovery key changed. Save the new one." A new account is
   created the same way: its recovery key `R` is made when the account is, uploaded with `POST /v1/recovery`, and shown once.
 - The one place a device holds `R` is the seed vault entry of a recovery key the person has not yet confirmed saving,
@@ -478,9 +484,9 @@ the original seed. Devices keep the whole chain, wrapped by their own keychain o
   not is dropped, and the remove dialog says so before it starts.
 - The recovery blob always holds the whole chain, so a person who recovers can read records of every epoch.
 - **A new recovery key without a rotation.** `POST /v1/recovery/replace` swaps the recovery data for data made with a
-  new recovery key and leaves the account key alone. The old recovery key stops working. The new one counts as unsaved
-  until `POST /v1/recovery/saved` records that the person confirmed it; `GET /v1/devices` then returns the time as
-  `recoverySavedAt`. A rotation and a replacement both clear that time.
+  new recovery key and leaves the account key alone. The old recovery key stops working. The server records when the
+  recovery data was last set (account creation, a rotation or a replacement); `GET /v1/devices` returns it as
+  `recoverySetAt`.
 - Senders skip any device that the encrypted device list names but that `GET /v1/devices` does not list, once
   the account is gated. An entry of the encrypted list cannot be deleted, so this is what stops a removed
   device from receiving push wakes. A device in the encrypted list is matched to its server entry by the hash of
@@ -1040,9 +1046,9 @@ holds at most 32 passkeys.
 - **Wrapping the seed.** When the authenticator returns a PRF output, the browser generates a
   random 32-byte `prfSalt` and a random 12-byte GCM nonce, derives a 32-byte wrapping key with
   `HKDF-SHA256(ikm = prfOutput, salt = prfSalt, info = "yank-sync/1/passkey-wrap")`, and seals the
-  20-byte account seed with AES-256-GCM using associated data
+  account key chain (20 to 320 bytes; section 5) with AES-256-GCM using associated data
   `F("yank-sync/1/passkey-seed", accountId, credentialId)`. It sends only `prfSalt`,
-  `wrappedSeed = nonce || ciphertext` (48 bytes in unpadded base64url) and the WebAuthn attestation
+  `wrappedSeed = nonce || ciphertext` (48 to 348 bytes in unpadded base64url) and the WebAuthn attestation
   to `POST /v1/web/passkeys/register/finish`. The server strips raw attestation blobs before
   persistence and enforces the 16 KiB stored record bound prior to committing. If the authenticator
   enables PRF during registration without returning output until assertion, the browser runs a
@@ -1627,11 +1633,11 @@ the nonce limit carries `Retry-After` and no `DPoP-Nonce`; every other answer ca
   empty when there is none, and all stored responses in the order they came. Fetching removes nothing.
 - Pairing 2 messages: the hello (label `pairing-hello`) in a request, the ack (label `pairing-ack`) and the
   seed (as pairing 1) in responses.
-- `GET /v1/devices` (session access) returns `{"gated":bool,"epoch":n,"recovery":bool,"devices":[{"id","name","kind",
+- `GET /v1/devices` (session access) returns `{"gated":bool,"epoch":n,"recovery":bool,"recoverySetAt":n,"devices":[{"id","name","kind",
   "createdAt","lastUsedAt","lastSeenAt","current","requestHash","thumbprint","wrapKey","mac","wrapPending"}]}`: the approved devices,
   and every signed-in client that is not approved, such as a browser with a passkey. `epoch` counts rotations;
-  `recovery` is true once the account has a recovery key of its own; `recoverySavedAt` (seconds) is when the person
-  last confirmed saving it, and is absent until then. `lastSeenAt` (seconds) is the device's last authenticated
+  `recovery` is true once the account has a recovery key of its own; every time in this answer is seconds since 1970; `recoverySetAt` (seconds) is when it was
+  last set, and is absent for an account without one. `lastSeenAt` (seconds) is the device's last authenticated
   request, which the server writes at most once an hour, so a client can say "Up to date" while it is recent and
   "Can't reach it since <date>" once it is more than a day old. `requestHash`, `thumbprint`, `wrapKey`, `mac`
   and `wrapPending` appear when set; `wrapPending` is true while the device has not collected its wrap.
@@ -1644,11 +1650,7 @@ the nonce limit carries `Retry-After` and no `DPoP-Nonce`; every other answer ca
   keeps it only if the device has none yet.
 - `POST /v1/recovery` with `{"handle","key","blob"}` stores the first recovery data of an account that has none and
   answers 204, or 409 `exists`. `POST /v1/recovery/replace` takes the same body, replaces existing recovery data and
-  answers 204, or 404 `not-found` when there is none. `POST /v1/recovery/saved` answers 204, or 404 `not-found`.
-- `GET /pair` and `GET /invite` need no credential and are for a person who opens a link in a browser. `GET /pair`
-  answers 302 to `<web client address>/pair` when one is set; the fragment, which holds the code, stays in the browser and
-  never reaches the server. Without one, and always for `GET /invite`, they answer a short page: "Open this link on a
-  device with Yank installed." with a link to the downloads.
+  answers 204, or 404 `not-found` when there is none.
 - `POST /v1/account/rotate` (scope `account`, app) switches the account's key as described in section 5:
   `{"from":e,"to":e+1,"remove":id or "","authority":pk,"recovery":{"handle","key","blob"},"wraps":[{"id","wrapKey","mac",
   "sender":{"thumbprint","wrapKey","mac","name","kind"},"wrapped"}],"drop":[ids]}` answers 204, 409 `epoch-mismatch`,

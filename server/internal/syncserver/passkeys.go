@@ -30,7 +30,8 @@ const (
 	maxPasskeyLoginPerSource     = 8
 	maxPasskeyRegisterPerAccount = 8
 	passkeyPRFSaltBytes          = 32
-	passkeyWrappedSeedSize       = 12 + 20 + 16
+	passkeyWrapOverhead          = 12 + 16
+	passkeyChainKeySize          = 20
 )
 
 var (
@@ -196,7 +197,11 @@ func validPRFSalt(text string) bool {
 
 func validWrappedSeed(text string) bool {
 	raw, ok := decodeBinary(text)
-	return ok && len(raw) == passkeyWrappedSeedSize
+	if !ok || len(raw) <= passkeyWrapOverhead {
+		return false
+	}
+	keys, rest := (len(raw)-passkeyWrapOverhead)/passkeyChainKeySize, (len(raw)-passkeyWrapOverhead)%passkeyChainKeySize
+	return rest == 0 && keys <= maxKeyEpoch+1
 }
 
 func storedCredential(cred webauthn.Credential) webauthn.Credential {
