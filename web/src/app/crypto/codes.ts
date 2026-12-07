@@ -97,8 +97,9 @@ async function encodeCheckedCode(
   return group4(body + check, separator);
 }
 
-const PAIRING_2_CAPABILITY = 0x02;
+export const PAIRING_2_CAPABILITY = 0x02;
 const MAX_CAPABILITY = 0x03;
+const MAX_ENCODED_CAPABILITY = 0x07;
 const PAIRING_CODE_DIGITS = 25;
 const PAIRING_BODY_DIGITS = 20;
 const PAIRING_CHECK_DIGITS = 4;
@@ -111,7 +112,7 @@ export async function encodePairingCode(commitment: Uint8Array, capability: numb
   if (commitment.byteLength !== 13) {
     throw new Error('Invalid commitment length');
   }
-  if (capability !== 0 && capability !== 1) {
+  if (capability < 0 || capability > MAX_ENCODED_CAPABILITY) {
     throw new Error('Invalid pairing capability');
   }
   const body = bitsToChars(commitment, PAIRING_BODY_DIGITS);

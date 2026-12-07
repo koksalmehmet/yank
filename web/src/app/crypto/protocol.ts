@@ -18,7 +18,14 @@ import {
   utf8Decode,
   utf8Encode,
 } from './bytes';
-import { bitsToDigits, decodePairingCode, encodeConfirmation, packDigits } from './codes';
+import {
+  PAIRING_2_CAPABILITY,
+  bitsToDigits,
+  decodePairingCode,
+  encodeConfirmation,
+  encodePairingCode,
+  packDigits,
+} from './codes';
 import {
   HYBRID_CAPABILITY,
   MLKEM_CIPHERTEXT_SIZE,
@@ -564,16 +571,21 @@ export async function createPairingRequest(
   }
 }
 
+/**
+ * Opens the seed. `trustedSender` is the existing device's key from the ack the person compared digits for; it
+ * replaces the commitment check when this device made the code, because that code names this device's own key.
+ */
 export async function openPairingResponse(
   responseBytes: Uint8Array,
   request: PairingRequestState,
-  nowSeconds: number
+  nowSeconds: number,
+  trustedSender?: Uint8Array
 ): Promise<Uint8Array<ArrayBuffer>> {
   const mlkemSeed = new Uint8Array(new ArrayBuffer(request.mlkemSeed.byteLength));
   mlkemSeed.set(request.mlkemSeed);
   request.mlkemSeed.fill(0);
   try {
-    return await openPairingResponseWithSeed(responseBytes, request, nowSeconds, mlkemSeed);
+    return await openPairingResponseWithSeed(responseBytes, request, nowSeconds, mlkemSeed, trustedSender);
   } finally {
     mlkemSeed.fill(0);
   }
@@ -583,7 +595,8 @@ async function openPairingResponseWithSeed(
   responseBytes: Uint8Array,
   request: PairingRequestState,
   nowSeconds: number,
-  mlkemSeed: Uint8Array
+  mlkemSeed: Uint8Array,
+  trustedSender: Uint8Array | undefined
 ): Promise<Uint8Array<ArrayBuffer>> {
   if (nowSeconds >= request.expires) {
     throw new Error('Pairing expired');
@@ -615,8 +628,10 @@ async function openPairingResponseWithSeed(
   } catch {
     throw new Error('Sender key does not match pairing code');
   }
-  const computedCommitment = await pairingCommitment(senderPublicKey, random, request.capability);
-  if (!equalBytes(computedCommitment, request.commitment)) {
+  const senderMatches = trustedSender
+    ? equalBytes(senderPublicKey, trustedSender)
+    : equalBytes(await pairingCommitment(senderPublicKey, random, request.capability), request.commitment);
+  if (!senderMatches) {
     throw new Error('Sender key does not match pairing code');
   }
   try {
@@ -641,10 +656,36 @@ const PAIRING_ACK_SALT = 'yank-sync/1/pairing-ack';
 const MAX_HELLO_PLATFORM_BYTES = 32;
 const MAX_HELLO_NAME_BYTES = 64;
 const THUMBPRINT_SIZE = 32;
+const PAIRING_RANDOM_SIZE = 16;
+const BROWSER_DIRECTION_CAPABILITY = 0x04;
 const CHECK_DIGIT_COUNT = 6;
 const CHECK_MODULUS = 1_000_000;
 
-export type PairingHelloState = PairingRequestState & { readonly ackKey: Uint8Array<ArrayBuffer> };
+export type PairingHelloState = PairingRequestState & {
+  readonly ackKey: Uint8Array<ArrayBuffer>;
+  /** Which device made the code: the existing device (it shows the link) or this new device (it shows the QR code). */
+  readonly codeMaker: 'host' | 'guest';
+};
+
+export interface ScanOffer {
+  readonly hello: PairingHelloState;
+  /** The code for `<server address>/pair#<code>`, without separators. */
+  readonly code: string;
+}
+
+interface HelloParams {
+  readonly commitment: Uint8Array<ArrayBuffer>;
+  readonly capability: number;
+  readonly codeMaker: 'host' | 'guest';
+  readonly keyPair: { readonly privateKey: CryptoKey; readonly publicKeyBytes: Uint8Array<ArrayBuffer> };
+  /** The sixth hello field of a code that the new device made: the random bytes its code commits to. */
+  readonly random: Uint8Array<ArrayBuffer> | null;
+  readonly serverAddress: string;
+  readonly nowSeconds: number;
+  readonly thumbprint: Uint8Array;
+  readonly platform: string;
+  readonly name: string;
+}
 
 async function deriveAckKey(commitment: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
   return hkdfDerive(
@@ -655,6 +696,54 @@ async function deriveAckKey(commitment: Uint8Array): Promise<Uint8Array<ArrayBuf
   );
 }
 
+async function sealHello(params: HelloParams): Promise<PairingHelloState> {
+  const platformBytes = utf8Encode(params.platform);
+  const nameBytes = utf8Encode(params.name);
+  if (
+    params.thumbprint.byteLength !== THUMBPRINT_SIZE ||
+    platformBytes.byteLength < 1 ||
+    platformBytes.byteLength > MAX_HELLO_PLATFORM_BYTES ||
+    nameBytes.byteLength < 1 ||
+    nameBytes.byteLength > MAX_HELLO_NAME_BYTES
+  ) {
+    throw new Error('Invalid device description');
+  }
+  const { pairingId, requestKey, responseKey } = await derivePairingKeys(params.commitment);
+  const ackKey = await deriveAckKey(params.commitment);
+  const { seed: mlkemSeed, publicKey: mlkemPublic } = await newMlkemKeys(params.capability);
+  try {
+    const fields = [params.keyPair.publicKeyBytes, mlkemPublic, params.thumbprint, platformBytes, nameBytes];
+    const plaintext = frame(...(params.random ? [...fields, params.random] : fields));
+    const aad = frame(utf8Encode('yank-sync/1/pairing-hello'), pairingId, utf8Encode(params.serverAddress));
+    const nonce = randomBytes(GCM_NONCE_SIZE);
+    const message = concatBytes(new Uint8Array([PROTOCOL_VERSION]), nonce, await aesGcmSeal(requestKey, nonce, plaintext, aad));
+    return {
+      pairingId,
+      pairingIdHex: hexEncode(pairingId),
+      message,
+      requestHash: await sha256(message),
+      confirmation: '',
+      confirmationSpaced: '',
+      expires: params.nowSeconds + PAIRING_WINDOW_SECONDS,
+      address: params.serverAddress,
+      privateKey: params.keyPair.privateKey,
+      publicKeyBytes: params.keyPair.publicKeyBytes,
+      commitment: params.commitment,
+      capability: params.capability,
+      mlkemSeed,
+      mlkemPublicKey: mlkemPublic,
+      requestKey,
+      responseKey,
+      ackKey,
+      codeMaker: params.codeMaker,
+    };
+  } catch (err) {
+    mlkemSeed.fill(0);
+    throw err;
+  }
+}
+
+/** The new device joins through a link the existing device shows. */
 export async function createPairingHello(
   code: string,
   serverAddress: string,
@@ -667,57 +756,59 @@ export async function createPairingHello(
   if (!decoded.ok) {
     throw new Error(`Invalid pairing code: ${decoded.reason}`);
   }
-  const platformBytes = utf8Encode(platform);
-  const nameBytes = utf8Encode(name);
-  if (
-    thumbprint.byteLength !== THUMBPRINT_SIZE ||
-    platformBytes.byteLength < 1 ||
-    platformBytes.byteLength > MAX_HELLO_PLATFORM_BYTES ||
-    nameBytes.byteLength < 1 ||
-    nameBytes.byteLength > MAX_HELLO_NAME_BYTES
-  ) {
-    throw new Error('Invalid device description');
-  }
-  const { pairingId, requestKey, responseKey } = await derivePairingKeys(decoded.bytes);
-  const ackKey = await deriveAckKey(decoded.bytes);
-  const pair = await x25519GenerateKeyPair();
-  const { seed: mlkemSeed, publicKey: mlkemPublic } = await newMlkemKeys(decoded.capability);
-  try {
-    const plaintext = frame(pair.publicKeyBytes, mlkemPublic, thumbprint, platformBytes, nameBytes);
-    const aad = frame(utf8Encode('yank-sync/1/pairing-hello'), pairingId, utf8Encode(serverAddress));
-    const nonce = randomBytes(GCM_NONCE_SIZE);
-    const message = concatBytes(new Uint8Array([PROTOCOL_VERSION]), nonce, await aesGcmSeal(requestKey, nonce, plaintext, aad));
-    return {
-      pairingId,
-      pairingIdHex: hexEncode(pairingId),
-      message,
-      requestHash: await sha256(message),
-      confirmation: '',
-      confirmationSpaced: '',
-      expires: nowSeconds + PAIRING_WINDOW_SECONDS,
-      address: serverAddress,
-      privateKey: pair.privateKey,
-      publicKeyBytes: pair.publicKeyBytes,
-      commitment: decoded.bytes,
-      capability: decoded.capability,
-      mlkemSeed,
-      mlkemPublicKey: mlkemPublic,
-      requestKey,
-      responseKey,
-      ackKey,
-    };
-  } catch (err) {
-    mlkemSeed.fill(0);
-    throw err;
-  }
+  return sealHello({
+    commitment: decoded.bytes,
+    capability: decoded.capability,
+    codeMaker: 'host',
+    keyPair: await x25519GenerateKeyPair(),
+    random: null,
+    serverAddress,
+    nowSeconds,
+    thumbprint,
+    platform,
+    name,
+  });
 }
 
-/** The six digits when the message is the host's answer to this hello, or null when it is not sealed under the ack key. */
+/** The new device makes the code, which commits to its own key, and posts its hello for an existing device to scan. */
+export async function createScanOffer(
+  serverAddress: string,
+  nowSeconds: number,
+  thumbprint: Uint8Array,
+  platform: string,
+  name: string
+): Promise<ScanOffer> {
+  const capability = PAIRING_2_CAPABILITY | BROWSER_DIRECTION_CAPABILITY | ((await mlkemWorks()) ? HYBRID_CAPABILITY : 0);
+  const keyPair = await x25519GenerateKeyPair();
+  const random = randomBytes(PAIRING_RANDOM_SIZE);
+  const commitment = await pairingCommitment(keyPair.publicKeyBytes, random, capability);
+  const hello = await sealHello({
+    commitment,
+    capability,
+    codeMaker: 'guest',
+    keyPair,
+    random,
+    serverAddress,
+    nowSeconds,
+    thumbprint,
+    platform,
+    name,
+  });
+  const code = (await encodePairingCode(commitment, capability)).replace(/-/g, '');
+  return { hello, code };
+}
+
+export interface PairingAck {
+  readonly digits: string;
+  readonly hostPublicKey: Uint8Array<ArrayBuffer>;
+}
+
+/** The six digits when the message is the existing device's answer to this hello, or null when it is not sealed under the ack key. */
 export async function openPairingAck(
   messageBytes: Uint8Array,
   hello: PairingHelloState,
   nowSeconds: number
-): Promise<string | null> {
+): Promise<PairingAck | null> {
   if (nowSeconds >= hello.expires) {
     throw new Error('Pairing expired');
   }
@@ -744,9 +835,11 @@ export async function openPairingAck(
   } catch {
     throw new Error('Sender key does not match pairing code');
   }
-  const commitment = await pairingCommitment(hostPublicKey, random, hello.capability);
-  if (!equalBytes(commitment, hello.commitment)) {
-    throw new Error('Sender key does not match pairing code');
+  if (hello.codeMaker === 'host') {
+    const commitment = await pairingCommitment(hostPublicKey, random, hello.capability);
+    if (!equalBytes(commitment, hello.commitment)) {
+      throw new Error('Sender key does not match pairing code');
+    }
   }
   const shared = await x25519SharedSecret(hello.privateKey, hostPublicKey);
   try {
@@ -773,7 +866,7 @@ export async function openPairingAck(
         throw new Error('Sender key does not match pairing code');
       }
       const checkBytes = await hkdfExpand(prk, frame(utf8Encode('yank-sync/1/pairing-check-digits'), transcript), 4);
-      return String(readU32be(checkBytes) % CHECK_MODULUS).padStart(CHECK_DIGIT_COUNT, '0');
+      return { digits: String(readU32be(checkBytes) % CHECK_MODULUS).padStart(CHECK_DIGIT_COUNT, '0'), hostPublicKey };
     } finally {
       prk.fill(0);
     }

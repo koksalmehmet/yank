@@ -14,6 +14,7 @@ import {
 } from '@angular/core';
 import { Router } from '@angular/router';
 import { BrandMarkComponent } from '../components/brand-mark.component';
+import { ScanSignInComponent } from '../components/scan-sign-in.component';
 import { decodePairingCode } from '../crypto/codes';
 import { detectPasskeySupport } from '../crypto/passkey';
 import { AuthService, BoundPairingRequest, PendingPasskeyUnlock } from '../services/auth.service';
@@ -48,7 +49,7 @@ function buildProviderDiff(
 @Component({
   selector: 'yank-signin',
   standalone: true,
-  imports: [BrandMarkComponent],
+  imports: [BrandMarkComponent, ScanSignInComponent],
   encapsulation: ViewEncapsulation.None,
   template: `
     <div class="auth-shell">
@@ -355,7 +356,7 @@ function buildProviderDiff(
 
             <form (submit)="submitPasskey($event)">
               @if (!passkeySupported()) {
-                <p class="status-notice" role="status">Passkeys are not available in this browser. Enter a pairing code instead.</p>
+                <p class="status-notice" role="status">Passkeys are not available in this browser. Scan the code with Yank on your phone instead.</p>
               }
 
               @if (passkeyError()) {
@@ -373,46 +374,52 @@ function buildProviderDiff(
               </button>
             </form>
 
-            <div class="divider"><span>or enter a pairing code</span></div>
+            <div class="divider"><span>or scan with Yank on your phone</span></div>
 
-            <form (submit)="submitPairingCode($event)">
-              <div class="field-group">
-                <label class="field-label" for="pairing-code-input">
-                  <span>Pairing code</span>
-                  <span class="field-format">7 groups</span>
-                </label>
-                <textarea
-                  #pairingInput
-                  id="pairing-code-input"
-                  class="key-input"
-                  [class.invalid]="pairingError() !== null"
-                  rows="3"
-                  autocomplete="off"
-                  autocapitalize="characters"
-                  spellcheck="false"
-                  [placeholder]="pairingPlaceholder"
-                  [value]="pairingCode()"
-                  [attr.aria-invalid]="pairingError() ? 'true' : null"
-                  [attr.aria-describedby]="pairingError() ? 'pairing-error pairing-help' : 'pairing-help'"
-                  (input)="onPairingInput($event)"></textarea>
-                @if (pairingError()) {
-                  <p id="pairing-error" class="error-text" role="alert">
-                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <circle cx="8" cy="8" r="6" />
-                      <path d="M8 5v3.5m0 2.5h.01" />
-                    </svg>
-                    <span>{{ pairingError() }}</span>
+            <yank-scan-sign-in />
+
+            @if (!typedCodeOpen()) {
+              <button type="button" class="link-btn scan-alt" (click)="openTypedCode()">Enter a pairing code instead</button>
+            } @else {
+              <form (submit)="submitPairingCode($event)">
+                <div class="field-group">
+                  <label class="field-label" for="pairing-code-input">
+                    <span>Pairing code</span>
+                    <span class="field-format">7 groups</span>
+                  </label>
+                  <textarea
+                    #pairingInput
+                    id="pairing-code-input"
+                    class="key-input"
+                    [class.invalid]="pairingError() !== null"
+                    rows="3"
+                    autocomplete="off"
+                    autocapitalize="characters"
+                    spellcheck="false"
+                    [placeholder]="pairingPlaceholder"
+                    [value]="pairingCode()"
+                    [attr.aria-invalid]="pairingError() ? 'true' : null"
+                    [attr.aria-describedby]="pairingError() ? 'pairing-error pairing-help' : 'pairing-help'"
+                    (input)="onPairingInput($event)"></textarea>
+                  @if (pairingError()) {
+                    <p id="pairing-error" class="error-text" role="alert">
+                      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="8" cy="8" r="6" />
+                        <path d="M8 5v3.5m0 2.5h.01" />
+                      </svg>
+                      <span>{{ pairingError() }}</span>
+                    </p>
+                  }
+                  <p id="pairing-help" class="helper-text">
+                    On an already-connected device, open Devices → Add device. No connected device? Recover your account in a Yank app with your recovery key first.
                   </p>
-                }
-                <p id="pairing-help" class="helper-text">
-                  On an already-connected device, open Devices → Add device. No connected device? Recover your account in a Yank app with your recovery key first.
-                </p>
-              </div>
+                </div>
 
-              <button type="submit" class="btn full" [disabled]="busy() || checkingServer()">
-                {{ busy() ? 'Connecting…' : 'Continue' }}
-              </button>
-            </form>
+                <button type="submit" class="btn full" [disabled]="busy() || checkingServer()">
+                  {{ busy() ? 'Connecting…' : 'Continue' }}
+                </button>
+              </form>
+            }
           }
         }
       </main>
@@ -443,6 +450,7 @@ export class SignInComponent implements OnInit, OnDestroy {
   readonly pairingCode = signal('');
   readonly pairingError = signal<string | null>(null);
   readonly busy = signal(false);
+  readonly typedCodeOpen = signal(false);
   readonly pairingState = signal<BoundPairingRequest | null>(null);
   readonly nowSeconds = signal(Math.floor(Date.now() / 1000));
 
@@ -740,6 +748,11 @@ export class SignInComponent implements OnInit, OnDestroy {
     } finally {
       this.busy.set(false);
     }
+  }
+
+  openTypedCode(): void {
+    this.typedCodeOpen.set(true);
+    this.focusPairingInput();
   }
 
   cancelPairing(): void {
