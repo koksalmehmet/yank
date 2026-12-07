@@ -16,18 +16,15 @@ import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -37,23 +34,17 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Backspace
 import androidx.compose.material.icons.automirrored.outlined.KeyboardReturn
-import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -69,6 +60,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -86,7 +79,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -109,17 +101,17 @@ import com.thepatientzero.yank.data.ClipRepository
 import com.thepatientzero.yank.data.SnippetEntity
 import com.thepatientzero.yank.data.SnippetExpansion
 import com.thepatientzero.yank.data.SnippetTemplate
-import com.thepatientzero.yank.ui.components.ClipPreview
-import com.thepatientzero.yank.ui.theme.LocalHapticsEnabled
+import com.thepatientzero.yank.data.snippetKeywordLabel
+import com.thepatientzero.yank.ui.components.YankSegmented
 import com.thepatientzero.yank.ui.theme.LocalReduceMotion
 import com.thepatientzero.yank.ui.theme.LocalYankColors
-import com.thepatientzero.yank.ui.theme.YankControlTarget
+import com.thepatientzero.yank.ui.theme.YankHairline
 import com.thepatientzero.yank.ui.theme.YankHaptic
 import com.thepatientzero.yank.ui.theme.YankMotion
 import com.thepatientzero.yank.ui.theme.YankRadius
 import com.thepatientzero.yank.ui.theme.YankSpace
 import com.thepatientzero.yank.ui.theme.YankTheme
-import com.thepatientzero.yank.ui.theme.YankTypeScale
+import com.thepatientzero.yank.ui.theme.YankType
 import com.thepatientzero.yank.ui.theme.performYankHaptic
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -133,11 +125,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private const val IME_TAG = "YankIme"
-private const val KEYBOARD_TILE_TEXT_LIMIT = 100_000
 private const val DELETE_REPEAT_INITIAL_DELAY_MS = 400L
 private const val DELETE_REPEAT_INTERVAL_MS = 55L
-private const val TILE_FLASH_DURATION_MS = 220L
-private const val TILE_FLASH_ALPHA = 0.24f
+private const val ROW_FLASH_DURATION_MS = 220L
 private const val ERROR_BANNER_DURATION_MS = 3000L
 
 private sealed interface SnippetClipboardResult {
@@ -149,13 +139,6 @@ private enum class SnippetInsertOutcome {
     INSERTED,
     INSERTED_WITHOUT_CURSOR_PLACEMENT,
     FAILED,
-}
-
-private enum class KeyboardFilter(val label: String) {
-    ALL("All"),
-    PINNED("Pinned"),
-    LINKS("Links"),
-    SNIPPETS("Snippets"),
 }
 
 class YankInputMethodService :
@@ -216,17 +199,14 @@ class YankInputMethodService :
                     !pasteAuthorized &&
                     (lockFlow || app.appLockManager.isKeyboardLocked())
 
-                YankTheme(
-                    accent = settings.accent,
-                    useDynamicColor = settings.useDynamicColor,
-                    hapticsEnabled = settings.hapticsEnabled,
-                ) {
+                YankTheme {
                     YankKeyboardContent(
                         isLocked = keyboardLocked,
                         clips = if (keyboardLocked) emptyList() else clips,
                         snippets = if (keyboardLocked) emptyList() else snippets,
                         repository = app.clipRepository,
                         onOpenYankToUnlock = { openYankToUnlock() },
+                        deviceName = app.clipRepository.deviceName,
                         onInsertClip = { clip, onResult ->
                             if (app.appLockManager.isKeyboardLocked()) return@YankKeyboardContent
                             val lockGen = app.appLockManager.currentLockGeneration()
@@ -421,7 +401,7 @@ class YankInputMethodService :
                     repository = app.clipRepository,
                     sourceLabel = "Keyboard",
                     retention = refreshed.retention,
-                    historyLimit = refreshed.historyLimit,
+                    forgetSensitive = refreshed.forgetSensitive,
                 )
             ) {
                 is CaptureResult.Saved -> app.syncEngine.requestBackgroundSync()
@@ -514,12 +494,42 @@ class YankInputMethodService :
     }
 }
 
+private const val RECENT_TAB = 0
+private const val SAVED_TAB = 1
+private val TAB_LABELS = listOf("Recent", "Saved")
+private val KEYBOARD_TOP = 6.dp
+private val KEYBOARD_LIST_HEIGHT = 226.dp
+private val KEYBOARD_ROW_HEIGHT = 44.dp
+private val KEYBOARD_EDGE = 8.dp
+private val KEY_HEIGHT = 42.dp
+private val KEY_MIN_WIDTH = 44.dp
+private val KEY_ICON = 20.dp
+private val KEY_HORIZONTAL_PADDING = 12.dp
+private val ROW_GAP = 10.dp
+private val KEY_GAP = 6.dp
+
+private sealed interface KeyboardItem {
+    val key: String
+    val title: String
+
+    data class Clip(val clip: ClipEntity) : KeyboardItem {
+        override val key: String = "clip_${clip.id}"
+        override val title: String = ClipRepository.displayTitle(clip)
+    }
+
+    data class Snippet(val snippet: SnippetEntity) : KeyboardItem {
+        override val key: String = "snippet_${snippet.id}"
+        override val title: String = snippet.name.ifBlank { snippet.text.lineSequence().firstOrNull().orEmpty() }
+    }
+}
+
 @Composable
 private fun YankKeyboardContent(
     isLocked: Boolean,
     clips: List<ClipEntity>,
     snippets: List<SnippetEntity>,
     repository: ClipRepository,
+    deviceName: String,
     onOpenYankToUnlock: () -> Unit,
     onInsertClip: (ClipEntity, (Boolean, String?) -> Unit) -> Unit,
     onInsertSnippet: (SnippetEntity, (Boolean, String?) -> Unit) -> Unit,
@@ -528,19 +538,18 @@ private fun YankKeyboardContent(
     onEnter: () -> Unit,
 ) {
     val view = LocalView.current
-    val yankColors = LocalYankColors.current
-    val hapticsEnabled = LocalHapticsEnabled.current
+    val colors = LocalYankColors.current
 
-    var activeFilter by remember { mutableStateOf(KeyboardFilter.ALL) }
-    var flashedTileKey by remember { mutableStateOf<String?>(null) }
+    var tab by remember { mutableIntStateOf(RECENT_TAB) }
+    var flashedKey by remember { mutableStateOf<String?>(null) }
     var flashNonce by remember { mutableIntStateOf(0) }
     var statusError by remember { mutableStateOf<String?>(null) }
     var statusErrorNonce by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(flashNonce) {
         if (flashNonce > 0) {
-            delay(TILE_FLASH_DURATION_MS)
-            flashedTileKey = null
+            delay(ROW_FLASH_DURATION_MS)
+            flashedKey = null
         }
     }
 
@@ -551,40 +560,38 @@ private fun YankKeyboardContent(
         }
     }
 
-    fun triggerFlash(tileKey: String) {
+    fun flash(key: String) {
         statusError = null
-        flashedTileKey = tileKey
+        flashedKey = key
         flashNonce += 1
-        performYankHaptic(view, hapticsEnabled, YankHaptic.CONFIRM)
+        performYankHaptic(view, YankHaptic.CONFIRM)
     }
 
     fun showError(message: String) {
         statusError = message
         statusErrorNonce += 1
-        performYankHaptic(view, hapticsEnabled, YankHaptic.REJECT)
+        performYankHaptic(view, YankHaptic.REJECT)
     }
 
     val textClips = remember(clips) {
         clips.filter { it.type == ClipRepository.TYPE_TEXT && !it.textContent.isNullOrBlank() }
     }
-
-    val displayedClips = remember(textClips, activeFilter) {
-        when (activeFilter) {
-            KeyboardFilter.ALL -> textClips
-            KeyboardFilter.PINNED -> textClips.filter { it.isPinned }
-            KeyboardFilter.LINKS -> textClips.filter { ClipRepository.classify(it).kind == ClipKind.LINK }
-            KeyboardFilter.SNIPPETS -> emptyList()
-        }
+    val recentItems = remember(textClips) { textClips.map<ClipEntity, KeyboardItem> { KeyboardItem.Clip(it) } }
+    val savedItems = remember(textClips, snippets) {
+        val fromSnippets: List<KeyboardItem> = snippets.map { KeyboardItem.Snippet(it) }
+        val fromClips: List<KeyboardItem> = textClips.filter { it.isPinned }.map { KeyboardItem.Clip(it) }
+        (fromSnippets + fromClips).sortedBy { it.title.lowercase() }
     }
+    val items = if (tab == SAVED_TAB) savedItems else recentItems
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface)
+            .background(colors.keyboardBackground)
             .navigationBarsPadding()
-            .padding(horizontal = YankSpace.md, vertical = YankSpace.md),
+            .padding(top = KEYBOARD_TOP),
     ) {
-        if (flashedTileKey != null) {
+        if (flashedKey != null) {
             Box(
                 modifier = Modifier
                     .size(0.dp)
@@ -599,172 +606,86 @@ private fun YankKeyboardContent(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(214.dp)
-                    .padding(horizontal = YankSpace.xl),
+                    .height(KEYBOARD_LIST_HEIGHT)
+                    .padding(horizontal = YankSpace.s4),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Lock,
                     contentDescription = null,
-                    tint = yankColors.secondaryInk,
-                    modifier = Modifier.size(22.dp),
+                    tint = colors.text2,
+                    modifier = Modifier.size(KEY_ICON),
                 )
-                Spacer(modifier = Modifier.height(YankSpace.md))
+                Spacer(modifier = Modifier.height(YankSpace.s2))
                 Text(
                     text = "Open Yank to unlock",
-                    fontSize = YankTypeScale.title,
+                    fontSize = YankType.body,
                     fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
                 )
-                Spacer(modifier = Modifier.height(YankSpace.lg))
-                Button(
-                    onClick = onOpenYankToUnlock,
-                    shape = RoundedCornerShape(YankRadius.md),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = yankColors.accentFill,
-                        contentColor = yankColors.onAccentFill,
-                    ),
-                    modifier = Modifier.heightIn(min = YankControlTarget.touch),
-                ) {
-                    Text(text = "Open Yank", fontWeight = FontWeight.SemiBold)
+                Spacer(modifier = Modifier.height(YankSpace.s3))
+                Button(onClick = onOpenYankToUnlock) {
+                    Text(text = "Open Yank")
                 }
             }
         } else {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(bottom = YankSpace.sm),
-                horizontalArrangement = Arrangement.spacedBy(YankSpace.sm),
-            ) {
-                for (filter in KeyboardFilter.entries) {
-                    val selected = activeFilter == filter
-                    FilterChip(
-                        selected = selected,
-                        onClick = {
-                            activeFilter = filter
-                            statusError = null
-                            performYankHaptic(view, hapticsEnabled, YankHaptic.TAP)
-                        },
-                        label = {
-                            Text(
-                                text = filter.label,
-                                fontSize = YankTypeScale.body,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            )
-                        },
-                        shape = CircleShape,
-                        border = null,
-                        colors = FilterChipDefaults.filterChipColors(
-                            containerColor = yankColors.surfaceRaised,
-                            labelColor = MaterialTheme.colorScheme.onSurface,
-                            selectedContainerColor = yankColors.accentFill,
-                            selectedLabelColor = yankColors.onAccentFill,
-                        ),
-                    )
-                }
-            }
-
+            YankSegmented(
+                options = TAB_LABELS,
+                selectedIndex = tab,
+                onSelect = {
+                    tab = it
+                    statusError = null
+                    performYankHaptic(view, YankHaptic.TAP)
+                },
+                modifier = Modifier.padding(start = KEYBOARD_EDGE, end = KEYBOARD_EDGE, bottom = KEYBOARD_TOP),
+            )
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(176.dp),
+                    .padding(horizontal = KEYBOARD_EDGE)
+                    .height(KEYBOARD_LIST_HEIGHT)
+                    .clip(RoundedCornerShape(YankRadius.keyboardList))
+                    .background(MaterialTheme.colorScheme.surface),
             ) {
-                if (activeFilter == KeyboardFilter.SNIPPETS) {
-                    if (snippets.isEmpty()) {
-                        KeyboardEmptyHint("No snippets yet")
-                    } else {
-                        LazyVerticalGrid(
-                            columns = GridCells.Fixed(2),
-                            verticalArrangement = Arrangement.spacedBy(YankSpace.sm),
-                            horizontalArrangement = Arrangement.spacedBy(YankSpace.sm),
-                            contentPadding = PaddingValues(bottom = YankSpace.xxs),
-                            modifier = Modifier.fillMaxSize(),
-                        ) {
-                            items(snippets, key = { it.id }) { snippet ->
-                                val tileKey = "snippet_${snippet.id}"
-                                KeyboardTile(
-                                    text = snippet.name.ifBlank { snippet.text },
-                                    caption = snippet.keyword?.takeIf { it.isNotBlank() },
-                                    isMono = false,
-                                    flashed = flashedTileKey == tileKey,
-                                    leading = null,
-                                    onClick = {
-                                        performYankHaptic(view, hapticsEnabled, YankHaptic.TAP)
-                                        onInsertSnippet(snippet) { ok, error ->
-                                            if (ok) {
-                                                triggerFlash(tileKey)
-                                            } else if (error != null) {
-                                                showError(error)
-                                            }
-                                        }
-                                    },
-                                )
-                            }
-                        }
-                    }
-                } else if (displayedClips.isEmpty()) {
-                    val emptyMessage = when (activeFilter) {
-                        KeyboardFilter.PINNED -> "No pinned text clips"
-                        KeyboardFilter.LINKS -> "No copied links yet"
-                        KeyboardFilter.ALL -> if (clips.isNotEmpty()) {
-                            "Only image clips saved — open Yank to share images"
+                if (items.isEmpty()) {
+                    KeyboardEmptyHint(
+                        if (tab == SAVED_TAB) {
+                            "Save a clip. It shows up here."
+                        } else if (clips.isNotEmpty()) {
+                            "Only images so far. Open Yank to use them."
                         } else {
-                            "Copy text to see it here"
-                        }
-                        KeyboardFilter.SNIPPETS -> "No snippets yet"
-                    }
-                    KeyboardEmptyHint(emptyMessage)
+                            "Copy something. It shows up here."
+                        },
+                    )
                 } else {
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(2),
-                        verticalArrangement = Arrangement.spacedBy(YankSpace.sm),
-                        horizontalArrangement = Arrangement.spacedBy(YankSpace.sm),
-                        contentPadding = PaddingValues(bottom = YankSpace.xxs),
-                        modifier = Modifier.fillMaxSize(),
-                    ) {
-                        items(displayedClips, key = { it.id }) { clip ->
-                            val isCode = ClipRepository.classify(clip).kind == ClipKind.CODE
-                            val ageLabel = remember(clip.id, clip.timestampMs) {
-                                ClipRepository.compactAge(clip.timestampMs)
+                    LazyColumn(modifier = Modifier.fillMaxSize()) {
+                        itemsIndexed(items, key = { _, item -> item.key }) { index, item ->
+                            val isCode = item is KeyboardItem.Clip &&
+                                ClipRepository.classify(item.clip).kind == ClipKind.CODE
+                            val trailing = when (item) {
+                                is KeyboardItem.Clip ->
+                                    if (tab == SAVED_TAB) "" else ClipRepository.metaFor(item.clip, deviceName)
+                                is KeyboardItem.Snippet -> snippetKeywordLabel(item.snippet.keyword).orEmpty()
                             }
-                            var label by remember(clip.id, clip.textContent, clip.textFilename) {
-                                mutableStateOf(clip.textContent.orEmpty().trim())
-                            }
-                            if (clip.textFilename != null) {
-                                LaunchedEffect(clip.id, clip.textFilename) {
-                                    val full = repository.fullTextFor(clip)?.trim().orEmpty()
-                                    if (full.isNotEmpty()) {
-                                        label = if (full.length > KEYBOARD_TILE_TEXT_LIMIT) {
-                                            full.take(KEYBOARD_TILE_TEXT_LIMIT)
-                                        } else {
-                                            full
-                                        }
-                                    }
-                                }
-                            }
-                            val tileKey = "clip_${clip.id}"
-                            KeyboardTile(
-                                text = label,
-                                caption = ageLabel,
-                                isMono = isCode,
-                                flashed = flashedTileKey == tileKey,
-                                leading = {
-                                    ClipPreview(
-                                        clip = clip,
-                                        repository = repository,
-                                        size = 20.dp,
-                                    )
-                                },
+                            KeyboardRow(
+                                title = item.title,
+                                titleMono = isCode,
+                                trailing = trailing,
+                                trailingMono = item is KeyboardItem.Snippet,
+                                flashed = flashedKey == item.key,
+                                showDivider = index < items.lastIndex,
                                 onClick = {
-                                    performYankHaptic(view, hapticsEnabled, YankHaptic.TAP)
-                                    onInsertClip(clip) { ok, error ->
+                                    performYankHaptic(view, YankHaptic.TAP)
+                                    val report: (Boolean, String?) -> Unit = { ok, error ->
                                         if (ok) {
-                                            triggerFlash(tileKey)
+                                            flash(item.key)
                                         } else if (error != null) {
                                             showError(error)
                                         }
+                                    }
+                                    when (item) {
+                                        is KeyboardItem.Clip -> onInsertClip(item.clip, report)
+                                        is KeyboardItem.Snippet -> onInsertSnippet(item.snippet, report)
                                     }
                                 },
                             )
@@ -774,40 +695,38 @@ private fun YankKeyboardContent(
                 val errorText = statusError
                 if (errorText != null) {
                     Surface(
-                        shape = RoundedCornerShape(YankRadius.md),
-                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        tonalElevation = 2.dp,
+                        shape = RoundedCornerShape(YankRadius.row),
+                        color = MaterialTheme.colorScheme.inverseSurface,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
-                            .padding(horizontal = YankSpace.sm, vertical = YankSpace.xs)
+                            .padding(YankSpace.s2)
                             .semantics { liveRegion = LiveRegionMode.Polite },
                     ) {
                         Text(
                             text = errorText,
-                            fontSize = YankTypeScale.body,
+                            fontSize = YankType.meta,
                             fontWeight = FontWeight.Medium,
-                            color = yankColors.danger,
+                            color = MaterialTheme.colorScheme.inverseOnSurface,
                             textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(horizontal = YankSpace.md, vertical = YankSpace.xs),
+                            modifier = Modifier.padding(horizontal = YankSpace.s3, vertical = YankSpace.s2),
                         )
                     }
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(YankSpace.md))
-
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(KEYBOARD_EDGE),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(YankSpace.md),
+            horizontalArrangement = Arrangement.spacedBy(KEY_GAP),
         ) {
             KeyCapButton(
-                icon = Icons.Outlined.Language,
+                icon = Icons.Outlined.Keyboard,
                 contentDescription = "Switch keyboard",
-                minWidth = YankControlTarget.touch,
                 onClick = {
-                    performYankHaptic(view, hapticsEnabled, YankHaptic.TAP)
+                    performYankHaptic(view, YankHaptic.TAP)
                     onSwitchKeyboard()
                 },
             )
@@ -815,19 +734,14 @@ private fun YankKeyboardContent(
             KeyCapButton(
                 icon = Icons.AutoMirrored.Outlined.Backspace,
                 contentDescription = "Delete",
-                minWidth = 52.dp,
                 repeatOnHold = true,
-                onClick = {
-                    onDelete()
-                },
+                onClick = onDelete,
             )
             KeyCapButton(
                 icon = Icons.AutoMirrored.Outlined.KeyboardReturn,
-                label = "Enter",
                 contentDescription = "Enter",
-                minWidth = 84.dp,
                 onClick = {
-                    performYankHaptic(view, hapticsEnabled, YankHaptic.TAP)
+                    performYankHaptic(view, YankHaptic.TAP)
                     onEnter()
                 },
             )
@@ -840,101 +754,69 @@ private fun KeyboardEmptyHint(message: String) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = YankSpace.xl),
+            .padding(horizontal = YankSpace.s4),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = message,
-            fontSize = YankTypeScale.input,
-            color = LocalYankColors.current.secondaryInk,
+            fontSize = YankType.meta,
+            color = LocalYankColors.current.text2,
             textAlign = TextAlign.Center,
         )
     }
 }
 
 @Composable
-private fun KeyboardTile(
-    text: String,
-    caption: String?,
-    isMono: Boolean,
+private fun KeyboardRow(
+    title: String,
+    titleMono: Boolean,
+    trailing: String,
+    trailingMono: Boolean,
     flashed: Boolean,
-    leading: (@Composable () -> Unit)?,
+    showDivider: Boolean,
     onClick: () -> Unit,
 ) {
     val reduceMotion = LocalReduceMotion.current
-    val yankColors = LocalYankColors.current
-    var pressed by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (pressed && !reduceMotion) 0.96f else 1f,
-        animationSpec = if (reduceMotion) snap() else tween(durationMillis = YankMotion.INSTANT_MS),
-        label = "tileScale",
-    )
-    val targetBg = if (flashed) {
-        yankColors.accentFill.copy(alpha = TILE_FLASH_ALPHA)
-    } else {
-        yankColors.surfaceRaised
-    }
-    val tileBg by animateColorAsState(
-        targetValue = targetBg,
+    val colors = LocalYankColors.current
+    val background by animateColorAsState(
+        targetValue = if (flashed) colors.accentSoft else Color.Transparent,
         animationSpec = if (reduceMotion) snap() else tween(durationMillis = YankMotion.QUICK_MS),
-        label = "tileFlash",
+        label = "rowFlash",
     )
-
-    Surface(
-        shape = RoundedCornerShape(YankRadius.md),
-        color = tileBg,
-        tonalElevation = 1.dp,
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 56.dp)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) {
-                        awaitFirstDown(requireUnconsumed = false)
-                        pressed = true
-                        waitForUpOrCancellation()
-                        pressed = false
-                    }
-                }
-            }
+            .background(background)
             .clickable(onClick = onClick),
     ) {
         Row(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = YankSpace.md, vertical = YankSpace.sm),
+                .fillMaxWidth()
+                .height(KEYBOARD_ROW_HEIGHT)
+                .padding(horizontal = KEY_HORIZONTAL_PADDING),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(YankSpace.sm),
+            horizontalArrangement = Arrangement.spacedBy(ROW_GAP),
         ) {
-            leading?.invoke()
-            Column(
+            Text(
+                text = title,
+                fontSize = if (titleMono) YankType.code else YankType.body,
+                fontFamily = if (titleMono) FontFamily.Monospace else FontFamily.SansSerif,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(YankSpace.xxs),
-            ) {
+            )
+            if (trailing.isNotEmpty()) {
                 Text(
-                    text = text,
-                    fontSize = YankTypeScale.body,
-                    lineHeight = YankTypeScale.title,
-                    fontFamily = if (isMono) FontFamily.Monospace else FontFamily.SansSerif,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = if (caption != null) 1 else 2,
-                    overflow = TextOverflow.Ellipsis,
+                    text = trailing,
+                    fontSize = YankType.meta,
+                    fontFamily = if (trailingMono) FontFamily.Monospace else FontFamily.SansSerif,
+                    color = colors.text2,
+                    maxLines = 1,
                 )
-                if (caption != null) {
-                    Text(
-                        text = caption,
-                        fontSize = YankTypeScale.caption,
-                        lineHeight = YankTypeScale.body,
-                        color = yankColors.secondaryInk,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
             }
+        }
+        if (showDivider) {
+            HorizontalDivider(thickness = YankHairline.width, color = colors.line)
         }
     }
 }
@@ -943,30 +825,23 @@ private fun KeyboardTile(
 private fun KeyCapButton(
     icon: ImageVector,
     contentDescription: String,
-    minWidth: Dp,
-    label: String? = null,
     repeatOnHold: Boolean = false,
     onClick: () -> Unit,
 ) {
     val view = LocalView.current
-    val hapticsEnabled = LocalHapticsEnabled.current
     val reduceMotion = LocalReduceMotion.current
+    val colors = LocalYankColors.current
     val scope = rememberCoroutineScope()
     var pressed by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (pressed && !reduceMotion) 0.94f else 1f,
-        animationSpec = if (reduceMotion) snap() else tween(durationMillis = YankMotion.INSTANT_MS),
-        label = "keyScale",
-    )
 
     val interactionModifier = if (repeatOnHold) {
         Modifier
-            .pointerInput(onClick, hapticsEnabled) {
+            .pointerInput(onClick) {
                 awaitPointerEventScope {
                     while (true) {
                         awaitFirstDown(requireUnconsumed = false)
                         pressed = true
-                        performYankHaptic(view, hapticsEnabled, YankHaptic.TAP)
+                        performYankHaptic(view, YankHaptic.TAP)
                         onClick()
                         val repeatJob = scope.launch {
                             delay(DELETE_REPEAT_INITIAL_DELAY_MS)
@@ -1005,38 +880,27 @@ private fun KeyCapButton(
     }
 
     Surface(
-        shape = RoundedCornerShape(YankRadius.md),
-        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-        shadowElevation = 1.dp,
+        shape = RoundedCornerShape(YankRadius.keyboardKey),
+        color = colors.keyboardKey,
         modifier = Modifier
-            .heightIn(min = YankControlTarget.touch)
-            .widthIn(min = minWidth)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
+            .graphicsLayer { alpha = if (pressed && !reduceMotion) PRESSED_KEY_ALPHA else 1f }
             .then(interactionModifier),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = YankSpace.lg, vertical = YankSpace.md),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
+        Box(
+            modifier = Modifier
+                .heightIn(min = KEY_HEIGHT)
+                .widthIn(min = KEY_MIN_WIDTH)
+                .padding(horizontal = KEY_HORIZONTAL_PADDING),
+            contentAlignment = Alignment.Center,
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = if (repeatOnHold) null else contentDescription,
                 tint = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(KEY_ICON),
             )
-            if (label != null) {
-                Spacer(modifier = Modifier.width(YankSpace.sm))
-                Text(
-                    text = label,
-                    fontSize = YankTypeScale.input,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-            }
         }
     }
 }
+
+private const val PRESSED_KEY_ALPHA = 0.6f

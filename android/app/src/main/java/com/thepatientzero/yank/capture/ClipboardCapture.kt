@@ -17,7 +17,6 @@ import android.util.Log
 import androidx.core.content.FileProvider
 import com.thepatientzero.yank.data.ClipEntity
 import com.thepatientzero.yank.data.ClipRepository
-import com.thepatientzero.yank.data.HistoryClipLimit
 import com.thepatientzero.yank.data.RetentionPeriod
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -80,17 +79,17 @@ object ClipboardCapture {
         repository: ClipRepository,
         sourceLabel: String = "Clipboard",
         retention: RetentionPeriod? = null,
-        historyLimit: HistoryClipLimit? = null,
+        forgetSensitive: Boolean = true,
     ): CaptureResult {
         if (retention != null) {
-            repository.pruneHistory(retention, historyLimit)
+            repository.pruneHistory(retention)
         }
         val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             ?: return CaptureResult.Empty
         val clip = manager.primaryClip ?: return CaptureResult.Empty
         if (clip.itemCount == 0) return CaptureResult.Empty
         val description = clip.description
-        if (isSensitive(description)) return CaptureResult.SkippedSensitive
+        if (forgetSensitive && isSensitive(description)) return CaptureResult.SkippedSensitive
 
         val selfCopyNonce = description?.extras?.getString(EXTRA_SELF_COPY_ID)
         if (selfCopyNonce != null && selfCopyNonce == repository.lastSelfCopyNonce) {
@@ -110,7 +109,7 @@ object ClipboardCapture {
                             sourceApp = sourceLabel,
                         )
                         if (saved != null && retention != null) {
-                            repository.pruneHistory(retention, historyLimit)
+                            repository.pruneHistory(retention)
                         }
                         if (saved != null) CaptureResult.Saved(saved) else CaptureResult.SkippedDuplicate
                     }
@@ -135,7 +134,7 @@ object ClipboardCapture {
             sourceApp = label ?: sourceLabel,
         )
         if (saved != null && retention != null) {
-            repository.pruneHistory(retention, historyLimit)
+            repository.pruneHistory(retention)
         }
         return if (saved != null) CaptureResult.Saved(saved) else CaptureResult.SkippedDuplicate
     }
