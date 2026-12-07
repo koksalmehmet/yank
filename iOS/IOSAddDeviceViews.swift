@@ -483,41 +483,7 @@ struct IOSAddDeviceHostView: View {
     }
 }
 
-/// Scan a code: approve a new device or browser that shows a code.
-struct IOSApproveScanView: View {
-    let server: ServerSyncController
-    let close: () -> Void
-    let started: () -> Void
-
-    @State private var notice: String?
-    @State private var attempt = 0
-
-    private static let notPairingMessage = "That is not a Yank pairing code."
-
-    var body: some View {
-        IOSScanStage(notice: $notice, attempt: attempt, close: close, scanned: approve)
-    }
-
-    private func approve(_ link: IOSScannedLink) {
-        guard case .pairing(let address, let code) = link else {
-            notice = Self.notPairingMessage
-            attempt &+= 1
-            return
-        }
-        Task {
-            server.clearActionError()
-            await server.startApprovingScannedDevice(SyncPairingLink(address: address, code: code))
-            if let message = server.actionError {
-                notice = message
-                attempt &+= 1
-            } else {
-                started()
-            }
-        }
-    }
-}
-
-/// The camera for the scan screens: it asks for access first and falls back to pasting the link.
+/// The camera for the Add device screen: it asks for access first and falls back to pasting the link.
 private struct IOSScanStage: View {
     @Binding var notice: String?
     let attempt: Int
