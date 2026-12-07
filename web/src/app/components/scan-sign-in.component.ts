@@ -48,8 +48,9 @@ export class ScanSignInComponent implements OnInit, OnDestroy {
   private readonly router = inject(Router);
 
   readonly digits = signal<string | null>(null);
-  /** True once the person said the digits match; only then does the browser open the seed. */
-  readonly confirmed = signal(false);
+  /** The digits the person said match. The browser opens the seed only from an answer that shows exactly these. */
+  private readonly confirmedDigits = signal<string | null>(null);
+  readonly confirmed = computed(() => this.confirmedDigits() !== null && this.confirmedDigits() === this.digits());
   readonly error = signal<string | null>(null);
   readonly qr = signal<QrCode | null>(null);
 
@@ -70,7 +71,7 @@ export class ScanSignInComponent implements OnInit, OnDestroy {
   }
 
   confirm(): void {
-    this.confirmed.set(true);
+    this.confirmedDigits.set(this.digits());
   }
 
   restart(): void {
@@ -81,7 +82,7 @@ export class ScanSignInComponent implements OnInit, OnDestroy {
   private begin(): void {
     this.error.set(null);
     this.digits.set(null);
-    this.confirmed.set(false);
+    this.confirmedDigits.set(null);
     this.qr.set(null);
     const controller = new AbortController();
     this.abort = controller;
@@ -99,7 +100,7 @@ export class ScanSignInComponent implements OnInit, OnDestroy {
     let outcome: ScanOutcome = 'expired';
     while (outcome === 'expired' && !signal.aborted) {
       this.digits.set(null);
-      this.confirmed.set(false);
+      this.confirmedDigits.set(null);
       outcome = await this.runOffer(signal);
     }
     if (outcome === 'paired') {
@@ -130,11 +131,15 @@ export class ScanSignInComponent implements OnInit, OnDestroy {
         return 'expired';
       }
       try {
-        const progress = await this.auth.pollPairing2(offer, this.confirmed(), signal);
+        const progress = await this.auth.pollPairing2(offer, this.confirmedDigits(), signal);
         if (progress.state === 'paired') {
           return 'paired';
         }
         if (progress.state === 'check') {
+          const shown = this.digits();
+          if (shown !== null && shown !== progress.digits) {
+            return this.failed(signal, new Error('The number changed. Try again.'), 'Pairing failed.');
+          }
           this.digits.set(progress.digits);
         }
       } catch (err) {

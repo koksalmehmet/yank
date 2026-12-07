@@ -640,11 +640,15 @@ export class AuthService {
   }
 
   /**
-   * Reads what the other device has answered. The seed stays sealed until `confirmed` is true, which is only after the
-   * person compared the digits on this screen with the other device; without that, anyone who saw the code could sign
-   * this browser into their own account.
+   * Reads what the other device has answered. The seed stays sealed until `confirmedDigits` equals the digits of the
+   * only answer there is, which is only after the person compared those digits on this screen with the other device;
+   * without that, anyone who saw the code could sign this browser into their own account.
    */
-  async pollPairing2(hello: BoundPairingHello, confirmed: boolean, signal?: AbortSignal): Promise<PairingProgress> {
+  async pollPairing2(
+    hello: BoundPairingHello,
+    confirmedDigits: string | null,
+    signal?: AbortSignal
+  ): Promise<PairingProgress> {
     const messages = await this.fetchOpenPairing(hello, signal);
     const nowSeconds = Math.floor(Date.now() / 1000);
     let ack: PairingAck | null = null;
@@ -653,8 +657,10 @@ export class AuthService {
       const found = await openPairingAck(message, hello, nowSeconds);
       if (found === null) {
         others.push(message);
-      } else {
+      } else if (ack === null) {
         ack = found;
+      } else {
+        throw new Error('Unexpected pairing response.');
       }
     }
     if (ack === null) {
@@ -663,7 +669,7 @@ export class AuthService {
     if (others.length > 1) {
       throw new Error('Unexpected pairing response.');
     }
-    if (others.length === 0 || !confirmed) {
+    if (others.length === 0 || confirmedDigits !== ack.digits) {
       return { state: 'check', digits: ack.digits };
     }
     const seed = await openPairingResponse(others[0], hello, nowSeconds, ack.hostPublicKey);
