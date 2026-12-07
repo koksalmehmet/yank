@@ -404,8 +404,8 @@ added afterwards get keys it cannot.
 
 ### Removing one device
 
-An account on a server can ask that a device key be approved before it may sign in. The first rotation
-(below) turns this on and approves every key that holds a live grant, so no signed-in device is shut out; the
+An account on a server can ask that a device key be approved before it may sign in. Storing the first recovery
+data or the first rotation (below) turns this on and approves every key that holds a live grant, so no signed-in device is shut out; the
 approved entry keeps the id of the device's grant. Pairing 2 approves the guest's thumbprint
 (`POST /v1/devices/approve`) before the seed is sent. The gate counts only once the account has a recovery key
 of its own, so an account whose recovery key is its account key can still be recovered from a new device. A device
@@ -497,10 +497,13 @@ the original seed. Devices keep the whole chain, wrapped by their own keychain o
   the account is gated. An entry of the encrypted list cannot be deleted, so this is what stops a removed
   device from receiving push wakes. A device in the encrypted list is matched to its server entry by the hash of
   its pairing request, by its `ref`, or, for the current device, by its id.
-- **Migration.** An account whose recovery key is its seed moves to this scheme when a device first removes a device,
-  or when a device first updates and the person chooses to set up a separate recovery key: the device does what a
-  rotation does, without a removal. An app from before draft 14 on a rotated account cannot sign in, because the
-  authority key changed, and shows that the device must pair again.
+- **Migration.** An account whose recovery key is its seed moves to this scheme in one of two ways. A device that
+  first removes a device rotates the key. Or the person chooses "Make a new one…" on an updated device: it makes a
+  recovery key `R`, seals the chain under it and uploads it with `POST /v1/recovery`, which also turns the gate on
+  (admitting every key that holds a live grant). No device is dropped and the account key does not change, but from
+  then on a key that only knows the account key, such as a device removed before this, can no longer sign in; the
+  next removal rotates the key as well. An app from before draft 14 keeps working until the first rotation, after
+  which it cannot sign in, because the authority key changed, and shows that the device must pair again.
 
 Every key above is known only to the devices of the account and, for `R`, to the person. The server holds public keys,
 wrapped blobs and macs. Each wrap is sealed for one recipient and one epoch with a fresh key and nonce, and a chain
@@ -1654,8 +1657,8 @@ the nonce limit carries `Retry-After` and no `DPoP-Nonce`; every other answer ca
   The device keeps the name and kind its approver gave it, because the mac covers them. `ref`, the SHA-256 of
   `F("yank-sync/1/device-ref", device id)` in base64url, names the device in the encrypted device list; the server
   keeps it only if the device has none yet.
-- `POST /v1/recovery` with `{"handle","key","blob"}` stores the first recovery data of an account that has none and
-  answers 204, or 409 `exists`. `POST /v1/recovery/replace` takes the same body, replaces existing recovery data and
+- `POST /v1/recovery` with `{"handle","key","blob"}` stores the first recovery data of an account that has none, turns
+  the gate on, and answers 204, or 409 `exists`. `POST /v1/recovery/replace` takes the same body, replaces existing recovery data and
   answers 204, or 404 `not-found` when there is none.
 - `POST /v1/account/rotate` (scope `account`, app) switches the account's key as described in section 5:
   `{"from":e,"to":e+1,"remove":id or "","authority":pk,"recovery":{"handle","key","blob"},

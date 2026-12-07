@@ -213,7 +213,9 @@ func encodeAll(values [][]byte) []string {
 }
 
 // setRecovery stores the first recovery data of an account that does not have any, so a new
-// account can have a recovery key of its own from the start.
+// account can have a recovery key of its own from the start. It also turns the gate on, which admits every key
+// that holds a live grant: from then on a key that only knows the account key, such as a device removed before
+// this, cannot sign in.
 func (s *Server) setRecovery(w http.ResponseWriter, r *http.Request, a *account) {
 	input, ok := decodeJSON[setRecoveryRequest](w, r, s.cfg.MaxJSONBytes)
 	if !ok {
@@ -232,6 +234,10 @@ func (s *Server) setRecovery(w http.ResponseWriter, r *http.Request, a *account)
 	}
 	if a.state.Recovery != nil {
 		fail(w, http.StatusConflict, "exists")
+		return
+	}
+	if err := a.gateOnceLocked(s.now()); err != nil {
+		storeError(w, err)
 		return
 	}
 	if err := s.recoveries.set(record.Handle, a.id); err != nil {

@@ -32,16 +32,10 @@ extension SyncAccountCoordinator {
         return try await rotateKeys(removing: id)
     }
 
-    /// Moves an account whose recovery key is its account key to a separate recovery key, without removing a
-    /// device. Devices that cannot receive the new key must pair again.
-    public func changeRecoveryKey() async throws(SyncAccountError) -> SyncKeyRotationResult {
-        try begin()
-        defer { end() }
-        return try await rotateKeys(removing: nil)
-    }
-
-    /// Makes a new recovery key and replaces the recovery data on the server with it, without changing the account
-    /// key. The old recovery key stops working. Show the result once and wait for `confirmRecoveryKey`.
+    /// Makes a new recovery key and puts its recovery data on the server, without changing the account key. On an
+    /// account whose recovery key is its account key this is the migration: no device is dropped, and keys that
+    /// only know the account key can no longer sign in. Otherwise the old recovery key stops working. Show the
+    /// result once and wait for `confirmRecoveryKey`.
     public func makeNewRecoveryKey() async throws(SyncAccountError) -> SyncRecoveryPresentation {
         try begin()
         defer { end() }
@@ -268,7 +262,7 @@ extension SyncAccountCoordinator {
         catch SyncHTTPError.exists {} catch { throw error }
     }
 
-    private func rotateKeys(removing removedID: String?) async throws(SyncAccountError) -> SyncKeyRotationResult {
+    private func rotateKeys(removing removedID: String) async throws(SyncAccountError) -> SyncKeyRotationResult {
         var access = try await activeAccess()
         try await requireWritable(access)
         guard try await serverRotatesKeys(access.client) else { throw SyncAccountError.keyRotationUnsupported }
@@ -281,15 +275,13 @@ extension SyncAccountCoordinator {
             guard let own = list.devices.first(where: \.current), own.id != removedID else {
                 throw SyncAccountError.http(.currentDevice)
             }
-            guard removedID.map({ id in list.devices.contains { $0.id == id } }) ?? true else {
-                throw SyncAccountError.http(.notFound)
-            }
+            guard list.devices.contains(where: { $0.id == removedID }) else { throw SyncAccountError.http(.notFound) }
             return try await sendRotation(removing: removedID, access: access, pair: registered.pair, list: list,
                                           own: own)
         } catch { throw .wrap(error) }
     }
 
-    private func sendRotation(removing removedID: String?, access: SyncAccountAccess, pair: DeviceWrapKeys,
+    private func sendRotation(removing removedID: String, access: SyncAccountAccess, pair: DeviceWrapKeys,
                               list: SyncServerDeviceList, own: SyncServerDevice) async throws -> SyncKeyRotationResult {
         let epoch = access.keys.epoch + 1
         let newSeed = try sync.makeSeed()
@@ -336,7 +328,7 @@ extension SyncAccountCoordinator {
                                           wrapped: Wire.base64URL(wrapped)))
         }
         let request = try SyncRotation(
-            from: access.keys.epoch, to: epoch, remove: removedID ?? "",
+            from: access.keys.epoch, to: epoch, remove: removedID,
             authority: Wire.base64URL(sync.crypto.x25519PublicKey(privateKey: newKeys.authorityKey)),
             recovery: upload, sender: sender, wraps: wraps, drop: dropped.map(\.id))
         let account = access.account

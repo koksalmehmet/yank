@@ -989,31 +989,6 @@ extension ServerSyncController {
         return removed
     }
 
-    /// Moves an account whose recovery key is its account key to a separate recovery key, without removing a
-    /// device. Returns the names of devices that must pair again, or nil when it failed. The new recovery key is
-    /// then in `recoveryKey` until the person confirms it.
-    @discardableResult
-    func changeRecoveryKey() async -> [String]? {
-        guard let coordinator = account?.coordinator, case .active = accountStatus, keyChange == nil,
-              recoveryKey == nil else { return nil }
-        let changed = await runAction(returning: nil, reportsInterruption: false) { [self] () async -> [String]? in
-            guard lifecycle.canRun, !Task.isCancelled else { return nil }
-            await stopEngine()?.value
-            var mustPairAgain: [String]?
-            do throws(SyncAccountError) {
-                let result = try await coordinator.changeRecoveryKey()
-                assignRecoveryKey(result.recoveryKey, fromKeyChange: true)
-                mustPairAgain = result.devicesToPairAgain
-            } catch {
-                if lifecycle.canRun, !Task.isCancelled { actionError = Self.recoveryKeyFailureMessage(error) }
-            }
-            await restartAfterKeyChange(coordinator)
-            return mustPairAgain
-        }
-        if changed != nil { await refreshServerDevices() }
-        return changed
-    }
-
     private func restartAfterKeyChange(_ coordinator: SyncAccountCoordinator) async {
         do throws(SyncAccountError) {
             try await refreshAccount(coordinator)
