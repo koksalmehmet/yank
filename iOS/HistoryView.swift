@@ -20,6 +20,11 @@ enum HistoryEmptyPresentation: Equatable {
     }
 }
 
+enum ClipsTab: Hashable {
+    case recent
+    case saved
+}
+
 struct HistoryView: View {
     var store: ClipStore
     var settings: IOSSettings
@@ -33,33 +38,25 @@ struct HistoryView: View {
     var libraryMakesSnippet = false
     @Binding var requestedClipID: UUID?
 
-    @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State var tab = ClipsTab.recent
     @State var query = ""
     @State var appliedQuery = ""
     @State private var searchDebounceTask: Task<Void, Never>?
-    @State var activeTag: String?
     @State private var showSettings = false
     @State private var syncSettingsRequest = 0
 
-    @State private var openItem: ClipboardItem?
-    @State private var spotlightScrollID: UUID?
-    @State private var leaveBridge = ClipLeaveBridge()
-    @State private var showLibrary = false
-    @State private var libraryEditor: LauncherLibraryDraft?
-
-    @State private var isSelecting = false
-    @State private var selection: Set<UUID> = []
-    @State private var shareItems: [Any] = []
-    @State private var showShare = false
-    @State private var pendingShareWarning: String?
-    @State private var shareTask: Task<Void, Never>?
+    @State private var editor: LauncherLibraryDraft?
+    @State private var highlightedID: UUID?
     @State private var shareLinkTask: Task<Void, Never>?
 
     @State private var pressedItemID: UUID?
     @State private var capsuleMessage: CapsuleMessage?
     @State private var capsuleDismissTask: Task<Void, Never>?
-    @State private var themePulse = 0
+
+    private static let capsuleDurationMilliseconds = 1_600
+    private static let highlightDurationMilliseconds = 2_000
+    private static let bannerListInsets = EdgeInsets(top: Space.lg, leading: Space.xl, bottom: 0, trailing: Space.xl)
 
     private struct CapsuleMessage: Equatable {
         let id: UUID
@@ -69,12 +66,30 @@ struct HistoryView: View {
     }
 
     private var filtered: [ClipboardItem] {
-        store.filteredItems(search: appliedQuery, activeTag: activeTag)
+        store.filteredItems(search: appliedQuery, activeTag: nil)
+            .sorted { $0.timestamp > $1.timestamp }
+    }
+
+    /// The newest clip another device sent, when it is also the newest clip of all.
+    private var incoming: ClipboardItem? {
+        guard appliedQuery.isEmpty, let newest = filtered.first,
+              !newest.deviceOrigin.isEmpty, newest.deviceOrigin != DeviceIdentity.current else { return nil }
+        return newest
     }
 
     private var sections: [ClipSection] {
-        ClipSectioning.summarySections(filtered)
+        let rest = incoming.map { top in filtered.filter { $0.id != top.id } } ?? filtered
+        var order: [String] = []
+        var groups: [String: [ClipboardItem]] = [:]
+        for item in rest {
+            let label = item.dayGroupLabel(asOf: Date())
+            if groups[label] == nil { order.append(label) }
+            groups[label, default: []].append(item)
+        }
+        return order.map { ClipSection(label: $0, items: groups[$0] ?? []) }
     }
+
+    private var searchEnabled: Bool { !store.items.isEmpty || tab == .saved }
 
     private var isHistoryReadable: Bool {
         store.hasLoaded && !store.isAwaitingFirstUnlock && !store.storageUnavailable
@@ -82,19 +97,6 @@ struct HistoryView: View {
 
     private var visibleItems: [ClipboardItem] {
         PendingDeletePolicy.visibleItems(store.items, pending: store.pendingDeletion)
-    }
-
-    private var selectedItems: [ClipboardItem] { filtered.filter { selection.contains($0.id) } }
-    private var allSelected: Bool { !filtered.isEmpty && filtered.allSatisfy { selection.contains($0.id) } }
-    private var selectedAllPinned: Bool { !selectedItems.isEmpty && selectedItems.allSatisfy(\.isPinned) }
-    private var selectedAllBookmarked: Bool { !selectedItems.isEmpty && selectedItems.allSatisfy(\.isBookmarked) }
-
-    private var rowOrderKey: [String] {
-        filtered.map { "\($0.id.uuidString)-\($0.isPinned)" }
-    }
-
-    private func isOpen(_ item: ClipboardItem) -> Bool {
-        sizeClass == .regular && openItem?.id == item.id
     }
 
     private func canShareLink(_ item: ClipboardItem) -> Bool {
@@ -105,27 +107,8 @@ struct HistoryView: View {
     }
 
     var body: some View {
-        if sizeClass == .regular {
-            NavigationSplitView {
-                browse.navigationSplitViewColumnWidth(min: 340, ideal: 380, max: 480)
-            } detail: {
-                NavigationStack { detailColumn }
-            }
-            .navigationSplitViewStyle(.balanced)
-        } else {
-            NavigationStack {
-                browse.navigationDestination(item: $openItem) { item in
-                    ClipDetailView(
-                        item: item,
-                        store: store,
-                        settings: settings,
-                        syncRuntime: syncRuntime,
-                        leaveBridge: leaveBridge,
-                        onCreatedCopy: handleCreatedPlainTextCopy
-                    )
-                    .id(item.id)
-                }
-            }
+        NavigationStack {
+            browse
         }
     }
 
@@ -147,21 +130,15 @@ struct HistoryView: View {
     }
 
     private var browse: some View {
-        Group {
-            if !store.hasLoaded {
-                loadingState
-            } else if store.items.isEmpty {
-                switch emptyPresentation {
-                case .syncFailed(let message):
-                    syncFailedState(message: message)
-                case .syncing:
-                    syncingState
-                case .ready:
-                    readyEmptyState
-                }
-            } else {
-                content
+        VStack(spacing: 0) {
+            Picker("Show", selection: $tab) {
+                Text("Recent").tag(ClipsTab.recent)
+                Text("Saved").tag(ClipsTab.saved)
             }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, Space.xl)
+            .padding(.top, Space.xs)
+            tabContent
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
@@ -185,17 +162,7 @@ struct HistoryView: View {
                 }
             }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if let pending = store.pendingDeletion {
-                UndoDeleteBanner(message: PendingDeletePolicy.deletedMessage(count: pending.items.count)) {
-                    performUndo()
-                } onDismiss: {
-                    commitDelete()
-                }
-                .transition(reduceMotion ? .identity : .move(edge: .bottom).combined(with: .opacity))
-            }
-        }
-        .overlay(alignment: .top) {
+        .overlay(alignment: .bottom) {
             if let capsuleMessage {
                 FeedbackCapsule(
                     message: capsuleMessage.text,
@@ -203,8 +170,8 @@ struct HistoryView: View {
                     isError: capsuleMessage.isError
                 )
                 .id(capsuleMessage.id)
-                .padding(.top, Space.md)
-                .transition(reduceMotion ? .identity : .scale(scale: 0.90).combined(with: .opacity))
+                .padding(.bottom, Space.xl)
+                .transition(reduceMotion ? .opacity : .scale(scale: 0.90).combined(with: .opacity))
                 .allowsHitTesting(false)
             }
         }
@@ -212,45 +179,23 @@ struct HistoryView: View {
         .animation(IOSMotion.state(reduceMotion), value: isAwaitingFirstSync)
         .animation(IOSMotion.state(reduceMotion), value: firstSyncFailureMessage)
         .animation(IOSMotion.state(reduceMotion), value: store.storageUnavailable)
-        .animation(IOSMotion.state(reduceMotion), value: store.pendingDeletion != nil)
-        .animation(IOSMotion.state(reduceMotion), value: settings.themeID)
+        .animation(IOSMotion.state(reduceMotion), value: tab)
         .navigationBarTitleDisplayMode(.inline)
-        .modifier(PlatformSearchModifier(query: $query, isEnabled: !store.items.isEmpty && !isSelecting))
-        .onSubmit(of: .search) { applyTagSuggestion() }
+        .modifier(PlatformSearchModifier(query: $query, isEnabled: searchEnabled))
         .onChange(of: query) { _, newValue in scheduleSearch(for: newValue) }
-        .onChange(of: store.contentRevision) { _, _ in
-            selection.formIntersection(Set(store.items.map(\.id)))
-        }
         .onChange(of: libraryRequest) { _, request in
             guard request != 0, syncRuntime != nil else { return }
-            libraryEditor = libraryMakesSnippet ? LauncherLibraryDraft(kind: .snippet) : nil
-            showLibrary = true
+            tab = .saved
+            editor = libraryMakesSnippet ? LauncherLibraryDraft(kind: .snippet) : nil
         }
-        .sheet(isPresented: $showLibrary, onDismiss: { libraryEditor = nil }) {
-            if let syncRuntime {
-                NavigationStack {
-                    IOSLauncherLibraryView(
-                        store: syncRuntime.library,
-                        theme: settings.theme,
-                        history: store,
-                        editor: libraryEditor
-                    )
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("Done") { showLibrary = false }
-                        }
-                    }
-                }
+        .sheet(item: $editor) { draft in
+            if let library = syncRuntime?.library {
+                NavigationStack { IOSLauncherLibraryEditor(draft: draft, store: library) }
+                    .presentationDetents([.large])
             }
         }
         .onChange(of: requestedClipID) { openRequestedClip() }
         .onChange(of: isHistoryReadable) { openRequestedClip() }
-        .onChange(of: openItem?.id) { _, newID in
-            if newID != spotlightScrollID { spotlightScrollID = nil }
-        }
-        .onChange(of: settings.themeID) { _, _ in
-            themePulse &+= 1
-        }
         .onChange(of: syncRuntime?.serverSync?.inboxArrivalPulse) { oldValue, newValue in
             guard let oldValue, let newValue, newValue > oldValue else { return }
             IOSMotion.lightImpact(enabled: settings.hapticsEnabled)
@@ -258,8 +203,6 @@ struct HistoryView: View {
         }
         .onAppear { openRequestedClip() }
         .toolbar { toolbarContent }
-        .animation(IOSMotion.state(reduceMotion), value: isSelecting)
-        .animation(IOSMotion.state(reduceMotion), value: activeTag)
         .onChange(of: opensSyncSettings, initial: true) { _, open in
             if open { openSyncSettings() }
         }
@@ -290,40 +233,9 @@ struct HistoryView: View {
             )
             .tint(settings.theme.foreground)
         }
-        .sheet(isPresented: $showShare) { ShareSheet(items: shareItems) }
-        .confirmationDialog(
-            "Incomplete Share",
-            isPresented: Binding(
-                get: { pendingShareWarning != nil },
-                set: { if !$0 { pendingShareWarning = nil } }
-            ),
-            titleVisibility: .visible
-        ) {
-            Button("Share Anyway") {
-                pendingShareWarning = nil
-                guard !IOSAppLock.shared.isLocked else {
-                    shareItems = []
-                    return
-                }
-                showShare = true
-            }
-            Button("Cancel", role: .cancel) {
-                pendingShareWarning = nil
-                shareItems = []
-            }
-        } message: {
-            if let pendingShareWarning {
-                Text(pendingShareWarning)
-            }
-        }
         .onDisappear {
-            shareTask?.cancel()
-            shareTask = nil
             shareLinkTask?.cancel()
             shareLinkTask = nil
-            showShare = false
-            pendingShareWarning = nil
-            shareItems = []
         }
         .onChange(of: store.pendingDeletion?.id) { _, _ in
             guard let pending = store.pendingDeletion else { return }
@@ -331,28 +243,6 @@ struct HistoryView: View {
                 notification: .announcement,
                 argument: "\(PendingDeletePolicy.deletedMessage(count: pending.items.count)). Double tap Undo to restore."
             )
-        }
-    }
-
-    // MARK: - iPad detail column
-
-    @ViewBuilder private var detailColumn: some View {
-        if let item = openItem, visibleItems.contains(where: { $0.id == item.id }) {
-            ClipDetailView(
-                item: item,
-                store: store,
-                settings: settings,
-                syncRuntime: syncRuntime,
-                leaveBridge: leaveBridge,
-                onCreatedCopy: handleCreatedPlainTextCopy
-            )
-            .id(item.id)
-        } else {
-            EmptyStateView(animatesIn: false) {
-                Text("Select a clip")
-                    .font(.yank(.headline))
-                    .foregroundStyle(.secondary)
-            }
         }
     }
 
@@ -364,117 +254,93 @@ struct HistoryView: View {
     // MARK: - Toolbar
 
     @ToolbarContentBuilder private var toolbarContent: some ToolbarContent {
-        if isSelecting {
-            ToolbarItem(placement: .topBarLeading) {
-                Button("Done") { exitSelection() }
-            }
-            ToolbarItem(placement: .principal) {
-                Text(selectedItems.isEmpty ? "Select Clips" : "\(selectedItems.count) Selected")
-                    .font(.yank(.headline))
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button(allSelected ? "Deselect All" : "Select All") { toggleSelectAll() }
-            }
-            ToolbarItemGroup(placement: .bottomBar) { selectionActions }
-        } else {
-            ToolbarItem(placement: .topBarLeading) {
-                if !store.items.isEmpty {
-                    Button("Select") { enterSelection() }
-                }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                if syncRuntime != nil {
-                    Button {
-                        libraryEditor = nil
-                        showLibrary = true
-                    } label: {
-                        Image(systemName: "books.vertical")
-                    }
-                    .accessibilityLabel("Snippets and quicklinks")
-                }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    syncSettingsRequest = 0
-                    showSettings = true
-                } label: {
-                    Image(systemName: "gearshape")
-                }
-                .accessibilityLabel("Settings")
-            }
-            if #available(iOS 26.0, *), !store.items.isEmpty {
-                DefaultToolbarItem(kind: .search, placement: .bottomBar)
-            }
+        ToolbarItem(placement: .topBarLeading) {
+            Text("Yank")
+                .font(.yank(.title3, weight: .semibold))
+                .accessibilityAddTraits(.isHeader)
         }
-    }
-
-    @ViewBuilder private var selectionActions: some View {
-        Button { applyPin() } label: {
-            Label(selectedAllPinned ? "Unpin" : "Pin", systemImage: selectedAllPinned ? "pin.slash" : "pin")
-        }.disabled(selectedItems.isEmpty)
-        Spacer()
-        Button { applyBookmark() } label: {
-            Label(
-                ClipActionCopy.bookmark(isBookmarked: selectedAllBookmarked),
-                systemImage: selectedAllBookmarked ? "bookmark.slash" : "bookmark"
-            )
-        }.disabled(selectedItems.isEmpty)
-        Spacer()
-        Button { shareSelection() } label: {
-            Label("Share", systemImage: "square.and.arrow.up")
-        }.disabled(selectedItems.isEmpty)
-        Spacer()
-        Button(role: .destructive) { deleteSelection() } label: {
-            Label("Delete", systemImage: "trash")
-        }.disabled(selectedItems.isEmpty)
+        ToolbarItem(placement: .topBarTrailing) {
+            Button {
+                syncSettingsRequest = 0
+                showSettings = true
+            } label: {
+                Image(systemName: "gearshape")
+            }
+            .accessibilityLabel("Settings")
+        }
+        if #available(iOS 26.0, *), searchEnabled {
+            DefaultToolbarItem(kind: .search, placement: .bottomBar)
+        }
     }
 
     // MARK: - Content
 
-    @ViewBuilder private var content: some View {
-        VStack(spacing: 0) {
-            if syncPaused {
-                syncPausedStrip
-                Divider()
-            }
-            if let activeTag {
-                activeTagStrip(activeTag)
-                Divider()
-            } else if !isSelecting, !suggestedTags.isEmpty {
-                tagChoiceStrip
-                Divider()
-            }
-            if filtered.isEmpty {
-                if store.pendingDeletion != nil && visibleItems.isEmpty {
-                    pendingDeleteState
-                } else {
-                    noMatchesState
-                }
+    @ViewBuilder private var tabContent: some View {
+        switch tab {
+        case .recent:
+            recentContent
+        case .saved:
+            if let library = syncRuntime?.library {
+                SavedListView(
+                    library: library,
+                    history: store,
+                    query: appliedQuery,
+                    announce: { showCapsule($0, symbol: $1 ? "exclamationmark.triangle" : "checkmark", isError: $1) },
+                    editor: $editor
+                )
             } else {
-                ScrollViewReader { proxy in
-                    clipList
-                        .onChange(of: spotlightScrollID) { _, id in
-                            guard let id else { return }
-                            Task { @MainActor in proxy.scrollTo(id, anchor: .center) }
-                        }
+                Spacer()
+            }
+        }
+    }
+
+    @ViewBuilder private var recentContent: some View {
+        if !store.hasLoaded {
+            loadingState
+        } else if store.items.isEmpty {
+            switch emptyPresentation {
+            case .syncFailed(let message):
+                syncFailedState(message: message)
+            case .syncing:
+                syncingState
+            case .ready:
+                readyEmptyState
+            }
+        } else if filtered.isEmpty {
+            if store.pendingDeletion != nil && visibleItems.isEmpty {
+                pendingDeleteState
+            } else {
+                noMatchesState
+            }
+        } else {
+            ScrollViewReader { proxy in
+                clipList
+                    .onChange(of: highlightedID) { _, id in
+                        guard let id else { return }
+                        Task { @MainActor in proxy.scrollTo(id, anchor: .center) }
+                    }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if let pending = store.pendingDeletion {
+                    UndoDeleteBanner(message: PendingDeletePolicy.deletedMessage(count: pending.items.count)) {
+                        performUndo()
+                    } onDismiss: {
+                        commitDelete()
+                    }
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                 }
             }
         }
-        .animation(IOSMotion.state(reduceMotion), value: syncPaused)
-        .animation(IOSMotion.state(reduceMotion), value: activeTag)
     }
 
     private var clipList: some View {
         List {
-            YankWordmark(
-                size: IOSMetric.wordmarkLargeSize,
-                dotColor: settings.theme.color,
-                pulseTrigger: themePulse
-            )
-            .listRowInsets(EdgeInsets(top: 0, leading: IOSMetric.rowHorizontalPadding, bottom: 0, trailing: IOSMetric.rowHorizontalPadding))
-            .listRowSeparator(.hidden)
-            .listRowBackground(Color.clear)
-
+            if let incoming {
+                IncomingClipBanner(item: incoming) { copyClip(incoming) }
+                    .listRowInsets(Self.bannerListInsets)
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+            }
             ForEach(sections) { section in
                 Section {
                     ForEach(section.items) { item in
@@ -486,82 +352,41 @@ struct HistoryView: View {
                 } header: {
                     Text(section.label)
                         .font(.yank(.footnote, weight: .semibold))
-                        .foregroundStyle(Color(.secondaryLabel))
+                        .foregroundStyle(.secondary)
                         .textCase(nil)
                 }
             }
         }
         .listStyle(.plain)
         .listSectionSpacing(.compact)
-        .animation(IOSMotion.spring(reduceMotion), value: rowOrderKey)
+        .animation(IOSMotion.spring(reduceMotion), value: filtered.map(\.id))
         .refreshable { await onRetrySync?() }
     }
 
-    @ViewBuilder private func listRow(_ item: ClipboardItem) -> some View {
-        if isSelecting {
-            Button { toggle(item.id) } label: {
-                HStack(spacing: Space.xs) {
-                    selectionMark(item.id)
-                        .padding(.leading, Space.md)
-                    ClipRowView(item: item, store: store, isSelected: selection.contains(item.id))
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .clipAccessibility(
-                label: item.accessibilityDescription(kindLabel: item.kind.label, excerpt: item.excerpt),
-                isSelected: selection.contains(item.id),
-                action: "Toggle selection"
+    private func listRow(_ item: ClipboardItem) -> some View {
+        Button { tapCopy(item) } label: {
+            ClipRowView(
+                item: item,
+                store: store,
+                isPressed: pressedItemID == item.id,
+                isHighlighted: highlightedID == item.id
             )
-        } else {
-            HStack(spacing: 0) {
-                Button {
-                    if sizeClass == .regular {
-                        reveal(item)
-                    } else {
-                        tapCopy(item)
-                    }
-                } label: {
-                    ClipRowView(
-                        item: item,
-                        store: store,
-                        isPressed: pressedItemID == item.id,
-                        isHighlighted: isOpen(item)
-                    )
-                }
-                .buttonStyle(.plain)
-                .clipAccessibility(
-                    label: item.accessibilityDescription(kindLabel: item.kind.label, excerpt: item.excerpt),
-                    isSelected: isOpen(item),
-                    action: sizeClass == .regular ? "Open" : "Copy"
-                )
-                if sizeClass == .regular {
-                    Button {
-                        tapCopy(item)
-                    } label: {
-                        Image(systemName: "doc.on.doc")
-                            .frame(minWidth: ControlTarget.touch, minHeight: ControlTarget.touch)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Copy")
-                }
+        }
+        .buttonStyle(.plain)
+        .clipAccessibility(
+            label: item.accessibilityDescription(kindLabel: item.kind.label, excerpt: item.excerpt),
+            isSelected: false,
+            action: "Copy"
+        )
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            Button(role: .destructive) { stageDelete([item]) } label: {
+                Label("Delete", systemImage: "trash")
             }
-            .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                Button { togglePin(item) } label: {
-                    Label(item.isPinned ? "Unpin" : "Pin", systemImage: item.isPinned ? "pin.slash" : "pin")
-                }
-                .tint(settings.theme.foreground)
-            }
-            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                Button(role: .destructive) { deleteSingle(item) } label: {
-                    Label("Delete", systemImage: "trash")
-                }
-            }
-            .contextMenu {
-                itemMenu(item)
-            } preview: {
-                ClipPeekView(item: item, store: store)
-            }
+        }
+        .contextMenu {
+            itemMenu(item)
+        } preview: {
+            ClipPeekView(item: item, store: store)
         }
     }
 
@@ -571,117 +396,29 @@ struct HistoryView: View {
         } label: {
             Label("Copy", systemImage: "doc.on.doc")
         }
-        Button {
-            togglePin(item)
-        } label: {
-            Label(item.isPinned ? "Unpin" : "Pin", systemImage: item.isPinned ? "pin.slash" : "pin")
-        }
-        Button {
-            toggleBookmark(item)
-        } label: {
-            Label(
-                ClipActionCopy.bookmark(isBookmarked: item.isBookmarked),
-                systemImage: item.isBookmarked ? "bookmark.slash" : "bookmark"
-            )
-        }
-        Button {
-            open(item)
-        } label: {
-            Label("Edit", systemImage: "pencil")
-        }
-        Button {
-            shareSingle(item)
-        } label: {
-            Label("Share", systemImage: "square.and.arrow.up")
+        if syncRuntime != nil, item.type == .text {
+            Button {
+                saveClip(item)
+            } label: {
+                Label("Save…", systemImage: "bookmark")
+            }
         }
         if canShareLink(item) {
             Button {
-                shareLink(item, choice: .oneView)
+                shareLink(item)
             } label: {
-                Label("Share Link", systemImage: "link")
-            }
-            Menu {
-                Button("1 day") { shareLink(item, choice: .day) }
-                Button("7 days") { shareLink(item, choice: .week) }
-            } label: {
-                Label("Other Limits", systemImage: "clock")
+                Label("Share link", systemImage: "square.and.arrow.up")
             }
         }
         Divider()
         Button(role: .destructive) {
-            deleteSingle(item)
+            stageDelete([item])
         } label: {
             Label("Delete", systemImage: "trash")
         }
     }
 
-    private func selectionMark(_ id: UUID) -> some View {
-        let on = selection.contains(id)
-        return Image(systemName: on ? "checkmark.circle.fill" : "circle")
-            .font(.system(.title3))
-            .symbolRenderingMode(.hierarchical)
-            .foregroundStyle(on ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-            .frame(width: 28, height: ControlTarget.touch)
-            .accessibilityLabel(on ? "Selected" : "Not selected")
-    }
-
-    private var suggestedTags: [String] {
-        TagSuggestions.matching(searchText: query, in: store.allTags)
-    }
-
-    private func activeTagStrip(_ tag: String) -> some View {
-        HStack {
-            TagChip(label: tag, displayPrefix: "#", onRemove: clearTag)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, IOSMetric.rowHorizontalPadding)
-        .padding(.vertical, Space.sm)
-    }
-
-    private var tagChoiceStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: Space.xs) {
-                ForEach(suggestedTags, id: \.self) { tag in
-                    TagChip(label: tag, displayPrefix: "#", onTap: { applyTag(tag) })
-                }
-            }
-            .padding(.horizontal, IOSMetric.rowHorizontalPadding)
-            .padding(.vertical, Space.sm)
-        }
-    }
-
-    private var syncPaused: Bool {
-        if case .failed = store.syncStatus { return !store.items.isEmpty }
-        return false
-    }
-
-    private var syncPausedStrip: some View {
-        HStack(spacing: Space.md) {
-            VStack(alignment: .leading, spacing: Space.xxs) {
-                Label(SyncCopy.problemHeadline, systemImage: "exclamationmark.icloud")
-                    .font(.yank(.caption, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                if case .failed(let message) = store.syncStatus {
-                    Text(message)
-                        .font(.yank(.caption))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            Spacer(minLength: 0)
-            if let onRetrySync {
-                Button(SyncCopy.tryAgain) {
-                    Task { await onRetrySync() }
-                }
-                .font(.yank(.caption, weight: .semibold))
-            }
-        }
-        .padding(.horizontal, IOSMetric.rowHorizontalPadding)
-        .padding(.vertical, Space.sm)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.yankDanger.opacity(0.08))
-    }
-
-    // MARK: - Search & Tags
+    // MARK: - Search
 
     private func scheduleSearch(for text: String) {
         searchDebounceTask?.cancel()
@@ -694,22 +431,6 @@ struct HistoryView: View {
             guard !Task.isCancelled else { return }
             appliedQuery = text
         }
-    }
-
-    private func applyTag(_ tag: String) {
-        withAnimation(IOSMotion.state(reduceMotion)) {
-            activeTag = tag
-            if query.hasPrefix("#") { query = "" }
-        }
-    }
-
-    private func clearTag() {
-        withAnimation(IOSMotion.state(reduceMotion)) { activeTag = nil }
-    }
-
-    private func applyTagSuggestion() {
-        guard let tag = TagSuggestions.completion(searchText: query, in: store.allTags) else { return }
-        applyTag(tag)
     }
 
     // MARK: - Single-item actions
@@ -739,7 +460,15 @@ struct HistoryView: View {
         }
     }
 
-    private static let capsuleDurationMilliseconds = 1_600
+    private func saveClip(_ item: ClipboardItem) {
+        Task { @MainActor in
+            guard let text = await store.fullText(for: item) else {
+                showCapsule("Clip unavailable", symbol: "exclamationmark.triangle", isError: true)
+                return
+            }
+            editor = LauncherLibraryDraft(kind: .snippet, content: text)
+        }
+    }
 
     private func showCapsule(_ text: String, symbol: String = "checkmark", isError: Bool = false) {
         capsuleDismissTask?.cancel()
@@ -754,59 +483,7 @@ struct HistoryView: View {
         }
     }
 
-    private func togglePin(_ item: ClipboardItem) {
-        IOSMotion.lightImpact(enabled: settings.hapticsEnabled)
-        withAnimation(IOSMotion.spring(reduceMotion)) {
-            store.togglePin(item)
-        }
-    }
-
-    private func toggleBookmark(_ item: ClipboardItem) {
-        IOSMotion.lightImpact(enabled: settings.hapticsEnabled)
-        withAnimation(IOSMotion.spring(reduceMotion)) {
-            store.toggleBookmark(item)
-        }
-    }
-
-    private func shareSingle(_ item: ClipboardItem) {
-        shareTask?.cancel()
-        shareTask = Task { @MainActor in
-            await presentShare(for: [item])
-        }
-    }
-
-    private func presentShare(for items: [ClipboardItem]) async {
-        IOSAppLock.shared.checkExpiry()
-        guard !IOSAppLock.shared.isLocked else { return }
-        let generation = IOSAppLock.shared.lockGeneration
-        let preparation = await store.prepareShareItems(for: items)
-        IOSAppLock.shared.checkExpiry()
-        guard !Task.isCancelled,
-              !IOSAppLock.shared.isLocked,
-              IOSAppLock.shared.lockGeneration == generation else {
-            return
-        }
-        guard !preparation.items.isEmpty else {
-            IOSMotion.warningFeedback(enabled: settings.hapticsEnabled)
-            let message = items.count == 1 ? "Clip unavailable" : "Clips unavailable"
-            UIAccessibility.post(notification: .announcement, argument: "Could not load clips to share")
-            showCapsule(message, symbol: "exclamationmark.triangle", isError: true)
-            return
-        }
-        shareItems = preparation.items
-        if let warning = preparation.warningMessage {
-            pendingShareWarning = warning
-        } else {
-            showShare = true
-        }
-    }
-
-    private func handleCreatedPlainTextCopy(_ copy: ClipboardItem) {
-        openItem = copy
-        showCapsule("Saved as copy", symbol: "checkmark")
-    }
-
-    private func shareLink(_ item: ClipboardItem, choice: ClipShareChoice) {
+    private func shareLink(_ item: ClipboardItem) {
         IOSAppLock.shared.checkExpiry()
         guard !IOSAppLock.shared.isLocked else { return }
         let generation = IOSAppLock.shared.lockGeneration
@@ -814,7 +491,7 @@ struct HistoryView: View {
         shareLinkTask = Task { @MainActor in
             let result = await IOSClipShareAction.share(
                 item,
-                choice: choice,
+                choice: .week,
                 store: store,
                 account: syncRuntime?.serverSync
             )
@@ -834,10 +511,6 @@ struct HistoryView: View {
         }
     }
 
-    private func deleteSingle(_ item: ClipboardItem) {
-        stageDelete([item])
-    }
-
     private func stageDelete(_ items: [ClipboardItem]) {
         guard !items.isEmpty else { return }
         IOSMotion.warningFeedback(enabled: settings.hapticsEnabled)
@@ -855,97 +528,62 @@ struct HistoryView: View {
         withAnimation(IOSMotion.state(reduceMotion)) { store.commitPendingDelete() }
     }
 
-    // MARK: - Selection & navigation
+    // MARK: - Opening a clip by link
 
+    /// A clip opened from the keyboard or a link: show it in Recent and mark it for a moment.
     private func openRequestedClip() {
         guard !IOSAppLock.shared.isLocked,
               syncRuntime?.serverSync?.recoveryKey == nil,
               let clipID = requestedClipID, isHistoryReadable else { return }
         requestedClipID = nil
-        guard let item = visibleItems.first(where: { $0.id == clipID }) else {
-            return
-        }
-        leaveBridge.request {
-            searchDebounceTask?.cancel()
-            query = ""
-            appliedQuery = ""
-            activeTag = nil
-            isSelecting = false
-            selection = []
-            showSettings = false
-            showShare = false
-            spotlightScrollID = item.id
-            withAnimation(IOSMotion.present(reduceMotion)) { openItem = item }
-        }
-    }
-
-    private func reveal(_ item: ClipboardItem) {
-        IOSMotion.selectionFeedback(enabled: settings.hapticsEnabled)
-        leaveBridge.request {
-            withAnimation(IOSMotion.present(reduceMotion)) { openItem = item }
-        }
-    }
-
-    private func open(_ item: ClipboardItem) {
-        reveal(item)
-    }
-
-    private func enterSelection() {
-        IOSMotion.selectionFeedback(enabled: settings.hapticsEnabled)
-        withAnimation(IOSMotion.state(reduceMotion)) {
-            isSelecting = true
-            selection = []
-        }
-    }
-
-    private func exitSelection() {
-        withAnimation(IOSMotion.state(reduceMotion)) {
-            isSelecting = false
-            selection = []
-        }
-    }
-
-    private func toggle(_ id: UUID) {
-        IOSMotion.selectionFeedback(enabled: settings.hapticsEnabled)
-        withAnimation(IOSMotion.quick(reduceMotion)) {
-            if selection.contains(id) { selection.remove(id) } else { selection.insert(id) }
-        }
-    }
-
-    private func toggleSelectAll() {
-        IOSMotion.selectionFeedback(enabled: settings.hapticsEnabled)
-        withAnimation(IOSMotion.state(reduceMotion)) {
-            selection = allSelected ? [] : Set(filtered.map(\.id))
-        }
-    }
-
-    private func applyPin() {
-        IOSMotion.lightImpact(enabled: settings.hapticsEnabled)
-        withAnimation(IOSMotion.spring(reduceMotion)) {
-            store.setPinned(!selectedAllPinned, for: selectedItems)
-        }
-        exitSelection()
-    }
-
-    private func applyBookmark() {
-        IOSMotion.lightImpact(enabled: settings.hapticsEnabled)
-        withAnimation(IOSMotion.spring(reduceMotion)) {
-            store.setBookmarked(!selectedAllBookmarked, for: selectedItems)
-        }
-        exitSelection()
-    }
-
-    private func deleteSelection() {
-        let items = selectedItems
-        exitSelection()
-        stageDelete(items)
-    }
-
-    private func shareSelection() {
-        let items = selectedItems
+        guard visibleItems.contains(where: { $0.id == clipID }) else { return }
+        searchDebounceTask?.cancel()
+        query = ""
+        appliedQuery = ""
+        showSettings = false
+        tab = .recent
+        highlightedID = clipID
         Task { @MainActor in
-            await presentShare(for: items)
+            try? await Task.sleep(for: .milliseconds(Self.highlightDurationMilliseconds))
+            if highlightedID == clipID { highlightedID = nil }
         }
+    }
+}
+
+/// The newest clip from another device, with one tap to copy it.
+private struct IncomingClipBanner: View {
+    let item: ClipboardItem
+    let onCopy: () -> Void
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        HStack(spacing: Space.lg) {
+            VStack(alignment: .leading, spacing: Space.xs) {
+                Text("From another device · \(item.relativeAge)")
+                    .font(.yank(.footnote, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Text(item.kind.isLink ? (item.textContent ?? item.excerpt) : item.excerpt)
+                    .font(.yank(.body))
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button(action: onCopy) {
+                Text("Copy")
+                    .font(.yank(.body, weight: .semibold))
+                    .foregroundStyle(Color.yankAmberInk)
+                    .padding(.horizontal, Space.xl)
+                    .frame(height: IOSMetric.compactButtonHeight)
+                    .background(Color.yankAmber, in: RoundedRectangle(cornerRadius: IOSMetric.controlRadius, style: .continuous))
+                    .padding(.vertical, Space.xs)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, Space.xl)
+        .padding(.vertical, 10)
+        .background(Color.yankSurface, in: RoundedRectangle(cornerRadius: IOSMetric.bannerRadius, style: .continuous))
+        .accessibilityElement(children: .contain)
     }
 }
 

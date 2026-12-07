@@ -35,9 +35,6 @@ struct SettingsView: View {
                     if shows(Self.generalKeywords) { generalSection }
                     if shows(Self.privacyKeywords) { privacySection }
                     if shows(Self.syncKeywords) { syncSection }
-                    if let syncRuntime, shows(Self.libraryKeywords) {
-                        librarySection(syncRuntime)
-                    }
                     if shows(Self.historyKeywords) { historySection }
                     if shows(Self.dataKeywords) { dataSection }
                     if shows(Self.aboutKeywords) { aboutSection }
@@ -88,7 +85,6 @@ struct SettingsView: View {
     private static let generalKeywords = "General Accent colour Haptics Clipboard access Ask Next Time Check When Yank Opens Only When I Ask Pause capture Set up keyboard & capture"
     private static let privacyKeywords = "Privacy Lock Yank Require after"
     private static let syncKeywords = "Sync Off iCloud Your server"
-    private static let libraryKeywords = "Snippets & Quicklinks Snippets Quicklinks Launcher library"
     private static let historyKeywords = "History Clipboard Keep limit Auto-delete Spotlight Indexing"
     private static let dataKeywords = "Data Include History in Device Backups Clear History backup"
     private static let aboutKeywords = "About version GitHub Privacy Policy Report an Issue"
@@ -103,7 +99,6 @@ struct SettingsView: View {
         shows(Self.generalKeywords)
             || shows(Self.privacyKeywords)
             || shows(Self.syncKeywords)
-            || (syncRuntime != nil && shows(Self.libraryKeywords))
             || shows(Self.historyKeywords)
             || shows(Self.dataKeywords)
             || shows(Self.aboutKeywords)
@@ -254,18 +249,6 @@ struct SettingsView: View {
                     Text(settings.syncRoute.label)
                         .foregroundStyle(.secondary)
                 }
-            }
-        }
-    }
-
-    // MARK: - Library
-
-    private func librarySection(_ runtime: IOSAppRuntime) -> some View {
-        Section {
-            NavigationLink {
-                IOSLauncherLibraryView(store: runtime.library, theme: settings.theme, history: store)
-            } label: {
-                Label("Snippets & Quicklinks", systemImage: "books.vertical")
             }
         }
     }

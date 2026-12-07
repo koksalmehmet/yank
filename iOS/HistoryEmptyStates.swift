@@ -350,24 +350,7 @@ extension HistoryView {
     }
 
     var noMatchesState: some View {
-        let name = activeFilterName
-        return ContentUnavailableView {
-            Text("No results")
-        } description: {
-            Text("Nothing matches \(name).")
-        } actions: {
-            Button("Clear") {
-                query = ""
-                appliedQuery = ""
-                activeTag = nil
-            }
-        }
-    }
-
-    private var activeFilterName: String {
-        if let activeTag, !query.isEmpty { return "\(query) and #\(activeTag)" }
-        if let activeTag { return "#\(activeTag)" }
-        return query
+        ContentUnavailableView.search(text: query)
     }
 
     var pendingDeleteState: some View {

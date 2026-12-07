@@ -3,47 +3,30 @@
 
 import SwiftUI
 
+/// The short dark pill that confirms an action, such as "Copied".
 struct FeedbackCapsule: View {
     let message: String
     var symbol: String = "checkmark"
     var isError: Bool = false
 
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private static let ink = Color.yankDynamic(light: 0x1D1D1F, dark: 0xF2F2F4)
+    private static let onInk = Color.yankDynamic(light: 0xFFFFFF, dark: 0x1D1D1F)
 
     var body: some View {
-        HStack(spacing: Space.sm) {
+        HStack(spacing: Space.md) {
             Image(systemName: symbol)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(isError ? Color.yankDanger : .primary)
-                .symbolEffect(.bounce, value: !reduceMotion)
+                .font(.system(size: 17, weight: .semibold))
             Text(message)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(isError ? Color.yankDanger : .primary)
+                .font(.yank(.body, weight: .semibold))
                 .lineLimit(1)
         }
-        .padding(.horizontal, 16)
-        .frame(height: IOSMetric.copiedCapsuleHeight)
-        .background(capsuleSurface)
-        .shadow(color: .black.opacity(0.14), radius: 14, y: 6)
+        .foregroundStyle(Self.onInk)
+        .padding(.horizontal, 18)
+        .frame(height: IOSMetric.toastHeight)
+        .background(Capsule().fill(Self.ink))
+        .shadow(color: .black.opacity(0.2), radius: 10, y: 6)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(message)
-    }
-
-    @ViewBuilder private var capsuleSurface: some View {
-        if reduceTransparency {
-            Capsule()
-                .fill(Color.yankRaised)
-                .overlay(Capsule().strokeBorder(Color.yankHairline, lineWidth: Hairline.width))
-        } else if #available(iOS 26.0, *) {
-            Capsule()
-                .fill(Color.yankRaised.opacity(0.72))
-                .glassEffect(.regular, in: .capsule)
-        } else {
-            Capsule()
-                .fill(.regularMaterial)
-                .overlay(Capsule().strokeBorder(Color.yankHairline, lineWidth: Hairline.width))
-        }
     }
 }
 
