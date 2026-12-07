@@ -388,12 +388,13 @@ fun DevicesScreen(
     }
 
     if (showNewRecoveryKey) {
+        val firstSeparateKey = syncState.recovery?.separate == false
         AlertDialog(
             onDismissRequest = { showNewRecoveryKey = false },
-            title = {
-                Text(if (syncState.recovery?.separate == false) "Set up a separate recovery key?" else "Make a new recovery key?")
+            title = { Text(if (firstSeparateKey) "Set up a separate recovery key?" else "Make a new recovery key?") },
+            text = {
+                Text(if (firstSeparateKey) "Your devices keep working. Yank shows the new key once." else "The old one stops working.")
             },
-            text = { Text("The old one stops working.") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -412,7 +413,7 @@ fun DevicesScreen(
                         }
                     },
                 ) {
-                    Text("Make new key")
+                    Text(if (firstSeparateKey) "Set up" else "Make new key")
                 }
             },
             dismissButton = {
