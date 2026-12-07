@@ -357,8 +357,8 @@ Both `session` and `account` grants can read their account's registered record w
 history at `GET /v1/libraries/{id}/history`. Both box and activation entries include
 `parentR`. The owner sees each invited member's `inviteId` alongside their record and tag.
 Library summaries and changes pages include `r` and `parentR` from the current committed rotation.
-At epoch 1 both fields are omitted. A closed library rejects a rotation with 409 `library-closed`
-before the server checks its ID. On an open library, a committed ID returns the original summary.
+At epoch 1 both fields are omitted.
+A committed ID returns the original summary.
 A new rotation that names its own ID as its parent returns 400. If the expected epoch is greater
 than 1, a parent other than the current checkpoint returns 412 `conflict`. The server then
 returns 409 `rotation` if a different rotation already used that parent. Members can look up a
@@ -410,12 +410,6 @@ The following choices fill in details Appendix A leaves open.
   identical file already present. It checks existence, conflicts and quota before copying.
   After resolving a disk failure mid-copy and restarting the server, an identical retry can
   finish any remaining files.
-- A library that an earlier draft closed stays closed. Its summary includes `"closed": true` and
-  `closesAt` in Unix seconds. Remaining members can read the library and its history until that
-  deadline and can leave with a 204 response without triggering a rekey. Other mutations return
-  409 `library-closed` when a current member has access to the target. Requests from non-members
-  return 404. The periodic sweep deletes the library after the deadline. No request starts a
-  closure.
 - Creating an account that already exists with the same key returns 200.
 - Pairing posts return 204, including exact replays. Fetching leaves messages available until
   expiry and returns an empty array if none are present. One client address may open at most

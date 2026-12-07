@@ -101,8 +101,7 @@ authenticates a rotation.
 | The server hands a member a library key of its own choosing | **Stopped.** The new key is sealed with HPKE in sender-authenticated mode from the owner's inbox key. The member adopts it only when that box, and an activation for the same rotation, open under the owner key it pinned from the invite (section 14). |
 | The server shows an owner device an older genuine roster, and that device re-admits a member another owner device removed | **Accepted.** Nothing here is a freshness source the server cannot roll back. Section 15 keeps this open. |
 | The server withholds a removal or a rotation, and a member keeps writing under a key a removed member still holds | **Accepted.** Revocation covers a write only after the client has verified that removal. Section 15 keeps this open. |
-| The server hides a member's leaving, or an account move, while the owner's last verified rotation is still current, and so receives a fresh key box for the departed account | **Accepted.** The same limit. A verified, activated rotation that leaves that account out is what shuts it out of later keys. |
-| The server hides the closure of a library | **Accepted.** Members learn of a closure only from what the server shows them. |
+| The server hides a member's leaving while the owner's last verified rotation is still current, and so receives a fresh key box for the departed account | **Accepted.** The same limit. A verified, activated rotation that leaves that account out is what shuts it out of later keys. |
 | A former owner device that still holds the seed behind the owner's inbox key makes a library key box or an activation | **Accepted.** It holds the key those seals are authenticated with. |
 | An authorized member discloses library content to someone who was removed | **Accepted.** Revocation does not reach a survivor who still holds the key. |
 | Someone who has the pairing code joins in place of the intended device | **Stopped.** The existing device sends the seed only to the key whose confirmation the person typed in from the new device's screen. |
@@ -548,7 +547,7 @@ content, since the server is not trusted with any.
 | `POST /v1/web/passkeys/login/finish` | finish discoverable passkey sign-in (section 13); a DPoP proof from the same key and origin as begin; no token yet |
 | `POST /v1/libraries`, `GET /v1/libraries`, `GET /v1/libraries/{id}`, `DELETE /v1/libraries/{id}` | create, list, inspect and delete shared snippet libraries (section 14); access token of scope `session` or `account` |
 | `POST /v1/libraries/{id}/invites`, `POST /v1/libraries/invites/{inviteId}/accept` | create and accept one-time library invite links; access token of scope `session` or `account` |
-| `DELETE /v1/libraries/{id}/members/{memberId}`, `POST /v1/libraries/{id}/rotate` | leave a library, including a closed one (204, and a closed library does not set `rekeyRequired`), or remove members and rotate the library key; the rotation names its id and a retry of that id returns the summary stored for that commit, after a closed library has answered 409 `library-closed`; access token of scope `session` or `account` |
+| `DELETE /v1/libraries/{id}/members/{memberId}`, `POST /v1/libraries/{id}/rotate` | leave a library, or remove members and rotate the library key; the rotation names its id and a retry of that id returns the summary stored for that commit; access token of scope `session` or `account` |
 | `POST /v1/libraries/{id}/activations`, `GET /v1/libraries/{id}/history`, `GET /v1/libraries/{id}/rotations/{rotationId}` | store activations for one committed rotation, read the caller's key boxes and activations, and ask whether one rotation id was committed; access token of scope `session` or `account` |
 | `GET /v1/libraries/{id}/changes`, `GET /v1/libraries/{id}/snippets/{snippetId}`, `PUT /v1/libraries/{id}/snippets/{snippetId}` | read and write encrypted library snippets; access token of scope `session` or `account` |
 
@@ -1089,8 +1088,8 @@ link is the invitee. Redeeming it with another of one's own accounts is that per
   server knows only member account ids and never sees the library name or any snippet content.
   The epoch-1 checkpoint is `R1`, derived from the library id, the owner's account id and the
   owner's inbox X25519 public key `O` (Appendix C). `O` is the public key of the inbox scalar the
-  owner's seed derives. It does not change for the life of the library, because a change of
-  account key closes the library (section 5).
+  owner's seed derives. It does not change for the life of the library, because it comes from
+  `K0`, which a change of account key keeps (section 5).
 - **Syncing membership across a person's own devices.** Each member stores a record in their own
   encrypted `libraries` collection (`PUT /v1/records/libraries/{library id}`), sealed under their
   account's data key. Appendix C lists its fields. It holds the library's name, current key `K`,
@@ -1217,10 +1216,8 @@ link is the invitee. Redeeming it with another of one's own accounts is that per
   retrying. Non-members receive 404 on every library endpoint. A member writes under an epoch only
   after it has adopted that epoch, as below.
 - **Leaving.** A non-owner member leaves with `DELETE /v1/libraries/{id}/members/{member id}`
-  (naming their own account id). Leaving a library that is not closed, removal and an account
-  move each set `rekeyRequired`, delete every pending invite and refuse further redemptions, in
-  the same server transaction. Leaving a closed library is allowed and answers 204, and it does
-  not set `rekeyRequired`. Accept checks the rekey and closure gates in its own transaction only
+  (naming their own account id). Leaving a library and removal each set `rekeyRequired`, delete every pending invite and refuse further redemptions, in
+  the same server transaction. Accept checks the rekey gate in its own transaction only
   when the invite row still exists. Once that row has been deleted, accept answers 404.
   While `rekeyRequired` is set, the server refuses a snippet write and a new invite with 409
   `rekey-required`, and it refuses an accept with that code only when the invite row is still
@@ -1264,8 +1261,7 @@ link is the invitee. Redeeming it with another of one's own accounts is that per
   device that has no X-Wing key can still recover. There is no base-mode fallback. A box that
   does not open is not stored. The info binds the server, the library id, the new epoch, `R`,
   `parentR` and the member id, so a box opens only as part of that one rotation.
-  `POST /v1/libraries/{id}/rotate` carries `R`. The server refuses a closed library before it
-  looks at `R`. A retry of an `R` it has already committed returns the summary stored for that
+  `POST /v1/libraries/{id}/rotate` carries `R`. A retry of an `R` it has already committed returns the summary stored for that
   commit and does not apply a second body. That summary is the one recorded for that rotation,
   not a later summary if the library has since moved on. A rotation that is not already
   committed must use an `r` different from `parentR` (400 otherwise). When
@@ -1330,13 +1326,6 @@ link is the invitee. Redeeming it with another of one's own accounts is that per
   the life of that membership, in order, and serves them at `GET /v1/libraries/{id}/history`.
   A box and an activation both carry `parentR`. A member that has been away walks the chain
   from its last `R`. The server does not drop entries the member has not yet accepted.
-- **Closure.** A closed library is read-only, and no request of this draft closes one (an earlier draft closed the libraries of an
-  account that moved away):
-  invites, rotations, activations, snippet writes and an owner delete answer 409 `library-closed`.
-  A non-owner member may leave a closed library, and that leave answers 204 without setting
-  `rekeyRequired`. Members may still `GET` changes, snippets and history for 30 days, after which the server
-  deletes it. The owner may delete a library that is not closed with
-  `DELETE /v1/libraries/{id}`.
 - **Waking clients.** `GET /v1/changes` includes a `libraries` revision number for the caller's
   account that advances whenever any library the caller belongs to changes (snippet write, member
   change, rotation, activation or deletion), waking waiting clients immediately.
@@ -1353,8 +1342,8 @@ link is the invitee. Redeeming it with another of one's own accounts is that per
    hidden until they sync.
    (b) The server can withhold a removal or a rotation from a member, who then keeps writing
    under a key a removed member still holds, until that member sees the newer state. It can hide
-   a self-leave or an account move while the owner's last verified rotation is current, and so
-   obtain a fresh key box for the departed account. It can hide a closure.
+   a self-leave while the owner's last verified rotation is current, and so
+   obtain a fresh key box for the departed account.
    Revocation is guaranteed for a write made after the client has verified an activated rotation
    that excludes the departed account, and not before that, and not against disclosure by a
    member who still holds the key. A former owner device that still holds the seed behind the
@@ -1393,7 +1382,6 @@ An error is a JSON object `{"error": "<code>"}` with a matching status.
 | 409 `inbox-key-changed` | an inbox post whose keys are not the registered inbox key record |
 | 409 `inbox-key-downgrade` | a registration of the same X25519 key that drops an X-Wing key the account already registered. The stored record is unchanged |
 | 409 `rekey-required` | a library snippet write or new invite while the library waits for its owner to rotate the key, or an accept whose invite row still exists |
-| 409 `library-closed` | a write, invite, rotation, activation or owner delete on a closed library, or an accept whose invite row still exists. A member leaving a closed library answers 204 and does not set `rekeyRequired` |
 | 409 `rotation` | a library rotation whose parent already has a committed rotation with a different id |
 | 412 `conflict` | the record is not at the position the write named; the answer carries the current record |
 | 413 `too-large` | over a size limit from `/v1/info`, or an inbox item that will not fit |
@@ -1642,12 +1630,7 @@ access token. These routes are exempt from the gate: a CORS preflight, those two
 **Shared snippet libraries.** Every request under this heading takes an access token of scope
 `session` or `account`. Non-members answer 404. A library this document creates has format 2.
 The server stores no other format, and a body whose `format` is not 2 answers 400 `bad-request`.
-On a closed library, a `GET` of the summary, the changes, a snippet or the history still answers
-200 for 30 days after the move that closed it, and 404 once the server has deleted it. An invite,
-a rotation, an activation, a snippet write and an owner delete on a closed library answer
-409 `library-closed`. An accept answers 409 `library-closed` only when the invite row still
-exists; once that row is gone the answer is 404. A non-owner member may leave a closed library,
-and that answers 204 without setting `rekeyRequired`. While `rekeyRequired` is set, a snippet
+While `rekeyRequired` is set, a snippet
 write and a new invite answer 409 `rekey-required`, whatever the epoch. An accept answers 409
 `rekey-required` only when the invite row still exists.
 - `POST /v1/libraries` with `{"id","format":2,"metaSalt","metaCiphertext"}`. `id` is 32 lowercase
@@ -1656,7 +1639,7 @@ write and a new invite answer 409 `rekey-required`, whatever the epoch. An accep
   An account may belong to at most 32 libraries (429). Answers 201 with the library summary
   `{"id","format","owner","epoch","position","metaSalt","metaCiphertext","r"?,"parentR"?,
   "members":[{"accountId","joinedAt","inviteId"?,"record"?,"tag"?}],"keyBox"?,"activation"?,
-  "rekeyRequired"?,"closed"?,"closesAt"?}`. `r` is present only after a rotation has committed,
+  "rekeyRequired"?}`. `r` is present only after a rotation has committed,
   and is that rotation's id, unpadded base64url. `parentR` is present whenever `r` is, and is that
   rotation's parent checkpoint. `inviteId`, `record`, `tag` and `rekeyRequired` are included only
   for the owner. `record` is the accept-time inbox key record (Appendix C): a rotation hashes that
@@ -1664,21 +1647,17 @@ write and a new invite answer 409 `rekey-required`, whatever the epoch. An accep
   `record`, `tag` and `inviteId` are present for a member who joined by invite and omitted for
   the owner. The summary does not carry the member's current inbox key. `keyBox` and
   `activation` are the caller's box and activation for the current epoch, each
-  `{"enc","ciphertext"}`, omitted when the caller has none. `closed` is present and true only
-  on a closed library. `closesAt` is present on a closed library and gives the end of read access
-  in seconds since 1970.
+  `{"enc","ciphertext"}`, omitted when the caller has none.
 - `GET /v1/libraries` answers 200 `{"libraries":[...]}` for every library the caller belongs to.
 - `GET /v1/libraries/{id}` answers 200 with that library's summary.
-- `DELETE /v1/libraries/{id}` (owner only; non-owner answers 403) deletes a library that is not
-  closed and answers 204. A closed library answers 409 `library-closed`.
+- `DELETE /v1/libraries/{id}` (owner only; non-owner answers 403) deletes a library and answers 204.
 - `POST /v1/libraries/{id}/invites` (owner only) with `{"expiresAt","expectedEpoch","r"}`.
   `expiresAt` is in the future and at most 7 days ahead. `r` is the checkpoint the invite is
   issued under, 32 bytes, unpadded base64url. Answers 412
   `{"error":"conflict","epoch":E,"position":P}` if `expectedEpoch` does not match the library's
   current epoch. With a matching epoch, a library that has committed a rotation answers 409
   `rotation` if `r` differs from the current `R`. Up to 16 active invites per library (429).
-  While `rekeyRequired` is set the answer is 409 `rekey-required`. While the library is closed
-  the answer is 409 `library-closed`. These errors leave the invite unstored. Answers 201
+  While `rekeyRequired` is set the answer is 409 `rekey-required`. This error leaves the invite unstored. Answers 201
   `{"id","expiresAt","epoch","r"}` with `Cache-Control: no-store`.
 - `GET /v1/libraries/invites/{inviteId}` returns 200 `{"libraryId","format","owner","epoch","r","metaSalt",
   "metaCiphertext","expiresAt"}` with `Cache-Control: no-store` without consuming the invite, so
@@ -1690,8 +1669,8 @@ write and a new invite answer 409 `rekey-required`, whatever the epoch. An accep
   base64url. This route carries no library id, so a missing invite row cannot be tied to a
   library. When no invite row exists, a caller who is already a member that joined through this
   invite id answers 409 `exists` without replacing the stored record and tag; every other caller
-  answers 404, including after a leave, a removal, a closure or a rotation has deleted the
-  pending invite. `409 rekey-required` and `409 library-closed` apply only when the invite row
+  answers 404, including after a leave, a removal or a rotation has deleted the
+  pending invite. `409 rekey-required` applies only when the invite row
   still exists at the gate check, and then the server does not consume the invite. When the row
   exists, the server validates `record` per section 10 and answers 400 without consuming the
   invite when this document does not accept it. It does not check the tag. An epoch mismatch
@@ -1701,17 +1680,14 @@ write and a new invite answer 409 `rekey-required`, whatever the epoch. An accep
   invite, stores `record`, `tag` and the invite id on the new membership, adds the caller to
   `members` (up to 64 members per library), and answers 200 with the library summary.
 - `DELETE /v1/libraries/{id}/members/{memberId}` removes the caller when `memberId` equals the
-  caller's account id and the caller is not the owner, answering 204. On a library that is not
-  closed, that same transaction sets `rekeyRequired`, deletes every pending invite and refuses
-  further redemptions. On a closed library the leave still answers 204 and does not set
-  `rekeyRequired`. Removing another member requires `POST /v1/libraries/{id}/rotate`.
+  caller's account id and the caller is not the owner, answering 204. That same transaction sets `rekeyRequired`, deletes every pending invite and refuses
+  further redemptions. Removing another member requires `POST /v1/libraries/{id}/rotate`.
 - `POST /v1/libraries/{id}/rotate` (owner only) with `{"expectedEpoch","expectedPosition",
   "expectedMembers":[...],"removeMembers":[...],"parentR","r","epoch","metaSalt","metaCiphertext",
   "keyBoxes":{"<accountId>":{"enc","ciphertext"}},"snippets":[{"id","salt","ciphertext"}]}`.
   `removeMembers` is the set of account ids to remove and may be empty. `parentR` and `r` are
   32 bytes, unpadded base64url. `epoch` is the new epoch and must be `expectedEpoch + 1`.
-  `enc` is 32 bytes. These checks are for this library. The server answers 409 `library-closed`
-  before it looks at `r`. A `r` it has already committed then answers 200 with the summary stored
+  `enc` is 32 bytes. These checks are for this library. A `r` it has already committed then answers 200 with the summary stored
   for that commit and does not change state, even when the body differs. That summary is the one
   recorded for that rotation (its epoch, `r`, `parentR`, members, metadata and the caller's key
   box), not a later summary if the library has since moved to a newer epoch. Otherwise `r` must
@@ -1731,8 +1707,7 @@ write and a new invite answer 409 `rekey-required`, whatever the epoch. An accep
   rotation id was committed, and 404 when it was not. `rotationId` is 64 lowercase hex characters.
   A non-member answers 404. The owner, and any member, may ask.
 - `POST /v1/libraries/{id}/activations` (owner only) with `{"r","activations":{"<accountId>":
-  {"enc","ciphertext"}}}`. `r` must be a committed rotation (404 otherwise). The library must not
-  be closed (409 `library-closed`). `enc` is 32 bytes and `ciphertext` is 16 bytes. An
+  {"enc","ciphertext"}}}`. `r` must be a committed rotation (404 otherwise). `enc` is 32 bytes and `ciphertext` is 16 bytes. An
   `accountId` that is not a survivor of `r`, an `enc` of any other length, or a `ciphertext` of
   any other length, answers 400 and the server stores nothing. The server does not open an
   activation. For an `(r, accountId)` it already stores, it keeps those bytes unchanged, including
@@ -1752,8 +1727,7 @@ write and a new invite answer 409 `rekey-required`, whatever the epoch. An accep
 - `PUT /v1/libraries/{id}/snippets/{snippetId}` with the ciphertext body, `Yank-Salt`,
   `Yank-Epoch`, and `If-None-Match: *` or `If-Match: "<position>"`. The ciphertext starts with
   `0x02`. Answers 200 `{"position":N,"epoch":E}`. On epoch or position mismatch answers 412
-  `{"error":"conflict","epoch":E,"snippet":{...}|null}`. Up to 1024 snippets per library. A write
-  that races a closure is in the final generation or answers 409 `library-closed`.
+  `{"error":"conflict","epoch":E,"snippet":{...}|null}`. Up to 1024 snippets per library.
 
 ## Appendix B. Requests to the push relay
 

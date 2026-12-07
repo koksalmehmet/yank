@@ -146,11 +146,9 @@ func (s *Server) RunMaintenance(ctx context.Context) {
 
 func (s *Server) sweep() {
 	now := s.now()
-	notifyIDs, err := s.store.purge(now)
-	if err != nil {
+	if err := s.store.purge(now); err != nil {
 		s.logger.Print("account or library cleanup failed")
 	}
-	s.notifyLibraryMembers(notifyIDs)
 	if err := s.enrolInvites.sweep(now); err != nil {
 		s.logger.Print("invite cleanup failed")
 	}
