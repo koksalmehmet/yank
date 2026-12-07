@@ -4724,10 +4724,7 @@ extension LauncherModel {
     }
 
     private struct ScreenSend: Sendable {
-        let instructions: String
-        let text: String
         let request: LauncherAIRequest
-        let hidden: Int
         let redaction: LauncherRedaction
     }
 
@@ -4762,9 +4759,8 @@ extension LauncherModel {
         if route.cloud && route.sendImage && !hide && !png.isEmpty {
             let outbound = LauncherOutbound.prepare(question, cloud: true, hideSecrets: false)
             return ScreenSend(
-                instructions: instructions, text: outbound.text,
                 request: LauncherAIRequest(instructions: instructions, text: outbound.text, imagePNG: png),
-                hidden: outbound.hiddenCount, redaction: outbound.redaction
+                redaction: outbound.redaction
             )
         }
         let recognized = await LauncherScreenAsk.recognize(image)
@@ -4772,9 +4768,8 @@ extension LauncherModel {
         let outbound = LauncherOutbound.prepare([question, window], cloud: route.cloud, hideSecrets: hide)
         let text = Self.screenPrompt(question: outbound.parts.first ?? question, window: outbound.parts.dropFirst().first ?? window)
         return ScreenSend(
-            instructions: instructions, text: text,
             request: LauncherAIRequest(instructions: instructions, text: text),
-            hidden: outbound.hiddenCount, redaction: outbound.redaction
+            redaction: outbound.redaction
         )
     }
 
