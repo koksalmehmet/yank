@@ -8,16 +8,41 @@ import Carbon
 @MainActor
 final class CommandKeys {
     struct Assignment {
-        /// A command id: a `YankCommandID` raw value.
+        /// A command id (a `YankCommandID` raw value) or a window layout (`windows.` and a placement's raw value).
         let name: String
         let keyCode: Int
         let modifiers: HotkeyModifiers
     }
 
+    static let windowPrefix = "windows."
+
+    private static let controlOption = HotkeyModifiers(option: true, control: true)
+
     static let assignments: [Assignment] = [
         Assignment(name: YankCommandID.pastePlainText.rawValue, keyCode: kVK_ANSI_V,
-                   modifiers: HotkeyModifiers(shift: true, command: true, option: true))
+                   modifiers: HotkeyModifiers(shift: true, command: true, option: true)),
+        layout(.leftHalf, kVK_LeftArrow),
+        layout(.rightHalf, kVK_RightArrow),
+        layout(.topHalf, kVK_UpArrow),
+        layout(.bottomHalf, kVK_DownArrow),
+        layout(.topLeft, kVK_ANSI_U),
+        layout(.topRight, kVK_ANSI_I),
+        layout(.bottomLeft, kVK_ANSI_J),
+        layout(.bottomRight, kVK_ANSI_K),
+        layout(.leftThird, kVK_ANSI_D),
+        layout(.centerThird, kVK_ANSI_F),
+        layout(.rightThird, kVK_ANSI_G),
+        layout(.leftTwoThirds, kVK_ANSI_E),
+        layout(.rightTwoThirds, kVK_ANSI_T),
+        layout(.maximize, kVK_Return),
+        layout(.center, kVK_ANSI_C),
+        layout(.nextDisplay, kVK_ANSI_N),
+        Assignment(name: YankCommandID.restoreWindow.rawValue, keyCode: kVK_Delete, modifiers: controlOption)
     ]
+
+    private static func layout(_ placement: LauncherWindowPlacement, _ keyCode: Int) -> Assignment {
+        Assignment(name: windowPrefix + placement.rawValue, keyCode: keyCode, modifiers: controlOption)
+    }
 
     private let fire: @MainActor (String) -> Void
 

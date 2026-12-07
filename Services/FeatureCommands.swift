@@ -29,13 +29,19 @@ final class FeatureCommands {
         case .emptyClipboardLater: emptyClipboardLater()
         case .captureArea: capture(.picture)
         case .readQR: capture(.qrCode)
+        case .restoreWindow: restoreWindow()
         default: break
         }
     }
 
-    /// A key from `CommandKeys`, which names a command id.
+    /// A key from `CommandKeys`, which names a command id or a window layout.
     func run(key name: String) {
-        if let command = YankCommandID(rawValue: name) { run(command) }
+        if name.hasPrefix(CommandKeys.windowPrefix),
+           let placement = LauncherWindowPlacement(rawValue: String(name.dropFirst(CommandKeys.windowPrefix.count))) {
+            _ = LauncherWindows.run(placement.rawValue, action: .run, for: NSWorkspace.shared.frontmostApplication)
+        } else if let command = YankCommandID(rawValue: name) {
+            run(command)
+        }
     }
 
     private func say(_ message: String) {
@@ -64,6 +70,10 @@ final class FeatureCommands {
             return
         }
         say("Link cleaned")
+    }
+
+    private func restoreWindow() {
+        if !LauncherWindows.restore(for: NSWorkspace.shared.frontmostApplication) { say("No window to restore") }
     }
 
     private func capture(_ mode: LauncherScreenText.Mode) {
