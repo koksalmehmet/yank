@@ -9,6 +9,8 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod synced_fields;
+
 const MERGE_BUMP_MS: i64 = 10;
 const SQLITE_BUSY_TIMEOUT_MS: i64 = 5000;
 const THUMB_MAX_EDGE_PX: u32 = 32;
@@ -1506,7 +1508,7 @@ impl Storage {
             self.set_sync_state("keepfor:days", &days.to_string())?;
             self.set_sync_state("keepfor:chosen_at", &updated_at.to_string())?;
         }
-        Ok(())
+        self.merge_remote_fields(json)
     }
 
     fn sync_state_value(&self, key: &str) -> Option<String> {

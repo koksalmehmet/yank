@@ -3,6 +3,7 @@
 
 pub mod client;
 pub mod crypto;
+pub mod fields;
 pub mod key_chain;
 pub mod links;
 pub mod models;
@@ -2136,26 +2137,34 @@ impl SyncSession {
         })
     }
 
-    /// Publishes the "Keep clips for" choice when it was made here after the record the server holds.
+    /// Publishes the "Keep clips for" choice when it was made here after the record the server holds, and the
+    /// synced settings that changed here after it. The rest of the record stays as the server holds it.
     pub async fn upload_settings(&self, db_path: &Path) -> Result<bool, SyncError> {
         let scope = self.account_scope();
         let open = || Storage::open(db_path).map_err(|err| SyncError::Serialization(err.to_string()));
         let (days, chosen_at) = open()?.keep_for_state();
-        let Some(days) = days.filter(|_| chosen_at > 0) else {
-            return Ok(false);
-        };
+        let chosen_days = days.filter(|_| chosen_at > 0);
         let mut ignore_stored_position = false;
 
         for _ in 0..CONFLICT_RETRIES {
-            let remote = open()?.remote_keep_for(&scope);
+            let (local_fields, remote) = {
+                let store = open()?;
+                (store.synced_fields(), store.remote_keep_for(&scope))
+            };
             let remote_item = remote
                 .as_ref()
-                .and_then(|(json, _)| serde_json::from_str::<serde_json::Value>(json).ok());
+                .and_then(|(json, _)| serde_json::from_str::<serde_json::Value>(json).ok())
+                .and_then(|item| match item {
+                    serde_json::Value::Object(object) => Some(object),
+                    _ => None,
+                });
             let remote_stamp = remote_item
                 .as_ref()
                 .and_then(|item| item.get("updatedAt"))
                 .and_then(serde_json::Value::as_i64);
-            if remote_stamp.is_some_and(|stamp| stamp >= chosen_at) {
+            let retention_days = chosen_days.filter(|_| remote_stamp.is_none_or(|stamp| stamp < chosen_at));
+            let changed_fields = local_fields.newer_than(remote_item.as_ref());
+            if retention_days.is_none() && changed_fields.is_empty() {
                 return Ok(false);
             }
             let base_position = remote
@@ -2163,22 +2172,41 @@ impl SyncSession {
                 .map(|(_, position)| *position)
                 .filter(|position| *position > 0 && !ignore_stored_position);
 
-            let wire = SettingsWire {
-                history_limit: PUBLISHED_HISTORY_LIMIT,
-                retention_minutes: Some(i64::from(days) * MINUTES_PER_DAY),
-                retention_days: Some(i64::from(days)),
-                updated_at: chosen_at,
-            };
-            let mut item_val = serde_json::to_value(&wire)
-                .map_err(|err| SyncError::Serialization(err.to_string()))?;
-            if let Some(serde_json::Value::Object(previous)) = &remote_item {
-                let extras: serde_json::Map<String, serde_json::Value> = previous
+            let mut item: serde_json::Map<String, serde_json::Value> = match retention_days {
+                Some(days) => {
+                    let wire = SettingsWire {
+                        history_limit: PUBLISHED_HISTORY_LIMIT,
+                        retention_minutes: Some(i64::from(days) * MINUTES_PER_DAY),
+                        retention_days: Some(i64::from(days)),
+                        updated_at: chosen_at,
+                    };
+                    match serde_json::to_value(&wire)
+                        .map_err(|err| SyncError::Serialization(err.to_string()))?
+                    {
+                        serde_json::Value::Object(object) => object,
+                        _ => serde_json::Map::new(),
+                    }
+                }
+                None => remote_item
                     .iter()
-                    .filter(|(key, _)| !SETTINGS_KNOWN_KEYS.contains(&key.as_str()))
+                    .flatten()
+                    .filter(|(key, _)| SETTINGS_KNOWN_KEYS.contains(&key.as_str()))
                     .map(|(key, value)| (key.clone(), value.clone()))
-                    .collect();
-                merge_json_extras(&mut item_val, &extras);
+                    .collect(),
+            };
+            // A device that never chose the retention publishes one that no reader acts on.
+            item.entry("historyLimit")
+                .or_insert_with(|| serde_json::Value::from(PUBLISHED_HISTORY_LIMIT));
+            item.entry("updatedAt").or_insert_with(|| serde_json::Value::from(0));
+            for (key, value) in remote_item.iter().flatten() {
+                if !SETTINGS_KNOWN_KEYS.contains(&key.as_str()) {
+                    item.insert(key.clone(), value.clone());
+                }
             }
+            for (key, field) in changed_fields {
+                item.insert(key.clone(), field.to_value());
+            }
+            let item_val = serde_json::Value::Object(item);
             let item_json = serde_json::to_string(&item_val)
                 .map_err(|err| SyncError::Serialization(err.to_string()))?;
             let envelope = RecordEnvelope {
