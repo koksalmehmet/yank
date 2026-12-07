@@ -160,10 +160,10 @@ enum ContextPackReader {
         guard AXIsProcessTrusted() else { return nil }
         let application = AXUIElementCreateApplication(app.processIdentifier)
         guard AXUIElementSetMessagingTimeout(application, messagingTimeout) == .success,
-              let window = FocusedInputFrameProvider.elementAttribute(application, kAXFocusedWindowAttribute as CFString)
+              let window = AccessibilityAttributes.elementAttribute(application, kAXFocusedWindowAttribute as CFString)
         else { return nil }
         guard AXUIElementSetMessagingTimeout(window, messagingTimeout) == .success else { return nil }
-        return FocusedInputFrameProvider.stringAttribute(window, kAXTitleAttribute as CFString)
+        return AccessibilityAttributes.stringAttribute(window, kAXTitleAttribute as CFString)
     }
 
     private nonisolated static func readText(at url: URL) -> String {

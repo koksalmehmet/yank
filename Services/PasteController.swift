@@ -567,7 +567,7 @@ enum PasteController {
               NSWorkspace.shared.frontmostApplication == target,
               NSApp.keyWindow == nil || target.processIdentifier == NSRunningApplication.current.processIdentifier
         else { return nil }
-        return FocusedInputFrameProvider.elementAttribute(application, kAXFocusedUIElementAttribute as CFString)
+        return AccessibilityAttributes.elementAttribute(application, kAXFocusedUIElementAttribute as CFString)
     }
 
     private static func moveCaretLeft(_ offset: Int, in pid: pid_t) {

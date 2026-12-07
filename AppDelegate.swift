@@ -118,7 +118,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             UpdateService.shared.checkIfJustUpdated()
         }
 
-        settings.applyLauncherAppearance()
         AppLockController.shared.configure(enabled: settings.appLockEnabled, timeout: settings.appLockTimeout)
         let hub = HubController(footer: HubAppFooter(
             updateMenu: { UpdateService.shared.menuPresentation },

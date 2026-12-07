@@ -39,12 +39,7 @@ final class ClipboardWatcher {
     /// Plain text is dropped only inside a short window, so deliberate repeat copies still count.
     private var repeatGuard = ClipboardRepeatGuard()
 
-    var onEligibleTextCopy: ((Int, String, Date) -> Void)?
-
-
-    private static let normalPollInterval: TimeInterval = 0.5
-    private static let sequencePollInterval: TimeInterval = 0.1
-    private var sequenceCollectionActive = false
+    private static let pollInterval: TimeInterval = 0.5
 
     nonisolated static let maxImageInputBytes = 32 * 1024 * 1024
     nonisolated static let maxRasterPixels: Int64 = 40_000_000
@@ -120,7 +115,7 @@ final class ClipboardWatcher {
     private func installTimerIfNeeded() {
         guard wantsWatching, !isPaused, timer == nil else { return }
 
-        let pollInterval = Self.pollInterval(sequenceCollectionActive: sequenceCollectionActive)
+        let pollInterval = Self.pollInterval
         let timer = Timer(timeInterval: pollInterval, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.checkClipboard()
@@ -158,18 +153,6 @@ final class ClipboardWatcher {
         lastChangeCount = pasteboard.changeCount
         resetFrontmostWindow()
         installTimerIfNeeded()
-    }
-
-    func setSequenceCollectionActive(_ isActive: Bool) {
-        guard sequenceCollectionActive != isActive else { return }
-        sequenceCollectionActive = isActive
-        guard wantsWatching, !isPaused else { return }
-        invalidateTimer()
-        installTimerIfNeeded()
-    }
-
-    static func pollInterval(sequenceCollectionActive: Bool) -> TimeInterval {
-        sequenceCollectionActive ? sequencePollInterval : normalPollInterval
     }
 
     /// Waits for queued captures to finish updating the history.
@@ -426,11 +409,11 @@ private extension ClipboardWatcher {
 
         case .text(
             let plan,
-            let originalText,
+            _,
             let fingerprint,
             let archive,
             let sourceApp,
-            let generation,
+            _,
             let observedAt
         ):
             var isPlainInline = false
@@ -442,7 +425,6 @@ private extension ClipboardWatcher {
                 resetRevision: resetRevision,
                 usesWindow: isPlainInline
             ) else { return }
-            onEligibleTextCopy?(generation, originalText, observedAt)
             let saved = await applyTextCapture(
                 plan,
                 richArchive: archive,
