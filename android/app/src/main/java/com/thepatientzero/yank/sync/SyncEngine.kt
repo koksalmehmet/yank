@@ -386,6 +386,7 @@ class SyncEngine(
         val address = parseAddress(rawAddress).canonical
         val now = System.currentTimeMillis() / 1000L
         val (_, capability) = SyncCrypto.decodePairingCode(pairingCode)
+        require(!SyncCrypto.isScannedCode(capability)) { SCANNED_CODE_ON_NEW_DEVICE }
         val request = if (SyncCrypto.isPairing2(capability)) {
             SyncCrypto.createPairingHello(
                 code = pairingCode,
@@ -459,6 +460,20 @@ class SyncEngine(
         val now = System.currentTimeMillis() / 1000L
         val pairing2 = FEATURE_PAIRING_2 in http.getInfo(config.serverAddress).features
         val offer = SyncCrypto.createPairingOffer(config.serverAddress, now, pairing2)
+        val pairingIdHex = SyncCrypto.hexEncode(offer.pairingKeys.pairingId)
+        if (vault.isPairingCodeClaimed(pairingIdHex, now)) {
+            throw IllegalStateException("This pairing code was already used.")
+        }
+        activeOutgoingPairing = ActiveOutgoingPairing(offer = offer)
+        offer
+    }
+
+    /** An existing device scanned the code a new device shows: wait for that device's hello and compare digits. */
+    suspend fun startScannedPairing(link: SyncPairingLink): PairingOffer = pairingMutex.withLock {
+        val config = vault.loadConfig() ?: throw IllegalStateException("Sync is not connected.")
+        require(link.serverAddress == config.serverAddress) { SCANNED_CODE_OTHER_SERVER }
+        val now = System.currentTimeMillis() / 1000L
+        val offer = SyncCrypto.createScannedOffer(link.pairingCode, config.serverAddress, now)
         val pairingIdHex = SyncCrypto.hexEncode(offer.pairingKeys.pairingId)
         if (vault.isPairingCodeClaimed(pairingIdHex, now)) {
             throw IllegalStateException("This pairing code was already used.")
@@ -1296,13 +1311,13 @@ class SyncEngine(
     private suspend fun registerOwnDevice(config: StoredSyncConfig, requestHash: ByteArray?) {
         val deviceIdBytes = vault.deviceIdBytes()
         val deviceIdHex = SyncCrypto.hexEncode(deviceIdBytes)
-        val nowSeconds = System.currentTimeMillis() / 1000L
+        val nowMillis = System.currentTimeMillis()
         val stdBase64 = Base64.getEncoder()
         val requestHashB64 = requestHash?.let { stdBase64.encodeToString(it) }
         val existing = deviceDao.getById(config.accountIdHex, deviceIdHex)
-        val nameChangedAt = maxOf(nowSeconds, (existing?.nameChangedAt ?: 0L) + 1L)
-        val platformChangedAt = maxOf(nowSeconds, (existing?.platformChangedAt ?: 0L) + 1L)
-        val requestHashChangedAt = maxOf(nowSeconds, (existing?.requestHashChangedAt ?: 0L) + 1L)
+        val nameChangedAt = maxOf(nowMillis, (existing?.nameChangedAt?.let(::deviceClockMillis) ?: 0L) + 1L)
+        val platformChangedAt = maxOf(nowMillis, (existing?.platformChangedAt?.let(::deviceClockMillis) ?: 0L) + 1L)
+        val requestHashChangedAt = maxOf(nowMillis, (existing?.requestHashChangedAt?.let(::deviceClockMillis) ?: 0L) + 1L)
 
         val deviceObj = JsonObject(
             mapOf(
@@ -1310,7 +1325,7 @@ class SyncEngine(
                 "id" to JsonPrimitive(stdBase64.encodeToString(deviceIdBytes)),
                 "name" to JsonObject(mapOf("value" to JsonPrimitive(repository.deviceName), "changedAt" to JsonPrimitive(nameChangedAt))),
                 "platform" to JsonObject(mapOf("value" to JsonPrimitive("android"), "changedAt" to JsonPrimitive(platformChangedAt))),
-                "pushHandle" to JsonObject(mapOf("value" to JsonNull, "changedAt" to JsonPrimitive(nowSeconds))),
+                "pushHandle" to JsonObject(mapOf("value" to JsonNull, "changedAt" to JsonPrimitive(nowMillis))),
                 "requestHash" to JsonObject(
                     mapOf(
                         "value" to (requestHashB64?.let { JsonPrimitive(it) } ?: JsonNull),
@@ -2172,26 +2187,31 @@ class SyncEngine(
         val requestHashField = item["requestHash"]?.jsonObject
 
         val remoteName = nameField["value"]?.jsonPrimitive?.contentOrNull ?: return
-        val remoteNameAt = nameField["changedAt"]?.jsonPrimitive?.longOrNull ?: 0L
+        val remoteNameAt = deviceClockMillis(nameField["changedAt"]?.jsonPrimitive?.longOrNull ?: 0L)
         val remotePlatform = platformField["value"]?.jsonPrimitive?.contentOrNull ?: "unknown"
-        val remotePlatformAt = platformField["changedAt"]?.jsonPrimitive?.longOrNull ?: 0L
+        val remotePlatformAt = deviceClockMillis(platformField["changedAt"]?.jsonPrimitive?.longOrNull ?: 0L)
         val remoteRequestHash = requestHashField?.get("value")?.let {
             if (it is JsonNull) null else it.jsonPrimitive.contentOrNull
         }
-        val remoteRequestHashAt = requestHashField?.get("changedAt")?.jsonPrimitive?.longOrNull ?: 0L
+        val remoteRequestHashAt = deviceClockMillis(requestHashField?.get("changedAt")?.jsonPrimitive?.longOrNull ?: 0L)
 
         database.withTransaction {
             val existing = deviceDao.getById(accountId, idHex)
-            val (name, nameAt) = mergeStringField(existing?.name, existing?.nameChangedAt, remoteName, remoteNameAt)
+            val (name, nameAt) = mergeStringField(
+                existing?.name,
+                existing?.nameChangedAt?.let(::deviceClockMillis),
+                remoteName,
+                remoteNameAt,
+            )
             val (platform, platformAt) = mergeStringField(
                 existing?.platform,
-                existing?.platformChangedAt,
+                existing?.platformChangedAt?.let(::deviceClockMillis),
                 remotePlatform,
                 remotePlatformAt,
             )
             val (requestHash, requestHashAt) = mergeNullableStringField(
                 existing?.requestHashBase64,
-                existing?.requestHashChangedAt,
+                existing?.requestHashChangedAt?.let(::deviceClockMillis),
                 remoteRequestHash,
                 remoteRequestHashAt,
             )
@@ -3536,6 +3556,13 @@ class SyncEngine(
         return left.size > right.size
     }
 
+    /**
+     * A device record's change time is in milliseconds. Records written before that rule hold seconds; a
+     * value below the limit cannot be a millisecond time of this century, so it is read as seconds.
+     */
+    private fun deviceClockMillis(clock: Long): Long =
+        if (clock < DEVICE_CLOCK_SECONDS_LIMIT) clock * MILLIS_PER_SECOND else clock
+
     private fun mergeStringField(
         localValue: String?,
         localClock: Long?,
@@ -3696,8 +3723,12 @@ class SyncEngine(
         private const val COLLECTION_SNIPPETS = "snippets"
         private const val COLLECTION_QUICKLINKS = "quicklinks"
         private const val COLLECTION_SETTINGS = "settings"
+        private const val DEVICE_CLOCK_SECONDS_LIMIT = 100_000_000_000L
+        private const val MILLIS_PER_SECOND = 1000L
         private const val PLATFORM_ANDROID = "android"
         private const val PAIRING_2_RESPONSES = 2
+        private const val SCANNED_CODE_ON_NEW_DEVICE = "Scan this code with Yank on a device that is already set up."
+        private const val SCANNED_CODE_OTHER_SERVER = "That code is for a different server."
         private const val ANOTHER_DEVICE_ANSWERED = "Another device is already being added. Start again with a new code."
         private const val SERVER_KIND_BROWSER = "browser"
         private const val PLATFORM_WEB = "web"

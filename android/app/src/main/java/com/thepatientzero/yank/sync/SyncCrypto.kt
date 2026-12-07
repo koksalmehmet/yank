@@ -151,6 +151,9 @@ object SyncCrypto {
 
     /** Capability bit of a code that starts pairing 2: the same six digits on both devices, nothing typed. */
     const val PAIRING_V2_CAPABILITY: Byte = 2
+
+    /** Capability bit of a code that the new device shows and an existing device scans; always set with pairing 2. */
+    const val PAIRING_SCANNED_CAPABILITY: Byte = 4
     const val FIXED_RECORD_ID_HEX: String = "00000000000000000000000000000000"
     val FIXED_RECORD_ID: ByteArray = ByteArray(ID_LENGTH)
 
@@ -176,7 +179,8 @@ object SyncCrypto {
     private const val PAIRING_CHECK_BYTES: Int = 4
     private const val PAIRING_CHECK_DIGITS: Int = 6
     private const val PAIRING_CHECK_MODULUS: Long = 1_000_000L
-    private const val PAIRING_VALID_CAPABILITY_MASK: Int = 3
+    private const val PAIRING_VALID_CAPABILITY_MASK: Int = 7
+    private const val PAIRING_SCANNED_HELLO_FIELDS: Int = 6
     private const val PAIRING_EXPORTER_CONTEXT: String = "yank-sync/1/pairing-pq"
 
     private val CROCKFORD_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
@@ -788,12 +792,20 @@ object SyncCrypto {
         return packDigits(bitsToDigits(hash, 20))
     }
 
-    /** Only the ML-KEM bit and the pairing 2 bit are known. A code with any other bit is not one this app can use. */
+    /**
+     * Only the ML-KEM, pairing 2 and scanned-code bits are known, and the scanned-code bit needs the
+     * pairing 2 bit. A code with any other bit is not one this app can use.
+     */
     private fun requirePairingCapability(capability: Byte) {
-        if (capability.toInt() and PAIRING_VALID_CAPABILITY_MASK.inv() != 0) {
+        if (capability.toInt() and PAIRING_VALID_CAPABILITY_MASK.inv() != 0 ||
+            (isScannedCode(capability) && !isPairing2(capability))
+        ) {
             throw SyncCryptoException("Invalid pairing capability")
         }
     }
+
+    /** A code that a new device shows for an existing device to scan. */
+    fun isScannedCode(capability: Byte): Boolean = capability.toInt() and PAIRING_SCANNED_CAPABILITY.toInt() != 0
 
     fun isPairing2(capability: Byte): Boolean = capability.toInt() and PAIRING_V2_CAPABILITY.toInt() != 0
 
@@ -1035,6 +1047,32 @@ object SyncCrypto {
         )
     }
 
+    /**
+     * The offer of an existing device that scanned the code a new device shows. The code commits to the
+     * new device's key, so this device's key pair and random bytes are fresh and not part of the code.
+     */
+    fun createScannedOffer(
+        code: String,
+        serverAddress: String,
+        nowSeconds: Long,
+        senderPrivateKey: ByteArray = x25519GeneratePrivateKey(),
+        random: ByteArray = randomBytes(ID_LENGTH),
+    ): PairingOffer {
+        val (commitment, capability) = decodePairingCode(code)
+        if (!isScannedCode(capability)) throw SyncCryptoException("Invalid pairing capability")
+        return PairingOffer(
+            senderPrivateKey = senderPrivateKey,
+            senderPublicKey = x25519PublicFromPrivate(senderPrivateKey),
+            random = random,
+            commitment = commitment,
+            pairingCode = encodePairingCode(commitment, capability),
+            pairingKeys = derivePairingKeys(commitment),
+            serverAddress = serverAddress,
+            expiresAt = nowSeconds + PAIRING_WINDOW_SECONDS,
+            capability = capability,
+        )
+    }
+
     fun createPairingRequest(
         code: String,
         serverAddress: String,
@@ -1084,7 +1122,9 @@ object SyncCrypto {
         seal: (PairingKeys, ByteArray, ByteArray) -> Pair<ByteArray, String>,
     ): PairingRequestState {
         val (commitment, capability) = decodePairingCode(code)
-        if (isPairing2(capability) != pairing2) throw SyncCryptoException("Invalid pairing capability")
+        if (isPairing2(capability) != pairing2 || isScannedCode(capability)) {
+            throw SyncCryptoException("Invalid pairing capability")
+        }
         val keys = derivePairingKeys(commitment)
         val recipientPublicKey = x25519PublicFromPrivate(recipientPrivateKey)
         val mlkemSeed = if (isHybrid(capability) && SyncPostQuantum.mlkemWorks) {
@@ -1121,11 +1161,18 @@ object SyncCrypto {
             offer.pairingKeys.pairingId,
             offer.serverAddress.toByteArray(Charsets.US_ASCII),
         )
+        val scanned = isScannedCode(offer.capability)
         val fields = readFrame(
             openPairingEnvelope(message, offer.pairingKeys.requestKey, aad),
-            PAIRING_HELLO_FIELDS,
+            if (scanned) PAIRING_SCANNED_HELLO_FIELDS else PAIRING_HELLO_FIELDS,
         )
         val publicKey = fields[0]
+        if (scanned &&
+            (fields[5].size != ID_LENGTH ||
+                !MessageDigest.isEqual(pairingCommitment(publicKey, fields[5], offer.capability), offer.commitment))
+        ) {
+            throw SyncCryptoException("Invalid pairing hello")
+        }
         val mlkemPublicKey = fields[1]
         val thumbprint = fields[2]
         val mlkemAllowed = mlkemPublicKey.size == SyncPostQuantum.MLKEM_PUBLIC_SIZE &&
