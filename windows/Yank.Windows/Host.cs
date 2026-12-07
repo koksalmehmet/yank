@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Runtime.InteropServices.WindowsRuntime;
@@ -31,6 +32,8 @@ internal sealed class Host
     private const string KeyPanel = "hotkey.launcher";
     private const string KeyPanelMigrated = "hotkey.panelMigrated";
     private const string KeyAliasesMigrated = "saved.aliasesMigrated";
+    private const int MaxMigratedBytes = 64 * 1024;
+    private const int MaxMigratedNameLength = 60;
     private const string AliasPrefix = "alias.";
     private const string SnippetIdPrefix = "snippet:";
     private const string LegacyLauncherKey = "Alt+Space";
@@ -607,7 +610,7 @@ internal sealed class Host
 
     private void PasteSaved(SnippetRecord snippet, string argument)
     {
-        if (SavedText.HasQueryBlank(snippet.Body) && SavedText.IsWebAddress(snippet.Body))
+        if (SavedText.Opens(snippet))
         {
             Open(SavedText.Fill(snippet.Body, argument, forAddress: true));
             HidePanels();
@@ -1256,6 +1259,7 @@ internal sealed class Host
                     }
 
                     _deviceNames = null;
+                    MigratePinned();
                     RefreshOpen();
                     RefreshJumpList();
                     Changed?.Invoke();
@@ -2735,9 +2739,88 @@ internal sealed class Host
 
         PanelKey = ParseGesture(savedKey, HotkeyGesture.PanelDefault);
         MigrateAliases();
+        MigratePinned();
         var lockEnabled = Database.GetSetting(KeyAppLockEnabled) == "1";
         var lockTimeout = AppLockTimeoutMeta.Parse(Database.GetSetting(KeyAppLockTimeout));
         Lock.Configure(lockEnabled, lockTimeout);
+    }
+
+    // A pinned text clip becomes a Saved text item with the clip's own id, so a device that migrates later reaches the same record.
+    // Pinned images and files, and text too long to paste, stay pinned.
+    private void MigratePinned()
+    {
+        var clips = new List<ClipRecord>();
+        var items = new List<SnippetRecord>();
+        var now = NowMillis();
+        foreach (var summary in Database.ListLiveClips().Where(clip => clip.Pinned && clip.Kind is "text" or "link"))
+        {
+            var clip = Database.FindClip(summary.Id);
+            if (clip is null || clip.Deleted || !clip.Pinned || clip.HasTextFile)
+            {
+                continue;
+            }
+
+            var text = clip.FullText;
+            if (string.IsNullOrWhiteSpace(text) || Encoding.UTF8.GetByteCount(text) > MaxMigratedBytes)
+            {
+                continue;
+            }
+
+            if (Database.FindSnippet(clip.Id) is null)
+            {
+                var stamp = Math.Max(clip.PinnedAt, Math.Max(clip.BookmarkedAt, clip.TagsAt));
+                stamp = stamp > 0 ? stamp : clip.Changed;
+                items.Add(new SnippetRecord
+                {
+                    Id = clip.Id,
+                    Kind = SavedKind.Text,
+                    CreatedAt = clip.Created,
+                    Name = SavedNameOf(clip, text),
+                    NameChangedAt = stamp,
+                    Body = text,
+                    TextChangedAt = stamp,
+                    KeywordChangedAt = stamp,
+                    Group = FirstTag(clip.TagsJson),
+                    GroupChangedAt = stamp,
+                    DeletedChangedAt = stamp,
+                });
+            }
+
+            clip.Pinned = false;
+            clip.PinnedAt = now;
+            clip.Bookmarked = false;
+            clip.BookmarkedAt = now;
+            clip.TagsJson = "[]";
+            clip.TagsAt = now;
+            clips.Add(clip);
+        }
+
+        if (clips.Count == 0)
+        {
+            return;
+        }
+
+        Database.SaveLocalBatch(clips, items, ActiveScope);
+        ScheduleSync();
+    }
+
+    private static string SavedNameOf(ClipRecord clip, string text)
+    {
+        var title = clip.AiTitle?.Trim() ?? "";
+        var name = title.Length > 0 ? title : TextCapturePlan.FirstLine(text, MaxMigratedNameLength);
+        return name.Length > MaxMigratedNameLength ? name[..(MaxMigratedNameLength - 1)] + "…" : name;
+    }
+
+    private static string FirstTag(string tagsJson)
+    {
+        try
+        {
+            return JsonNode.Parse(tagsJson) is JsonArray tags && tags.Count > 0 ? tags[0]?.GetValue<string>()?.Trim() ?? "" : "";
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException)
+        {
+            return "";
+        }
     }
 
     // Saved keywords replace per-item aliases: an alias for a Saved item becomes its keyword once.
@@ -2839,16 +2922,19 @@ internal sealed class Host
         }
 
         var now = NowMillis();
+        var kind = SavedText.KindOf(clip.FullText);
         Database.SaveLocalSnippet(new SnippetRecord
         {
             Id = SyncCrypto.Hex(SyncCrypto.Random(SyncCrypto.IdSize)),
+            Kind = kind,
             CreatedAt = now,
             Name = title,
             NameChangedAt = now,
-            Body = clip.FullText,
+            Body = kind == SavedKind.Link ? clip.FullText.Trim() : clip.FullText,
             TextChangedAt = now,
             Keyword = key,
             KeywordChangedAt = now,
+            GroupChangedAt = now,
             Deleted = false,
             DeletedChangedAt = now,
         }, ActiveScope);
