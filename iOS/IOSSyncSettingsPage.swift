@@ -167,6 +167,16 @@ struct IOSSyncSettingsPage: View {
                 Text("\(Self.removeMessage) \(ListFormatter.localizedString(byJoining: pairAgain)) will need to pair again.")
             }
         }
+        .confirmationDialog(
+            "Make a new recovery key?",
+            isPresented: Binding(get: { dialog.makingRecoveryKey }, set: { dialog.makingRecoveryKey = $0 }),
+            titleVisibility: .visible
+        ) {
+            Button("Make a New Key") { Task { await server?.makeNewRecoveryKey() } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The old recovery key stops working.")
+        }
         .transaction { if reduceMotion { $0.disablesAnimations = true } }
         .onAppear(perform: initializeForm)
         .onAppear(perform: refreshAppleDevices)
@@ -496,6 +506,14 @@ struct IOSSyncSettingsPage: View {
                 }
             }
 
+            if let server {
+                Section {
+                    LabeledContent("Recovery key", value: recoveryKeyStatus(server))
+                    Button("Make a new one…") { dialog.makingRecoveryKey = true }
+                        .disabled(accountBusy || recoveryKeyIsUnsaved(server))
+                }
+            }
+
             if let push = runtime?.push, push.isAvailable {
                 Section {
                     Toggle("Receive Sent Clips", isOn: Binding(
@@ -755,6 +773,18 @@ struct IOSSyncSettingsPage: View {
                 .font(.yank(.footnote))
                 .foregroundStyle(.secondary)
         }
+    }
+
+    private func recoveryKeyIsUnsaved(_ server: ServerSyncController) -> Bool {
+        if case .active(_, true) = server.accountStatus { return true }
+        return false
+    }
+
+    private func recoveryKeyStatus(_ server: ServerSyncController) -> String {
+        if recoveryKeyIsUnsaved(server) { return "Not saved yet" }
+        guard let setAt = server.serverDevices?.recoverySetAt else { return "Saved" }
+        let date = Date(timeIntervalSince1970: TimeInterval(setAt)).formatted(.dateTime.day().month(.abbreviated))
+        return "Saved \(date)"
     }
 
     private func refreshAppleDevices() {
@@ -1226,6 +1256,7 @@ private final class IOSSyncDialog {
     var queuedRoute: SyncRoute?
     var removing = false
     var removingDevice: SyncServerDevice?
+    var makingRecoveryKey = false
     var removalNotice: String?
     var routeError: String?
     var scanning = false
