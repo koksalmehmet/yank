@@ -3,55 +3,73 @@
 
 import SwiftUI
 
+/// The sheet the share extension shows from the bottom: what happened, with Undo and Done.
 struct ShareConfirmationView: View {
     enum Outcome: Equatable {
         case saving
         case saved(excerpt: String)
         case partial(saved: Int, total: Int, reason: String?)
         case failed(reason: String? = nil)
-
-        var glyph: String {
-            switch self {
-            case .saving, .saved: return "checkmark.circle.fill"
-            case .partial, .failed: return "exclamationmark.triangle.fill"
-            }
-        }
+        case undoFailed
 
         var headline: String {
             switch self {
             case .saving: return "Saving…"
-            case .saved: return "Saved. It will appear in Yank's history when Yank next opens."
+            case .saved: return "Saved to Yank"
             case let .partial(saved, total, _): return "Saved \(saved) of \(total)"
             case .failed: return "Couldn't save"
+            case .undoFailed: return "Couldn't undo"
             }
         }
 
-        var staysUntilDismissed: Bool {
+        var isProblem: Bool {
             switch self {
             case .saving, .saved: return false
-            case .partial, .failed: return true
+            case .partial, .failed, .undoFailed: return true
+            }
+        }
+
+        var staysUntilDismissed: Bool { isProblem }
+
+        var reason: String? {
+            switch self {
+            case .saving, .saved: return nil
+            case let .partial(_, _, reason), let .failed(reason): return reason
+            case .undoFailed: return "Open Yank and delete the clip from its history."
+            }
+        }
+
+        var accessibilityText: String {
+            switch self {
+            case .saving: return headline
+            case let .saved(excerpt): return excerpt.isEmpty ? headline : "\(headline). \(excerpt)"
+            case .partial, .failed, .undoFailed:
+                guard let reason else { return headline }
+                return "\(headline). \(reason)"
             }
         }
     }
 
     let outcome: Outcome
+    var onUndo: (() -> Void)?
     var onDone: (() -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var appeared = false
-    @AccessibilityFocusState private var doneHasFocus: Bool
 
-    private static let cardCornerRadius: CGFloat = 18
+    private static let scrimOpacity = 0.2
+    private static let iconSize: CGFloat = 28
+    private static let iconGlyphSize: CGFloat = 16
+    private static let detailSpacing: CGFloat = 10
+    private static let buttonSpacing: CGFloat = 8
+    private static let hiddenOffset: CGFloat = 300
 
     var body: some View {
-        GeometryReader { geometry in
-            ScrollView {
-                card
-                    .frame(maxWidth: .infinity, minHeight: geometry.size.height)
-            }
+        ZStack(alignment: .bottom) {
+            Color.black.opacity(Self.scrimOpacity).ignoresSafeArea()
+            sheet
+                .offset(y: appeared || reduceMotion ? 0 : Self.hiddenOffset)
         }
-        .opacity(appeared || reduceMotion ? 1 : 0)
         .onAppear {
             if reduceMotion {
                 appeared = true
@@ -61,149 +79,104 @@ struct ShareConfirmationView: View {
         }
     }
 
-    private var card: some View {
-        VStack(spacing: Space.lg) {
-            if case .saving = outcome {
-                ProgressView()
-                    .controlSize(.large)
-                    .accessibilityHidden(true)
-            } else {
-                Image(systemName: outcome.glyph)
-                    .font(.system(size: 44, weight: .semibold))
-                    .foregroundStyle(glyphStyle)
-                    .symbolRenderingMode(.hierarchical)
-                    .symbolEffect(.bounce, value: appeared && !reduceMotion)
-                    .accessibilityHidden(true)
+    private var sheet: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: Self.detailSpacing) {
+                header
+                detail
             }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(outcome.accessibilityText)
 
-            if outcome.staysUntilDismissed {
-                messageColumn
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel(accessibilityLabel)
-                doneButton
-            } else {
-                messageColumn
+            if showsButtons {
+                buttons.padding(.top, Space.xxxl)
             }
-
-            YankWordmark(size: 16, dotColor: AppTheme.amber.color)
-                .opacity(0.75)
-                .accessibilityHidden(true)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, Space.xxl)
-        .padding(.horizontal, Space.xxxl)
-        .background(cardSurface)
-        .shadow(color: .black.opacity(0.14), radius: 22, y: 8)
-        .padding(Space.xxl)
-        .scaleEffect(appeared || reduceMotion ? 1 : 0.94)
-        .accessibilityElement(children: outcome.staysUntilDismissed ? .contain : .combine)
-        .modifier(SuccessAccessibilityLabel(label: outcome.staysUntilDismissed ? nil : accessibilityLabel))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(Space.xxxl)
+        .background(
+            Color(.systemBackground)
+                .clipShape(UnevenRoundedRectangle(
+                    topLeadingRadius: IOSMetric.sheetRadius,
+                    topTrailingRadius: IOSMetric.sheetRadius,
+                    style: .continuous
+                ))
+                .shadow(color: .black.opacity(0.12), radius: 30, y: -8)
+                .ignoresSafeArea(edges: .bottom)
+        )
     }
 
-    @ViewBuilder private var cardSurface: some View {
-        if reduceTransparency {
-            RoundedRectangle(cornerRadius: Self.cardCornerRadius, style: .continuous)
-                .fill(Color.yankRaised)
-                .overlay(
-                    RoundedRectangle(cornerRadius: Self.cardCornerRadius, style: .continuous)
-                        .strokeBorder(Color.yankHairline, lineWidth: Hairline.width)
-                )
-        } else if #available(iOS 26.0, *) {
-            RoundedRectangle(cornerRadius: Self.cardCornerRadius, style: .continuous)
-                .fill(.clear)
-                .glassEffect(.regular, in: .rect(cornerRadius: Self.cardCornerRadius))
-        } else {
-            RoundedRectangle(cornerRadius: Self.cardCornerRadius, style: .continuous)
-                .fill(.regularMaterial)
-                .overlay(
-                    RoundedRectangle(cornerRadius: Self.cardCornerRadius, style: .continuous)
-                        .strokeBorder(Color.yankHairline, lineWidth: Hairline.width)
-                )
-        }
-    }
-
-    private var messageColumn: some View {
-        VStack(spacing: Space.xs) {
+    private var header: some View {
+        HStack(spacing: Space.lg) {
+            icon
             Text(outcome.headline)
-                .font(.yank(.headline))
+                .font(.yank(.body, weight: .semibold))
                 .foregroundStyle(.primary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-
-            if case let .saved(excerpt) = outcome, !excerpt.isEmpty {
-                Text(excerpt)
-                    .font(.yank(.subheadline))
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            if let reason = failureReason {
-                Text(reason)
-                    .font(.yank(.footnote))
-                    .foregroundStyle(Color.yankDanger)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
         }
     }
 
-    private var doneButton: some View {
-        Button {
-            onDone?()
-        } label: {
-            Text("Done")
-                .font(.yank(.headline))
-                .foregroundStyle(AppTheme.amber.onAccent)
-                .frame(maxWidth: .infinity, minHeight: ControlTarget.touch)
-                .background(AppTheme.amber.color, in: Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityFocused($doneHasFocus)
-        .task { doneHasFocus = true }
-    }
-
-    private var failureReason: String? {
-        switch outcome {
-        case let .failed(reason), let .partial(_, _, reason): return reason
-        case .saving, .saved: return nil
-        }
-    }
-
-    private var glyphStyle: AnyShapeStyle {
-        switch outcome {
-        case .failed, .partial: return AnyShapeStyle(Color.yankDanger)
-        case .saving, .saved: return AnyShapeStyle(AppTheme.amber.foreground)
-        }
-    }
-
-    private var accessibilityLabel: String {
-        switch outcome {
-        case .saving: return "Saving…"
-        case let .saved(excerpt) where !excerpt.isEmpty:
-            return "Saved. It will appear in Yank's history when Yank next opens. \(excerpt)"
-        case .saved: return "Saved. It will appear in Yank's history when Yank next opens."
-        case let .partial(saved, total, reason): return Self.partialAnnouncement(saved: saved, total: total, reason: reason)
-        case let .failed(reason?): return "Couldn't save to Yank. \(reason)"
-        case .failed: return "Couldn't save to Yank"
-        }
-    }
-
-    static func partialAnnouncement(saved: Int, total: Int, reason: String?) -> String {
-        let headline = "Saved \(saved) of \(total)"
-        guard let reason else { return headline }
-        return "\(headline). \(reason)"
-    }
-}
-
-private struct SuccessAccessibilityLabel: ViewModifier {
-    let label: String?
-
-    func body(content: Content) -> some View {
-        if let label {
-            content.accessibilityLabel(label)
+    @ViewBuilder private var icon: some View {
+        if case .saving = outcome {
+            ProgressView().frame(width: Self.iconSize, height: Self.iconSize)
         } else {
-            content
+            Image(systemName: outcome.isProblem ? "exclamationmark" : "checkmark")
+                .font(.system(size: Self.iconGlyphSize, weight: .bold))
+                .foregroundStyle(Color.yankOnSuccess)
+                .frame(width: Self.iconSize, height: Self.iconSize)
+                .background(outcome.isProblem ? Color.yankDanger : Color.yankSuccess, in: Circle())
         }
+    }
+
+    @ViewBuilder private var detail: some View {
+        if case let .saved(excerpt) = outcome, !excerpt.isEmpty {
+            Text(excerpt)
+                .font(.yank(.subheadline))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        if let reason = outcome.reason {
+            Text(reason)
+                .font(.yank(.subheadline))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var showsButtons: Bool {
+        if case .saving = outcome { return false }
+        return true
+    }
+
+    private var buttons: some View {
+        HStack(spacing: Self.buttonSpacing) {
+            if case .saved = outcome, let onUndo {
+                Button(action: onUndo) {
+                    buttonLabel("Undo")
+                        .foregroundStyle(.primary)
+                        .background(Color.yankSubtleFill, in: buttonShape)
+                }
+                .buttonStyle(.plain)
+            }
+            Button {
+                onDone?()
+            } label: {
+                buttonLabel("Done")
+                    .foregroundStyle(Color.yankAmberInk)
+                    .background(Color.yankAmber, in: buttonShape)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var buttonShape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: IOSMetric.controlRadius, style: .continuous)
+    }
+
+    private func buttonLabel(_ title: String) -> some View {
+        Text(title)
+            .font(.yank(.body, weight: .semibold))
+            .frame(maxWidth: .infinity, minHeight: IOSMetric.primaryButtonHeight)
+            .contentShape(Rectangle())
     }
 }
