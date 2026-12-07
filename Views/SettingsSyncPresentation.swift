@@ -39,9 +39,9 @@ extension YankSyncSettings {
             )
         } else if let device = state.removingDevice {
             SyncRemoveDeviceSheet(
-                name: device.name, canChangeKey: canChangeAccountKey, busy: syncController?.isBusy == true,
+                name: device.name, busy: syncController?.isBusy == true,
                 cancel: { state.removingDevice = nil },
-                confirm: { remove(device, alsoChangeKey: $0) }
+                confirm: { remove(device) }
             )
         } else if state.showChangeAccountKey {
             SyncChangeAccountKeySheet(cancel: { state.showChangeAccountKey = false }, confirm: beginKeyChange)
@@ -148,14 +148,16 @@ extension YankSyncSettings {
         }
     }
 
-    private func remove(_ device: SyncServerDevice, alsoChangeKey: Bool) {
+    private func remove(_ device: SyncServerDevice) {
         guard let controller = syncController else { return }
         Task {
-            let removed = await controller.removeDevice(id: device.id, alsoChangeKey: alsoChangeKey)
+            let mustPairAgain = await controller.removeDevice(device.id)
             state.removingDevice = nil
-            if removed {
-                state.hud.show(.init(message: "\(device.name) removed"), on: NSApp.keyWindow?.screen)
-            }
+            guard let mustPairAgain else { return }
+            let message = mustPairAgain.isEmpty
+                ? "\(device.name) removed"
+                : "\(device.name) removed · \(ListFormatter.localizedString(byJoining: mustPairAgain)) must pair again"
+            state.hud.show(.init(message: message), on: NSApp.keyWindow?.screen)
         }
     }
 

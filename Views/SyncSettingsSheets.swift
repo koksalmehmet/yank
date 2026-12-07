@@ -383,33 +383,21 @@ struct SyncChangeAccountKeySheet: View {
 
 struct SyncRemoveDeviceSheet: View {
     let name: String
-    /// Changing the account key needs a saved recovery key.
-    let canChangeKey: Bool
     let busy: Bool
     let cancel: () -> Void
-    let confirm: (_ alsoChangeKey: Bool) -> Void
-    @State private var alsoChangeKey = false
+    let confirm: () -> Void
 
     var body: some View {
         SyncSheet(title: "Remove \(name)?") {
-            Text("It stops syncing. Your other devices keep working.")
+            Text("It stops syncing. Yank changes the account key, and your other devices keep working.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            if canChangeKey {
-                Toggle("Also change the account key", isOn: $alsoChangeKey)
-                if alsoChangeKey {
-                    Text("Use this if the device was lost or stolen. Your other devices stop syncing until you add them again.")
-                        .font(.system(size: TypeScale.caption))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
             HStack {
                 Spacer()
                 Button("Cancel", action: cancel)
                     .keyboardShortcut(.cancelAction)
                     .disabled(busy)
-                Button("Remove", role: .destructive) { confirm(alsoChangeKey) }
+                Button("Remove", role: .destructive, action: confirm)
                     .keyboardShortcut(.defaultAction)
                     .disabled(busy)
             }

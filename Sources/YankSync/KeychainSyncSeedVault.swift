@@ -32,13 +32,13 @@ public actor KeychainSyncSeedVault: SyncSeedVault {
     }
 
     public func store(_ seed: Data, for accountID: Data) throws(SyncError) {
-        guard seed.count == Wire.seedSize else { throw .invalidLength }
+        guard Wire.isKeyChainSize(seed.count) else { throw .invalidLength }
         try keychain.store(seed, service: service, account: account(accountID))
     }
 
     public func load(for accountID: Data) throws(SyncError) -> Data? {
         let seed = try keychain.load(service: service, account: account(accountID))
-        if let seed, seed.count != Wire.seedSize { throw .invalidLength }
+        if let seed, !Wire.isKeyChainSize(seed.count) { throw .invalidLength }
         return seed
     }
 

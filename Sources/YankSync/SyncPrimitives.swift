@@ -75,6 +75,12 @@ public struct YankSync: Sendable {
     static let keySize = 32
     static let idSize = 16
     static let seedSize = 20
+    /// A key chain holds one seed per key epoch. The first is the account's original seed.
+    static let maxChainLength = 16
+
+    static func isKeyChainSize(_ count: Int) -> Bool {
+        count >= seedSize && count % seedSize == 0 && count <= seedSize * maxChainLength
+    }
 
     @_spi(SelfTest) public static func integer<T: FixedWidthInteger>(_ value: T) -> Data {
         withUnsafeBytes(of: value.bigEndian) { Data($0) }

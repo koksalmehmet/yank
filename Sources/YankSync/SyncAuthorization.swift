@@ -187,11 +187,14 @@ actor SyncCredentialSession {
         return grant.accessToken
     }
 
-    func establish(account: AccountKeys, name: String, transport: any SyncHTTPTransport) async throws(SyncHTTPError) -> SyncGrant {
+    /// `recoveryAuthorityKey` signs in with the recovery key's authority key instead of the account's.
+    func establish(account: AccountKeys, name: String, recoveryAuthorityKey: Data? = nil,
+                   transport: any SyncHTTPTransport) async throws(SyncHTTPError) -> SyncGrant {
         guard validDeviceName(name) else { throw .invalidRequest }
         rememberDeviceName(name)
         return try await singleFlight(account.accountID) {
-            try await self.performSignIn(account, name: name, transport: transport)
+            try await self.performSignIn(account, name: name, recoveryAuthorityKey: recoveryAuthorityKey,
+                                         transport: transport)
         }
     }
 
@@ -246,7 +249,8 @@ actor SyncCredentialSession {
         return issued
     }
 
-    private func performSignIn(_ account: AccountKeys, name: String, transport: any SyncHTTPTransport) async throws(SyncHTTPError) -> SyncGrant {
+    private func performSignIn(_ account: AccountKeys, name: String, recoveryAuthorityKey: Data? = nil,
+                               transport: any SyncHTTPTransport) async throws(SyncHTTPError) -> SyncGrant {
         guard validDeviceName(name) else { throw SyncHTTPError.invalidRequest }
         rememberedName = name
         let challengeBody = SyncForm.body([("account", Wire.hex(account.accountID))])
@@ -257,15 +261,18 @@ actor SyncCredentialSession {
               let serverKey = Wire.readBase64URL(parsed.serverKey, count: Wire.keySize),
               parsed.expiresAt >= 0 else { throw SyncHTTPError.invalidResponse }
         let thumbprint = try await thumbprint()
-        let proofBytes = try await authorityProof(account: account, serverKey: serverKey, challengeID: challengeID,
-                                                  thumbprint: thumbprint)
-        let tokenBody = SyncForm.body([
+        let proofBytes = try await authorityProof(authorityKey: recoveryAuthorityKey ?? account.authorityKey,
+                                                  accountID: account.accountID, serverKey: serverKey,
+                                                  challengeID: challengeID, thumbprint: thumbprint)
+        var fields = [
             ("grant_type", authorityGrantType),
             ("challenge_id", Wire.base64URL(challengeID)),
             ("proof", Wire.base64URL(proofBytes)),
             ("name", name),
             ("kind", appKind)
-        ])
+        ]
+        if recoveryAuthorityKey != nil { fields.append(("recovery", "1")) }
+        let tokenBody = SyncForm.body(fields)
         let token = try await post("/v1/oauth/token", body: tokenBody, token: nil, transport: transport)
         try SyncHTTPStatus.reject(token, expecting: [200])
         let issued = try issued(token.body, accountID: account.accountID, name: name, refresh: nil)
@@ -290,10 +297,11 @@ actor SyncCredentialSession {
         catch { throw Self.http(error) }
     }
 
-    private func authorityProof(account: AccountKeys, serverKey: Data, challengeID: Data, thumbprint: Data) async throws(SyncHTTPError) -> Data {
+    private func authorityProof(authorityKey: Data, accountID: Data, serverKey: Data, challengeID: Data,
+                                thumbprint: Data) async throws(SyncHTTPError) -> Data {
         do {
-            return try sync.authorityProof(authorityKey: account.authorityKey, serverPublicKey: serverKey,
-                                           accountID: account.accountID, challengeID: challengeID, thumbprint: thumbprint,
+            return try sync.authorityProof(authorityKey: authorityKey, serverPublicKey: serverKey,
+                                           accountID: accountID, challengeID: challengeID, thumbprint: thumbprint,
                                            serverAddress: address.bytes)
         } catch {
             throw Self.http(error)

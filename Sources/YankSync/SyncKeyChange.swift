@@ -207,7 +207,7 @@ extension SyncAccountCoordinator {
                     throw SyncAccountError.noActiveAccount
                 }
                 try await releaseSharedLibraries()
-                return try .recoveryKey(presentation(old))
+                return try await .recoveryKey(presentation(old))
             }
             guard await old.state.acquireEngine() else { throw SyncAccountError.busy }
             do {
@@ -541,8 +541,9 @@ extension SyncAccountCoordinator {
         }
         try await releaseSharedLibraries()
         try await successor.state.update { $0.rotationFiles = nil }
+        try await establishRecovery(successor)
         try await old.state.markRetired(.moved(successor: successor.keys.accountID))
-        let result = try presentation(successor)
+        let result = try await presentation(successor)
         try await install(successor, recoveryUnconfirmed: true)
         return .recoveryKey(result)
     }

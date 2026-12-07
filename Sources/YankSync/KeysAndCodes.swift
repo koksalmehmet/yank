@@ -10,6 +10,25 @@ public struct AccountKeys: Sendable {
     public let pushKey: Data
     public let inboxKey: Data
     let xwingSeed: Data
+    /// Data keys of earlier key epochs, newest first. A record is sealed under `dataKey`; a reader that
+    /// tries `dataKeys` in order opens records of every epoch.
+    public let retiredDataKeys: [Data]
+    /// Zero until the key has been rotated.
+    public let epoch: Int
+
+    init(accountID: Data, authorityKey: Data, dataKey: Data, pushKey: Data, inboxKey: Data, xwingSeed: Data,
+         retiredDataKeys: [Data] = [], epoch: Int = 0) {
+        self.accountID = accountID
+        self.authorityKey = authorityKey
+        self.dataKey = dataKey
+        self.pushKey = pushKey
+        self.inboxKey = inboxKey
+        self.xwingSeed = xwingSeed
+        self.retiredDataKeys = retiredDataKeys
+        self.epoch = epoch
+    }
+
+    public var dataKeys: [Data] { [dataKey] + retiredDataKeys }
 
     public var accountHeader: String { Wire.hex(accountID) }
 }
@@ -23,8 +42,21 @@ public extension YankSync {
         try crypto.randomBytes(count: Wire.idSize)
     }
 
+    /// The keys of an account. `seed` is a key chain: one 20-byte seed per epoch, the original first.
+    /// Identity, push and inbox keys stay with the first seed; the authority and data keys follow the last.
     func accountKeys(seed: Data) throws(SyncError) -> AccountKeys {
-        try accountKeys(prk: seedPRK(seed))
+        guard Wire.isKeyChainSize(seed.count) else { throw .invalidLength }
+        let chain = stride(from: 0, to: seed.count, by: Wire.seedSize).map { Data(seed[$0..<$0 + Wire.seedSize]) }
+        let first = try accountKeys(prk: seedPRK(chain[0]))
+        guard chain.count > 1 else { return first }
+        let last = try accountKeys(prk: seedPRK(chain[chain.count - 1]))
+        var retired: [Data] = []
+        for earlier in chain.dropLast().reversed() {
+            retired.append(try accountKeys(prk: seedPRK(earlier)).dataKey)
+        }
+        return AccountKeys(accountID: first.accountID, authorityKey: last.authorityKey, dataKey: last.dataKey,
+                           pushKey: first.pushKey, inboxKey: first.inboxKey, xwingSeed: first.xwingSeed,
+                           retiredDataKeys: retired, epoch: chain.count - 1)
     }
 
     func recoveryKey(seed: Data) throws(SyncError) -> String {

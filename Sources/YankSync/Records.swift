@@ -38,6 +38,18 @@ public extension YankSync {
         return try Self.unpadRecord(padded)
     }
 
+    /// Opens a record sealed under any epoch's data key, newest first. A chain of one key behaves as `dataKey`.
+    func openRecord(_ record: SealedSyncRecord, accountID: Data, dataKeys: [Data], collection: RecordCollection,
+                    recordID: Data) throws(SyncError) -> Data {
+        for dataKey in dataKeys {
+            do {
+                return try openRecord(record, accountID: accountID, dataKey: dataKey, collection: collection,
+                                      recordID: recordID)
+            } catch SyncError.authenticationFailed { continue } catch { throw error }
+        }
+        throw .authenticationFailed
+    }
+
     static func padRecord(_ json: Data) throws(SyncError) -> Data {
         guard let length = UInt32(exactly: json.count) else { throw .invalidLength }
         var bytes = Wire.integer(length) + json
