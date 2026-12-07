@@ -312,11 +312,18 @@ class SyncEngine(
     /** Sets up the first device of a server from its single-use invite link, so nothing is typed. */
     suspend fun createAccountFromInvite(link: SyncInviteLink): String {
         check(vault.loadConfig() == null) { "This device already has an account." }
+        // The headers go out with the request itself, so they are saved first and dropped again if no account results.
         if (link.headers.isNotEmpty()) commitRequestHeaders(link.serverAddress, link.headers)
+        val recoveryKey = try {
+            createAccount(link.serverAddress, link.token)
+        } catch (error: Exception) {
+            if (link.headers.isNotEmpty() && vault.loadConfig() == null) vault.clearRequestHeaders()
+            throw error
+        }
         link.webClientAddress?.let { address ->
             updateWebClientAddress(address)?.let { problem -> Log.w(TAG, "Ignored the web address of the invite: $problem") }
         }
-        return createAccount(link.serverAddress, link.token)
+        return recoveryKey
     }
 
     private suspend fun createAccount(rawAddress: String, enrolToken: String): String = syncMutex.withLock {
