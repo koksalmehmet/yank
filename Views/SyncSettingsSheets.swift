@@ -83,8 +83,6 @@ struct SyncAddDeviceSheet: View {
     let regenerate: () -> Void
     let confirm: () -> Void
 
-    private static let qrSide: CGFloat = 160
-
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             let seconds = remainingSeconds(until: expires, at: context.date)
@@ -107,8 +105,8 @@ struct SyncAddDeviceSheet: View {
             if !expired && !approved {
                 SyncPairingQRCode(text: link)
                     .colorMultiply(.black)
-                    .frame(width: Self.qrSide, height: Self.qrSide)
-                    .background(.white)
+                    .padding(Space.md)
+                    .background(.white, in: RoundedRectangle(cornerRadius: Radius.sm))
                 Text("Scan it with Yank on the other device, or open the link there.")
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
