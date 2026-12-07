@@ -116,6 +116,7 @@ struct SavedListView: View {
         let template = LauncherSnippetTemplate(source)
         var clipboard = ""
         if template.usesClipboard {
+            let visibleClips = PendingDeletePolicy.visibleItems(history.items, pending: history.pendingDeletion)
             guard let text = ClipboardItem.newest(in: visibleClips)?.snippetClipboardText else {
                 announce("The latest clip isn’t available as text.", true)
                 return
