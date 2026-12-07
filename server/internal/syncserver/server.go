@@ -265,6 +265,11 @@ func matchRoute(r *http.Request) route {
 			}
 		}
 	}
+	if rest, found := strings.CutPrefix(r.URL.Path, "/v1/devices/"); found && r.Method == http.MethodPost {
+		if id, approve := strings.CutSuffix(rest, "/approve"); approve && id != "" && !strings.Contains(id, "/") {
+			return route{name: "approve-pending-device", key: recordKey{ID: id}}
+		}
+	}
 	if id, found := strings.CutPrefix(r.URL.Path, "/v1/devices/"); found &&
 		r.Method == http.MethodDelete && id != "" && !strings.Contains(id, "/") {
 		return route{name: "delete-device", key: recordKey{ID: id}}
@@ -453,7 +458,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, route route) {
 	switch route.name {
 	case "freeze-account", "move-account", "copy-files", "push", "put-inbox-key":
 		class = accessAccount
-	case "list-inbox-tokens", "create-inbox-token", "delete-inbox-token", "approve-device", "gate-devices", "delete-device",
+	case "list-inbox-tokens", "create-inbox-token", "delete-inbox-token", "approve-device", "approve-pending-device", "gate-devices", "delete-device",
 		"passkey-register-begin", "passkey-register-finish", "update-passkey-seed", "delete-passkey":
 		class = accessAccountBrowser
 	}
@@ -516,6 +521,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, route route) {
 		s.listDevices(w, caller)
 	case "approve-device":
 		s.approveDevice(w, r, a)
+	case "approve-pending-device":
+		s.approvePending(w, a, route.key.ID)
 	case "gate-devices":
 		s.gateDevices(w, a)
 	case "delete-device":

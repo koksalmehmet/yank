@@ -54,6 +54,7 @@ type accountState struct {
 	InboxKey         []byte           `json:"inboxKey,omitempty"`
 	Gated            bool             `json:"gated,omitempty"`
 	Devices          []approvedDevice `json:"devices,omitempty"`
+	Pending          []pendingDevice  `json:"pending,omitempty"`
 }
 
 type movedError struct{ successor string }
