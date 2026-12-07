@@ -27,12 +27,25 @@ const ACTIONS_WIDTH: i32 = 260;
 const TOAST_TIMEOUT_SECONDS: u32 = 4;
 const PASTE_DELAY_MS: u64 = 80;
 const EMPTY_MESSAGE: &str = "Copy something. It shows up here.";
+/// How many characters of a clip's title the delete toast shows.
+const TOAST_TITLE_CHARS: usize = 40;
 const PAUSED_MESSAGE: &str = "Paused. New copies are not kept.";
+
+/// A clip's title cut to what the delete toast shows.
+fn short_title(title: &str) -> String {
+    let mut shown: String = title.chars().take(TOAST_TITLE_CHARS).collect();
+    if title.chars().count() > TOAST_TITLE_CHARS {
+        shown.push('…');
+    }
+    shown
+}
 
 #[derive(Default)]
 struct PendingClipUndo {
     deadline: Option<i64>,
     toast: Option<adw::Toast>,
+    /// The title of the clip deleted last, which the toast names while it is the only one waiting.
+    last_title: String,
 }
 
 #[derive(Clone)]
@@ -676,7 +689,7 @@ impl PanelWindow {
             return;
         };
         if let Some(clip_id) = Self::clip_id_of(&item) {
-            self.delete_clip_with_undo(clip_id);
+            self.delete_clip_with_undo(clip_id, &item.title);
         } else if let Some(snippet_id) = Self::snippet_id_of(&item) {
             self.delete_snippet(snippet_id);
         }
@@ -709,11 +722,12 @@ impl PanelWindow {
         }
     }
 
-    fn delete_clip_with_undo(&self, clip_id: &str) {
+    fn delete_clip_with_undo(&self, clip_id: &str, title: &str) {
         let result = self.ctx.storage.borrow().mark_clip_deleted(clip_id);
         match result {
             Ok(changed) => {
                 if changed {
+                    self.pending_undo.borrow_mut().last_title = short_title(title);
                     self.ctx.schedule_clip_deletions();
                     self.refresh_undo_toast();
                 }
@@ -746,7 +760,11 @@ impl PanelWindow {
             return;
         }
 
-        let title = if count == 1 { "Clip deleted".to_string() } else { format!("{count} clips deleted") };
+        let title = if count == 1 {
+            format!("Deleted “{}”", self.pending_undo.borrow().last_title)
+        } else {
+            format!("{count} clips deleted")
+        };
         if let Some(toast) = existing {
             toast.set_title(&title);
             return;

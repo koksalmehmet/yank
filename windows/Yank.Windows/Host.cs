@@ -85,6 +85,8 @@ internal sealed partial class Host
     private TimeSpan? _awakeFor;
     private Action? _undo;
     private UndoScope _undoScope;
+    private const int ToastTitleChars = 40;
+    private string _lastDeletedTitle = "";
     private readonly List<ClipRecord> _pendingDeletedClips = [];
     private readonly List<SnippetRecord> _pendingDeletedSnippets = [];
     private IReadOnlyList<IndexedApp> _apps = [];
@@ -748,6 +750,7 @@ internal sealed partial class Host
             clip.ApplyTombstone(now);
             Database.SaveLocalClip(clip, ActiveScope);
             _pendingDeletedClips.Add(snapshot);
+            _lastDeletedTitle = ShortTitle(entry.Title);
             ArmPendingDeletionUndo();
         }
         else if (entry.Kind == EntryKind.Snippet)
@@ -761,11 +764,15 @@ internal sealed partial class Host
             var snapshot = snippet.Clone();
             Database.DeleteSnippet(snippet.Id, now, ActiveScope);
             _pendingDeletedSnippets.Add(snapshot);
+            _lastDeletedTitle = ShortTitle(entry.Title);
             ArmPendingDeletionUndo();
         }
 
         AfterLocalChange();
     }
+
+    private static string ShortTitle(string title) =>
+        title.Length > ToastTitleChars ? title[..ToastTitleChars] + "…" : title;
 
     private void ArmPendingDeletionUndo()
     {
@@ -776,8 +783,8 @@ internal sealed partial class Host
         }
 
         var undoLabel = count == 1
-            ? "Deleted · Ctrl+Z"
-            : $"{count.ToString(CultureInfo.InvariantCulture)} deleted · Ctrl+Z";
+            ? $"Deleted “{_lastDeletedTitle}”"
+            : $"{count.ToString(CultureInfo.InvariantCulture)} deleted";
         var scope = _pendingDeletedClips.Count > 0 ? UndoScope.Clip : UndoScope.Snippet;
         ArmUndo(undoLabel, scope, RestorePendingDeletions);
     }
