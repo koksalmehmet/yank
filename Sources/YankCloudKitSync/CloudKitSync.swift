@@ -166,6 +166,10 @@ public final class CloudKitSyncService {
     // Encryption rollout. `rolloutDeviceID` stays nil until the app opts in, which keeps the
     // service dual-writing and silent about devices (the safe default for SwiftPM users).
     var rolloutDeviceID: String?
+    /// How this install describes itself in its device record; nil keeps it out of the Devices list.
+    var deviceDescription: SyncAppleDeviceDescription?
+    /// The devices that sync through this Apple Account, as of the last read of the devices zone.
+    public internal(set) var appleDevices: [SyncAppleDevice] = []
     weak var encryptionStatusReporter: (any SyncEncryptionStatusReporting)?
     var lastRolloutEvaluation: Date?
     var rolloutReevaluationRequested = false
