@@ -116,8 +116,8 @@ export interface X25519KeyPair {
   readonly publicKeyBytes: Uint8Array<ArrayBuffer>;
 }
 
-export async function x25519GenerateKeyPair(): Promise<X25519KeyPair> {
-  const generated = (await crypto.subtle.generateKey({ name: 'X25519' }, true, ['deriveBits'])) as CryptoKeyPair;
+export async function x25519GenerateKeyPair(extractable = true): Promise<X25519KeyPair> {
+  const generated = (await crypto.subtle.generateKey({ name: 'X25519' }, extractable, ['deriveBits'])) as CryptoKeyPair;
   const rawPublic = new Uint8Array(await crypto.subtle.exportKey('raw', generated.publicKey));
   return {
     privateKey: generated.privateKey,

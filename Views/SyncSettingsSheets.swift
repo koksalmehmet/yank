@@ -387,7 +387,7 @@ struct SyncSeparateRecoveryKeySheet: View {
 
     var body: some View {
         SyncSheet(title: Self.title) {
-            Text("Yank makes a recovery key that is separate from your account key. Your devices keep working.")
+            Text("The new key replaces your old one for recovery.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {

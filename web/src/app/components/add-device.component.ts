@@ -12,6 +12,7 @@ import {
   openHellos,
   wipePairingHost,
 } from '../crypto/pairing-host';
+import { deviceMac } from '../crypto/key-rotation';
 import { QrCode, encodeQr } from '../qr/qr-code';
 import { AuthService } from '../services/auth.service';
 import { ClipboardService } from '../services/clipboard.service';
@@ -210,13 +211,24 @@ export class AddDeviceComponent implements OnInit, OnDestroy {
     }
     this.phase.set('sending');
     try {
+      const kind = guest.platform === 'web' ? 'browser' : 'app';
+      const mac = await deviceMac(
+        session.keys.dataKey,
+        session.keys.accountId,
+        guest.thumbprint,
+        guest.wrapKey,
+        guest.name,
+        kind
+      );
       await this.api.approveDevice(headers, {
         thumbprint: guest.thumbprint,
         name: guest.name,
-        kind: guest.platform === 'web' ? 'browser' : 'app',
+        kind,
         requestHash: guest.requestHash,
+        wrapKey: guest.wrapKey,
+        mac,
       });
-      const response = await makeSeedResponse(host, guest, session.keys.seed, nowSeconds());
+      const response = await makeSeedResponse(host, guest, session.keys.chain, nowSeconds());
       await this.api.postPairingResponse(headers.serverOrigin, host.pairingIdHex, response);
       await this.waitForSignIn(headers, host, guest, controller.signal);
     } catch (err) {
@@ -331,7 +343,7 @@ export class AddDeviceComponent implements OnInit, OnDestroy {
       if (nowSeconds() >= host.expires) {
         throw new Error(`${guest.name} did not finish signing in.`);
       }
-      const devices = await this.api.listDevices(headers);
+      const { devices } = await this.api.listDevices(headers);
       if (devices.some((device) => device.requestHash === hash && device.lastUsedAt > 0)) {
         this.added.emit(guest.name);
         this.closed.emit();

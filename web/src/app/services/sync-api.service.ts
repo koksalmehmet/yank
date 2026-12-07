@@ -7,7 +7,10 @@ import type { StoredGrant } from '../crypto/device-store';
 import {
   ChangePage,
   CreatedInboxToken,
+  AccountRotation,
   DeviceEntry,
+  DeviceList,
+  DeviceWrap,
   InboxListItem,
   InboxPage,
   InboxToken,
@@ -42,6 +45,9 @@ export interface DeviceApproval {
   readonly name: string;
   readonly kind: 'app' | 'browser';
   readonly requestHash: Uint8Array;
+  readonly wrapKey: Uint8Array;
+  /** Vouches for `wrapKey` under the account's data key. */
+  readonly mac: Uint8Array;
 }
 
 export interface DetachedAccountAuth {
@@ -340,6 +346,8 @@ export class SyncApiService {
           name: device.name,
           kind: device.kind,
           requestHash: base64UrlEncode(device.requestHash),
+          wrapKey: base64UrlEncode(device.wrapKey),
+          mac: base64UrlEncode(device.mac),
         }),
       },
       'use'
@@ -349,17 +357,47 @@ export class SyncApiService {
     }
   }
 
-  async listDevices(auth: AccountAuth): Promise<readonly DeviceEntry[]> {
+  async listDevices(auth: AccountAuth): Promise<DeviceList> {
     const page = await this.accountJson<unknown>(auth, 'GET', '/v1/devices');
     return parseDeviceList(page);
   }
 
-  async removeDevice(auth: AccountAuth, deviceId: string, mode: GrantUse = 'use'): Promise<void> {
-    if (deviceId.length === 0) {
-      throw new Error('Invalid device id');
+  /** Stores this device's wrap key with the mac that vouches for it. */
+  async setWrapKey(auth: AccountAuth, wrapKey: Uint8Array, mac: Uint8Array): Promise<void> {
+    await this.accountSend(auth, 'POST', '/v1/devices/wrap-key', {
+      wrapKey: base64UrlEncode(wrapKey),
+      mac: base64UrlEncode(mac),
+    });
+  }
+
+  /** The wrap of a newer key that another device made for this one, or null when none waits. */
+  async fetchWrap(auth: AccountAuth): Promise<DeviceWrap | null> {
+    const response = await this.accountFetch(auth, 'GET', '/v1/devices/self/wrap', {}, 'use');
+    if (response.status === 404) {
+      return null;
     }
-    const response = await this.accountFetch(auth, 'DELETE', `/v1/devices/${encodeURIComponent(deviceId)}`, {}, mode);
-    if (!response.ok && response.status !== 404) {
+    if (!response.ok) {
+      await this.fail(response, auth);
+    }
+    return parseDeviceWrap(await response.json());
+  }
+
+  async acknowledgeWrap(auth: AccountAuth): Promise<void> {
+    await this.accountSend(auth, 'DELETE', '/v1/devices/self/wrap');
+  }
+
+  /** Switches the account to its next key and ends the removed and dropped devices. */
+  async rotateAccount(auth: AccountAuth, rotation: AccountRotation): Promise<void> {
+    await this.accountSend(auth, 'POST', '/v1/account/rotate', rotation);
+  }
+
+  private async accountSend(auth: AccountAuth, method: string, path: string, body?: unknown): Promise<void> {
+    const init: RequestInit =
+      body === undefined
+        ? {}
+        : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+    const response = await this.accountFetch(auth, method, path, init, 'use');
+    if (!response.ok) {
       await this.fail(response, auth);
     }
   }
@@ -728,7 +766,7 @@ function headersFrom(init: HeadersInit | undefined): Record<string, string> {
   return headers;
 }
 
-function parseDeviceList(value: unknown): DeviceEntry[] {
+function parseDeviceList(value: unknown): DeviceList {
   if (!isRecord(value) || !Array.isArray(value['devices'])) {
     throw new Error('Invalid device list');
   }
@@ -739,7 +777,42 @@ function parseDeviceList(value: unknown): DeviceEntry[] {
       devices.push(device);
     }
   }
-  return devices;
+  const epoch = value['epoch'];
+  const recoverySetAt = value['recoverySetAt'];
+  return {
+    epoch: typeof epoch === 'number' && Number.isInteger(epoch) && epoch >= 0 ? epoch : 0,
+    recovery: value['recovery'] === true,
+    recoverySetAt: isUnixTime(recoverySetAt) && recoverySetAt > 0 ? recoverySetAt : null,
+    devices,
+  };
+}
+
+function parseDeviceWrap(value: unknown): DeviceWrap {
+  if (!isRecord(value) || typeof value['epoch'] !== 'number' || typeof value['wrapped'] !== 'string') {
+    throw new ApiError(200, 'bad-response');
+  }
+  const sender = value['sender'];
+  if (
+    !isRecord(sender) ||
+    typeof sender['thumbprint'] !== 'string' ||
+    typeof sender['wrapKey'] !== 'string' ||
+    !isStringArray(sender['macs']) ||
+    typeof sender['name'] !== 'string' ||
+    (sender['kind'] !== 'app' && sender['kind'] !== 'browser')
+  ) {
+    throw new ApiError(200, 'bad-response');
+  }
+  return {
+    epoch: value['epoch'],
+    wrapped: value['wrapped'],
+    sender: {
+      thumbprint: sender['thumbprint'],
+      wrapKey: sender['wrapKey'],
+      macs: sender['macs'],
+      name: sender['name'],
+      kind: sender['kind'],
+    },
+  };
 }
 
 function parseDeviceEntry(value: unknown): DeviceEntry | null {
@@ -751,15 +824,28 @@ function parseDeviceEntry(value: unknown): DeviceEntry | null {
   const kind = value['kind'];
   const createdAt = value['createdAt'];
   const lastUsedAt = value['lastUsedAt'];
+  const lastSeenAt = value['lastSeenAt'];
   const current = value['current'];
   if (typeof id !== 'string' || id.length === 0 || typeof name !== 'string' || name.length === 0) {
     return null;
   }
-  if (typeof kind !== 'string' || !isUnixTime(createdAt) || !isUnixTime(lastUsedAt) || typeof current !== 'boolean') {
+  if (typeof kind !== 'string' || !isUnixTime(createdAt) || !isUnixTime(lastUsedAt) || !isUnixTime(lastSeenAt) || typeof current !== 'boolean') {
     return null;
   }
-  const requestHash = value['requestHash'];
-  return { id, name, kind, createdAt, lastUsedAt, current, requestHash: typeof requestHash === 'string' ? requestHash : null };
+  return {
+    id,
+    name,
+    kind,
+    createdAt,
+    lastUsedAt,
+    lastSeenAt,
+    current,
+    requestHash: optionalString(value['requestHash']),
+    thumbprint: optionalString(value['thumbprint']),
+    wrapKey: optionalString(value['wrapKey']),
+    mac: optionalString(value['mac']),
+    wrapPending: value['wrapPending'] === true,
+  };
 }
 
 function parsePasskeyFinish(value: unknown): PasskeyLoginFinishResponse {
@@ -825,6 +911,14 @@ function parsePasskeyFinish(value: unknown): PasskeyLoginFinishResponse {
 
 function isHexId(value: unknown): value is string {
   return typeof value === 'string' && /^[0-9a-f]{32}$/.test(value);
+}
+
+function isStringArray(value: unknown): value is readonly string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string');
+}
+
+function optionalString(value: unknown): string | null {
+  return typeof value === 'string' && value.length > 0 ? value : null;
 }
 
 function isUnixTime(value: unknown): value is number {
