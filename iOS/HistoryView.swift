@@ -46,7 +46,7 @@ struct HistoryView: View {
     @State private var showSettings = false
     @State private var syncSettingsRequest = 0
 
-    @State private var editor: LauncherLibraryDraft?
+    @State private var editor: SavedDraft?
     @State private var highlightedID: UUID?
     @State private var shareLinkTask: Task<Void, Never>?
 
@@ -186,7 +186,7 @@ struct HistoryView: View {
         .onChange(of: libraryRequest) { _, request in
             guard request != 0, syncRuntime != nil else { return }
             tab = .saved
-            editor = libraryMakesSnippet ? LauncherLibraryDraft(kind: .snippet) : nil
+            editor = libraryMakesSnippet ? SavedDraft() : nil
         }
         .sheet(item: $editor) { draft in
             if let library = syncRuntime?.library {
@@ -466,7 +466,7 @@ struct HistoryView: View {
                 showCapsule("Clip unavailable", symbol: "exclamationmark.triangle", isError: true)
                 return
             }
-            editor = LauncherLibraryDraft(kind: .snippet, content: text)
+            editor = SavedDraft(content: text)
         }
     }
 

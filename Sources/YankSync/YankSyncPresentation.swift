@@ -26,6 +26,8 @@ public enum YankSyncPresentation {
 
     public static let removed = "This Mac is no longer in the account."
     public static let removedDetail = "Your clips are still on this Mac."
+    /// A server that asks for approval keeps a new device out until a signed-in device allows it.
+    public static let deviceNotApproved = "This device is waiting for approval. Approve it on one of your other devices, then try again."
 
     public static func status(_ state: SyncEngineStatus, lastSynced: Date?, now: Date,
                               locale: Locale = .current) -> Status {

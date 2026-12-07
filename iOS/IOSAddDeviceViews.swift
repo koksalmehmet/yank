@@ -17,13 +17,25 @@ private enum IOSServerAccess {
     }
 }
 
+/// What the Add device screen did once it closed.
+enum IOSAddDeviceResult {
+    case deviceAdded
+    case accountCreated
+}
+
 /// Add device: scan the code (or paste the link) from the device that is already signed in.
 struct IOSAddDeviceView: View {
     let runtime: IOSAppRuntime
     let settings: IOSSettings
     let close: () -> Void
-    let joined: () -> Void
+    let finished: (IOSAddDeviceResult) -> Void
 
+    private enum Step {
+        case scanning
+        case waiting(result: IOSAddDeviceResult)
+    }
+
+    @State private var step = Step.scanning
     @State private var notice: String?
     @State private var attempt = 0
     @State private var joining: Task<Void, Never>?
@@ -31,10 +43,12 @@ struct IOSAddDeviceView: View {
 
     private var server: ServerSyncController? { runtime.serverSync }
 
+    private var isActive: Bool { server.map(IOSServerAccess.isActive) ?? false }
+
     var body: some View {
         Group {
-            if let confirmation = server?.pairingConfirmation {
-                IOSAddDeviceConfirm(code: confirmation.text, close: cancel)
+            if case .waiting(let result) = step {
+                IOSAddDeviceConfirm(state: confirmation(for: result), close: cancel)
             } else if let cameraAvailable {
                 IOSPairingScanner(
                     preview: !cameraAvailable,
@@ -57,13 +71,34 @@ struct IOSAddDeviceView: View {
             if !available { notice = IOSPairingCamera.unavailableMessage }
             cameraAvailable = available
         }
+        .onChange(of: isActive) { _, active in
+            if active, case .waiting(let result) = step { complete(result) }
+        }
+        .onChange(of: server?.setupIssue) { _, issue in
+            if let issue { fail(issue.message) }
+        }
+        .onChange(of: server?.actionError) { _, message in
+            if let message { fail(message) }
+        }
     }
 
-    private func join(_ address: SyncServerAddress, _ code: String) {
+    private func confirmation(for result: IOSAddDeviceResult) -> IOSAddDeviceConfirm.State {
+        if result == .accountCreated { return .settingUp }
+        if let check = server?.pairingCheck { return .check(check.display) }
+        if let typed = server?.pairingConfirmation { return .typed(typed.text) }
+        return .waiting
+    }
+
+    private func join(_ link: IOSScannedLink) {
         guard joining == nil else { return }
         guard let server else {
             fail("Sync storage is unavailable. Try again.")
             return
+        }
+        server.clearActionError()
+        switch link {
+        case .pairing: step = .waiting(result: .deviceAdded)
+        case .invite: step = .waiting(result: .accountCreated)
         }
         joining = Task {
             defer { joining = nil }
@@ -71,21 +106,36 @@ struct IOSAddDeviceView: View {
                 if !Task.isCancelled { fail(server.actionError ?? "Yank couldn’t switch to your server. Try again.") }
                 return
             }
-            await server.joinWithCode(address: address.text, code: code)
-            guard !Task.isCancelled else { return }
-            if IOSServerAccess.isActive(server) {
-                IOSMotion.successFeedback(enabled: settings.hapticsEnabled)
-                joined()
-            } else {
-                fail(server.setupIssue?.message ?? server.actionError ?? "Yank couldn’t add this device. Try again.")
+            switch link {
+            case .pairing(let address, let code):
+                await server.joinWithCode(address: address.text, code: code)
+            case .invite(let invite):
+                if !invite.headers.isEmpty { _ = await server.saveRequestHeaders(invite.headers, for: invite.address) }
+                await server.createAccount(address: invite.address.text, enrollmentToken: invite.token)
+            }
+            guard !Task.isCancelled, case .waiting(let result) = step else { return }
+            if isActive {
+                complete(result)
+            } else if let message = server.setupIssue?.message ?? server.actionError {
+                fail(message)
             }
         }
     }
 
+    private func complete(_ result: IOSAddDeviceResult) {
+        guard case .waiting = step else { return }
+        step = .scanning
+        IOSMotion.successFeedback(enabled: settings.hapticsEnabled)
+        finished(result)
+    }
+
     private func fail(_ message: String) {
+        guard case .waiting = step else { return }
         IOSMotion.warningFeedback(enabled: settings.hapticsEnabled)
+        step = .scanning
         notice = message
         attempt &+= 1
+        Task { await server?.cancelPairing() }
     }
 
     private func cancel() {
@@ -95,31 +145,33 @@ struct IOSAddDeviceView: View {
     }
 }
 
-/// Shown while the other device approves: the code to compare or type there.
+/// Shown while the other device approves: the number or code to compare there.
 private struct IOSAddDeviceConfirm: View {
-    let code: String
+    enum State {
+        case waiting
+        case check(String)
+        case typed(String)
+        case settingUp
+    }
+
+    let state: State
     let close: () -> Void
 
     @ScaledMetric(relativeTo: .title) private var codeSize = 28.0
+    @ScaledMetric(relativeTo: .largeTitle) private var checkSize = 48.0
 
     var body: some View {
         VStack(spacing: 0) {
             IOSAddDeviceHeader(close: close)
             Spacer()
             VStack(spacing: Space.md) {
-                Text("Confirm on your other device")
-                    .font(.yank(.title3, weight: .semibold))
-                Text("Type this code there.")
-                    .font(.yank(.body))
-                    .foregroundStyle(.secondary)
-                ViewThatFits(in: .horizontal) {
-                    SyncCodeText(label: "Confirmation", code: code, groupsPerLine: 4,
-                                 pointSize: codeSize, lineHeight: codeSize + Space.sm)
-                        .fixedSize(horizontal: true, vertical: false)
-                    SyncCodeText(label: "Confirmation", code: code, groupsPerLine: 1,
-                                 pointSize: codeSize, lineHeight: codeSize + Space.sm)
+                if case .settingUp = state {
+                    ProgressView()
+                } else {
+                    Text("Confirm on your other device")
+                        .font(.yank(.title3, weight: .semibold))
+                    detail
                 }
-                .padding(.top, Space.xl)
             }
             .multilineTextAlignment(.center)
             .padding(.horizontal, Space.xl)
@@ -128,6 +180,33 @@ private struct IOSAddDeviceConfirm: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(.systemBackground).ignoresSafeArea())
+    }
+
+    @ViewBuilder private var detail: some View {
+        switch state {
+        case .waiting, .settingUp:
+            ProgressView().padding(.top, Space.xl)
+        case .check(let digits):
+            Text("It shows the same number.")
+                .font(.yank(.body))
+                .foregroundStyle(.secondary)
+            Text(digits)
+                .font(.system(size: checkSize, weight: .semibold).monospacedDigit())
+                .padding(.top, Space.xl)
+                .accessibilityLabel(digits.map(String.init).joined(separator: " "))
+        case .typed(let code):
+            Text("Type this code there.")
+                .font(.yank(.body))
+                .foregroundStyle(.secondary)
+            ViewThatFits(in: .horizontal) {
+                SyncCodeText(label: "Confirmation", code: code, groupsPerLine: 4,
+                             pointSize: codeSize, lineHeight: codeSize + Space.sm)
+                    .fixedSize(horizontal: true, vertical: false)
+                SyncCodeText(label: "Confirmation", code: code, groupsPerLine: 1,
+                             pointSize: codeSize, lineHeight: codeSize + Space.sm)
+            }
+            .padding(.top, Space.xl)
+        }
     }
 }
 
@@ -242,6 +321,7 @@ struct IOSRecoveryKeyView: View {
         }
         focusedField = nil
         errorMessage = nil
+        server.clearActionError()
         let address = serverText
         let recoveryKey = key
         restoring = Task {

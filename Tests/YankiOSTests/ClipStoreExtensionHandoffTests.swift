@@ -796,7 +796,6 @@ struct ClipStoreExtensionHandoffTests {
     @Test func foregroundHistoryLimitDefersEvictedBlobDeletionUntilDurability() async throws {
         let fixture = try makeFixture()
         defer { fixture.cleanUp() }
-        fixture.context.defaults.set(1, forKey: SettingsKeys.historyLimit)
         let oldFilename = UUID().uuidString + "." + SyncBlobKind.text.allowedExtension
         let oldBlobURL = fixture.context.blobsURL.appendingPathComponent(oldFilename)
         try FileManager.default.createDirectory(
@@ -813,6 +812,7 @@ struct ClipStoreExtensionHandoffTests {
         )
         try writeHistory([oldItem], in: fixture)
         let store = ClipStore(context: fixture.context)
+        store.clipCeiling = 1
         try FileManager.default.removeItem(at: fixture.context.historyURL)
         try FileManager.default.createDirectory(
             at: fixture.context.historyURL,

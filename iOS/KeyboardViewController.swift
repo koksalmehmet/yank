@@ -468,7 +468,7 @@ final class KeyboardViewController: UIInputViewController {
                 presentStatusCard(.storageError)
                 return 0
             }
-            rows = SavedEntry.entries(library: library, clips: listableItems).compactMap { savedRow(for: $0) }
+            rows = (library?.savedItems ?? []).map { savedRow(for: $0) }
             guard !rows.isEmpty else {
                 presentStatusCard(.noSaved)
                 return 0
@@ -581,38 +581,35 @@ final class KeyboardViewController: UIInputViewController {
         return row
     }
 
-    private func savedRow(for entry: SavedEntry) -> KeyboardRow? {
-        switch entry.source {
-        case .clip:
-            return listableItems.first { $0.id == entry.id }.map { clipRow(for: $0) }
-        case .snippet:
-            guard let snippet = library?.snippets.first(where: { $0.id == entry.id }) else { return nil }
+    private func savedRow(for item: SavedItem) -> KeyboardRow {
+        switch item.kind {
+        case .text:
             let row = KeyboardRow(
-                title: snippet.name,
-                isCode: ClipKind.classify(text: snippet.text).isCode,
-                meta: snippet.keyword,
+                title: item.name,
+                isCode: ClipKind.classify(text: item.content).isCode,
+                meta: item.keyword,
                 isDimmed: false
             )
-            row.accessibilityLabel = [snippet.name, snippet.keyword].compactMap { $0 }.joined(separator: ", ")
-            row.accessibilityHint = "Inserts this snippet"
+            row.accessibilityLabel = [item.name, item.keyword].compactMap { $0 }.joined(separator: ", ")
+            row.accessibilityHint = "Inserts this saved text"
             row.addAction(UIAction { [weak self, weak row] _ in
-                self?.insert(snippet, flashing: row)
+                self?.insert(item.content, flashing: row)
             }, for: .touchUpInside)
             return row
-        case .quicklink:
-            guard let link = library?.quicklinks.first(where: { $0.id == entry.id }) else { return nil }
-            let row = KeyboardRow(title: link.name, isCode: false, meta: nil, isDimmed: false)
-            row.accessibilityHint = link.takesQuery ? "Needs a search term. Opens Yank." : "Inserts this link"
+        case .link:
+            let row = KeyboardRow(title: item.name, isCode: false, meta: item.keyword, isDimmed: false)
+            row.accessibilityLabel = [item.name, item.keyword].compactMap { $0 }.joined(separator: ", ")
+            row.accessibilityHint = item.takesQuery ? "Needs a search term. Opens Yank." : "Inserts this link"
             row.addAction(UIAction { [weak self, weak row] _ in
                 guard let self else { return }
                 if self.checkAppLocked() {
                     self.render()
                     return
                 }
-                if link.takesQuery {
+                if item.takesQuery {
                     self.showOpenNotice("Add a search term in Yank to use this link.")
                 } else {
-                    self.textDocumentProxy.insertText(link.address)
+                    self.textDocumentProxy.insertText(item.content)
                     row?.flashInserted()
                 }
             }, for: .touchUpInside)
@@ -620,12 +617,12 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
-    private func insert(_ snippet: LauncherSnippet, flashing row: KeyboardRow?) {
+    private func insert(_ body: String, flashing row: KeyboardRow?) {
         if checkAppLocked() {
             render()
             return
         }
-        let template = LauncherSnippetTemplate(snippet.text)
+        let template = LauncherSnippetTemplate(body)
         let clipboard: String
         if template.usesClipboard {
             guard let text = latestInsertableText else {

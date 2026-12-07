@@ -234,10 +234,13 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
 
     private var blobStore: IOSClipBlobStore
 
-    /// Zero means unlimited history or no age expiry.
+    /// Zero means no age expiry.
     private var prefs: UserDefaults? { appGroupContext?.defaults }
-    private var historyLimit: Int { prefs?.integer(forKey: SettingsKeys.historyLimit) ?? 0 }
-    private var retentionMinutes: Int { prefs.map(SettingsDefaults.storedRetentionMinutes(in:)) ?? 0 }
+    /// The most unsaved clips the history holds. Tests lower it to reach the cap.
+    var clipCeiling = KeepFor.clipCeiling
+    private var retentionMinutes: Int {
+        prefs.map { KeepFor.migrated(fromMinutes: SettingsDefaults.storedRetentionMinutes(in: $0)).minutes } ?? 0
+    }
     private var syncRoute: SyncRoute { IOSSettings.storedSyncRoute(in: prefs) }
 
     /// Wait for synced settings before expiring clips because a stale local window could delete them on every device.
@@ -1068,7 +1071,7 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
         let result = ClipboardRetention.enforce(
             items: items,
             tombstones: tombstones,
-            historyLimit: historyLimit,
+            historyLimit: clipCeiling,
             retentionMinutes: effectiveRetentionMinutes,
             now: Date(),
             agesOutUnpushedTombstones: isSyncOff
@@ -1202,7 +1205,7 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
         let result = SyncReconcile.apply(
             canonical: canonical,
             replacing: items,
-            historyLimit: historyLimit,
+            historyLimit: clipCeiling,
             retentionMinutes: effectiveRetentionMinutes,
             now: Date()
         )
@@ -1210,7 +1213,7 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
         guard changed else { return ReconcileOutcome(changed: false, expiredVisibleCount: 0) }
         if result.cappedVisibleCount > 0 {
             clipStoreLog.info(
-                "Reconcile cap dropped \(result.cappedVisibleCount) clip(s); local limit is \(self.historyLimit)."
+                "Reconcile cap dropped \(result.cappedVisibleCount) clip(s); local limit is \(self.clipCeiling)."
             )
         }
         if result.expiredVisibleCount > 0 {
@@ -1320,8 +1323,8 @@ final class ClipStore: SyncableStore, SyncEncryptionStatusReporting, SyncIssueRe
     }
 
     private func historyLimitCapResult() -> ClipboardRetention.CapResult? {
-        guard historyLimit > 0, items.count > historyLimit else { return nil }
-        let result = ClipboardRetention.cap(items, limit: historyLimit)
+        guard clipCeiling > 0, items.count > clipCeiling else { return nil }
+        let result = ClipboardRetention.cap(items, limit: clipCeiling)
         return result.items == items ? nil : result
     }
 

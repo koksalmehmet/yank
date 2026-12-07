@@ -942,11 +942,22 @@ struct IOSSyncSettingsPage: View {
         }
     }
 
-    private func applyScannedCode(address scannedAddress: SyncServerAddress, code: String) {
-        address = scannedAddress.text
+    private func applyScannedCode(_ link: IOSScannedLink) {
+        switch link {
+        case .pairing(let scannedAddress, let code):
+            address = scannedAddress.text
+            credential = code
+            clearIssue(for: .pairingCode)
+        case .invite(let invite):
+            selectWay(.newAccount)
+            address = invite.address.text
+            credential = invite.token
+            clearIssue(for: .token)
+            if !invite.headers.isEmpty {
+                Task { _ = await server?.saveRequestHeaders(invite.headers, for: invite.address) }
+            }
+        }
         persistAddressDraft()
-        credential = code
-        clearIssue(for: .pairingCode)
         dialog.scanning = false
         IOSMotion.lightImpact(enabled: settings.hapticsEnabled)
     }

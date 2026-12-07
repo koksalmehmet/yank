@@ -858,7 +858,7 @@ extension ServerSyncController {
                 return
             } catch { throw error }
             try await self.advanceIncomingPairing(progress, coordinator: coordinator)
-            if self.pairingConfirmation != nil && !self.pairingWithoutResponse {
+            if !self.pairingWithoutResponse, await self.isWaitingForHost(coordinator) {
                 self.startPairingPoll(coordinator, incoming: true)
             }
         }
@@ -904,6 +904,12 @@ extension ServerSyncController {
         }
     }
 
+    /// Whether this device has asked to join and the other device has not finished approving it yet.
+    private func isWaitingForHost(_ coordinator: SyncAccountCoordinator) async -> Bool {
+        if pairingConfirmation != nil || pairingCheck != nil { return true }
+        return await coordinator.incomingPairing != nil
+    }
+
     private func connect(address value: String, field: ServerSyncSetupIssue.Field,
                          operation: @escaping @MainActor (SyncAccountCoordinator, SyncServerAddress) async throws -> Void) async {
         await runAction(returning: ()) { [self] in
@@ -932,7 +938,7 @@ extension ServerSyncController {
                 guard !Task.isCancelled else { return }
                 try await operation(coordinator, address)
                 guard !stopped, !Task.isCancelled else { return }
-                if field == .pairingCode, pairingConfirmation != nil {
+                if field == .pairingCode, await isWaitingForHost(coordinator) {
                     serverAddress = address.text
                     return
                 }
@@ -984,6 +990,8 @@ extension ServerSyncController {
             setupIssue = .init(field: field, message: "That pairing code has a mistyped character.")
         case .pairingExpired, .pairingAlreadyUsed, .pairingAbandoned:
             setupIssue = .init(field: .pairingCode, message: "That pairing code has expired. Ask for a new code.")
+        case .http(.deviceNotApproved), .engine(.http(.deviceNotApproved)):
+            actionError = YankSyncPresentation.deviceNotApproved
         case .accountOperationPending:
             actionError = "Finish the pending server sync setup before starting another."
         case .cancelled, .http(.cancelled):
