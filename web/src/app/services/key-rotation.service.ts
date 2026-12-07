@@ -14,7 +14,7 @@ import {
 import { x25519PublicFromPrivate } from '../crypto/primitives';
 import { AccountKeys, MAX_KEY_CHAIN_LENGTH, SEED_SIZE, deriveAccountKeys } from '../crypto/protocol';
 import { DeviceEntry, DeviceList, DeviceWrapSender, RotationWrap } from '../models/sync.models';
-import { ActiveSession, AuthService } from './auth.service';
+import { ActiveSession, AuthService, PASSKEY_RETRY_MESSAGE } from './auth.service';
 import { GrantService } from './grant.service';
 import { KeyChainCollector } from './key-chain-collector.service';
 import { AccountAuth, SyncApiService } from './sync-api.service';
@@ -147,18 +147,21 @@ export class KeyRotationService {
     return { pair, list: await this.api.listDevices(headers) };
   }
 
-  /** Takes the wrap of the next key epoch that another device made for this browser. */
+  /** Takes the wrap of a newer key that another device made for this browser, and stores it under the passkey. */
   private async collectWrap(signed: Signed): Promise<void> {
     const { headers, session } = signed;
-    const chain = await this.collector.collect(headers, session.keys);
-    if (!chain) {
+    const collected = await this.collector.collect(headers, session.keys);
+    if (collected.kind === 'none') {
       return;
     }
-    const passkeyUpdated = await this.auth.adoptKeyChain(chain);
-    await this.api.acknowledgeWrap(headers);
+    const passkeyUpdated =
+      collected.kind === 'new' ? await this.auth.adoptKeyChain(collected.chain) : await this.auth.storeChainInPasskey();
     if (!passkeyUpdated) {
-      console.warn('The passkey was not updated, so it still holds the old account key.');
+      // The wrap stays, so the next passkey sign-in collects it again.
+      await this.auth.signOut(false, false, true, true, PASSKEY_RETRY_MESSAGE);
+      return;
     }
+    await this.api.acknowledgeWrap(headers);
   }
 
   private async sendRotation(
