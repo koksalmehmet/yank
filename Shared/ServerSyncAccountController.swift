@@ -66,6 +66,8 @@ final class ServerSyncController {
     private(set) var actionError: String?
     private(set) var pairingOffer: SyncPairingCodePresentation?
     private(set) var pairingConfirmation: SyncPairingConfirmationPresentation?
+    /// Pairing 2: the six digits the host also shows.
+    private(set) var pairingCheck: SyncPairingCheck?
     private(set) var pairingMismatch = false
     private(set) var pairingApproved = false
     private(set) var recoveryKey: SyncRecoveryPresentation?
@@ -1103,6 +1105,7 @@ extension ServerSyncController {
         pairingWithoutResponse = false
         pairingOffer = nil
         pairingConfirmation = nil
+        pairingCheck = nil
         pairingMismatch = false
         pairingApproved = false
     }
@@ -1113,6 +1116,8 @@ extension ServerSyncController {
         switch progress {
         case .confirmation(let confirmation):
             pairingConfirmation = confirmation
+        case .check(let check):
+            pairingCheck = check
         case .waitingForResponse:
             break
         case .paired:
