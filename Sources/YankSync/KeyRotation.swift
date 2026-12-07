@@ -64,22 +64,24 @@ extension YankSync {
                                                            Data(name.utf8), Data(kind.rawValue.utf8)))
     }
 
-    /// The new key of epoch `epoch`, sealed to one device by the device that rotated.
-    func sealKeyWrap(key: Data, epoch: Int, accountID: Data, recipient: Data, sender: DeviceWrapKeys)
+    /// The whole key chain of epoch `epoch` (one key per epoch, so `epoch + 1` keys), sealed to one device by the
+    /// device that rotated. Any wrap brings a device fully up to date, however many rotations it missed.
+    func sealKeyWrap(chain: Data, epoch: Int, accountID: Data, recipient: Data, sender: DeviceWrapKeys)
         throws(SyncError) -> Data {
-        guard key.count == Wire.seedSize, let number = UInt32(exactly: epoch) else { throw .invalidLength }
+        guard let number = UInt32(exactly: epoch), chain.count == Wire.seedSize * (epoch + 1),
+              Wire.isKeyChainSize(chain.count) else { throw .invalidLength }
         let info = try keyWrapInfo(accountID: accountID, epoch: number, recipient: recipient, sender: sender.publicKey)
-        return try hpkeSeal(Wire.frame([Wire.integer(number), key]), recipientPublicKey: recipient,
+        return try hpkeSeal(Wire.frame([Wire.integer(number), chain]), recipientPublicKey: recipient,
                             senderPrivateKey: sender.privateKey, info: info, aad: info)
     }
 
     func openKeyWrap(_ wrapped: Data, epoch: Int, accountID: Data, recipient: DeviceWrapKeys, sender: Data)
         throws(SyncError) -> Data {
-        guard let number = UInt32(exactly: epoch) else { throw .invalidLength }
+        guard let number = UInt32(exactly: epoch), epoch < Wire.maxChainLength else { throw .invalidLength }
         let info = try keyWrapInfo(accountID: accountID, epoch: number, recipient: recipient.publicKey, sender: sender)
         let plain = try hpkeOpen(wrapped, recipientPrivateKey: recipient.privateKey, senderPublicKey: sender,
                                  info: info, aad: info)
-        let fields = try Wire.fields(plain, sizes: MemoryLayout<UInt32>.size, Wire.seedSize)
+        let fields = try Wire.fields(plain, sizes: MemoryLayout<UInt32>.size, Wire.seedSize * (epoch + 1))
         guard Wire.readInteger(fields[0], as: UInt32.self) == number else { throw .invalidPayload }
         return fields[1]
     }
