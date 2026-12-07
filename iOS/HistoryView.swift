@@ -488,7 +488,6 @@ struct HistoryView: View {
         shareLinkTask = Task { @MainActor in
             let result = await IOSClipShareAction.share(
                 item,
-                choice: .week,
                 store: store,
                 account: syncRuntime?.serverSync
             )
