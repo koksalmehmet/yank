@@ -37,7 +37,7 @@ public struct SyncServerDeviceList: Decodable, Equatable, Sendable {
     public let epoch: Int
     /// True once the account has a recovery key that is separate from the account key.
     public let recovery: Bool
-    /// When the recovery key was last set (account creation, a rotation or a new recovery key), in seconds since
+    /// When the recovery key was last set (account creation or a new recovery key, not a rotation), in seconds since
     /// 1970. Nil for an account without a separate recovery key.
     public let recoverySetAt: Int64?
     /// The recovery data that a rotation seals the new key chain to. Nil for an account without a recovery key.

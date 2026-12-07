@@ -19,8 +19,8 @@ extension SyncAccountCoordinator {
     /// Removes one device and changes the account key, so the removed device can no longer sign in even though it
     /// knew the old key. Every other device keeps working and collects the new key at its next sync. The recovery
     /// key stays the same. Returns the names of devices that could not receive the new key, because they have no
-    /// wrap key (an app from before the key chain), and must pair again. Throws `.recoverySetupNeeded` on an
-    /// account whose recovery key is still its account key: make a new recovery key first.
+    /// wrap key (an app from before the key chain), and must pair again. On an account whose recovery key is still
+    /// its account key, a separate recovery key is made first, in the same call; it waits in `recoveryKeyToConfirm`.
     public func removeDevice(id: String) async throws(SyncAccountError) -> [String] {
         try begin()
         defer { end() }
@@ -42,28 +42,34 @@ extension SyncAccountCoordinator {
             guard try await access.client.listDevices(access.keys).epoch == access.keys.epoch else {
                 throw SyncAccountError.http(.epochMismatch)
             }
-            let slot = try slotID(.nextRecovery, owner: access.account.id)
-            let recovery = try sync.makeSeed()
-            try await vault.store(recovery, for: slot)
-            let keys = try sync.recoveryKeys(recovery: recovery)
-            let upload = try SyncRecoveryUpload(
-                keys: keys,
-                mac: sync.recoveryMac(dataKey: access.keys.dataKey, accountID: access.keys.accountID, handle: keys.handle,
-                                      authorityPublicKey: keys.authorityPublicKey, sealKey: keys.sealPublicKey),
-                blob: sync.sealRecoveryBlob(chain: access.seed, handle: keys.handle, sealKey: keys.sealPublicKey))
-            if try await access.client.listDevices(access.keys).recovery {
-                try await access.client.replaceRecovery(access.keys, upload)
-            } else {
-                try await access.client.setRecovery(access.keys, upload)
-            }
-            try await vault.store(recovery, for: slotID(.pendingRecovery, owner: access.account.id))
-            try await vault.delete(for: slot)
-            try save {
-                $0.recoveryUnconfirmed = true
-                $0.recoveryChanged = true
-            }
-            return try SyncRecoveryPresentation(accountID: access.account.id, text: sync.recoveryKey(seed: recovery))
+            return try await uploadNewRecoveryKey(access)
         } catch { throw .wrap(error) }
+    }
+
+    /// Makes a recovery key, seals the current chain to it and uploads it: `POST /v1/recovery` on an account that has
+    /// none, a replacement on one that has. The key waits in the vault until the person confirms saving it.
+    private func uploadNewRecoveryKey(_ access: SyncAccountAccess) async throws -> SyncRecoveryPresentation {
+        let slot = try slotID(.nextRecovery, owner: access.account.id)
+        let recovery = try sync.makeSeed()
+        try await vault.store(recovery, for: slot)
+        let keys = try sync.recoveryKeys(recovery: recovery)
+        let upload = try SyncRecoveryUpload(
+            keys: keys,
+            mac: sync.recoveryMac(dataKey: access.keys.dataKey, accountID: access.keys.accountID, handle: keys.handle,
+                                  authorityPublicKey: keys.authorityPublicKey, sealKey: keys.sealPublicKey),
+            blob: sync.sealRecoveryBlob(chain: access.seed, handle: keys.handle, sealKey: keys.sealPublicKey))
+        if try await access.client.listDevices(access.keys).recovery {
+            try await access.client.replaceRecovery(access.keys, upload)
+        } else {
+            try await access.client.setRecovery(access.keys, upload)
+        }
+        try await vault.store(recovery, for: slotID(.pendingRecovery, owner: access.account.id))
+        try await vault.delete(for: slot)
+        try save {
+            $0.recoveryUnconfirmed = true
+            $0.recoveryChanged = true
+        }
+        return try SyncRecoveryPresentation(accountID: access.account.id, text: sync.recoveryKey(seed: recovery))
     }
 
     /// Collects the new account key that another device sent to this one. Returns whether the key changed.
@@ -256,9 +262,13 @@ extension SyncAccountCoordinator {
         do {
             if let refreshed = try await maintainKeys(access) { access = refreshed }
             let registered = try await registerWrapKey(access)
-            let list = registered.list
+            var list = registered.list
             guard list.epoch == access.keys.epoch else { throw SyncAccountError.http(.epochMismatch) }
             guard access.seed.count < Wire.seedSize * Wire.maxChainLength else { throw SyncAccountError.keyChainFull }
+            if list.recoveryData == nil {
+                _ = try await uploadNewRecoveryKey(access)
+                list = try await access.client.listDevices(access.keys)
+            }
             guard let recoveryData = list.recoveryData else { throw SyncAccountError.recoverySetupNeeded }
             guard let own = list.devices.first(where: \.current), own.id != removedID else {
                 throw SyncAccountError.http(.currentDevice)
