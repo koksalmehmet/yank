@@ -43,7 +43,6 @@ final class HubController: NSObject {
     private var primaryPanelProvider: (@MainActor () -> HubPrimaryPanel?)?
     /// Makes clips from files dropped on the icon and says whether any was saved.
     var onFilesDropped: (@MainActor ([URL]) async -> Bool)?
-    private var dropView: MenuBarDropView?
     private var capturePaused: Bool
     private var shortcutProblem = false
     private var renderedGlyphState: IconState?
@@ -499,12 +498,14 @@ final class HubController: NSObject {
         button.action = #selector(handleClick(_:))
         button.target = self
         button.sendAction(on: [.leftMouseDown, .rightMouseUp])
-        dropView = MenuBarDropView(button: button) { [weak self] urls in self?.acceptDroppedFiles(urls) ?? false }
+        // The drop view attaches itself to the button, which keeps it.
+        _ = MenuBarDropView(button: button) { [weak self] urls in self?.acceptDroppedFiles(urls) ?? false }
     }
 
-    /// Capture Pause also stops drops, so Pause stays the one control for what Yank keeps.
+    /// Capture Pause also stops drops, so Pause stays the one control for what Yank keeps. A drop with no file that
+    /// can become a clip is refused, so the files slide back. The capture itself finishes after the drop.
     private func acceptDroppedFiles(_ urls: [URL]) -> Bool {
-        guard !capturePaused, let onFilesDropped else { return false }
+        guard !capturePaused, let onFilesDropped, !ClipboardWatcher.droppableFiles(urls).isEmpty else { return false }
         Task {
             if await onFilesDropped(urls) {
                 Feedback.emit(.capture)

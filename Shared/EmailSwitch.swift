@@ -7,7 +7,7 @@ import Foundation
 /// Tokens the person made themselves are never touched by it.
 enum EmailSwitch {
     static let emailTokenName = "Email"
-    static let webhookTokenName = "Webhook"
+    static let webhookTokenName = "Send to Yank by email"
 
     static func owns(_ token: SyncInboxToken) -> Bool {
         token.kind == .email || (token.kind == .webhook && token.name == webhookTokenName)
