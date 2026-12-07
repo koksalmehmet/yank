@@ -16,7 +16,7 @@ extension LauncherCommand.Action {
     }
 
     static func shareLink(_ choice: ClipShareChoice) -> Self {
-        Self(id: shareLinkPrefix + choice.rawValue, title: choice.title)
+        Self(id: shareLinkPrefix + choice.rawValue, title: "Share link")
     }
 
     var phoneTarget: Data? {

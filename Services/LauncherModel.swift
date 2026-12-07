@@ -924,7 +924,7 @@ final class LauncherModel {
             if let account = activePushAccount {
                 extraActions += account.phoneTargets(for: clip).map { .sendToPhone($0) }
                 if account.canShare(clip) {
-                    extraActions += ClipShareChoice.allCases.map { .shareLink($0) }
+                    extraActions.append(.shareLink(.oneView))
                 }
             }
         } else if case .memorySource = item.content, item.id.provider == HistoryMemory.provider {

@@ -1212,35 +1212,25 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
 
     private func chooseWritingAI(for name: String, onReady: @escaping @MainActor () -> Void) {
         guard let window, window.attachedSheet == nil else { return }
-        let onDevice = LauncherAISettings.Provider.onDevice
-        let own = LauncherAISettings.Provider.ownService
-        let unavailable = MacLauncherAI.unavailableReason
         let alert = NSAlert()
         alert.messageText = "\(name) needs a model"
-        alert.informativeText = [
-            unavailable ?? "\(onDevice.title): On this Mac. Text never leaves it.",
-            "\(own.title): OpenAI-compatible address and key."
-        ].joined(separator: "\n")
-        alert.addButton(withTitle: "Use \(onDevice.title)").isEnabled = unavailable == nil
-        alert.addButton(withTitle: own.title)
+        let confirm = alert.addButton(withTitle: "Use \(LauncherAISettings.Provider.onDevice.title)")
         alert.addButton(withTitle: "Not now").keyEquivalent = "\u{1b}"
+        let choice = WritingModelChoice(unavailable: MacLauncherAI.unavailableReason, confirm: confirm)
+        alert.accessoryView = choice.view
         let request = presentation
-        alert.beginSheetModal(for: window) { [weak self] choice in
+        alert.beginSheetModal(for: window) { [weak self] response in
             guard let self, isPresented, presentation == request else { return }
-            switch choice {
-            case .alertFirstButtonReturn:
-                model.setWritingAIProvider(.onDevice)
-                onReady()
-            case .alertSecondButtonReturn:
-                model.setWritingAIProvider(.ownService)
-                if model.canUseWritingAIService {
-                    onReady()
-                } else {
-                    dismiss()
-                    model.openAIServiceSettings()
-                }
-            default:
+            guard response == .alertFirstButtonReturn else {
                 window.makeKeyAndOrderFront(nil)
+                return
+            }
+            model.setWritingAIProvider(choice.provider)
+            if choice.provider == .onDevice || model.canUseWritingAIService {
+                onReady()
+            } else {
+                dismiss()
+                model.openAIServiceSettings()
             }
         }
     }
@@ -1970,12 +1960,18 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
             }
             return .init(message: "Copied \(detail)", undo: undo?.afterCopy())
         }
-        if let choice = action.shareChoice { return .init(message: "Copied · \(choice.linkLimits)") }
+        if let choice = action.shareChoice {
+            let expiry = choice.expires(at: .now).map {
+                ", expires " + Date(timeIntervalSince1970: TimeInterval($0)).formatted(.dateTime.day().month(.abbreviated))
+            } ?? ""
+            let opens = choice.oneView ? "opens once" : "opens more than once"
+            return .init(message: "Link copied · \(opens)\(expiry)", undo: undo?.afterCopy())
+        }
         return nil
     }
 
     private func copyUndo(for action: LauncherCommand.Action) -> LauncherCopyUndo? {
-        guard action == .copy || action == LauncherAction.copyPath.commandAction else { return nil }
+        guard action == .copy || action == LauncherAction.copyPath.commandAction || action.shareChoice != nil else { return nil }
         return LauncherCopyUndo(pasteboard: .general)
     }
 
@@ -2116,5 +2112,57 @@ private final class PendingAgentApproval {
         guard let continuation else { return }
         self.continuation = nil
         continuation.resume(returning: result)
+    }
+}
+
+/// The radio choice in the "needs a model" alert: Apple Intelligence or your own provider.
+@MainActor
+private final class WritingModelChoice: NSObject {
+    private static let detailInset: CGFloat = 18
+    private static let rowSpacing: CGFloat = 8
+    private static let width: CGFloat = 300
+
+    private(set) var provider: LauncherAISettings.Provider
+    let view = NSStackView()
+    private let confirm: NSButton
+    private var radios: [(button: NSButton, provider: LauncherAISettings.Provider)] = []
+
+    init(unavailable: String?, confirm: NSButton) {
+        self.confirm = confirm
+        provider = unavailable == nil ? .onDevice : .ownService
+        super.init()
+        let choices: [(LauncherAISettings.Provider, String)] = [
+            (.onDevice, unavailable ?? "On this Mac. Text never leaves it."),
+            (.ownService, "OpenAI-compatible address and key.")
+        ]
+        view.orientation = .vertical
+        view.alignment = .leading
+        view.spacing = Self.rowSpacing
+        for (choice, detail) in choices {
+            let radio = NSButton(radioButtonWithTitle: choice.title, target: self, action: #selector(choose(_:)))
+            radio.state = choice == provider ? .on : .off
+            radio.isEnabled = choice != .onDevice || unavailable == nil
+            let note = NSTextField(wrappingLabelWithString: detail)
+            note.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            note.textColor = .secondaryLabelColor
+            let indented = NSStackView(views: [note])
+            indented.edgeInsets = NSEdgeInsets(top: 0, left: Self.detailInset, bottom: 0, right: 0)
+            view.addArrangedSubview(radio)
+            view.addArrangedSubview(indented)
+            radios.append((radio, choice))
+        }
+        view.frame.size = NSSize(width: Self.width, height: view.fittingSize.height)
+        updateConfirm()
+    }
+
+    @objc private func choose(_ sender: NSButton) {
+        guard let chosen = radios.first(where: { $0.button === sender }) else { return }
+        provider = chosen.provider
+        updateConfirm()
+    }
+
+    private func updateConfirm() {
+        confirm.title = "Use \(provider.title)"
+        confirm.isEnabled = provider != .onDevice || MacLauncherAI.unavailableReason == nil
     }
 }
