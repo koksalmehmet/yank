@@ -29,6 +29,8 @@ final class ClipboardController {
     private(set) var savedStore: SavedStore?
     private(set) var noticeStore: NoticeStore?
     private var fileClips: FileClips?
+    private(set) var savedLibrary: SavedLibrary?
+    private var savedPanel: SavedPanelPresenter?
     private var featureCommands: FeatureCommands?
     private var commandKeys: CommandKeys?
     private let agentCards = AgentCardPresenter()
@@ -198,6 +200,12 @@ final class ClipboardController {
         )
         launcherModel = launcher
         launcher.presentAgentCard = { [agentCards] card in agentCards.show(card) }
+        if let savedLibrary {
+            let panel = SavedPanelPresenter(library: savedLibrary, settings: dependencies.settings.launcherAI)
+            savedPanel = panel
+            launcher.openSavedItem = { [weak panel] record in panel?.open(record) }
+            launcher.savedLibrary = savedLibrary
+        }
         let launcherWindow = LauncherWindowController(
             store: store, model: launcher, hub: dependencies.hub
         )
@@ -295,6 +303,8 @@ final class ClipboardController {
         commandKeys = nil
         featureCommands?.keepAwakeForAgents.stop()
         agentCards.close()
+        savedPanel?.close()
+        savedPanel = nil
         featureCommands = nil
         caretLauncherWatcher?.stop()
         caretLauncherWatcher = nil
@@ -401,6 +411,8 @@ final class ClipboardController {
         let noticeStore = NoticeStore(directory: root.appendingPathComponent("Notices", isDirectory: true))
         self.savedStore = savedStore
         self.noticeStore = noticeStore
+        let savedLibrary = SavedLibrary(store: savedStore)
+        self.savedLibrary = savedLibrary
         do {
             try savedStore.loadIfNeeded()
             try noticeStore.loadIfNeeded()
@@ -411,7 +423,7 @@ final class ClipboardController {
         guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
             return
         }
-        let files = FileClips(saved: savedStore, clips: store, applicationSupport: support)
+        let files = FileClips(library: savedLibrary, clips: store, applicationSupport: support)
         fileClips = files
         let keepingMinutes = dependencies.settings.captureSettings.retentionMinutes
         Task {
