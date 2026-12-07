@@ -28,8 +28,8 @@ use crate::sync::crypto::{
 };
 use crate::sync::models::{
     AccountMarker, ClipAnnotationClocks, ClipSourceWire, ClipWire, DeviceField, DeviceRecordWire,
-    LiveClipWire, RecordEnvelope, RemoteRecord, SHARE_LINK_DAYS, ServerDeviceList, ServerInfo,
-    SettingsWire, SnippetFieldWire, SnippetWire,
+    InboxToken, LiveClipWire, RecordEnvelope, RemoteRecord, SHARE_LINK_DAYS, ServerDeviceList,
+    ServerInfo, SettingsWire, SnippetFieldWire, SnippetWire,
 };
 use crate::sync::secret_store::SecretStoreError;
 use base64::{
@@ -321,6 +321,16 @@ impl SyncSession {
 
     pub async fn list_devices(&self) -> Result<ServerDeviceList, SyncError> {
         Ok(self.client.list_devices(&self.keys).await?)
+    }
+
+    /// The inbox tokens that do not belong to the "Send to Yank by email" switch.
+    pub async fn list_other_tokens(&self) -> Result<Vec<InboxToken>, SyncError> {
+        let list = self.client.list_inbox_tokens(&self.keys).await?;
+        Ok(list.tokens.into_iter().filter(InboxToken::is_other).collect())
+    }
+
+    pub async fn revoke_token(&self, id: &str) -> Result<(), SyncError> {
+        Ok(self.client.delete_inbox_token(&self.keys, id).await?)
     }
 
     pub async fn refresh_server_info(&mut self) -> Result<ServerInfo, SyncError> {

@@ -9,6 +9,7 @@ use crate::config::{PANEL_COMMAND, RetentionDays, SyncMode};
 use crate::storage::now_millis;
 use crate::sync::crypto::{PairingHello, PairingOffer};
 use crate::sync::links::{SyncLink, pairing_link, parse_link, parse_recovery_note, recovery_note};
+use crate::sync::models::InboxToken;
 use crate::sync::now_unix_seconds;
 use crate::ui::{
     format_countdown, format_grouped_code, hold_confirm_button, key_cap_group, qr_code_widget,
@@ -37,6 +38,7 @@ const HELLO_POLL_SECONDS: u64 = 2;
 const JOIN_TYPE_TITLE: &str = "Confirmation";
 const JOIN_COMPARE_TITLE: &str = "Check that it shows the same number";
 const NOT_A_CONNECT_LINK: &str = "That is not an invite link, a pairing link or a saved recovery key.";
+const REVOKE_TOKEN_BODY: &str = "Whatever uses it stops working straight away.";
 const REMOVE_DEVICE_BODY: &str = "It stops syncing. Your other devices keep working.";
 const REMOVE_MAKES_RECOVERY_KEY: &str = "Yank also makes your recovery key. Save it when it appears.";
 const RECOVERY_KEY_KEPT: &str = "Your recovery key was made. Save it.";
@@ -452,6 +454,7 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
     page.add(&devices_group);
 
     let refresh_recovery = build_recovery_group(ctx, dialog, &page);
+    let read_tokens = build_tokens_group(ctx, dialog, &page);
 
     let rebuild_devices: Rc<dyn Fn()> = {
         let ctx_d = ctx.clone();
@@ -578,6 +581,7 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
         let dev_g = devices_group.clone();
         let refresh_devs = rebuild_devices.clone();
         let refresh_recovery = refresh_recovery.clone();
+        let read_tokens = read_tokens.clone();
         Rc::new(move |self_hosted: bool| {
             let connected = self_hosted && ctx_v.has_active_sync();
             addr_r.set_visible(connected);
@@ -585,6 +589,7 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
             conn_g.set_visible(self_hosted && !connected);
             dev_g.set_visible(connected);
             refresh_recovery();
+            read_tokens();
             if connected {
                 addr_r.set_text(&ctx_v.settings.borrow().sync_server_address);
                 refresh_devs();
@@ -842,6 +847,95 @@ fn platform_label(raw: &str) -> &str {
         "web" => "Browser",
         other => other,
     }
+}
+
+/// The "Other tokens" list of the Devices page: the inbox tokens that the email switch did not make, each with a
+/// way to revoke it. It shows nothing when there are none. Returns what reads the tokens again.
+fn build_tokens_group(ctx: &AppContext, dialog: &adw::PreferencesDialog, page: &adw::PreferencesPage) -> Rc<dyn Fn()> {
+    let group = adw::PreferencesGroup::builder().title("Other tokens").visible(false).build();
+    page.add(&group);
+    let rows: Rc<RefCell<Vec<adw::ActionRow>>> = Rc::new(RefCell::new(Vec::new()));
+    let ctx = ctx.clone();
+    let dialog = dialog.clone();
+    Rc::new(move || read_other_tokens(&ctx, &dialog, &group, &rows))
+}
+
+fn read_other_tokens(
+    ctx: &AppContext,
+    dialog: &adw::PreferencesDialog,
+    group: &adw::PreferencesGroup,
+    rows: &Rc<RefCell<Vec<adw::ActionRow>>>,
+) {
+    if !ctx.has_active_sync() {
+        group.set_visible(false);
+        return;
+    }
+    let ctx_rows = ctx.clone();
+    let dialog = dialog.clone();
+    let group = group.clone();
+    let rows = rows.clone();
+    ctx.list_other_tokens(move |tokens| {
+        for row in rows.borrow_mut().drain(..) {
+            group.remove(&row);
+        }
+        group.set_visible(!tokens.is_empty());
+        for token in tokens {
+            let row = adw::ActionRow::builder().title(&token.name).use_markup(false).build();
+            let revoke = gtk4::Button::with_label("Revoke");
+            revoke.set_valign(gtk4::Align::Center);
+            revoke.update_property(&[gtk4::accessible::Property::Label(&format!("Revoke {}", token.name))]);
+            row.add_suffix(&revoke);
+            group.add(&row);
+            rows.borrow_mut().push(row);
+            let ctx_revoke = ctx_rows.clone();
+            let dialog_revoke = dialog.clone();
+            let group_revoke = group.clone();
+            let rows_revoke = rows.clone();
+            revoke.connect_clicked(move |_| {
+                let ctx_read = ctx_revoke.clone();
+                let dialog_read = dialog_revoke.clone();
+                let group_read = group_revoke.clone();
+                let rows_read = rows_revoke.clone();
+                let read_again: Rc<dyn Fn()> =
+                    Rc::new(move || read_other_tokens(&ctx_read, &dialog_read, &group_read, &rows_read));
+                confirm_token_revoke(&dialog_revoke, &ctx_revoke, &token, read_again);
+            });
+        }
+    });
+}
+
+fn confirm_token_revoke(
+    dialog: &adw::PreferencesDialog,
+    ctx: &AppContext,
+    token: &InboxToken,
+    read_again: Rc<dyn Fn()>,
+) {
+    let alert = adw::AlertDialog::new(Some(&format!("Revoke {}?", token.name)), Some(REVOKE_TOKEN_BODY));
+    alert.add_response("cancel", "Cancel");
+    alert.add_response("revoke", "Revoke");
+    alert.set_response_appearance("revoke", adw::ResponseAppearance::Destructive);
+    alert.set_default_response(Some("cancel"));
+    alert.set_close_response("cancel");
+    let ctx_c = ctx.clone();
+    let dialog_c = dialog.clone();
+    let id = token.id.clone();
+    let name = token.name.clone();
+    alert.connect_response(None, move |_dlg, response| {
+        if response != "revoke" {
+            return;
+        }
+        let dialog_done = dialog_c.clone();
+        let read_done = read_again.clone();
+        let revoked = name.clone();
+        ctx_c.revoke_token(id.clone(), move |res| {
+            match res {
+                Ok(()) => dialog_done.add_toast(adw::Toast::new(&format!("{revoked} revoked."))),
+                Err(err) => dialog_done.add_toast(adw::Toast::new(&format!("Could not revoke {revoked}: {err}"))),
+            }
+            read_done();
+        });
+    });
+    alert.present(Some(dialog));
 }
 
 /// The "Recovery key" row of the Devices page: when it was saved, and a way to make a new one.

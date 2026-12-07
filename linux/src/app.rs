@@ -18,7 +18,7 @@ use crate::sync::{
         is_pairing2, normalize_server_address, random_bytes, recovery_handle_matches,
     },
     links::{InviteLink, PairingLink},
-    models::{SHARE_LINK_DAYS, ServerDeviceList, ServerInfo},
+    models::{InboxToken, SHARE_LINK_DAYS, ServerDeviceList, ServerInfo},
     now_unix_seconds, secret_store,
 };
 use crate::theme::{apply_theme, install_theme_watchers};
@@ -1202,6 +1202,35 @@ impl AppContext {
                 on_done(value);
             }
         });
+    }
+
+    /// The inbox tokens the person made, apart from the two that the email switch makes. Empty when none can be read.
+    pub fn list_other_tokens<F: FnOnce(Vec<InboxToken>) + 'static>(&self, on_done: F) {
+        let Some(session) = self.sync_session.borrow().clone() else {
+            on_done(Vec::new());
+            return;
+        };
+        self.run_background(
+            async move { session.list_other_tokens().await },
+            move |res| match res {
+                Ok(tokens) => on_done(tokens),
+                Err(err) => {
+                    eprintln!("yank: could not read the inbox tokens: {err}");
+                    on_done(Vec::new());
+                }
+            },
+        );
+    }
+
+    pub fn revoke_token<F: FnOnce(Result<(), String>) + 'static>(&self, id: String, on_done: F) {
+        let Some(session) = self.sync_session.borrow().clone() else {
+            on_done(Err(NOT_CONNECTED_MESSAGE.to_string()));
+            return;
+        };
+        self.run_background(
+            async move { session.revoke_token(&id).await },
+            move |res| on_done(res.map_err(|err| err.to_string())),
+        );
     }
 
     /// Makes the code this device offers. A server that has pairing 2 gets a code that needs nothing typed.
