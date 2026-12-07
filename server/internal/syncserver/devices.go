@@ -70,8 +70,17 @@ type deviceList struct {
 	Epoch    int  `json:"epoch"`
 	Recovery bool `json:"recovery"`
 	// RecoverySetAt is when the recovery key was last set, in seconds; absent for an account without one.
-	RecoverySetAt int64        `json:"recoverySetAt,omitempty"`
-	Devices       []deviceView `json:"devices"`
+	RecoverySetAt int64 `json:"recoverySetAt,omitempty"`
+	// RecoveryData lets a rotating device check the recovery seal key against its mac and seal the new chain to it.
+	RecoveryData *recoveryView `json:"recoveryData,omitempty"`
+	Devices      []deviceView  `json:"devices"`
+}
+
+type recoveryView struct {
+	Handle  string `json:"handle"`
+	Key     string `json:"key"`
+	SealKey string `json:"sealKey"`
+	Mac     string `json:"mac"`
 }
 
 func (a *account) deviceByThumb(thumb [32]byte) (int, bool) {
@@ -235,6 +244,12 @@ func (s *Server) listDevices(w http.ResponseWriter, c caller) {
 	page := deviceList{Gated: a.gateEnforced(), Epoch: a.state.Epoch, Recovery: a.state.Recovery != nil, Devices: []deviceView{}}
 	if !a.state.RecoverySetAt.IsZero() {
 		page.RecoverySetAt = a.state.RecoverySetAt.Unix()
+	}
+	if recovery := a.state.Recovery; recovery != nil {
+		page.RecoveryData = &recoveryView{
+			Handle: binaryEncoding.EncodeToString(recovery.Handle), Key: binaryEncoding.EncodeToString(recovery.Key),
+			SealKey: binaryEncoding.EncodeToString(recovery.SealKey), Mac: binaryEncoding.EncodeToString(recovery.Mac),
+		}
 	}
 	listed := make(map[[32]byte]struct{}, len(a.state.Devices))
 	for _, device := range a.state.Devices {

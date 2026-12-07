@@ -26,12 +26,16 @@ const (
 )
 
 // recoveryRecord is what the server holds to let a person with the recovery key back in: the
-// handle derived from that key, the public recovery authority key, and the key chain sealed under a
-// key derived from it. The server cannot open the blob.
+// handle derived from that key, the public recovery authority key, the public recovery seal key that every
+// rotation seals the new key chain to, a mac of those three under the account's data key, and the key chain
+// sealed to the seal key. The server cannot open the blob or make the mac. Only the blob and the mac change at
+// a rotation; the rest stays for as long as the recovery key does.
 type recoveryRecord struct {
-	Handle []byte `json:"handle"`
-	Key    []byte `json:"key"`
-	Blob   []byte `json:"blob"`
+	Handle  []byte `json:"handle"`
+	Key     []byte `json:"key"`
+	SealKey []byte `json:"sealKey"`
+	Mac     []byte `json:"mac"`
+	Blob    []byte `json:"blob"`
 }
 
 // deviceWrap is the whole key chain of the new epoch wrapped for one device, with the entry of the device that
@@ -61,9 +65,18 @@ type wrapSenderBody struct {
 }
 
 type recoveryBody struct {
-	Handle string `json:"handle"`
-	Key    string `json:"key"`
-	Blob   string `json:"blob"`
+	Handle  string `json:"handle"`
+	Key     string `json:"key"`
+	SealKey string `json:"sealKey"`
+	Mac     string `json:"mac"`
+	Blob    string `json:"blob"`
+}
+
+// rotateRecoveryBody is what a rotation changes of the recovery data: the new chain sealed to the same recovery
+// seal key, and the mac of the record under the new data key.
+type rotateRecoveryBody struct {
+	Mac  string `json:"mac"`
+	Blob string `json:"blob"`
 }
 
 type rotateWrapBody struct {
@@ -78,7 +91,7 @@ type rotateRequest struct {
 	To        int          `json:"to"`
 	Remove    string       `json:"remove"`
 	Authority string       `json:"authority"`
-	Recovery  recoveryBody `json:"recovery"`
+	Recovery  rotateRecoveryBody `json:"recovery"`
 
 	// Sender is the entry of the rotating device, which every wrap carries to its receiver.
 	Sender wrapSenderBody   `json:"sender"`
@@ -183,11 +196,14 @@ func decodeWrapPair(wrapKey, mac string) ([]byte, []byte, bool) {
 func decodeRecovery(body recoveryBody) (*recoveryRecord, bool) {
 	handle, handleOK := decodeFixed(body.Handle, recoveryHandleSize)
 	key, keyOK := decodeFixed(body.Key, x25519KeySize)
+	sealKey, sealKeyOK := decodeFixed(body.SealKey, x25519KeySize)
+	tag, tagOK := decodeFixed(body.Mac, deviceMacSize)
 	blob, blobOK := decodeBinary(body.Blob)
-	if !handleOK || !keyOK || !blobOK || !acceptableInboxKey(key) || len(blob) == 0 || len(blob) > maxRecoveryBlob {
+	if !handleOK || !keyOK || !sealKeyOK || !tagOK || !blobOK || !acceptableInboxKey(key) || !acceptableInboxKey(sealKey) ||
+		len(blob) == 0 || len(blob) > maxRecoveryBlob {
 		return nil, false
 	}
-	return &recoveryRecord{Handle: handle, Key: key, Blob: blob}, true
+	return &recoveryRecord{Handle: handle, Key: key, SealKey: sealKey, Mac: tag, Blob: blob}, true
 }
 
 func decodeSender(body wrapSenderBody) (wrapSender, bool) {
@@ -417,7 +433,7 @@ func (s *Server) ackWrap(w http.ResponseWriter, c caller) {
 }
 
 // rotate switches the account to the next key epoch in one step: the authority key, the recovery
-// data and each remaining device's wrap change together, and the removed and dropped devices end.
+// blob and each remaining device's wrap change together, and the removed and dropped devices end.
 // The removing device names every approved device exactly once, so no device is left without
 // either a wrap or an end.
 func (s *Server) rotate(w http.ResponseWriter, r *http.Request, c caller) {
@@ -426,10 +442,11 @@ func (s *Server) rotate(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	authority, authorityOK := decodeFixed(input.Authority, x25519KeySize)
-	recovery, recoveryOK := decodeRecovery(input.Recovery)
+	recoveryMac, recoveryMacOK := decodeFixed(input.Recovery.Mac, deviceMacSize)
+	recoveryBlob, recoveryBlobOK := decodeBinary(input.Recovery.Blob)
 	sender, senderOK := decodeSender(input.Sender)
-	if !authorityOK || !acceptableInboxKey(authority) || !recoveryOK || !senderOK || len(input.Wraps) > maxGrants ||
-		len(input.Drop) > maxGrants {
+	if !authorityOK || !acceptableInboxKey(authority) || !recoveryMacOK || !recoveryBlobOK || len(recoveryBlob) == 0 ||
+		len(recoveryBlob) > maxRecoveryBlob || !senderOK || len(input.Wraps) > maxGrants || len(input.Drop) > maxGrants {
 		fail(w, http.StatusBadRequest, "bad-request")
 		return
 	}
@@ -439,6 +456,11 @@ func (s *Server) rotate(w http.ResponseWriter, r *http.Request, c caller) {
 	now := s.now()
 	if err := a.check(now, true); err != nil {
 		storeError(w, err)
+		return
+	}
+	current := a.state.Recovery
+	if current == nil {
+		fail(w, http.StatusConflict, "recovery-required")
 		return
 	}
 	if err := a.gateLocked(now); err != nil {
@@ -468,16 +490,11 @@ func (s *Server) rotate(w http.ResponseWriter, r *http.Request, c caller) {
 		fail(w, http.StatusBadRequest, "bad-request")
 		return
 	}
-	if err := s.recoveries.set(recovery.Handle, a.id); err != nil {
-		storeError(w, err)
-		return
-	}
-	previous := a.state.Recovery
 	state := a.state
 	state.Epoch = input.To
 	state.AuthorityKey = authority
-	state.Recovery = recovery
-	state.RecoverySetAt = s.now()
+	state.Recovery = &recoveryRecord{Handle: current.Handle, Key: current.Key, SealKey: current.SealKey, Mac: recoveryMac,
+		Blob: recoveryBlob}
 	state.Devices = make([]approvedDevice, 0, len(a.state.Devices))
 	var ended [][32]byte
 	for _, device := range a.state.Devices {
@@ -491,11 +508,6 @@ func (s *Server) rotate(w http.ResponseWriter, r *http.Request, c caller) {
 	if err := a.saveState(state); err != nil {
 		storeError(w, err)
 		return
-	}
-	if previous != nil && subtle.ConstantTimeCompare(previous.Handle, recovery.Handle) != 1 {
-		if err := s.recoveries.remove(previous.Handle); err != nil {
-			s.logger.Print("recovery index cleanup failed")
-		}
 	}
 	for _, thumb := range ended {
 		if err := s.endDeviceLocked(a, thumb, now); err != nil {
