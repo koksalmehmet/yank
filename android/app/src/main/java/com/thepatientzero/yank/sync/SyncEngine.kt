@@ -889,11 +889,10 @@ class SyncEngine(
             ?: throw IllegalStateException("Set up sync first to create share links.")
         val config = started.first
         return withContext(AccountGenerationElement(started.second)) {
-        val clientOrigin = vault.loadWebClientAddress().trim()
-        if (clientOrigin.isEmpty()) {
-            throw IllegalStateException("Yank does not know the web address of your server yet. Open an invite link from it to add it.")
-        }
-        if (isApiHostCoveredByClient(clientOrigin, config.serverAddress)) {
+        // The server answers for the web client when the invite named no other address.
+        val clientAddress = vault.loadWebClientAddress().trim()
+        val clientOrigin = clientAddress.ifEmpty { config.serverAddress }
+        if (clientAddress.isNotEmpty() && isApiHostCoveredByClient(clientAddress, config.serverAddress)) {
             throw IllegalStateException(SEPARATE_WEB_CLIENT_HOST_ERROR)
         }
         val payloadJson = if (clip.type == ClipRepository.TYPE_IMAGE && clip.imageFilename != null) {
