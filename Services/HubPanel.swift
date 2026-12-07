@@ -7,11 +7,8 @@ struct HubSyncSummary: Equatable {
     var status: SyncStatus
     var failureKind: SyncFailureKind?
     var waitingCount: Int
-    var clipsReceived: Int?
 
-    static let off = HubSyncSummary(
-        status: .localOnly(reason: .disabled), failureKind: nil, waitingCount: 0, clipsReceived: nil
-    )
+    static let off = HubSyncSummary(status: .localOnly(reason: .disabled), failureKind: nil, waitingCount: 0)
 
     var isActive: Bool {
         if case .localOnly = status { return false }
@@ -34,11 +31,6 @@ struct HubSyncSummary: Equatable {
 
     var problemLine: String? {
         SyncCopy.problemLine(status: status, waitingCount: waitingCount)
-    }
-
-    /// The failure actions the menu offers besides "Sync now" (which already is "Try again").
-    var offersOpenSettings: Bool {
-        isFailed && SyncCopy.actions(for: failureKind).contains(.openSettings)
     }
 }
 

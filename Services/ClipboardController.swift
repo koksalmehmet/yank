@@ -733,8 +733,7 @@ final class ClipboardController {
         HubSyncSummary(
             status: store.syncStatus,
             failureKind: store.syncFailureKind,
-            waitingCount: store.visibleWaitingClips.count,
-            clipsReceived: store.syncClipsReceived
+            waitingCount: store.visibleWaitingClips.count
         )
     }
 
