@@ -288,8 +288,6 @@ export interface LibrarySummary {
   readonly keyBox?: LibrarySeal;
   readonly activation?: LibrarySeal;
   readonly rekeyRequired?: boolean;
-  readonly closed?: boolean;
-  readonly closesAt?: number;
 }
 
 export interface LibrarySnippetRecord {
@@ -330,8 +328,6 @@ export interface LoadedLibrary {
   readonly owner: string;
   readonly epoch: number;
   readonly memberCount: number;
-  readonly closed: boolean;
-  readonly closesAt: number | null;
   readonly updatesUnverified: boolean;
   readonly snippets: readonly LibrarySnippetItem[];
 }

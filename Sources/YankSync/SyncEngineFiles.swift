@@ -312,9 +312,6 @@ extension SyncEngine {
             let position = try await client.putRecord(keys, id, record: pending.sealed, basedOn: pending.basePosition)
             try await accept(pending, id: id, at: position, adapter: adapter)
             if id.collection != .devices { uploadedChanges &+= 1 }
-        } catch SyncHTTPError.libraryClosed {
-            try await discardPending(pending, id: id)
-            throw .http(.libraryClosed)
         } catch SyncHTTPError.conflict(let current) {
             let merged: [SyncLocalItem]
             let agreement: SyncAgreement?

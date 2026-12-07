@@ -6,12 +6,6 @@ import Foundation
 enum SyncCopy {
     static let secureStorageUnavailable = "Secure sync storage is unavailable."
     static let recoveryKeyCopiedDuration: TimeInterval = 2
-    static let libraryClosed = "This library is closed."
-
-    static func closedLibraryNotice(closesAt: Date, locale: Locale) -> String {
-        let date = closesAt.formatted(Date.FormatStyle(date: .long, time: .shortened).locale(locale))
-        return "This library is closed. Save anything you need before \(date)."
-    }
     static let sectionDescription = "Your clips can follow you across devices through your own iCloud — free, no separate Yank account needed."
     static let optInDescription = "Off by default. When on, clips sync through your private iCloud database."
     static let localOnlySectionDescription = "This build keeps clips on this device. iCloud sync is available in the official signed app."

@@ -24,7 +24,6 @@ import { ClipStoreService } from '../services/clip-store.service';
 import { ClipboardService } from '../services/clipboard.service';
 import { LibraryStoreService } from '../services/library-store.service';
 
-const millisecondsPerSecond = 1000;
 const UNGROUPED_NAME = 'Saved';
 
 interface SavedRow {
@@ -40,7 +39,6 @@ interface SavedSection {
   readonly key: string;
   readonly name: string;
   readonly unverified: boolean;
-  readonly closure: string | null;
   readonly rows: readonly SavedRow[];
 }
 
@@ -114,9 +112,6 @@ interface SavedSection {
               <p class="section-label">{{ section.name }}</p>
               @if (section.unverified) {
                 <p class="library-closure" role="status">Library updates couldn’t be verified.</p>
-              }
-              @if (section.closure) {
-                <p class="library-closure">{{ section.closure }}</p>
               }
               @if (section.rows.length === 0 && !section.unverified) {
                 <div class="empty-row">No saved items</div>
@@ -234,7 +229,7 @@ export class SavedComponent implements OnInit {
       }
     }
     for (const [name, rows] of byGroup) {
-      result.push({ key: `own:${name}`, name, unverified: false, closure: null, rows });
+      result.push({ key: `own:${name}`, name, unverified: false, rows });
     }
     for (const lib of this.store.libraries()) {
       const libMatch = lib.name.toLowerCase().includes(q);
@@ -253,7 +248,6 @@ export class SavedComponent implements OnInit {
           key: `lib:${lib.id}`,
           name: lib.name,
           unverified: lib.updatesUnverified,
-          closure: lib.closed ? this.libraryClosureNotice(lib.closesAt) : null,
           rows,
         });
       }
@@ -317,18 +311,6 @@ export class SavedComponent implements OnInit {
       this.mobilePreviewOpen.set(false);
       this.restoreOriginRowFocus();
     }
-  }
-
-  libraryClosureNotice(closesAt: number | null): string {
-    if (typeof closesAt !== 'number' || !Number.isFinite(closesAt) || closesAt <= 0) {
-      return 'This library is closed.';
-    }
-    const date = new Date(closesAt * millisecondsPerSecond);
-    if (Number.isNaN(date.getTime())) {
-      return 'This library is closed.';
-    }
-    const dateLabel = date.toLocaleDateString(undefined, { dateStyle: 'medium' });
-    return `This library is closed. Save anything you need before ${dateLabel}.`;
   }
 
   onSearchInput(event: Event): void {
