@@ -217,15 +217,16 @@ fun DevicesScreen(
                     }
                 }
 
-                if (syncState.connected && syncState.recoverySavedAtSeconds > 0L) {
+                val recovery = syncState.recovery
+                if (syncState.connected && recovery != null) {
                     Spacer(modifier = Modifier.height(YankSpace.s3))
                     GroupCard {
                         GroupRow(
                             title = "Recovery key",
-                            value = "Saved " + formatShortDate(syncState.recoverySavedAtSeconds),
+                            value = if (recovery.savedAtSeconds > 0L) "Saved " + formatShortDate(recovery.savedAtSeconds) else null,
                         )
                         GroupRow(
-                            title = "Make a new one…",
+                            title = if (recovery.separate) "Make a new one…" else "Set up a separate one…",
                             divider = false,
                             onClick = { showNewRecoveryKey = true },
                         )
@@ -389,7 +390,9 @@ fun DevicesScreen(
     if (showNewRecoveryKey) {
         AlertDialog(
             onDismissRequest = { showNewRecoveryKey = false },
-            title = { Text("Make a new recovery key?") },
+            title = {
+                Text(if (syncState.recovery?.separate == false) "Set up a separate recovery key?" else "Make a new recovery key?")
+            },
             text = { Text("The old one stops working.") },
             confirmButton = {
                 TextButton(

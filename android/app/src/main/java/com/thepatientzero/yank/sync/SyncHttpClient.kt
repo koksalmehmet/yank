@@ -677,12 +677,19 @@ class SyncHttpClient(
         expectNoContent(sendJson(serverAddress, keys, "POST", "/v1/account/rotate", payload))
     }
 
-    /** Stores the first recovery data of an account that has none. An account that has some already is left as it is. */
-    suspend fun setRecovery(serverAddress: String, keys: AccountKeys, recovery: ServerRecovery) {
+    /** Stores the first recovery data of an account that has none. The server answers 409 when it has some. */
+    suspend fun createRecovery(serverAddress: String, keys: AccountKeys, recovery: ServerRecovery) {
         val payload = json.encodeToString(ServerRecovery.serializer(), recovery).toByteArray(Charsets.UTF_8)
-        val response = sendJson(serverAddress, keys, "POST", "/v1/recovery", payload)
-        if (response.status == 409) return
-        expectNoContent(response)
+        expectNoContent(sendJson(serverAddress, keys, "POST", "/v1/recovery", payload))
+    }
+
+    /** Like [createRecovery], but an account that has recovery data already is left as it is. */
+    suspend fun setRecovery(serverAddress: String, keys: AccountKeys, recovery: ServerRecovery) {
+        try {
+            createRecovery(serverAddress, keys, recovery)
+        } catch (error: SyncHttpException) {
+            if (error.statusCode != STATUS_CONFLICT) throw error
+        }
     }
 
     /** Swaps the recovery data of an account that has some. The server answers 404 when there is none to replace. */
@@ -1632,6 +1639,7 @@ class SyncHttpClient(
 
     companion object {
         private const val TAG = "YankSyncHttp"
+        private const val STATUS_CONFLICT = 409
         private const val DEFAULT_CONNECT_TIMEOUT_MS = 10_000
         private const val DEFAULT_READ_TIMEOUT_MS = 20_000
         private const val REVOKE_TIMEOUT_MS = 5_000

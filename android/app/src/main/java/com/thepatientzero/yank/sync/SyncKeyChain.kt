@@ -68,16 +68,23 @@ class SyncKeyChain(
     }
 
     /**
-     * Swaps the recovery key for a new one; the old one stops working. The new key is kept before the call, so
-     * an answer that gets lost cannot leave the server on a key nobody holds. When the server turns the change
-     * down, the earlier state is put back. The new key waits for the person in the vault.
+     * Makes a new recovery key. An account that has a separate one swaps it, and the old one stops working. An
+     * account that still uses its account key as the recovery key gets its first separate one. The new key is kept
+     * before the call, so an answer that gets lost cannot leave the server on a key nobody holds. When the server
+     * turns the change down, the earlier state is put back. The new key waits for the person in the vault.
      */
-    suspend fun replaceRecovery(config: StoredSyncConfig) {
+    suspend fun renewRecovery(config: StoredSyncConfig) {
+        val first = !http.listDevices(config.serverAddress, config.accountKeys).recovery
         val recovery = SyncCrypto.randomBytes(SyncCrypto.SEED_LENGTH)
+        val upload = recoveryUpload(config.accountKeys.seed, recovery)
         val earlier = vault.loadStoredRecovery()
         vault.setRecoveryState(recovery, confirmed = false, changed = true)
         try {
-            http.replaceRecovery(config.serverAddress, config.accountKeys, recoveryUpload(config.accountKeys.seed, recovery))
+            if (first) {
+                http.createRecovery(config.serverAddress, config.accountKeys, upload)
+            } else {
+                http.replaceRecovery(config.serverAddress, config.accountKeys, upload)
+            }
         } catch (error: SyncHttpException) {
             vault.setRecoveryState(earlier, config.recoveryKeyConfirmed, config.recoveryKeyChanged)
             throw error
