@@ -42,8 +42,6 @@ public final class ServerSyncSession {
             "The server is busy. Yank will try again."
         case .cancelled, .http(.cancelled):
             "Sync with your server was interrupted."
-        case .http(.frozen):
-            "Paused while another device changes the key"
         case .http(.deviceNotApproved):
             YankSyncPresentation.deviceNotApproved
         default:
@@ -76,8 +74,6 @@ final class ServerSyncReporting {
         clips.reportWaiting(waiting)
         if result.retirement != nil {
             failed("Pair this device again to reconnect to your sync server.")
-        } else if result.frozen {
-            failed("Paused while another device changes the key")
         } else if !result.issues.isEmpty {
             let hasSizeLimit = result.issues.contains {
                 switch $0.error {

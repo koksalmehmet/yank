@@ -679,7 +679,7 @@ final class ServerSyncController {
             }
             if result.librariesChanged { scheduleLibrarySync() }
             if let date = account?.reporting.completed(result) { lastSynced = date }
-            if !result.issues.isEmpty, result.retirement == nil, !result.frozen {
+            if !result.issues.isEmpty, result.retirement == nil {
                 let hasSizeLimit = result.issues.contains {
                     switch $0.error {
                     case .fileTooLarge, .recordTooLarge, .http(.tooLarge): true
@@ -765,8 +765,6 @@ final class ServerSyncController {
         case .waitingForNetwork:
             statusMessage = "Waiting for the network"
             account?.reporting.failed("Can’t reach the server")
-        case .frozen:
-            statusMessage = "Paused while another device changes the key"
         case .failed(let error):
             let reason = message ?? ServerSyncSession.failureMessage(error)
             statusMessage = reason

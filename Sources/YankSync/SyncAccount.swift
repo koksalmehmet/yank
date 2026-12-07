@@ -516,15 +516,10 @@ public actor SyncAccountCoordinator {
             return try await access.client.createShare(access.keys, id: id, ciphertext: ciphertext,
                                                        expiresAt: expiresAt, oneView: oneView)
         } catch {
-            let retirement: SyncAccountRetirement
-            switch error {
-            case .moved(let successor): retirement = .moved(successor: successor)
-            case .accountUnknown: retirement = .unknown
-            default: throw .http(error)
-            }
-            do { try await access.state.markRetired(retirement) }
+            guard error == .accountUnknown else { throw .http(error) }
+            do { try await access.state.markRetired(.unknown) }
             catch { throw .state(error) }
-            throw .needsPairingAgain(retirement)
+            throw .needsPairingAgain(.unknown)
         }
     }
 
@@ -533,15 +528,10 @@ public actor SyncAccountCoordinator {
         do {
             try await access.client.deleteShare(access.keys, id: id)
         } catch {
-            let retirement: SyncAccountRetirement
-            switch error {
-            case .moved(let successor): retirement = .moved(successor: successor)
-            case .accountUnknown: retirement = .unknown
-            default: throw .http(error)
-            }
-            do { try await access.state.markRetired(retirement) }
+            guard error == .accountUnknown else { throw .http(error) }
+            do { try await access.state.markRetired(.unknown) }
             catch { throw .state(error) }
-            throw .needsPairingAgain(retirement)
+            throw .needsPairingAgain(.unknown)
         }
     }
 

@@ -67,7 +67,7 @@ const inboxTokenNameMaxBytes = 64;
 const inboxCommitAttempts = 3;
 const inboxCommitRetryMs = 250;
 const KEY_WAIT_RETRY_MS = 5000;
-const recordWriteRefusedStatuses: ReadonlySet<number> = new Set([400, 401, 403, 404, 410, 413, 423, 429]);
+const recordWriteRefusedStatuses: ReadonlySet<number> = new Set([400, 401, 403, 404, 413, 429]);
 
 export interface UnreadableInboxItem {
   readonly id: string;
@@ -1139,12 +1139,6 @@ export class ClipStoreService {
           break;
         }
         if (err instanceof ApiError && err.status === 400 && err.code === 'invalid_grant') {
-          break;
-        }
-        if (err instanceof ApiError && err.status === 410) {
-          this.syncStatusState.set('error');
-          this.syncErrorState.set('Session expired.');
-          await this.auth.signOut(false, false, true, true, 'Your account key changed on another device. Sign in again to continue.');
           break;
         }
         failures = Math.min(failures + 1, 5);

@@ -4,7 +4,7 @@
 import Foundation
 
 public enum SyncAccountRetirement: Equatable, Sendable {
-    case moved(successor: Data?)
+    /// The server no longer knows the account, or no longer admits this device to it.
     case unknown
 }
 

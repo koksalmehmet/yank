@@ -166,8 +166,8 @@ public struct SyncRecordPage: Decodable, Sendable {
 }
 
 public enum SyncHTTPError: Error, Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
-    case badRequest, unauthorized, forbidden, notFound, exists, inboxKeyChanged, inboxKeyDowngrade, rekeyRequired, libraryClosed, tooLarge, frozen
-    case invalidGrant, invalidDPoP, notReady, dpopNonce, oidcRequired, accountUnknown
+    case badRequest, unauthorized, forbidden, notFound, exists, inboxKeyChanged, inboxKeyDowngrade, rekeyRequired, libraryClosed, tooLarge
+    case invalidGrant, invalidDPoP, dpopNonce, oidcRequired, accountUnknown
     /// The account admits only devices that another device approved, and this device's key is not one of them.
     case deviceNotApproved
     /// The device to remove is the one that asked.
@@ -175,7 +175,6 @@ public enum SyncHTTPError: Error, Equatable, Sendable, CustomStringConvertible, 
     /// The account is not at the key epoch the request is based on, or the request does not name exactly the
     /// approved devices. Read the device list again.
     case epochMismatch, devicesMismatch
-    case moved(successor: Data?)
     case conflict(current: SyncRemoteRecord?)
     case rateLimited(retryAfter: UInt64?)
     case rangeNotSatisfiable, internalServer, badGateway
@@ -193,10 +192,8 @@ public enum SyncHTTPError: Error, Equatable, Sendable, CustomStringConvertible, 
         case .rekeyRequired: "rekeyRequired"
         case .libraryClosed: "libraryClosed"
         case .tooLarge: "tooLarge"
-        case .frozen: "frozen"
         case .invalidGrant: "invalidGrant"
         case .invalidDPoP: "invalidDPoP"
-        case .notReady: "notReady"
         case .dpopNonce: "dpopNonce"
         case .oidcRequired: "oidcRequired"
         case .accountUnknown: "accountUnknown"
@@ -204,7 +201,6 @@ public enum SyncHTTPError: Error, Equatable, Sendable, CustomStringConvertible, 
         case .currentDevice: "currentDevice"
         case .epochMismatch: "epochMismatch"
         case .devicesMismatch: "devicesMismatch"
-        case .moved: "moved"
         case .conflict: "conflict"
         case .rateLimited: "rateLimited"
         case .rangeNotSatisfiable: "rangeNotSatisfiable"
@@ -603,17 +599,10 @@ enum SyncHTTPStatus {
         case (409, "inbox-key-downgrade"): throw .inboxKeyDowngrade
         case (409, "rekey-required"): throw .rekeyRequired
         case (409, "library-closed"): throw .libraryClosed
-        case (409, "not-ready"): throw .notReady
-        case (410, _):
-            let successor = (try? JSONDecoder().decode(MoveFailure.self, from: response.body)).flatMap {
-                Wire.readHexID($0.successor)
-            }
-            throw .moved(successor: successor)
         case (412, "conflict"):
             throw .conflict(current: try decode(ConflictBody.self, response.body).record)
         case (413, "too-large"): throw .tooLarge
         case (416, "bad-request"): throw .rangeNotSatisfiable
-        case (423, _): throw .frozen
         case (429, _): throw .rateLimited(retryAfter: response.header("Retry-After").flatMap(UInt64.init))
         case (500, "internal"): throw .internalServer
         case (502, "bad-gateway"): throw .badGateway
@@ -621,7 +610,6 @@ enum SyncHTTPStatus {
         }
     }
 
-    private struct MoveFailure: Decodable { let successor: String }
     private struct ConflictBody: Decodable {
         let record: SyncRemoteRecord?
         init(from decoder: any Decoder) throws {

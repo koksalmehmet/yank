@@ -172,12 +172,6 @@ export class AuthService {
     this.grants.setRejected((address, accountId) => {
       this.signOutMatching(address, accountId);
     });
-    this.api.setMovedHandler((origin, accountId) => {
-      const active = this.sessionState();
-      if (active && active.serverOrigin === origin && active.keys.accountHeader === accountId) {
-        void this.signOut(false, false, true, true, 'Your account key changed on another device. Sign in again to continue.');
-      }
-    });
     this.api.setOidcRequiredHandler(() => {
       this.oidc.clearToken();
       if (this.sessionState() !== null) {
@@ -594,9 +588,6 @@ export class AuthService {
           if (err.status === 429) {
             throw new Error('Passkey limit reached. Revoke an unused passkey first.');
           }
-          if (err.status === 423) {
-            throw new Error('This account is temporarily frozen.');
-          }
           if (err.status === 413) {
             throw new Error('This authenticator response is too large to store.');
           }
@@ -830,12 +821,6 @@ export class AuthService {
       }
       if (err.status === 429) {
         return new Error('Too many attempts. Wait a moment and try again.');
-      }
-      if (err.status === 423) {
-        return new Error('This account is temporarily frozen.');
-      }
-      if (err.status === 410) {
-        return new Error('This account has moved to a new account key.');
       }
       if (err.code === 'invalid_dpop_proof' || err.code === 'use_dpop_nonce') {
         return new Error('Could not prove this browser to the server. Try again.');
@@ -1131,14 +1116,8 @@ export class AuthService {
       if ((err.status === 400 && err.code === 'invalid_grant') || err.status === 401 || err.status === 404) {
         return new Error('No account was found for this key on this server.');
       }
-      if (err.status === 410) {
-        return new Error('This account has moved to a new account key.');
-      }
       if (err.status === 429) {
         return new Error('Too many attempts. Wait a moment and try again.');
-      }
-      if (err.status === 423) {
-        return new Error('This account is temporarily frozen.');
       }
     }
     return err instanceof Error ? err : new Error('Could not reach the sync server.');
@@ -1234,14 +1213,8 @@ function registerFailure(err: unknown): Error {
     if (err.status === 401 || err.status === 404) {
       return new Error('No account was found for this key on this server.');
     }
-    if (err.status === 410) {
-      return new Error('This account has moved to a new account key.');
-    }
     if (err.status === 429) {
       return new Error('Too many attempts. Wait a moment and try again.');
-    }
-    if (err.status === 423) {
-      return new Error('This account is temporarily frozen.');
     }
     return new Error('Could not register this browser.');
   }

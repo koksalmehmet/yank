@@ -384,9 +384,6 @@ class SyncEngine(
             if (error is SyncHttpException && error.errorCode == "oidc-required") {
                 throw IllegalStateException("This server requires a separate sign-in.")
             }
-            if (error is SyncHttpException && error.statusCode == 410) {
-                throw IllegalStateException("This account moved. Pair again to continue.")
-            }
             throw error
         }
 
@@ -1239,7 +1236,7 @@ class SyncEngine(
             _state.value = _state.value.copy(isSyncing = false)
             throw cancelled
         } catch (error: Exception) {
-            if (error is SyncHttpException && (error.accountGone || error.statusCode == 410)) {
+            if (error is SyncHttpException && error.accountGone) {
                 serverEndedAccount = true
             }
             Log.w(TAG, "Sync failed: ${error.message}", error)
@@ -1324,9 +1321,6 @@ class SyncEngine(
             if (error.errorCode == "oidc-required") {
                 throw IllegalStateException("This server requires a separate sign-in.")
             }
-            if (error.statusCode == 410) {
-                throw IllegalStateException("This account moved. Pair again to continue.")
-            }
             if (error.statusCode == 400 && error.errorCode == "invalid_grant" && !error.accountGone) {
                 throw IllegalStateException("No account was found for this key on this server.")
             }
@@ -1338,9 +1332,6 @@ class SyncEngine(
             withContext(Dispatchers.IO) { vault.deleteGrant(keys.accountHeader) }
             if (error is SyncHttpException && error.errorCode == "oidc-required") {
                 throw IllegalStateException("This server requires a separate sign-in.")
-            }
-            if (error is SyncHttpException && error.statusCode == 410) {
-                throw IllegalStateException("This account moved. Pair again to continue.")
             }
             if (error is SyncHttpException && error.statusCode == 401) {
                 throw IllegalStateException("This device is no longer authorised.")
@@ -3747,9 +3738,8 @@ class SyncEngine(
 
     private fun syncFailureMessage(error: Exception): String = when (error) {
         is SyncHttpException -> when {
-            error.accountGone || error.statusCode == 410 -> "This account moved. Pair again to continue."
+            error.accountGone -> "This phone is no longer in the account. Pair again to continue."
             error.errorCode == "oidc-required" -> "This server requires a separate sign-in."
-            error.statusCode == 423 -> "Paused while another device changes the key."
             error.errorCode == DEVICE_NOT_APPROVED_CODE -> DEVICE_NOT_APPROVED_MESSAGE
             error.statusCode == 401 -> "This device is no longer authorised."
             else -> "Sync error (${error.errorCode})"
@@ -3760,7 +3750,7 @@ class SyncEngine(
     private fun isFatalSyncHttpError(error: SyncHttpException): Boolean {
         return error.accountGone ||
             (error.statusCode == 400 && error.errorCode in setOf("invalid_grant", "invalid_dpop_proof", "use_dpop_nonce")) ||
-            error.statusCode in setOf(401, 403, 410, 423, 429) ||
+            error.statusCode in setOf(401, 403, 429) ||
             error.statusCode >= 500
     }
 

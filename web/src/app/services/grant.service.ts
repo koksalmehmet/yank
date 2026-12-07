@@ -452,9 +452,6 @@ export class GrantService {
       const refreshed = await this.refresh(origin, address, stored);
       return refreshed.accessToken;
     } catch (err) {
-      if (err instanceof ApiError && err.status === 410) {
-        throw err;
-      }
       if (!(err instanceof ApiError && err.status === 400 && err.code === 'invalid_grant')) {
         throw err;
       }
@@ -469,9 +466,6 @@ export class GrantService {
         const refreshed = await this.refresh(origin, address, current);
         return refreshed.accessToken;
       } catch (err) {
-        if (err instanceof ApiError && err.status === 410) {
-          throw err;
-        }
         if (!(err instanceof ApiError && err.status === 400 && err.code === 'invalid_grant')) {
           throw err;
         }
@@ -513,9 +507,6 @@ export class GrantService {
     try {
       return await this.refresh(origin, address, stored);
     } catch (err) {
-      if (err instanceof ApiError && err.status === 410) {
-        throw err;
-      }
       if (!(err instanceof ApiError && err.status === 400 && err.code === 'invalid_grant')) {
         throw err;
       }
@@ -533,9 +524,6 @@ export class GrantService {
       try {
         return await this.refresh(origin, address, current);
       } catch (err) {
-        if (err instanceof ApiError && err.status === 410) {
-          throw err;
-        }
         if (!(err instanceof ApiError && err.status === 400 && err.code === 'invalid_grant')) {
           throw err;
         }
