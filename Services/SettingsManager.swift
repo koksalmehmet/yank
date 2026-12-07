@@ -6,19 +6,6 @@ import Foundation
 import ServiceManagement
 import Observation
 
-/// How the menu bar icon is drawn. Local to this Mac and never synced.
-enum MenuBarIconStyle: String, CaseIterable, Hashable, Identifiable, Sendable {
-    /// The full-colour brand mark.
-    case color
-
-    var id: String { rawValue }
-
-    /// The saved style, or the colour default when nothing valid is saved.
-    static func initialStyle(storedRawValue: String?) -> MenuBarIconStyle {
-        storedRawValue.flatMap(MenuBarIconStyle.init(rawValue:)) ?? .color
-    }
-}
-
 @MainActor
 @Observable
 final class SettingsManager {
@@ -51,7 +38,6 @@ final class SettingsManager {
     private let excludedBundleIDsKey = "excludedBundleIDs"
     private let minCaptureLengthKey = "minCaptureLength"
     private let showMenuBarIconKey = "showMenuBarIcon"
-    private let menuBarIconStyleKey = "menuBarIconStyle"
     private let capturePausedKey = "capturePaused"
     private let rememberClipSourcesKey = "rememberClipSources"
     private let askYourHistoryKey = "askYourHistory"
@@ -110,7 +96,6 @@ final class SettingsManager {
     /// Hiding the menu bar icon leaves the global hotkey active.
     var showMenuBarIcon: Bool = true
 
-    var menuBarIconStyle: MenuBarIconStyle = .color
 
     /// The capture pause is device-local and survives relaunch.
     private(set) var capturePaused: Bool = false
@@ -221,9 +206,6 @@ final class SettingsManager {
         }
         self.minCaptureLength = defaults.integer(forKey: minCaptureLengthKey)
         self.showMenuBarIcon = defaults.object(forKey: showMenuBarIconKey) as? Bool ?? true
-        self.menuBarIconStyle = MenuBarIconStyle.initialStyle(
-            storedRawValue: defaults.string(forKey: menuBarIconStyleKey)
-        )
         self.capturePaused = defaults.bool(forKey: capturePausedKey)
         self.cleanPasteMode = CleanPasteMode(rawValue: defaults.string(forKey: cleanPasteModeKey) ?? "") ?? .off
         self.cleanPasteApps = Set(defaults.stringArray(forKey: cleanPasteAppsKey) ?? [])
@@ -278,7 +260,6 @@ final class SettingsManager {
         defaults.set(minCaptureLength, forKey: minCaptureLengthKey)
         defaults.set(retentionMinutes, forKey: SettingsKeys.retentionMinutes)
         defaults.set(showMenuBarIcon, forKey: showMenuBarIconKey)
-        defaults.set(menuBarIconStyle.rawValue, forKey: menuBarIconStyleKey)
         defaults.set(capturePaused, forKey: capturePausedKey)
         defaults.set(cleanPasteMode.rawValue, forKey: cleanPasteModeKey)
         defaults.set(cleanPasteApps.sorted(), forKey: cleanPasteAppsKey)
@@ -438,7 +419,6 @@ final class SettingsManager {
         Self.migrateLegacyRetention(&syncedHistoryLimit, in: defaults)
         if launchAtLogin { toggleLaunchAtLogin(false) }
         showMenuBarIcon = true
-        menuBarIconStyle = .color
         capturePaused = false
         hapticFeedbackEnabled = true
         soundEffectChoice = .defaultChoice
