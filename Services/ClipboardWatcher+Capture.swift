@@ -252,6 +252,30 @@ final class ClipboardWatcher {
     }
 }
 
+extension ClipboardWatcher {
+    /// Saves one clip per file dropped on the menu bar icon: an image file becomes an image clip, any other
+    /// file a text clip of its path. Returns whether anything was saved.
+    func captureDroppedFiles(_ urls: [URL]) async -> Bool {
+        guard !isPaused, !urls.isEmpty, urls.count <= CapturePolicy.maxFileListEntries else { return false }
+        var savedAny = false
+        for url in urls where url.isFileURL {
+            let path = url.standardizedFileURL.path
+            guard path.utf8.count <= CapturePolicy.maxFilePathLength else { continue }
+            let saved: Bool
+            if Self.isImageFile(path),
+               let capture = await Task.detached(priority: .userInitiated, operation: { Self.imageFileCapture(path) }).value {
+                saved = await store.addCaptured(
+                    ClipboardItem(type: .image), primaryBlob: .image(capture.pngData), richArchive: nil
+                )
+            } else {
+                saved = store.add(ClipboardItem.text(path))
+            }
+            savedAny = savedAny || saved
+        }
+        return savedAny
+    }
+}
+
 private extension ClipboardWatcher {
     private nonisolated static func prepareCapture(
         _ snapshot: PasteboardPayloadSnapshot,

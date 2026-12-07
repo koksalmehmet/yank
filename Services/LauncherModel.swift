@@ -2604,7 +2604,7 @@ final class LauncherModel {
         let prefix = prefixQuery
         var ranked: [LauncherItem] = []
         if prefix?.0 != .timer {
-            ranked = LauncherScope.all.commands(matching: query, in: registry, usage: usage, now: now, limit: items.count)
+            ranked = LauncherScope.all.commands(matching: rankingQuery, in: registry, usage: usage, now: now, limit: items.count)
                 .compactMap { items[$0.id] }.filter(isItemEnabled)
         }
         if let typed = typedRows(prefix, ranked: ranked, now: now) { return typed }
@@ -2699,6 +2699,14 @@ final class LauncherModel {
         return matches.compactMap { settingRow($0) }
     }
 
+    /// The query without a leading ";", so typing ;inv finds the Saved item whose keyword is inv, as inv does.
+    private var rankingQuery: String {
+        let leading = query.drop(while: \.isWhitespace)
+        guard leading.first == ";" else { return query }
+        let bare = String(leading.dropFirst())
+        return bare.allSatisfy(\.isWhitespace) ? query : bare
+    }
+
     private func leadingFile(in ranked: [LauncherItem]) -> Int? {
         guard !fileItems.isEmpty else { return nil }
         if case .calculation = ranked.first?.icon { return nil }
@@ -2707,7 +2715,7 @@ final class LauncherModel {
         for (provider, items) in Dictionary(grouping: candidates, by: { $0.id.provider }) {
             combined.replaceCommands(of: provider, with: items.map(\.command))
         }
-        let best = LauncherSearch.commands(matching: query, in: combined, usage: usage,
+        let best = LauncherSearch.commands(matching: rankingQuery, in: combined, usage: usage,
                                            now: .now, limit: 1).first
         return fileItems.firstIndex { $0.id == best?.id }
     }
