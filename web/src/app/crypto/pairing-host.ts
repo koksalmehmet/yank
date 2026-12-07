@@ -12,6 +12,7 @@ import {
   utf8Encode,
 } from './bytes';
 import { PAIRING_2_CAPABILITY, encodePairingCode } from './codes';
+import { HYBRID_CAPABILITY, MLKEM_PUBLIC_SIZE, mlkemEncapsulate, mlkemWorks } from './post-quantum';
 import {
   GCM_NONCE_SIZE,
   GCM_TAG_SIZE,
@@ -20,6 +21,7 @@ import {
   deriveAckKey,
   derivePairingKeys,
   hpkeAuthSeal,
+  hpkeAuthSenderExport,
   pairingCommitment,
   pairingProof,
   pairingTranscript,
@@ -27,6 +29,8 @@ import {
 import {
   aesGcmOpen,
   aesGcmSeal,
+  hkdfExpand,
+  hkdfExtract,
   sha256,
   x25519ImportPrivateKey,
   x25519PublicFromPrivate,
@@ -65,6 +69,8 @@ export interface PairingHost {
 export interface PairingGuest {
   readonly requestHash: Uint8Array<ArrayBuffer>;
   readonly publicKey: Uint8Array<ArrayBuffer>;
+  /** Empty when the guest cannot run ML-KEM. */
+  readonly mlkemPublicKey: Uint8Array<ArrayBuffer>;
   readonly thumbprint: Uint8Array<ArrayBuffer>;
   readonly platform: string;
   readonly name: string;
@@ -77,12 +83,12 @@ export interface PairingAnswer {
   readonly digits: string;
 }
 
-/** Makes a pairing 2 code without ML-KEM, so every guest answers with the classical seal. */
+/** Makes a pairing 2 code that offers ML-KEM whenever this browser can run it. */
 export async function createPairingHost(address: string, nowSeconds: number): Promise<PairingHost> {
   const privateKeyBytes = randomBytes(KEY_SIZE);
   const publicKey = await x25519PublicFromPrivate(privateKeyBytes);
   const random = randomBytes(RANDOM_SIZE);
-  const capability = PAIRING_2_CAPABILITY;
+  const capability = PAIRING_2_CAPABILITY | ((await mlkemWorks()) ? HYBRID_CAPABILITY : 0);
   const commitment = await pairingCommitment(publicKey, random, capability);
   const keys = await derivePairingKeys(commitment);
   return {
@@ -164,7 +170,7 @@ async function openHello(host: PairingHost, message: Uint8Array): Promise<Pairin
   if (
     publicKey.byteLength !== KEY_SIZE ||
     thumbprint.byteLength !== KEY_SIZE ||
-    mlkemPublicKey.byteLength !== 0 ||
+    !validMlkemKey(host, mlkemPublicKey) ||
     platformBytes.byteLength < 1 ||
     platformBytes.byteLength > MAX_PLATFORM_BYTES ||
     nameBytes.byteLength < 1 ||
@@ -183,7 +189,11 @@ async function openHello(host: PairingHost, message: Uint8Array): Promise<Pairin
   if (![...name].every((char) => isPrintable(char.codePointAt(0) ?? 0))) {
     return null;
   }
-  return { requestHash: await sha256(message), publicKey, thumbprint, platform, name };
+  return { requestHash: await sha256(message), publicKey, mlkemPublicKey, thumbprint, platform, name };
+}
+
+function validMlkemKey(host: PairingHost, key: Uint8Array): boolean {
+  return key.byteLength === 0 || (key.byteLength === MLKEM_PUBLIC_SIZE && (host.capability & HYBRID_CAPABILITY) !== 0);
 }
 
 function isPrintable(codePoint: number): boolean {
@@ -202,7 +212,7 @@ export async function makePairingAck(host: PairingHost, guest: PairingGuest, now
       address: host.address,
       hostPublicKey: host.publicKey,
       guestPublicKey: guest.publicKey,
-      mlkemPublicKey: new Uint8Array(0),
+      mlkemPublicKey: guest.mlkemPublicKey,
       requestHash: guest.requestHash,
       capability: host.capability,
     });
@@ -233,15 +243,11 @@ export async function makeSeedResponse(
   if (seed.byteLength !== SEED_SIZE) {
     throw new Error('Invalid seed length');
   }
-  const info = frame(
-    utf8Encode('yank-sync/1/pairing-seed'),
-    host.pairingId,
-    utf8Encode(host.address),
-    guest.publicKey,
-    host.publicKey,
-    guest.requestHash
-  );
-  const sealed = await hpkeAuthSeal(frame(seed, u64be(host.expires)), guest.publicKey, host.privateKeyBytes, info);
+  const plaintext = frame(seed, u64be(host.expires));
+  const sealed =
+    guest.mlkemPublicKey.byteLength === 0
+      ? await sealClassicalSeed(host, guest, plaintext)
+      : await sealHybridSeed(host, guest, plaintext);
   const aad = frame(
     utf8Encode('yank-sync/1/pairing-response'),
     host.pairingId,
@@ -250,6 +256,79 @@ export async function makeSeedResponse(
     guest.requestHash
   );
   return sealEnvelope(host.responseKey, frame(host.publicKey, host.random, sealed), aad);
+}
+
+async function sealClassicalSeed(
+  host: PairingHost,
+  guest: PairingGuest,
+  plaintext: Uint8Array
+): Promise<Uint8Array<ArrayBuffer>> {
+  const info = frame(
+    utf8Encode('yank-sync/1/pairing-seed'),
+    host.pairingId,
+    utf8Encode(host.address),
+    guest.publicKey,
+    host.publicKey,
+    guest.requestHash
+  );
+  return hpkeAuthSeal(plaintext, guest.publicKey, host.privateKeyBytes, info);
+}
+
+/** HPKE authenticated export and an ML-KEM secret together key the seed, so neither alone opens it. */
+async function sealHybridSeed(
+  host: PairingHost,
+  guest: PairingGuest,
+  plaintext: Uint8Array
+): Promise<Uint8Array<ArrayBuffer>> {
+  const label = utf8Encode('yank-sync/1/pairing-pq');
+  const info = frame(
+    label,
+    host.pairingId,
+    utf8Encode(host.address),
+    guest.publicKey,
+    host.publicKey,
+    guest.mlkemPublicKey,
+    guest.requestHash
+  );
+  const { enc, exporter } = await hpkeAuthSenderExport(guest.publicKey, host.privateKeyBytes, info, label);
+  const encapsulated = await mlkemEncapsulate(guest.mlkemPublicKey);
+  const ikm = concatBytes(exporter, encapsulated.sharedSecret);
+  exporter.fill(0);
+  encapsulated.sharedSecret.fill(0);
+  const aad = frame(
+    utf8Encode('yank-sync/1/pairing-hybrid-aad'),
+    host.pairingId,
+    utf8Encode(host.address),
+    guest.publicKey,
+    host.publicKey,
+    guest.mlkemPublicKey,
+    encapsulated.ciphertext,
+    enc,
+    guest.requestHash,
+    new Uint8Array([host.capability])
+  );
+  let prk: Uint8Array<ArrayBuffer>;
+  try {
+    prk = await hkdfExtract(utf8Encode('yank-sync/1/pairing-hybrid'), ikm);
+  } finally {
+    ikm.fill(0);
+  }
+  try {
+    const okm = await hkdfExpand(prk, frame(utf8Encode('yank-sync/1/pairing-seed-key')), KEY_SIZE + GCM_NONCE_SIZE);
+    try {
+      const seedCiphertext = await aesGcmSeal(
+        okm.subarray(0, KEY_SIZE),
+        okm.subarray(KEY_SIZE),
+        plaintext,
+        aad
+      );
+      return concatBytes(enc, encapsulated.ciphertext, seedCiphertext);
+    } finally {
+      okm.fill(0);
+    }
+  } finally {
+    prk.fill(0);
+  }
 }
 
 async function sealEnvelope(key: Uint8Array, payload: Uint8Array, aad: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {

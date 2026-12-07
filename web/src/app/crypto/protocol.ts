@@ -346,14 +346,16 @@ async function hpkeKeySchedule(
   return { key, baseNonce, exporterSecret };
 }
 
-export async function hpkeAuthSeal(
-  plaintext: Uint8Array,
+interface HpkeAuthEncapsulation {
+  readonly enc: Uint8Array<ArrayBuffer>;
+  readonly sharedSecret: Uint8Array<ArrayBuffer>;
+}
+
+async function hpkeAuthEncapsulate(
   recipientPublicKeyBytes: Uint8Array,
   senderPrivateKeyBytes: Uint8Array,
-  info: Uint8Array,
-  aad: Uint8Array = new Uint8Array(0),
   ephemeralPrivateKeyBytes?: Uint8Array
-): Promise<Uint8Array<ArrayBuffer>> {
+): Promise<HpkeAuthEncapsulation> {
   const senderPrivateKey = await x25519ImportPrivateKey(senderPrivateKeyBytes);
   const senderPublicKeyBytes = await x25519PublicFromPrivate(senderPrivateKeyBytes);
   let ephemeralPrivateKey: CryptoKey;
@@ -370,9 +372,49 @@ export async function hpkeAuthSeal(
   const dhS = await x25519SharedSecret(senderPrivateKey, recipientPublicKeyBytes);
   const kemContext = concatBytes(enc, recipientPublicKeyBytes, senderPublicKeyBytes);
   const sharedSecret = await hpkeKemExtractAndExpand(concatBytes(dhE, dhS), kemContext);
+  return { enc, sharedSecret };
+}
+
+export async function hpkeAuthSeal(
+  plaintext: Uint8Array,
+  recipientPublicKeyBytes: Uint8Array,
+  senderPrivateKeyBytes: Uint8Array,
+  info: Uint8Array,
+  aad: Uint8Array = new Uint8Array(0),
+  ephemeralPrivateKeyBytes?: Uint8Array
+): Promise<Uint8Array<ArrayBuffer>> {
+  const { enc, sharedSecret } = await hpkeAuthEncapsulate(
+    recipientPublicKeyBytes,
+    senderPrivateKeyBytes,
+    ephemeralPrivateKeyBytes
+  );
   const { key, baseNonce } = await hpkeKeySchedule(HPKE_MODE_AUTH, sharedSecret, info);
   const ciphertext = await aesGcmSeal(key, baseNonce, plaintext, aad);
   return concatBytes(enc, ciphertext);
+}
+
+/** The sender's side of `hpkeAuthExport`: the encapsulated key and the exported secret for one message. */
+export async function hpkeAuthSenderExport(
+  recipientPublicKeyBytes: Uint8Array,
+  senderPrivateKeyBytes: Uint8Array,
+  info: Uint8Array,
+  exportContext: Uint8Array,
+  length = 32
+): Promise<{ readonly enc: Uint8Array<ArrayBuffer>; readonly exporter: Uint8Array<ArrayBuffer> }> {
+  const { enc, sharedSecret } = await hpkeAuthEncapsulate(recipientPublicKeyBytes, senderPrivateKeyBytes);
+  try {
+    const schedule = await hpkeKeySchedule(HPKE_MODE_AUTH, sharedSecret, info);
+    try {
+      const exporter = await hpkeLabeledExpand(HPKE_SUITE_ID, schedule.exporterSecret, 'sec', exportContext, length);
+      return { enc, exporter };
+    } finally {
+      schedule.key.fill(0);
+      schedule.baseNonce.fill(0);
+      schedule.exporterSecret.fill(0);
+    }
+  } finally {
+    sharedSecret.fill(0);
+  }
 }
 
 export async function hpkeAuthOpen(

@@ -198,6 +198,27 @@ export async function mlkemPublicKey(seed: Uint8Array): Promise<Uint8Array<Array
   }
 }
 
+export interface MlkemEncapsulation {
+  readonly sharedSecret: Uint8Array<ArrayBuffer>;
+  readonly ciphertext: Uint8Array<ArrayBuffer>;
+}
+
+export async function mlkemEncapsulate(publicKey: Uint8Array): Promise<MlkemEncapsulation> {
+  if (publicKey.byteLength !== MLKEM_PUBLIC_SIZE) {
+    throw new Error('Invalid ML-KEM public key');
+  }
+  const { mlkem } = await requireProvider();
+  const encapsulated = mlkem.encapsulate(publicKey);
+  try {
+    if (encapsulated.cipherText.byteLength !== MLKEM_CIPHERTEXT_SIZE || encapsulated.sharedSecret.byteLength !== 32) {
+      throw new Error('Invalid ML-KEM encapsulation');
+    }
+    return { sharedSecret: detach(encapsulated.sharedSecret), ciphertext: detach(encapsulated.cipherText) };
+  } finally {
+    encapsulated.sharedSecret.fill(0);
+  }
+}
+
 export async function mlkemDecapsulate(seed: Uint8Array, ciphertext: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
   if (seed.byteLength !== MLKEM_SEED_SIZE || ciphertext.byteLength !== MLKEM_CIPHERTEXT_SIZE) {
     throw new Error('Invalid ML-KEM input');
