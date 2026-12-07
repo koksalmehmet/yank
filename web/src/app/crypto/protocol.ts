@@ -75,11 +75,14 @@ export function isKeyChainSize(length: number): boolean {
   return length >= SEED_SIZE && length <= SEED_SIZE * MAX_KEY_CHAIN_LENGTH && length % SEED_SIZE === 0;
 }
 
+/** How many keys the chain of epoch `epoch` holds: one per epoch until it is full, then the first and the newest 15. */
+export function chainKeyCount(epoch: number): number {
+  return Math.min(epoch + 1, MAX_KEY_CHAIN_LENGTH);
+}
+
 export interface AccountKeys {
   /** Every epoch's key joined together; the account's whole secret. */
   readonly chain: Uint8Array<ArrayBuffer>;
-  /** Zero until the key has been rotated. */
-  readonly epoch: number;
   /** Data keys of every epoch, newest first. A record is sealed under `dataKey` and opened under any of these. */
   readonly dataKeys: readonly Uint8Array<ArrayBuffer>[];
   readonly accountId: Uint8Array<ArrayBuffer>;
@@ -167,7 +170,6 @@ export async function deriveAccountKeys(chain: Uint8Array): Promise<AccountKeys>
   dataKeys.reverse();
   return {
     chain: asUint8Array(chain),
-    epoch: seeds.length - 1,
     dataKeys,
     accountId,
     accountHeader: hexEncode(accountId),

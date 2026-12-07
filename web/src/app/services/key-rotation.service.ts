@@ -2,15 +2,32 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { Injectable, inject } from '@angular/core';
-import { base64UrlDecode, base64UrlEncode, concatBytes, equalBytes, randomBytes } from '../crypto/bytes';
+import { base64UrlDecode, base64UrlEncode, concatBytes, equalBytes, hexDecode, randomBytes } from '../crypto/bytes';
 import { WrapKeys, deviceMac, recoveryMac, sealKeyWrap, sealRecoveryBlob } from '../crypto/key-rotation';
 import { x25519PublicFromPrivate } from '../crypto/primitives';
-import { AccountKeys, MAX_KEY_CHAIN_LENGTH, SEED_SIZE, deriveAccountKeys } from '../crypto/protocol';
-import { DeviceEntry, DeviceList, DeviceWrapSender, RecoveryData, RotationRecovery, RotationWrap } from '../models/sync.models';
+import {
+  AccountKeys,
+  MAX_KEY_CHAIN_LENGTH,
+  SEED_SIZE,
+  chainKeyCount,
+  deriveAccountKeys,
+  openRecord,
+  sealRecord,
+} from '../crypto/protocol';
+import {
+  DeviceEntry,
+  DeviceList,
+  DeviceWrapSender,
+  RecordListEntry,
+  RecoveryData,
+  RotationRecovery,
+  RotationWrap,
+} from '../models/sync.models';
 import { ActiveSession, AuthService, PASSKEY_RETRY_MESSAGE } from './auth.service';
 import { GrantService } from './grant.service';
-import { KeyChainCollector } from './key-chain-collector.service';
+import { CollectedWrap, KeyChainCollector, KeyChainGapError } from './key-chain-collector.service';
 import { AccountAuth, SyncApiService } from './sync-api.service';
+import { ApiError } from './sync-http';
 import { WrapKeyService } from './wrap-key.service';
 
 const KEY_ROTATION_FEATURE = 'key-rotation';
@@ -144,7 +161,16 @@ export class KeyRotationService {
   /** Takes the wrap of a newer key that another device made for this browser, and stores it under the passkey. */
   private async collectWrap(signed: Signed): Promise<void> {
     const { headers, session } = signed;
-    const collected = await this.collector.collect(headers, session.keys);
+    let collected: CollectedWrap;
+    try {
+      collected = await this.collector.collect(headers, session.keys);
+    } catch (err) {
+      if (err instanceof KeyChainGapError) {
+        await this.auth.signOut(false, false, true, true, err.message);
+        return;
+      }
+      throw err;
+    }
     if (collected.kind === 'none') {
       return;
     }
@@ -166,11 +192,9 @@ export class KeyRotationService {
   ): Promise<RotationResult> {
     const { headers, session } = signed;
     const keys = session.keys;
-    if (list.epoch !== keys.epoch) {
+    const held = keys.chain.byteLength / SEED_SIZE;
+    if (held !== chainKeyCount(list.epoch)) {
       throw new Error('The account key changed on another device. Try again.');
-    }
-    if (keys.chain.byteLength >= SEED_SIZE * MAX_KEY_CHAIN_LENGTH) {
-      throw new Error('The account key has changed too many times. Use Change account key in a Yank app.');
     }
     const own = list.devices.find((device) => device.current);
     if (!own) {
@@ -186,14 +210,20 @@ export class KeyRotationService {
     if (!recovery) {
       throw new Error(RECOVERY_REQUIRED_MESSAGE);
     }
-    const epoch = keys.epoch + 1;
-    const chain = concatBytes(keys.chain, randomBytes(SEED_SIZE));
+    const epoch = list.epoch + 1;
+    // A full chain slides: the key after the first is dropped, and the records only it opens are written again first.
+    const slides = held === MAX_KEY_CHAIN_LENGTH;
+    if (slides) {
+      await this.resealDroppedRecords(headers, keys);
+    }
+    const kept = slides ? concatBytes(keys.chain.subarray(0, SEED_SIZE), keys.chain.subarray(2 * SEED_SIZE)) : keys.chain;
+    const chain = concatBytes(kept, randomBytes(SEED_SIZE));
     const next = await deriveAccountKeys(chain);
     const ownThumbprint = await this.grants.deviceKeyThumbprint(headers.serverOrigin);
     const sender: DeviceWrapSender = {
       thumbprint: base64UrlEncode(ownThumbprint),
       wrapKey: base64UrlEncode(pair.publicKeyBytes),
-      macs: await this.senderMacs(keys, epoch, ownThumbprint, pair.publicKeyBytes, own),
+      macs: await this.senderMacs(next, ownThumbprint, pair.publicKeyBytes, own),
       name: own.name,
       kind: deviceKind(own),
     };
@@ -219,8 +249,11 @@ export class KeyRotationService {
       const wrapped = await sealKeyWrap(chain, epoch, next.accountId, entry.wrapKey, pair);
       wraps.push({ ...target, wrapped: base64UrlEncode(wrapped) });
     }
+    if (slides) {
+      await this.resealDroppedRecords(headers, keys);
+    }
     await this.api.rotateAccount(headers, {
-      from: keys.epoch,
+      from: list.epoch,
       to: epoch,
       remove: removedId,
       authority: base64UrlEncode(await x25519PublicFromPrivate(next.authorityKey)),
@@ -254,29 +287,70 @@ export class KeyRotationService {
     return { mac: base64UrlEncode(mac), blob: base64UrlEncode(await sealRecoveryBlob(chain, sealKey, handle)) };
   }
 
-  /** This device's mac under the data key of each epoch before `epoch`, so a device that missed rotations can still vouch for it. */
+  /** This device's mac under the data key of each key of the new chain except the newest, so a device that missed rotations can still vouch for it. */
   private async senderMacs(
-    keys: AccountKeys,
-    epoch: number,
+    next: AccountKeys,
     thumbprint: Uint8Array,
     wrapKey: Uint8Array,
     own: DeviceEntry
   ): Promise<string[]> {
+    const count = next.dataKeys.length;
     const macs: string[] = [];
-    for (let index = 0; index < epoch; index++) {
-      const earlier = await deriveAccountKeys(keys.chain.slice(0, SEED_SIZE * (index + 1)));
-      try {
-        const mac = await deviceMac(earlier.dataKey, earlier.accountId, thumbprint, wrapKey, own.name, own.kind);
-        macs.push(base64UrlEncode(mac));
-      } finally {
-        earlier.chain.fill(0);
-        earlier.authorityKey.fill(0);
-        for (const dataKey of earlier.dataKeys) {
-          dataKey.fill(0);
-        }
-      }
+    // `dataKeys` is newest first, so the data key of key `index` of the chain is at `count - 1 - index`.
+    for (let index = 0; index < count - 1; index++) {
+      const mac = await deviceMac(next.dataKeys[count - 1 - index], next.accountId, thumbprint, wrapKey, own.name, own.kind);
+      macs.push(base64UrlEncode(mac));
     }
     return macs;
+  }
+
+  /** Writes back, under the newest data key, every record that opens only under the data key the slide is about to drop. */
+  private async resealDroppedRecords(headers: AccountAuth, keys: AccountKeys): Promise<void> {
+    const droppedIndex = keys.dataKeys.length - 2;
+    const droppedKey = keys.dataKeys[droppedIndex];
+    const others = keys.dataKeys.filter((_, index) => index !== droppedIndex);
+    let after: string | undefined;
+    do {
+      const page = await this.api.listRecords(headers, after);
+      for (const entry of page.records) {
+        await this.resealRecord(headers, keys, entry, droppedKey, others);
+      }
+      after = page.more ? page.next : undefined;
+    } while (after !== undefined);
+  }
+
+  private async resealRecord(
+    headers: AccountAuth,
+    keys: AccountKeys,
+    entry: RecordListEntry,
+    droppedKey: Uint8Array,
+    others: readonly Uint8Array[]
+  ): Promise<void> {
+    const record = await this.api.getRecord(headers, entry.collection, entry.id);
+    const salt = base64UrlDecode(record.salt);
+    const ciphertext = base64UrlDecode(record.ciphertext);
+    const id = hexDecode(record.id);
+    if (await opensUnder(others, salt, ciphertext, keys.accountId, record.collection, id)) {
+      return;
+    }
+    let plain: Uint8Array<ArrayBuffer>;
+    try {
+      plain = await openRecord(salt, ciphertext, keys.accountId, [droppedKey], record.collection, id);
+    } catch {
+      // It opens under no key this device holds, so there is nothing to save.
+      return;
+    }
+    try {
+      const sealed = await sealRecord(plain, keys.accountId, keys.dataKey, record.collection, id);
+      await this.api.putRecord(headers, record.collection, record.id, sealed.writeSalt, sealed.ciphertext, record.position);
+    } catch (err) {
+      // Another device wrote the record meanwhile; the second pass looks at it again.
+      if (!(err instanceof ApiError && err.status === 412)) {
+        throw err;
+      }
+    } finally {
+      plain.fill(0);
+    }
   }
 
   /** The device's thumbprint and wrap key, when its mac is valid under the current data key. */
@@ -295,6 +369,22 @@ export class KeyRotationService {
     }
     const expected = await deviceMac(keys.dataKey, keys.accountId, thumbprint, wrapKey, device.name, device.kind);
     return equalBytes(expected, mac) ? { thumbprint, wrapKey } : null;
+  }
+}
+
+async function opensUnder(
+  dataKeys: readonly Uint8Array[],
+  salt: Uint8Array,
+  ciphertext: Uint8Array,
+  accountId: Uint8Array,
+  collection: string,
+  id: Uint8Array
+): Promise<boolean> {
+  try {
+    (await openRecord(salt, ciphertext, accountId, dataKeys, collection, id)).fill(0);
+    return true;
+  } catch {
+    return false;
   }
 }
 
