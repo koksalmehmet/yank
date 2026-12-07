@@ -51,8 +51,11 @@ struct KeyRotationTests {
         let chain = try sync.makeSeed() + sync.makeSeed()
         let recovery = try sync.makeSeed()
         let keys = try sync.recoveryKeys(recovery: recovery)
-        let blob = try sync.sealRecoveryBlob(chain: chain, keys: keys)
+        let blob = try sync.sealRecoveryBlob(chain: chain, handle: keys.handle, sealKey: keys.sealPublicKey)
         #expect(try sync.openRecoveryBlob(blob, keys: keys) == chain)
+        let longer = chain + (try sync.makeSeed())
+        let resealed = try sync.sealRecoveryBlob(chain: longer, handle: keys.handle, sealKey: keys.sealPublicKey)
+        #expect(try sync.openRecoveryBlob(resealed, keys: keys) == longer)
         let other = try sync.recoveryKeys(recovery: sync.makeSeed())
         #expect(other.handle != keys.handle)
         #expect(throws: SyncError.self) { try sync.openRecoveryBlob(blob, keys: other) }

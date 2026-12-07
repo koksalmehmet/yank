@@ -10,8 +10,10 @@ public enum SyncAccountError: Error, Equatable, Sendable {
     case pairingAbandoned, pairingAlreadyUsed, pairingNotStarted, pairingAlreadyStarted, pairingExpired
     /// The account admits only devices that approve each other through pairing 2, so a device that types a code cannot join.
     case newDeviceNeedsUpdate
-    /// The account has changed its key as many times as a key chain holds. Move to a new account key instead.
+    /// The account has changed its key as many times as a key chain holds, so no more devices can be removed.
     case keyChainFull
+    /// The account's recovery key is still its account key. Make a new recovery key before removing a device.
+    case recoverySetupNeeded
     /// The server is too old to change the account key.
     case keyRotationUnsupported
     /// The recovery key of this account is not kept on any device, and the person has already confirmed it.
