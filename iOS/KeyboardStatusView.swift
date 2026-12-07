@@ -6,10 +6,7 @@ import SwiftUI
 struct KeyboardStatusView: View {
     enum Mode: Equatable {
         case empty
-        case noPinned
-        case noBookmarked
-        case noLinks
-        case noSnippets
+        case noSaved
         case storageError
         case locked
     }
@@ -41,9 +38,9 @@ struct KeyboardStatusView: View {
                     .multilineTextAlignment(.center)
             }
 
-            if let onOpenYank, mode == .locked || mode == .noSnippets {
+            if let onOpenYank, mode == .locked || mode == .noSaved {
                 Button(action: onOpenYank) {
-                    Text(mode == .noSnippets ? "New Snippet" : "Open Yank")
+                    Text(mode == .noSaved ? "Add to Saved" : "Open Yank")
                         .font(.yank(.footnote, weight: .semibold))
                         .foregroundStyle(AppTheme.amber.onAccent)
                         .padding(.horizontal, Space.xl)
@@ -70,10 +67,7 @@ struct KeyboardStatusView: View {
     private var title: String {
         switch mode {
         case .empty:        "No clips yet"
-        case .noPinned:     "No pinned clips"
-        case .noBookmarked: "No bookmarked clips"
-        case .noLinks:      "No links"
-        case .noSnippets:   "No snippets"
+        case .noSaved:      "Nothing saved yet"
         case .storageError: "Storage unavailable"
         case .locked:       "Open Yank to unlock"
         }
@@ -82,10 +76,7 @@ struct KeyboardStatusView: View {
     private var subtitle: String? {
         switch mode {
         case .empty:        "Copy or share text in Yank to paste it here."
-        case .noPinned:     "Swipe right on a clip in Yank to pin it."
-        case .noBookmarked: "Bookmark a clip in Yank to keep it here."
-        case .noLinks:      "Links you save in Yank appear here."
-        case .noSnippets:   "Add a snippet to insert it from here."
+        case .noSaved:      "Save a clip in Yank to paste it here."
         case .storageError: "Open Yank to restore shared storage."
         case .locked:       nil
         }

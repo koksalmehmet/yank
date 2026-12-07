@@ -86,12 +86,7 @@ final class IOSHistoryBackgroundFlushCoordinator {
 final class YankAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     private static let cloudContainerID = "iCloud.com.thepatientzero.yank"
     private static let serverWakeDeadline: Duration = .seconds(20)
-    static var usesFixture: Bool {
-        #if DEBUG
-        if IOSLibraryFixture.current != nil { return true }
-        #endif
-        return DebugSyncSettings.usesFixture
-    }
+    static var usesFixture: Bool { DebugSyncSettings.usesFixture }
     private let syncEnabledProvider: @MainActor () -> Bool
     private let historyFlushCoordinator = IOSHistoryBackgroundFlushCoordinator()
     private let privacyCover = IOSPrivacyCover()
