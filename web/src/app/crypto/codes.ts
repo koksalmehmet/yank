@@ -97,6 +97,8 @@ async function encodeCheckedCode(
   return group4(body + check, separator);
 }
 
+const PAIRING_2_CAPABILITY = 0x02;
+const MAX_CAPABILITY = 0x03;
 const PAIRING_CODE_DIGITS = 25;
 const PAIRING_BODY_DIGITS = 20;
 const PAIRING_CHECK_DIGITS = 4;
@@ -119,14 +121,14 @@ export async function encodePairingCode(commitment: Uint8Array, capability: numb
   return group4(body + ALPHABET[capability] + bitsToChars(checkHash, PAIRING_CHECK_DIGITS));
 }
 
-export async function decodePairingCode(text: string): Promise<PairingCodeDecodeResult> {
+export async function decodePairingCode(text: string, pairing2 = false): Promise<PairingCodeDecodeResult> {
   const parsed = readDigits(text, PAIRING_CODE_DIGITS);
   if (!parsed.ok) {
     return parsed;
   }
   const commitment = packDigits(parsed.digits.slice(0, PAIRING_BODY_DIGITS));
   const capability = parsed.digits[PAIRING_BODY_DIGITS];
-  if (capability > 1) {
+  if (((capability & PAIRING_2_CAPABILITY) !== 0) !== pairing2 || capability > MAX_CAPABILITY) {
     return { ok: false, reason: 'check' };
   }
   const checkDigits = parsed.digits.slice(PAIRING_BODY_DIGITS + 1);

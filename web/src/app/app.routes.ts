@@ -7,6 +7,7 @@ import { AuthService, sanitizeReturnRoute } from './services/auth.service';
 import { ServerConfigService } from './services/server-config.service';
 import { DevicesComponent } from './pages/devices.component';
 import { HistoryComponent } from './pages/history.component';
+import { PairComponent } from './pages/pair.component';
 import { SavedComponent } from './pages/saved.component';
 import { ShareComponent } from './pages/share.component';
 import { SignInComponent } from './pages/signin.component';
@@ -70,6 +71,7 @@ const requireSignedOut: CanActivateFn = async () => {
 
 export const appRoutes: Routes = [
   { path: 'signin', component: SignInComponent, canActivate: [requireSignedOut], title: 'Sign in · Yank' },
+  { path: 'pair', component: PairComponent, canActivate: [requireSignedOut], title: 'Add device · Yank' },
   { path: 'history', component: HistoryComponent, canActivate: [requireSignedIn], title: 'Recent · Yank' },
   { path: 'saved', component: SavedComponent, canActivate: [requireSignedIn], title: 'Saved · Yank' },
   { path: 'libraries', pathMatch: 'full', redirectTo: 'saved' },

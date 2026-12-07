@@ -126,6 +126,13 @@ export class GrantService {
     });
   }
 
+  async deviceKeyThumbprint(origin: string): Promise<Uint8Array<ArrayBuffer>> {
+    const address = normalizeServerAddress(origin);
+    await this.ensureDevice(origin);
+    const key = this.material(address);
+    return jwkThumbprint(key.x, key.y);
+  }
+
   async withGrantLock<T>(origin: string, body: () => Promise<T>): Promise<T> {
     const address = normalizeServerAddress(origin);
     await this.ensureDevice(origin);
