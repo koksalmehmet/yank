@@ -46,6 +46,8 @@ final class SettingsManager {
     private let cleanPasteAppsKey = "cleanPasteApps"
     private let smartPasteKey = "smartPaste"
     private let forgetPrivateClipsKey = "forgetPrivateClips"
+    private let awakeLidClosedKey = "awakeLidClosed"
+    private let awakeTellPhoneKey = "awakeTellPhone"
     private let privateClipLifetimeKey = "privateClipLifetime"
     private let hapticFeedbackKey = "hapticFeedback"
     private let soundEffectsKey = "soundEffects"
@@ -109,6 +111,11 @@ final class SettingsManager {
     var cleanPasteApps: Set<String> = []
     var smartPaste = true
     var forgetPrivateClips = false
+    /// Keep awake for agents also holds the Mac awake with the lid closed, while on power. It asks for an
+    /// administrator password each run.
+    var awakeLidClosed = false
+    /// Keep awake for agents tells the person's phones when the work ends or stalls.
+    var awakeTellPhone = true
     var privateClipLifetime: ClipLifetime = .oneMinute
 
     var cleanPastePolicy: CleanPastePolicy {
@@ -218,6 +225,8 @@ final class SettingsManager {
         self.cleanPasteApps = Set(defaults.stringArray(forKey: cleanPasteAppsKey) ?? [])
         self.smartPaste = defaults.object(forKey: smartPasteKey) as? Bool ?? true
         self.forgetPrivateClips = defaults.bool(forKey: forgetPrivateClipsKey)
+        self.awakeLidClosed = defaults.bool(forKey: awakeLidClosedKey)
+        self.awakeTellPhone = defaults.object(forKey: awakeTellPhoneKey) as? Bool ?? true
         self.privateClipLifetime = ClipLifetime(rawValue: defaults.integer(forKey: privateClipLifetimeKey)) ?? .oneMinute
         self.hapticFeedbackEnabled = defaults.object(forKey: hapticFeedbackKey) as? Bool ?? true
         self.soundEffectsEnabled = defaults.object(forKey: soundEffectsKey) as? Bool ?? false
@@ -272,6 +281,8 @@ final class SettingsManager {
         defaults.set(cleanPasteApps.sorted(), forKey: cleanPasteAppsKey)
         defaults.set(smartPaste, forKey: smartPasteKey)
         defaults.set(forgetPrivateClips, forKey: forgetPrivateClipsKey)
+        defaults.set(awakeLidClosed, forKey: awakeLidClosedKey)
+        defaults.set(awakeTellPhone, forKey: awakeTellPhoneKey)
         defaults.set(privateClipLifetime.rawValue, forKey: privateClipLifetimeKey)
         defaults.set(hapticFeedbackEnabled, forKey: hapticFeedbackKey)
         defaults.set(soundEffectsEnabled, forKey: soundEffectsKey)

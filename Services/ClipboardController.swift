@@ -165,7 +165,14 @@ final class ClipboardController {
         let historyMemory = HistoryMemory()
         historyMemory.start(store: store, settings: dependencies.settings)
         self.historyMemory = historyMemory
-        let commands = FeatureCommands(store: store, axPermission: dependencies.axPermission)
+        let lid = LidClosedAwake(directory: store.blobStore.storageDirectory.appendingPathComponent("KeepAwake", isDirectory: true))
+        let agentAwake = KeepAwakeForAgents(
+            settings: dependencies.settings, lid: lid,
+            notices: { [weak self] in self?.noticeStore },
+            account: { [weak self] in self?.dependencies.appStatus.serverSync }
+        )
+        Task { await lid.cleanUp() }
+        let commands = FeatureCommands(store: store, axPermission: dependencies.axPermission, keepAwakeForAgents: agentAwake)
         featureCommands = commands
         let keys = CommandKeys { [weak commands] name in commands?.run(key: name) }
         keys.register()
@@ -281,6 +288,7 @@ final class ClipboardController {
         dependencies.hotkeys.unregister()
         commandKeys?.unregister()
         commandKeys = nil
+        featureCommands?.keepAwakeForAgents.stop()
         featureCommands = nil
         caretLauncherWatcher?.stop()
         caretLauncherWatcher = nil

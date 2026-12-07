@@ -6,7 +6,7 @@ import AppKit
 enum LauncherSetting: String, CaseIterable {
     case login, icon, launcher, caret, appLock, appLockTimeout
     case expire, apps, capture, forgetPrivateClips, privateClipLifetime, clearHistory, forgetApp, forgetTimeRange
-    case autoClear, cleanLinks
+    case autoClear, cleanLinks, awakeLidClosed, awakeTellPhone
     case ai, aiHideSecrets, aiAddress, aiModel, aiKey, aiRemoveKeys, translateTo, askHistory, mcpAgents
     case openFolder, integrations
     case recoveryKey, syncStatus, waitingClips, addDevice, removeDevice, openWeb, paste
@@ -15,7 +15,7 @@ enum LauncherSetting: String, CaseIterable {
     private static let shown: Set<LauncherSetting> = [
         .login, .icon, .launcher, .appLock,
         .expire, .apps, .capture, .forgetPrivateClips, .clearHistory, .forgetApp, .forgetTimeRange,
-        .autoClear, .cleanLinks,
+        .autoClear, .cleanLinks, .awakeLidClosed, .awakeTellPhone,
         .ai, .aiHideSecrets, .aiAddress, .aiModel, .aiKey, .aiRemoveKeys, .translateTo, .askHistory, .mcpAgents,
         .addDevice, .removeDevice, .recoveryKey, .syncStatus,
     ]
@@ -33,6 +33,8 @@ enum LauncherSetting: String, CaseIterable {
         case .expire: "Keep clips for"
         case .autoClear: "Empty the clipboard after"
         case .cleanLinks: "Clean links when copied"
+        case .awakeLidClosed: "Keep working with the lid closed, on power"
+        case .awakeTellPhone: "Tell my iPhone when it ends or stalls"
         case .apps: "Never keep from"
         case .askHistory: "Ask your history"
         case .forgetApp: "Forget an app"
@@ -72,6 +74,8 @@ enum LauncherSetting: String, CaseIterable {
         case .expire: ["retention", "delete old copies"]
         case .autoClear: ["clear clipboard", "auto clear", "erase clipboard", "passwords", "timer", "wipe"]
         case .cleanLinks: ["tracking", "utm", "fbclid", "strip", "parameters", "privacy", "link"]
+        case .awakeLidClosed: ["keep awake", "clamshell", "sleep", "agent", "lid"]
+        case .awakeTellPhone: ["keep awake", "notify", "alert", "agent", "phone", "finished", "stalled"]
         case .apps: ["password", "privacy", "excluded apps"]
         case .askHistory: ["history", "question", "memory"]
         case .forgetApp: ["memory", "history", "forget", "app", "privacy", "erase"]
@@ -112,7 +116,7 @@ enum LauncherSetting: String, CaseIterable {
         case .recoveryKey, .syncStatus, .waitingClips, .addDevice, .removeDevice, .openWeb:
             .devices
         case .ai, .aiHideSecrets, .aiAddress, .aiModel, .aiKey, .aiRemoveKeys, .translateTo, .askHistory, .mcpAgents,
-             .integrations, .openFolder:
+             .integrations, .openFolder, .awakeLidClosed, .awakeTellPhone:
             .commands
         }
     }
@@ -129,6 +133,8 @@ enum LauncherSetting: String, CaseIterable {
         case .askHistory: settings.askYourHistory
         case .aiHideSecrets: settings.launcherAI.hideSecrets
         case .cleanLinks: settings.cleanLinks
+        case .awakeLidClosed: settings.awakeLidClosed
+        case .awakeTellPhone: settings.awakeTellPhone
         default: nil
         }
     }
@@ -146,6 +152,12 @@ enum LauncherSetting: String, CaseIterable {
             settings.launcherAI.hideSecrets = enabled
         case .cleanLinks:
             settings.setCleanLinks(enabled)
+        case .awakeLidClosed:
+            settings.awakeLidClosed = enabled
+            settings.save()
+        case .awakeTellPhone:
+            settings.awakeTellPhone = enabled
+            settings.save()
         default: break
         }
         return nil

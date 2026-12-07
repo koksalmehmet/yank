@@ -13,13 +13,15 @@ final class FeatureCommands {
 
     private let store: ClipboardStore
     private let axPermission: AccessibilityPermission
+    let keepAwakeForAgents: KeepAwakeForAgents
     private let hud = YankActionHUD()
     private let screenText = LauncherScreenText()
     private var emptyLaterTask: Task<Void, Never>?
 
-    init(store: ClipboardStore, axPermission: AccessibilityPermission) {
+    init(store: ClipboardStore, axPermission: AccessibilityPermission, keepAwakeForAgents: KeepAwakeForAgents) {
         self.store = store
         self.axPermission = axPermission
+        self.keepAwakeForAgents = keepAwakeForAgents
     }
 
     func run(_ command: YankCommandID) {
@@ -30,6 +32,7 @@ final class FeatureCommands {
         case .captureArea: capture(.picture)
         case .readQR: capture(.qrCode)
         case .restoreWindow: restoreWindow()
+        case .keepAwakeForAgents: keepAwakeForAgents.toggle()
         default: break
         }
     }

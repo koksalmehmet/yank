@@ -1,0 +1,171 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
+import Foundation
+import IOKit.pwr_mgt
+
+/// Keeps the Mac awake while a coding agent runs, and says when the run ends or goes quiet. Watching starts
+/// when the person asks; the Mac is held awake from the first agent that shows up until the last one is gone.
+@MainActor
+final class AgentKeepAwake {
+    struct Agent {
+        /// The program's file name, lowercase.
+        let program: String
+        let title: String
+    }
+
+    struct Session {
+        let agents: [String]
+        let startedAt: Date
+    }
+
+    enum Event {
+        case finished(Session, endedAt: Date)
+        case stalled(Session)
+        /// No agent started in time, so nothing was held awake.
+        case noAgent
+    }
+
+    static let agents = [
+        Agent(program: "claude", title: "Claude Code"), Agent(program: "codex", title: "Codex"),
+        Agent(program: "gemini", title: "Gemini CLI"), Agent(program: "grok", title: "Grok"),
+        Agent(program: "aider", title: "Aider"), Agent(program: "cursor-agent", title: "Cursor Agent")
+    ]
+
+    private static let pollInterval = Duration.seconds(5)
+    /// How long to wait for an agent to start before giving up.
+    private static let startGrace: TimeInterval = 120
+    /// Less than this share of one processor for the whole window counts as quiet.
+    private static let quietShare = 0.01
+    private static let stallWindow: TimeInterval = 600
+    private static let nanosecondsPerSecond = 1_000_000_000.0
+
+    private let onEvent: @MainActor (Event) -> Void
+    private var task: Task<Void, Never>?
+    private var assertion: IOPMAssertionID?
+    private var session: Session?
+    private var windowStart = Date()
+    private var windowCPU: UInt64 = 0
+    private var windowPIDs: Set<pid_t> = []
+    private var reportedStall = false
+
+    init(onEvent: @escaping @MainActor (Event) -> Void) {
+        self.onEvent = onEvent
+    }
+
+    isolated deinit {
+        task?.cancel()
+        releaseAssertion()
+    }
+
+    var isWatching: Bool { task != nil }
+
+    func start() {
+        guard task == nil else { return }
+        let begun = Date()
+        task = Task { [weak self] in
+            while !Task.isCancelled {
+                let running = await Task.detached(priority: .utility) { ProcessList.running() }.value
+                guard !Task.isCancelled, let self else { return }
+                if !self.poll(running, watchingSince: begun) { return }
+                do { try await Task.sleep(for: Self.pollInterval) } catch { return }
+            }
+        }
+    }
+
+    /// Stops watching without saying anything.
+    func stop() {
+        task?.cancel()
+        task = nil
+        session = nil
+        reportedStall = false
+        releaseAssertion()
+    }
+
+    /// Returns `false` when watching is over.
+    private func poll(_ running: [ProcessList.Entry], watchingSince begun: Date) -> Bool {
+        let found = running.compactMap { entry -> (ProcessList.Entry, Agent)? in
+            Self.agents.first { ProcessList.isProgram(entry, named: $0.program) }.map { (entry, $0) }
+        }
+        let now = Date()
+        guard !found.isEmpty else {
+            if let session {
+                finish(session, endedAt: now)
+            } else if now.timeIntervalSince(begun) >= Self.startGrace {
+                stop()
+                onEvent(.noAgent)
+            } else {
+                return true
+            }
+            return false
+        }
+        let titles = Array(Set(found.map(\.1.title))).sorted()
+        if session == nil {
+            guard holdAwake() else {
+                stop()
+                onEvent(.noAgent)
+                return false
+            }
+            session = Session(agents: titles, startedAt: now)
+            resetWindow(found.map(\.0), at: now)
+        } else {
+            session = Session(agents: titles, startedAt: session?.startedAt ?? now)
+            watchForQuiet(found.map(\.0), at: now)
+        }
+        return true
+    }
+
+    private func watchForQuiet(_ entries: [ProcessList.Entry], at now: Date) {
+        guard let session else { return }
+        let pids = Set(entries.map(\.pid))
+        guard pids == windowPIDs else {
+            resetWindow(entries, at: now)
+            return
+        }
+        let elapsed = now.timeIntervalSince(windowStart)
+        guard elapsed >= Self.stallWindow else { return }
+        let used = entries.reduce(UInt64(0)) { $0 &+ $1.cpuNanoseconds }
+        let share = Double(used &- windowCPU) / (elapsed * Self.nanosecondsPerSecond)
+        if share < Self.quietShare, !reportedStall {
+            reportedStall = true
+            onEvent(.stalled(session))
+        } else if share >= Self.quietShare {
+            reportedStall = false
+        }
+        resetWindow(entries, at: now)
+    }
+
+    private func resetWindow(_ entries: [ProcessList.Entry], at now: Date) {
+        windowStart = now
+        windowPIDs = Set(entries.map(\.pid))
+        windowCPU = entries.reduce(UInt64(0)) { $0 &+ $1.cpuNanoseconds }
+    }
+
+    private func finish(_ finished: Session, endedAt: Date) {
+        stop()
+        onEvent(.finished(finished, endedAt: endedAt))
+    }
+
+    private func holdAwake() -> Bool {
+        guard assertion == nil else { return true }
+        var created = IOPMAssertionID()
+        let status = IOPMAssertionCreateWithName(
+            kIOPMAssertionTypePreventUserIdleSystemSleep as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn),
+            "Yank: Keep awake while an agent runs" as CFString, &created
+        )
+        guard status == kIOReturnSuccess else {
+            Log.app.warning("Could not keep the Mac awake for an agent.")
+            return false
+        }
+        assertion = created
+        return true
+    }
+
+    private func releaseAssertion() {
+        guard let assertion else { return }
+        if IOPMAssertionRelease(assertion) != kIOReturnSuccess {
+            Log.app.warning("Could not release the agent keep-awake assertion.")
+        }
+        self.assertion = nil
+    }
+}

@@ -1501,6 +1501,30 @@ extension ServerSyncController {
         }
     }
 
+    /// This device's id as 32 lowercase hex digits, as a notice names its sender. `nil` until the account is active.
+    var deviceIDHex: String? {
+        guard case .active = accountStatus else { return nil }
+        return deviceID.map(Wire.hex)
+    }
+
+    /// Asks the relay to show an alert on every phone that can receive one. The notice itself is written to
+    /// the `notices` collection by the caller, which is how the other computers see it.
+    func pushNoticeToPhones(type: SyncNoticeType, title: String, body: String, noticeID: UUID) async {
+        guard case .active = accountStatus, let account else { return }
+        for phone in devices where phone.platform.value == .iOS && phone.pushHandle.value != nil {
+            do throws(SyncAccountError) {
+                try await account.coordinator.sendNotice(type: type, title: title, body: body,
+                                                         notice: noticeID.syncBytes, to: phone.id)
+            } catch {
+                if case .needsPairingAgain(let retirement) = error {
+                    applyRetirement(retirement)
+                    return
+                }
+                Log.app.warning("Could not send an alert to a phone.")
+            }
+        }
+    }
+
     func phoneTargets(for clip: ClipboardItem) -> [SyncDeviceRecord] {
         guard clip.canPasteAsText, account != nil, allowsOffDeviceTransfer(of: clip) else { return [] }
         return phoneTargets
