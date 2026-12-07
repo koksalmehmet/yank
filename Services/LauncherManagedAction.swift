@@ -56,7 +56,7 @@ enum LauncherManagedAction {
         switch action {
         case .paste:
             switch item.content {
-            case let .emoji(text), let .aiResult(.ready(text)), let .translationResult(.ready(text)),
+            case let .aiResult(.ready(text)), let .translationResult(.ready(text)),
                  let .selectionTextResult(.some(text), _), let .replyDraft(.ready(text, _)):
                 self = .pasteResult(text)
             case let .historyAnswer(text) where !text.isEmpty:
@@ -69,7 +69,7 @@ enum LauncherManagedAction {
             }
         case .copy:
             switch item.content {
-            case let .emoji(text), let .aiResult(.ready(text)), let .translationResult(.ready(text)),
+            case let .aiResult(.ready(text)), let .translationResult(.ready(text)),
                  let .selectionTextResult(.some(text), _), let .replyDraft(.ready(text, _)):
                 self = .copyResult(text)
             case let .historyAnswer(text) where !text.isEmpty:

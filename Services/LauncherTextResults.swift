@@ -57,18 +57,6 @@ enum LauncherTextResults {
         )
     }
 
-    static func emojiRows(matching words: String, in catalog: [LauncherEmoji], usage: LauncherUsage) -> [LauncherItem] {
-        LauncherEmoji.matching(words, in: catalog, usage: usage).map { emoji in
-            LauncherItem(
-                command: LauncherCommand(
-                    id: emoji.id, title: emoji.name, subtitle: nil, keywords: [],
-                    defaultAction: .paste, otherActions: [.copy]
-                ),
-                icon: .none, content: .emoji(emoji.glyph)
-            )
-        }
-    }
-
     static func startTimer(_ request: LauncherTimer) -> LauncherItem {
         LauncherItem(
             command: LauncherCommand(

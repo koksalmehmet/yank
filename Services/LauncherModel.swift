@@ -168,7 +168,6 @@ struct LauncherItem: Identifiable {
         case developerResult(LauncherDeveloperHelper.Result)
         case menu(LauncherMenuReader)
         case definition(String, expanded: Bool)
-        case emoji(String)
         case startTimer(LauncherTimer)
         case runningTimer(LauncherTimers.Running)
         case note(LauncherPrefix.Argument)
@@ -539,8 +538,6 @@ final class LauncherModel {
     @ObservationIgnored private var screenAskToken = 0
     private var sourceSelection: LauncherSourceSelection?
     private var selectionResult: (command: LauncherSelectionCommand, text: String?)?
-    private var emojiCatalog: [LauncherEmoji]?
-    @ObservationIgnored private var emojiLookup: Task<Void, Never>?
     private let timers: LauncherTimers
     private let onKeepAwakeChanged: @MainActor (LauncherKeepAwake.Running?) -> Void
     private let onKeepAwakeExpired: @MainActor () -> Void
@@ -648,8 +645,6 @@ final class LauncherModel {
     var pendingClipDeletion: PendingDeletion? { textCommandsActive ? store.pendingDeletion : nil }
     var canUndoDeletion: Bool { deletion != nil }
     var queryURL: URL? { queryLink.flatMap { LauncherQuicklink.url(address: $0.content, query: linkQuery) } }
-    var isEmojiSearch: Bool { prefixQuery?.0 == .emoji }
-    var isLoadingEmoji: Bool { isEmojiSearch && emojiCatalog == nil }
     var showsAIResult: Bool { aiResult != nil }
     private var showsTextResult: Bool {
         showsAIResult || translationResult != nil || selectionResult != nil || historySession != nil || replyDrafts != nil
@@ -1380,8 +1375,6 @@ final class LauncherModel {
         windowScanTask?.cancel()
         stopIntegrations()
         clearTextCommands()
-        emojiLookup?.cancel()
-        emojiLookup = nil
         timers.stop()
         keepAwake.stop()
         systemExecutor.stop()
@@ -1506,11 +1499,6 @@ final class LauncherModel {
             if textCommandsActive { refreshSystemCommands() }
         case .quicklinks:
             if !isToolEnabled(.quicklinks), queryLink != nil { _ = leaveQuery() }
-        case .emoji:
-            if !isToolEnabled(.emoji) {
-                emojiLookup?.cancel()
-                emojiLookup = nil
-            }
         case .timers:
             if !isToolEnabled(.timers) { timers.stop() }
         case .keepAwake:
@@ -1545,7 +1533,7 @@ final class LauncherModel {
         if let draft, !canUseDraft(draft.kind) { _ = cancelDraft() }
         if textCommandsActive {
             switch id {
-            case .files, .emoji, .timers, .menus, .define, .note, .dev, .calendar, .reminders, .ai, .translate:
+            case .files, .timers, .menus, .define, .note, .dev, .calendar, .reminders, .ai, .translate:
                 fileItems = []
                 searchFiles()
             default: break
@@ -1771,7 +1759,7 @@ final class LauncherModel {
         }
         let prefix = prefixQuery
         if aiQuestion != nil || translationQuery != nil || eventKitCommand != nil
-            || prefix?.0 == .emoji || prefix?.0 == .timer || prefix?.0 == .note {
+            || prefix?.0 == .timer || prefix?.0 == .note {
             cancelFileSearch()
         } else if case .text = prefix?.1 {
             cancelFileSearch()
@@ -2597,7 +2585,7 @@ final class LauncherModel {
         }
         let prefix = prefixQuery
         var ranked: [LauncherItem] = []
-        if prefix?.0 != .emoji, prefix?.0 != .timer, prefix?.0 != .note {
+        if prefix?.0 != .timer, prefix?.0 != .note {
             ranked = LauncherScope.all.commands(matching: query, in: registry, usage: usage, now: now, limit: items.count)
                 .compactMap { items[$0.id] }.filter(isItemEnabled)
         }
@@ -2863,22 +2851,6 @@ final class LauncherModel {
         }
     }
 
-    private func emojiRows(matching words: String) -> [LauncherItem] {
-        if let emojiCatalog {
-            return LauncherTextResults.emojiRows(matching: words, in: emojiCatalog, usage: usage)
-        }
-        if emojiLookup == nil {
-            emojiLookup = Task { [weak self] in
-                let catalog = await LauncherEmojiCatalog.load()
-                guard let self, !Task.isCancelled else { return }
-                emojiCatalog = catalog
-                emojiLookup = nil
-                if isEmojiSearch { refresh(resetSelection: false) }
-            }
-        }
-        return []
-    }
-
     private func typedRows(
         _ typed: (LauncherPrefix, LauncherPrefix.Argument)?, ranked: [LauncherItem], now: Date
     ) -> [LauncherItem]? {
@@ -2893,10 +2865,8 @@ final class LauncherModel {
         switch typed {
         case nil:
             return nil
-        case (.emoji, .prompt)?:
-            return emojiRows(matching: "")
-        case let (.emoji, .text(words))?:
-            return emojiRows(matching: words)
+        case (.emoji, _)?:
+            return nil
         case (.timer, .prompt)?:
             return timers.running.map(LauncherTextResults.runningTimer)
         case let (.timer, .text(text))?:
@@ -2945,7 +2915,7 @@ final class LauncherModel {
         cancelHistoryAsk()
         pickingForgetMemoryApp = false
         switch results.first?.content {
-        case .menu?, .definition?, .emoji?, .startTimer?, .runningTimer?, .note?, .aiQuestion?, .aiSelection?, .aiResult?,
+        case .menu?, .definition?, .startTimer?, .runningTimer?, .note?, .aiQuestion?, .aiSelection?, .aiResult?,
              .historyQuestion?, .historyAnswer?, .memorySource?, .forgetMemoryAppOption?,
              .translationResult?, .replyDraft?, .selectionCommand?, .selectionTextResult?:
             results = []

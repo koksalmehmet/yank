@@ -173,8 +173,6 @@ struct LauncherRowIcon: View {
 
     var body: some View {
         switch item.content {
-        case let .emoji(glyph):
-            Text(glyph).font(.system(size: IconSize.launcherGlyph))
         case let .clip(clip):
             clipIcon(clip)
         case let .saved(saved) where saved.kind == .link:
