@@ -242,7 +242,7 @@ final class ServerSyncController {
                 } catch { throw error }
                 try await refreshAccount(coordinator)
                 try await startEngine(coordinator)
-            case .active, .changingKey:
+            case .active:
                 try await startEngine(coordinator)
             }
             guard !suspended, !Task.isCancelled else { return }
@@ -936,8 +936,9 @@ extension ServerSyncController {
         return await coordinator.incomingPairing != nil
     }
 
-    /// Removes one device and changes the account key. Returns the names of devices that must pair again, or nil
-    /// when it failed. The new recovery key is then in `recoveryKey` until the person confirms it.
+    /// Removes one device and changes the account key; the recovery key stays the same. Returns the names of devices
+    /// that must pair again, or nil when it failed. On an account whose recovery key is still its account key it
+    /// fails until `makeNewRecoveryKey` has run.
     @discardableResult
     func removeDevice(_ id: String) async -> [String]? {
         guard let coordinator = account?.coordinator, case .active = accountStatus else { return nil }
@@ -946,9 +947,7 @@ extension ServerSyncController {
             await stopEngine()?.value
             var mustPairAgain: [String]?
             do throws(SyncAccountError) {
-                let result = try await coordinator.removeDevice(id: id)
-                assignRecoveryKey(result.recoveryKey, fromKeyChange: true)
-                mustPairAgain = result.devicesToPairAgain
+                mustPairAgain = try await coordinator.removeDevice(id: id)
             } catch {
                 if lifecycle.canRun, !Task.isCancelled { actionError = Self.deviceFailureMessage(error, whenRemoving: true) }
             }
@@ -978,7 +977,7 @@ extension ServerSyncController {
             guard lifecycle.canRun, !Task.isCancelled else { return false }
             do throws(SyncAccountError) {
                 let key = try await coordinator.makeNewRecoveryKey()
-                assignRecoveryKey(key)
+                assignRecoveryKey(key, fromKeyChange: true)
             } catch {
                 if lifecycle.canRun, !Task.isCancelled { actionError = Self.recoveryKeyFailureMessage(error) }
                 return false
@@ -992,8 +991,6 @@ extension ServerSyncController {
         switch error {
         case .keyRotationUnsupported:
             "This server can’t make a new recovery key."
-        case .keyChainFull:
-            "This account’s key has changed too many times. Change the account key instead."
         case .http(.network), .http(.unreachable):
             "Can’t reach this server. Check the connection."
         default:
@@ -2424,7 +2421,9 @@ extension ServerSyncController {
         case .http(.deviceNotApproved):
             "This device is not approved yet. Approve it from a device that is already signed in."
         case .keyChainFull:
-            "This account’s key has changed too many times. Change the account key instead."
+            "This account’s key has changed as many times as it can. Devices can’t be removed any more."
+        case .recoverySetupNeeded:
+            "Set up a separate recovery key first, then remove the device."
         case .http(.network), .http(.unreachable):
             "Can’t reach this server. Check the connection."
         default:

@@ -88,7 +88,9 @@ authenticates a rotation.
 | A grant or a passkey is revoked | **Partly stopped.** Revoking a grant ends its refresh token and the access tokens issued from it. It does not shut out a device that still knows the seed: that device signs in again with the authority grant. Only changing the account key (section 5) shuts a device out. Revoking a passkey deletes its wrapped seed, ends every grant bound to that passkey, and asks open tabs to wipe the seed. A browser that has already unwrapped the seed can still sign in with the authority grant after that revocation, as any seed holder can, until the account key changes. Revocation cannot take back a seed already unwrapped. An active browser clears its unwrapped seed before any new sign-in attempt after a rejection. Removing server rows cannot retract a seed already extracted by a compromised browser, nor historical ciphertext or backups already copied by a previous key holder. Historical copies already taken remain outside revocation's reach. |
 | The server gives a device a key of its own choosing, or adds a device | **Stopped.** Keys travel only inside a pairing exchange the server cannot read or alter (section 5). |
 | Someone who learned a pairing 2 code posts a request with a copied name, or races the real device | **Stopped.** The guest shows digits only after an ack that proves the host key the code names, and only for its own request. The host acts on the request the person picks and sends the seed only after the person confirms matching digits. An attacker cannot compute the digits of a request it did not make for the guest. A wrong pick ends with digits on one screen and none on the other, and the person cancels. |
-| A removed device signs in again with the key it holds | **Stopped.** Removing a device rotates the key chain: the account's authority key and recovery key change, the removed device holds neither the new key nor the recovery key, and the server refuses the old authority key. The new key goes only to devices in the visible device list. It can still read what it copied before its removal and the inbox items and push payloads sent after it (section 5, removing one device). |
+| A removed device, alone and without the server, signs in again or gets the new key | **Stopped.** Removing a device rotates the key chain: the authority key changes and the server refuses the old one, so the removed device cannot sign in. It is not in the device list, so no wrap is made for it and it never gets the new key. The recovery key never changes and never reached it. It can still read what it copied before its removal and the inbox items and push payloads sent after it, because the push, inbox and X-Wing keys do not rotate (section 5, removing one device). |
+| A removed device that also controls the server forges a rotation to a device that has not synced yet | **Accepted.** A rotation wrap is an HPKE sender-authenticated seal from the rotating device's wrap key, and the receiver accepts it only when the sender's entry carries a valid device mac under the receiver's own newest data key, the chain it opens starts with the chain the receiver holds, and the receiver's own entry carries the mac that the new data key makes. All three checks need a data key. A removed device holds the data keys of the epochs it knew, so while a device has not synced since that removal, the removed device and the server together can forge a wrap to it, with a chain of their own. A device that has synced after the removal holds a newer data key that the removed device lacks, so it cannot be forged to. The longer a device stays offline, the more removed devices this covers. |
+| The server adds a device, swaps a device's wrap key, or swaps the recovery seal key | **Stopped.** A wrap-key registration is authenticated by the device mac: an HMAC-SHA-256 under the account's data key over the account id, the device's thumbprint, wrap key, name and kind. The recovery seal key is authenticated the same way by the recovery mac. The server does not hold a data key, so it cannot make either. A rotating device sends a wrap only to a device whose mac it has checked, and seals the new chain only to a recovery seal key whose mac it has checked. |
 | The server changes a record, or moves it to another id, collection or account | **Stopped.** These are authenticated with the record. |
 | The server replaces part of a file | **Stopped.** The record holds a hash of the whole file, checked before the file is shown. |
 | The server replays an older copy of a record | **Harmless** to a device that holds the newer state: merging is per field by change time, and an old copy changes nothing. Deleted items stay deleted because the deletion is kept for good. |
@@ -118,8 +120,10 @@ authenticates a rotation.
 
 Everything comes from the **account seed**: 20 random bytes made on the first device.
 
-- The **recovery key** is the seed itself, shown once at setup as eight groups of four characters
-  and a check group, to print or keep in a password manager.
+- The **recovery key** is shown once at setup as eight groups of four characters and a check group, to print or
+  keep in a password manager. On an account made before draft 14 it is the seed itself; from draft 14 it is a
+  separate secret that opens the key chain through the server's recovery data (section 5, "Key chain, recovery key
+  and rotation").
 - HKDF over the seed, with a distinct label for each purpose, gives:
   the **account id** (16 bytes, the account's name on the server);
   the **authority key** (32 bytes, an X25519 scalar; the server stores only the authority public key);
@@ -286,13 +290,17 @@ The six-digit check needs an independent review before it is called final.
 
 ### Recovering
 
-A new device with the server address and the recovery key has the seed. The check group catches a
+A new device with the server address and the recovery key has the seed (on an account that has a separate recovery
+key it fetches the key chain with it, section 5). The check group catches a
 mistyped key. The device derives the account's keys and asks for the **account marker**: a record
 with a fixed id that the first device wrote, sealed under the data key. If the marker is missing
 or does not open, the device says that no account was found for this key on this server. It never
 creates an account by itself: creating one is a separate, deliberate choice at setup.
 
 ### Removing a device: changing the account key
+
+From draft 14 no client starts this move; a device is removed by a rotation (below, "Key chain, recovery key and
+rotation"). The server still answers the requests of this section for clients that do.
 
 A device cannot be removed by itself, because every device holds the same seed. Removing one means
 changing the key. One device does it, and every step can be repeated after a crash or a lost
@@ -427,21 +435,25 @@ the original seed. Devices keep the whole chain, wrapped by their own keychain o
   A reader tries the newest data key first and then each older one, so a chain of one key behaves as before.
   Old records stay under their keys; nothing is re-encrypted.
 - The **recovery key** `R` is a separate random 20-byte secret, shown to the person once as the same
-  36-character code as before, and **never stored on a device**. `prk = Extract(salt = "yank-sync/1/recovery", ikm = R)`
-  gives a *recovery handle* (16 bytes), a *recovery wrap key* (32 bytes) and a *recovery authority key*
-  (X25519). The server stores the handle, the public recovery authority key and a **recovery blob**: the chain
-  sealed under the wrap key with AES-GCM and a random nonce. It cannot read the blob. A person who lost every
-  device enters `R` and the server address, the device fetches the blob by handle (`POST /v1/recovery/fetch`),
-  unwraps the chain, and signs in with a *recovery proof*: the authority proof made with the recovery authority
-  key, sent with `recovery=1`. The server then admits that device's DPoP key at once. There is no wait. A removed
-  device holds neither `R` nor the current chain, so it cannot do this.
+  36-character code as before, and **never stored on a device**. It does not change when a device is removed.
+  `prk = Extract(salt = "yank-sync/1/recovery", ikm = R)` gives a *recovery handle* (16 bytes), an X25519 *recovery
+  seal key pair* and an X25519 *recovery authority key pair* (Appendix C). The server stores the handle, the two public
+  keys, a **recovery mac** and a **recovery blob**: the whole key chain sealed to the recovery seal public key with
+  HPKE. Every device can seal a new chain to that public key, so every rotation makes a fresh blob; only a holder of `R`
+  can open one. A device learns the seal public key from `GET /v1/devices` (`recoveryData`) and checks it against the
+  recovery mac, which the account's data key makes over the handle, the authority public key and the seal public key.
+  The server cannot make that mac, so it cannot swap in a seal key of its own; each rotation makes the mac again under
+  the new data key. A person who lost every device enters `R` and the server address, the device fetches the blob by
+  handle (`POST /v1/recovery/fetch`), opens the chain, and signs in with a *recovery proof*: the authority proof made
+  with the recovery authority key, sent with `recovery=1`. The server then admits that device's DPoP key at once.
+  There is no wait. A removed device holds neither `R` nor the current chain, so it cannot do this.
 - Each device has a long-term X25519 **wrap key pair**, kept in its keychain or keystore. It puts the public key in
   its pairing hello (the sixth field; direction 2 adds `r` as the seventh) or, for a device that already belongs to the
   account, sends it with `POST /v1/devices/wrap-key`. The approving device stores it on the server with a **device mac**:
   `HMAC-SHA-256(dataKey_e, F("yank-sync/1/device-mac", account id, thumbprint, wrap key, name, kind))`. The server
   cannot forge a device with a wrap key of its choosing, because it does not know `dataKey_e`. A device without a wrap
   key (an app from before draft 14) cannot be given a new key.
-- **Removing a device always rotates the key.** The removing device makes `K(e+1)` and a new recovery key `R'`. It reads
+- **Removing a device always rotates the key.** The removing device makes `K(e+1)`. It reads
   `GET /v1/devices`, checks each device mac, and for every remaining approved device with a valid wrap key
   makes a **wrap**: an HPKE sender-authenticated seal (mode_auth) of the **whole key chain** `K(0) … K(e+1)` to that
   device's wrap key from the removing device's own wrap key. A device that missed any number of rotations, up to the
@@ -453,13 +465,14 @@ the original seed. Devices keep the whole chain, wrapped by their own keychain o
   so every signed-in device is in the list the request must name; a device that has signed in but was never approved
   appears in `GET /v1/devices` under the id of its grant, and has no wrap key, so it is dropped.
   It sends everything in one request, `POST /v1/account/rotate`: the new epoch, the removed device id, the public
-  authority key of `K(e+1)`, the recovery handle, public recovery authority key and recovery blob for `R'`, the
-  **sender**, the wraps (each with the device's new mac under `dataKey(e+1)`) and the ids of the dropped devices,
+  authority key of `K(e+1)`, the **recovery** change (the recovery blob, that is the new chain sealed to the same recovery
+  seal public key, and the recovery mac made again under `dataKey(e+1)`), the **sender**, the wraps (each with the device's new mac under `dataKey(e+1)`) and the ids of the dropped devices,
   which the server also ends. The sender is the removing device's own entry (thumbprint, wrap key, name, kind) with
   `macs`: its device mac under the data key of each epoch `0 … e`, oldest first, so that a receiver can check the one
   for the epoch it knows. The server checks that the epoch is the account's next one and that
   the request names every approved device exactly once. Then, in one step, it switches the account's authority key,
-  stores the new recovery data and the wraps (a wrap not yet collected is replaced by the newer one), deletes the
+  stores the new recovery blob, the recovery mac and the wraps (a wrap not yet collected is replaced by the newer
+  one), deletes the
   removed and the dropped devices (tokens, passkeys, approvals) and refuses the old authority key. Other devices keep
   their tokens.
 - A remaining device fetches its wrap with `GET /v1/devices/self/wrap`. It checks that the epoch is newer than its own
@@ -478,12 +491,12 @@ the original seed. Devices keep the whole chain, wrapped by their own keychain o
   old chain, fetches its wrap with `GET /v1/devices/self/wrap`, signs in with the new authority key, uploads the new
   chain with `PUT /v1/web/passkeys/{id}/seed` and acknowledges the wrap. A wrapped seed holds a chain of up to 16 keys.
   A browser whose passkey has no PRF output never has a seed to unwrap, and pairs again as it does at every launch.
-- The app shows the new recovery key once: "Your recovery key changed. Save the new one." A new account is
-  created the same way: its recovery key `R` is made when the account is, uploaded with `POST /v1/recovery`, and shown once.
+- Removing a device does not change the recovery key, so the person is asked to save nothing. A new account makes its
+  recovery key `R` when it is made, uploads the recovery data with `POST /v1/recovery`, and shows `R` once.
 - The one place a device holds `R` is the seed vault entry of a recovery key the person has not yet confirmed saving,
   so that setup can be resumed; it is deleted on confirmation and never sent anywhere. A rotating device also keeps
-  the new chain and `R'` in two vault entries until it sees the server at the new epoch with its own entry carrying
-  the new mac; a crash between sending and noting the result then loses nothing.
+  the new chain in a vault entry until it sees the server at the new epoch with its own entry carrying the new mac;
+  a crash between sending and noting the result then loses nothing.
 - A rotation wraps the new key only to devices in the list `GET /v1/devices` returns, which is the list the person sees.
   A device that is not in it, or that shows no valid mac, gets nothing, so no hidden device receives the new key.
   Updated apps publish their wrap key by themselves the first time they sync after the update; a device that did
@@ -491,19 +504,22 @@ the original seed. Devices keep the whole chain, wrapped by their own keychain o
 - The recovery blob always holds the whole chain, so a person who recovers can read records of every epoch.
 - **A new recovery key without a rotation.** `POST /v1/recovery/replace` swaps the recovery data for data made with a
   new recovery key and leaves the account key alone. The old recovery key stops working. The server records when the
-  recovery data was last set (account creation, a rotation or a replacement); `GET /v1/devices` returns it as
+  recovery data was last set (account creation or a replacement, not a rotation); `GET /v1/devices` returns it as
   `recoverySetAt`.
 - Senders skip any device that the encrypted device list names but that `GET /v1/devices` does not list, once
   the account is gated. An entry of the encrypted list cannot be deleted, so this is what stops a removed
   device from receiving push wakes. A device in the encrypted list is matched to its server entry by the hash of
   its pairing request, by its `ref`, or, for the current device, by its id.
-- **Migration.** An account whose recovery key is its seed moves to this scheme in one of two ways. A device that
-  first removes a device rotates the key. Or the person chooses "Make a new one…" on an updated device: it makes a
-  recovery key `R`, seals the chain under it and uploads it with `POST /v1/recovery`, which also turns the gate on
-  (admitting every key that holds a live grant). No device is dropped and the account key does not change, but from
-  then on a key that only knows the account key, such as a device removed before this, can no longer sign in; the
-  next removal rotates the key as well. An app from before draft 14 keeps working until the first rotation, after
-  which it cannot sign in, because the authority key changed, and shows that the device must pair again.
+- **Migration.** An account whose recovery key is its seed moves to this scheme when the person chooses "Set up a
+  separate recovery key" on an updated device: it makes a recovery key `R`, seals the chain to the recovery seal key
+  and uploads the recovery data with `POST /v1/recovery`, which also turns the gate on (admitting every key that holds
+  a live grant). No device is dropped and the account key does not change, but from then on a key that only knows the
+  account key, such as a device removed before this, can no longer sign in. Until then a device cannot be removed
+  (`recoverySetupNeeded`), because a rotation seals the new chain to the recovery seal key. The first removal after
+  that rotates the key. An app from before draft 14 keeps working until the first rotation, after which it cannot sign
+  in, because the authority key changed, and shows that the device must pair again. A device whose refresh token has
+  expired (60 days without use) cannot fetch its wrap after a rotation, because its old authority key is refused, and
+  pairs again.
 
 Every key above is known only to the devices of the account and, for `R`, to the person. The server holds public keys,
 wrapped blobs and macs. Each wrap is sealed for one recipient and one epoch with a fresh key and nonce, and a chain
@@ -1642,10 +1658,11 @@ the nonce limit carries `Retry-After` and no `DPoP-Nonce`; every other answer ca
   empty when there is none, and all stored responses in the order they came. Fetching removes nothing.
 - Pairing 2 messages: the hello (label `pairing-hello`) in a request, the ack (label `pairing-ack`) and the
   seed (as pairing 1) in responses.
-- `GET /v1/devices` (session access) returns `{"gated":bool,"epoch":n,"recovery":bool,"recoverySetAt":n,"devices":[{"id","name","kind",
+- `GET /v1/devices` (session access) returns `{"gated":bool,"epoch":n,"recovery":bool,"recoverySetAt":n,"recoveryData":{"handle","key","sealKey","mac"},"devices":[{"id","name","kind",
   "createdAt","lastUsedAt","lastSeenAt","current","requestHash","thumbprint","wrapKey","mac","wrapPending"}]}`: the approved devices,
   and every signed-in client that is not approved, such as a browser with a passkey. `epoch` counts rotations;
-  `recovery` is true once the account has a recovery key of its own; every time in this answer is seconds since 1970; `recoverySetAt` (seconds) is when it was
+  `recovery` is true once the account has a recovery key of its own, and `recoveryData` (present then) is its public
+  data, which a rotating device checks against the recovery mac; every time in this answer is seconds since 1970; `recoverySetAt` (seconds) is when it was
   last set, and is absent for an account without one. `lastSeenAt` (seconds) is the device's last authenticated
   request, which the server writes at most once an hour, so a client can say "Up to date" while it is recent and
   "Can't reach it since <date>" once it is more than a day old. `requestHash`, `thumbprint`, `wrapKey`, `mac`
@@ -1657,14 +1674,15 @@ the nonce limit carries `Retry-After` and no `DPoP-Nonce`; every other answer ca
   The device keeps the name and kind its approver gave it, because the mac covers them. `ref`, the SHA-256 of
   `F("yank-sync/1/device-ref", device id)` in base64url, names the device in the encrypted device list; the server
   keeps it only if the device has none yet.
-- `POST /v1/recovery` with `{"handle","key","blob"}` stores the first recovery data of an account that has none, turns
+- `POST /v1/recovery` with `{"handle","key","sealKey","mac","blob"}` stores the first recovery data of an account that has none, turns
   the gate on, and answers 204, or 409 `exists`. `POST /v1/recovery/replace` takes the same body, replaces existing recovery data and
   answers 204, or 404 `not-found` when there is none.
 - `POST /v1/account/rotate` (scope `account`, app) switches the account's key as described in section 5:
-  `{"from":e,"to":e+1,"remove":id or "","authority":pk,"recovery":{"handle","key","blob"},
+  `{"from":e,"to":e+1,"remove":id or "","authority":pk,"recovery":{"mac","blob"},
   "sender":{"thumbprint","wrapKey","macs":[e+1 macs],"name","kind"},"wraps":[{"id","wrapKey","mac","wrapped"}],
   "drop":[ids]}` answers 204, 409 `epoch-mismatch`,
-  409 `devices-mismatch` when the request does not name every approved device once, 409 `current-device` when
+  409 `devices-mismatch` when the request does not name every approved device once, 409 `recovery-required` when the
+  account has no recovery data, 409 `current-device` when
   `remove` is the caller, or 400 `bad-request`. The caller's own entry in `wraps` has an empty `wrapped`; it carries
   the caller's new mac. `wrapped` is at most 512 bytes. The server gates the account.
 - `GET /v1/devices/self/wrap` answers `{"epoch","sender":{"thumbprint","wrapKey","macs","name","kind"},"wrapped"}` for the caller, or 404 `not-found`;
@@ -2125,6 +2143,95 @@ fields of a label are `F(label, …)`. `pkS`, `r` and `capability` are the host'
 computes `shared` with `skG`, and compares `mac` in constant time before it shows `digits`. The seed
 response is the one above, with `h` the SHA-256 of the hello; the pairing 1 request shapes are not
 used. Every key here is derived for one pairing and seals one kind of message.
+
+**Key chain, recovery and rotation.** This is the final byte layout of everything draft 14 adds for key rotation. It
+wins over any code. Every label starts with `yank-sync/1/`. Integers are big-endian. An epoch inside `F` is **4 bytes**
+(not 8); a length is the 4-byte length of `F`. `X25519(sk)` is the public key of a private key. HPKE below is the
+authenticated mode (`mode_auth`, mode byte 0x02) of RFC 9180 with DHKEM(X25519, HKDF-SHA256) (KEM 0x0020), HKDF-SHA256
+(KDF 0x0001) and AES-256-GCM (AEAD 0x0002), no pre-shared key, as in Pairing above. `seal(plaintext, to, from, info)`
+means `enc ‖ GCM(key, base nonce, plaintext, aad = info)` with the sender key pair `from`, the recipient public key
+`to` and a fresh ephemeral key; `enc` is 32 bytes.
+
+```
+chain          = K0 ‖ K1 ‖ … ‖ Ke                 20 bytes per key, 1 to 16 keys, so 20 to 320 bytes; epoch e = keys − 1
+prk_i          = Extract(salt = "yank-sync/1/seed", ikm = K_i)
+account id     = Expand(prk_0, F("yank-sync/1/account-id"), 16)       push key, inbox key and X-Wing seed also from prk_0
+authority key  = Expand(prk_e, F("yank-sync/1/authority-key"), 32)    X25519; the key of the newest epoch signs in
+data key_i     = Expand(prk_i, F("yank-sync/1/data-key"), 32)         one per epoch; a record is sealed under the key of the
+                                                                      epoch it was written in; a reader tries newest first
+```
+
+*Wrap key pair of a device* (long term, never sent; only the public key is):
+
+```
+secret         = 20 random bytes in the keychain or keystore
+dprk           = Extract(salt = "yank-sync/1/device-wrap", ikm = secret)
+wrap private   = Expand(dprk, F("yank-sync/1/device-wrap-key"), 32)
+wrap public    = X25519(wrap private)                                 32 bytes
+```
+
+*In the pairing hello* the wrap public key is the **sixth** field of the hello plaintext, 32 bytes; direction 2 adds the
+16 random bytes `r` as the **seventh** field (Pairing 2 above).
+
+*Device mac* (the registration of a wrap key). `thumbprint` is the 32-byte SHA-256 of the DPoP key's JWK thumbprint
+input, `name` is UTF-8, `kind` is `app` or `browser` in ASCII:
+
+```
+device mac     = HMAC-SHA-256(key = data key_e,
+                   message = F("yank-sync/1/device-mac", account id, thumbprint, wrap public, name, kind))     32 bytes
+registration   = POST /v1/devices/wrap-key {"wrapKey": wrap public, "mac": device mac, "ref": ref}  (unpadded base64url)
+                 or the same two fields on POST /v1/devices/approve
+ref            = SHA-256(F("yank-sync/1/device-ref", device id))                                            32 bytes
+```
+
+*Key wrap* (one per remaining device and rotation, and the only wrap there is: it carries the **whole chain**, so a
+device that missed any number of rotations is brought up to date by one wrap). `e1` is the new epoch, `chain1` the new
+chain of `e1 + 1` keys:
+
+```
+wrap plaintext = F(e1 as 4 bytes, chain1)                = 00 00 00 04 ‖ e1 ‖ length of chain1 as 4 bytes ‖ chain1     (12 + 20·(e1+1) bytes)
+info = aad     = F("yank-sync/1/key-wrap", account id, e1 as 4 bytes, recipient wrap public, sender wrap public)
+wrapped        = seal(wrap plaintext, to = recipient wrap public, from = sender wrap key pair, info)     enc ‖ ciphertext ‖ tag
+```
+
+`wrapped` is at most 512 bytes. The receiver checks that `e1` is newer than its own epoch, that the plaintext's epoch is
+`e1`, that its length is 20·(e1+1), and that `chain1` starts with the chain it holds.
+
+*Sender entry of a rotation* (`POST /v1/account/rotate`, once for all wraps). `macs[i]` for `i = 0 … e1−1` is the
+device mac of the rotating device's own entry under `data key_i`; the receiver at epoch `k` checks `macs[k]` against the
+mac that its own newest data key makes over `thumbprint`, `wrapKey`, `name` and `kind` of the sender entry. Each
+remaining device's own entry carries its device mac under `data key_e1`, which the receiver checks after opening.
+
+*Recovery data.* `R` is the 20-byte recovery key. It never changes at a rotation:
+
+```
+prk_R          = Extract(salt = "yank-sync/1/recovery", ikm = R)
+handle         = Expand(prk_R, F("yank-sync/1/recovery-handle"), 16)
+seal private   = Expand(prk_R, F("yank-sync/1/recovery-seal-key"), 32)        seal public = X25519(seal private)
+authority priv = Expand(prk_R, F("yank-sync/1/recovery-authority-key"), 32)   authority public = X25519(authority priv)
+recovery mac   = HMAC-SHA-256(key = data key_e,
+                   message = F("yank-sync/1/recovery-mac", account id, handle, authority public, seal public))   32 bytes
+info = aad     = F("yank-sync/1/recovery-blob", handle)
+blob           = sender public ‖ seal(chain, to = seal public, from = (fresh sender key pair), info)
+               = 32 bytes ‖ enc (32) ‖ ciphertext (20 to 320 bytes) ‖ tag (16)        a new sender key pair for every blob
+```
+
+The server stores `handle`, `authority public`, `seal public`, `recovery mac` and `blob`. At a rotation the rotating
+device first checks the stored `recovery mac` under its own data key, then sends a new `blob` of `chain1` sealed to the
+same `seal public` and a new `recovery mac` under `data key_e1`. The person's device opens a blob with `seal private`
+and the `sender public` that leads it.
+
+*Passkey-wrapped chain.* `prfSalt` is 32 random bytes, `nonce` 12 random bytes, `credential id` the raw bytes the
+authenticator returned, and `account id` the 16 bytes above:
+
+```
+prf input      = SHA-256("yank-sync/1/passkey-prf")                         the input of the WebAuthn PRF extension
+wrap key       = HKDF-SHA256(ikm = prf output, salt = prfSalt, info = "yank-sync/1/passkey-wrap", 32 bytes)
+wrappedSeed    = nonce ‖ GCM(wrap key, nonce, chain, aad = F("yank-sync/1/passkey-seed", account id, credential id))
+```
+
+`chain` is the whole chain (20 to 320 bytes), so `wrappedSeed` is 48 to 348 bytes. After a rotation a browser uploads the
+new chain again with `PUT /v1/web/passkeys/{id}/seed`.
 
 **Records.** The collections are `clips`, `snippets`, `quicklinks`, `memory`, `settings`, `devices`,
 `libraries` and `account`. A clip, snippet, quicklink or memory record has its item's own random id
