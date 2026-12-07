@@ -704,7 +704,7 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
         if modifiers.isEmpty, key == kVK_Escape {
             if model.closeActions() {
                 updateActionsPanel()
-            } else if !canceled, !model.cancelDraft(), !model.dismissReplyDrafts(), !model.dismissTranslationResult(),
+            } else if !canceled, !model.cancelDraft(), !model.clearMarks(), !model.dismissReplyDrafts(), !model.dismissTranslationResult(),
                       !model.leaveSourceSelection(), !model.dismissForgetMemoryAppPicker(),
                       !selectWholeQuery(in: keyWindow), !model.dismissHistoryAsk(),
                       !model.dismissAIResult(),
@@ -725,6 +725,9 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
             } else {
                 return false
             }
+            return true
+        }
+        if modifiers == .shift, key == kVK_UpArrow || key == kVK_DownArrow, model.extendMarks(down: key == kVK_DownArrow) {
             return true
         }
         if modifiers == .shift, isReturn, model.selection.actionIndex == nil,
@@ -824,6 +827,10 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
             saveDraft()
             return
         }
+        if let item = model.selectedItem, !model.markedClipIDs.isEmpty {
+            runManagedAction(.pasteClips(model.markedClips), action: .paste, for: item)
+            return
+        }
         if let item = model.selectedItem, case .doRequest = item.content {
             model.beginDoPlan()
             return
@@ -867,6 +874,12 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func runClicked(_ action: LauncherCommand.Action, for item: LauncherItem) {
+        let modifiers = NSEvent.modifierFlags.intersection([.shift, .command])
+        if model.canMark(item), modifiers == .command || modifiers == .shift {
+            if modifiers == .command { model.toggleMark(item) } else { model.markRange(to: item) }
+            return
+        }
+        model.clearMarks()
         let wasConfirming = model.pendingConfirmation?.commandID == item.id
         model.cancelConfirmation()
         if !wasConfirming { run(action, for: item) }
@@ -1504,7 +1517,7 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
         hidesForAction = managed.hidesLauncher
         let undo = copyUndo(for: action)
         let onCopied: (@MainActor () -> Void)? = switch managed {
-        case .transform: copyFeedback(for: .paste, item: item)
+        case .transform, .pasteClips: copyFeedback(for: .paste, item: item)
         default: copyFeedback(for: action, item: item)
         }
         if managed.hidesLauncher { closeActionsPanel(restoreFocus: false) }

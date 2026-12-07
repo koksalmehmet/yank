@@ -439,6 +439,9 @@ final class LauncherModel {
     private var rowKeys: [String: [String]] = UserDefaults.standard.dictionary(forKey: "launcherRowKeys") as? [String: [String]] ?? [:]
 
     private(set) var selection = LauncherSelection()
+    /// Clips selected for one paste, in the order they were selected.
+    private(set) var markedClipIDs: [UUID] = []
+    @ObservationIgnored private var markAnchorID: LauncherCommand.ID?
     private(set) var openRequest = 0
     private(set) var isOpen = false
     private(set) var rowPress: LauncherRowPress?
@@ -1618,6 +1621,7 @@ final class LauncherModel {
     }
 
     func didClose() {
+        clearMarks()
         isOpen = false
         let clearsNoteInput = prefixQuery?.0 == .note
         cancelFileSearch()
@@ -1797,6 +1801,7 @@ final class LauncherModel {
     }
 
     func moveSelection(down: Bool) {
+        clearMarks()
         cancelConfirmation()
         followsTopHit = false
         let previous = selectedItem?.id
@@ -1811,6 +1816,82 @@ final class LauncherModel {
             keepTask?.cancel()
             isPeeking = false
         }
+    }
+
+    // MARK: - Several clips at once
+
+    var markedClips: [ClipboardItem] {
+        let clips = results.compactMap(markableClip)
+        return markedClipIDs.compactMap { id in clips.first { $0.id == id } }
+    }
+
+    func canMark(_ item: LauncherItem) -> Bool { markableClip(item) != nil }
+
+    func markOrder(of item: LauncherItem) -> Int? {
+        guard case let .clip(clip) = item.content else { return nil }
+        return markedClipIDs.firstIndex(of: clip.id).map { $0 + 1 }
+    }
+
+    /// Adds a clip to the paste, or takes it out again.
+    func toggleMark(_ item: LauncherItem) {
+        guard let clip = markableClip(item) else { return }
+        if markedClipIDs.isEmpty, let current = selectedItem.flatMap(markableClip), current.id != clip.id {
+            markedClipIDs = [current.id]
+        }
+        if let index = markedClipIDs.firstIndex(of: clip.id) {
+            markedClipIDs.remove(at: index)
+        } else {
+            markedClipIDs.append(clip.id)
+        }
+        markAnchorID = item.id
+        select(row: item)
+    }
+
+    /// Selects every clip from the anchor row to this one, in the order walked.
+    func markRange(to item: LauncherItem) {
+        guard let target = results.firstIndex(where: { $0.id == item.id }) else { return }
+        let anchorID = markAnchorID ?? selectedItem?.id ?? item.id
+        let anchor = results.firstIndex { $0.id == anchorID } ?? target
+        markAnchorID = results[anchor].id
+        let walked = anchor <= target ? Array(anchor...target) : Array((target...anchor).reversed())
+        markedClipIDs = walked.compactMap { markableClip(results[$0])?.id }
+        select(row: item)
+    }
+
+    /// Shift with an arrow key: moves one row and selects the clips passed. False when the row cannot be selected.
+    func extendMarks(down: Bool) -> Bool {
+        guard selection.actionIndex == nil, let item = selectedItem, canMark(item), let index = selection.resultIndex
+        else { return false }
+        let next = down ? index + 1 : index - 1
+        guard results.indices.contains(next) else { return true }
+        markRange(to: results[next])
+        return true
+    }
+
+    @discardableResult
+    func clearMarks() -> Bool {
+        guard !markedClipIDs.isEmpty else { return false }
+        markedClipIDs = []
+        markAnchorID = nil
+        return true
+    }
+
+    private func markableClip(_ item: LauncherItem) -> ClipboardItem? {
+        guard !AppLockController.shared.isLocked, case let .clip(clip) = item.content, clip.canPasteAsText else { return nil }
+        return clip
+    }
+
+    private func select(row item: LauncherItem) {
+        guard let index = results.firstIndex(where: { $0.id == item.id }) else { return }
+        followsTopHit = false
+        selection.reconcile(resultIndex: index, resultCount: results.count, actionCount: 0)
+    }
+
+    private func reconcileMarks() {
+        guard !markedClipIDs.isEmpty else { return }
+        let visible = Set(results.compactMap(markableClip).map(\.id))
+        markedClipIDs.removeAll { !visible.contains($0) }
+        if markedClipIDs.isEmpty { markAnchorID = nil }
     }
 
     func openActions() {
@@ -1903,6 +1984,7 @@ final class LauncherModel {
 
     func handleAppLockChanged(locked: Bool) {
         if locked {
+            clearMarks()
             if historySession != nil { cancelHistoryAsk() }
             clearClipboardContextParts()
             isPeeking = false
@@ -2678,6 +2760,7 @@ final class LauncherModel {
             insertKeepingHeading(row, at: fallback ?? results.endIndex)
         }
         if showsNoClipMatches, let first = results.first, headings[first.id] == nil { headings[first.id] = "Commands" }
+        reconcileMarks()
         let newIndex = (id ?? previousID).flatMap { target in results.firstIndex { $0.id == target } }
         if resetSelection || (showsStart && newIndex == nil)
             || (!showsStart && followsTopHit && id == nil && selection.actionIndex == nil) {

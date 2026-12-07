@@ -494,6 +494,7 @@ struct LauncherView: View {
             showsKind: showsKind(for: item, index: index),
             historyCloud: historyCloud(for: item),
             historyHiddenNote: historyHiddenNote(for: item),
+            markedOrder: model.markOrder(of: item),
             onRun: { onRun(item, item.command.defaultAction) }
         )
         .onGeometryChange(for: CGRect?.self) { geometry in
@@ -560,6 +561,7 @@ private struct HistorySourceFade: ViewModifier {
 
     private var showsFooter: Bool {
         model.footerMeter != nil || model.recordingKeyFor != nil || model.toneCard != nil || model.draft != nil
+            || !model.markedClipIDs.isEmpty
     }
 
     private var footer: some View {
@@ -587,6 +589,12 @@ private struct HistorySourceFade: ViewModifier {
                     .tint(Color.yankAmber)
                     .foregroundStyle(Color.yankAmberInk)
                     .disabled(!model.canSaveDraft)
+            } else if !model.markedClipIDs.isEmpty {
+                Text("\(model.markedClipIDs.count) selected")
+                Button { _ = model.clearMarks() } label: { hint("Clear", keys: ["Esc"]) }
+                    .buttonStyle(.plain)
+                Button(action: onRunSelected) { hint("Paste in order", keys: ["↵"]) }
+                    .buttonStyle(.plain)
             }
         }
         .font(.system(size: TypeScale.control))

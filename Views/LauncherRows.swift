@@ -20,6 +20,8 @@ struct LauncherRow: View {
     let showsKind: Bool
     var historyCloud: Binding<Bool>? = nil
     var historyHiddenNote: String? = nil
+    /// Where this clip falls in a paste of several clips, or nil when it is not selected.
+    var markedOrder: Int? = nil
     let onRun: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -72,6 +74,7 @@ struct LauncherRow: View {
                 titleLabel
                 if let shortcut { LauncherKeycaps(keys: [shortcut]) }
                 trailing
+                if let markedOrder { orderBadge(markedOrder) }
                 if selected, let hint { actionHint(hint) }
             }
             .padding(.horizontal, LauncherLayout.rowGap)
@@ -85,6 +88,8 @@ struct LauncherRow: View {
                     } else {
                         highlight
                     }
+                } else if markedOrder != nil {
+                    RoundedRectangle(cornerRadius: LauncherLayout.rowRadius).fill(Color.yankAmberSoft)
                 }
             }
             .contentShape(Rectangle())
@@ -105,6 +110,15 @@ struct LauncherRow: View {
         } else if let detail = alias ?? item.command.subtitle ?? (showsKind ? item.kind : nil) {
             metadata(detail)
         }
+    }
+
+    private func orderBadge(_ order: Int) -> some View {
+        Text(String(order))
+            .font(.system(size: TypeScale.caption, weight: .semibold))
+            .foregroundStyle(Color.yankAmberInk)
+            .frame(minWidth: Space.xl, minHeight: Space.xl)
+            .background(Color.yankAmber, in: Circle())
+            .accessibilityLabel("Selected, number \(order)")
     }
 
     private func actionHint(_ title: String) -> some View {

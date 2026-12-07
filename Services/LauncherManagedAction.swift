@@ -45,6 +45,7 @@ enum LauncherManagedAction {
     }
 
     case transform(PasteTextTransform)
+    case pasteClips([ClipboardItem])
     case copyResult(String)
     case pasteResult(String)
     case saved(SavedItem, paste: Bool)
@@ -96,7 +97,7 @@ enum LauncherManagedAction {
 
     var hidesLauncher: Bool {
         switch self {
-        case .transform, .pasteResult: true
+        case .transform, .pasteClips, .pasteResult: true
         case let .saved(_, paste): paste
         case .copyResult, .sendToPhone, .shareLink: false
         }
@@ -104,7 +105,7 @@ enum LauncherManagedAction {
 
     var dismissesLauncher: Bool {
         switch self {
-        case .transform, .copyResult, .pasteResult, .saved, .shareLink: true
+        case .transform, .pasteClips, .copyResult, .pasteResult, .saved, .shareLink: true
         case .sendToPhone: false
         }
     }
@@ -141,6 +142,19 @@ enum LauncherManagedAction {
             }.value
             guard !Task.isCancelled, auth.isValid, let text, !text.isEmpty else { return .couldNotRun }
             return await Self.paste(text, pasteboard: pasteboard, intent: intent,
+                                    axPermission: axPermission, previousApp: previousApp,
+                                    validateTarget: { auth.isValid })
+        case let .pasteClips(clips):
+            guard let auth = AppLockController.shared.authorizePaste() else { return .couldNotRun }
+            let pasteboard = NSPasteboard.general
+            let intent = PasteController.deferredWriteCoordinator.begin(for: pasteboard)
+            var texts: [String] = []
+            for clip in clips {
+                guard let text = await store.pasteAsTextContent(for: clip) else { return .couldNotRun }
+                texts.append(text)
+            }
+            guard !Task.isCancelled, auth.isValid, !texts.isEmpty else { return .couldNotRun }
+            return await Self.paste(texts.joined(separator: "\n"), pasteboard: pasteboard, intent: intent,
                                     axPermission: axPermission, previousApp: previousApp,
                                     validateTarget: { auth.isValid })
         case let .copyResult(text):
