@@ -1,6 +1,3 @@
-const REPO_API = "https://api.github.com/repos/koksalmehmet/yank";
-const THOUSAND = 1000;
-const TOAST_MS = 1400;
 const MENU_CLOSE_MS = 140;
 
 const primary = document.querySelector(".primary");
@@ -8,7 +5,6 @@ const disclosure = document.querySelector(".platforms");
 const toggle = disclosure.querySelector(".more");
 const menu = disclosure.querySelector(".menu");
 const menuList = menu.querySelector("ul");
-const footer = document.querySelector(".bottom");
 const options = [...menu.querySelectorAll("a")];
 
 disclosure.classList.add("enhanced");
@@ -28,7 +24,6 @@ const mine = options.find((option) => option.dataset.os === detectPlatform()) ??
 primary.href = mine.href;
 primary.querySelector("svg").replaceWith(mine.querySelector("svg").cloneNode(true));
 primary.querySelector(".cta").textContent = mine.dataset.cta;
-document.querySelector(".under").textContent = mine.querySelector(".req").textContent;
 mine.parentElement.hidden = true;
 const shown = options.filter((option) => option !== mine);
 
@@ -44,8 +39,7 @@ function positionMenu() {
   menu.style.removeProperty("--menu-space");
   const gap = parseFloat(getComputedStyle(menu).getPropertyValue("--s2"));
   const button = toggle.getBoundingClientRect();
-  const footerTop = footer.getBoundingClientRect().top;
-  const below = Math.min(window.innerHeight, footerTop) - button.bottom - gap;
+  const below = window.innerHeight - button.bottom - gap;
   const above = button.top - gap;
   const opensAbove = menu.offsetHeight > below && above > below;
   menu.classList.toggle("above", opensAbove);
@@ -128,35 +122,3 @@ document.addEventListener("pointerdown", (event) => {
 document.addEventListener("focusin", (event) => {
   if (!event.target.closest(".get")) closeMenu(false);
 });
-
-const toast = document.querySelector(".toast");
-let toastTimer = 0;
-document.addEventListener("copy", () => {
-  if (!String(window.getSelection()).trim()) return;
-  toast.innerHTML = 'Yanked<span class="dot">.</span>';
-  toast.classList.add("show");
-  window.clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => toast.classList.remove("show"), TOAST_MS);
-});
-
-function shortCount(count) {
-  if (count < THOUSAND) return String(count);
-  return `${(count / THOUSAND).toFixed(1).replace(/\.0$/, "")}k`;
-}
-
-async function showStars() {
-  const stars = document.querySelector(".stars");
-  try {
-    const response = await fetch(REPO_API, { headers: { Accept: "application/vnd.github+json" } });
-    if (!response.ok) throw new Error(`GitHub answered ${response.status}`);
-    const { stargazers_count: count } = await response.json();
-    if (!Number.isSafeInteger(count) || count < 0) throw new Error("GitHub sent no star count");
-    stars.querySelector(".count").textContent = shortCount(count);
-    stars.parentElement.setAttribute("aria-label", `GitHub, ${count} stars`);
-    stars.hidden = false;
-  } catch (error) {
-    console.warn("Star count unavailable", error);
-  }
-}
-
-showStars();
