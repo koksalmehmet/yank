@@ -21,14 +21,17 @@ struct ReadableCopyErasure {
 extension CloudKitSyncService {
     /// Opts this service into the encrypted-only rollout. `deviceID` names this install's device
     /// record (and matches `deviceOrigin` on the clips it captures); `statusReporter` receives the
-    /// progress shown in Settings. Call before `start()`. A service that is never opted in keeps
+    /// progress shown in Settings. `device` is how this install appears in the Devices list of the other devices;
+    /// without it the install is not listed. Call before `start()`. A service that is never opted in keeps
     /// writing readable copies next to the encrypted ones and never publishes a device record.
     public func enableEncryptionRollout(
         deviceID: String,
+        device: SyncAppleDeviceDescription? = nil,
         statusReporter: (any SyncEncryptionStatusReporting)?
     ) {
         guard activeGeneration != nil else { return }
         rolloutDeviceID = deviceID
+        deviceDescription = device
         encryptionStatusReporter = statusReporter
         publishEncryptionStatus()
     }
@@ -343,6 +346,7 @@ extension CloudKitSyncService {
             let devices = try await fetchDeviceRecords()
             guard canMutate(generation) else { return }
             deviceZoneReadSucceeded = true
+            appleDevices = listedAppleDevices(from: devices, deviceID: deviceID, now: Date())
             let evidence = applyRolloutDecision(deviceID: deviceID, devices: devices)
             try await publishOwnDeviceRecord(deviceID: deviceID, devices: devices, olderOrigins: evidence)
         } catch {
@@ -450,6 +454,25 @@ extension CloudKitSyncService {
         return Dictionary(uniqueKeysWithValues: newest.map { ($0.key, $0.value) })
     }
 
+    /// The other installs that describe themselves and were heard from recently, then this one, newest first.
+    private func listedAppleDevices(
+        from devices: [String: DeviceRecord],
+        deviceID: String,
+        now: Date
+    ) -> [SyncAppleDevice] {
+        var listed: [SyncAppleDevice] = []
+        for (id, record) in devices where id != deviceID {
+            let content = record.state.content
+            guard let name = content.name, let platform = content.platform, let seen = content.lastSeenAt,
+                  now.timeIntervalSince(seen) < CloudKitDeviceRegistry.Listing.staleAfter else { continue }
+            listed.append(SyncAppleDevice(id: id, name: name, platform: platform, lastSeenAt: seen, isCurrent: false))
+        }
+        if let own = deviceDescription {
+            listed.append(SyncAppleDevice(id: deviceID, name: own.name, platform: own.platform, lastSeenAt: now, isCurrent: true))
+        }
+        return listed.sorted { $0.lastSeenAt > $1.lastSeenAt }
+    }
+
     /// Writes this device's record when it does not exist or its content changed. A change wakes
     /// every device through the database subscription, so nothing is rewritten on a timer.
     private func publishOwnDeviceRecord(
@@ -465,7 +488,10 @@ extension CloudKitSyncService {
             encryptedOnlySince: state.encryptedOnlySince,
             sweepCompletedAt: state.sweepCompletedAt,
             olderOrigins: published.map(\.key),
-            olderOriginSeen: published.map(\.value)
+            olderOriginSeen: published.map(\.value),
+            name: deviceDescription?.name,
+            platform: deviceDescription?.platform,
+            lastSeenAt: deviceDescription == nil ? nil : Date()
         )
         let existing = devices[deviceID]
         if let existing, existing.state.content.matches(desired) { return }
