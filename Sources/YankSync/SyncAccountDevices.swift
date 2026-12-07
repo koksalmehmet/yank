@@ -14,7 +14,12 @@ public struct SyncListedDevice: Equatable, Identifiable, Sendable {
     public let platform: SyncDevicePlatform?
     public let receivesClips: Bool
     public let lastUsedAt: Date?
+    /// The last time the server heard from the device. A device not heard from for a day or more is not up to date.
+    public let lastSeenAt: Date?
     public let isCurrent: Bool
+    /// True for a device that cannot receive a new account key, because its app is too old or has not collected the
+    /// previous one. Removing any device then makes this one pair again: "<name> (old version) will need to pair again."
+    public let needsToPairAgainAfterRemoval: Bool
 
     init(_ device: SyncServerDevice, record: SyncDeviceRecord?) {
         id = device.id
@@ -23,7 +28,9 @@ public struct SyncListedDevice: Equatable, Identifiable, Sendable {
         platform = record?.platform.value
         receivesClips = record?.receivesClips?.value ?? false
         lastUsedAt = device.lastUsedAt > 0 ? Date(timeIntervalSince1970: TimeInterval(device.lastUsedAt)) : nil
+        lastSeenAt = device.lastSeenAt > 0 ? Date(timeIntervalSince1970: TimeInterval(device.lastSeenAt)) : nil
         isCurrent = device.current
+        needsToPairAgainAfterRemoval = !device.current && (device.wrapKey == nil || device.wrapPending == true)
     }
 }
 
