@@ -126,6 +126,153 @@ local settings using its original stamp. A record with an unknown history limit 
 the slot by its stamp, and the incumbent server record stands on ties. An unchosen default is
 never published.
 
+### Settings fields beyond retention
+
+These are optional keys on the same settings record. Each is a field object with `value` and integer
+`changedAt`, merged by itself: the larger `changedAt` wins, and an equal clock uses the larger UTF-8
+string of the value written as JSON with sorted keys and no spaces. They do not use `updatedAt`, which stays the
+stamp of the retention choice. A reader that does not know a key keeps it unchanged when it rewrites the
+record, as every client already does; a reader ignores a value of the wrong type or outside its range
+and keeps it for the next write. Releases up to 1.5.0 synced settings only through iCloud, whose record keeps
+fields it does not know, so no released client drops these keys.
+
+| Key | `value` | Notes |
+| --- | --- | --- |
+| `vocabulary` | Array of at most 500 objects `{"term", "soundsLike"}`. `term` is 1 to 64 characters. `soundsLike` is an optional array of at most 8 strings of 2 to 64 characters | Names and words the speech engine should prefer. `soundsLike` holds spellings the engine tends to write for it. |
+| `replacements` | Array of at most 500 objects `{"from", "to"}`. `from` is 1 to 128 characters, `to` is 0 to 256 | Applied to dictated text, whole words, ignoring case in `from`, in list order. |
+| `appStyles` | Array of at most 200 objects `{"platform", "app", "name", "style"}` | `platform` is a device platform name (above). `app` is 1 to 256 characters: a bundle id on macOS and iOS, a lowercase executable name on Windows, a desktop file id on Linux, a package name on Android. `name` is a label of at most 64 characters. `style` is `formal`, `casual`, `concise` or `verbatim`. A device uses only the entries of its own platform and keeps the others. |
+| `autoClearSeconds` | Integer from 0 to 3600, 0 is off | Clear the system clipboard this long after any copy. |
+| `cleanLinks` | Boolean | Copy links without tracking parameters (`docs/link-cleaning.json`). |
+| `speechModel` | String of 1 to 64 characters from `a-z`, `0-9`, `.`, `_` and `-` | Model id from the client's model table. Absent means the device's own default. |
+| `speechLanguage` | String, a BCP 47 tag or `auto` | |
+| `digest` | Object `{"enabled", "minutes"}`. `minutes` is the time of day, 0 to 1439, in each device's own time zone | Absent means enabled at 480 (08:00). |
+
+A writer that has never chosen the retention still publishes a valid record when it writes one of these keys:
+`historyLimit` 1000, `updatedAt` 0 and no retention keys. Every reader treats `updatedAt` 0 as no opinion about
+retention, so nothing is resized. "Let my phones type here" does not sync: each computer keeps its own switch.
+
+## Saved items
+
+The `saved` collection holds the Saved items that are not plain text or links: notes, pages, meetings and
+files. Text and link items stay in `snippets` and `quicklinks`. A record's ID is a random UUID in the
+representation above. Old clients ignore a collection they do not know.
+
+The item is `{"saved":{…}}` for a live item, where every field object has `value` and integer `changedAt` as
+in snippets and quicklinks. Merge each field by itself within the same generation: the larger `changedAt`
+wins, an equal clock uses the larger UTF-8 string of the value written as JSON with sorted keys and no spaces. Delete wins an equal-clock tie
+with a live copy, and a deleted record keeps its clocks with empty values; a deleted record names no files. These keys appear on every kind.
+
+| Key | JSON type | Change time |
+| --- | --- | --- |
+| `kind` | String, `note`, `page`, `meeting` or `file`. Never changes. A reader that does not know a kind keeps the record untouched and shows nothing | None |
+| `createdAt` | Integer | Creation time, oldest wins |
+| `name` | Field, String | `name.changedAt` |
+| `keyword` | Field, optional String | `keyword.changedAt` |
+| `group` | Field, optional String | `group.changedAt` |
+| `deleted` | Field, Boolean | `deleted.changedAt` |
+| `deviceOrigin` | Optional string, installation identifier of the device that made it | None |
+| `deviceName` | Optional string of at most 64 UTF-8 bytes | None |
+
+A note, page or meeting keeps its name, keyword and group exactly as a snippet does, and the same keyword rules
+apply across all three collections.
+
+### Note
+
+| Key | JSON type | Change time |
+| --- | --- | --- |
+| `text` | Field, String of at most 64 KiB of UTF-8 | `text.changedAt` |
+| `renamed` | Field, Boolean, absent means false | `renamed.changedAt` |
+
+While `renamed` is false, a writer that changes `text` sets `name` to the first non-empty line, cut to 80
+characters, in the same write. Setting a name by hand sets `renamed` true.
+
+### Page
+
+| Key | JSON type | Change time |
+| --- | --- | --- |
+| `address` | Field, String, an http or https address of at most 2048 characters | `address.changedAt` |
+| `title` | Field, String of at most 256 characters, may be empty | `title.changedAt` |
+| `readIndex` | Field, Integer, the sentence where read-aloud stopped, 0 when unread | `readIndex.changedAt` |
+| `hasText` | Field, Boolean | `hasText.changedAt` |
+
+| File name in `files` | Present when | Unsealed bytes | Maximum |
+| --- | --- | --- | --- |
+| `text` | `hasText` is true | UTF-8 readable text | 2 MiB |
+
+A page larger than 2 MiB of readable text keeps `hasText` false and its address only. The device that
+saves a page fetches it; the other devices never do. A save of an address that already has a live page record updates
+that record.
+
+### Meeting
+
+| Key | JSON type | Change time |
+| --- | --- | --- |
+| `startedAt` | Field, Integer | `startedAt.changedAt` |
+| `endedAt` | Field, optional Integer | `endedAt.changedAt` |
+| `speakers` | Field, array of at most 16 objects `{"id", "name"}`, ids like `S1` as the engine labels them | `speakers.changedAt` |
+| `summary` | Field, String of at most 64 KiB | `summary.changedAt` |
+| `decisions` | Field, array of at most 200 strings of at most 1024 characters | `decisions.changedAt` |
+| `todos` | Field, array of at most 200 objects `{"id", "text", "done", "owner", "due"}`. `id` is a random string of 8 to 32 characters. `text` is at most 1024 characters. `owner` is an optional speaker name. `due` is an optional integer | `todos.changedAt` |
+| `hasTranscript` | Field, Boolean | `hasTranscript.changedAt` |
+
+| File name in `files` | Present when | Unsealed bytes | Maximum |
+| --- | --- | --- | --- |
+| `transcript` | `hasTranscript` is true | UTF-8 JSON `{"segments":[{"speaker","start","end","text"}]}`, times in milliseconds from the start | 8 MiB |
+
+The recording itself never syncs: each device keeps a local reference to its own audio file next to the
+record's ID and deletes it when the person does. The `name` is the meeting's title.
+
+### File
+
+A file clip (from the file shelf, a copied file or a share) and a Saved file are the same record. File clips are
+not a clip type, because older Windows builds reject unknown clip types.
+
+| Key | JSON type | Change time |
+| --- | --- | --- |
+| `fileName` | String of at most 255 characters, the original name | None |
+| `type` | String, the MIME type, or `application/octet-stream` | None |
+| `size` | Integer, bytes | None |
+| `sha256` | String, 64 lowercase hex digits of the unsealed file | None |
+| `kept` | Field, Boolean. True is a Saved file that stays. False is a file clip that "Keep clips for" deletes | `kept.changedAt` |
+| `origin` | Optional string: `shelf`, `copy`, `share` or `save` | None |
+
+| File name in `files` | Present when | Unsealed bytes | Maximum |
+| --- | --- | --- | --- |
+| `content` | Always | The file | The server's `maxFileBytes` |
+
+`name` is the display name and starts as `fileName`. A file migrated from the file shelf has `kept` true and
+`origin` `shelf`. Another record with the same `sha256` is the same file: a save of a file that already has a
+live record changes nothing. A device that cannot hold the file (iCloud-only, or a full account) keeps the
+record and shows it as not downloaded.
+
+## Notices
+
+The `notices` collection carries short messages between a person's own devices. The ID is a random UUID. The item is
+`{"deletedAt":milliseconds}` for a deletion, kept for good like a clip's, or `{"notice":{…}}`. A notice never
+changes after it is written, so it has no field clocks.
+
+| Key inside `notice` | JSON type |
+| --- | --- |
+| `type` | String, `keep-awake`, `meeting` or `typed-text`. A reader ignores a type it does not know |
+| `from` | String, the sending device's id as 32 lowercase hex digits |
+| `to` | Optional string, the receiving device's id likewise. Absent means every device |
+| `createdAt` | Integer |
+| `expires` | Integer. At most one day after `createdAt` for `keep-awake` and `meeting`, at most five minutes for `typed-text` |
+| `title` | Optional string of at most 64 characters |
+| `body` | Optional string of at most 240 characters |
+| `text` | Optional string of at most 4096 characters, only for `typed-text`: what the phone typed |
+| `detail` | Optional object, by type, below |
+
+`detail` for `keep-awake` is `{"agent", "state", "startedAt", "endedAt"}` with `state` `finished`, `stalled` or
+`failed`. For `meeting` it is `{"meeting", "state", "startsAt"}` with `meeting` the Saved record's ID and `state` `soon`,
+`started` or `ended`.
+
+A device acts on a notice only while it is unexpired and addressed to it or to every device. A computer
+that types `typed-text` does so only when its own setting is on, then deletes the record at once, and every device
+deletes expired notices it finds. The daily digest reads `keep-awake` notices from the last day. A phone
+also receives alerts through the `notice` push (section 8 of the protocol), whose sealed message holds the
+same `type`, `title` and `body`.
+
 ## Devices
 
 Each device entry names its `platform`: `macOS`, `iOS`, `windows`, `android`, `linux`, or `web` for a
