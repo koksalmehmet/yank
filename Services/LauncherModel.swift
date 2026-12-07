@@ -521,8 +521,6 @@ final class LauncherModel {
     private(set) var translationRequest: LauncherTranslationRequest?
     private var translationResult: (source: LauncherCommand.ID, value: LauncherTranslationResult)?
     private var translationTarget: Locale.Language?
-    private(set) var translationLearning: TranslationLearningState?
-    @ObservationIgnored private var translationLearningTask: Task<Void, Never>?
     private(set) var toneCard: ToneCardState?
     @ObservationIgnored private var toneTask: Task<Void, Never>?
     private enum ReplyDraftsState {
@@ -1197,16 +1195,9 @@ final class LauncherModel {
         guard let source = translationResult?.source else { return false }
         translationRequest = nil
         translationResult = (source, value)
-        translationLearningTask?.cancel()
-        translationLearningTask = nil
-        translationLearning = nil
         if case let .ready(text) = value {
             recordUse(of: source, action: .translate)
             rememberTranslation(request, translatedText: text)
-            if let target = translationTarget, settings.isLearningLanguage(target),
-               allowsTranslationLearning(for: request) {
-                startTranslationLearning(text: text, target: target)
-            }
         }
         refresh(resetSelection: true)
         return true
@@ -1224,9 +1215,6 @@ final class LauncherModel {
         doTranslation = nil
         translationRequest = nil
         translationResult = nil
-        translationLearningTask?.cancel()
-        translationLearningTask = nil
-        translationLearning = nil
         continuation?.resume(throwing: YankPlanError("Translation cancelled."))
     }
 
@@ -1962,41 +1950,6 @@ final class LauncherModel {
 
     func alias(for item: LauncherItem) -> String? {
         canSetAlias(for: item) ? aliases?[item.id] : nil
-    }
-
-    var settingsAliasItems: [LauncherItem] {
-        let helpers = LauncherDeveloperHelper.allCases.map(developerPrompt)
-        let prefixes = LauncherPrefix.allCases.map { (prefix: LauncherPrefix) in
-            LauncherItem(command: LauncherCommand(
-                id: prefix.commandID, title: prefix.kindLabel, subtitle: nil, keywords: [],
-                defaultAction: .enterInput, otherActions: []
-            ), icon: .none)
-        }
-        return settingsItems(reusableItems() + helpers + prefixes) { item in aliases?[item.id] != nil }
-    }
-
-    var settingsKeyItems: [LauncherItem] {
-        settingsItems(reusableItems()) { settingShortcut(for: $0) != nil }
-    }
-
-    private func settingsItems(_ candidates: [LauncherItem], matching: (LauncherItem) -> Bool) -> [LauncherItem] {
-        var seen = Set<LauncherCommand.ID>()
-        return candidates.filter { matching($0) && seen.insert($0.id).inserted }
-            .sorted { $0.command.title.localizedStandardCompare($1.command.title) == .orderedAscending }
-    }
-
-    func settingsAlias(for item: LauncherItem) -> String? {
-        aliases?[item.id]
-    }
-
-    func setSettingsAlias(_ value: String, for item: LauncherItem) -> String? {
-        guard let aliases else { return "Aliases are unavailable." }
-        do {
-            _ = try aliases.validated(value, for: item.id, activeTargets: activeAliasTargets)
-        } catch {
-            return aliasValidationMessage(error, value: value)
-        }
-        return persistAlias(value, for: item.id) ? nil : "Could not save the alias."
     }
 
     private func canSetAlias(for item: LauncherItem) -> Bool {
@@ -3709,29 +3662,6 @@ final class LauncherModel {
         return allowsAI(clip, using: forOffDevice ? .ownService : .onDevice)
     }
 
-    private func allowsTranslationLearning(for request: LauncherTranslationRequest) -> Bool {
-        switch request.input {
-        case .text:
-            return true
-        case let .clip(clip):
-            guard let current = store.items.first(where: { $0.id == clip.id }), current == clip,
-                  !current.isDeleted, current.expiration == nil,
-                  store.pendingDeletion?.items.contains(where: { $0.id == clip.id }) != true,
-                  !isOneTimeCodeClip(current, text: current.textContent) else {
-                return false
-            }
-            let localOnly = CloudKitSyncService.isKeptLocalOnly(
-                current, containerIdentifier: ClipboardController.cloudContainerID
-            )
-            guard !localOnly, (pushAccount?.allowsOffDeviceTransfer(of: current) ?? true) else {
-                return false
-            }
-            let bundleIDs = settings.excludedBundleIDs
-            if aiExcludedClips?.bundleIDs != bundleIDs { aiExcludedClips = LauncherClipExclusions(bundleIDs) }
-            return aiExcludedClips?.allowsSource(of: current) == true
-        }
-    }
-
     private func isOneTimeCodeClip(_ clip: ClipboardItem, text: String? = nil) -> Bool {
         guard let candidate = text ?? clip.textContent else { return false }
         if oneTimeCodeSourceNames == nil {
@@ -3778,27 +3708,6 @@ final class LauncherModel {
         return examples
     }
 
-    private func startTranslationLearning(text: String, target: Locale.Language) {
-        let state = TranslationLearningState(text: text, target: target)
-        translationLearning = state
-        let firstLanguage = Locale.preferredLanguages.first.flatMap {
-            Locale.current.localizedString(forIdentifier: $0)
-        } ?? Locale.current.localizedString(forLanguageCode: Locale.current.language.languageCode?.identifier ?? "en") ?? "English"
-        translationLearningTask = Task { [weak self] in
-            let words = await LauncherWritingService.learningWords(
-                in: text, target: target, firstLanguage: firstLanguage
-            )
-            guard !Task.isCancelled, let self, self.translationLearning?.id == state.id else { return }
-            self.translationLearningTask = nil
-            state.apply(words: words)
-        }
-    }
-
-    func stepLearningWord(forward: Bool) -> Bool {
-        guard let state = translationLearning, selectedItem?.isTranslationReady == true else { return false }
-        return state.stepWord(forward: forward)
-    }
-
     private func writingErrorMessage(_ error: Error) -> String {
         switch error {
         case let failure as LauncherAIError: failure.message
@@ -3828,7 +3737,7 @@ extension LauncherModel {
 
     private var doRequestRow: LauncherItem? {
         guard let request = doRequest else { return nil }
-        let title = canPlanRequests ? "Do: \(request)" : "Turn on AI in Settings › Launcher to run requests"
+        let title = canPlanRequests ? "Do: \(request)" : "Turn on AI in Settings › Commands to run requests"
         let action = LauncherCommand.Action(id: "planRequest", title: canPlanRequests ? "Plan" : "Open Settings")
         let command = LauncherCommand(
             id: Self.doRequestID, title: title, subtitle: nil, keywords: [],

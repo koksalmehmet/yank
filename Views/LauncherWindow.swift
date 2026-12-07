@@ -755,8 +755,6 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
                 return model.removePrefixPillIfEmpty()
             case kVK_UpArrow: model.moveSelection(down: false)
             case kVK_DownArrow: model.moveSelection(down: true)
-            case kVK_LeftArrow, kVK_RightArrow:
-                return model.stepLearningWord(forward: key == kVK_RightArrow)
             default: return false
             }
             return true

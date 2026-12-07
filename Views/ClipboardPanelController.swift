@@ -34,9 +34,6 @@ final class ClipboardPanelController: NSWindowController, NSWindowDelegate {
     private var anchor: NSPoint = .zero
     private var aboveCaret: CGFloat?
     private var screen: NSScreen?
-    private var cycling = false
-    private var cycleReleaseTask: Task<Void, Never>?
-    private static let modifierPollInterval: Duration = .milliseconds(20)
     private static let previewOpeningDuration: TimeInterval = 0.18
     private static let previewOpeningDistance: CGFloat = 8
     private static let openingAnimationKey = "clipboardOpening"
@@ -92,7 +89,6 @@ final class ClipboardPanelController: NSWindowController, NSWindowDelegate {
     isolated deinit {
         eventMonitor.stop()
         work?.cancel()
-        cycleReleaseTask?.cancel()
         deleteCommit?.cancel()
         hud.dismiss()
         store.commitPendingDeleteIfNeeded()
@@ -183,9 +179,6 @@ final class ClipboardPanelController: NSWindowController, NSWindowDelegate {
         let request = presentation
         opening = false
         controlHasFocus = false
-        cycling = false
-        cycleReleaseTask?.cancel()
-        cycleReleaseTask = nil
         work?.cancel()
         work = nil
         dismissActions(restoreFocus: false)
@@ -246,65 +239,12 @@ final class ClipboardPanelController: NSWindowController, NSWindowDelegate {
 
     func handleAppLockChanged(locked: Bool) {
         if locked {
-            cycling = false
-            cycleReleaseTask?.cancel()
-            cycleReleaseTask = nil
             work?.cancel()
             work = nil
             dismissActions(restoreFocus: false)
             dismissPreview(restoreFocus: false)
             closeSwipe()
         }
-    }
-
-    func clipboardShortcut(canCycle: Bool) {
-        guard isPresented else {
-            show()
-            return
-        }
-        guard !AppLockController.shared.isLocked else {
-            close()
-            return
-        }
-        if canCycle && actionsPanel == nil && !model.isEditing {
-            model.move(1, wraps: true)
-            beginCycling()
-        } else {
-            close()
-        }
-    }
-
-    private func beginCycling() {
-        guard !cycling else { return }
-        cycling = true
-        cycleReleaseTask = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                do {
-                    try await Task.sleep(for: Self.modifierPollInterval)
-                } catch is CancellationError {
-                    return
-                } catch {
-                    Log.hotkey.error("Could not monitor clipboard shortcut modifiers: \(error.localizedDescription)")
-                    self?.close()
-                    return
-                }
-                guard let self else { return }
-                guard NSEvent.modifierFlags.isSuperset(of: [.command, .shift]) else {
-                    finishCycling()
-                    return
-                }
-            }
-        }
-    }
-
-    private func finishCycling() {
-        guard cycling else { return }
-        cycling = false
-        cycleReleaseTask?.cancel()
-        cycleReleaseTask = nil
-        AppLockController.shared.checkIdleExpiry()
-        guard !AppLockController.shared.isLocked else { return }
-        pasteSelection()
     }
 
     func expand() {
@@ -595,10 +535,7 @@ final class ClipboardPanelController: NSWindowController, NSWindowDelegate {
     private func handle(_ event: NSEvent) -> Bool {
         if event.type == .scrollWheel { return handleSwipe(event) }
         let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
-        if event.type == .flagsChanged {
-            if !mods.isSuperset(of: [.command, .shift]) { finishCycling() }
-            return false
-        }
+        if event.type == .flagsChanged { return false }
         if event.type == .leftMouseDown || event.type == .rightMouseDown || event.type == .otherMouseDown {
             if let reveal = model.swipeReveal,
                panelPoint(for: event).map({ visibleRowRect(.clip(reveal.id))?.contains($0) == true }) != true {

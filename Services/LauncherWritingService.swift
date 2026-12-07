@@ -47,52 +47,6 @@ final class ToneCardState {
     }
 }
 
-@MainActor
-@Observable
-final class TranslationLearningState {
-    let id = UUID()
-    let text: String
-    let target: Locale.Language
-    var words: [LearningWord] = []
-    var document: LearningTextDocument
-    var isLoading = true
-    var hoveredWordIndex: Int?
-    var keyboardWordIndex: Int?
-
-    var activeWordIndex: Int? { hoveredWordIndex ?? keyboardWordIndex }
-
-    var activeWord: LearningWord? {
-        guard let index = activeWordIndex, document.annotatedWords.indices.contains(index) else { return nil }
-        return document.annotatedWords[index]
-    }
-
-    init(text: String, target: Locale.Language) {
-        self.text = text
-        self.target = target
-        self.document = LearningTextTokenizer.tokenize(text: text, words: [])
-    }
-
-    func apply(words: [LearningWord]) {
-        self.words = words
-        self.document = LearningTextTokenizer.tokenize(text: text, words: words)
-        self.isLoading = false
-        self.hoveredWordIndex = nil
-        self.keyboardWordIndex = nil
-    }
-
-    func stepWord(forward: Bool) -> Bool {
-        let count = document.annotatedWords.count
-        guard count > 0 else { return false }
-        hoveredWordIndex = nil
-        if let current = keyboardWordIndex {
-            keyboardWordIndex = (current + (forward ? 1 : count - 1)) % count
-        } else {
-            keyboardWordIndex = forward ? 0 : count - 1
-        }
-        return true
-    }
-}
-
 enum LauncherWritingService {
     struct FixOutcome: Sendable {
         let text: String
@@ -185,40 +139,6 @@ enum LauncherWritingService {
         let replies = WritingReplyParser.parse(raw).map(restore.restore)
         guard !replies.isEmpty else { throw LauncherAIError("The model returned no replies.") }
         return replies
-    }
-
-    static func learningWords(
-        in translatedText: String,
-        target: Locale.Language,
-        firstLanguage: String
-    ) async -> [LearningWord] {
-        guard !translatedText.allSatisfy(\.isWhitespace) else { return [] }
-        #if canImport(FoundationModels)
-        if #available(macOS 26.0, *), case .available = SystemLanguageModel.default.availability {
-            let targetName = target.languageCode.flatMap {
-                Locale.current.localizedString(forLanguageCode: $0.identifier)
-            } ?? target.minimalIdentifier
-            let instructions = "Identify words in the \(targetName) text that are above CEFR B1 level (B2, C1, or C2 vocabulary). For each word, copy its exact form as it appears in the text and give a brief meaning in \(firstLanguage). Skip common A1 to B1 words, proper names, and numbers. If none are above B1, return an empty list."
-            do {
-                try Task.checkCancellation()
-                let session = LanguageModelSession(instructions: Instructions(instructions))
-                let response = try await session.respond(
-                    to: Prompt(translatedText),
-                    generating: GeneratedLearningVocabulary.self
-                )
-                try Task.checkCancellation()
-                return response.content.items.compactMap { item in
-                    let word = item.word.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let meaning = item.meaning.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !word.isEmpty, !meaning.isEmpty else { return nil }
-                    return LearningWord(word: word, meaning: meaning)
-                }
-            } catch {
-                return []
-            }
-        }
-        #endif
-        return []
     }
 
     @MainActor
@@ -368,20 +288,5 @@ enum LauncherWritingService {
 private struct GeneratedReplies {
     @Guide(description: "Three distinct, short, natural replies in the person's writing voice")
     var replies: [String]
-}
-
-@available(macOS 26.0, *)
-@Generable
-private struct GeneratedLearningVocabulary {
-    @Guide(description: "Words in the translated text above CEFR B1 level")
-    var items: [Entry]
-
-    @Generable
-    struct Entry {
-        @Guide(description: "The exact word as it appears in the translated text")
-        var word: String
-        @Guide(description: "Brief meaning in the learner's first language")
-        var meaning: String
-    }
 }
 #endif

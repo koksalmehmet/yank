@@ -339,8 +339,7 @@ struct LauncherView: View {
             + (showsPausedBanner ? LauncherLayout.bannerHeight : 0)
             + (model.showsNoClipMatches ? LauncherLayout.headingHeight + LauncherLayout.noClipsHeight : 0)
             + 2 * Space.sm
-        let hasLearningPreview = model.translationLearning != nil && model.selectedItem?.isTranslationReady == true
-        let hasPreview = model.isPeeking || hasLearningPreview || model.selectedItem?.expandedText != nil
+        let hasPreview = model.isPeeking || model.selectedItem?.expandedText != nil
         let available = max(LauncherLayout.rowHeight,
                             model.maxContentHeight - (hasPreview ? LauncherLayout.previewHeight : 0))
         return VStack(spacing: 0) {
@@ -393,10 +392,7 @@ struct LauncherView: View {
                 .onGeometryChange(for: CGRect.self, of: {
                     $0.frame(in: .named(LauncherLayout.coordinateSpace))
                 }, action: onResultsViewport)
-                if let learning = model.translationLearning, model.selectedItem?.isTranslationReady == true {
-                    LauncherLearningTranslationView(state: learning)
-                        .id(learning.id)
-                } else if let item = model.selectedItem, let expanded = item.expandedText {
+                if let item = model.selectedItem, let expanded = item.expandedText {
                     if item.isRewrittenPreview {
                         ZStack {
                             previewText(expanded)

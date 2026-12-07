@@ -10,7 +10,7 @@ enum LauncherSetting: String, CaseIterable {
     case menuBarStyle, soundCue, capture, backups, clearHistory
     case aiAddress, aiModel, aiKey, aiRemoveKeys, aliases, rowKeys, integrations, appSort, permissions, updates, releaseNotes
     case sync, syncAccount, serverAddress, enrolmentToken, pairingCode, recoveryKey, syncStatus, syncNow
-    case waitingClips, addDevice, removeDevice, openWeb, translateTo, learningLanguages
+    case waitingClips, addDevice, removeDevice, openWeb, translateTo
     case smartPaste, forgetPrivateClips, privateClipLifetime
     case mcpAgents
     case appLock, appLockTimeout
@@ -86,7 +86,6 @@ enum LauncherSetting: String, CaseIterable {
         case .removeDevice: "Remove"
         case .openWeb: "Open Yank on the web"
         case .translateTo: "Translate"
-        case .learningLanguages: "I’m learning"
         case .smartPaste: "Smart paste"
         case .forgetPrivateClips: "Forget passwords and one-time codes"
         case .privateClipLifetime: "Forget after"
@@ -155,7 +154,6 @@ enum LauncherSetting: String, CaseIterable {
         case .removeDevice: ["revoke", "disconnect", "change key", "remove device", "remove a device"]
         case .openWeb: ["web", "browser"]
         case .translateTo: ["translation language", "target language"]
-        case .learningLanguages: ["learning", "study", "vocabulary", "cefr", "dutch", "translation", "language"]
         case .smartPaste: ["paste format", "Markdown", "CSV"]
         case .forgetPrivateClips: ["OTP", "privacy", "self-destructing clips"]
         case .privateClipLifetime: ["code expiry", "password expiry"]
@@ -178,7 +176,7 @@ enum LauncherSetting: String, CaseIterable {
              .syncNow, .waitingClips, .addDevice, .removeDevice, .openWeb:
             .devices
         case .ai, .aiHideSecrets, .aiAddress, .aiModel, .aiKey, .aiRemoveKeys, .translateTo, .askHistory, .mcpAgents,
-             .integrations, .openFolder, .aliases, .rowKeys, .appSort, .permissions, .learningLanguages:
+             .integrations, .openFolder, .aliases, .rowKeys, .appSort, .permissions:
             .commands
         }
     }
