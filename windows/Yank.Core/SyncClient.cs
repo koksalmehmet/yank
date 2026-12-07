@@ -41,7 +41,28 @@ public sealed class OidcRequiredException : SyncException
     }
 }
 
-public sealed record ServerInfo(IReadOnlyList<int> Versions, long MaxRecordBytes, long MaxFileBytes, int MaxWaitSeconds, bool Push);
+public sealed record ServerInfo(IReadOnlyList<int> Versions, long MaxRecordBytes, long MaxFileBytes, int MaxWaitSeconds, bool Push, IReadOnlyList<string> Features)
+{
+    private const string KeyRotationFeature = "key-rotation";
+
+    /// <summary>A server without this feature never rotates the account key, so devices cannot be removed one by one.</summary>
+    public bool RotatesKeys => Features.Contains(KeyRotationFeature);
+}
+
+/// <summary>A device signed in to the account on the server. The wrap key and its mac let a later key change reach the device.</summary>
+public sealed record ServerDevice(
+    string Id,
+    string Name,
+    string Kind,
+    bool Current,
+    string? RequestHash,
+    string? Thumbprint,
+    string? WrapKey,
+    string? Mac,
+    bool WrapPending,
+    long LastSeenAt);
+
+public sealed record ServerDeviceList(bool Gated, int Epoch, bool Recovery, IReadOnlyList<ServerDevice> Devices);
 
 public sealed record StoredRecord(string Collection, string Id, ulong Position, byte[] Salt, byte[] Ciphertext);
 
@@ -149,7 +170,28 @@ public sealed class SyncClient : IDisposable
             throw new SyncException((int)response.StatusCode, "bad-request", "This server does not speak the version Yank uses.");
         }
 
-        return new ServerInfo(info.Versions, info.MaxRecordBytes, info.MaxFileBytes, info.MaxWaitSeconds, info.Push);
+        return new ServerInfo(info.Versions, info.MaxRecordBytes, info.MaxFileBytes, info.MaxWaitSeconds, info.Push, info.Features ?? []);
+    }
+
+    public async Task<ServerDeviceList> ListDevices(CancellationToken cancellationToken)
+    {
+        using var response = await Send(HttpMethod.Get, "/v1/devices", null, true, cancellationToken).ConfigureAwait(false);
+        var body = await Expect(response, HttpStatusCode.OK, cancellationToken).ConfigureAwait(false);
+        var list = JsonSerializer.Deserialize<DeviceListDto>(body, JsonOptions) ?? throw new SyncException(200, "bad-request", "The device list was empty.");
+        var devices = new List<ServerDevice>();
+        foreach (var device in list.Devices ?? [])
+        {
+            if (string.IsNullOrEmpty(device.Id))
+            {
+                throw new SyncException(200, "bad-request", "A device entry was missing its id.");
+            }
+
+            // lastSeenAt is the server's own sighting; lastUsedAt is the older field for a server that has none.
+            var seen = device.LastSeenAt > 0 ? device.LastSeenAt : device.LastUsedAt;
+            devices.Add(new ServerDevice(device.Id, device.Name ?? "", device.Kind ?? "", device.Current, device.RequestHash, device.Thumbprint, device.WrapKey, device.Mac, device.WrapPending, seen));
+        }
+
+        return new ServerDeviceList(list.Gated, list.Epoch, list.Recovery, devices);
     }
 
     public async Task CreateAccount(string enrolToken, CancellationToken cancellationToken)
@@ -1339,8 +1381,32 @@ public sealed class SyncClient : IDisposable
         return body;
     }
 
+    private sealed class DeviceDto
+    {
+        public string? Id { get; set; }
+        public string? Name { get; set; }
+        public string? Kind { get; set; }
+        public bool Current { get; set; }
+        public string? RequestHash { get; set; }
+        public string? Thumbprint { get; set; }
+        public string? WrapKey { get; set; }
+        public string? Mac { get; set; }
+        public bool WrapPending { get; set; }
+        public long LastSeenAt { get; set; }
+        public long LastUsedAt { get; set; }
+    }
+
+    private sealed class DeviceListDto
+    {
+        public bool Gated { get; set; }
+        public int Epoch { get; set; }
+        public bool Recovery { get; set; }
+        public List<DeviceDto>? Devices { get; set; }
+    }
+
     private sealed class InfoDto
     {
+        public List<string>? Features { get; set; }
         public List<int>? Versions { get; set; }
         public long MaxRecordBytes { get; set; }
         public long MaxFileBytes { get; set; }

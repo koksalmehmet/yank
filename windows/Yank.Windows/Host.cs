@@ -32,6 +32,7 @@ internal sealed class Host
     private const string KeyPanel = "hotkey.launcher";
     private const string KeyPanelMigrated = "hotkey.panelMigrated";
     private const string KeyAliasesMigrated = "saved.aliasesMigrated";
+    private const string BrowserKind = "browser";
     private const int MaxMigratedBytes = 64 * 1024;
     private const int MaxMigratedNameLength = 60;
     private const string AliasPrefix = "alias.";
@@ -99,6 +100,8 @@ internal sealed class Host
     private bool _syncing;
     private bool _serverEndedAccount;
     private string _panelQuery = "";
+    private ServerDeviceList? _serverDevices;
+    private bool _serverRotatesKeys;
     private Dictionary<string, string>? _deviceNames;
     private string _deviceNamesScope = "";
     private DispatcherTimer _debounce = null!;
@@ -1229,11 +1232,13 @@ internal sealed class Host
         var engine = _engine;
         var generation = _accountGeneration;
         var token = _syncCts?.Token ?? CancellationToken.None;
+        var client = _client;
         _ = Task.Run(async () =>
         {
             try
             {
                 var result = await engine.SyncOnceAsync(token).ConfigureAwait(false);
+                var (listed, rotates) = await ReadServerDevicesAsync(client, token).ConfigureAwait(false);
                 _queue.TryEnqueue(() =>
                 {
                     if (generation != _accountGeneration)
@@ -1243,6 +1248,8 @@ internal sealed class Host
 
                     _syncing = false;
                     _serverEndedAccount = false;
+                    _serverDevices = listed ?? _serverDevices;
+                    _serverRotatesKeys = listed is null ? _serverRotatesKeys : rotates;
                     if (result.Issues.Count > 0)
                     {
                         foreach (var issue in result.Issues)
@@ -1411,6 +1418,45 @@ internal sealed class Host
         {
             temporary?.Dispose();
         }
+    }
+
+    // The device list is a convenience: when the server cannot be reached the rows come from the encrypted list.
+    private static async Task<(ServerDeviceList? Listed, bool RotatesKeys)> ReadServerDevicesAsync(SyncClient client, CancellationToken token)
+    {
+        try
+        {
+            var info = await client.Info(token).ConfigureAwait(false);
+            var listed = await client.ListDevices(token).ConfigureAwait(false);
+            return (listed, info.RotatesKeys);
+        }
+        catch (Exception ex) when (ex is SyncException or HttpRequestException)
+        {
+            Log.Write("Devices", ex);
+            return (null, false);
+        }
+    }
+
+    /// <summary>The devices the server lists, or null before it has been asked or while it cannot be reached.</summary>
+    public IReadOnlyList<ListedDevice>? ListedDevices()
+    {
+        if (_serverDevices is not { } listed)
+        {
+            return null;
+        }
+
+        var platformsByName = PairedDevices().GroupBy(device => device.Name).ToDictionary(group => group.Key, group => group.First().Platform);
+        return listed.Devices
+            .Select(device => new ListedDevice(
+                device.Id,
+                device.Name.Length == 0 ? "Device" : device.Name,
+                device.Kind == BrowserKind ? "web" : platformsByName.GetValueOrDefault(device.Name, ""),
+                device.Current,
+                device.LastSeenAt,
+                CanRemove: !device.Current && _serverRotatesKeys,
+                NeedsPairAgain: _serverRotatesKeys && !device.Current && (device.WrapKey is null || device.WrapPending)))
+            .OrderByDescending(device => device.IsThisDevice)
+            .ThenBy(device => device.Name, StringComparer.CurrentCultureIgnoreCase)
+            .ToList();
     }
 
     public IReadOnlyList<PairedDevice> PairedDevices()

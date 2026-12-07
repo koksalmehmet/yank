@@ -51,6 +51,9 @@ internal sealed class YankWindow
         Recover,
     }
 
+    private const string UpToDate = "Up to date";
+    private static readonly TimeSpan DeviceReachableWindow = TimeSpan.FromHours(24);
+
     private sealed record DeviceRow(string Name, string Detail, string Glyph, bool IsThisDevice);
 
     private static readonly (Place Place, string Label, string Glyph)[] Places =
@@ -450,6 +453,13 @@ internal sealed class YankWindow
 
     private List<DeviceRow> DeviceRows()
     {
+        if (_host.ListedDevices() is { } listed)
+        {
+            return listed
+                .Select(device => new DeviceRow(device.Name, DeviceStatus(device), GlyphFor(device.Platform), device.IsThisDevice))
+                .ToList();
+        }
+
         var paired = _host.PairedDevices();
         var thisDevice = paired.FirstOrDefault(device => device.IsThisDevice);
         var rows = new List<DeviceRow>
@@ -466,6 +476,29 @@ internal sealed class YankWindow
         }
 
         return rows;
+    }
+
+    private static string DeviceStatus(ListedDevice device)
+    {
+        if (device.NeedsPairAgain)
+        {
+            return "Needs to pair again";
+        }
+
+        if (device.IsThisDevice)
+        {
+            return UpToDate;
+        }
+
+        if (device.LastSeenAt <= 0)
+        {
+            return SyncDeviceRecord.PlatformLabel(device.Platform);
+        }
+
+        var seen = DateTimeOffset.FromUnixTimeSeconds(device.LastSeenAt);
+        return DateTimeOffset.UtcNow - seen <= DeviceReachableWindow
+            ? UpToDate
+            : "Can’t reach it since " + seen.LocalDateTime.ToString("d MMM", CultureInfo.CurrentCulture);
     }
 
     private static string GlyphFor(string platform) => platform switch
