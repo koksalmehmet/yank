@@ -7,7 +7,7 @@ using System.Text.Json;
 
 namespace Yank.Core;
 
-/// <summary>The entry of the device that made a wrap (unpadded base64url). Macs hold its device mac under the data key of each epoch, oldest first.</summary>
+/// <summary>The entry of the device that made a wrap (unpadded base64url). Macs holds its device mac under the data key of each key of the new chain but the last, by position.</summary>
 public sealed record WrapSender(string Thumbprint, string WrapKey, IReadOnlyList<string> Macs, string Name, string Kind);
 
 public sealed record SelfWrap(int Epoch, WrapSender Sender, string Wrapped);

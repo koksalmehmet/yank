@@ -124,6 +124,14 @@ internal sealed partial class Host
         catch (Exception ex) when (ex is SyncException or HttpRequestException or KeyChainException or CryptographicException or FormatException)
         {
             Log.Write("Key chain", ex);
+            if (ex is KeyChainException { Failure: KeyChainFailure.PairAgain })
+            {
+                _queue.TryEnqueue(() =>
+                {
+                    SyncError = KeyErrorText(ex);
+                    Changed?.Invoke();
+                });
+            }
         }
 
         return ReferenceEquals(chain.Keys, client.Keys) ? null : chain.Keys;
@@ -219,7 +227,7 @@ internal sealed partial class Host
 
     private static string KeyErrorText(Exception ex) => ex switch
     {
-        KeyChainException { Failure: KeyChainFailure.KeyChainFull } => "The key chain is full, so no more devices can be removed.",
+        KeyChainException { Failure: KeyChainFailure.PairAgain } => "This PC missed too many changes of the account key. Pair it again.",
         KeyChainException { Failure: KeyChainFailure.RecoveryUnavailable } => "The server did not keep the new recovery key. Try again.",
         KeyChainException { Failure: KeyChainFailure.DeviceMissing } => "That device is no longer in the list.",
         KeyChainException { Failure: KeyChainFailure.CurrentDevice } => "A device cannot remove itself.",

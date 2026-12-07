@@ -62,14 +62,14 @@ public static class Sealing
         return json;
     }
 
-    /// <summary>Opens a record with the data key of its epoch: the newest key first, then each older one.</summary>
+    /// <summary>Opens a record with the data key it was sealed under: the newest key first, then each older one.</summary>
     public static byte[] OpenRecord(AccountKeys keys, string collection, ReadOnlySpan<byte> recordId, ReadOnlySpan<byte> writeSalt, ReadOnlySpan<byte> ciphertext)
     {
-        for (var epoch = keys.Epoch; epoch > 0; epoch--)
+        for (var position = keys.KeyCount - 1; position > 0; position--)
         {
             try
             {
-                return OpenRecord(keys.DataKeysByEpoch[epoch], keys.AccountId, collection, recordId, writeSalt, ciphertext);
+                return OpenRecord(keys.DataKeys[position], keys.AccountId, collection, recordId, writeSalt, ciphertext);
             }
             catch (CryptographicException)
             {
@@ -77,7 +77,7 @@ public static class Sealing
             }
         }
 
-        return OpenRecord(keys.DataKeysByEpoch[0], keys.AccountId, collection, recordId, writeSalt, ciphertext);
+        return OpenRecord(keys.DataKeys[0], keys.AccountId, collection, recordId, writeSalt, ciphertext);
     }
 
     public static byte[] SealFile(ReadOnlySpan<byte> fileId, ReadOnlySpan<byte> fileKey, ReadOnlySpan<byte> plaintext)

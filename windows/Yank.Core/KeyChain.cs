@@ -57,7 +57,7 @@ public static class KeyChain
     /// <summary>The whole chain of epoch <paramref name="epoch"/> sealed to one device by the device that rotated the key.</summary>
     public static byte[] SealWrap(ReadOnlySpan<byte> chain, int epoch, ReadOnlySpan<byte> accountId, ReadOnlySpan<byte> recipient, DeviceWrapKeys sender)
     {
-        if (chain.Length != SyncCrypto.SeedSize * (epoch + 1) || !AccountKeys.IsChainSize(chain.Length))
+        if (epoch < 1 || chain.Length != SyncCrypto.SeedSize * AccountKeys.KeysInChain(epoch))
         {
             throw new ArgumentException("The chain does not match the epoch.", nameof(chain));
         }
@@ -70,7 +70,7 @@ public static class KeyChain
     /// <summary>Opens a wrap and checks that it carries the epoch it names and a chain of exactly that length.</summary>
     public static byte[] OpenWrap(ReadOnlySpan<byte> wrapped, int epoch, ReadOnlySpan<byte> accountId, DeviceWrapKeys recipient, ReadOnlySpan<byte> sender)
     {
-        if (epoch < 1 || epoch >= AccountKeys.MaxChainKeys || wrapped.Length <= SyncCrypto.X25519Size)
+        if (epoch < 1 || wrapped.Length <= SyncCrypto.X25519Size)
         {
             throw new CryptographicException("The key wrap has the wrong shape.");
         }
@@ -98,7 +98,7 @@ public static class KeyChain
         if (offset != plain.Length
             || fields[0].Length != EpochSize
             || BinaryPrimitives.ReadUInt32BigEndian(fields[0]) != (uint)epoch
-            || fields[1].Length != SyncCrypto.SeedSize * (epoch + 1))
+            || fields[1].Length != SyncCrypto.SeedSize * AccountKeys.KeysInChain(epoch))
         {
             throw new CryptographicException("The key wrap does not carry the epoch it names.");
         }

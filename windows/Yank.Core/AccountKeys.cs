@@ -18,22 +18,38 @@ public sealed class AccountKeys
     public required byte[] AuthorityKey { get; init; }
     public required byte[] AuthorityPublic { get; init; }
 
-    /// <summary>The data key of every epoch, oldest first. The last one seals records.</summary>
-    public required IReadOnlyList<byte[]> DataKeysByEpoch { get; init; }
+    /// <summary>The data key of every key in the chain, by position, oldest first. The last one seals records.</summary>
+    public required IReadOnlyList<byte[]> DataKeys { get; init; }
     public required byte[] PushKey { get; init; }
     public required byte[] InboxScalar { get; init; }
     public required byte[] InboxPublic { get; init; }
     public required byte[] XWingSeed { get; init; }
 
-    public int Epoch => DataKeysByEpoch.Count - 1;
-    public byte[] DataKey => DataKeysByEpoch[^1];
+    public int KeyCount => DataKeys.Count;
+    public byte[] DataKey => DataKeys[^1];
 
     public static bool IsChainSize(int length) =>
         length >= SyncCrypto.SeedSize && length <= SyncCrypto.SeedSize * MaxChainKeys && length % SyncCrypto.SeedSize == 0;
 
-    /// <summary>The key of one epoch inside a chain.</summary>
-    public static byte[] KeyOf(ReadOnlySpan<byte> chain, int epoch) =>
-        chain.Slice(epoch * SyncCrypto.SeedSize, SyncCrypto.SeedSize).ToArray();
+    /// <summary>How many keys the chain of an epoch holds: all of them up to 16, then the first key and the newest 15.</summary>
+    public static int KeysInChain(int epoch) => Math.Min(epoch + 1, MaxChainKeys);
+
+    /// <summary>The key at one position of a chain.</summary>
+    public static byte[] KeyOf(ReadOnlySpan<byte> chain, int position) =>
+        chain.Slice(position * SyncCrypto.SeedSize, SyncCrypto.SeedSize).ToArray();
+
+    /// <summary>The chain after one more rotation. A full chain keeps its first key and drops the one after it.</summary>
+    public static byte[] ChainAfter(ReadOnlySpan<byte> chain, ReadOnlySpan<byte> newKey)
+    {
+        if (!IsChainSize(chain.Length) || newKey.Length != SyncCrypto.SeedSize)
+        {
+            throw new ArgumentException("The key chain or the new key has the wrong length.");
+        }
+
+        return chain.Length < SyncCrypto.SeedSize * MaxChainKeys
+            ? SyncCrypto.Concat(chain.ToArray(), newKey.ToArray())
+            : SyncCrypto.Concat(chain[..SyncCrypto.SeedSize].ToArray(), chain[(SyncCrypto.SeedSize * 2)..].ToArray(), newKey.ToArray());
+    }
 
     /// <summary>
     /// The account id, push key, inbox key and X-Wing seed come from the first key; the authority key and the
@@ -51,9 +67,9 @@ public sealed class AccountKeys
         var first = SyncCrypto.Extract(SyncCrypto.Label("seed"), KeyOf(chainBytes, 0));
         var last = SyncCrypto.Extract(SyncCrypto.Label("seed"), KeyOf(chainBytes, keyCount - 1));
         var dataKeys = new List<byte[]>(keyCount);
-        for (var epoch = 0; epoch < keyCount; epoch++)
+        for (var position = 0; position < keyCount; position++)
         {
-            var epochPrk = SyncCrypto.Extract(SyncCrypto.Label("seed"), KeyOf(chainBytes, epoch));
+            var epochPrk = SyncCrypto.Extract(SyncCrypto.Label("seed"), KeyOf(chainBytes, position));
             dataKeys.Add(SyncCrypto.Expand(epochPrk, SyncCrypto.Frame(SyncCrypto.Label("data-key")), SyncCrypto.KeySize));
         }
 
@@ -65,7 +81,7 @@ public sealed class AccountKeys
             AccountId = SyncCrypto.Expand(first, SyncCrypto.Frame(SyncCrypto.Label("account-id")), SyncCrypto.IdSize),
             AuthorityKey = authority,
             AuthorityPublic = SyncCrypto.X25519Public(authority),
-            DataKeysByEpoch = dataKeys,
+            DataKeys = dataKeys,
             PushKey = SyncCrypto.Expand(first, SyncCrypto.Frame(SyncCrypto.Label("push-key")), SyncCrypto.KeySize),
             InboxScalar = inbox,
             InboxPublic = SyncCrypto.X25519Public(inbox),

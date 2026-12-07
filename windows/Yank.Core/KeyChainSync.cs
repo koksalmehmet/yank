@@ -24,9 +24,6 @@ public interface IKeyChainStore
 
 public enum KeyChainFailure
 {
-    /// <summary>16 keys is the most a chain holds, so no further rotation is possible.</summary>
-    KeyChainFull,
-
     /// <summary>The account has no recovery key of its own, and a rotation seals the new chain to one.</summary>
     RecoveryUnavailable,
 
@@ -36,8 +33,11 @@ public enum KeyChainFailure
     /// <summary>A device cannot remove itself.</summary>
     CurrentDevice,
 
-    /// <summary>The server is at another key epoch than this device.</summary>
+    /// <summary>This device does not hold the newest key of the account, so it cannot rotate it.</summary>
     EpochMismatch,
+
+    /// <summary>The newest key of this device is no longer in the chain: more than 14 rotations passed while it was away.</summary>
+    PairAgain,
 
     /// <summary>A key wrap, a mac or the recovery data did not check out.</summary>
     Unverified,
@@ -103,23 +103,14 @@ public sealed class KeyChainSync
         await MaintainAsync(cancellationToken).ConfigureAwait(false);
         var registered = await RegisterWrapKeyAsync(cancellationToken).ConfigureAwait(false);
         var list = registered.List;
-        if (list.Epoch != Keys.Epoch)
-        {
-            throw new KeyChainException(KeyChainFailure.EpochMismatch, "The server is at another key epoch than this device.");
-        }
-
-        if (Keys.Chain.Length >= SyncCrypto.SeedSize * AccountKeys.MaxChainKeys)
-        {
-            throw new KeyChainException(KeyChainFailure.KeyChainFull, "The key chain is full.");
-        }
-
+        EnsureHoldsNewestKey(list, registered.Pair);
         if (list.RecoveryData is null)
         {
             var recovery = SyncCrypto.Random(SyncCrypto.SeedSize);
             keepRecovery(recovery);
             await UploadRecoveryAsync(recovery, false, cancellationToken).ConfigureAwait(false);
             list = await _client.ListDevices(cancellationToken).ConfigureAwait(false);
-            if (list.RecoveryData is null || list.Epoch != Keys.Epoch)
+            if (list.RecoveryData is null)
             {
                 throw new KeyChainException(KeyChainFailure.RecoveryUnavailable, "The server did not keep the new recovery key.");
             }
@@ -146,15 +137,11 @@ public sealed class KeyChainSync
     public async Task NewRecoveryKeyAsync(Action<byte[]> keep, CancellationToken cancellationToken)
     {
         await MaintainAsync(cancellationToken).ConfigureAwait(false);
-        var list = await _client.ListDevices(cancellationToken).ConfigureAwait(false);
-        if (list.Epoch != Keys.Epoch)
-        {
-            throw new KeyChainException(KeyChainFailure.EpochMismatch, "The server is at another key epoch than this device.");
-        }
-
+        var registered = await RegisterWrapKeyAsync(cancellationToken).ConfigureAwait(false);
+        EnsureHoldsNewestKey(registered.List, registered.Pair);
         var recovery = SyncCrypto.Random(SyncCrypto.SeedSize);
         keep(recovery);
-        await UploadRecoveryAsync(recovery, list.Recovery, cancellationToken).ConfigureAwait(false);
+        await UploadRecoveryAsync(recovery, registered.List.Recovery, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Gives an account its first recovery data. Safe to repeat: an account that has some already is left as it is.</summary>
@@ -247,19 +234,16 @@ public sealed class KeyChainSync
             return;
         }
 
-        if (wrap.Epoch <= Keys.Epoch)
-        {
-            await _client.AcknowledgeWrap(cancellationToken).ConfigureAwait(false);
-            return;
-        }
-
         var pair = WrapPair();
-        AccountKeys adopted;
+        AccountKeys? adopted = null;
         try
         {
             var chain = OpenSentWrap(wrap, pair);
-            adopted = AccountKeys.FromChain(chain);
-            await CheckOwnMacAsync(adopted, pair, cancellationToken).ConfigureAwait(false);
+            if (chain is not null)
+            {
+                adopted = AccountKeys.FromChain(chain);
+                await CheckOwnMacAsync(adopted, pair, cancellationToken).ConfigureAwait(false);
+            }
         }
         catch (Exception ex) when (ex is CryptographicException or FormatException or ArgumentException or KeyChainException)
         {
@@ -267,38 +251,111 @@ public sealed class KeyChainSync
             throw;
         }
 
-        _store.SaveChain(adopted.Chain);
-        Keys = adopted;
+        if (adopted is not null)
+        {
+            _store.SaveChain(adopted.Chain);
+            Keys = adopted;
+        }
+
         await _client.AcknowledgeWrap(cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
-    /// Opens a wrap after checking that its sender is a device of this account, by the mac this device's newest data
-    /// key makes over the sender's entry, and that the chain this device holds is the start of the one received.
+    /// Opens a wrap and returns its chain, or null when the chain holds nothing newer than this device's newest key.
+    /// The sender is checked by position: its mac under the data key of the key where this device's newest key sits
+    /// in the new chain must match what that key makes over the sender's entry. A chain without this device's newest
+    /// key means the device was away for more than 14 rotations, so it pairs again.
     /// </summary>
-    private byte[] OpenSentWrap(SelfWrap wrap, DeviceWrapKeys pair)
+    private byte[]? OpenSentWrap(SelfWrap wrap, DeviceWrapKeys pair)
     {
-        if (wrap.Sender.Macs.Count != wrap.Epoch || Keys.Epoch >= wrap.Epoch)
-        {
-            throw new KeyChainException(KeyChainFailure.Unverified, "The key wrap does not follow this device's key.");
-        }
-
         var thumbprint = DecodeFixed(wrap.Sender.Thumbprint, SyncCrypto.KeySize);
         var senderKey = DecodeFixed(wrap.Sender.WrapKey, SyncCrypto.KeySize);
-        var senderMac = DecodeFixed(wrap.Sender.Macs[Keys.Epoch], SyncCrypto.KeySize);
+        var chain = KeyChain.OpenWrap(SyncCrypto.FromBase64Url(wrap.Wrapped), wrap.Epoch, Keys.AccountId, pair, senderKey);
+        var received = KeysOf(chain);
+        var held = KeysOf(Keys.Chain);
+        if (wrap.Sender.Macs.Count != received.Count - 1)
+        {
+            throw new KeyChainException(KeyChainFailure.Unverified, "The key wrap names the wrong number of sender macs.");
+        }
+
+        var position = received.FindIndex(key => key.AsSpan().SequenceEqual(held[^1]));
+        if (position < 0)
+        {
+            throw new KeyChainException(KeyChainFailure.PairAgain, "This device missed too many changes of the account key.");
+        }
+
+        if (position == received.Count - 1)
+        {
+            return null;
+        }
+
+        var senderMac = DecodeFixed(wrap.Sender.Macs[position], SyncCrypto.KeySize);
         var expected = KeyChain.DeviceMac(Keys.DataKey, Keys.AccountId, thumbprint, senderKey, wrap.Sender.Name, wrap.Sender.Kind);
         if (!SyncCrypto.FixedTimeEquals(expected, senderMac))
         {
             throw new KeyChainException(KeyChainFailure.Unverified, "The key wrap was not sent by a device of this account.");
         }
 
-        var chain = KeyChain.OpenWrap(SyncCrypto.FromBase64Url(wrap.Wrapped), wrap.Epoch, Keys.AccountId, pair, senderKey);
-        if (!chain.AsSpan().StartsWith(Keys.Chain))
+        if (!ContinuesHeldChain(received.GetRange(0, position + 1), held))
         {
             throw new KeyChainException(KeyChainFailure.Unverified, "The key wrap does not continue this device's key chain.");
         }
 
         return chain;
+    }
+
+    /// <summary>True when the keys start with the first held key and each of them is a held key, in the order held.</summary>
+    private static bool ContinuesHeldChain(IReadOnlyList<byte[]> keys, IReadOnlyList<byte[]> held)
+    {
+        if (keys.Count == 0 || !keys[0].AsSpan().SequenceEqual(held[0]))
+        {
+            return false;
+        }
+
+        var next = 0;
+        foreach (var key in keys)
+        {
+            var index = -1;
+            for (var candidate = next; candidate < held.Count && index < 0; candidate++)
+            {
+                if (key.AsSpan().SequenceEqual(held[candidate]))
+                {
+                    index = candidate;
+                }
+            }
+
+            if (index < 0)
+            {
+                return false;
+            }
+
+            next = index + 1;
+        }
+
+        return true;
+    }
+
+    private static List<byte[]> KeysOf(byte[] chain)
+    {
+        var keys = new List<byte[]>(chain.Length / SyncCrypto.SeedSize);
+        for (var position = 0; position < chain.Length / SyncCrypto.SeedSize; position++)
+        {
+            keys.Add(AccountKeys.KeyOf(chain, position));
+        }
+
+        return keys;
+    }
+
+    /// <summary>The own entry of this device carries a mac under the newest data key only if the chain held here is the newest one.</summary>
+    private void EnsureHoldsNewestKey(ServerDeviceList list, DeviceWrapKeys pair)
+    {
+        var own = list.Devices.FirstOrDefault(static device => device.Current) ?? throw new KeyChainException(KeyChainFailure.DeviceMissing, "This device is not in the account's device list.");
+        var stored = own.Mac is null ? null : TryDecodeFixed(own.Mac, SyncCrypto.KeySize);
+        var expected = KeyChain.DeviceMac(Keys.DataKey, Keys.AccountId, _client.DeviceThumbprint(), pair.PublicKey, own.Name, own.Kind);
+        if (stored is null || !SyncCrypto.FixedTimeEquals(expected, stored))
+        {
+            throw new KeyChainException(KeyChainFailure.EpochMismatch, "Another device changed the account key.");
+        }
     }
 
     /// <summary>The rotating device made this device's entry with the new data key. Seeing that mac proves the key just opened is the one the account now uses.</summary>
@@ -318,7 +375,7 @@ public sealed class KeyChainSync
         }
     }
 
-    /// <summary>After a rotation this device sent but did not see finish: adopts the new chain if the server is at the next epoch and holds this device's entry made with the new key, and drops it otherwise.</summary>
+    /// <summary>After a rotation this device sent but did not see finish: adopts the new chain if the server holds this device's entry made with the new key, and drops it otherwise.</summary>
     private async Task SettleRotationAsync(CancellationToken cancellationToken)
     {
         var next = _store.LoadPendingChain();
@@ -327,8 +384,7 @@ public sealed class KeyChainSync
             return;
         }
 
-        var list = await _client.ListDevices(cancellationToken).ConfigureAwait(false);
-        if (next.Length == Keys.Chain.Length + SyncCrypto.SeedSize && next.AsSpan().StartsWith(Keys.Chain) && list.Epoch == Keys.Epoch + 1)
+        if (AccountKeys.IsChainSize(next.Length) && next.AsSpan().SequenceEqual(AccountKeys.ChainAfter(Keys.Chain, AccountKeys.KeyOf(next, next.Length / SyncCrypto.SeedSize - 1))))
         {
             var candidate = AccountKeys.FromChain(next);
             try
@@ -348,22 +404,38 @@ public sealed class KeyChainSync
 
     private async Task<RotationResult> SendRotationAsync(string removedId, DeviceWrapKeys pair, ServerDeviceList list, ServerDevice own, ServerRecoveryData recoveryData, CancellationToken cancellationToken)
     {
-        var epoch = Keys.Epoch + 1;
-        var chain = SyncCrypto.Concat(Keys.Chain, SyncCrypto.Random(SyncCrypto.SeedSize));
+        var epoch = list.Epoch + 1;
+        var chain = AccountKeys.ChainAfter(Keys.Chain, SyncCrypto.Random(SyncCrypto.SeedSize));
+        if (Keys.KeyCount != AccountKeys.KeysInChain(list.Epoch) || chain.Length != SyncCrypto.SeedSize * AccountKeys.KeysInChain(epoch))
+        {
+            throw new KeyChainException(KeyChainFailure.EpochMismatch, "The key chain held here does not match the server's key epoch.");
+        }
+
+        var slides = Keys.KeyCount == AccountKeys.MaxChainKeys;
+        if (slides)
+        {
+            await RecordReseal.RunAsync(_client, Keys, cancellationToken).ConfigureAwait(false);
+        }
+
         var newKeys = AccountKeys.FromChain(chain);
         var (recoveryMac, recoveryBlob) = RotatedRecovery(recoveryData, chain, newKeys);
         var thumbprint = _client.DeviceThumbprint();
-        var senderMacs = new List<string>(epoch);
-        for (var index = 0; index < epoch; index++)
+        var senderMacs = new List<string>(newKeys.KeyCount - 1);
+        for (var position = 0; position < newKeys.KeyCount - 1; position++)
         {
-            senderMacs.Add(SyncCrypto.Base64Url(KeyChain.DeviceMac(Keys.DataKeysByEpoch[index], Keys.AccountId, thumbprint, pair.PublicKey, own.Name, own.Kind)));
+            senderMacs.Add(SyncCrypto.Base64Url(KeyChain.DeviceMac(newKeys.DataKeys[position], newKeys.AccountId, thumbprint, pair.PublicKey, own.Name, own.Kind)));
         }
 
         var sender = new WrapSender(SyncCrypto.Base64Url(thumbprint), SyncCrypto.Base64Url(pair.PublicKey), senderMacs, own.Name, own.Kind);
         var wraps = new List<RotationWrap>();
         var dropped = new List<ServerDevice>();
-        foreach (var device in list.Devices.Where(listed => listed.Id != removedId))
+        foreach (var device in list.Devices)
         {
+            if (device.Id == removedId)
+            {
+                continue;
+            }
+
             var entry = device.Current ? (Thumbprint: thumbprint, WrapKey: pair.PublicKey) : VerifiedEntry(device);
             if (entry is null)
             {
@@ -379,7 +451,7 @@ public sealed class KeyChainSync
         }
 
         var request = new RotationRequest(
-            Keys.Epoch,
+            list.Epoch,
             epoch,
             removedId,
             SyncCrypto.Base64Url(newKeys.AuthorityPublic),
@@ -388,6 +460,12 @@ public sealed class KeyChainSync
             sender,
             wraps,
             dropped.Select(static device => device.Id).ToList());
+        if (slides)
+        {
+            // The list is read once more just before sending, to catch what another device wrote under the key that goes.
+            await RecordReseal.RunAsync(_client, Keys, cancellationToken).ConfigureAwait(false);
+        }
+
         _store.SavePendingChain(chain);
         await _client.Rotate(request, cancellationToken).ConfigureAwait(false);
         _store.SaveChain(chain);
