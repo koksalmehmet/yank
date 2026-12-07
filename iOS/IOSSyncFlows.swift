@@ -97,6 +97,7 @@ struct IOSSyncFlowPage: View {
         case .removeDevice:
             IOSSyncPageLayout(centered: true) {
                 note("This changes your account key. Your other devices stop syncing until you add them again, and you get a new recovery key.")
+                note(SyncCopy.keyChangeLibraries)
                 errorLine
             } bar: {
                 HStack(spacing: Space.sm) {
@@ -191,11 +192,11 @@ struct IOSSyncFlowPage: View {
     private func recovery(address: String, key: String, afterKeyChange: Bool) -> some View {
         ZStack {
             IOSSyncPageLayout(centered: true) {
+                if afterKeyChange {
+                    note("Your recovery key changed. Save the new one.")
+                }
                 codeText("Recovery key", code: key, groupsPerLine: 3, size: largeCodeSize)
                 note("Save it now: it is not shown again. Anyone who has it can read everything you sync, and a new device can join with it alone.")
-                if afterKeyChange {
-                    note("Save this key. On a Mac signed in to this account, shared libraries need a new invite and passkeys need to be added again.")
-                }
                 errorLine
             } bar: {
                 HStack(spacing: Space.sm) {
