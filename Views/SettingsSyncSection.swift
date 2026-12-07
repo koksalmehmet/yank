@@ -82,7 +82,7 @@ extension YankSyncSettings {
 
     @ViewBuilder
     private func activeServer(_ controller: ServerSyncController) -> some View {
-        let busy = controller.isBusy || controller.keyChange != nil
+        let busy = controller.isBusy
         let recoveryKeyUnconfirmed = switch controller.accountStatus {
         case .active(_, true): true
         default: false

@@ -441,7 +441,7 @@ final class ClipboardController {
         serverRestoreTask = Task { @MainActor [weak self] in
             await serverSync.restore()
             guard !Task.isCancelled, self?.dependencies.settings.syncRoute == .yourServer else { return }
-            if serverSync.recoveryKey != nil || serverSync.keyChange != nil {
+            if serverSync.recoveryKey != nil {
                 self?.openYankWindow(.devices)
             }
             self?.serverRestoreTask = nil

@@ -23,7 +23,6 @@ extension YankSyncState {
         if pendingRemoveMember != nil { return "Remove member" }
         guard route == .yourServer, let controller else { return nil }
         if recoveryKeyToShow != nil { return "Save your recovery key" }
-        if controller.keyChange != nil { return "Changing the Account Key" }
         if controller.pairingConfirmation != nil || controller.pairingCheck != nil { return "Add this Mac" }
         if controller.pairingOffer != nil { return "Add device" }
         return nil
@@ -180,19 +179,6 @@ extension YankSyncSettings {
                                      afterKeyChange: controller.recoveryKeyFromKeyChange,
                                      cancel: { state.deferredRecoveryKeyAccount = key.accountID },
                                      confirm: { Task { await controller.confirmRecoveryKey() } })
-            } else if let change = controller.keyChange {
-                switch change {
-                case .progress(let status, let fraction):
-                    SyncKeyChangeSheet(status: status, progress: fraction, action: .init(title: "Cancel") {
-                        Task { await controller.cancelKeyChange() }
-                    })
-                case .cancelling:
-                    SyncKeyChangeSheet(status: "Cancelling…", progress: 0)
-                case .finishing:
-                    SyncKeyChangeSheet(status: "Finishing…", progress: 1)
-                case .failed:
-                    SyncKeyChangeFailureSheet(close: controller.dismissKeyChangeFailure)
-                }
             } else if controller.pairingConfirmation != nil || controller.pairingCheck != nil {
                 SyncJoinSheet(
                     confirmation: controller.pairingConfirmation?.text,

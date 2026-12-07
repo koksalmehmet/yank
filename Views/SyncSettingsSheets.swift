@@ -470,43 +470,6 @@ struct SyncICloudAddSheet: View {
     }
 }
 
-struct SyncKeyChangeSheet: View {
-    let status: String
-    let progress: Double
-    var action: Action? = nil
-
-    struct Action {
-        let title: String
-        let perform: () -> Void
-    }
-
-    var body: some View {
-        SyncSheet(title: "Changing the Account Key") {
-            ProgressView(value: progress) { Text(status) }
-                .accessibilityLabel("Changing the account key")
-                .accessibilityValue("\(progress.formatted(.percent.precision(.fractionLength(0)))), \(status)")
-            if let action {
-                Button(action.title, action: action.perform)
-                    .keyboardShortcut(.cancelAction)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-            }
-        }
-    }
-}
-
-struct SyncKeyChangeFailureSheet: View {
-    let close: () -> Void
-
-    var body: some View {
-        SyncSheet(title: "Changing the Account Key") {
-            Text("The account key was not changed.").foregroundStyle(.secondary)
-            Button("Close", action: close)
-                .keyboardShortcut(.cancelAction)
-                .frame(maxWidth: .infinity, alignment: .trailing)
-        }
-    }
-}
-
 /// A value shown once, with a button that copies it.
 struct SyncCopyRow: View {
     let label: String
