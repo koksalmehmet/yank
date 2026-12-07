@@ -311,14 +311,17 @@ that signs in with the authority proof of an account whose gate counts, from a k
 
 An account made before draft 14 has one **key** (the 20-byte seed), and its recovery key is that seed. A
 removed device that still holds the seed could sign in again, so removal needs a key the removed device does
-not have. From draft 14 an account has a **key chain** `K0 ‖ K1 ‖ … ‖ Ke`: one 20-byte key per epoch, `K0`
-the original seed. Devices keep the whole chain, wrapped by their own keychain or keystore. Epoch `e` is the last one.
+not have. From draft 14 an account has a **key chain**: one 20-byte key per epoch, `K0` the original seed, up to
+`K(e)` for epoch `e`, the number of rotations so far. Devices keep the chain, wrapped by their own keychain or
+keystore. The chain holds at most 16 keys: `K0`, which is never dropped because the account id and the inbox keys
+come from it, and the newest 15 others (see "The chain slides" below). Until the 16th key, the chain is exactly
+`K0 ‖ K1 ‖ … ‖ K(e)`. A device does not store the epoch; it reads it from `GET /v1/devices`.
 
 - The account id comes from `K0` as before and never changes. The authority key and the data key come from `Ke`
   with the same labels as before. The push key, inbox key and X-Wing seed keep coming from `K0`, because the
   senders of inbox items and push payloads hold public parts of them. A removed device that also controls the
   server could read inbox items and push payloads sent after its removal; it cannot read records.
-- A record is sealed under the data key of the epoch in which it was written, and the envelope does not change.
+- A record is sealed under the newest data key when it is written, and the envelope does not change.
   A reader tries the newest data key first and then each older one, so a chain of one key behaves as before.
   Old records stay under their keys; nothing is re-encrypted.
 - The **recovery key** `R` is a separate random 20-byte secret, shown to the person once as the same
@@ -344,7 +347,7 @@ the original seed. Devices keep the whole chain, wrapped by their own keychain o
   `GET /v1/devices`, checks each device mac, and for every remaining approved device with a valid wrap key
   makes a **wrap**: an HPKE sender-authenticated seal (mode_auth) of the **whole key chain** `K(0) … K(e+1)` to that
   device's wrap key from the removing device's own wrap key. A device that missed any number of rotations, up to the
-  16 the chain holds, is brought fully up to date by the wrap it finds. A device whose mac is invalid or that has no wrap
+  15 the chain keeps, is brought fully up to date by the wrap it finds. A device whose mac is invalid or that has no wrap
   key is dropped instead: it cannot be trusted to receive a key, and it pairs again. The wrap's plaintext is
   `F(e+1 as 4 bytes, chain)`, where the chain is the `e+2` keys of 20 bytes each (for the first rotation, 00 00 00 04,
   the epoch, 00 00 00 28, two keys), and its HPKE `info` and `aad` are both `F("yank-sync/1/key-wrap", account id,
@@ -355,23 +358,42 @@ the original seed. Devices keep the whole chain, wrapped by their own keychain o
   authority key of `K(e+1)`, the **recovery** change (the recovery blob, that is the new chain sealed to the same recovery
   seal public key, and the recovery mac made again under `dataKey(e+1)`), the **sender**, the wraps (each with the device's new mac under `dataKey(e+1)`) and the ids of the dropped devices,
   which the server also ends. The sender is the removing device's own entry (thumbprint, wrap key, name, kind) with
-  `macs`: its device mac under the data key of each epoch `0 … e`, oldest first, so that a receiver can check the one
-  for the epoch it knows. The server checks that the epoch is the account's next one and that
+  `macs`: its device mac under the data key of each key of the new chain except the newest, in the order of the new
+  chain, so that a receiver can check the one for the newest key it holds. The server checks that the epoch is the
+  account's next one, that `macs` has one entry fewer than the new chain has keys, and that
   the request names every approved device exactly once. Then, in one step, it switches the account's authority key,
   stores the new recovery blob, the recovery mac and the wraps (a wrap not yet collected is replaced by the newer
   one), deletes the
   removed and the dropped devices (tokens, passkeys, approvals) and refuses the old authority key. Other devices keep
   their tokens.
-- A remaining device fetches its wrap with `GET /v1/devices/self/wrap`. It checks that the epoch is newer than its own
-  and that `macs` has one entry per earlier epoch; that the entry of `macs` for its own epoch is the device mac that its
-  own newest data key makes over the sender's entry; opens the wrap; checks that the chain it received starts with the
-  chain it holds; checks that its own entry in `GET /v1/devices` now carries the mac that the new data key makes (which
-  only a holder of `K(e+1)` could have set); stores the chain; and acknowledges with `DELETE /v1/devices/self/wrap`. A
-  wrap that fails a check is acknowledged and refused. A device that was offline fetches it next time. Until it has, it
-  cannot read records of the new epoch; it keeps working otherwise. Until a device has collected its wrap, a removed
-  device that also controls the server can forge a wrap for it, if that removed device knew the data key of the epoch
-  the receiver holds; the longer a device stays offline, the more removed devices that covers. A device that collects
-  promptly closes this.
+- A remaining device fetches its wrap with `GET /v1/devices/self/wrap` and opens it. It checks that the chain has
+  `min(e+1, 16)` keys for the epoch `e` the wrap names, that its first key is `K0`, and that its own newest key is in
+  the chain and not the last key. The keys before it must be keys the device holds, in the same order. The entry of
+  `macs` at that position must be the device mac that the device's own newest data key makes over the sender's entry.
+  It then checks that its own entry in `GET /v1/devices` now carries the mac that the new data key makes (which only a
+  holder of the new key could have set), stores the chain, and acknowledges with `DELETE /v1/devices/self/wrap`. A
+  wrap that fails a check is acknowledged and refused. A device that was offline fetches it next time. A device
+  whose newest key the slide has already dropped, because it missed more than 14 rotations, finds no such key:
+  nobody can vouch for it, and it pairs again. Until a device has collected its wrap it cannot read records of the new
+  epoch; it keeps working otherwise. Until then, a removed device that also controls the server can forge a wrap
+  for it, if that removed device knew the data key of the newest key the receiver holds; the longer a device stays
+  offline, the more removed devices that covers. A device that collects promptly closes this.
+- **The chain slides.** When the chain already has 16 keys, a rotation drops the key after `K0` (the oldest key
+  that is not `K0`) and its data key, and appends the new key, so the chain stays at 16. `K0` is never dropped:
+  the account id, the push key, the inbox key and the X-Wing seed come from it, so a device can always still read
+  the records that are sealed under the data key of `K0`. Before it sends the rotation, the rotating device
+  makes every record that opens only under the dropped key's data key readable under the data key of the newest key,
+  which every approved device holds. It lists every record with `GET /v1/records`, fetches each, tries the
+  data keys newest first, and writes back with `PUT /v1/records/{collection}/{id}` and `If-Match` each record that
+  opened under the dropped key, sealed under the newest data key. That covers the collections `clips`, `snippets`,
+  `quicklinks`, `memory`, `settings`, `devices`, `libraries` and the account marker. Files are sealed under their
+  own file keys, which sit inside the records, so they are not touched. The pass keeps no state: after a crash the
+  device starts again, and records already written back open under the newest key and are skipped. It lists the
+  records one more time just before it sends the rotation and writes back any it still finds. A record that another
+  device wrote under the dropped key in that short gap, or that fails to open under any key, is unreadable once
+  the key is gone; a device that holds its plaintext writes it again at its next sync. A device that stays offline
+  past 14 rotations pairs again (above), so a slide never leaves a device that could have read a record without a way
+  to read it.
 - **Passkey browsers.** A browser that has published a wrap key is a remaining device like any other: a rotation does
   not drop it and does not delete its passkey. Its stored `wrappedSeed` still holds the old chain until the browser
   replaces it. At its next launch the browser signs in with the passkey (the grant has scope `session`), unwraps the
@@ -388,7 +410,8 @@ the original seed. Devices keep the whole chain, wrapped by their own keychain o
   A device that is not in it, or that shows no valid mac, gets nothing, so no hidden device receives the new key.
   Updated apps publish their wrap key by themselves the first time they sync after the update; a device that did
   not is dropped, and the remove dialog says so before it starts.
-- The recovery blob always holds the whole chain, so a person who recovers can read records of every epoch.
+- The recovery blob always holds the whole chain, so a person who recovers can read every record that is still sealed
+  under a key of that chain.
 - **A new recovery key without a rotation.** `POST /v1/recovery/replace` swaps the recovery data for data made with a
   new recovery key and leaves the account key alone. The old recovery key stops working. The server records when the
   recovery data was last set (account creation or a replacement, not a rotation); `GET /v1/devices` returns it as
@@ -1486,8 +1509,9 @@ the nonce limit carries `Retry-After` and no `DPoP-Nonce`; every other answer ca
   answers 204, or 404 `not-found` when there is none.
 - `POST /v1/account/rotate` (scope `account`, app) switches the account's key as described in section 5:
   `{"from":e,"to":e+1,"remove":id or "","authority":pk,"recovery":{"mac","blob"},
-  "sender":{"thumbprint","wrapKey","macs":[e+1 macs],"name","kind"},"wraps":[{"id","wrapKey","mac","wrapped"}],
-  "drop":[ids]}` answers 204, 409 `epoch-mismatch`,
+  "sender":{"thumbprint","wrapKey","macs":[min(e+2,16)-1 macs],"name","kind"},"wraps":[{"id","wrapKey","mac","wrapped"}],
+  "drop":[ids]}` answers 204 (`e` is the account's epoch, the number of rotations so far, as `GET /v1/devices` returns
+  it; there is no upper limit), 409 `epoch-mismatch`,
   409 `devices-mismatch` when the request does not name every approved device once, 409 `recovery-required` when the
   account has no recovery data, 409 `current-device` when
   `remove` is the caller, or 400 `bad-request`. The caller's own entry in `wraps` has an empty `wrapped`; it carries
@@ -1959,12 +1983,15 @@ means `enc ‖ GCM(key, base nonce, plaintext, aad = info)` with the sender key 
 `to` and a fresh ephemeral key; `enc` is 32 bytes.
 
 ```
-chain          = K0 ‖ K1 ‖ … ‖ Ke                 20 bytes per key, 1 to 16 keys, so 20 to 320 bytes; epoch e = keys − 1
-prk_i          = Extract(salt = "yank-sync/1/seed", ikm = K_i)
+chain          = K0 ‖ n1 ‖ … ‖ nk                 20 bytes per key, 1 to 16 keys, so 20 to 320 bytes; keys = min(e + 1, 16) for epoch e
+                                                   up to epoch 15 the chain is K0 ‖ K1 ‖ … ‖ Ke; from epoch 16 on it is K0 followed by the
+                                                   newest 15 keys (the chain slides, section 5)
+prk_i          = Extract(salt = "yank-sync/1/seed", ikm = key i of the chain)
 account id     = Expand(prk_0, F("yank-sync/1/account-id"), 16)       push key, inbox key and X-Wing seed also from prk_0
-authority key  = Expand(prk_e, F("yank-sync/1/authority-key"), 32)    X25519; the key of the newest epoch signs in
-data key_i     = Expand(prk_i, F("yank-sync/1/data-key"), 32)         one per epoch; a record is sealed under the key of the
-                                                                      epoch it was written in; a reader tries newest first
+authority key  = Expand(prk_last, F("yank-sync/1/authority-key"), 32)  X25519; the last key of the chain signs in
+data key_i     = Expand(prk_i, F("yank-sync/1/data-key"), 32)         one per key of the chain; a record is sealed under the
+                                                                      newest data key at the time of writing; a reader tries newest first
+                                                                      (K0's data key last) and gives up when none opens
 ```
 
 *Wrap key pair of a device* (long term, never sent; only the public key is):
@@ -1983,7 +2010,7 @@ wrap public    = X25519(wrap private)                                 32 bytes
 input, `name` is UTF-8, `kind` is `app` or `browser` in ASCII:
 
 ```
-device mac     = HMAC-SHA-256(key = data key_e,
+device mac     = HMAC-SHA-256(key = newest data key,
                    message = F("yank-sync/1/device-mac", account id, thumbprint, wrap public, name, kind))     32 bytes
 registration   = POST /v1/devices/wrap-key {"wrapKey": wrap public, "mac": device mac, "ref": ref}  (unpadded base64url)
                  or the same two fields on POST /v1/devices/approve
@@ -1991,22 +2018,30 @@ ref            = SHA-256(F("yank-sync/1/device-ref", device id))                
 ```
 
 *Key wrap* (one per remaining device and rotation, and the only wrap there is: it carries the **whole chain**, so a
-device that missed any number of rotations is brought up to date by one wrap). `e1` is the new epoch, `chain1` the new
-chain of `e1 + 1` keys:
+device that missed up to 14 rotations is brought up to date by one wrap). `e1` is the new epoch (the number of
+rotations so far, 4 bytes, no upper limit), `chain1` the new chain, `n1 = min(e1 + 1, 16)` keys:
 
 ```
-wrap plaintext = F(e1 as 4 bytes, chain1)                = 00 00 00 04 ‖ e1 ‖ length of chain1 as 4 bytes ‖ chain1     (12 + 20·(e1+1) bytes)
+wrap plaintext = F(e1 as 4 bytes, chain1)                = 00 00 00 04 ‖ e1 ‖ length of chain1 as 4 bytes ‖ chain1     (12 + 20·n1 bytes)
 info = aad     = F("yank-sync/1/key-wrap", account id, e1 as 4 bytes, recipient wrap public, sender wrap public)
 wrapped        = seal(wrap plaintext, to = recipient wrap public, from = sender wrap key pair, info)     enc ‖ ciphertext ‖ tag
 ```
 
-`wrapped` is at most 512 bytes. The receiver checks that `e1` is newer than its own epoch, that the plaintext's epoch is
-`e1`, that its length is 20·(e1+1), and that `chain1` starts with the chain it holds.
+`wrapped` is at most 512 bytes (60 + 20·n1 at most). The receiver checks that the plaintext's epoch is `e1`, that the
+length of `chain1` is 20·n1, that its first key is `K0`, that its own newest key is in `chain1` and not the last key,
+and that the keys before it are keys it holds, in the same order.
 
-*Sender entry of a rotation* (`POST /v1/account/rotate`, once for all wraps). `macs[i]` for `i = 0 … e1−1` is the
-device mac of the rotating device's own entry under `data key_i`; the receiver at epoch `k` checks `macs[k]` against the
-mac that its own newest data key makes over `thumbprint`, `wrapKey`, `name` and `kind` of the sender entry. Each
-remaining device's own entry carries its device mac under `data key_e1`, which the receiver checks after opening.
+*Sender entry of a rotation* (`POST /v1/account/rotate`, once for all wraps). `macs` has `n1 − 1` entries. `macs[j]`
+is the device mac of the rotating device's own entry, made with the data key of key `j` of `chain1`, for `j = 0 … n1 − 2`
+(the last key has none). A receiver whose own newest key is key `j` of `chain1` checks `macs[j]` against the mac that
+its own newest data key makes over `thumbprint`, `wrapKey`, `name` and `kind` of the sender entry. Each remaining
+device's own entry carries its device mac under the newest data key of `chain1`, which the receiver checks after
+opening.
+
+*Sliding the chain.* When `chain` already has 16 keys, `chain1 = K0 ‖ chain[2] ‖ … ‖ chain[15] ‖ new key`. Before
+the rotating device sends the request, it makes every record that opens only under the data key of `chain[1]` open
+under the newest data key of `chain` instead (section 5, "The chain slides"). The server never sees a chain: it
+checks `macs` has `min(e1 + 1, 16) − 1` entries, that `to` is `from + 1`, and nothing more.
 
 *Recovery data.* `R` is the 20-byte recovery key. It never changes at a rotation:
 
@@ -2015,7 +2050,7 @@ prk_R          = Extract(salt = "yank-sync/1/recovery", ikm = R)
 handle         = Expand(prk_R, F("yank-sync/1/recovery-handle"), 16)
 seal private   = Expand(prk_R, F("yank-sync/1/recovery-seal-key"), 32)        seal public = X25519(seal private)
 authority priv = Expand(prk_R, F("yank-sync/1/recovery-authority-key"), 32)   authority public = X25519(authority priv)
-recovery mac   = HMAC-SHA-256(key = data key_e,
+recovery mac   = HMAC-SHA-256(key = newest data key,
                    message = F("yank-sync/1/recovery-mac", account id, handle, authority public, seal public))   32 bytes
 info = aad     = F("yank-sync/1/recovery-blob", handle)
 blob           = sender public ‖ seal(chain, to = seal public, from = (fresh sender key pair), info)
@@ -2024,7 +2059,7 @@ blob           = sender public ‖ seal(chain, to = seal public, from = (fresh s
 
 The server stores `handle`, `authority public`, `seal public`, `recovery mac` and `blob`. At a rotation the rotating
 device first checks the stored `recovery mac` under its own data key, then sends a new `blob` of `chain1` sealed to the
-same `seal public` and a new `recovery mac` under `data key_e1`. The person's device opens a blob with `seal private`
+same `seal public` and a new `recovery mac` under the newest data key of `chain1`. The person's device opens a blob with `seal private`
 and the `sender public` that leads it.
 
 *Passkey-wrapped chain.* `prfSalt` is 32 random bytes, `nonce` 12 random bytes, `credential id` the raw bytes the
