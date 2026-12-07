@@ -59,6 +59,8 @@ import com.thepatientzero.yank.ui.devices.DevicesScreen
 import com.thepatientzero.yank.ui.devices.RecoveryKeyGate
 import com.thepatientzero.yank.ui.devices.RecoveryKeyScreen
 import com.thepatientzero.yank.ui.onboarding.FirstRunScreen
+import com.thepatientzero.yank.ui.saved.NEW_NOTE_ID
+import com.thepatientzero.yank.ui.saved.SavedItemScreen
 import com.thepatientzero.yank.ui.settings.SettingsScreen
 import com.thepatientzero.yank.ui.theme.LocalReduceMotion
 import com.thepatientzero.yank.ui.theme.LocalYankColors
@@ -89,6 +91,7 @@ class MainActivity : FragmentActivity() {
             val clips by app.clipRepository.observeLiveClips().collectAsState(initial = null)
             val snippets by app.clipRepository.observeLiveSnippets().collectAsState(initial = emptyList())
             val quicklinks by app.clipRepository.observeLiveQuicklinks().collectAsState(initial = emptyList())
+            val savedItems by app.clipRepository.saved.observeLive().collectAsState(initial = emptyList())
             val syncState by app.syncEngine.state.collectAsState()
             val isLocked by app.appLockManager.isLocked.collectAsState()
             val unlockSequence by app.appLockManager.unlockSequence.collectAsState()
@@ -184,6 +187,7 @@ class MainActivity : FragmentActivity() {
                                         clips = clips,
                                         snippets = snippets,
                                         quicklinks = quicklinks,
+                                        savedItems = savedItems,
                                         capturePaused = settings.capturePaused,
                                         appLockEnabled = settings.appLockEnabled,
                                         captureError = captureErrorMessage,
@@ -195,6 +199,17 @@ class MainActivity : FragmentActivity() {
                                         syncState = syncState,
                                         appLockManager = app.appLockManager,
                                         onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
+                                        onOpenSaved = { id -> navController.navigate("$ROUTE_SAVED/$id") },
+                                        onNewNote = { navController.navigate("$ROUTE_SAVED/$NEW_NOTE_ID") },
+                                    )
+                                }
+
+                                composable("$ROUTE_SAVED/{$ARG_SAVED_ID}") { entry ->
+                                    SavedItemScreen(
+                                        id = entry.arguments?.getString(ARG_SAVED_ID).orEmpty(),
+                                        saved = app.clipRepository.saved,
+                                        syncEngine = app.syncEngine,
+                                        onBack = { navController.popBackStack() },
                                     )
                                 }
 
@@ -387,6 +402,8 @@ class MainActivity : FragmentActivity() {
         const val EXTRA_UNLOCK_REQUEST = "com.thepatientzero.yank.UNLOCK_REQUEST"
         private const val ROUTE_FIRST_RUN = "first_run"
         private const val ROUTE_CLIPS = "clips"
+        private const val ROUTE_SAVED = "saved"
+        private const val ARG_SAVED_ID = "id"
         private const val ROUTE_SETTINGS = "settings"
         private const val ROUTE_DEVICES = "devices"
         private const val ROUTE_ADD_DEVICE = "add_device"

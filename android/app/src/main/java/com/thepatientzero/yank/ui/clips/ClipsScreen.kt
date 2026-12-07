@@ -29,10 +29,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.automirrored.outlined.Notes
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
@@ -85,6 +89,8 @@ import com.thepatientzero.yank.data.ClipTimeGroup
 import com.thepatientzero.yank.data.PendingDeleteController
 import com.thepatientzero.yank.data.QuicklinkEntity
 import com.thepatientzero.yank.data.SavedContent
+import com.thepatientzero.yank.data.SavedItemEntity
+import com.thepatientzero.yank.data.SavedRecord
 import com.thepatientzero.yank.data.SnippetEntity
 import com.thepatientzero.yank.data.SnippetTemplate
 import com.thepatientzero.yank.data.snippetKeywordLabel
@@ -157,7 +163,29 @@ private sealed interface SavedRow {
         override val key: String = "clip_${clip.id}"
         override val title: String = ClipRepository.displayTitle(clip)
     }
+
+    /** A note, page, meeting or file of the library. */
+    data class Library(val item: SavedItemEntity) : SavedRow {
+        override val key: String = "saved_${item.id}"
+        override val title: String = item.name.ifBlank { item.address.orEmpty() }
+    }
 }
+
+private fun libraryIcon(item: SavedItemEntity) = when (item.kind) {
+    SavedRecord.KIND_PAGE -> Icons.Outlined.Public
+    SavedRecord.KIND_MEETING -> Icons.Outlined.Groups
+    SavedRecord.KIND_FILE -> Icons.AutoMirrored.Outlined.InsertDriveFile
+    else -> Icons.Outlined.Description
+}
+
+/** What the library row shows at its right edge: the group, else the keyword. */
+private fun libraryTrailing(item: SavedItemEntity): String = item.group ?: snippetKeywordLabel(item.keyword).orEmpty()
+
+private fun libraryMatches(item: SavedItemEntity, needle: String): Boolean =
+    item.name.lowercase().contains(needle) ||
+        item.group?.lowercase()?.contains(needle) == true ||
+        item.keyword?.lowercase()?.contains(needle) == true ||
+        item.address?.lowercase()?.contains(needle) == true
 
 private fun readClipboardText(context: Context): String {
     val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return ""
@@ -172,6 +200,7 @@ fun ClipsScreen(
     clips: List<ClipEntity>?,
     snippets: List<SnippetEntity>,
     quicklinks: List<QuicklinkEntity>,
+    savedItems: List<SavedItemEntity>,
     capturePaused: Boolean,
     appLockEnabled: Boolean,
     captureError: String?,
@@ -183,6 +212,8 @@ fun ClipsScreen(
     syncState: SyncUiState,
     appLockManager: AppLockManager,
     onOpenSettings: () -> Unit,
+    onOpenSaved: (String) -> Unit,
+    onNewNote: () -> Unit,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -338,6 +369,7 @@ fun ClipsScreen(
                     is SavedRow.Snippet -> repository.removeSnippet(row.snippet.id)
                     is SavedRow.Link -> repository.removeQuicklink(row.link.id)
                     is SavedRow.Pinned -> repository.togglePin(row.clip.id)
+                    is SavedRow.Library -> repository.saved.delete(row.item.id)
                 }
                 syncEngine.requestBackgroundSync()
                 performYankHaptic(view, YankHaptic.TAP)
@@ -441,11 +473,12 @@ fun ClipsScreen(
         }
     }
 
-    val savedRows = remember(liveClips, snippets, quicklinks, needle) {
+    val savedRows = remember(liveClips, snippets, quicklinks, savedItems, needle) {
         val fromSnippets: List<SavedRow> = snippets.map { SavedRow.Snippet(it) }
         val fromLinks: List<SavedRow> = quicklinks.map { SavedRow.Link(it) }
         val fromClips: List<SavedRow> = liveClips.filter { it.isPinned }.map { SavedRow.Pinned(it) }
-        (fromSnippets + fromLinks + fromClips)
+        val fromLibrary: List<SavedRow> = savedItems.filter { it.kind in SavedRecord.KINDS }.map { SavedRow.Library(it) }
+        (fromSnippets + fromLinks + fromClips + fromLibrary)
             .filter { row ->
                 needle.isEmpty() || when (row) {
                     is SavedRow.Snippet ->
@@ -459,6 +492,7 @@ fun ClipsScreen(
                             row.link.keyword?.lowercase()?.contains(needle) == true ||
                             row.link.group?.lowercase()?.contains(needle) == true
                     is SavedRow.Pinned -> row.title.lowercase().contains(needle)
+                    is SavedRow.Library -> libraryMatches(row.item, needle)
                 }
             }
             .sortedBy { it.title.lowercase() }
@@ -566,13 +600,9 @@ fun ClipsScreen(
                                     "Copy something. It shows up here."
                                 },
                             )
-                        tab == SAVED_TAB && savedRows.isEmpty() ->
+                        tab == SAVED_TAB && savedRows.isEmpty() && needle.isNotEmpty() ->
                             CenteredMessage(
-                                if (needle.isNotEmpty()) {
-                                    "No saved items match “${query.trim()}”."
-                                } else {
-                                    "Save a clip. It shows up here."
-                                },
+                                "No saved items match “${query.trim()}”.",
                             )
                         tab == RECENT_TAB -> LazyColumn(
                             modifier = Modifier.fillMaxSize(),
@@ -624,6 +654,19 @@ fun ClipsScreen(
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(bottom = YankSpace.s5),
                         ) {
+                            item(key = "new_note") {
+                                YankRow(
+                                    leading = { ClipGlyph(Icons.Outlined.Add) },
+                                    title = "New note",
+                                    titleMono = false,
+                                    trailing = "",
+                                    trailingMono = false,
+                                    showDivider = savedRows.isNotEmpty(),
+                                    onClick = onNewNote,
+                                    onLongClick = null,
+                                    modifier = if (reduceMotion) Modifier else Modifier.animateItem(),
+                                )
+                            }
                             itemsIndexed(items = savedRows, key = { _, row -> row.key }) { index, row ->
                                 val itemModifier = if (reduceMotion) Modifier else Modifier.animateItem()
                                 val showDivider = index < savedRows.lastIndex
@@ -658,6 +701,20 @@ fun ClipsScreen(
                                         trailingMono = true,
                                         showDivider = showDivider,
                                         onClick = { copySaved(SnippetTemplate(row.link.address, encodeQuery = true)) },
+                                        onLongClick = {
+                                            performYankHaptic(view, YankHaptic.LONG_PRESS)
+                                            removingSaved = row
+                                        },
+                                        modifier = itemModifier,
+                                    )
+                                    is SavedRow.Library -> YankRow(
+                                        leading = { ClipGlyph(libraryIcon(row.item)) },
+                                        title = row.title,
+                                        titleMono = false,
+                                        trailing = libraryTrailing(row.item),
+                                        trailingMono = false,
+                                        showDivider = showDivider,
+                                        onClick = { onOpenSaved(row.item.id) },
                                         onLongClick = {
                                             performYankHaptic(view, YankHaptic.LONG_PRESS)
                                             removingSaved = row
