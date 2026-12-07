@@ -15,7 +15,7 @@ use crate::sync::{
     PairingJoin, SyncError, SyncSession, SyncedDevice,
     crypto::{
         ID_SIZE, PairingHello, PairingOffer, SEED_SIZE, derive_account_keys, encode_recovery_key,
-        is_pairing2, normalize_server_address, random_bytes,
+        is_pairing2, normalize_server_address, random_bytes, recovery_handle_matches,
     },
     links::{InviteLink, PairingLink},
     models::{ServerDeviceList, ServerInfo},
@@ -584,6 +584,20 @@ impl AppContext {
                 eprintln!("yank: could not clear the saved recovery key: {err}");
             }
         });
+    }
+
+    /// Drops the unsaved recovery key when the server holds the recovery data of another key, which another
+    /// device set up first: the key here is useless, so it is never shown for saving.
+    fn drop_unsaved_recovery_of_other_key(&self, list: &ServerDeviceList) {
+        let Some(listed) = list.recovery_data.as_ref() else {
+            return;
+        };
+        let unsaved = self.unsaved_recovery.borrow().clone();
+        if let Some(text) = unsaved
+            && recovery_handle_matches(&text, &listed.handle) == Ok(false)
+        {
+            self.recovery_key_saved();
+        }
     }
 
     /// Brings back a recovery key that was made and never confirmed, such as after a crash.
@@ -2688,6 +2702,7 @@ pub fn run_application() -> glib::ExitCode {
                             if generation != current_gen || !ctx_s.has_active_sync() {
                                 continue;
                             }
+                            ctx_s.drop_unsaved_recovery_of_other_key(&list);
                             *ctx_s.server_devices.borrow_mut() = Some((list, info));
                         }
                         SyncUiMessage::KeysChanged { generation, chain } => {

@@ -19,6 +19,8 @@ use crate::sync::models::{
 use crate::sync::secret_store::{self, SecretStoreError};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 
+/// The code of the 409 that a server answers when an account already has recovery data.
+const RECOVERY_EXISTS_CODE: &str = "exists";
 const ROTATION_UNSUPPORTED: &str = "This server cannot change the account key.";
 const CHAIN_BEHIND: &str = "Another device changed the account key. Let this device sync, then try again.";
 const DEVICE_NOT_LISTED: &str = "That device is no longer on the account.";
@@ -153,16 +155,28 @@ impl SyncSession {
 
         let target = match &list.recovery_data {
             Some(data) => self.checked_recovery(data)?,
-            None => {
-                let recovery = self.establish_recovery().await?;
-                *created = Some(recovery);
-                let keys = recovery_keys(&recovery)?;
-                RecoveryTarget {
-                    handle: keys.handle,
-                    authority_public: keys.authority_public,
-                    seal_public: keys.seal_public,
+            None => match self.establish_recovery().await {
+                Ok(recovery) => {
+                    *created = Some(recovery);
+                    let keys = recovery_keys(&recovery)?;
+                    RecoveryTarget {
+                        handle: keys.handle,
+                        authority_public: keys.authority_public,
+                        seal_public: keys.seal_public,
+                    }
                 }
-            }
+                // Another device stored recovery data first: the key made here is gone, and the removal goes on
+                // with the data the server holds.
+                Err(SyncError::Api(SyncApiError::Status { status: 409, code, .. })) if code == RECOVERY_EXISTS_CODE => {
+                    let current = self.client.list_devices(&self.keys).await?;
+                    let data = current
+                        .recovery_data
+                        .as_ref()
+                        .ok_or(SyncError::KeyChain(RECOVERY_UNVERIFIED))?;
+                    self.checked_recovery(data)?
+                }
+                Err(err) => return Err(err),
+            },
         };
 
         let next_epoch = list.epoch + 1;
