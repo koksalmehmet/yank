@@ -6,6 +6,7 @@ import { hmacSha256, x25519GenerateKeyPair } from './primitives';
 import {
   AccountKeys,
   HpkeSender,
+  MAX_KEY_CHAIN_LENGTH,
   SEED_SIZE,
   chainKeyCount,
   hpkeAuthOpen,
@@ -76,6 +77,13 @@ export async function entryVouchedBy(
   }
   const expected = await deviceMac(keys.dataKey, keys.accountId, thumbprint, wrapKey, entry.name, entry.kind);
   return equalBytes(expected, base64UrlDecode(entry.mac));
+}
+
+/** The chain after a rotation: a full chain drops its second key, then the new key is added at the end. */
+export function chainAfterRotation(held: Uint8Array, added: Uint8Array): Uint8Array<ArrayBuffer> {
+  const slides = held.byteLength / SEED_SIZE === MAX_KEY_CHAIN_LENGTH;
+  const kept = slides ? concatBytes(held.subarray(0, SEED_SIZE), held.subarray(2 * SEED_SIZE)) : held;
+  return concatBytes(kept, added);
 }
 
 function keyWrapInfo(

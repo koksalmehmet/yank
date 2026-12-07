@@ -391,18 +391,26 @@ export class AuthService {
       if (keys.accountHeader !== finish.accountId) {
         throw new Error('Could not unlock account keys with this passkey.');
       }
+      const keysAuth: AccountAuth = { serverOrigin, accountId: keys.accountHeader };
+      // A rotation this browser sent and did not see finish: the passkey still holds the chain from before it.
+      const settledChain = await this.collector.settleRotation(keysAuth, keys);
+      if (settledChain) {
+        const settledKeys = await deriveAccountKeys(settledChain);
+        wipeKeys(keys);
+        keys = settledKeys;
+      }
       try {
         await this.verifyAccountMarker(keys, { serverOrigin, accountId: keys.accountHeader });
       } catch {
         throw new Error('Could not verify your account with this passkey.');
       }
-      const collected = await this.collector.collect({ serverOrigin, accountId: keys.accountHeader }, keys);
+      const collected = await this.collector.collect(keysAuth, keys);
       if (collected.kind === 'new') {
         const newKeys = await deriveAccountKeys(collected.chain);
         wipeKeys(keys);
         keys = newKeys;
       }
-      collectedChain = collected.kind !== 'none';
+      collectedChain = settledChain !== null || collected.kind !== 'none';
       await requireNotOlderChain(serverOrigin, keys);
       if (this.serverConfig.origin() !== serverOrigin) {
         throw new Error('Sync server changed during sign-in.');
@@ -429,7 +437,8 @@ export class AuthService {
           finish.passkeyId,
           credentialId,
           keys,
-          prfOutput
+          prfOutput,
+          collected.kind !== 'none'
         );
       }
       await this.rememberChain(serverOrigin, keys);
@@ -465,19 +474,23 @@ export class AuthService {
   }
 
   /**
-   * Puts the chain this sign-in collected under the passkey, then clears the wrap. When that fails the wrap stays, so
-   * the next sign-in collects it again, and this sign-in fails.
+   * Puts the chain this sign-in collected or settled under the passkey, then clears the wrap and the saved rotation.
+   * When that fails they stay, so the next sign-in finds them again, and this sign-in fails.
    */
   private async storeCollectedChain(
     auth: AccountAuth,
     passkeyId: string,
     credentialId: Uint8Array,
     keys: AccountKeys,
-    prfOutput: Uint8Array
+    prfOutput: Uint8Array,
+    wrapWaiting: boolean
   ): Promise<void> {
     try {
       await this.uploadPasskeyChain(auth, passkeyId, credentialId, keys, prfOutput);
-      await this.api.acknowledgeWrap(auth);
+      if (wrapWaiting) {
+        await this.api.acknowledgeWrap(auth);
+      }
+      await this.collector.clearSavedRotation(auth, keys.accountHeader);
     } catch (err) {
       console.warn('Could not store the new account key under the passkey.', err);
       throw new Error(PASSKEY_RETRY_MESSAGE);

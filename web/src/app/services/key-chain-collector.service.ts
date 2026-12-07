@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { Injectable, inject } from '@angular/core';
-import { base64UrlDecode, equalBytes } from '../crypto/bytes';
-import { deviceMac, entryVouchedBy, openKeyWrap } from '../crypto/key-rotation';
-import { AccountKeys, SEED_SIZE, deriveAccountKeys } from '../crypto/protocol';
+import { base64UrlDecode, equalBytes, normalizeServerAddress } from '../crypto/bytes';
+import { deleteNextChain, loadNextChain } from '../crypto/device-store';
+import { chainAfterRotation, deviceMac, entryVouchedBy, openKeyWrap } from '../crypto/key-rotation';
+import { AccountKeys, SEED_SIZE, deriveAccountKeys, isKeyChainSize } from '../crypto/protocol';
 import { GrantService } from './grant.service';
 import { DeviceWrap } from '../models/sync.models';
 import { AccountAuth, SyncApiService } from './sync-api.service';
@@ -47,6 +48,43 @@ export class KeyChainCollector {
       await this.api.acknowledgeWrap(auth);
       throw err;
     }
+  }
+
+  /**
+   * The chain of a rotation this browser sent but did not see finish, when the server now holds this browser's entry
+   * made under it. Null when none was saved or it did not finish; the saved chain is dropped in that case. The caller
+   * calls `clearSavedRotation` once it holds the chain safely.
+   */
+  async settleRotation(auth: AccountAuth, keys: AccountKeys): Promise<Uint8Array<ArrayBuffer> | null> {
+    const address = normalizeServerAddress(auth.serverOrigin);
+    const next = await loadNextChain(address, keys.accountHeader);
+    if (!next) {
+      return null;
+    }
+    if (await this.rotationFinished(auth, keys, next)) {
+      return next;
+    }
+    await deleteNextChain(address, keys.accountHeader);
+    return null;
+  }
+
+  async clearSavedRotation(auth: AccountAuth, accountId: string): Promise<void> {
+    await deleteNextChain(normalizeServerAddress(auth.serverOrigin), accountId);
+  }
+
+  /** Whether `next` is the chain the account now uses: it follows the held chain and the server holds this browser's entry made under it. */
+  private async rotationFinished(auth: AccountAuth, keys: AccountKeys, next: Uint8Array): Promise<boolean> {
+    if (
+      !isKeyChainSize(next.byteLength) ||
+      !equalBytes(chainAfterRotation(keys.chain, next.subarray(next.byteLength - SEED_SIZE)), next)
+    ) {
+      return false;
+    }
+    const nextKeys = await deriveAccountKeys(next);
+    const pair = await this.wraps.pair(auth.serverOrigin);
+    const list = await this.api.listDevices(auth);
+    const thumbprint = await this.grants.deviceKeyThumbprint(auth.serverOrigin);
+    return entryVouchedBy(nextKeys, list.devices.find((device) => device.current), thumbprint, pair.publicKeyBytes);
   }
 
   private async open(auth: AccountAuth, keys: AccountKeys, wrap: DeviceWrap): Promise<CollectedWrap> {

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { base64UrlDecode, toBuffer } from './bytes';
+import { base64UrlDecode, toBuffer, utf8Encode } from './bytes';
 import type { GrantScope } from '../models/sync.models';
 
 const dbName = 'yank-sync';
@@ -168,7 +168,7 @@ function nextChainName(address: string, accountId: string): string {
 }
 
 function nextChainAad(accountId: string): Uint8Array<ArrayBuffer> {
-  return new TextEncoder().encode(`yank-web/1/next-chain:${accountId}`);
+  return utf8Encode(`yank-web/1/next-chain:${accountId}`);
 }
 
 export async function loadGrant(address: string): Promise<StoredGrant | null> {
