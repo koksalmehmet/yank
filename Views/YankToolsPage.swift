@@ -108,6 +108,7 @@ struct YankToolsPage: View {
     private static let rowHeight: CGFloat = 56
 
     let model: YankWindowModel
+    var opensBuilder = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.layoutDirection) private var layoutDirection
@@ -149,10 +150,13 @@ struct YankToolsPage: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .onAppear(perform: openRequestedBuilder)
+        .onAppear {
+            if opensBuilder { startBuilder("") }
+            openRequestedBuilder()
+        }
         .onChange(of: model.launcher.toolBuilderRequest?.token) { _, _ in openRequestedBuilder() }
         .onChange(of: model.settingsNavigation.request) { _, _ in
-            guard model.settingsNavigation.place == .tools else { return }
+            guard model.settingsNavigation.place == .commands else { return }
             if model.settingsNavigation.selectedRow == "builder" {
                 openRequestedBuilder()
             } else {
@@ -385,7 +389,7 @@ struct YankToolsPage: View {
     }
 
     private func openRequestedBuilder() {
-        guard model.settingsNavigation.place == .tools, model.settingsNavigation.selectedRow == "builder",
+        guard model.settingsNavigation.place == .commands, model.settingsNavigation.selectedRow == "builder",
               let request = model.launcher.toolBuilderRequest, request.token != seenBuilderToken else { return }
         seenBuilderToken = request.token
         startBuilder(request.prompt)

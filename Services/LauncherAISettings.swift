@@ -14,8 +14,8 @@ final class LauncherAISettings {
         var title: String {
             switch self {
             case .off: "Off"
-            case .onDevice: "On this Mac"
-            case .ownService: "Your own service"
+            case .onDevice: "Apple Intelligence"
+            case .ownService: "Your own provider"
             }
         }
     }

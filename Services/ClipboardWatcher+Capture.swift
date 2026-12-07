@@ -41,7 +41,6 @@ final class ClipboardWatcher {
 
     var onEligibleTextCopy: ((Int, String, Date) -> Void)?
 
-    private(set) var ignoreNextChange = false
 
     private static let normalPollInterval: TimeInterval = 0.5
     private static let sequencePollInterval: TimeInterval = 0.1
@@ -173,10 +172,6 @@ final class ClipboardWatcher {
         sequenceCollectionActive ? sequencePollInterval : normalPollInterval
     }
 
-    func ignoreNextCopy() {
-        ignoreNextChange.toggle()
-    }
-
     /// Waits for queued captures to finish updating the history.
     func waitForCaptureQueueIdle() async {
         await captureQueue.waitUntilIdle()
@@ -199,11 +194,6 @@ final class ClipboardWatcher {
         // App-owned writes tag the exact generation they create, so suppression can't swallow a
         // newer user copy the watcher missed polling for.
         if changeSuppression.shouldSuppress(currentChangeCount) { return }
-
-        if ignoreNextChange {
-            ignoreNextChange = false
-            return
-        }
 
         let frontmostApp = NSWorkspace.shared.frontmostApplication
         let observedAppName = frontmostApp?.localizedName

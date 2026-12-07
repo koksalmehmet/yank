@@ -79,6 +79,16 @@ extension Color {
     static let yankSuccess = yankDynamic(light: YankInk.success.light, dark: YankInk.success.dark)
     static let yankSuccessFill = yankDynamic(light: YankInk.successFill.light, dark: YankInk.successFill.dark)
     static let yankOnSuccess = yankDynamic(light: YankInk.onSuccess.light, dark: YankInk.onSuccess.dark)
+
+    /// Yank amber from the redesign boards: primary buttons, selection and focus only.
+    static let yankAmber = Color(red: 0xF2 / 255, green: 0xA9 / 255, blue: 0x00 / 255)
+    /// Text on an amber fill.
+    static let yankAmberInk = Color(red: 0x1F / 255, green: 0x16 / 255, blue: 0x00 / 255)
+    /// Selected-row fill: amber at 18% in light, 24% in dark.
+    static let yankAmberSoft = Color(nsColor: NSColor(name: nil) { appearance in
+        let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        return NSColor(srgbRed: 0xF2 / 255, green: 0xA9 / 255, blue: 0, alpha: isDark ? 0.24 : 0.18)
+    })
 }
 
 extension NSColor {

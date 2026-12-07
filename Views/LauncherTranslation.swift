@@ -53,12 +53,12 @@ struct LauncherTranslationLanguageRow: View {
             Picker(LauncherSetting.translateTo.name, selection: Binding(
                 get: { settings.translationLanguage }, set: { settings.setTranslationLanguage($0) }
             )) {
-                Text("System Language").tag(String?.none)
+                Text("To your language").tag(String?.none)
                 if let saved = settings.translationLanguage, !languages.contains(where: { $0.id == saved }) {
-                    Text(languageName(saved)).tag(Optional(saved))
+                    Text("To \(languageName(saved))").tag(Optional(saved))
                 }
                 ForEach(languages) { language in
-                    Text(language.name).tag(Optional(language.id))
+                    Text("To \(language.name)").tag(Optional(language.id))
                 }
             }
             .labelsHidden()

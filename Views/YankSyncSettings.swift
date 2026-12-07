@@ -25,6 +25,12 @@ struct YankSyncSettings: View {
             .scrollContentBackground(.hidden)
             .contentMargins(.horizontal, 0, for: .scrollContent)
             .font(.system(size: TypeScale.body))
+            .sheet(isPresented: $state.showAddDevice) {
+                YankAddDeviceSheet(
+                    onCancel: { state.showAddDevice = false },
+                    onContinue: { continueAddingDevice($0) }
+                )
+            }
             .task(id: SearchRequest(setting: setting, request: request)) {
                 guard let setting, !setting.isEmpty else {
                     highlighted = nil

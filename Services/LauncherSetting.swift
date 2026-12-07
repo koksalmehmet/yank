@@ -15,8 +15,16 @@ enum LauncherSetting: String, CaseIterable {
     case mcpAgents
     case appLock, appLockTimeout
 
+    /// The settings the four Settings pages still show.
+    private static let shown: Set<LauncherSetting> = [
+        .login, .icon, .launcher, .appLock,
+        .expire, .apps, .capture, .forgetPrivateClips, .clearHistory, .forgetApp, .forgetTimeRange,
+        .ai, .aiHideSecrets, .aiAddress, .aiModel, .aiKey, .aiRemoveKeys, .translateTo, .askHistory, .mcpAgents,
+        .addDevice, .removeDevice, .recoveryKey, .syncStatus,
+    ]
+
     var isAvailable: Bool {
-        (self != .translateTo && self != .learningLanguages) || YankTool.ID.translate.isAvailable
+        Self.shown.contains(self) && (self != .translateTo || YankTool.ID.translate.isAvailable)
     }
 
     var name: String {
@@ -27,12 +35,12 @@ enum LauncherSetting: String, CaseIterable {
         case .sound: "Sound"
         case .accent: "Accent"
         case .icon: "Show in menu bar"
-        case .launcher: "Open launcher"
+        case .launcher: "Yank key"
         case .caret: "Open snippets with ;"
         case .shortcut: "Open clipboard history"
         case .keep: "History limit"
         case .expire: "Keep clips for"
-        case .apps: "Never keep copies from"
+        case .apps: "Never keep from"
         case .clean: "Clean terminal text"
         case .remember: "Remember where clips come from"
         case .spotlight: "Find clips in Spotlight"
@@ -43,7 +51,7 @@ enum LauncherSetting: String, CaseIterable {
         case .tags: "Suggest tags"
         case .short: "Ignore short copies"
         case .openFolder: "Scripts folder"
-        case .ai: "AI provider"
+        case .ai: "Model"
         case .aiHideSecrets: "Hide secrets"
         case .keepopen: "Keep history open"
         case .paste: "Paste automatically"
@@ -51,11 +59,11 @@ enum LauncherSetting: String, CaseIterable {
         case .about: "About Yank"
         case .menuBarStyle: "Menu bar icon style"
         case .soundCue: "Sound cue"
-        case .capture: "Pause capture"
+        case .capture: "Pause"
         case .backups: "Include history in backups"
         case .clearHistory: "Clear history"
         case .aiAddress: "Base address"
-        case .aiModel: "Model"
+        case .aiModel: "Model name"
         case .aiKey: "API key"
         case .aiRemoveKeys: "Remove saved API keys"
         case .aliases: "Aliases"
@@ -75,15 +83,15 @@ enum LauncherSetting: String, CaseIterable {
         case .syncNow: "Sync now"
         case .waitingClips: "Waiting clips"
         case .addDevice: "Add device"
-        case .removeDevice: "Change account key…"
+        case .removeDevice: "Remove"
         case .openWeb: "Open Yank on the web"
-        case .translateTo: "Translate to"
+        case .translateTo: "Translate"
         case .learningLanguages: "I’m learning"
         case .smartPaste: "Smart paste"
-        case .forgetPrivateClips: "Forget one-time codes and passwords"
+        case .forgetPrivateClips: "Forget passwords and one-time codes"
         case .privateClipLifetime: "Forget after"
-        case .mcpAgents: "Agents"
-        case .appLock: "Lock Yank"
+        case .mcpAgents: "Let AI agents on this Mac use Yank"
+        case .appLock: "Require Touch ID"
         case .appLockTimeout: "Require after"
         }
     }
@@ -159,21 +167,19 @@ enum LauncherSetting: String, CaseIterable {
 
     var place: YankSettingsPlace {
         switch self {
-        case .darkAppearance, .login, .haptic, .sound, .accent, .icon, .menuBarStyle, .soundCue, .launcher, .shortcut,
-             .appLock, .appLockTimeout:
+        case .login, .icon, .launcher, .appLock, .darkAppearance, .haptic, .sound, .accent, .menuBarStyle, .soundCue,
+             .shortcut, .appLockTimeout, .about, .updates, .releaseNotes:
             .general
-        case .keep, .expire, .apps, .clean, .remember, .spotlight, .askHistory, .rememberWorkedOnText,
-             .forgetApp, .forgetTimeRange, .tags, .short, .keepopen, .paste, .click,
-             .capture, .backups, .clearHistory, .caret, .smartPaste, .forgetPrivateClips, .privateClipLifetime:
-            .clipboard
-        case .openFolder, .ai, .aiHideSecrets, .aiAddress, .aiModel, .aiKey, .aiRemoveKeys, .aliases, .rowKeys,
-             .integrations, .appSort, .permissions, .translateTo, .learningLanguages, .mcpAgents:
-            .launcher
+        case .expire, .apps, .capture, .forgetPrivateClips, .clearHistory, .forgetApp, .forgetTimeRange, .keep, .clean,
+             .remember, .spotlight, .rememberWorkedOnText, .tags, .short, .keepopen, .paste, .click, .backups, .caret,
+             .smartPaste, .privateClipLifetime:
+            .history
         case .sync, .syncAccount, .serverAddress, .enrolmentToken, .pairingCode, .recoveryKey, .syncStatus,
              .syncNow, .waitingClips, .addDevice, .removeDevice, .openWeb:
-            .sync
-        case .about, .updates, .releaseNotes:
-            .about
+            .devices
+        case .ai, .aiHideSecrets, .aiAddress, .aiModel, .aiKey, .aiRemoveKeys, .translateTo, .askHistory, .mcpAgents,
+             .integrations, .openFolder, .aliases, .rowKeys, .appSort, .permissions, .learningLanguages:
+            .commands
         }
     }
 

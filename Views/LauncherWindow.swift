@@ -10,16 +10,22 @@ enum LauncherLayout {
     static let width: CGFloat = 680
     static let topFraction: CGFloat = 0.22
     static let searchHeight: CGFloat = 52
-    static let fieldType: CGFloat = 22
+    static let fieldType: CGFloat = 17
     static let resultsHeight: CGFloat = 430
     static let footerHeight: CGFloat = 36
-    static let rowHeight: CGFloat = 40
-    static let headingHeight: CGFloat = 18
-    static let keycapHeight: CGFloat = 17
+    static let rowHeight: CGFloat = 32
+    static let rowGap: CGFloat = 10
+    static let rowRadius: CGFloat = 8
+    static let iconSize: CGFloat = 18
+    static let glyphSize: CGFloat = 16
+    static let headingHeight: CGFloat = 26
+    static let bannerHeight: CGFloat = 40
+    static let noClipsHeight: CGFloat = 32
+    static let emptyHeight: CGFloat = 106
+    static let keycapHeight: CGFloat = 18
     static let selectionOpacity: Double = 0.24
     static let openingDuration: TimeInterval = 0.16
-    static let unfoldingDuration: TimeInterval = 0.32
-    static let foldingDuration: TimeInterval = 0.18
+    static let transitionDuration: TimeInterval = 0.18
     static let closingDuration: TimeInterval = 0.12
     static let pressDuration: TimeInterval = 0.12
     static let pressScale: CGFloat = 0.98
@@ -36,31 +42,13 @@ enum LauncherLayout {
     static let fullTextLineSpacing: CGFloat = 5
     static let queryTokenMaxWidth: CGFloat = 220
     static let selectionPillOpeningScale: CGFloat = 0.9
-    static let actionWidth: CGFloat = 300
-    static let actionHeight: CGFloat = 30
+    static let actionWidth: CGFloat = 248
+    static let actionHeight: CGFloat = 26
+    static let actionRadius: CGFloat = 5
     static let actionFieldHeight: CGFloat = 32
     static let actionVisibleLimit = 10
     static let coordinateSpace = "Launcher"
     static let accessibilityTitle = "Yank Launcher"
-}
-
-struct LauncherFoldState: Equatable {
-    enum Escape: Equatable { case clearQuery, fold, close }
-
-    private(set) var isUnfolded: Bool
-
-    init(requiresContent: Bool = false) {
-        isUnfolded = requiresContent
-    }
-
-    mutating func unfold() { isUnfolded = true }
-
-    mutating func escape(hasText: Bool) -> Escape {
-        if hasText { return .clearQuery }
-        guard isUnfolded else { return .close }
-        isUnfolded = false
-        return .fold
-    }
 }
 
 struct LauncherRowPress: Equatable {
@@ -202,9 +190,6 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
     private var actionAnchor: CGRect?
     private var panelTop: CGFloat?
     private var activeScreen: NSScreen?
-    private var sizedExpanded = false
-    private var frameMotionDeadline: TimeInterval = 0
-    private var frameRequest = 0
     private var resultsViewport = CGRect.zero
     private var doPlanFrame = CGRect.zero
     private var rowFrames: [LauncherCommand.ID: CGRect] = [:]
@@ -212,6 +197,7 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
     private var dismissalSwipe: CGFloat?
     private var isPresented = false
     private var actionTask: Task<Void, Never>?
+    private var clipDeleteCommit: Task<Void, Never>?
     private var pressTask: Task<Void, Never>?
     private var toolRunTask: Task<Void, Never>?
     private var toolRunID: UUID?
@@ -311,7 +297,7 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
     func hideForColourSample() { dismiss() }
 
     func handleGlobalShortcut(at time: TimeInterval) {
-        guard !isExecutingDoPlan, model.isToolEnabled(.launcher) else { return }
+        guard !isExecutingDoPlan else { return }
         switch selectionShortcut.press(at: time, isOpen: isPresented && !hidesForAction, isEmpty: model.canOpenSourceSelection) {
         case .open:
             showWindow(nil, targeting: NSWorkspace.shared.frontmostApplication, snippetText: nil)
@@ -374,10 +360,8 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
         dismissalSwipe = nil
         presentation &+= 1
         isPresented = true
-        model.prepareToOpen(targeting: previousApp, requiresContent: snippetText != nil)
+        model.prepareToOpen(targeting: previousApp)
         if let snippetText { model.newSnippetDraft(text: snippetText) }
-        sizedExpanded = model.showsExpandedPanel
-        frameMotionDeadline = 0
         window.contentView?.needsLayout = true
         place(window)
         window.contentView?.layoutSubtreeIfNeeded()
@@ -435,47 +419,17 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
         let height = model.draft == nil ? LauncherLayout.searchHeight
             : min(model.maxContentHeight, LauncherLayout.editorHeight) + Hairline.width + LauncherLayout.footerHeight
         let frame = NSRect(x: (visible.midX - width / 2).rounded(), y: top - height, width: width, height: height)
-        setPanelFrame(frame, in: window, duration: 0, unfolding: false)
+        window.setFrame(frame, display: window.isVisible)
     }
 
     private func resize(to height: CGFloat) {
         guard isPresented, let window, let panelTop, let visible = activeScreen?.visibleFrame else { return }
-        let expanded = model.showsExpandedPanel
-        let changedShape = sizedExpanded != expanded
-        sizedExpanded = expanded
         let fittedHeight = min(height, panelTop - visible.minY)
         let y = panelTop - fittedHeight
         guard abs(window.frame.height - fittedHeight) >= Hairline.width || window.frame.minY != y else { return }
-        let frame = NSRect(x: window.frame.minX, y: y, width: window.frame.width, height: fittedHeight)
-        let now = ProcessInfo.processInfo.systemUptime
-        if changedShape {
-            frameMotionDeadline = now + (expanded ? LauncherLayout.unfoldingDuration : LauncherLayout.foldingDuration)
-        }
-        let duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : max(0, frameMotionDeadline - now)
-        setPanelFrame(frame, in: window, duration: duration, unfolding: expanded)
+        window.setFrame(NSRect(x: window.frame.minX, y: y, width: window.frame.width, height: fittedHeight),
+                        display: window.isVisible)
         positionActions()
-    }
-
-    private func setPanelFrame(_ frame: NSRect, in window: NSWindow, duration: TimeInterval, unfolding: Bool) {
-        frameRequest &+= 1
-        let request = frameRequest
-        guard duration > 0 else {
-            window.setFrame(frame, display: window.isVisible)
-            return
-        }
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = duration
-            context.timingFunction = unfolding
-                ? CAMediaTimingFunction(controlPoints: 0.15, 0, 0.23, 1)
-                : CAMediaTimingFunction(name: .easeOut)
-            window.animator().setFrame(frame, display: true)
-        } completionHandler: { [weak self, weak window] in
-            MainActor.assumeIsolated {
-                guard let self, let window, self.frameRequest == request, self.isPresented,
-                      window.frame != frame else { return }
-                window.setFrame(frame, display: true)
-            }
-        }
     }
 
     private func updateActionsPanel() {
@@ -620,7 +574,6 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
                     _ = model.closeActions()
                     updateActionsPanel()
                 }
-                if let window, event.window === window { model.unfold() }
                 return false
             default: break
             }
@@ -645,11 +598,11 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
             return false
         }
         let point = CGPoint(x: event.locationInWindow.x, y: window.frame.height - event.locationInWindow.y)
-        let inResults = model.showsExpandedPanel && resultsViewport.contains(point)
+        let inResults = resultsViewport.contains(point)
         if inResults { model.noteResultsScroll(isContinuous: !event.phase.isEmpty || !event.momentumPhase.isEmpty) }
         guard event.hasPreciseScrollingDeltas, event.momentumPhase.isEmpty,
               event.phase.contains(.began) || event.phase.contains(.changed) else { return false }
-        let canDismiss = !model.showsExpandedPanel || (inResults && resultsAtTop)
+        let canDismiss = inResults && resultsAtTop
         if event.phase.contains(.began) { dismissalSwipe = canDismiss ? 0 : nil }
         guard let distance = dismissalSwipe, canDismiss,
               event.scrollingDeltaY >= 0, event.scrollingDeltaY >= abs(event.scrollingDeltaX) else {
@@ -784,14 +737,6 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
                 if !event.isARepeat { runSelectedAction(pressesRow: true) }
                 return true
             }
-            if !model.foldState.isUnfolded {
-                if key == kVK_DownArrow {
-                    model.unfold()
-                    if model.selectedItem == nil { model.moveSelection(down: true) }
-                    return true
-                }
-                return false
-            }
             switch key {
             case kVK_Tab:
                 guard model.selection.actionIndex == nil, let item = model.selectedItem else { return false }
@@ -829,7 +774,6 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
         if modifiers == .command {
             switch letter {
             case "k":
-                if model.selectedItem != nil { model.unfold() }
                 model.openActions()
                 updateActionsPanel()
                 return true
@@ -886,7 +830,7 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
             model.beginDoPlan()
             return
         }
-        guard model.showsExpandedPanel, let item = model.selectedItem, let action = model.selectedAction,
+        guard let item = model.selectedItem, let action = model.selectedAction,
               model.canRun(action, for: item) else { return }
         let perform: @MainActor (LauncherWindowController) -> Void = { controller in
             if controller.model.pendingConfirmation != nil {
@@ -1008,8 +952,8 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
             return
         }
         cancelAction()
-        if model.needsWritingAISetup, needsWritingAI(action, for: item) {
-            chooseWritingAI { [weak self] in self?.run(action, for: item) }
+        if model.needsWritingAISetup, let name = writingAIName(action, for: item) {
+            chooseWritingAI(for: name) { [weak self] in self?.run(action, for: item) }
             return
         }
         if case let .selectionCommand(command) = item.content {
@@ -1064,7 +1008,13 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
         }
         switch action {
         case .edit: model.edit(item); return
-        case .delete: model.delete(item); return
+        case .delete:
+            if case let .clip(clip) = item.content {
+                deleteClip(clip, titled: item.command.title)
+            } else {
+                model.delete(item)
+            }
+            return
         case .saveSnippet, .keepClipboard, .newSnippet: model.saveAsSnippet(item); return
         case .setAlias: model.setAlias(for: item); return
         case .enterInput: model.beginDeveloperInput(for: item); return
@@ -1252,22 +1202,27 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
         return true
     }
 
-    private func needsWritingAI(_ action: LauncherCommand.Action, for item: LauncherItem) -> Bool {
-        if case let .selectionCommand(command) = item.content { return command == .fix || command == .changeTone }
-        guard action == .run, case let .builtIn(command, _) = item.content else {
-            return false
+    private func writingAIName(_ action: LauncherCommand.Action, for item: LauncherItem) -> String? {
+        if case let .selectionCommand(command) = item.content {
+            return command == .fix ? "Fix writing" : command == .changeTone ? "Change tone" : nil
         }
-        return command == .fixWriting || command == .changeTone
+        guard action == .run, case let .builtIn(command, _) = item.content else { return nil }
+        return command == .fixWriting ? "Fix writing" : command == .changeTone ? "Change tone" : nil
     }
 
-    private func chooseWritingAI(onReady: @escaping @MainActor () -> Void) {
+    private func chooseWritingAI(for name: String, onReady: @escaping @MainActor () -> Void) {
         guard let window, window.attachedSheet == nil else { return }
+        let onDevice = LauncherAISettings.Provider.onDevice
+        let own = LauncherAISettings.Provider.ownService
+        let unavailable = MacLauncherAI.unavailableReason
         let alert = NSAlert()
-        alert.messageText = "Choose AI for writing"
-        if let unavailable = MacLauncherAI.unavailableReason { alert.informativeText = unavailable }
-        let local = alert.addButton(withTitle: LauncherAISettings.Provider.onDevice.title)
-        local.isEnabled = MacLauncherAI.unavailableReason == nil
-        alert.addButton(withTitle: LauncherAISettings.Provider.ownService.title)
+        alert.messageText = "\(name) needs a model"
+        alert.informativeText = [
+            unavailable ?? "\(onDevice.title): On this Mac. Text never leaves it.",
+            "\(own.title): OpenAI-compatible address and key."
+        ].joined(separator: "\n")
+        alert.addButton(withTitle: "Use \(onDevice.title)").isEnabled = unavailable == nil
+        alert.addButton(withTitle: own.title)
         alert.addButton(withTitle: "Not now").keyEquivalent = "\u{1b}"
         let request = presentation
         alert.beginSheetModal(for: window) { [weak self] choice in
@@ -1601,6 +1556,31 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
                 controller.model.failedAction = (confirmation.commandID, "Could not run \(title)")
             }
         }
+    }
+
+    private func deleteClip(_ clip: ClipboardItem, titled title: String) {
+        guard let pending = model.deleteClip(clip) else { return }
+        let undoWindow = Duration.seconds(PendingDeletePolicy.undoWindowSeconds)
+        clipDeleteCommit?.cancel()
+        clipDeleteCommit = Task { [weak self, store] in
+            do {
+                try await Task.sleep(for: undoWindow)
+            } catch is CancellationError {
+                return
+            } catch {
+                Log.store.error("Could not wait to commit clip deletion: \(error.localizedDescription)")
+            }
+            guard store.pendingDeletion?.id == pending.id else { return }
+            store.commitPendingDeleteIfNeeded()
+            self?.clipDeleteCommit = nil
+        }
+        hud.show(.init(message: "Deleted “\(title)”", undo: { [weak self] in
+            guard let self, store.pendingDeletion?.id == pending.id else { return false }
+            clipDeleteCommit?.cancel()
+            clipDeleteCommit = nil
+            model.undoClipDelete()
+            return true
+        }), on: activeScreen, holdTime: undoWindow, preservesUndoOnWindowOpen: true)
     }
 
     private func showFeedback(_ feedback: YankActionHUD.Feedback) {
@@ -1957,8 +1937,6 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
         presentation &+= 1
         isPresented = true
         model.presentAgentPlan(title: "\(approval.agentName) wants to…", step: approval.step)
-        sizedExpanded = true
-        frameMotionDeadline = 0
         window.contentView?.needsLayout = true
         place(window)
         window.contentView?.layoutSubtreeIfNeeded()

@@ -11,17 +11,15 @@ enum DebugYankWindow {
 
     static var place: YankSettingsPlace? {
         if DebugSyncSettings.usesFixture || syncFlags.contains(where: arguments.contains) {
-            return .sync
+            return .devices
         }
         if let name = argument(after: "-YankDebugHome") {
             if let place = YankSettingsPlace(rawValue: name) { return place }
             switch name {
-            case "devices": return .sync
-            case "yank": return .about
-            case "access", "assistant": return .launcher
-            case "tools": return .tools
+            case "yank": return .general
+            case "access", "assistant", "tools": return .commands
             default:
-                if YankTool.ID(rawValue: name) != nil { return .launcher }
+                if YankTool.ID(rawValue: name) != nil { return .commands }
             }
         }
         return arguments.contains("-YankDebugOpenSettings") || firstRun ? .general : nil

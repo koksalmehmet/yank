@@ -30,26 +30,7 @@ extension YankSyncSettings {
 
     @ViewBuilder
     var syncSection: some View {
-        Section {
-            syncRow(.route) {
-                HStack(spacing: Space.lg) {
-                    Text(LauncherSetting.sync.name)
-                        .accessibilityHidden(true)
-                    Spacer(minLength: Space.md)
-                    Picker(LauncherSetting.sync.name, selection: Binding(get: { syncRoute }, set: { chooseSyncRoute($0) })) {
-                        ForEach(SyncRoute.allCases, id: \.self) { Text($0.label).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .accessibilityLabel(LauncherSetting.sync.name)
-                    .fixedSize()
-                    .focused($syncFocus, equals: .route)
-                    .disabled(state.syncRouteChanging || syncController?.isBusy == true)
-                }
-            }
-        } footer: {
-            if syncRoute == .off { syncNote(SyncCopy.sectionDescription) }
-        }
+        if syncRoute != .yourServer { thisMacSection }
         switch syncRoute {
         case .off: EmptyView()
         case .icloud: iCloudRoute
@@ -104,6 +85,67 @@ extension YankSyncSettings {
                 return .credential
             }
             return .route
+        }
+    }
+
+    static var thisMacName: String { Host.current().localizedName ?? "This Mac" }
+
+    @ViewBuilder
+    private var thisMacSection: some View {
+        Section {
+            let status = state.store.syncStatus
+            deviceRow(
+                name: Self.thisMacName,
+                detail: syncRoute == .off ? "Clips stay on this Mac" : status.devicesLine,
+                isThisMac: true, busy: false
+            )
+        }
+    }
+
+    private func deviceRow(name: String, detail: String?, isThisMac: Bool, busy: Bool) -> some View {
+        syncRow {
+            HStack(spacing: Space.md) {
+                VStack(alignment: .leading, spacing: Space.xxs) {
+                    Text(name).lineLimit(1).help(name)
+                    if let detail {
+                        Text(detail)
+                            .font(.system(size: TypeScale.caption))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: Space.md)
+                if isThisMac {
+                    Text("This Mac")
+                        .font(.system(size: TypeScale.caption))
+                        .foregroundStyle(.secondary)
+                } else {
+                    Menu {
+                        Button("Remove", role: .destructive) { state.showChangeAccountKey = true }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .disabled(busy)
+                    .accessibilityLabel("Actions for \(name)")
+                }
+            }
+        }
+    }
+
+    func continueAddingDevice(_ choice: YankAddDeviceChoice) {
+        state.showAddDevice = false
+        switch choice {
+        case .icloud:
+            if syncRoute != .icloud { chooseSyncRoute(.icloud) }
+        case .server:
+            if syncRoute != .yourServer {
+                chooseSyncRoute(.yourServer)
+            } else if let controller = syncController, case .active = controller.accountStatus {
+                Task { await controller.startAddingDevice() }
+            }
         }
     }
 
@@ -190,14 +232,12 @@ extension YankSyncSettings {
                         if second.id == controller.deviceID { return false }
                         return first.name.value.localizedStandardCompare(second.name.value) == .orderedAscending
                     }.map {
-                        ($0.id, $0.id == controller.deviceID ? "This Mac" : $0.name.value,
+                        ($0.id, $0.id == controller.deviceID ? Self.thisMacName : $0.name.value,
                          $0.id == controller.deviceID ? nil : $0.platform.value)
                     },
                     busy: controller.isBusy || controller.keyChange != nil,
                     syncing: controller.status == .syncing,
-                    retry: controller.retry,
-                    syncNow: controller.syncNow,
-                    add: { Task { await controller.startAddingDevice() } }
+                    retry: controller.retry
                 )
             default:
                 setupServerForm
@@ -428,8 +468,11 @@ extension YankSyncSettings {
     @ViewBuilder
     func connectedServer(address: String, status: @escaping (Date) -> YankSyncPresentation.Status,
                          problemReason: String? = nil, devices: [(id: Data, name: String, kind: SyncDevicePlatform?)],
-                         busy: Bool = false, syncing: Bool = false, retry: @escaping () -> Void = {},
-                         syncNow: @escaping () -> Void = {}, add: @escaping () -> Void = {}) -> some View {
+                         busy: Bool = false, syncing: Bool = false, retry: @escaping () -> Void = {}) -> some View {
+        let recoveryKeyUnconfirmed = switch syncController?.accountStatus {
+        case .active(_, true): true
+        default: false
+        }
         Section {
             serverAddressRow(address)
             webClientAddressRow
@@ -452,27 +495,9 @@ extension YankSyncSettings {
         }
         Section {
             ForEach(devices, id: \.id) { device in
-                syncRow {
-                    LabeledContent {
-                        if let kind = device.kind {
-                            Text(kind.label).foregroundStyle(.secondary)
-                        }
-                    } label: {
-                        Text(device.name)
-                            .lineLimit(1)
-                            .help(device.name)
-                    }
-                }
+                deviceRow(name: device.name, detail: device.kind?.label,
+                          isThisMac: device.id == syncController?.deviceID, busy: busy)
             }
-            syncRow(.addDevice) {
-                Button("Add device…", action: add)
-                    .buttonStyle(.bordered)
-                    .focused($syncFocus, equals: .addDevice)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .disabled(busy)
-            }
-        } header: {
-            Text("Devices").font(.system(size: TypeScale.caption, weight: .semibold))
         }
         Section {
             syncRow(.status) {
@@ -485,13 +510,14 @@ extension YankSyncSettings {
                                       isProblem: sync.isProblem)
                 }
             }
-            syncRow(.syncNow) {
-                let problem = status(.now).isProblem
-                Button(problem ? SyncCopy.tryAgain : SyncCopy.syncNow, action: problem ? retry : syncNow)
-                    .buttonStyle(.bordered)
-                    .focused($syncFocus, equals: .syncNow)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .disabled(busy || syncing)
+            if status(.now).isProblem {
+                syncRow(.syncNow) {
+                    Button(SyncCopy.tryAgain, action: retry)
+                        .buttonStyle(.bordered)
+                        .focused($syncFocus, equals: .syncNow)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .disabled(busy || syncing)
+                }
             }
             if let key = syncController?.recoveryKey, key.accountID == state.deferredRecoveryKeyAccount {
                 syncRow {
@@ -502,25 +528,8 @@ extension YankSyncSettings {
             if syncController?.canEditRequestHeaders == true {
                 advancedHeaders(for: address, busy: busy)
             }
-            syncRow(.removeDevice) {
-                let recoveryKeyUnconfirmed = switch syncController?.accountStatus {
-                case .active(_, true): true
-                default: false
-                }
-                VStack(alignment: .trailing, spacing: Space.xs) {
-                    Button(LauncherSetting.removeDevice.name) { state.showChangeAccountKey = true }
-                        .buttonStyle(.bordered)
-                        .focused($syncFocus, equals: .removeDevice)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                        .disabled(busy || recoveryKeyUnconfirmed)
-                    if recoveryKeyUnconfirmed {
-                        Text("Save recovery key before changing the account key.")
-                            .font(.system(size: TypeScale.caption))
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.trailing)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
+            if recoveryKeyUnconfirmed {
+                syncNote("Save recovery key before removing a device.")
             }
         }
         if let controller = syncController, case .active = controller.accountStatus {
@@ -890,6 +899,20 @@ private extension SyncStatus {
     var isFailure: Bool {
         if case .failed = self { return true }
         return false
+    }
+
+    var devicesLine: String {
+        switch self {
+        case .localOnly(let reason):
+            switch reason {
+            case .disabled: SyncCopy.disabled
+            case .notProvisioned: SyncCopy.notProvisioned
+            case .notAuthenticated: SyncCopy.signedOut
+            }
+        case .syncing: SyncCopy.syncingHeadline
+        case .healthy: "Up to date"
+        case .failed: SyncCopy.problemHeadline
+        }
     }
 }
 

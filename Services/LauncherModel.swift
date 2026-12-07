@@ -250,20 +250,10 @@ struct LauncherItem: Identifiable {
 
     var groupTitle: String {
         if let sharedLibraryName { return sharedLibraryName }
-        if id.provider == LauncherWindowSwitcher.provider { return "Windows" }
-        if id.provider == YankToolLibrary.provider { return "Tools" }
         return switch kind {
-        case "Yank setting": "Settings"
-        case "Application": "Applications"
-        case "File": "Files"
-        case "Clip": "Clips"
-        case "Snippet": "Snippets"
-        case "Quicklink": "Quicklinks"
-        case "Tab": "Tabs"
-        case "Bookmark": "Bookmarks"
-        case "Shortcut": "Shortcuts"
-        case "Script": "Scripts"
-        case "Reminder": "Reminders"
+        case "Clip": "Recent"
+        case "Snippet", "Quicklink", "Bookmark": "Saved"
+        case "Application", "File": "Apps and files"
         default: "Commands"
         }
     }
@@ -352,87 +342,37 @@ struct LauncherItem: Identifiable {
     }
 }
 
+/// What the panel shows before anything is typed: the newest clips, then the first Saved items.
 struct LauncherStartResults {
-    private static let suggestionLimit = 6
-    private static let pinnedLimit = 5
-    private static let targetRowCount = 9
+    private static let recentLimit = 8
+    private static let savedLimit = 5
 
-    let suggestions: [LauncherItem]
-    let pinned: [LauncherItem]
-    let commands: [LauncherItem]
-    let applications: [LauncherItem]
+    let recent: [LauncherItem]
+    let saved: [LauncherItem]
 
     var sections: [(title: String, rows: [LauncherItem])] {
-        [("Suggestions", suggestions), ("Pinned", pinned), ("Commands", commands), ("Applications", applications)]
+        [("Recent", recent), ("Saved", saved)]
     }
 
-    init(
-        items: [LauncherItem], pins: [String], commands: [LauncherItem], usage: LauncherUsage,
-        appSortOrder: LauncherAppSortOrder = SettingsDefaults.launcherAppSortOrder
-    ) {
+    init(items: [LauncherItem], pins: [String]) {
         let byID = Dictionary(items.map { ($0.id.storageKey, $0) }, uniquingKeysWith: { first, _ in first })
-        let savedPins = pins.compactMap { byID[$0] }
-        let savedIDs = Set(savedPins.map(\.id))
-        let allPins = savedPins + items.filter { item in
-            guard !savedIDs.contains(item.id), case let .clip(clip) = item.content else { return false }
-            return clip.isPinned
-        }
-        let pinned = Array(allPins.prefix(Self.pinnedLimit))
-        let visiblePinIDs = Set(pinned.map(\.id))
-        let commands = commands.filter { !visiblePinIDs.contains($0.id) }
-        let excludedIDs = Set(allPins.map(\.id)).union(commands.map(\.id))
-        let remaining = items.filter { !excludedIDs.contains($0.id) }
-
-        let recent = remaining.compactMap { item in
-            usage.lastUsed(item.id).map { (item: item, lastUsed: $0) }
-        }.sorted { lhs, rhs in
-            if lhs.lastUsed != rhs.lastUsed { return lhs.lastUsed > rhs.lastUsed }
-            return lhs.item.id.storageKey < rhs.item.id.storageKey
-        }
-        let suggestions = recent.prefix(Self.suggestionLimit).map(\.item)
-        self.suggestions = suggestions
-        self.pinned = pinned
-        self.commands = commands
-
-        let gap = Self.targetRowCount - suggestions.count - pinned.count - commands.count
-        guard suggestions.count < Self.suggestionLimit, gap > 0 else {
-            applications = []
-            return
-        }
-        let suggestedIDs = Set(suggestions.map(\.id))
-        var apps = remaining.compactMap { item -> ApplicationRow? in
-            guard let app = item.application, !suggestedIDs.contains(item.id) else { return nil }
-            return ApplicationRow(item: item, app: app, launch: usage.applicationLaunch(item.id))
-        }
-        if apps.count > gap { apps.removeAll { $0.useCount == 0 && $0.lastUsed == .distantPast } }
-        applications = apps.sorted { lhs, rhs in
-            switch appSortOrder {
-            case .mostUsed:
-                if lhs.useCount != rhs.useCount { return lhs.useCount > rhs.useCount }
-                if lhs.spotlightLastUsed != rhs.spotlightLastUsed { return lhs.spotlightLastUsed > rhs.spotlightLastUsed }
-            case .recentlyUsed:
-                if lhs.lastUsed != rhs.lastUsed { return lhs.lastUsed > rhs.lastUsed }
-            case .name:
-                break
+        let pinned = pins.compactMap { byID[$0] }
+        let library = items.filter { item in
+            switch item.content {
+            case .snippet, .quicklink: true
+            case let .clip(clip): clip.isPinned
+            default: false
             }
-            let nameOrder = lhs.item.command.title.localizedStandardCompare(rhs.item.command.title)
-            if nameOrder != .orderedSame { return nameOrder == .orderedAscending }
-            return lhs.item.id.storageKey < rhs.item.id.storageKey
-        }.prefix(gap).map(\.item)
-    }
-
-    private struct ApplicationRow {
-        let item: LauncherItem
-        let useCount: UInt64
-        let spotlightLastUsed: Date
-        let lastUsed: Date
-
-        init(item: LauncherItem, app: LauncherApplication, launch: LauncherUsage.ApplicationLaunch?) {
-            self.item = item
-            useCount = UInt64(max(0, app.spotlightUseCount)) + UInt64(max(0, launch?.count ?? 0))
-            spotlightLastUsed = app.spotlightLastUsed ?? .distantPast
-            lastUsed = max(spotlightLastUsed, launch?.lastUsed ?? .distantPast)
-        }
+        }.sorted { $0.command.title.localizedStandardCompare($1.command.title) == .orderedAscending }
+        var seen = Set<LauncherCommand.ID>()
+        saved = Array((pinned + library).filter { seen.insert($0.id).inserted }.prefix(Self.savedLimit))
+        recent = Array(items.filter { item in
+            switch item.content {
+            case let .clip(clip): !clip.isPinned
+            case .lockedContent: true
+            default: false
+            }
+        }.prefix(Self.recentLimit))
     }
 }
 
@@ -455,7 +395,6 @@ final class LauncherModel {
     var query = "" {
         didSet {
             guard oldValue != query else { return }
-            if isOpen, !query.isEmpty { unfold() }
             if sourceSelection != nil {
                 clearSelectionResult()
                 refresh(resetSelection: true)
@@ -491,7 +430,6 @@ final class LauncherModel {
     private(set) var scope: LauncherScope = .all
     private(set) var results: [LauncherItem] = []
     private(set) var headings: [LauncherCommand.ID: String] = [:]
-    private(set) var startPinnedRange = 0..<0
     private var followsTopHit = true
     private(set) var actionQuery = ""
     private(set) var recordingKeyFor: LauncherItem?
@@ -505,7 +443,6 @@ final class LauncherModel {
     private(set) var selection = LauncherSelection()
     private(set) var openRequest = 0
     private(set) var isOpen = false
-    private(set) var foldState = LauncherFoldState()
     private(set) var rowPress: LauncherRowPress?
     var isScrollingResults = false
     @ObservationIgnored private var lastResultsScroll: TimeInterval = -.infinity
@@ -603,7 +540,6 @@ final class LauncherModel {
     private(set) var screenAsk: ScreenAskSession?
     private(set) var promptComposer: PromptComposer?
     @ObservationIgnored private let promptStore = LauncherPromptStore()
-    @ObservationIgnored var visibleSelectedClips: @MainActor () -> [ClipboardItem] = { [] }
     private(set) var planMeter: LauncherTokenMeterInput?
     private(set) var planHiddenCount = 0
     private var aiHiddenCount = 0
@@ -765,8 +701,24 @@ final class LauncherModel {
             && !showsTextResult && query.allSatisfy(\.isWhitespace)
     }
 
+    var capturePaused: Bool { settings.capturePaused }
+
+    func resumeCapture() { settings.setCapturePaused(false) }
+
+    /// True while a typed search finds no clip, so the panel can say so under Recent.
+    var showsNoClipMatches: Bool {
+        guard scope == .all, queryLink == nil, sourceSelection == nil, LauncherSearchPrefix.match(in: query) == nil,
+              !pickingForgetMemoryApp, !showsTextResult, !showsStart else { return false }
+        return !results.contains { item in
+            switch item.content {
+            case .clip: true
+            default: if case .calculation = item.icon { true } else { false }
+            }
+        }
+    }
+
     var numberedResults: [LauncherItem] {
-        showsStart ? Array(results[startPinnedRange]) : Array(results.prefix(LauncherLayout.numberedLimit))
+        Array(results.prefix(LauncherLayout.numberedLimit))
     }
 
     func settingShortcut(for item: LauncherItem) -> ShortcutCandidate? {
@@ -789,7 +741,7 @@ final class LauncherModel {
         guard let item = recordingKeyFor else { return }
         if let message = YankShortcutGate.rejection(
             candidate, ignoring: item.id.storageKey, rowKeys: rowKeys, toolKeys: toolLibrary.keyMap,
-            launcher: settings.launcherShortcut, clipboard: settings.clipboardShortcut
+            open: settings.openShortcut
         ) {
             shortcutError = message
             return
@@ -1036,7 +988,6 @@ final class LauncherModel {
         guard canOpenSourceSelection, let input = selectedText(in: targetApplication, captureRange: true) else { return false }
         sourceSelection = input
         cancelFileSearch()
-        unfold()
         refresh(resetSelection: true)
         return true
     }
@@ -1046,7 +997,6 @@ final class LauncherModel {
         _ = closeActions()
         clearSelectionResult()
         sourceSelection = nil
-        foldState = LauncherFoldState()
         followsTopHit = true
         if query.isEmpty { refresh(resetSelection: true) } else { query = "" }
         return true
@@ -1169,7 +1119,6 @@ final class LauncherModel {
         cancelTranslation()
         cancelHistoryAsk()
         _ = closeActions()
-        unfold()
         isPeeking = false
         failedAction = nil
         let result: LauncherTranslationResult
@@ -1599,15 +1548,7 @@ final class LauncherModel {
         filesPending = false
     }
 
-    var showsExpandedPanel: Bool {
-        foldState.isUnfolded || draft != nil || recordingKeyFor != nil || toneCard != nil || agentCard
-    }
-
     var agentCard: Bool { contextPack != nil || screenAsk != nil || promptComposer != nil }
-
-    func unfold() {
-        if !foldState.isUnfolded { foldState.unfold() }
-    }
 
     var suppressesResultMotion: Bool {
         isScrollingResults || ProcessInfo.processInfo.systemUptime - lastResultsScroll < MotionDuration.quick
@@ -1621,12 +1562,8 @@ final class LauncherModel {
     func escapePanel() -> Bool {
         let hasText = queryLink == nil ? !query.isEmpty : !linkQuery.isEmpty
         if !hasText, leaveQuery() || leaveScope() { return true }
-        switch foldState.escape(hasText: hasText) {
-        case .clearQuery:
-            if queryLink == nil { query = "" } else { linkQuery = "" }
-        case .fold: break
-        case .close: return false
-        }
+        guard hasText else { return false }
+        if queryLink == nil { query = "" } else { linkQuery = "" }
         return true
     }
 
@@ -1634,10 +1571,9 @@ final class LauncherModel {
         rowPress = LauncherRowPress(id: id, request: (rowPress?.request ?? 0) &+ 1)
     }
 
-    func prepareToOpen(targeting app: NSRunningApplication?, requiresContent: Bool = false) {
+    func prepareToOpen(targeting app: NSRunningApplication?) {
         invalidateToolResults()
         isOpen = true
-        foldState = LauncherFoldState(requiresContent: requiresContent)
         isScrollingResults = false
         lastResultsScroll = -.infinity
         replaceCommands(of: YankCommandCatalog.yankProvider, with: yankCommands, refreshResults: false)
@@ -2254,6 +2190,20 @@ final class LauncherModel {
         refresh(resetSelection: false)
     }
 
+    func deleteClip(_ clip: ClipboardItem) -> PendingDeletion? {
+        store.delete(clip)
+        guard let pending = store.pendingDeletion else { return nil }
+        _ = closeActions()
+        isPeeking = false
+        refresh(resetSelection: false)
+        return pending
+    }
+
+    func undoClipDelete() {
+        guard store.undoPendingDelete() else { return }
+        refresh(resetSelection: false)
+    }
+
     func undoDelete() {
         guard let deletion else { return }
         var updated = library
@@ -2720,15 +2670,12 @@ final class LauncherModel {
         let previousID = selectedItem?.id
         let ranked = rankedItems()
         headings = [:]
-        startPinnedRange = 0..<0
         if showsStart {
-            let start = LauncherStartResults(items: ranked, pins: pins, commands: startCommands, usage: usage,
-                                             appSortOrder: settings.launcherAppSortOrder)
+            let start = LauncherStartResults(items: ranked, pins: pins)
             results = start.sections.flatMap { section in
                 if let first = section.rows.first { headings[first.id] = section.title }
                 return section.rows
             }
-            startPinnedRange = start.suggestions.count..<(start.suggestions.count + start.pinned.count)
         } else if scope == .all, queryLink == nil, sourceSelection == nil, !pickingForgetMemoryApp, !showsTextResult {
             if prefixText(";") != nil, ranked.contains(where: { $0.sharedLibraryName != nil }) {
                 let personal = ranked.filter { $0.sharedLibraryName == nil }
@@ -2754,21 +2701,16 @@ final class LauncherModel {
                 let web = ranked.filter { if case .webSearch = $0.content { return true }; return false }
                 let preferredKey = rankingQueryKey.flatMap { topResults[$0] }
                 let preferred = hits.firstIndex { $0.id.storageKey == preferredKey } ?? 0
-                if hits.indices.contains(preferred) {
-                    let top = hits[preferred]
-                    let remaining = hits.enumerated().filter { $0.offset != preferred }.map(\.element)
-                    let groups = Dictionary(grouping: remaining, by: \.groupTitle)
-                    let order = remaining.map(\.groupTitle).reduce(into: [String]()) {
-                        if !$0.contains($1) { $0.append($1) }
-                    }
-                    let showHeadings = Set(hits.map(\.groupTitle)).count > 1
-                    results = [top] + order.flatMap { group in
-                        let rows = groups[group] ?? []
-                        if showHeadings, let first = rows.first { headings[first.id] = group }
-                        return rows
-                    } + web
-                } else {
-                    results = web
+                let top = hits.indices.contains(preferred) ? [hits[preferred]] : []
+                let ordered = top + hits.enumerated().filter { $0.offset != preferred }.map(\.element) + web
+                let groups = Dictionary(grouping: ordered, by: \.groupTitle)
+                let order = ordered.map(\.groupTitle).reduce(into: [String]()) {
+                    if !$0.contains($1) { $0.append($1) }
+                }
+                results = order.flatMap { group in
+                    let rows = groups[group] ?? []
+                    if let first = rows.first { headings[first.id] = group }
+                    return rows
                 }
             }
         } else {
@@ -2780,15 +2722,15 @@ final class LauncherModel {
         } else if pickingForgetMemoryApp, let first = results.first {
             headings[first.id] = "Forget memory from an app"
         }
-        if let row = historyQuestionRow { results.insert(row, at: 0) }
+        if let row = historyQuestionRow { insertKeepingHeading(row, at: 0) }
         if let row = doRequestRow {
             let fallback = results.firstIndex { if case .webSearch = $0.content { true } else { false } }
-            results.insert(row, at: fallback ?? results.endIndex)
+            insertKeepingHeading(row, at: fallback ?? results.endIndex)
         }
+        if showsNoClipMatches, let first = results.first, headings[first.id] == nil { headings[first.id] = "Commands" }
         let newIndex = (id ?? previousID).flatMap { target in results.firstIndex { $0.id == target } }
-        if showsStart, resetSelection || newIndex == nil {
-            selection.reset(resultCount: 0)
-        } else if resetSelection || (!showsStart && followsTopHit && id == nil && selection.actionIndex == nil) {
+        if resetSelection || (showsStart && newIndex == nil)
+            || (!showsStart && followsTopHit && id == nil && selection.actionIndex == nil) {
             selection.reset(resultCount: results.count)
         } else {
             selection.reconcile(resultIndex: newIndex, resultCount: results.count,
@@ -2804,6 +2746,14 @@ final class LauncherModel {
            confirmation.selectionChanged(to: selectedItem?.confirmation(for: target.action)) {
             cancelConfirmation()
         }
+    }
+
+    /// A row that takes the place of a group's first row also takes its heading.
+    private func insertKeepingHeading(_ row: LauncherItem, at index: Int) {
+        if results.indices.contains(index), let heading = headings.removeValue(forKey: results[index].id) {
+            headings[row.id] = heading
+        }
+        results.insert(row, at: index)
     }
 
     private func rankedItems() -> [LauncherItem] {
@@ -2880,7 +2830,7 @@ final class LauncherModel {
             let subtitle = question.isEmpty ? "Type a question after ask." : nil
             return saved + [aiRow(name: "ask", title: "Ask", subtitle: subtitle, action: .askAI, content: .aiQuestion(question))]
         }
-        if showsStart { return reusableItems() }
+        if showsStart { return startItems() }
         if scope == .clips { return clipRows(matching: query) }
         if scope == .all, textCommandsActive {
             if let text = prefixText(";") {
@@ -3097,20 +3047,14 @@ final class LauncherModel {
             + LauncherSetting.allCases.compactMap { settingRow($0) }
     }
 
-    private var startCommands: [LauncherItem] {
-        YankCommandCatalog.startItems(
-            clipboardShortcut: settings.clipboardShortcut.displayString, launcherEnabled: isToolEnabled(.launcher),
-            toolEnabled: { self.isToolEnabled($0) }, keepingAwake: isKeepingAwake, userTools: toolLibrary.catalogue,
-            toolShortcuts: Dictionary(uniqueKeysWithValues: toolLibrary.tools.compactMap { tool in
-                tool.key.map { (tool.id, $0.label) }
-            }),
-            lastUsed: { self.usage.lastUsed($0) }
-        )
+    private func startItems() -> [LauncherItem] {
+        let clips = AppLockController.shared.isLocked ? [lockedContentRow(.clips)] : clipRows(matching: "")
+        return items.values.filter(isItemEnabled) + clips
     }
 
     private var yankCommands: [LauncherItem] {
         guard isToolEnabled(.launcher) else { return [] }
-        return YankCommandCatalog.yankItems(clipboardShortcut: settings.clipboardShortcut.displayString)
+        return YankCommandCatalog.yankItems()
     }
 
     private func calculation(for text: String) -> LauncherItem? {
@@ -3231,6 +3175,7 @@ final class LauncherModel {
                     if isToolEnabled(.snippets) { actions.append(.saveSnippet) }
                     actions.append(.addToPasteStack)
                 }
+                actions.append(.delete)
                 let command = LauncherCommand(
                     id: .init(provider: LauncherScope.clips.rawValue, name: clip.id.uuidString),
                     title: title, subtitle: detail, keywords: [],
@@ -3417,7 +3362,7 @@ final class LauncherModel {
     }
 
     func openAIServiceSettings() {
-        openYankWindowSetting(.launcher, LauncherSetting.aiAddress.rawValue)
+        openYankWindowSetting(.commands, LauncherSetting.aiAddress.rawValue)
     }
 
     var canUseWritingAIService: Bool { settings.launcherAI.hasCloudProvider }
@@ -3508,7 +3453,6 @@ final class LauncherModel {
         cancelReplyDrafts()
         cancelToneCard()
         _ = closeActions()
-        unfold()
         isPeeking = false
         failedAction = nil
         let state = ToneCardState(
@@ -3606,7 +3550,6 @@ final class LauncherModel {
         cancelToneCard()
         cancelReplyDrafts()
         _ = closeActions()
-        unfold()
         isPeeking = false
         failedAction = nil
         let capturedSelection = selection ?? sourceSelection ?? selectedText(in: targetApplication, captureRange: true)
@@ -3894,10 +3837,9 @@ extension LauncherModel {
     func beginDoPlan() {
         guard doPlan == nil, let request = doRequest else { return }
         guard canPlanRequests else {
-            openYankWindowSetting(.launcher, LauncherSetting.ai.rawValue)
+            openYankWindowSetting(.commands, LauncherSetting.ai.rawValue)
             return
         }
-        unfold()
         _ = closeActions()
         cancelConfirmation()
         isPeeking = false
@@ -4097,7 +4039,6 @@ extension LauncherModel {
     func presentAgentPlan(title: String, step: YankPlanStep) {
         resetPresentationModes()
         isOpen = true
-        foldState = LauncherFoldState(requiresContent: true)
         doPlan = YankPlanPresentation(request: title, phase: .review, steps: [step], isAgentApproval: true)
         openRequest &+= 1
     }
@@ -4234,7 +4175,7 @@ extension LauncherModel {
         let inputs = try step.toolValues(using: outputs, paths: paths)
         let approved: YankLoadedTool
         switch await toolLibrary.approveForRun(id, present: { [weak self] in
-            self?.openYankWindowSetting(.tools, nil)
+            self?.openYankWindowSetting(.commands, nil)
         }) {
         case let .approved(tool):
             approved = tool
@@ -4250,7 +4191,7 @@ extension LauncherModel {
 
     func beginToolBuilder(prompt: String) {
         toolBuilderRequest = YankToolBuilderRequest(prompt: prompt, token: UUID())
-        openYankWindowSetting(.tools, "builder")
+        openYankWindowSetting(.commands, "builder")
     }
 
     func runLauncherTool(_ id: LauncherCommand.ID, typed override: String? = nil) async -> YankToolCommandOutcome {
@@ -4270,7 +4211,7 @@ extension LauncherModel {
         defer { toolRunActive = false }
         let generation = showToolRunStatus("Running \(tool.manifest.name)…", symbol: tool.manifest.icon)
         let outcome = await toolLibrary.approveForRun(tool.id) { [weak self] in
-            self?.openYankWindowSetting(.tools, nil)
+            self?.openYankWindowSetting(.commands, nil)
         }
         guard !Task.isCancelled, generation == toolResultGeneration else { return .cancelled }
         let current: YankLoadedTool
@@ -4309,7 +4250,7 @@ extension LauncherModel {
         let others = toolLibrary.keyMap.filter { $0.key != id }
         return YankShortcutGate.rejection(
             candidate, ignoring: nil, rowKeys: rowKeys, toolKeys: others,
-            launcher: settings.launcherShortcut, clipboard: settings.clipboardShortcut
+            open: settings.openShortcut
         )
     }
 
@@ -4350,7 +4291,7 @@ extension LauncherModel {
     func importSharedTool(from text: String) async {
         guard let request = YankToolShareLink.importRequest(in: text) else {
             toolLibrary.report("This is not a Yank share link.")
-            openYankWindowSetting(.tools, nil)
+            openYankWindowSetting(.commands, nil)
             return
         }
         let configuredOrigin: String? = pushAccount.flatMap { account in
@@ -4361,7 +4302,7 @@ extension LauncherModel {
             let targetOrigin = ClipShareLink.canonicalOrigin(page.address.absoluteString)
             if YankToolShareLink.isLoopbackOrPrivateHost(page.address.host) && targetOrigin != configuredOrigin {
                 toolLibrary.report(YankToolShareLink.localHostErrorMessage)
-                openYankWindowSetting(.tools, nil)
+                openYankWindowSetting(.commands, nil)
                 return
             }
             if targetOrigin != configuredOrigin {
@@ -4369,7 +4310,7 @@ extension LauncherModel {
                     from: targetOrigin,
                     configuredOrigin: configuredOrigin
                 ) { [weak self] in
-                    self?.openYankWindowSetting(.tools, nil)
+                    self?.openYankWindowSetting(.commands, nil)
                 }
                 guard confirmed else { return }
             }
@@ -4382,7 +4323,7 @@ extension LauncherModel {
             )
             let tool = try toolLibrary.importShared(manifestText: body.manifest, source: body.entry)
             let allowed = await toolLibrary.approveIfNeeded(tool) { [weak self] in
-                self?.openYankWindowSetting(.tools, nil)
+                self?.openYankWindowSetting(.commands, nil)
             }
             if !allowed {
                 toolLibrary.report("\(tool.manifest.name) stays off until you allow it.")
@@ -4391,7 +4332,7 @@ extension LauncherModel {
             Log.app.error("Could not import a shared tool: \(error.localizedDescription, privacy: .private)")
             let message = (error as? LocalizedError)?.errorDescription ?? "Could not import the shared tool."
             toolLibrary.report(message)
-            openYankWindowSetting(.tools, nil)
+            openYankWindowSetting(.commands, nil)
         }
     }
 
@@ -4581,7 +4522,6 @@ extension LauncherModel {
         pickingForgetMemoryApp = false
         _ = closeActions()
         cancelConfirmation()
-        unfold()
         isPeeking = false
         failedAction = nil
         let canAnswer = MacLauncherAI.unavailableReason == nil || settings.launcherAI.hasCloudProvider
@@ -4623,7 +4563,6 @@ extension LauncherModel {
         cancelReplyDrafts()
         _ = closeActions()
         cancelConfirmation()
-        unfold()
         isPeeking = false
         failedAction = nil
         pickingForgetMemoryApp = true
@@ -4684,7 +4623,7 @@ extension LauncherModel {
     }
 
     func openForgetMemoryRangeSettings() {
-        openYankWindowSetting(.clipboard, "forgetTimeRange.sheet")
+        openYankWindowSetting(.history, "forgetTimeRange.sheet")
     }
 
     func rememberWorkedOn(
@@ -4741,6 +4680,17 @@ extension LauncherModel {
     }
 
     func openHistoryClip(_ id: UUID) { showHistoryClip(id) }
+
+    /// Selects a clip in the open list; false when the list does not show it.
+    @discardableResult
+    func select(clip id: UUID) -> Bool {
+        guard let index = results.firstIndex(where: {
+            if case let .clip(clip) = $0.content { return clip.id == id }
+            return false
+        }) else { return false }
+        selection.reconcile(resultIndex: index, resultCount: results.count, actionCount: 0)
+        return true
+    }
 
     func forgetHistorySource(_ item: LauncherItem) -> HistoryMemoryLibrary.UndoToken? {
         guard item.id.provider == HistoryMemory.provider else { return nil }
@@ -5100,36 +5050,16 @@ extension LauncherModel {
         parts.append(frontmost)
         contextPack = ContextPackDocument(parts: parts, hideSecrets: settings.launcherAI.hideSecrets)
         refresh(resetSelection: false)
-        let clipAuth = AppLockController.shared.authorizeRead()
-        let clips = clipAuth != nil ? visibleSelectedClips() : []
         let shelfURLs = ContextPackReader.shelfFiles()
-        guard !clips.isEmpty || !shelfURLs.isEmpty else { return }
+        guard !shelfURLs.isEmpty else { return }
         let frontmostID = frontmost.id
         Task { [weak self] in
             guard let self else { return }
-            var loadedClips: [ContextPackPart] = []
-            if let clipAuth {
-                for clip in clips {
-                    guard AppLockController.shared.isReadAuthorized(clipAuth) else {
-                        loadedClips.removeAll()
-                        break
-                    }
-                    let text = await store.pasteAsTextContent(for: clip) ?? ""
-                    guard AppLockController.shared.isReadAuthorized(clipAuth) else {
-                        loadedClips.removeAll()
-                        break
-                    }
-                    loadedClips.append(ContextPackReader.clip(clip, text: text, readAuthorization: clipAuth))
-                }
-            }
             var loadedFiles: [ContextPackPart] = []
             for url in shelfURLs {
                 loadedFiles.append(await ContextPackReader.loadFile(at: url))
             }
             guard contextPackToken == token, var pack = contextPack else { return }
-            if let clipAuth, AppLockController.shared.isReadAuthorized(clipAuth), !loadedClips.isEmpty {
-                pack.parts.insert(contentsOf: loadedClips, at: 0)
-            }
             if !loadedFiles.isEmpty {
                 if let frontmostIndex = pack.parts.firstIndex(where: { $0.id == frontmostID }) {
                     pack.parts.insert(contentsOf: loadedFiles, at: frontmostIndex)
@@ -5501,7 +5431,6 @@ extension LauncherModel {
         cancelToneCard()
         clearAgentCard()
         _ = closeActions()
-        unfold()
         isPeeking = false
         failedAction = nil
     }

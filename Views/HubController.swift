@@ -608,11 +608,7 @@ final class HubController: NSObject {
         let modifiers = event?.modifierFlags ?? []
         let panel = primaryPanelProvider?()
         if event?.type == .leftMouseDown, modifiers.contains(.option), !modifiers.contains(.control) {
-            if modifiers.contains(.shift) {
-                panel?.onIgnoreNextCopy()
-            } else {
-                panel?.onTogglePause()
-            }
+            panel?.onTogglePause()
             return
         }
         showsFirstRunMenuHint = false
