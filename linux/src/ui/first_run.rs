@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use crate::app::AppContext;
+use crate::config::PANEL_COMMAND;
 use crate::portal::PortalShortcutsStatus;
 use crate::ui::set_trigger_caps;
 use gtk4::prelude::*;
@@ -10,7 +11,6 @@ use libadwaita::prelude::*;
 
 const FIRST_RUN_WIDTH: i32 = 520;
 const FIRST_RUN_HEIGHT: i32 = 400;
-const PANEL_COMMAND: &str = "yank --panel";
 const TRY_IT_LINE: &str = "Lunch at 12:30 by the canal?";
 const KEY_NOT_BOUND: &str = "Set it in your system keyboard shortcuts";
 const PASTE_HELPER_MISSING: &str = "Install wtype (Wayland) or xdotool (X11)";

@@ -12,6 +12,8 @@ use std::os::unix::fs::PermissionsExt;
 
 pub const APP_ID: &str = "app.yank.Yank";
 pub const DEFAULT_PANEL_SHORTCUT: &str = "Super+V";
+/// The command line that opens the panel, for a key set up in system settings.
+pub const PANEL_COMMAND: &str = "yank --panel";
 const LEGACY_LAUNCHER_SHORTCUT: &str = "Alt+Space";
 const PRIVATE_DIR_MODE: u32 = 0o700;
 const PRIVATE_FILE_MODE: u32 = 0o600;

@@ -22,8 +22,8 @@ use crate::sync::crypto::{
 };
 use crate::sync::models::{
     AccountMarker, ClipAnnotationClocks, ClipSourceWire, ClipWire, DeviceField, DeviceRecordWire,
-    LiveClipWire, RecordEnvelope, RemoteRecord, ServerInfo, ShareExpiryChoice, SnippetFieldWire,
-    SnippetWire,
+    LiveClipWire, RecordEnvelope, RemoteRecord, SHARE_LINK_DAYS, ServerInfo,
+    SnippetFieldWire, SnippetWire,
 };
 use base64::{
     Engine as _,
@@ -38,6 +38,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const INLINE_TEXT_LIMIT: usize = 50_000;
 const PREVIEW_CHARS: usize = 500;
 const CONFLICT_RETRIES: usize = 3;
+const SECONDS_PER_DAY: i64 = 24 * 60 * 60;
 const DEVICES_CURSOR_START: &str = "clips/ffffffffffffffffffffffffffffffff";
 
 #[derive(Debug)]
@@ -1605,7 +1606,6 @@ impl SyncSession {
     pub async fn create_share_link(
         &self,
         clip: &ClipItem,
-        choice: ShareExpiryChoice,
         web_client_origin: &str,
     ) -> Result<String, SyncError> {
         let trimmed_client = web_client_origin.trim();
@@ -1645,14 +1645,14 @@ impl SyncSession {
             }
         };
         let sealed = seal_share(&payload)?;
-        let expires_at = now_unix_seconds() as i64 + choice.ttl_seconds();
+        let expires_at = now_unix_seconds() as i64 + SHARE_LINK_DAYS * SECONDS_PER_DAY;
         self.client
             .create_share(
                 &self.keys,
                 &sealed.id_hex,
                 &sealed.ciphertext,
                 expires_at,
-                choice.is_one_view(),
+                true,
             )
             .await?;
         let server_origin = strip_default_port(self.client.base_url());

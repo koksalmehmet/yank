@@ -119,7 +119,6 @@ internal static class Metrics
     public const int TitleLimit = 80;
     public const int FileScanCap = 5000;
     public const int FileScanDepth = 4;
-    public const int BindIdBase = 10;
     public const uint Windows11Build = 22000;
 }
 

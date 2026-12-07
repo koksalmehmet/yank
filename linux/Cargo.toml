@@ -2,6 +2,7 @@
 name = "yank"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
 description = "Yank launcher and clipboard manager for Linux"
 license = "AGPL-3.0-only"
 

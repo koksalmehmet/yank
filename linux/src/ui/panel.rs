@@ -8,7 +8,6 @@ use crate::launcher_engine::{
     query_panel,
 };
 use crate::storage::{ClipItem, ClipKind, now_millis};
-use crate::sync::models::ShareExpiryChoice;
 use crate::ui::{clamped_window_width, color_swatch_widget, focused_widget_is_button, key_cap_group};
 use gtk4::gdk;
 use gtk4::glib;
@@ -1002,7 +1001,7 @@ impl PanelWindow {
                 Box::new(move || {
                     this.close_popover();
                     if let Some(clip) = this.full_clip(&clip_id) {
-                        this.ctx.create_share_link_for_clip(clip, ShareExpiryChoice::SevenDays);
+                        this.ctx.create_share_link_for_clip(clip);
                     }
                 }),
             ));

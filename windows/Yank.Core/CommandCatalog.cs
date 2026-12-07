@@ -23,7 +23,6 @@ public static class CommandCatalog
         new("awakeThreeHours", "Keep awake for 3 hours", ["awake", "sleep", "caffeinate"], ""),
         new("awakeUntilOff", "Keep awake until turned off", ["awake", "sleep", "caffeinate"], ""),
         new("allowSleep", "Allow sleep", ["awake", "sleep"], ""),
-        new("webSearch", "Search the web", ["web", "search", "internet"], ""),
     ];
 
     public static IReadOnlyList<YankCommand> Searchable => All;

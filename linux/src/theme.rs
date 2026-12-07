@@ -10,7 +10,6 @@ pub mod space {
     pub const XS: i32 = 4;
     pub const SM: i32 = 6;
     pub const MD: i32 = 8;
-    pub const LG: i32 = 12;
     pub const XL: i32 = 16;
 }
 
@@ -25,7 +24,6 @@ pub mod radius {
 
 pub mod motion {
     pub const QUICK_MS: u32 = 140;
-    pub const STATE_MS: u32 = 200;
 }
 
 mod type_scale {
@@ -110,7 +108,6 @@ fn install_css(is_dark: bool, animated: bool) {
     let s_xs = space::XS;
     let s_sm = space::SM;
     let s_md = space::MD;
-    let s_lg = space::LG;
     let s_xl = space::XL;
     let r_xs = radius::XS;
     let r_sm = radius::SM;

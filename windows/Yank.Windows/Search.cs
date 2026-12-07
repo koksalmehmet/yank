@@ -212,41 +212,6 @@ internal static class PanelSearch
         entries.Insert(0, entry);
     }
 
-    internal static Entry? Find(Library library, string id)
-    {
-        if (id.StartsWith("clip:", StringComparison.Ordinal))
-        {
-            var clip = library.Clips.FirstOrDefault(item => item.Id == id["clip:".Length..]);
-            return clip is null ? null : FromClip(library, clip);
-        }
-
-        if (id.StartsWith("file:", StringComparison.Ordinal))
-        {
-            var file = library.Files.FirstOrDefault(item => item.Path == id["file:".Length..]);
-            return file is null ? null : FromFile(library, file);
-        }
-
-        if (id.StartsWith("app:", StringComparison.Ordinal))
-        {
-            var app = library.Apps.FirstOrDefault(item => item.Path == id["app:".Length..]);
-            return app is null ? null : FromApp(library, app);
-        }
-
-        if (id.StartsWith("snippet:", StringComparison.Ordinal))
-        {
-            var snippet = library.Snippets.FirstOrDefault(item => item.Id == id["snippet:".Length..]);
-            return snippet is null ? null : FromSnippet(library, snippet, "");
-        }
-
-        if (id.StartsWith("command:", StringComparison.Ordinal))
-        {
-            var command = CommandCatalog.Find(id["command:".Length..]);
-            return command is null ? null : FromCommand(library, command);
-        }
-
-        return null;
-    }
-
     private static Entry FromClip(Library library, ClipSummary clip)
     {
         var usage = Use(library, "clip:" + clip.Id);

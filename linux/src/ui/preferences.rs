@@ -3,7 +3,7 @@
 
 use crate::app::{AddDeviceProgress, AppContext, SyncPersistence};
 use crate::commands::{COMMAND_CATALOGUE, CommandId, PreferencesPageId};
-use crate::config::{RetentionDays, SyncMode};
+use crate::config::{PANEL_COMMAND, RetentionDays, SyncMode};
 use crate::storage::now_millis;
 use crate::sync::crypto::{PairingOffer, normalize_server_address};
 use crate::sync::now_unix_seconds;
@@ -26,7 +26,6 @@ use std::time::Duration;
 
 const SETTINGS_WIDTH: i32 = 740;
 const SETTINGS_HEIGHT: i32 = 520;
-const PANEL_COMMAND: &str = "yank --panel";
 const WAITING_FOR_DEVICE: &str = "Waiting for the other device";
 /// Commands that already have a page or a control of their own are not listed again on Commands.
 const COMMANDS_WITH_OWN_CONTROL: [CommandId; 5] = [
