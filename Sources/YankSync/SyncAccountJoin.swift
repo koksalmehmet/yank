@@ -99,7 +99,7 @@ extension SyncAccountCoordinator {
                 try ensureComplete(try await engine.syncOnce())
             }
             try await registerInboxKey(access)
-            try await install(access, recoveryUnconfirmed: false, pairingCompleted: pending.requestHash != nil)
+            try await install(access, pairingCompleted: pending.requestHash != nil)
             return access.keys.accountID
         } catch {
             let typed = SyncAccountError.wrap(error)
@@ -112,7 +112,7 @@ extension SyncAccountCoordinator {
                 try await state.markRetired(retirement)
                 if committing.stage == .registered {
                     let access = try await access(to: committing.account)
-                    try await install(access, recoveryUnconfirmed: false)
+                    try await install(access)
                     throw SyncAccountError.needsPairingAgain(retirement)
                 }
                 try save { $0.joining?.stage = .abandoned }

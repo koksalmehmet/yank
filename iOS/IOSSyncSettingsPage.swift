@@ -48,7 +48,6 @@ struct IOSSyncSettingsPage: View {
         if let fixtureState = dialog.fixtureState { return fixtureState.connected }
         #endif
         if case .active = server?.accountStatus { return true }
-        if case .changingKey = server?.accountStatus { return true }
         return false
     }
 

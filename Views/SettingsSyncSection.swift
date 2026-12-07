@@ -70,7 +70,7 @@ extension YankSyncSettings {
             switch controller.accountStatus {
             case .needsPairingAgain:
                 removedAccount(onServer: controller.serverAddress)
-            case .active, .changingKey:
+            case .active:
                 activeServer(controller)
             default:
                 localDevices(detail: "Clips stay on this Mac")
@@ -315,7 +315,7 @@ extension YankSyncSettings {
 
     private var isServerSetUp: Bool {
         switch syncController?.accountStatus {
-        case .active, .changingKey, .joining: true
+        case .active, .joining: true
         default: false
         }
     }
