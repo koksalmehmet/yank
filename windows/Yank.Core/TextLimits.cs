@@ -1,0 +1,30 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
+namespace Yank.Core;
+
+internal static class TextLimits
+{
+    /// <summary>The start of the text with at most the given number of characters, cut between characters.</summary>
+    public static string Cut(string text, int limit)
+    {
+        var length = 0;
+        var end = 0;
+        foreach (var rune in text.EnumerateRunes())
+        {
+            if (length == limit)
+            {
+                break;
+            }
+
+            length++;
+            end += rune.Utf16SequenceLength;
+        }
+
+        return text[..end];
+    }
+
+    /// <summary>The text without its last character, cut between characters.</summary>
+    public static string DropLast(string text) =>
+        text.Length == 0 ? text : text[..^(text.Length > 1 && char.IsLowSurrogate(text[^1]) ? 2 : 1)];
+}
