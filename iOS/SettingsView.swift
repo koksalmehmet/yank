@@ -48,6 +48,9 @@ struct SettingsView: View {
             Form {
                 generalSection
                 historySection
+                Section {
+                    NavigationLink("Speech") { IOSSpeechSettingsPage(settings: settings) }
+                }
                 devicesSection
                 Section {
                     NavigationLink("About Yank") { AboutPage(settings: settings) }

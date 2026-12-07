@@ -16,6 +16,7 @@ final class IOSAppRuntime {
     let library: IOSLauncherLibraryStore
     let saved: IOSSavedStore
     let notices: IOSNoticeStore
+    let dictation: IOSDictationSession
     private var libraryLoad: Task<Void, Never>?
     let serverSync: ServerSyncController?
     let serverSyncStorageError: SyncError?
@@ -69,6 +70,7 @@ final class IOSAppRuntime {
         let notices = IOSNoticeStore(container: appGroup?.container)
         self.saved = saved
         self.notices = notices
+        self.dictation = IOSDictationSession(settings: settings)
         self.syncController = IOSCloudSyncController(store: store, settings: settings, library: library)
         if let appGroup {
             do throws(SyncError) {
@@ -116,6 +118,9 @@ final class IOSAppRuntime {
                 self?.recoverProtectedStorage()
             }
         }
+        dictation.sendToComputer = { [weak self] text, computer in
+            await self?.sendInBackground(text, toComputerID: computer)
+        }
         YankControlActionBridge.shared.registerSaveClipboardHandler { [weak self] in
             guard let self else { return .deniedOrFailed }
             return await self.saveClipboardExplicitly()
@@ -136,6 +141,7 @@ final class IOSAppRuntime {
         isForeground = active
         if active {
             Task { await importSharedSaves() }
+            publishDictationDestinations()
             serverWakeTask?.cancel()
             if didSettleSettings { push.retryPendingRevocations() }
             startServerSync()

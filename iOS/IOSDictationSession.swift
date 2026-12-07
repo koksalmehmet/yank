@@ -1,0 +1,298 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
+// The warm session, the keyboard's commands and the Live Activity follow the design of Hex's iOS app
+// (https://github.com/anomalyco/hex, MIT, see NOTICE).
+
+import AVFoundation
+import Observation
+
+/// Dictation in the app, kept warm so the keyboard can start it without opening the app each time. The
+/// microphone stays on, and the Live Activity says so, until the person stops it or the warm time runs out.
+/// What is said never leaves the phone to be written down; the words go to the keyboard, or as a notice to a
+/// computer the person chose.
+@MainActor
+@Observable
+final class IOSDictationSession {
+    enum Phase: Equatable {
+        case off
+        case warm
+        case recording
+        case writing
+    }
+
+    private static let warmSeconds: TimeInterval = 5 * 60
+    private static let maxRecordingSeconds: TimeInterval = 5 * 60
+    private static let pollInterval: TimeInterval = 0.2
+    private static let heartbeatInterval: TimeInterval = 1
+    private static let tapBufferFrames: AVAudioFrameCount = 4_096
+
+    private(set) var phase: Phase = .off
+    private(set) var message: String?
+
+    @ObservationIgnored private let settings: IOSSettings
+    @ObservationIgnored private let engine = IOSSpeechEngine()
+    @ObservationIgnored private let bridge = KeyboardDictationBridge()
+    @ObservationIgnored private let capture = IOSPCMCapture()
+    @ObservationIgnored private let audio = AVAudioEngine()
+    @ObservationIgnored private let activity = IOSMicrophoneActivityController()
+    @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private var lastCommandID: UUID?
+    @ObservationIgnored private var jobID: UUID?
+    @ObservationIgnored private var recordingStartedAt: Date?
+    @ObservationIgnored private var warmUntil = Date.distantPast
+    @ObservationIgnored private var lastHeartbeat: TimeInterval = 0
+    @ObservationIgnored private var interruption: NSObjectProtocol?
+    /// Sends text to the computer with this id and returns its name, or nil when it could not be sent.
+    @ObservationIgnored var sendToComputer: ((String, String) async -> String?)?
+
+    init(settings: IOSSettings) {
+        self.settings = settings
+    }
+
+    // MARK: Turning the microphone on and off
+
+    /// Turns the microphone on and keeps it on for the warm time. Returns whether it is on.
+    @discardableResult
+    func warmUp() async -> Bool {
+        if phase != .off {
+            extendWarmth()
+            return true
+        }
+        message = nil
+        guard await AVAudioApplication.requestRecordPermission() else {
+            message = "Allow the microphone in Settings to dictate."
+            return false
+        }
+        guard IOSSpeechModels.installed().contains(where: \.transcribes) else {
+            message = IOSSpeechError.noModel.message
+            return false
+        }
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playAndRecord, mode: .default, options: [.mixWithOthers])
+            try session.setActive(true)
+            let format = audio.inputNode.outputFormat(forBus: 0)
+            guard capture.prepare(input: format) else { throw CocoaError(.fileReadUnknown) }
+            Self.installTap(on: audio.inputNode, format: format, capture: capture, frames: Self.tapBufferFrames)
+            audio.prepare()
+            try audio.start()
+        } catch {
+            clipStoreLog.error("Could not turn the microphone on for dictation.")
+            message = "Yank couldn’t turn the microphone on."
+            teardownAudio()
+            return false
+        }
+        interruption = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.shutDown() }
+        }
+        await MicrophoneCommandBus.shared.register { [weak self] _ in self?.stopFromActivity() }
+        phase = .warm
+        extendWarmth()
+        timer = Timer.scheduledTimer(withTimeInterval: Self.pollInterval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
+        publish()
+        showActivity()
+        return true
+    }
+
+    /// Turns the microphone off and drops the speech model from memory.
+    func shutDown() {
+        guard phase != .off else { return }
+        capture.discard()
+        timer?.invalidate()
+        timer = nil
+        if let interruption { NotificationCenter.default.removeObserver(interruption) }
+        interruption = nil
+        teardownAudio()
+        phase = .off
+        jobID = nil
+        publish()
+        activity.end()
+        let engine = engine
+        Task {
+            await engine.unload()
+            await MicrophoneCommandBus.shared.register(nil)
+        }
+    }
+
+    private nonisolated static func installTap(on node: AVAudioInputNode, format: AVAudioFormat,
+                                               capture: IOSPCMCapture, frames: AVAudioFrameCount) {
+        node.installTap(onBus: 0, bufferSize: frames, format: format) { buffer, _ in
+            capture.consume(buffer)
+        }
+    }
+
+    private func teardownAudio() {
+        audio.inputNode.removeTap(onBus: 0)
+        audio.stop()
+        do {
+            try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        } catch {
+            clipStoreLog.error("Could not release the audio session after dictation.")
+        }
+    }
+
+    // MARK: Recording
+
+    func start(job: UUID) {
+        guard phase == .warm else { return }
+        jobID = job
+        recordingStartedAt = Date()
+        capture.begin()
+        phase = .recording
+        publish()
+        showActivity()
+    }
+
+    /// Stops listening and writes down what was heard.
+    func stop() {
+        guard phase == .recording, let job = jobID else { return }
+        let heard = capture.end()
+        phase = .writing
+        publish()
+        showActivity()
+        Task { await finish(job: job, heard: heard) }
+    }
+
+    func cancel() {
+        guard phase == .recording || phase == .writing else { return }
+        capture.discard()
+        jobID = nil
+        phase = .warm
+        extendWarmth()
+        publish()
+        showActivity()
+    }
+
+    private func stopFromActivity() {
+        if phase == .recording { stop() } else { shutDown() }
+    }
+
+    private func finish(job: UUID, heard: [Float]) async {
+        let fields = settings.syncedFields
+        let models = IOSSpeechModels.installed()
+        let chosen = fields.speechModel.flatMap { id in models.first { $0.id == id && $0.transcribes } }
+            ?? models.first { $0.transcribes }
+        let result: DictationSnapshot
+        let now = Date().timeIntervalSince1970
+        do throws(IOSSpeechError) {
+            guard let chosen else { throw IOSSpeechError.noModel }
+            let spoken = try await engine.transcribe(
+                heard, model: chosen.id, language: IOSSpeechSettings.languageHint(fields.speechLanguage),
+                vocabulary: (fields.vocabulary ?? []).map(\.term)
+            )
+            let text = IOSDictationCleanup.clean(spoken.text, replacements: fields.replacements ?? [])
+            guard !text.isEmpty else { throw IOSSpeechError.tooShort }
+            result = await deliver(text, job: job, at: now)
+        } catch {
+            result = DictationSnapshot(state: .ready, jobID: job, resultID: nil, text: nil, message: error.message,
+                                       startedAt: nil, updatedAt: now)
+        }
+        guard phase == .writing, jobID == job else { return }
+        jobID = nil
+        phase = .warm
+        extendWarmth()
+        message = result.message
+        publish(result)
+        showActivity()
+    }
+
+    /// Puts the words where the person chose: back to the keyboard, or to a computer.
+    private func deliver(_ text: String, job: UUID, at now: TimeInterval) async -> DictationSnapshot {
+        if let computer = bridge.destinationID {
+            guard let send = sendToComputer, let name = await send(text, computer) else {
+                return DictationSnapshot(state: .ready, jobID: job, resultID: nil, text: nil,
+                                         message: "Yank couldn’t reach that computer.", startedAt: nil, updatedAt: now)
+            }
+            return DictationSnapshot(state: .ready, jobID: job, resultID: nil, text: nil,
+                                     message: "Sent to \(name)", startedAt: nil, updatedAt: now)
+        }
+        return DictationSnapshot(state: .ready, jobID: job, resultID: UUID(), text: text, message: nil,
+                                 startedAt: nil, updatedAt: now)
+    }
+
+    // MARK: Polling
+
+    private func tick() {
+        let now = Date()
+        do {
+            if let command = try bridge.latestCommand(), command.id != lastCommandID {
+                lastCommandID = command.id
+                handle(command)
+            }
+        } catch {
+            clipStoreLog.error("Could not read a dictation command from the keyboard.")
+        }
+        if phase == .recording, let started = recordingStartedAt,
+           now.timeIntervalSince(started) >= Self.maxRecordingSeconds {
+            stop()
+        }
+        if phase == .warm, now >= warmUntil {
+            shutDown()
+            return
+        }
+        if now.timeIntervalSince1970 - lastHeartbeat >= Self.heartbeatInterval { publish() }
+    }
+
+    private func handle(_ command: DictationCommand) {
+        switch command.kind {
+        case .start: start(job: command.jobID)
+        case .stop: stop()
+        case .cancel: cancel()
+        }
+    }
+
+    private func extendWarmth() {
+        warmUntil = Date().addingTimeInterval(Self.warmSeconds)
+    }
+
+    // MARK: Publishing
+
+    private var currentState: DictationState {
+        switch phase {
+        case .off: .offline
+        case .warm: .ready
+        case .recording: .recording
+        case .writing: .transcribing
+        }
+    }
+
+    private func publish(_ snapshot: DictationSnapshot? = nil) {
+        let now = Date().timeIntervalSince1970
+        lastHeartbeat = now
+        let next = snapshot ?? DictationSnapshot(
+            state: currentState, jobID: jobID, resultID: nil, text: nil, message: nil,
+            startedAt: recordingStartedAt?.timeIntervalSince1970, updatedAt: now
+        )
+        do {
+            try bridge.publish(next)
+        } catch {
+            clipStoreLog.error("Could not publish the dictation state to the keyboard.")
+        }
+    }
+
+    private func showActivity() {
+        let stage: MicrophoneActivityAttributes.Stage = switch phase {
+        case .recording: .listening
+        case .writing: .writing
+        default: .ready
+        }
+        activity.show(.dictation, state: MicrophoneActivityAttributes.ContentState(
+            stage: stage, startedAt: recordingStartedAt ?? Date(), destination: destinationName
+        ))
+    }
+
+    private var destinationName: String? {
+        guard let id = bridge.destinationID else { return nil }
+        do {
+            return try bridge.destinations().first { $0.id == id }?.name
+        } catch {
+            clipStoreLog.error("Could not read the computers offered for dictation.")
+            return nil
+        }
+    }
+}
