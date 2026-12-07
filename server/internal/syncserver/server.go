@@ -31,10 +31,15 @@ var (
 	missingHash    = sha256.Sum256(nil)
 )
 
+// serverFeatures names the draft 14 additions a client may rely on after reading /v1/info.
+var serverFeatures = []string{"pairing-2", "devices", "enrol-invites"}
+
 type Server struct {
 	cfg                Config
 	store              *diskStore
 	enrolHash          [32]byte
+	enrolInvites       *inviteStore
+	webClient          string
 	logger             *log.Logger
 	now                func() time.Time
 	mailbox            *mailbox
@@ -76,6 +81,10 @@ func New(cfg Config, logger *log.Logger) (*Server, error) {
 	if err != nil {
 		return nil, errors.Join(errDisk, err)
 	}
+	enrolInvites, err := openInviteStore(store.root)
+	if err != nil {
+		return nil, errors.Join(errDisk, err)
+	}
 	nowFn := time.Now
 	started := nowFn().Truncate(time.Second)
 	publicAddress, err := configuredPublicAddress(cfg)
@@ -93,10 +102,14 @@ func New(cfg Config, logger *log.Logger) (*Server, error) {
 	if logger == nil {
 		logger = log.New(io.Discard, "", 0)
 	}
+	webClient, err := cfg.webClientOrigin()
+	if err != nil {
+		return nil, err
+	}
 	enrolHash := sha256.Sum256([]byte(cfg.EnrolToken))
 	cfg.EnrolToken = ""
 	return &Server{
-		cfg: cfg, store: store, enrolHash: enrolHash,
+		cfg: cfg, store: store, enrolHash: enrolHash, enrolInvites: enrolInvites, webClient: webClient,
 		logger: logger, now: nowFn, mailbox: newMailbox(cfg), limits: newLimiters(cfg),
 		relay: relay, uploads: make(chan struct{}, maxConcurrentUploads),
 		webOrigins: webOrigins, webOriginSet: webOriginSet,
@@ -133,6 +146,9 @@ func (s *Server) sweep() {
 		s.logger.Print("account or library cleanup failed")
 	}
 	s.notifyLibraryMembers(notifyIDs)
+	if err := s.enrolInvites.sweep(now); err != nil {
+		s.logger.Print("invite cleanup failed")
+	}
 	s.mailbox.sweep(now)
 	s.limits.sweep(now)
 	s.registerCeremonies.sweep(now)
@@ -172,6 +188,12 @@ func matchRoute(r *http.Request) route {
 		return route{name: "move-account"}
 	case "GET /v1/grants":
 		return route{name: "list-grants"}
+	case "GET /v1/devices":
+		return route{name: "list-devices"}
+	case "POST /v1/devices/approve":
+		return route{name: "approve-device"}
+	case "POST /v1/devices/gate":
+		return route{name: "gate-devices"}
 	case "GET /v1/changes":
 		return route{name: "changes"}
 	case "GET /v1/records":
@@ -242,6 +264,10 @@ func matchRoute(r *http.Request) route {
 				return route{name: "delete-share", key: recordKey{ID: rest}}
 			}
 		}
+	}
+	if id, found := strings.CutPrefix(r.URL.Path, "/v1/devices/"); found &&
+		r.Method == http.MethodDelete && id != "" && !strings.Contains(id, "/") {
+		return route{name: "delete-device", key: recordKey{ID: id}}
 	}
 	if id, found := strings.CutPrefix(r.URL.Path, "/v1/grants/"); found &&
 		r.Method == http.MethodDelete && id != "" && !strings.Contains(id, "/") {
@@ -379,7 +405,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, route route) {
 		if s.oidc != nil {
 			oidcInfo = &oidcInfoResponse{Issuer: s.oidc.issuer, ClientID: s.oidc.clientID}
 		}
-		respond(w, http.StatusOK, infoResponse{[]int{1}, s.cfg.MaxRecordBytes, s.cfg.MaxFileBytes, s.cfg.MaxWaitSeconds, s.cfg.RelayURL != "", oidcInfo})
+		respond(w, http.StatusOK, infoResponse{
+			Versions: []int{1}, MaxRecordBytes: s.cfg.MaxRecordBytes, MaxFileBytes: s.cfg.MaxFileBytes,
+			MaxWaitSeconds: s.cfg.MaxWaitSeconds, Push: s.cfg.RelayURL != "", OIDC: oidcInfo,
+			Web: s.webClient, Features: serverFeatures,
+		})
 		return
 	case "oidc-challenge":
 		s.oidcChallenge(w, r)
@@ -423,7 +453,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, route route) {
 	switch route.name {
 	case "freeze-account", "move-account", "copy-files", "push", "put-inbox-key":
 		class = accessAccount
-	case "list-inbox-tokens", "create-inbox-token", "delete-inbox-token",
+	case "list-inbox-tokens", "create-inbox-token", "delete-inbox-token", "approve-device", "gate-devices", "delete-device",
 		"passkey-register-begin", "passkey-register-finish", "update-passkey-seed", "delete-passkey":
 		class = accessAccountBrowser
 	}
@@ -482,6 +512,14 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, route route) {
 		s.listGrants(w, r, a)
 	case "delete-grant":
 		s.deleteGrant(w, r, caller, route.key.ID)
+	case "list-devices":
+		s.listDevices(w, caller)
+	case "approve-device":
+		s.approveDevice(w, r, a)
+	case "gate-devices":
+		s.gateDevices(w, a)
+	case "delete-device":
+		s.removeDevice(w, caller, route.key.ID)
 	case "list-passkeys":
 		s.listPasskeys(w, r, a)
 	case "passkey-register-begin":
@@ -541,6 +579,8 @@ type infoResponse struct {
 	MaxWaitSeconds int               `json:"maxWaitSeconds"`
 	Push           bool              `json:"push"`
 	OIDC           *oidcInfoResponse `json:"oidc,omitempty"`
+	Web            string            `json:"web,omitempty"`
+	Features       []string          `json:"features"`
 }
 
 func respond[T interface{}](w http.ResponseWriter, status int, value T) {

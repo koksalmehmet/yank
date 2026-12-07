@@ -40,18 +40,20 @@ var (
 )
 
 type accountState struct {
-	Version          int       `json:"version"`
-	AuthorityKey     []byte    `json:"authorityKey"`
-	Position         uint64    `json:"position"`
-	FrozenUntil      time.Time `json:"frozenUntil,omitzero"`
-	FreezeStart      time.Time `json:"freezeStart,omitzero"`
-	FreezeThumb      []byte    `json:"freezeThumb,omitempty"`
-	FreezeSuccessors []string  `json:"freezeSuccessors,omitempty"`
-	MovedAt          time.Time `json:"movedAt,omitzero"`
-	Successor        string    `json:"successor,omitempty"`
-	Predecessor      string    `json:"predecessor,omitempty"`
-	CreatedAt        time.Time `json:"createdAt,omitzero"`
-	InboxKey         []byte    `json:"inboxKey,omitempty"`
+	Version          int              `json:"version"`
+	AuthorityKey     []byte           `json:"authorityKey"`
+	Position         uint64           `json:"position"`
+	FrozenUntil      time.Time        `json:"frozenUntil,omitzero"`
+	FreezeStart      time.Time        `json:"freezeStart,omitzero"`
+	FreezeThumb      []byte           `json:"freezeThumb,omitempty"`
+	FreezeSuccessors []string         `json:"freezeSuccessors,omitempty"`
+	MovedAt          time.Time        `json:"movedAt,omitzero"`
+	Successor        string           `json:"successor,omitempty"`
+	Predecessor      string           `json:"predecessor,omitempty"`
+	CreatedAt        time.Time        `json:"createdAt,omitzero"`
+	InboxKey         []byte           `json:"inboxKey,omitempty"`
+	Gated            bool             `json:"gated,omitempty"`
+	Devices          []approvedDevice `json:"devices,omitempty"`
 }
 
 type movedError struct{ successor string }
