@@ -64,8 +64,8 @@ struct KeyRotationTests {
         let sender = try sync.deviceWrapKeys(secret: sync.makeSeed())
         let recipient = try sync.deviceWrapKeys(secret: sync.makeSeed())
         let stranger = try sync.deviceWrapKeys(secret: sync.makeSeed())
-        let key = try sync.makeSeed()
-        let wrapped = try sync.sealKeyWrap(key: key, epoch: 1, accountID: account, recipient: recipient.publicKey,
+        let key = try sync.makeSeed() + sync.makeSeed()
+        let wrapped = try sync.sealKeyWrap(chain: key, epoch: 1, accountID: account, recipient: recipient.publicKey,
                                            sender: sender)
         #expect(try sync.openKeyWrap(wrapped, epoch: 1, accountID: account, recipient: recipient,
                                      sender: sender.publicKey) == key)

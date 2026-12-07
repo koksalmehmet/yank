@@ -952,16 +952,45 @@ extension ServerSyncController {
             } catch {
                 if lifecycle.canRun, !Task.isCancelled { actionError = Self.deviceFailureMessage(error, whenRemoving: true) }
             }
-            do throws(SyncAccountError) {
-                try await refreshAccount(coordinator)
-                try await startEngine(coordinator)
-            } catch {
-                if lifecycle.canRun, !Task.isCancelled { reportAccountFailure(error) }
-            }
+            await restartAfterKeyChange(coordinator)
             return mustPairAgain
         }
         if removed != nil { await refreshServerDevices() }
         return removed
+    }
+
+    /// Moves an account whose recovery key is its account key to a separate recovery key, without removing a
+    /// device. Returns the names of devices that must pair again, or nil when it failed. The new recovery key is
+    /// then in `recoveryKey` until the person confirms it.
+    @discardableResult
+    func changeRecoveryKey() async -> [String]? {
+        guard let coordinator = account?.coordinator, case .active = accountStatus, keyChange == nil,
+              recoveryKey == nil else { return nil }
+        let changed = await runAction(returning: nil, reportsInterruption: false) { [self] () async -> [String]? in
+            guard lifecycle.canRun, !Task.isCancelled else { return nil }
+            await stopEngine()?.value
+            var mustPairAgain: [String]?
+            do throws(SyncAccountError) {
+                let result = try await coordinator.changeRecoveryKey()
+                assignRecoveryKey(result.recoveryKey, fromKeyChange: true)
+                mustPairAgain = result.devicesToPairAgain
+            } catch {
+                if lifecycle.canRun, !Task.isCancelled { actionError = Self.recoveryKeyFailureMessage(error) }
+            }
+            await restartAfterKeyChange(coordinator)
+            return mustPairAgain
+        }
+        if changed != nil { await refreshServerDevices() }
+        return changed
+    }
+
+    private func restartAfterKeyChange(_ coordinator: SyncAccountCoordinator) async {
+        do throws(SyncAccountError) {
+            try await refreshAccount(coordinator)
+            try await startEngine(coordinator)
+        } catch {
+            if lifecycle.canRun, !Task.isCancelled { reportAccountFailure(error) }
+        }
     }
 
     /// Makes a new recovery key for this account without changing the account key; the old recovery key stops
@@ -976,7 +1005,7 @@ extension ServerSyncController {
                 let key = try await coordinator.makeNewRecoveryKey()
                 assignRecoveryKey(key)
             } catch {
-                if lifecycle.canRun, !Task.isCancelled { actionError = Self.newRecoveryKeyFailureMessage(error) }
+                if lifecycle.canRun, !Task.isCancelled { actionError = Self.recoveryKeyFailureMessage(error) }
                 return false
             }
             await refreshServerDevices()
@@ -984,10 +1013,12 @@ extension ServerSyncController {
         }
     }
 
-    private static func newRecoveryKeyFailureMessage(_ error: SyncAccountError) -> String {
+    private static func recoveryKeyFailureMessage(_ error: SyncAccountError) -> String {
         switch error {
         case .keyRotationUnsupported:
             "This server can’t make a new recovery key."
+        case .keyChainFull:
+            "This account’s key has changed too many times. Change the account key instead."
         case .http(.network), .http(.unreachable):
             "Can’t reach this server. Check the connection."
         default:
@@ -2417,6 +2448,8 @@ extension ServerSyncController {
             "This is the device you are using. Remove it from another device."
         case .http(.deviceNotApproved):
             "This device is not approved yet. Approve it from a device that is already signed in."
+        case .keyChainFull:
+            "This account’s key has changed too many times. Change the account key instead."
         case .http(.network), .http(.unreachable):
             "Can’t reach this server. Check the connection."
         default:

@@ -443,29 +443,35 @@ the original seed. Devices keep the whole chain, wrapped by their own keychain o
   key (an app from before draft 14) cannot be given a new key.
 - **Removing a device always rotates the key.** The removing device makes `K(e+1)` and a new recovery key `R'`. It reads
   `GET /v1/devices`, checks each device mac, and for every remaining approved device with a valid wrap key
-  makes a **wrap**: an HPKE sender-authenticated seal (mode_auth) of `F(e+1, K(e+1))` to that device's wrap key from
-  the removing device's own wrap key, with info `F("yank-sync/1/key-wrap", account id, e+1, recipient wrap key, sender wrap key)`.
-  A device whose mac is invalid, that has no wrap key, or that has not collected the previous wrap is dropped instead:
-  it cannot be trusted to receive a key, and it pairs again. The wrap is the plaintext `F(e+1 as 4 bytes, K(e+1))` (32 bytes: 00 00 00 04, the epoch, 00 00 00 14, the key),
-  and its HPKE `info` and `aad` are both `F("yank-sync/1/key-wrap", account id, e+1 as 4 bytes, recipient wrap key,
-  sender wrap key)`. The server makes the account gated as part of the rotation, so every signed-in
-  device is in the list the request must name; a device that has signed in but was never approved appears in
-  `GET /v1/devices` under the id of its grant, and has no wrap key, so it is dropped.
+  makes a **wrap**: an HPKE sender-authenticated seal (mode_auth) of the **whole key chain** `K(0) … K(e+1)` to that
+  device's wrap key from the removing device's own wrap key. A device that missed any number of rotations, up to the
+  16 the chain holds, is brought fully up to date by the wrap it finds. A device whose mac is invalid or that has no wrap
+  key is dropped instead: it cannot be trusted to receive a key, and it pairs again. The wrap's plaintext is
+  `F(e+1 as 4 bytes, chain)`, where the chain is the `e+2` keys of 20 bytes each (for the first rotation, 00 00 00 04,
+  the epoch, 00 00 00 28, two keys), and its HPKE `info` and `aad` are both `F("yank-sync/1/key-wrap", account id,
+  e+1 as 4 bytes, recipient wrap key, sender wrap key)`. The server makes the account gated as part of the rotation,
+  so every signed-in device is in the list the request must name; a device that has signed in but was never approved
+  appears in `GET /v1/devices` under the id of its grant, and has no wrap key, so it is dropped.
   It sends everything in one request, `POST /v1/account/rotate`: the new epoch, the removed device id, the public
   authority key of `K(e+1)`, the recovery handle, public recovery authority key and recovery blob for `R'`, the
-  wraps (each with the device's new mac under `dataKey(e+1)` and the sender's entry as it stood under `dataKey(e)`),
-  and the ids of the dropped devices, which the server also ends. The server checks that the epoch is the account's next one and that
+  **sender**, the wraps (each with the device's new mac under `dataKey(e+1)`) and the ids of the dropped devices,
+  which the server also ends. The sender is the removing device's own entry (thumbprint, wrap key, name, kind) with
+  `macs`: its device mac under the data key of each epoch `0 … e`, oldest first, so that a receiver can check the one
+  for the epoch it knows. The server checks that the epoch is the account's next one and that
   the request names every approved device exactly once. Then, in one step, it switches the account's authority key,
-  stores the new recovery data and the wraps, deletes the removed and the dropped devices (tokens, passkeys, approvals)
-  and refuses the old authority key. Other devices keep their tokens.
-- A remaining device fetches its wrap with `GET /v1/devices/self/wrap`, checks that the sender's entry carries a valid
-  device mac under its current data key and that the epoch is its own plus one, opens the wrap, checks that its own
-  entry in `GET /v1/devices` now carries the mac that `dataKey(e+1)` makes (which only a holder of `K(e+1)` could have
-  set), appends the key to its chain, and acknowledges with `DELETE /v1/devices/self/wrap`. A wrap that fails a check
-  is acknowledged and refused. A device that finds a wrap more than one epoch ahead has missed one and pairs again. A device that was offline fetches it next time. Until it
-  has, it cannot read records of the new epoch; it keeps working otherwise. Until a device has collected its wrap, a
-  removed device that also controls the server can forge a wrap for it, because the sender's mac is made with the
-  old data key, which the removed device still holds; a device that collects promptly closes this.
+  stores the new recovery data and the wraps (a wrap not yet collected is replaced by the newer one), deletes the
+  removed and the dropped devices (tokens, passkeys, approvals) and refuses the old authority key. Other devices keep
+  their tokens.
+- A remaining device fetches its wrap with `GET /v1/devices/self/wrap`. It checks that the epoch is newer than its own
+  and that `macs` has one entry per earlier epoch; that the entry of `macs` for its own epoch is the device mac that its
+  own newest data key makes over the sender's entry; opens the wrap; checks that the chain it received starts with the
+  chain it holds; checks that its own entry in `GET /v1/devices` now carries the mac that the new data key makes (which
+  only a holder of `K(e+1)` could have set); stores the chain; and acknowledges with `DELETE /v1/devices/self/wrap`. A
+  wrap that fails a check is acknowledged and refused. A device that was offline fetches it next time. Until it has, it
+  cannot read records of the new epoch; it keeps working otherwise. Until a device has collected its wrap, a removed
+  device that also controls the server can forge a wrap for it, if that removed device knew the data key of the epoch
+  the receiver holds; the longer a device stays offline, the more removed devices that covers. A device that collects
+  promptly closes this.
 - **Passkey browsers.** A browser that has published a wrap key is a remaining device like any other: a rotation does
   not drop it and does not delete its passkey. Its stored `wrappedSeed` still holds the old chain until the browser
   replaces it. At its next launch the browser signs in with the passkey (the grant has scope `session`), unwraps the
@@ -1652,12 +1658,13 @@ the nonce limit carries `Retry-After` and no `DPoP-Nonce`; every other answer ca
   answers 204, or 409 `exists`. `POST /v1/recovery/replace` takes the same body, replaces existing recovery data and
   answers 204, or 404 `not-found` when there is none.
 - `POST /v1/account/rotate` (scope `account`, app) switches the account's key as described in section 5:
-  `{"from":e,"to":e+1,"remove":id or "","authority":pk,"recovery":{"handle","key","blob"},"wraps":[{"id","wrapKey","mac",
-  "sender":{"thumbprint","wrapKey","mac","name","kind"},"wrapped"}],"drop":[ids]}` answers 204, 409 `epoch-mismatch`,
+  `{"from":e,"to":e+1,"remove":id or "","authority":pk,"recovery":{"handle","key","blob"},
+  "sender":{"thumbprint","wrapKey","macs":[e+1 macs],"name","kind"},"wraps":[{"id","wrapKey","mac","wrapped"}],
+  "drop":[ids]}` answers 204, 409 `epoch-mismatch`,
   409 `devices-mismatch` when the request does not name every approved device once, 409 `current-device` when
-  `remove` is the caller, or 400 `bad-request`. The caller's own entry in `wraps` has an empty `wrapped` and no
-  `sender`; it carries the caller's new mac. The server gates the account.
-- `GET /v1/devices/self/wrap` answers `{"epoch","sender":{…},"wrapped"}` for the caller, or 404 `not-found`;
+  `remove` is the caller, or 400 `bad-request`. The caller's own entry in `wraps` has an empty `wrapped`; it carries
+  the caller's new mac. `wrapped` is at most 512 bytes. The server gates the account.
+- `GET /v1/devices/self/wrap` answers `{"epoch","sender":{"thumbprint","wrapKey","macs","name","kind"},"wrapped"}` for the caller, or 404 `not-found`;
   `DELETE /v1/devices/self/wrap` answers 204.
 - `POST /v1/recovery/fetch` with `{"handle"}` (no credential, rate limited) answers `{"account","epoch","blob"}` or
   404 `not-found`. `POST /v1/oauth/token` with `recovery=1` checks the authority proof against the recovery key
