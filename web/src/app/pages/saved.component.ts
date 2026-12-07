@@ -99,10 +99,9 @@ interface SavedSection {
                 } @else {
                   <div class="empty-row">
                     @if (query().trim()) {
-                      <p class="empty-list-title">Nothing saved matching “{{ query().trim() }}”</p>
+                      <p class="empty-list-title">No saved items match “{{ query().trim() }}”.</p>
                     } @else {
-                      <p class="empty-list-title">Nothing saved yet</p>
-                      <p class="empty-note">Items saved on your devices and shared with you appear here.</p>
+                      <p class="empty-list-title">Save a clip. It shows up here.</p>
                     }
                   </div>
                 }
