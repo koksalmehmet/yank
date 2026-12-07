@@ -338,6 +338,10 @@ struct IOSAddDeviceHostView: View {
     @ScaledMetric(relativeTo: .largeTitle) private var checkSize = 48.0
 
     private static let linkPasteboardExpiry: TimeInterval = 120
+    /// The board draws the code 150pt wide inside a 10pt border.
+    private static let qrSide: CGFloat = 170
+    private static let qrRadius: CGFloat = 10
+    private static let qrBorderOpacity = 0.12
 
     var body: some View {
         VStack(spacing: 0) {
@@ -407,7 +411,11 @@ struct IOSAddDeviceHostView: View {
                 Text("Scan it with Yank on the other device, or open the link there.")
                     .font(.yank(.body))
                     .foregroundStyle(.secondary)
-                SyncPairingQRCode(text: offer.link)
+                SyncPairingQRCode(text: offer.link, side: Self.qrSide)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: Self.qrRadius, style: .continuous)
+                            .stroke(Color.primary.opacity(Self.qrBorderOpacity), lineWidth: Hairline.width)
+                    )
                 Button("Copy link") { copy(offer.link) }
                     .font(.yank(.body, weight: .semibold))
                 waiting(until: Date(timeIntervalSince1970: TimeInterval(offer.expires)))
