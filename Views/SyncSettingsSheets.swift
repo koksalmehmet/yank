@@ -381,11 +381,6 @@ struct SyncChangeAccountKeySheet: View {
     }
 }
 
-extension SyncServerDevice {
-    /// A device with no wrap key cannot receive a new account key, so removing another device leaves it behind.
-    var needsPairingAfterKeyChange: Bool { wrapKey == nil || mac == nil }
-}
-
 struct SyncRemoveDeviceSheet: View {
     let name: String
     /// Devices that cannot get the new key and need to pair again afterwards.
