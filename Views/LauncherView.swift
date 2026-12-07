@@ -409,7 +409,9 @@ struct LauncherView: View {
                     }
                 } else if model.isPeeking, let item = model.selectedItem,
                           !AppLockController.shared.isLocked || !isLockedPreviewItem(item) {
-                    LauncherResultPreview(item: item, store: store) { await model.peekText(for: item) }
+                    LauncherResultPreview(item: item, store: store, onPaste: { onRun(item, .paste) }) {
+                        await model.peekText(for: item)
+                    }
                         .id(item.id)
                 }
             }
@@ -735,6 +737,7 @@ private func previewText(_ text: String) -> some View {
 private struct LauncherResultPreview: View {
     let item: LauncherItem
     let store: ClipboardStore
+    let onPaste: () -> Void
     let load: () async -> String?
     @State private var content: String?
     @State private var thumbnail: NSImage?
@@ -750,6 +753,28 @@ private struct LauncherResultPreview: View {
                     .frame(height: LauncherLayout.previewHeight)
             } else if let content {
                 previewText(content)
+            }
+            if case .clip = item.content {
+                LauncherRule()
+                HStack(spacing: Space.md) {
+                    VStack(alignment: .leading, spacing: Space.xxs) {
+                        Text(item.command.title).lineLimit(1)
+                        if let detail = item.command.subtitle {
+                            Text(detail)
+                                .font(.system(size: TypeScale.caption))
+                                .foregroundStyle(Color.yankTextTertiarySelected)
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    Button("Paste", action: onPaste)
+                        .buttonStyle(.borderedProminent)
+                        .tint(Color.yankAmber)
+                        .foregroundStyle(Color.yankAmberInk)
+                }
+                .font(.system(size: TypeScale.body))
+                .padding(.horizontal, Space.xl)
+                .padding(.vertical, Space.md)
             }
         }
         .task {
