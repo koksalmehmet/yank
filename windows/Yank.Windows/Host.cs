@@ -685,7 +685,7 @@ internal sealed partial class Host
     private void CopyAndSay(string text)
     {
         CopyText(text, false);
-        ShowHud("Copied.", undo: false);
+        ShowHud("Copied", undo: false);
     }
 
     public void Run(string commandId, string query = "")
@@ -778,7 +778,7 @@ internal sealed partial class Host
 
         var undoLabel = count == 1
             ? $"Deleted “{_lastDeletedTitle}”"
-            : $"{count.ToString(CultureInfo.InvariantCulture)} deleted";
+            : $"{count.ToString(CultureInfo.InvariantCulture)} clips deleted";
         var scope = _pendingDeletedClips.Count > 0 ? UndoScope.Clip : UndoScope.Snippet;
         ArmUndo(undoLabel, scope, RestorePendingDeletions);
     }
@@ -1662,7 +1662,12 @@ internal sealed partial class Host
                         return;
                     }
 
-                    CopyText(created.Link, excludeFromHistory: true);
+                    if (!CopyTextSafe(created.Link, excludeFromHistory: true))
+                    {
+                        ShowHud("Could not copy the link", undo: false);
+                        return;
+                    }
+
                     ShowHud($"Link copied · opens once, expires {DateTime.Now.Add(lifetime).ToString("d MMM", CultureInfo.CurrentCulture)}", undo: false);
                 });
             }
@@ -2384,7 +2389,7 @@ internal sealed partial class Host
                         JoinExpiresAt = 0;
                         SaveAccount(origin, account, seen: true);
                         SyncNow();
-                        ShowHud("Paired with your account.", undo: false);
+                        ShowHud("Device added", undo: false);
                     });
                     return;
                 }
@@ -2588,7 +2593,7 @@ internal sealed partial class Host
                 _queue.TryEnqueue(() =>
                 {
                     CancelPairing();
-                    ShowHud("Device paired.", undo: false);
+                    ShowHud("Device added", undo: false);
                 });
                 return;
             }
@@ -3037,7 +3042,7 @@ internal sealed partial class Host
             Deleted = false,
             DeletedChangedAt = now,
         }, ActiveScope);
-        ShowHud("Saved.", undo: false);
+        ShowHud("Saved", undo: false);
         AfterLocalChange();
         return null;
     }

@@ -659,7 +659,7 @@ internal sealed partial class Host
                         JoinExpiresAt = 0;
                         SaveAccount(origin, account, seen: true);
                         SyncNow();
-                        ShowHud("Paired with your account.", undo: false);
+                        ShowHud("Device added", undo: false);
                     });
                     return;
                 }

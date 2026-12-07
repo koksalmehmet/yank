@@ -1241,7 +1241,7 @@ internal sealed class YankWindow
                 }
                 else
                 {
-                    _host.ShowHud("Could not copy the link.", undo: false);
+                    _host.ShowHud("Could not copy the link", undo: false);
                 }
             };
             explain.Children.Add(copyLink);
