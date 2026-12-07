@@ -13,6 +13,10 @@ namespace Yank.Core;
 
 public class SyncException : Exception
 {
+    public const int QuotaExceededStatus = 413;
+    public const string QuotaExceededCode = "quota-exceeded";
+    public const string QuotaExceededMessage = "Your server is out of space.";
+
     public SyncException(int status, string code, string message, StoredRecord? conflictRecord = null) : base(message)
     {
         Status = status;
@@ -705,6 +709,11 @@ public sealed partial class SyncClient : IDisposable
         if ((int)response.StatusCode == 401 && code == "oidc-required")
         {
             throw new OidcRequiredException();
+        }
+
+        if ((int)response.StatusCode == SyncException.QuotaExceededStatus && code == SyncException.QuotaExceededCode)
+        {
+            throw new SyncException(SyncException.QuotaExceededStatus, code, SyncException.QuotaExceededMessage);
         }
 
         throw new SyncException((int)response.StatusCode, code, "The server answered " + (int)response.StatusCode + " " + code + ".", conflictRecord);
