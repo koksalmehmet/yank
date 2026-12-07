@@ -7,6 +7,8 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"flag"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -29,9 +31,39 @@ const (
 
 func main() {
 	logger := log.New(os.Stderr, "yank-sync: ", log.LstdFlags|log.LUTC)
+	if len(os.Args) > 1 {
+		if err := runCommand(os.Args[1:]); err != nil {
+			logger.Fatal(err)
+		}
+		return
+	}
 	if err := run(logger); err != nil {
 		logger.Fatal(err)
 	}
+}
+
+const defaultInviteLifetime = 24 * time.Hour
+
+// runCommand runs `yank-sync invite`, which prints a single-use invite link for a first device.
+func runCommand(args []string) error {
+	if args[0] != "invite" {
+		return errors.New("the only command is invite")
+	}
+	flags := flag.NewFlagSet("invite", flag.ContinueOnError)
+	lifetime := flags.Duration("expires", defaultInviteLifetime, "how long the link works, up to 720h")
+	if err := flags.Parse(args[1:]); err != nil {
+		return err
+	}
+	cfg, err := syncserver.LoadConfig()
+	if err != nil {
+		return err
+	}
+	link, err := syncserver.CreateInvite(cfg, *lifetime, time.Now())
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(os.Stdout, link)
+	return err
 }
 
 func run(logger *log.Logger) error {

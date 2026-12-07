@@ -19,6 +19,7 @@ public struct PairingOffer: Sendable {
 public struct PairingRequest: Sendable {
     public let pairingID: Data
     public let message: Data
+    /// The 12 characters a person types on the other device. Empty in pairing 2, which has none.
     public let confirmation: String
     public let requestHash: Data
     public let expires: UInt64
@@ -46,8 +47,12 @@ public struct ApprovedPairingRequest: Sendable {
 }
 
 public extension YankSync {
-    func makePairingOffer(address: SyncServerAddress, now: UInt64) throws(SyncError) -> PairingOffer {
-        let capability: UInt8 = PostQuantum.mlkemWorks ? PostQuantum.hybridCapability : 0
+    /// `pairing2` makes a code for pairing 2, where nothing is typed. Without it the code is for pairing 1 and
+    /// the other device shows a 12-character confirmation that a person types here.
+    func makePairingOffer(address: SyncServerAddress, now: UInt64,
+                          pairing2: Bool = false) throws(SyncError) -> PairingOffer {
+        let capability = (pairing2 ? Self.pairing2Capability : 0)
+            | (PostQuantum.mlkemWorks ? PostQuantum.hybridCapability : 0)
         return try makePairingOffer(address: address, now: now, privateKey: crypto.x25519PrivateKey(),
                                      random: crypto.randomBytes(count: Wire.idSize), capability: capability)
     }
@@ -122,6 +127,15 @@ public extension YankSync {
 }
 
 extension YankSync {
+    /// Capability bit of a pairing code whose device speaks pairing 2: no typed confirmation, a keyed
+    /// acknowledgement and six check digits instead. Bit 0 is the hybrid bit.
+    static let pairing2Capability: UInt8 = 2
+    static let supportedCapabilities: UInt8 = pairing2Capability | PostQuantum.hybridCapability
+
+    static func isHybrid(_ capability: UInt8) -> Bool {
+        capability & PostQuantum.hybridCapability != 0
+    }
+
     private static let pairingLifetime: UInt64 = 10 * 60
     private static let pairingHPKESize = Wire.keySize + 4 + Wire.seedSize + 4 + MemoryLayout<UInt64>.size + Wire.tagSize
     private static let hybridSeedCiphertextSize = 4 + Wire.seedSize + 4 + MemoryLayout<UInt64>.size + Wire.tagSize
@@ -168,7 +182,7 @@ extension YankSync {
         let digits = try Code.read(code, count: 25)
         let commitment = Code.pack(digits.prefix(20))
         let capability = digits[20]
-        guard capability <= PostQuantum.hybridCapability else { throw .invalidCode }
+        guard capability <= Self.supportedCapabilities else { throw .invalidCode }
         let hash = try crypto.sha256(Wire.labeled("pairing-check", commitment, Data([capability])))
         guard digits.suffix(4).elementsEqual(Code.digits(hash, count: 4)) else { throw .invalidCheckCharacters }
         return (commitment, capability)
@@ -181,7 +195,7 @@ extension YankSync {
     @_spi(SelfTest) public func makePairingOffer(address: SyncServerAddress, now: UInt64, privateKey: Data,
                                                  random: Data, capability: UInt8 = 0) throws(SyncError) -> PairingOffer {
         guard random.count == Wire.idSize else { throw .invalidLength }
-        guard capability <= PostQuantum.hybridCapability else { throw .invalidCode }
+        guard capability <= Self.supportedCapabilities else { throw .invalidCode }
         let publicKey = try crypto.x25519PublicKey(privateKey: privateKey)
         let commitment = try pairingCommitment(publicKey: publicKey, random: random, capability: capability)
         let keys = try pairingKeys(commitment)
@@ -194,7 +208,7 @@ extension YankSync {
     @_spi(SelfTest) public func makePairingRequest(commitment: Data, address: SyncServerAddress, now: UInt64,
                                                    privateKey: Data, nonce: Data, capability: UInt8 = 0,
                                                    mlkemSeed: Data = Data()) throws(SyncError) -> PairingRequest {
-        guard capability <= PostQuantum.hybridCapability else { throw .invalidCode }
+        guard capability <= Self.supportedCapabilities else { throw .invalidCode }
         let keys = try pairingKeys(commitment)
         let publicKey = try crypto.x25519PublicKey(privateKey: privateKey)
         let mlkemPublicKey = try mlkemPublicKey(seed: mlkemSeed, capability: capability)
@@ -265,7 +279,7 @@ extension YankSync {
         try PostQuantum.openXWing(seed: seed, info: info, encapsulated: encapsulated, ciphertext: ciphertext)
     }
 
-    private func pairingDeadline(_ now: UInt64) throws(SyncError) -> UInt64 {
+    func pairingDeadline(_ now: UInt64) throws(SyncError) -> UInt64 {
         let (deadline, overflow) = now.addingReportingOverflow(Self.pairingLifetime)
         guard !overflow else { throw .invalidExpiry }
         return deadline
@@ -277,14 +291,14 @@ extension YankSync {
         return Code.grouped(letters)
     }
 
-    private func mlkemSeedForRequest(capability: UInt8) throws(SyncError) -> Data {
-        guard capability == PostQuantum.hybridCapability, PostQuantum.mlkemWorks else { return Data() }
+    func mlkemSeedForRequest(capability: UInt8) throws(SyncError) -> Data {
+        guard Self.isHybrid(capability), PostQuantum.mlkemWorks else { return Data() }
         return try PostQuantum.generateMLKEMSeed()
     }
 
-    private func mlkemPublicKey(seed: Data, capability: UInt8) throws(SyncError) -> Data {
+    func mlkemPublicKey(seed: Data, capability: UInt8) throws(SyncError) -> Data {
         guard !seed.isEmpty else { return Data() }
-        guard capability == PostQuantum.hybridCapability else { throw .invalidPayload }
+        guard Self.isHybrid(capability) else { throw .invalidPayload }
         return try PostQuantum.mlkemPublicKey(seed: seed)
     }
 
@@ -307,7 +321,7 @@ extension YankSync {
             return (publicKey, Data())
         }
         guard message.count == Self.hybridRequestSize else { throw .invalidLength }
-        guard offer.capability == PostQuantum.hybridCapability, PostQuantum.mlkemWorks else { throw .invalidPayload }
+        guard Self.isHybrid(offer.capability), PostQuantum.mlkemWorks else { throw .invalidPayload }
         let aad = try Wire.labeled("pairing-request-pq", offer.pairingID, offer.address.bytes)
         let plaintext = try openPairingEnvelope(message, key: offer.keys.request, aad: aad)
         let fields = try Wire.fields(plaintext, sizes: Wire.keySize, PostQuantum.mlkemPublicSize)
@@ -374,7 +388,7 @@ extension YankSync {
     }
 
     private func sealHybridPairing(seed: Data, approval: ApprovedPairingRequest) throws(SyncError) -> Data {
-        guard approval.offer.capability == PostQuantum.hybridCapability, PostQuantum.mlkemWorks else {
+        guard Self.isHybrid(approval.offer.capability), PostQuantum.mlkemWorks else {
             throw .cryptographicFailure
         }
         let offer = approval.offer

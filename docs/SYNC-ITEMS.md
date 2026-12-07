@@ -46,6 +46,7 @@ The item has one of these shapes.
 | `aiTitle` | Optional string | `aiEnrichedAt` |
 | `aiEnrichedAt` | Optional integer | When enrichment ran |
 | `deviceOrigin` | String, installation identifier or empty when unknown | `modifiedAt` |
+| `deviceName` | Optional string, the name of the device that copied it, at most 64 UTF-8 bytes | `modifiedAt` |
 | `source` | Optional object with optional string `address` and integer `changedAt` | `source.changedAt` |
 
 A source address is a full HTTP or HTTPS URL or an absolute local file path, at most 2,048 characters.
@@ -81,7 +82,8 @@ or use null. These collections have no named files.
 | --- | --- | --- | --- |
 | `createdAt` | Integer | Integer | Creation time, oldest wins |
 | `name` | String | String | `name.changedAt` |
-| `keyword` | Optional string | Omitted | `keyword.changedAt` |
+| `keyword` | Optional string | Optional string | `keyword.changedAt` |
+| `group` | Optional string, a group name of Saved | Optional string | `group.changedAt` |
 | `text` | String | Omitted | `text.changedAt` |
 | `address` | Omitted | String, may contain `{query}` | `address.changedAt` |
 | `deleted` | Boolean | Boolean | `deleted.changedAt` |
@@ -91,6 +93,14 @@ Merge the other fields separately only within the same generation. Equal clocks 
 UTF-8 string, with an absent keyword sorted before a string. Deleted records retain the clocks,
 with empty strings and an absent keyword. Keep both records when two snippets claim the same
 keyword. Command ownership uses the later keyword clock, then the smaller UUID on a tie.
+
+Saved shows snippets as text items and quicklinks as link items, with one name, keyword and group each.
+A snippet and a quicklink may not claim the same keyword: command ownership uses the later keyword
+clock across both collections, then the smaller UUID. A client that predates Saved ignores `group` and
+the quicklink `keyword` and writes neither, and a writer that knows them keeps the incumbent value
+when it merges such a record. Saved never sends a pin, a bookmark or a tag: a migrated clip becomes a
+snippet or a quicklink with the same UUID, so the clip and the item are one record on each device
+that migrates.
 
 ## Settings
 
@@ -102,6 +112,12 @@ There is one record and there are no named files.
 | `retentionMinutes` | Optional nonnegative integer, zero keeps clips indefinitely | `updatedAt` |
 | `retentionDays` | Optional nonnegative integer, the minute window rounded up to whole days | `updatedAt` |
 | `updatedAt` | Integer | Last time the user chose either setting |
+
+"Keep clips for" is one choice: 1 week (10080 minutes), 1 month (43200), 3 months (129600), 1 year (525600) or
+forever (0). A writer publishes it as `retentionMinutes` and `retentionDays`, and publishes
+`historyLimit` as 1000, the largest value older readers know. A reader that knows the choice ignores
+`historyLimit`. A reader that migrates an older record never shortens what it keeps: it chooses the
+shortest choice that keeps at least the retention the record names.
 
 Prefer minutes if their ceiling in days matches the days field. Otherwise use days converted to
 minutes, or keep local retention when there is no usable value. A newer readable record replaces

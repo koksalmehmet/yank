@@ -70,7 +70,7 @@ func (s *Server) createAccount(w http.ResponseWriter, r *http.Request) {
 	var predecessor *account
 	if len(enrol) == 1 {
 		sum := sha256.Sum256([]byte(enrol[0]))
-		if subtle.ConstantTimeCompare(sum[:], s.enrolHash[:]) != 1 {
+		if subtle.ConstantTimeCompare(sum[:], s.enrolHash[:]) != 1 && !s.enrolInvites.redeem(enrol[0], accountID, s.now()) {
 			fail(w, http.StatusForbidden, "forbidden")
 			return
 		}

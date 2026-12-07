@@ -284,7 +284,7 @@ actor SyncCredentialSession {
                                observe: { await self.observe($0) })
     }
 
-    private func thumbprint() async throws(SyncHTTPError) -> Data {
+    func thumbprint() async throws(SyncHTTPError) -> Data {
         let signingKey = try await key()
         do { return try sync.crypto.sha256(Data(SyncDPoP.jwkJSON(x: signingKey.x, y: signingKey.y).utf8)) }
         catch { throw Self.http(error) }
