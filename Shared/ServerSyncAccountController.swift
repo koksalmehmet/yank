@@ -43,6 +43,7 @@ final class ServerSyncController {
     private static let libraryRotationRetryMaxExponent = 6
     private static let libraryRotationMaxAttempts = 3
     private static let webClientAddressDefaultsKey = "YankWebClientAddress"
+    private static let pairingDigitsFeature = "pairing-2"
     private(set) var accountStatus: SyncAccountStatus = .empty
     private(set) var status: SyncEngineStatus = .idle
     private(set) var statusMessage: String?
@@ -68,6 +69,12 @@ final class ServerSyncController {
     private(set) var pairingConfirmation: SyncPairingConfirmationPresentation?
     /// Pairing 2: the six digits the host also shows.
     private(set) var pairingCheck: SyncPairingCheck?
+    /// Pairing 2, host side: the devices that asked to join through the current code.
+    private(set) var pairingCandidates: [SyncPairingCandidate] = []
+    /// Pairing 2, host side: the device whose six digits are on screen.
+    private(set) var pairingChosen: SyncPairingCandidate?
+    /// Whether the current code is approved by comparing six digits, not by typing a confirmation.
+    private(set) var pairingMatchesDigits = false
     private(set) var pairingMismatch = false
     private(set) var pairingApproved = false
     private(set) var recoveryKey: SyncRecoveryPresentation?
@@ -990,8 +997,6 @@ extension ServerSyncController {
             setupIssue = .init(field: field, message: "That pairing code has a mistyped character.")
         case .pairingExpired, .pairingAlreadyUsed, .pairingAbandoned:
             setupIssue = .init(field: .pairingCode, message: "That pairing code has expired. Ask for a new code.")
-        case .http(.deviceNotApproved), .engine(.http(.deviceNotApproved)):
-            actionError = YankSyncPresentation.deviceNotApproved
         case .accountOperationPending:
             actionError = "Finish the pending server sync setup before starting another."
         case .cancelled, .http(.cancelled):
@@ -1010,14 +1015,77 @@ extension ServerSyncController {
             await pausePairingPoll()
             guard !Task.isCancelled else { return }
             do throws(SyncAccountError) {
-                if pairingOffer != nil {
+                if pairingOffer != nil || pairingMatchesDigits {
                     try await coordinator.cancelPairing()
                 }
                 clearPairing()
                 guard !Task.isCancelled else { return }
-                let offer = try await coordinator.startAddingDevice()
-                if !stopped { pairingOffer = offer }
+                let matchesDigits = try await coordinator.serverSupports(Self.pairingDigitsFeature)
+                let offer = try await coordinator.startAddingDevice(pairing2: matchesDigits)
+                if !stopped {
+                    pairingOffer = offer
+                    pairingMatchesDigits = matchesDigits
+                    if matchesDigits { startPairingPoll(coordinator, incoming: false) }
+                }
             } catch {
+                await reportPairingFailure(error, incoming: false, coordinator: coordinator)
+            }
+        }
+    }
+
+    /// Pairing 2: this device scanned the code another device shows, so it waits for that device to ask.
+    func startApprovingScannedDevice(_ link: SyncPairingLink) async {
+        guard let coordinator = account?.coordinator, case .active = accountStatus, keyChange == nil else { return }
+        await runAction(returning: ()) { [self] in
+            await pausePairingPoll()
+            guard !Task.isCancelled else { return }
+            do throws(SyncAccountError) {
+                if pairingOffer != nil || pairingMatchesDigits {
+                    try await coordinator.cancelPairing()
+                }
+                clearPairing()
+                try await coordinator.startApprovingScannedDevice(link)
+                guard !stopped else { return }
+                pairingMatchesDigits = true
+                startPairingPoll(coordinator, incoming: false)
+            } catch {
+                await reportPairingFailure(error, incoming: false, coordinator: coordinator)
+            }
+        }
+    }
+
+    /// Pairing 2: the person picked the device to add. Its six digits appear in `pairingCheck`.
+    func acceptPairingCandidate(_ candidate: SyncPairingCandidate) async {
+        guard let coordinator = account?.coordinator, pairingMatchesDigits, !pairingApproved else { return }
+        await runAction(returning: ()) { [self] in
+            await pausePairingPoll()
+            guard !Task.isCancelled else { return }
+            do throws(SyncAccountError) {
+                let check = try await coordinator.acceptPairingRequest(candidate.id)
+                guard !stopped else { return }
+                pairingCheck = check
+                pairingChosen = candidate
+                pairingCandidates = []
+                startPairingPoll(coordinator, incoming: false)
+            } catch {
+                if Self.isRetryable(error) { startPairingPoll(coordinator, incoming: false) }
+                await reportPairingFailure(error, incoming: false, coordinator: coordinator)
+            }
+        }
+    }
+
+    /// Pairing 2: the person saw the same digits on both devices.
+    func confirmPairingCheck() async {
+        guard let coordinator = account?.coordinator, pairingCheck != nil, !pairingApproved else { return }
+        await runAction(returning: ()) { [self] in
+            await pausePairingPoll()
+            guard !Task.isCancelled else { return }
+            do throws(SyncAccountError) {
+                let progress = try await coordinator.confirmPairingCheck()
+                try await advanceOutgoingPairing(progress, coordinator: coordinator)
+                if pairingMatchesDigits { startPairingPoll(coordinator, incoming: false) }
+            } catch {
+                if Self.isRetryable(error) { startPairingPoll(coordinator, incoming: false) }
                 await reportPairingFailure(error, incoming: false, coordinator: coordinator)
             }
         }
@@ -1084,6 +1152,9 @@ extension ServerSyncController {
                     } else {
                         let progress = try await coordinator.pollAddingDevice()
                         guard !Task.isCancelled else { break }
+                        if self.pairingMatchesDigits, self.pairingChosen == nil {
+                            self.pairingCandidates = try await coordinator.pendingPairingRequests()
+                        }
                         try await self.advanceOutgoingPairing(progress, coordinator: coordinator)
                         if case .paired = progress { break }
                     }
@@ -1116,6 +1187,9 @@ extension ServerSyncController {
         pairingCheck = nil
         pairingMismatch = false
         pairingApproved = false
+        pairingCandidates = []
+        pairingChosen = nil
+        pairingMatchesDigits = false
     }
 
     private func advanceIncomingPairing(_ progress: SyncNewPairingProgress,
@@ -1174,6 +1248,10 @@ extension ServerSyncController {
             pairingApproved = false
             if incoming && pairingConfirmation == nil {
                 reportSetupFailure(.pairingExpired, field: .pairingCode)
+            } else if !incoming && pairingMatchesDigits {
+                await discardPairingDraft(coordinator)
+                clearPairing()
+                if actionError == nil { actionError = "That code has expired. Try again with a new code." }
             }
         case .crypto(.responseMismatch) where incoming && pairingConfirmation != nil:
             break

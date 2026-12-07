@@ -87,7 +87,7 @@ struct IOSSyncSettingsPage: View {
         }
         if let change = server.keyChange { return .changeKey(change) }
         if dialog.removing { return .removeDevice }
-        if let offer = server.pairingOffer {
+        if let offer = server.pairingOffer, !server.pairingMatchesDigits {
             return .addDevice(address: offer.address.text, code: offer.code,
                               expires: Date(timeIntervalSince1970: Double(offer.expires)), now: nil,
                               approved: server.pairingApproved)
@@ -131,6 +131,9 @@ struct IOSSyncSettingsPage: View {
         }
         .fullScreenCover(isPresented: Binding(get: { flow != nil }, set: { _ in })) {
             IOSSyncFlowHost { flowPage }
+        }
+        .fullScreenCover(isPresented: Binding(get: { server?.pairingMatchesDigits == true }, set: { _ in })) {
+            if let server { IOSAddDeviceHostView(server: server, settings: settings) }
         }
         .fullScreenCover(isPresented: Binding(get: { dialog.scanning }, set: { dialog.scanning = $0 })) {
             IOSPairingScanner(
