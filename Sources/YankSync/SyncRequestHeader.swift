@@ -3,7 +3,7 @@
 
 import Foundation
 
-public struct SyncRequestHeader: Codable, Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+public struct SyncRequestHeader: Codable, Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
     public static let limit = 8
     public static let valueByteLimit = 4096
 
