@@ -376,16 +376,13 @@ struct IOSForegroundCaptureDisclosureSession: Equatable {
 
     mutating func beginAutomatically(
         mode: IOSForegroundCaptureMode,
-        captureSetupCompleted: Bool,
-        syncEnabled: Bool,
-        syncAvailable: Bool
+        captureSetupCompleted: Bool
     ) {
         guard presentation(for: mode) == .prompt else { return }
         var sections: FirstRunSections = .clipboard
         if !captureSetupCompleted {
             sections.insert(.methods)
         }
-        _ = (syncEnabled, syncAvailable)
         activeSections = sections
     }
 
@@ -1117,9 +1114,7 @@ private struct YankMainView: View {
                 if !DebugSyncSettings.openAtLaunch && settings.syncRoute != .yourServer {
                     foregroundCaptureDisclosureSession.beginAutomatically(
                         mode: settings.foregroundCaptureMode,
-                        captureSetupCompleted: settings.captureSetupCompleted,
-                        syncEnabled: settings.syncEnabled,
-                        syncAvailable: CloudContainerProvisioning.isProvisioned(for: IOSCloudSyncController.containerID)
+                        captureSetupCompleted: settings.captureSetupCompleted
                     )
                     // The keyboard guide has nothing to add once set-up is complete: keep clipboard capture on request.
                     if foregroundCaptureDisclosureSession.activeSections?.contains(.methods) == false {
