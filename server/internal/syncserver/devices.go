@@ -164,6 +164,15 @@ func (a *account) gateLocked(now time.Time) error {
 	return a.saveState(state)
 }
 
+// gateOnceLocked turns the gate on if it is not on yet. Later calls change nothing, so a client can repeat the
+// request that sets recovery data without admitting devices that signed in since. The caller holds a.mu.
+func (a *account) gateOnceLocked(now time.Time) error {
+	if a.state.Gated {
+		return nil
+	}
+	return a.gateLocked(now)
+}
+
 func validThumbprint(text string) ([32]byte, bool) {
 	var thumb [32]byte
 	raw, ok := decodeFixed(text, len(thumb))

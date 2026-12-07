@@ -168,11 +168,7 @@ extension YankSyncSettings {
         state.showSeparateRecoveryKey = false
         guard let controller = syncController else { return }
         state.deferredRecoveryKeyAccount = nil
-        Task {
-            guard let mustPairAgain = await controller.changeRecoveryKey(), !mustPairAgain.isEmpty else { return }
-            state.hud.show(.init(message: "\(ListFormatter.localizedString(byJoining: mustPairAgain)) will need to pair again"),
-                           on: NSApp.keyWindow?.screen)
-        }
+        Task { await controller.makeNewRecoveryKey() }
     }
 
     private func remove(_ device: SyncServerDevice) {
