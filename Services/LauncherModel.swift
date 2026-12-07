@@ -2165,7 +2165,7 @@ final class LauncherModel {
     /// The selected text a saved item's {selection} fills with. It stays empty when the item does not use it.
     private func savedSelection(for managed: LauncherManagedAction, in app: NSRunningApplication?) -> String {
         guard case let .saved(saved, _, _) = managed,
-              LauncherSnippetTemplate(saved.content).promptTokens.contains(where: { $0.kind == .selection }) else { return "" }
+              LauncherSnippetTemplate(saved.content).usesSelection else { return "" }
         return selectedText(in: app)?.text ?? ""
     }
 
