@@ -1272,7 +1272,7 @@ internal sealed partial class Host
         {
             try
             {
-                if (await MaintainKeysAsync(client, engine, token).ConfigureAwait(false) is { } rotatedKeys)
+                if (await MaintainKeysAsync(client, engine, generation, token).ConfigureAwait(false) is { } rotatedKeys)
                 {
                     _queue.TryEnqueue(() =>
                     {
