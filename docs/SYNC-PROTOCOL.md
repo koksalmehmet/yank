@@ -87,6 +87,8 @@ authenticates a rotation.
 | The sync server tries to alter web client code, broaden passkey RP scope, or redirect SSO to capture the seed or PRF output | **Stopped on a dedicated client host.** The sync server is API-only and never serves the web client or HTML share pages. The web client runs on its own dedicated origin with build provenance attestation, `SHA256SUMS`, Subresource Integrity, HTTP anti-framing headers and strict CSP; it derives its WebAuthn RP ID solely from its own hostname, rejects API hosts covered by that RP ID, refuses API/token redirects, asks before switching servers from links, pins each server's OIDC provider on first confirmation, keeps the unwrapped seed only in tab memory and deletes legacy `yank-web-vault` storage on startup. **Still trusted:** the CI workflow and static host that build and publish the web client, the browser running it, and the sync server and OIDC provider the person explicitly confirms. |
 | A grant or a passkey is revoked | **Partly stopped.** Revoking a grant ends its refresh token and the access tokens issued from it. It does not shut out a device that still knows the seed: that device signs in again with the authority grant. Only changing the account key (section 5) shuts a device out. Revoking a passkey deletes its wrapped seed, ends every grant bound to that passkey, and asks open tabs to wipe the seed. A browser that has already unwrapped the seed can still sign in with the authority grant after that revocation, as any seed holder can, until the account key changes. Revocation cannot take back a seed already unwrapped. An active browser clears its unwrapped seed before any new sign-in attempt after a rejection. Removing server rows cannot retract a seed already extracted by a compromised browser, nor historical ciphertext or backups already copied by a previous key holder. Historical copies already taken remain outside revocation's reach. |
 | The server gives a device a key of its own choosing, or adds a device | **Stopped.** Keys travel only inside a pairing exchange the server cannot read or alter (section 5). |
+| Someone who learned a pairing 2 code posts a request with a copied name, or races the real device | **Stopped.** The guest shows digits only after an ack that proves the host key the code names, and only for its own request. The host acts on the request the person picks and sends the seed only after the person confirms matching digits. An attacker cannot compute the digits of a request it did not make for the guest. A wrong pick ends with digits on one screen and none on the other, and the person cancels. |
+| A removed device signs in again with the seed and a key of its own | **Stopped once the account is gated** (section 5, removing one device). It can still read what it copied before its removal; the key change ends that. |
 | The server changes a record, or moves it to another id, collection or account | **Stopped.** These are authenticated with the record. |
 | The server replaces part of a file | **Stopped.** The record holds a hash of the whole file, checked before the file is shown. |
 | The server replays an older copy of a record | **Harmless** to a device that holds the newer state: merging is per field by change time, and an old copy changes nothing. Deleted items stay deleted because the deletion is kept for good. |
@@ -384,6 +386,13 @@ before the change keep their file keys, which the removed device could already d
 added afterwards get keys it cannot.
 
 ### Removing one device
+
+When an account is gated, a device that signs in with the recovery key and a key of its own is
+refused like any other unapproved device, and a person who lost every device cannot sign in
+again. The operator stops the server and removes `"gated"` from the account's `account.json` to let the
+recovery key work again. A client warns before the first removal, and offers the key change for
+the case where the person has no device left to approve a new one. A device paired with a typed code (pairing 1)
+cannot be approved, because that exchange carries no thumbprint, so a gated account admits only pairing 2.
 
 An account on a server can ask that a device key be approved before it may sign in. `POST /v1/devices/gate`
 turns this on and approves every key that holds a live grant, so no signed-in device is shut out. After
@@ -1956,6 +1965,32 @@ capability of 0x01 with a classical request, one that carries no ML-KEM key, use
 this hybrid seal, because the typed confirmation is the classical one. A classical inner seal in
 answer to a hybrid request is refused: its shape is the 32-byte encapsulated key and the short
 ciphertext, and the new device that sent an ML-KEM key does not open it.
+
+**Pairing 2.** Capability bit 0x02 is set in the code. Every label below starts with `yank-sync/1/`.
+
+```
+hello plaintext = F(pkG, mlkemG, thumb, platform, name)        pkG 32 bytes, mlkemG 0 or 1184 bytes, thumb 32 bytes,
+                                                              platform and name UTF-8, 1 to 32 and 1 to 64 bytes
+hello           = 0x01 ‖ nonce ‖ GCM(request key, nonce, hello plaintext, F("yank-sync/1/pairing-hello", pairing id, server address))
+requestHash h   = SHA-256(hello)
+ack key         = Expand(prk, F("yank-sync/1/pairing-ack-envelope-key"), 32)     prk as in the pairing keys above
+shared          = X25519(skS, pkG)
+transcript t    = F("yank-sync/1/pairing-transcript", pairing id, server address, pkS, pkG, mlkemG, h, capability)
+ack prk         = Extract(salt = "yank-sync/1/pairing-ack", ikm = shared)
+mac key         = Expand(ack prk, F("yank-sync/1/pairing-ack-key", t), 32)
+mac             = Extract(salt = mac key, ikm = F("yank-sync/1/pairing-ack-mac", t))           HMAC-SHA-256, 32 bytes
+check bytes     = Expand(ack prk, F("yank-sync/1/pairing-check-digits", t), 4)
+digits          = decimal of (big-endian uint32(check bytes) mod 1000000), left-padded with zeros to 6 characters
+ack             = 0x01 ‖ nonce ‖ GCM(ack key, nonce, F(pkS, r, mac),
+                                     F("yank-sync/1/pairing-ack", pairing id, server address, h))
+```
+
+`F` is the length-prefixed framing used above: each field is a 4-byte big-endian length and the bytes;
+fields of a label are `F(label, …)`. `pkS`, `r` and `capability` are the host's public key, its
+16 random bytes and the capability byte of the code. The guest checks `pkS`, `r` and `capability` against the commitment `C`,
+computes `shared` with `skG`, and compares `mac` in constant time before it shows `digits`. The seed
+response is the one above, with `h` the SHA-256 of the hello; the pairing 1 request shapes are not
+used. Every key here is derived for one pairing and seals one kind of message.
 
 **Records.** The collections are `clips`, `snippets`, `quicklinks`, `memory`, `settings`, `devices`,
 `libraries` and `account`. A clip, snippet, quicklink or memory record has its item's own random id

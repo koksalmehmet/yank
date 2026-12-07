@@ -27,6 +27,13 @@ public struct SyncServerInfo: Decodable, Equatable, Sendable {
     public let maxFileBytes: UInt64
     public let maxWaitSeconds: Int
     public let push: Bool
+    /// The address of the web client for this server, when its owner set one.
+    public let web: String?
+    /// What this server can do beyond the base protocol, such as `pairing-2`, `devices` and `enrol-invites`.
+    /// Servers of draft 13 and earlier send none.
+    public let features: [String]?
+
+    public func supports(_ feature: String) -> Bool { features?.contains(feature) ?? false }
 }
 
 public struct SyncRecordEntry: Decodable, Equatable, Sendable {

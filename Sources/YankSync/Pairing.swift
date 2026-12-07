@@ -47,10 +47,11 @@ public struct ApprovedPairingRequest: Sendable {
 }
 
 public extension YankSync {
-    /// `typedConfirmation` makes a code for a device that predates pairing 2 and types the 12-character confirmation.
+    /// `pairing2` makes a code for pairing 2, where nothing is typed. Without it the code is for pairing 1 and
+    /// the other device shows a 12-character confirmation that a person types here.
     func makePairingOffer(address: SyncServerAddress, now: UInt64,
-                          typedConfirmation: Bool = false) throws(SyncError) -> PairingOffer {
-        let capability = (typedConfirmation ? 0 : Self.pairing2Capability)
+                          pairing2: Bool = false) throws(SyncError) -> PairingOffer {
+        let capability = (pairing2 ? Self.pairing2Capability : 0)
             | (PostQuantum.mlkemWorks ? PostQuantum.hybridCapability : 0)
         return try makePairingOffer(address: address, now: now, privateKey: crypto.x25519PrivateKey(),
                                      random: crypto.randomBytes(count: Wire.idSize), capability: capability)

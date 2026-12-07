@@ -44,6 +44,7 @@ struct OutgoingSyncPairing: Sendable {
     struct Chosen: Sendable {
         let hello: PairingHello
         let approval: ApprovedPairingRequest
+        let ack: Data
         let check: SyncPairingCheck
     }
 
@@ -59,8 +60,8 @@ struct IncomingSyncPairing: Sendable {
 }
 
 extension SyncAccountCoordinator {
-    /// `typedConfirmation` makes a code for a device whose app predates pairing 2.
-    public func startAddingDevice(typedConfirmation: Bool = false) async throws(SyncAccountError) -> SyncPairingCodePresentation {
+    /// `pairing2` makes a code and link for pairing 2 (see `pendingPairingRequests`). Without it the code is typed.
+    public func startAddingDevice(pairing2: Bool = false) async throws(SyncAccountError) -> SyncPairingCodePresentation {
         try begin()
         defer { end() }
         do {
@@ -69,7 +70,7 @@ extension SyncAccountCoordinator {
             try prepareForPairing()
             let now = clock()
             let offer = try sync.makePairingOffer(address: access.client.address, now: now,
-                                                typedConfirmation: typedConfirmation)
+                                                pairing2: pairing2)
             guard await access.state.pairingCodeDeadline(offer.pairingID) ?? 0 <= now else {
                 throw SyncAccountError.pairingAlreadyUsed
             }
@@ -143,16 +144,21 @@ extension SyncAccountCoordinator {
         defer { end() }
         do {
             var pairing = try outgoing()
-            guard pairing.approval == nil, pairing.chosen == nil else { throw SyncAccountError.pairingAlreadyUsed }
+            guard pairing.approval == nil else { throw SyncAccountError.pairingAlreadyUsed }
             let access = try await activeAccess()
             try await requireWritable(access)
+            if let chosen = pairing.chosen {
+                guard chosen.hello.requestHash == id else { throw SyncAccountError.pairingAlreadyUsed }
+                try await access.client.postPairing(.response, id: pairing.offer.pairingID, message: chosen.ack)
+                return chosen.check
+            }
             guard let hello = try await hellos(for: pairing, access: access).first(where: { $0.requestHash == id }) else {
                 throw SyncAccountError.crypto(.wrongConfirmation)
             }
             let ack = try sync.makePairingAck(for: hello, offer: pairing.offer, now: clock())
-            try await access.client.postPairing(.response, id: pairing.offer.pairingID, message: ack.message)
-            pairing.chosen = .init(hello: hello, approval: ack.approval, check: ack.check)
+            pairing.chosen = .init(hello: hello, approval: ack.approval, ack: ack.message, check: ack.check)
             outgoingPairing = pairing
+            try await access.client.postPairing(.response, id: pairing.offer.pairingID, message: ack.message)
             return ack.check
         } catch { throw .wrap(error) }
     }

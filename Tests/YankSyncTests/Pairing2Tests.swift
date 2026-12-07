@@ -12,7 +12,7 @@ struct Pairing2Tests {
     @Test func hostAndGuestShowTheSameDigits() throws {
         let sync = YankSync(primitives: try #require(TestBackend.primitives))
         let address = try SyncServerAddress("https://sync.example")
-        let offer = try sync.makePairingOffer(address: address, now: 1000)
+        let offer = try sync.makePairingOffer(address: address, now: 1000, pairing2: true)
         #expect(try sync.isPairing2Code(offer.code))
         let profile = try SyncDeviceProfile(name: "Pixel", platform: .android)
         let request = try sync.makePairing2Request(code: offer.code, address: address, now: 1010, profile: profile,
@@ -43,8 +43,8 @@ struct Pairing2Tests {
     @Test func aRequestUnderAnotherCodeAndAnAckFromAnotherHostAreIgnored() throws {
         let sync = YankSync(primitives: try #require(TestBackend.primitives))
         let address = try SyncServerAddress("https://sync.example")
-        let offer = try sync.makePairingOffer(address: address, now: 1000)
-        let other = try sync.makePairingOffer(address: address, now: 1000)
+        let offer = try sync.makePairingOffer(address: address, now: 1000, pairing2: true)
+        let other = try sync.makePairingOffer(address: address, now: 1000, pairing2: true)
         let profile = try SyncDeviceProfile(name: "Pixel", platform: .android)
         let request = try sync.makePairing2Request(code: offer.code, address: address, now: 1010, profile: profile,
                                                    thumbprint: thumbprint)
