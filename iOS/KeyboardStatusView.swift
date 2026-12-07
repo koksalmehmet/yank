@@ -66,8 +66,8 @@ struct KeyboardStatusView: View {
 
     private var title: String {
         switch mode {
-        case .empty:        "No clips yet"
-        case .noSaved:      "Nothing saved yet"
+        case .empty:        "Copy something. It shows up here."
+        case .noSaved:      "Save a clip. It shows up here."
         case .storageError: "Storage unavailable"
         case .locked:       "Open Yank to unlock"
         }
@@ -75,10 +75,8 @@ struct KeyboardStatusView: View {
 
     private var subtitle: String? {
         switch mode {
-        case .empty:        "Copy or share text in Yank to paste it here."
-        case .noSaved:      "Save a clip in Yank to paste it here."
         case .storageError: "Open Yank to restore shared storage."
-        case .locked:       nil
+        case .empty, .noSaved, .locked: nil
         }
     }
 }

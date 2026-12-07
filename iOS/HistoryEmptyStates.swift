@@ -84,7 +84,7 @@ struct FirstRunSetupView: View {
                     IOSMotion.lightImpact(enabled: settings.hapticsEnabled)
                     AppSettingsLink.openAppSettings()
                 } label: {
-                    primaryLabel("Open Settings")
+                    primaryLabel("Open settings")
                 }
                 .buttonStyle(.plain)
                 Button { finish(setupDone: false) } label: {

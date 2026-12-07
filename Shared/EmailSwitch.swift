@@ -8,6 +8,8 @@ import Foundation
 enum EmailSwitch {
     static let emailTokenName = "Email"
     static let webhookTokenName = "Send to Yank by email"
+    static let turnOnFailure = "Could not turn this on. Try again."
+    static let turnOffFailure = "Could not turn this off. Try again."
 
     static func owns(_ token: SyncInboxToken) -> Bool {
         token.kind == .email || (token.kind == .webhook && token.name == webhookTokenName)
@@ -26,14 +28,20 @@ extension ServerSyncController {
 
     /// Creates both tokens, or neither: a half-made pair is removed again.
     func turnOnEmailSwitch(address: String) async -> EmailSwitchKeys? {
+        if let keys = await makeEmailSwitchTokens(address: address) { return keys }
+        if case .active = accountStatus { actionError = EmailSwitch.turnOnFailure }
+        return nil
+    }
+
+    private func makeEmailSwitchTokens(address: String) async -> EmailSwitchKeys? {
         guard let email = await createInboxToken(name: EmailSwitch.emailTokenName, kind: .email) else { return nil }
         guard let webhook = await createInboxToken(name: EmailSwitch.webhookTokenName, kind: .webhook) else {
-            _ = await deleteInboxToken(id: email.id)
+            _ = await deleteInboxToken(id: email.id, failure: EmailSwitch.turnOnFailure)
             return nil
         }
         guard let sendKey = webhook.sendKey else {
-            _ = await deleteInboxToken(id: email.id)
-            _ = await deleteInboxToken(id: webhook.id)
+            _ = await deleteInboxToken(id: email.id, failure: EmailSwitch.turnOnFailure)
+            _ = await deleteInboxToken(id: webhook.id, failure: EmailSwitch.turnOnFailure)
             return nil
         }
         return EmailSwitchKeys(address: address, emailToken: email.token, sendKey: sendKey)
@@ -43,7 +51,7 @@ extension ServerSyncController {
     func turnOffEmailSwitch() async -> Bool {
         var removedAll = true
         for token in inboxTokens.filter(EmailSwitch.owns) {
-            if await !deleteInboxToken(id: token.id) { removedAll = false }
+            if await !deleteInboxToken(id: token.id, failure: EmailSwitch.turnOffFailure) { removedAll = false }
         }
         return removedAll
     }

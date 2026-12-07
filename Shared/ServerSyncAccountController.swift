@@ -74,7 +74,6 @@ final class ServerSyncController {
     private(set) var pairingMismatch = false
     private(set) var pairingApproved = false
     private(set) var recoveryKey: SyncRecoveryPresentation?
-    private(set) var recoveryKeyFromKeyChange = false
     private var lastKeyCheck = Date.distantPast
     private static let keyCheckInterval: TimeInterval = 60
     private(set) var inboxArrivalPulse = 0
@@ -263,7 +262,7 @@ final class ServerSyncController {
         #if os(iOS)
         push?.pause()
         #endif
-        assignRecoveryKey(nil)
+        recoveryKey = nil
         if isPerformingAction, action?.reportsInterruption == true { actionInterrupted = true }
         action?.cancel()
         _ = stopEngine()
@@ -310,7 +309,7 @@ final class ServerSyncController {
         push?.pause()
         #endif
         clearPairing()
-        assignRecoveryKey(nil)
+        recoveryKey = nil
     }
 
     func leave() async -> Bool {
@@ -373,7 +372,7 @@ final class ServerSyncController {
         cancelLibraryRetry(clearPending: true)
         lastSynced = nil
         store.markClipsWaiting([])
-        assignRecoveryKey(nil)
+        recoveryKey = nil
         setupIssue = nil
         return true
     }
@@ -537,13 +536,12 @@ final class ServerSyncController {
         case .active:
             try await refreshDevices(coordinator)
             let key = try await coordinator.recoveryKeyToConfirm()
-            let fromKeyChange = await coordinator.showsKeyChangeRecoveryNotice()
             guard lifecycle.canRun, !Task.isCancelled else { throw .cancelled }
-            assignRecoveryKey(key, fromKeyChange: fromKeyChange)
+            recoveryKey = key
         case .needsPairingAgain(let retirement):
             applyRetirement(retirement, preserveIncomingPairing: preserveIncomingPairing)
         default:
-            assignRecoveryKey(nil)
+            recoveryKey = nil
             devices = []
         }
     }
@@ -795,7 +793,7 @@ final class ServerSyncController {
         account?.reporting.failed("Pair this device again to reconnect to your sync server.")
         if !preserveIncomingPairing { account = nil }
         devices = []
-        assignRecoveryKey(nil)
+        recoveryKey = nil
         store.markSyncedSettingsRead()
         librarySyncTask?.cancel()
         cancelLibraryRetry(clearPending: true)
@@ -921,7 +919,7 @@ extension ServerSyncController {
                 }
                 return false
             }
-            assignRecoveryKey(nil)
+            recoveryKey = nil
             do throws(SyncAccountError) {
                 try await refreshAccount(coordinator)
                 try await startEngine(coordinator)
@@ -983,7 +981,7 @@ extension ServerSyncController {
             guard lifecycle.canRun, !Task.isCancelled else { return false }
             do throws(SyncAccountError) {
                 let key = try await coordinator.makeNewRecoveryKey()
-                assignRecoveryKey(key, fromKeyChange: true)
+                recoveryKey = key
             } catch {
                 if lifecycle.canRun, !Task.isCancelled { actionError = Self.recoveryKeyFailureMessage(error) }
                 return false
@@ -1548,7 +1546,8 @@ extension ServerSyncController {
         }
     }
 
-    func deleteInboxToken(id: String) async -> Bool {
+    /// `failure` is what the person reads when the server does not remove the token.
+    func deleteInboxToken(id: String, failure: String) async -> Bool {
         guard case .active = accountStatus,
               let coordinator = account?.coordinator else { return false }
         do throws(SyncAccountError) {
@@ -1559,7 +1558,7 @@ extension ServerSyncController {
             applyRetirement(retirement)
             return false
         } catch {
-            actionError = "Could not revoke the inbox token."
+            actionError = failure
             return false
         }
     }
@@ -1587,11 +1586,6 @@ extension ServerSyncController {
                 await self.syncSharedLibraries()
             } while self.librarySyncAgain && !Task.isCancelled && self.lifecycle.canRun
         }
-    }
-
-    private func assignRecoveryKey(_ key: SyncRecoveryPresentation?, fromKeyChange: Bool = false) {
-        recoveryKey = key
-        recoveryKeyFromKeyChange = key != nil && fromKeyChange
     }
 
     private func scheduleLibraryRetry(minimumDelay: UInt64 = 0) {

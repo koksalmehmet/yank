@@ -31,13 +31,13 @@ enum LauncherAction: String {
 extension LauncherCommand.Action {
     static let save = Self(id: "save", title: "Save…")
     static let pastePlain = Self(id: PasteTextTransform.plainText.rawValue, title: "Paste as plain text")
-    static let openSource = Self(id: "openSource", title: "Open Source")
+    static let openSource = Self(id: "openSource", title: "Open source")
     static let trashFile = Self(id: "trashFile", title: "Move to Trash")
-    static let enterInput = Self(id: "enterInput", title: "Enter Input")
+    static let enterInput = Self(id: "enterInput", title: "Enter input")
     static let startTimer = Self(id: "startTimer", title: "Start")
     static let cancelTimer = Self(id: "cancelTimer", title: "Cancel")
-    static let allowCalendarAccess = Self(id: "allowCalendarAccess", title: "Allow Access")
-    static let addReminder = Self(id: "addReminder", title: "Add Reminder")
+    static let allowCalendarAccess = Self(id: "allowCalendarAccess", title: "Allow access")
+    static let addReminder = Self(id: "addReminder", title: "Add reminder")
     static let askAI = Self(id: "askAI", title: "Ask")
     static let showAIActions = Self(id: "showAIActions", title: "Actions")
     static let translate = Self(id: "translate", title: "Translate")
@@ -781,7 +781,7 @@ final class LauncherModel {
             if let account = activePushAccount {
                 extraActions += account.phoneTargets(for: clip).map { .sendToPhone($0) }
                 if account.canShare(clip) {
-                    extraActions.append(.shareLink(.oneView))
+                    extraActions.append(.shareLink)
                 }
             }
         } else if case .memorySource = item.content, item.id.provider == HistoryMemory.provider {
@@ -798,7 +798,7 @@ final class LauncherModel {
         var list: [LauncherCommand.Action] = [.paste]
         if clip.canPasteAsText { list += [.pastePlain, .copy, .save] } else { list.append(.copy) }
         if let account = activePushAccount {
-            if account.canShare(clip) { list.append(.shareLink(.oneView)) }
+            if account.canShare(clip) { list.append(.shareLink) }
             list += account.phoneTargets(for: clip).map { .sendToPhone($0) }
         }
         if aiEnabled, allowsAI(clip, using: settings.launcherAI.provider) { list.append(LauncherAIRewrite.fix.action) }
@@ -3470,7 +3470,7 @@ extension LauncherModel {
     private var doRequestRow: LauncherItem? {
         guard let request = doRequest else { return nil }
         let title = canPlanRequests ? "Do: \(request)" : "Turn on AI in Settings › Commands to run requests"
-        let action = LauncherCommand.Action(id: "planRequest", title: canPlanRequests ? "Plan" : "Open Settings")
+        let action = LauncherCommand.Action(id: "planRequest", title: canPlanRequests ? "Plan" : "Open settings")
         let command = LauncherCommand(
             id: Self.doRequestID, title: title, subtitle: nil, keywords: [],
             defaultAction: action, otherActions: []

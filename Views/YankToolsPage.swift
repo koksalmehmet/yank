@@ -165,10 +165,6 @@ struct YankToolsPage: View {
 
     private var list: some View {
         VStack(alignment: .leading, spacing: Space.lg) {
-            if library.tools.isEmpty {
-                Text("Tools run your saved tasks from the launcher.")
-                    .foregroundStyle(.secondary)
-            }
             HStack {
                 Button(YankCommandID.makeTool.command.title) { startBuilder("") }
                 Spacer(minLength: 0)
@@ -285,7 +281,7 @@ struct YankToolsPage: View {
                         ProgressView().controlSize(.small)
                     }
                     Spacer(minLength: 0)
-                    Button("Back to Tools") { mode = .list }
+                    Button("Back to tools") { mode = .list }
                 }
                 if let draft {
                     HStack(spacing: Space.md) {
@@ -519,11 +515,7 @@ struct YankToolsPage: View {
     }
 
     private func shareMenu(_ tool: YankLoadedTool) -> some View {
-        Menu("Share Link") {
-            ForEach(ClipShareChoice.allCases, id: \.self) { choice in
-                Button(choice.title) { share(tool, choice) }
-            }
-        }
+        Button("Share link") { share(tool) }
         .disabled(sharingID == tool.id)
         .accessibilityLabel("Share \(tool.manifest.name)")
     }
@@ -541,7 +533,7 @@ struct YankToolsPage: View {
                 .foregroundStyle(error == nil ? Color.secondary : Color.yankDanger)
                 .lineLimit(2)
             Spacer(minLength: 0)
-            if canRemove { Button("Remove Shortcut", action: remove) }
+            if canRemove { Button("Remove shortcut", action: remove) }
             Button("Cancel", action: cancel)
         }
         .font(.system(size: TypeScale.body))
@@ -556,11 +548,11 @@ struct YankToolsPage: View {
         }
     }
 
-    private func share(_ tool: YankLoadedTool, _ choice: ClipShareChoice) {
+    private func share(_ tool: YankLoadedTool) {
         guard sharingID == nil else { return }
         sharingID = tool.id
         Task {
-            let result = await YankToolShare.share(tool, choice: choice, account: model.launcher.pushAccount)
+            let result = await YankToolShare.share(tool, account: model.launcher.pushAccount)
             sharingID = nil
             library.report(result.message)
         }

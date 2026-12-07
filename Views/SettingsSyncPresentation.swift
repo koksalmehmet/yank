@@ -175,7 +175,6 @@ extension YankSyncSettings {
             if let key = state.recoveryKeyToShow {
                 SyncRecoveryKeySheet(address: displayAddress(controller.serverAddress), key: key.text,
                                      busy: controller.isBusy,
-                                     afterKeyChange: controller.recoveryKeyFromKeyChange,
                                      cancel: { state.deferredRecoveryKeyAccount = key.accountID },
                                      confirm: { Task { await controller.confirmRecoveryKey() } })
             } else if controller.pairingConfirmation != nil || controller.pairingCheck != nil {

@@ -87,11 +87,11 @@ extension YankSyncSettings {
         Section {
             if let list = controller.serverDevices {
                 ForEach(list.devices.sorted(by: Self.listOrder)) { device in
-                    deviceRow(name: device.name, detail: serverDetail(device, controller: controller),
+                    deviceRow(name: device.name, detail: serverDetail(device),
                               isThisMac: device.current, device: device, busy: busy)
                 }
             } else {
-                deviceRow(name: ThisMac.name, detail: thisMacDetail(controller), isThisMac: true, device: nil, busy: busy)
+                deviceRow(name: ThisMac.name, detail: Self.upToDate, isThisMac: true, device: nil, busy: busy)
             }
             ForEach(otherAppleDevices(besides: controller.serverDevices?.devices ?? [])) { appleDeviceRow($0) }
             let sync = YankSyncPresentation.status(controller.status, lastSynced: controller.lastSynced, now: .now)
@@ -158,13 +158,11 @@ extension YankSyncSettings {
         return first.name.localizedStandardCompare(second.name) == .orderedAscending
     }
 
-    private func thisMacDetail(_ controller: ServerSyncController) -> String {
-        controller.status == .syncing ? SyncCopy.syncingHeadline : "Up to date"
-    }
+    /// A device row says only whether the device is reachable; the syncing headline belongs to the status row.
+    private static let upToDate = "Up to date"
 
-    private func serverDetail(_ device: SyncServerDevice, controller: ServerSyncController) -> String {
-        if device.current { return thisMacDetail(controller) }
-        guard device.isUnreachable() else { return "Up to date" }
+    private func serverDetail(_ device: SyncServerDevice) -> String {
+        guard !device.current, device.isUnreachable() else { return Self.upToDate }
         let since = device.lastSeen ?? Date(timeIntervalSince1970: TimeInterval(device.createdAt))
         return "Can’t reach it since \(since.formatted(.dateTime.day().month(.abbreviated)))"
     }
@@ -392,7 +390,7 @@ extension YankSyncSettings {
                                 .lineLimit(1)
                             Spacer(minLength: Space.sm)
                             Button("Revoke", role: .destructive) {
-                                Task { _ = await controller.deleteInboxToken(id: token.id) }
+                                Task { _ = await controller.deleteInboxToken(id: token.id, failure: SyncCopy.revokeFailure(token.name)) }
                             }
                             .buttonStyle(.bordered)
                             .disabled(busy)

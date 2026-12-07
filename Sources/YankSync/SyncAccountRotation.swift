@@ -59,10 +59,7 @@ extension SyncAccountCoordinator {
         let keys = try sync.recoveryKeys(recovery: recovery)
         if try await access.client.listDevices(access.keys).recoveryData?.handle == Wire.base64URL(keys.handle) {
             try await vault.store(recovery, for: slotID(.pendingRecovery, owner: access.account.id))
-            try save {
-                $0.recoveryUnconfirmed = true
-                $0.recoveryChanged = true
-            }
+            try save { $0.recoveryUnconfirmed = true }
         }
         try await vault.delete(for: slot)
     }
@@ -86,10 +83,7 @@ extension SyncAccountCoordinator {
         }
         try await vault.store(recovery, for: slotID(.pendingRecovery, owner: access.account.id))
         try await vault.delete(for: slot)
-        try save {
-            $0.recoveryUnconfirmed = true
-            $0.recoveryChanged = true
-        }
+        try save { $0.recoveryUnconfirmed = true }
         return try SyncRecoveryPresentation(accountID: access.account.id, text: sync.recoveryKey(seed: recovery))
     }
 
