@@ -753,7 +753,8 @@ final class LauncherModel {
     }
 
     private func actions(for item: LauncherItem) -> [LauncherCommand.Action] {
-        guard fill == nil, isItemEnabled(item) else { return [] }
+        guard isItemEnabled(item) else { return [] }
+        if let fill { return [fill.action] }
         switch item.content {
         case .aiSelection: return LauncherAIRewrite.actions
         case .aiQuestion(""): return []
@@ -1488,13 +1489,12 @@ final class LauncherModel {
         }
         if !prompts.isEmpty {
             var updated = library
-            do {
-                for prompt in prompts {
+            for prompt in prompts {
+                do {
                     try updated.saveSnippet(id: prompt.id, name: prompt.title, keyword: nil, text: prompt.body, now: .now)
+                } catch {
+                    Log.app.warning("Could not move one old prompt into Saved.")
                 }
-            } catch {
-                Log.app.warning("Could not move the old prompts into Saved.")
-                return
             }
             guard persistLibrary(updated) else { return }
         }
@@ -1772,7 +1772,7 @@ final class LauncherModel {
             _ = closeActions()
             return
         }
-        guard selectedItem != nil, !selectedActions.isEmpty else { return }
+        guard fill == nil, selectedItem != nil, !selectedActions.isEmpty else { return }
         followsTopHit = false
         actionQuery = ""
         selection.selectAction(at: 0)
@@ -3440,7 +3440,7 @@ extension LauncherModel {
     var canUndoFailedDoPlan: Bool { doPlanUndo?.isEmpty == false }
 
     private var doRequest: String? {
-        guard isToolEnabled(.launcher), textCommandsActive, queryLink == nil,
+        guard isToolEnabled(.launcher), textCommandsActive, queryLink == nil, fill == nil, screenQuestion == nil,
               sourceSelection == nil, !pickingForgetMemoryApp, prefixQuery == nil, !showsTextResult else { return nil }
         return YankActionsPlanner.request(in: query)
     }
@@ -4330,7 +4330,7 @@ extension LauncherModel {
     private var historyQuestionText: String? {
         guard isToolEnabled(.launcher), settings.askYourHistory, textCommandsActive, historySession == nil,
               !pickingForgetMemoryApp, queryLink == nil, sourceSelection == nil, draft == nil,
-              doPlan == nil,
+              doPlan == nil, fill == nil, screenQuestion == nil,
               !showsTextResult, toolResults == nil, prefixQuery == nil, aiQuestion == nil else { return nil }
         return HistoryQuestion.text(in: query, aiEnabled: aiEnabled)
     }
