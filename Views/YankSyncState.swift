@@ -16,6 +16,7 @@ final class YankSyncState {
     var pendingSyncRoute: SyncRoute?
     var syncRouteChanging = false
     var showChangeAccountKey = false
+    var showAddDevice = false
     var deferredRecoveryKeyAccount: Data?
     var headersAddress: SyncServerAddress?
     var showNewToken = false
@@ -82,6 +83,7 @@ final class YankSyncState {
         didClose()
         if !syncRouteChanging { pendingSyncRoute = nil }
         showChangeAccountKey = false
+        showAddDevice = false
         deferredRecoveryKeyAccount = nil
         headersAddress = nil
         showNewToken = false

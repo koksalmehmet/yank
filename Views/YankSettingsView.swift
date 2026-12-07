@@ -38,6 +38,10 @@ struct YankSettingsView: View {
                     if navigation.place == .commands {
                         Button("New command…") { showingCommandBuilder = true }
                     }
+                    if navigation.place == .devices {
+                        Button("Add device") { sync.showAddDevice = true }
+                            .disabled(sync.syncRouteChanging)
+                    }
                 }
                 .padding(.horizontal, Self.paneInset)
                 pane
