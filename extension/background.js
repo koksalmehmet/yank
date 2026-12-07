@@ -1,8 +1,12 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { readPage } from './page-text.js';
-import { base64UrlDecode, base64UrlEncode, newItemId, sealInboxDocument, sealedSize } from './seal.js';
+// Chrome runs this file as a service worker and loads the helpers here. Firefox lists them before this file in
+// manifest.json, so they are already loaded. They are classic scripts that share one scope: readPage and
+// the sealing functions come from page-text.js and seal.js.
+if (typeof importScripts === 'function') {
+  importScripts('seal.js', 'page-text.js');
+}
 
 const api = globalThis.browser ?? globalThis.chrome;
 
@@ -61,12 +65,13 @@ function failureMessage(status, code) {
   return 'Could not save. Try again.';
 }
 
-async function post(key, address, title, pageText) {
+async function post(key, save, address, title, pageText) {
   const payload = {
     v: 1,
     text: address,
     source: SOURCE,
     kind: 'webhook',
+    save,
     receivedAt: Math.floor(Date.now() / 1000),
   };
   if (title.length > 0) {
@@ -127,23 +132,23 @@ async function readTab(tab) {
   return injected.result;
 }
 
-/** What to send for one click: an address, a title and the text that goes with it. */
+/** What to send for one click: whether it is a page or a note, its text or address, a title and the page text. */
 async function itemFor(info, tab) {
   if (info?.menuItemId === MENU_LINK) {
-    return { address: info.linkUrl, title: info.linkText ?? '', text: '' };
+    return { save: 'page', address: info.linkUrl, title: info.linkText ?? '', text: '' };
   }
   if (info?.menuItemId === MENU_SELECTION) {
-    return { address: truncateUtf8(info.selectionText, SELECTION_MAX_BYTES), title: tab.title ?? '', text: '' };
+    return { save: 'note', address: truncateUtf8(info.selectionText, SELECTION_MAX_BYTES), title: tab.title ?? '', text: '' };
   }
   if (!tab || !isWebAddress(tab.url ?? '')) {
     throw new SaveError('Only web pages can be saved.');
   }
   try {
     const page = await readTab(tab);
-    return { address: tab.url, title: page.title || tab.title || '', text: page.text };
+    return { save: 'page', address: tab.url, title: page.title || tab.title || '', text: page.text };
   } catch (err) {
     console.warn('Could not read the page; saving its address only.', err);
-    return { address: tab.url, title: tab.title ?? '', text: '' };
+    return { save: 'page', address: tab.url, title: tab.title ?? '', text: '' };
   }
 }
 
@@ -167,7 +172,7 @@ async function save(info, tab) {
     if (info?.menuItemId === MENU_LINK && !isWebAddress(item.address)) {
       throw new SaveError('Only web links can be saved.');
     }
-    await post(key, item.address, item.title, item.text);
+    await post(key, item.save, item.address, item.title, item.text);
     await showResult(tab.id, 'OK', 'Saved to Yank');
   } catch (err) {
     const message = err instanceof SaveError ? err.message : 'Could not save. Try again.';

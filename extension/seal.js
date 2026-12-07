@@ -9,15 +9,18 @@
 //   web/src/app/crypto/bytes.ts      concatBytes, u16be, u32be, frame
 // The item is sealed as docs/SYNC-PROTOCOL.md section 10 and Appendix C describe a version 1 send key: HPKE base mode
 // with DHKEM(X25519, HKDF-SHA256), HKDF-SHA256 and AES-256-GCM. Keep it in step with those files.
+//
+// This is a classic script, not a module: Firefox loads background scripts in one shared scope, and the options page
+// loads it with a script tag, so its top-level names are shared and must not clash with the other files.
 
-const encoder = new TextEncoder();
+const sealEncoder = new TextEncoder();
 
-const HPKE_PREFIX = encoder.encode('HPKE-v1');
+const HPKE_PREFIX = sealEncoder.encode('HPKE-v1');
 const KEM_ID = 0x0020;
 const KDF_ID = 0x0001;
 const AEAD_ID = 0x0002;
-const KEM_SUITE_ID = concatBytes(encoder.encode('KEM'), u16be(KEM_ID));
-const HPKE_SUITE_ID = concatBytes(encoder.encode('HPKE'), u16be(KEM_ID), u16be(KDF_ID), u16be(AEAD_ID));
+const KEM_SUITE_ID = concatBytes(sealEncoder.encode('KEM'), u16be(KEM_ID));
+const HPKE_SUITE_ID = concatBytes(sealEncoder.encode('HPKE'), u16be(KEM_ID), u16be(KDF_ID), u16be(AEAD_ID));
 const HPKE_MODE_BASE = 0x00;
 const INBOX_LABEL = 'yank-sync/1/inbox';
 const KEY_BYTES = 32;
@@ -54,7 +57,7 @@ function frame(...fields) {
   return concatBytes(...fields.flatMap((field) => [u32be(field.byteLength), field]));
 }
 
-export function hexDecode(text) {
+function hexDecode(text) {
   if (!/^(?:[0-9a-f]{2})*$/.test(text)) {
     throw new Error('Invalid hex string');
   }
@@ -65,11 +68,11 @@ export function hexDecode(text) {
   return out;
 }
 
-export function hexEncode(bytes) {
+function hexEncode(bytes) {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-export function base64UrlEncode(bytes) {
+function base64UrlEncode(bytes) {
   let binary = '';
   const chunk = 0x8000;
   for (let i = 0; i < bytes.byteLength; i += chunk) {
@@ -78,7 +81,7 @@ export function base64UrlEncode(bytes) {
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-export function base64UrlDecode(text) {
+function base64UrlDecode(text) {
   if (!/^[A-Za-z0-9_-]*$/.test(text) || text.length % 4 === 1) {
     throw new Error('Invalid base64url string');
   }
@@ -115,11 +118,11 @@ async function hkdfExpand(prk, info, length) {
 }
 
 function labeledExtract(suiteId, salt, label, ikm) {
-  return hkdfExtract(salt, concatBytes(HPKE_PREFIX, suiteId, encoder.encode(label), ikm));
+  return hkdfExtract(salt, concatBytes(HPKE_PREFIX, suiteId, sealEncoder.encode(label), ikm));
 }
 
 function labeledExpand(suiteId, prk, label, info, length) {
-  return hkdfExpand(prk, concatBytes(u16be(length), HPKE_PREFIX, suiteId, encoder.encode(label), info), length);
+  return hkdfExpand(prk, concatBytes(u16be(length), HPKE_PREFIX, suiteId, sealEncoder.encode(label), info), length);
 }
 
 async function keySchedule(sharedSecret, info) {
@@ -155,12 +158,12 @@ function padJson(jsonBytes) {
 }
 
 /** A fresh random item id: 16 bytes as 32 lowercase hex characters. */
-export function newItemId() {
+function newItemId() {
   return hexEncode(crypto.getRandomValues(new Uint8Array(ID_BYTES)));
 }
 
 /** The size of the sealed item for a document of this many JSON bytes, before the 16-byte tag. */
-export function sealedSize(jsonByteLength) {
+function sealedSize(jsonByteLength) {
   return paddedLength(jsonByteLength);
 }
 
@@ -169,17 +172,17 @@ export function sealedSize(jsonByteLength) {
  * `inboxKey` is the 32-byte X25519 public key; `accountHex` and `itemIdHex` are the 32-character hex ids.
  * Returns the encapsulated key and the ciphertext, both as bytes.
  */
-export async function sealInboxDocument(inboxKey, accountHex, itemIdHex, document) {
+async function sealInboxDocument(inboxKey, accountHex, itemIdHex, document) {
   const sender = await crypto.subtle.generateKey({ name: 'X25519' }, false, ['deriveBits']);
   const enc = new Uint8Array(await crypto.subtle.exportKey('raw', sender.publicKey));
   const recipient = await crypto.subtle.importKey('raw', inboxKey, { name: 'X25519' }, false, []);
   const dh = new Uint8Array(await crypto.subtle.deriveBits({ name: 'X25519', public: recipient }, sender.privateKey, 256));
   const eaePrk = await labeledExtract(KEM_SUITE_ID, new Uint8Array(0), 'eae_prk', dh);
   const sharedSecret = await labeledExpand(KEM_SUITE_ID, eaePrk, 'shared_secret', concatBytes(enc, inboxKey), KEY_BYTES);
-  const info = frame(encoder.encode(INBOX_LABEL), hexDecode(accountHex), hexDecode(itemIdHex));
+  const info = frame(sealEncoder.encode(INBOX_LABEL), hexDecode(accountHex), hexDecode(itemIdHex));
   const { key, baseNonce } = await keySchedule(sharedSecret, info);
   const aesKey = await crypto.subtle.importKey('raw', key, 'AES-GCM', false, ['encrypt']);
-  const padded = padJson(encoder.encode(JSON.stringify(document)));
+  const padded = padJson(sealEncoder.encode(JSON.stringify(document)));
   const ciphertext = new Uint8Array(
     await crypto.subtle.encrypt({ name: 'AES-GCM', iv: baseNonce, tagLength: 128 }, aesKey, padded)
   );

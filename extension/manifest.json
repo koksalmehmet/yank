@@ -8,8 +8,7 @@
   "optional_host_permissions": ["https://*/*", "http://*/*"],
   "background": {
     "service_worker": "background.js",
-    "scripts": ["background.js"],
-    "type": "module"
+    "scripts": ["seal.js", "page-text.js", "background.js"]
   },
   "action": {
     "default_title": "Save to Yank"

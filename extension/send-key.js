@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { base64UrlDecode } from './seal.js';
+// A classic script that uses base64UrlDecode from seal.js, which the page loads first.
 
 const SEND_KEY_PREFIX = 'yank-send-key-1:';
 const SWITCH_NAME = 'Save from the browser';
@@ -10,13 +10,13 @@ const TOKEN_BYTES = 32;
 const INBOX_KEY_BYTES = 32;
 
 /** What the person pasted is not a send key for this extension; the message is meant to be shown as it is. */
-export class SendKeyError extends Error {}
+class SendKeyError extends Error {}
 
 /**
  * Reads a version 1 send key. Returns only what sending needs: the server, the account, the inbox token and the
  * inbox public key. The key's own name and kind are checked and not kept.
  */
-export function parseSendKey(text) {
+function parseSendKey(text) {
   const trimmed = text.trim();
   if (!trimmed.startsWith(SEND_KEY_PREFIX)) {
     throw new SendKeyError('This is not a send key. Copy it from Save from the browser in Devices.');

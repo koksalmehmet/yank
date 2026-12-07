@@ -6,7 +6,7 @@
  * anything outside its own body. The text is the page's headings, paragraphs, list items, quotes and code, one block
  * to a paragraph, without menus, scripts, forms and hidden parts, cut to `maxBytes` of UTF-8 at a block boundary.
  */
-export function readPage(maxBytes) {
+function readPage(maxBytes) {
   const blockSelector = 'h1,h2,h3,h4,h5,h6,p,li,blockquote,pre,figcaption';
   const skipSelector = 'script,style,noscript,nav,header,footer,aside,form,iframe,svg,canvas,template,[hidden],[aria-hidden="true"]';
   const root = document.querySelector('article') ?? document.querySelector('main,[role="main"]') ?? document.body;
