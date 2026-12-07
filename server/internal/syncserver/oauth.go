@@ -249,14 +249,8 @@ func (s *Server) oauthChallenge(w http.ResponseWriter, r *http.Request) {
 	holds := false
 	if a := s.store.get(accountID); a != nil {
 		a.mu.Lock()
-		moved := !a.state.MovedAt.IsZero()
-		successor := a.state.Successor
 		holds = a.liveGrantForThumb(proof.thumb, s.now())
 		a.mu.Unlock()
-		if moved {
-			respond(w, http.StatusGone, movedResponse{Error: "moved", Successor: successor})
-			return
-		}
 	}
 	if !s.allowAuthorityOIDC(w, r, accountID, proof.thumb, holds) {
 		return
@@ -278,17 +272,8 @@ func (s *Server) oauthChallenge(w http.ResponseWriter, r *http.Request) {
 	now := s.now()
 	scalar := append([]byte(nil), priv.Bytes()...)
 	dummy := true
-	if a := s.store.get(accountID); a != nil {
-		a.mu.Lock()
-		if !a.state.MovedAt.IsZero() {
-			successor := a.state.Successor
-			a.mu.Unlock()
-			clear(scalar)
-			respond(w, http.StatusGone, movedResponse{Error: "moved", Successor: successor})
-			return
-		}
+	if s.store.get(accountID) != nil {
 		dummy = false
-		a.mu.Unlock()
 	}
 	item := authorityChallenge{account: accountID, scalar: scalar, dummy: dummy, expires: now.Add(authorityChallengeTTL)}
 	if !s.challenges.put(challengeID, item, now) {
@@ -440,31 +425,12 @@ func (s *Server) authorityToken(w http.ResponseWriter, r *http.Request, fields m
 		return
 	}
 	account.mu.Lock()
-	moved := !account.state.MovedAt.IsZero()
-	successor := account.state.Successor
 	holds := account.liveGrantForThumb(proof.thumb, s.now())
 	account.mu.Unlock()
-	if moved {
-		s.challenges.consume(fields["challenge_id"], s.now())
-		respond(w, http.StatusGone, movedResponse{Error: "moved", Successor: successor})
-		return
-	}
 	if !s.allowAuthorityOIDC(w, r, account.id, proof.thumb, holds) {
 		return
 	}
 	account.mu.Lock()
-	if !account.state.MovedAt.IsZero() {
-		successor = account.state.Successor
-		account.mu.Unlock()
-		s.challenges.consume(fields["challenge_id"], s.now())
-		respond(w, http.StatusGone, movedResponse{Error: "moved", Successor: successor})
-		return
-	}
-	if s.now().Before(account.state.FrozenUntil) {
-		account.mu.Unlock()
-		fail(w, http.StatusLocked, "frozen")
-		return
-	}
 	if recoverySignIn && !account.deviceApproved(proof.thumb) {
 		if err := account.approveLocked(proof.thumb, approval{Name: fields["name"], Kind: fields["kind"]}, s.now()); err != nil {
 			account.mu.Unlock()
@@ -552,12 +518,6 @@ func (s *Server) refreshToken(w http.ResponseWriter, r *http.Request, fields map
 		fail(w, http.StatusForbidden, "forbidden")
 		return
 	}
-	if entry.ended || !account.state.MovedAt.IsZero() {
-		successor := account.state.Successor
-		account.mu.Unlock()
-		respond(w, http.StatusGone, movedResponse{Error: "moved", Successor: successor})
-		return
-	}
 	if err := account.check(now, false); err != nil {
 		account.mu.Unlock()
 		storeError(w, err)
@@ -583,12 +543,6 @@ func (s *Server) refreshToken(w http.ResponseWriter, r *http.Request, fields map
 	if entry.kind != requestKind(r) {
 		account.mu.Unlock()
 		fail(w, http.StatusForbidden, "forbidden")
-		return
-	}
-	if entry.ended || !account.state.MovedAt.IsZero() {
-		successor := account.state.Successor
-		account.mu.Unlock()
-		respond(w, http.StatusGone, movedResponse{Error: "moved", Successor: successor})
 		return
 	}
 	if err := account.check(s.now(), false); err != nil {

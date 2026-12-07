@@ -74,7 +74,7 @@ extension SyncAccountCoordinator {
         guard let active = journal.active, journal.joining == nil else { return nil }
         do {
             let state = try state(for: active.id)
-            guard await state.retirement == nil, await state.pendingKeyChange == nil else { return nil }
+            guard await state.retirement == nil else { return nil }
             let access = try await access(to: active)
             let now = clock()
             let message: SyncPushClip

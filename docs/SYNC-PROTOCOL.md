@@ -96,9 +96,7 @@ authenticates a rotation.
 | The server replays an older copy of a record | **Harmless** to a device that holds the newer state: merging is per field by change time, and an old copy changes nothing. Deleted items stay deleted because the deletion is kept for good. |
 | The server shows an old state to a newly paired device, withholds new records, or skips some | **Accepted.** A device cannot know about what it was never shown. |
 | A removed device reads or changes anything after its removal | **Stopped** once the account key has been changed (section 5): the removed device has no key for the new account. |
-| A device that was not yet paired again keeps using the old account | **Accepted.** An honest server tells it the account moved, and from then on it writes nothing under the old key. A hostile server can hide the move; until that device is paired again, what it writes can be read by the removed device. |
 | A removed device reads data that existed before its removal | **Accepted.** It held the old key, and with it the key of every file that existed then, whether or not it had downloaded the file. Captured copies and backups of the old account stay readable to it for good. |
-| A removed device wins the key-change race and keeps a library or a passkey on the successor | **Stopped.** The move removes the old account from every library, deletes its passkeys, and copies neither onto the successor (section 5). The successor joins a library only with a fresh invite. |
 | The server, or a current member together with the server, plants or swaps the first pin of a library member's inbox key | **Stopped.** The pin tag is a MAC under a fresh invite secret. Forging it needs that secret, which only the owner and the holder of that invite ever have (section 14). |
 | The server hands a member a library key of its own choosing | **Stopped.** The new key is sealed with HPKE in sender-authenticated mode from the owner's inbox key. The member adopts it only when that box, and an activation for the same rotation, open under the owner key it pinned from the invite (section 14). |
 | The server shows an owner device an older genuine roster, and that device re-admits a member another owner device removed | **Accepted.** Nothing here is a freshness source the server cannot roll back. Section 15 keeps this open. |
@@ -752,8 +750,7 @@ GET, and a GET does not delete it, so a preview that only fetches the link canno
 The ciphertext of a one-view share comes only from `POST /v1/shares/{id}/open`, which deletes the
 share in that same step, before the response. If that response is lost, the view is still used up.
 Opening a share that is not one-view returns the ciphertext and leaves the share in place. An
-expired share, and one already opened, is gone and answers 404. A public share answers 404 when
-the account has moved, never 410. The owner lists shares with `GET /v1/shares` and removes one
+expired share, and one already opened, is gone and answers 404. The owner lists shares with `GET /v1/shares` and removes one
 with `DELETE /v1/shares/{id}`.
 
 Public responses send `Cache-Control: no-store` and `Referrer-Policy: no-referrer`, including
@@ -796,9 +793,7 @@ after it has ended any grant the same account and key thumbprint already had, so
 itself is not what pushes the account over the limit.
 
 One account and one key thumbprint have at most one grant. Issuing a grant for a thumbprint that
-already has one on that account ends the earlier grant, and its tokens, first. A device keeps its
-grant on the old account while it builds a successor: the successor is another account, so both
-grants stand. A browser reuses its one device key and its stored refresh token (section 4). A tab
+already has one on that account ends the earlier grant, and its tokens, first. A browser reuses its one device key and its stored refresh token (section 4). A tab
 that finds that grant uses it, so a reload does not sign in again. Issuing a grant when none is
 stored still replaces any grant that same account and key already had.
 
@@ -830,17 +825,8 @@ choose not to: a native app whose refresh and authority sign-in both answer `inv
 to be paired again, and a browser whose refresh answers `invalid_grant` discards the seed it holds
 in memory and signs out in every tab, so a revoked browser needs a passkey or a pairing code to
 come back. A client that signs out or disconnects revokes its own grant first, and still forgets
-its tokens when that request fails. When an
-account moves, every grant on it ends. The server keeps the hashes of those tokens until it
-deletes the account. After the origin check and DPoP verification, a request that presents a token
-from an ended grant on the moved account, refresh included, answers 410 `moved` with
-`{"error":"moved","successor":"<account id>"}` before any expiry or OIDC check. A proof that does
-not verify is rejected and does not reveal the move. An authority challenge or token for a moved
-account answers 410 `moved` with the successor too. An unknown account still follows the dummy-key
-rule and does not answer 410. A revoked or unknown access token, and an expired access token that
-is not such a moved grant, answers 401. A revoked or unknown refresh token answers 400
-`invalid_grant`. A device that asked to move to its own successor treats 410 naming that successor
-as success. Revoking a grant in the ordinary way deletes its hashes, and a later use of an access
+its tokens when that request fails. A revoked or unknown access token answers 401. A revoked or unknown refresh token answers 400
+`invalid_grant`. Revoking a grant in the ordinary way deletes its hashes, and a later use of an access
 token from it answers 401. A later use of its refresh token answers 400 `invalid_grant`.
 
 When optional OIDC is enabled, every request that uses a browser grant, and every browser
@@ -931,8 +917,7 @@ Both answers are JSON
 `{"access_token","token_type":"DPoP","expires_in":600,"refresh_token"?,"grant_id"}`.
 `refresh_token` is present only when a grant is issued. A wrong authority proof, a refresh token
 that is unknown, expired or revoked, or a challenge that is unknown, expired or already used,
-answers 400 `invalid_grant`. A refresh token from an ended grant on a moved account answers 410
-`moved` with `{"error":"moved","successor":"<account id>"}` once its DPoP proof verifies. A DPoP
+answers 400 `invalid_grant`. A DPoP
 proof these routes reject answers 400 `invalid_dpop_proof`. A resource request whose access token
 is rejected answers 401 `unauthorized` and sends
 `WWW-Authenticate: DPoP error="invalid_token", algs="ES256"`. A resource request whose DPoP proof
@@ -1345,11 +1330,12 @@ link is the invitee. Redeeming it with another of one's own accounts is that per
   the life of that membership, in order, and serves them at `GET /v1/libraries/{id}/history`.
   A box and an activation both carry `parentR`. A member that has been away walks the chain
   from its last `R`. The server does not drop entries the member has not yet accepted.
-- **Closure.** A library can be closed on a server that recorded an account move in an earlier draft. A closed library is read-only:
+- **Closure.** A closed library is read-only, and no request of this draft closes one (an earlier draft closed the libraries of an
+  account that moved away):
   invites, rotations, activations, snippet writes and an owner delete answer 409 `library-closed`.
   A non-owner member may leave a closed library, and that leave answers 204 without setting
   `rekeyRequired`. Members may still `GET` changes, snippets and history for 30 days, after which the server
-  deletes it. No request of this draft closes a library. The owner may delete a library that is not closed with
+  deletes it. The owner may delete a library that is not closed with
   `DELETE /v1/libraries/{id}`.
 - **Waking clients.** `GET /v1/changes` includes a `libraries` revision number for the caller's
   account that advances whenever any library the caller belongs to changes (snippet write, member
@@ -1395,7 +1381,7 @@ An error is a JSON object `{"error": "<code>"}` with a matching status.
 | 400 `invalid_grant` | the authority proof, refresh token or challenge is unknown, wrong, expired, revoked or already used. An unknown account answers the same, after the dummy-key computation |
 | 400 `invalid_dpop_proof` | the DPoP proof on a challenge, token, account-creation or passkey-login request is missing or not valid |
 | 400 `use_dpop_nonce` | that request has no fresh server nonce; the answer carries `DPoP-Nonce` |
-| 401 `unauthorized` | a revoked, unknown or expired access token, or a wrong inbox token (these are not told apart). A moved account's ended grant answers 410 before this. A DPoP resource rejection of the access token also sends `WWW-Authenticate: DPoP error="invalid_token", algs="ES256"` |
+| 401 `unauthorized` | a revoked, unknown or expired access token, or a wrong inbox token (these are not told apart). A DPoP resource rejection of the access token also sends `WWW-Authenticate: DPoP error="invalid_token", algs="ES256"` |
 | 401 `invalid_dpop_proof` | the DPoP proof on a resource request is missing or not valid. The answer sends `WWW-Authenticate: DPoP error="invalid_dpop_proof", algs="ES256"` |
 | 403 `device-not-approved` | the account is gated and no device approved this device's DPoP key |
 | 409 `epoch-mismatch` | `POST /v1/account/rotate` does not name the account's next epoch |
@@ -1409,7 +1395,6 @@ An error is a JSON object `{"error": "<code>"}` with a matching status.
 | 409 `rekey-required` | a library snippet write or new invite while the library waits for its owner to rotate the key, or an accept whose invite row still exists |
 | 409 `library-closed` | a write, invite, rotation, activation or owner delete on a closed library, or an accept whose invite row still exists. A member leaving a closed library answers 204 and does not set `rekeyRequired` |
 | 409 `rotation` | a library rotation whose parent already has a committed rotation with a different id |
-| 410 `moved` | the account was marked as moved. After the origin check and DPoP verification, this comes before expiry or OIDC. The body is `{"error":"moved","successor":"<account id>"}`. A public share answers 404 instead |
 | 412 `conflict` | the record is not at the position the write named; the answer carries the current record |
 | 413 `too-large` | over a size limit from `/v1/info`, or an inbox item that will not fit |
 | 429 `slow-down` | rate limit, or a full inbox, token list, grant list or share list; `Retry-After` says how long |
@@ -1427,8 +1412,7 @@ the nonce limit carries `Retry-After` and no `DPoP-Nonce`; every other answer ca
   a 32-byte X25519 public key, both unpadded base64url. `expiresAt` is seconds since 1970, 60
   seconds ahead. For an unknown account the challenge and the token request do the same work as
   for a known one, using a fixed dummy authority public key. The token request then answers 400
-  `invalid_grant`. A moved account is not unknown: the challenge and the token answer 410 `moved`
-  with `{"error":"moved","successor":"<account id>"}`.
+  `invalid_grant`.
 - `POST /v1/oauth/token` with `grant_type` `urn:yank:params:oauth:grant-type:authority`,
   `challenge_id`, `proof` (32 bytes, unpadded base64url), `name` and `kind` (`app` or `browser`).
   Answers 200 `{"access_token","token_type":"DPoP","expires_in":600,"refresh_token","grant_id"}`.
@@ -1439,9 +1423,7 @@ the nonce limit carries `Retry-After` and no `DPoP-Nonce`; every other answer ca
 - `POST /v1/oauth/token` with `grant_type` `refresh_token` and `refresh_token`. The DPoP
   thumbprint must be the one bound to that refresh token. Answers 200 with the same fields and no
   `refresh_token`. A revoked or unknown refresh token answers 400
-  `invalid_grant`. A refresh token from an ended grant on a moved account answers 410 `moved`
-  with `{"error":"moved","successor":"<account id>"}` once the DPoP proof verifies, and before
-  expiry or an OIDC check. The refresh grant is exempt from the OIDC gate.
+  `invalid_grant`. The refresh grant is exempt from the OIDC gate.
 
 **Accounts.**
 - `POST /v1/accounts` is form-encoded, with a DPoP proof and a server nonce. Fields are `account`
@@ -1453,8 +1435,6 @@ the nonce limit carries `Retry-After` and no `DPoP-Nonce`; every other answer ca
   with the authority grant. A different authority public key, or an id already in use, answers
   409. A key the server cannot use answers 400. A request with `Origin` answers 401. Sending neither the enrolment token
   nor a valid invite answers 403 `forbidden`; sending an `Authorization` header as well answers 400 `bad-request`.
-  An account whose `movedAt` was recorded by a server of an earlier draft keeps answering 410 `moved` with its
-  successor; no request of this draft starts such a move.
 
 **Records.** Every request under this heading takes an access token of scope `session` or `account`.
 - `PUT /v1/records/{collection}/{id}` with the ciphertext as the body and the write salt in
@@ -2119,7 +2099,7 @@ with 32 random bytes of `salt`, `key` and `nonce` taken from `okm` as for a reco
 device id, and a JSON object `{"id", "clip", "text", "expires"}`: a random 16-byte message id in
 unpadded base64url, the clip's 16-byte id likewise, the start of its text and the expiry in
 seconds since 1970. A payload is at most 2048 bytes before it is written as base64url; the text
-is cut between characters to fit. A phone that knows its account has moved shows no text from a
+is cut between characters to fit. A phone that knows its account is gone shows no text from a
 payload.
 
 **An inbox item.** Two seals. Both are HPKE base mode, one message, no pre-shared key, and `aad`

@@ -11,7 +11,7 @@ public struct SyncInviteLink: Equatable, Sendable {
     private static let supportedVersion = 1
 
     public let address: SyncServerAddress
-    /// Pass to `SyncAccountEnrollment.token` or `SyncAccountCoordinator.setUp(enrollmentToken:)`.
+    /// Pass to `SyncAccountCoordinator.setUp(enrollmentToken:)`.
     public let token: String
     /// The address of the web client for this server, when the owner set one.
     public let webClientAddress: String?

@@ -79,7 +79,7 @@ func (s *Server) finishCreate(w http.ResponseWriter, thumb [32]byte, id string, 
 		s.idempotentCreate(w, existing, authority)
 		return
 	}
-	created, err := s.store.create(id, authority, "", s.now())
+	created, err := s.store.create(id, authority, s.now())
 	if errors.Is(err, errExists) {
 		if existing := s.store.get(id); existing != nil {
 			s.idempotentCreate(w, existing, authority)

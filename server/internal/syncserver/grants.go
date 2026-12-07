@@ -34,7 +34,6 @@ var (
 	errInvalidGrant = errors.New("invalid stored grant")
 	errGrantRevoked = errors.New("grant revoked")
 	errForbidden    = errors.New("forbidden")
-	errNotReady     = errors.New("successor not ready")
 )
 
 type grantLoc struct {
@@ -58,7 +57,6 @@ type grantEntry struct {
 	thumb     [32]byte
 	passkeyID string
 	refresh   [32]byte
-	ended     bool
 	access    []accessEntry
 }
 
@@ -78,7 +76,6 @@ type storedGrant struct {
 	Thumb     [32]byte       `json:"thumb"`
 	PasskeyID string         `json:"passkeyId,omitempty"`
 	Refresh   [32]byte       `json:"refresh"`
-	Ended     bool           `json:"ended,omitempty"`
 	Access    []storedAccess `json:"access,omitempty"`
 }
 
@@ -193,7 +190,7 @@ func grantFromStored(id string, stored storedGrant) (grantEntry, error) {
 	return grantEntry{
 		id: id, name: stored.Name, kind: stored.Kind, scope: stored.Scope,
 		created: stored.Created, lastUsed: stored.LastUsed, thumb: stored.Thumb,
-		passkeyID: stored.PasskeyID, refresh: stored.Refresh, ended: stored.Ended, access: access,
+		passkeyID: stored.PasskeyID, refresh: stored.Refresh, access: access,
 	}, nil
 }
 
@@ -205,7 +202,7 @@ func storedFromGrant(entry grantEntry) storedGrant {
 	return storedGrant{
 		Version: accountStorageVersion, Name: entry.name, Kind: entry.kind, Scope: entry.scope,
 		Created: entry.created, LastUsed: entry.lastUsed, Thumb: entry.thumb, PasskeyID: entry.passkeyID,
-		Refresh: entry.refresh, Ended: entry.ended, Access: access,
+		Refresh: entry.refresh, Access: access,
 	}
 }
 
@@ -243,7 +240,7 @@ func (a *account) grantByThumb(thumb [32]byte) (grantEntry, bool) {
 }
 
 func (g grantEntry) refreshLive(now time.Time) bool {
-	return !g.ended && now.Before(g.lastUsed.Add(refreshLifetime))
+	return now.Before(g.lastUsed.Add(refreshLifetime))
 }
 
 func (a *account) liveGrantForThumb(thumb [32]byte, now time.Time) bool {
@@ -326,7 +323,7 @@ func (s *diskStore) unbindGrant(accountID string, entry grantEntry) {
 	}
 }
 
-func (a *account) deleteGrantLocked(store *diskStore, id string, clearFreeze bool, now time.Time) error {
+func (a *account) deleteGrantLocked(store *diskStore, id string) error {
 	index, ok := slices.BinarySearchFunc(a.grants, grantEntry{id: id}, compareGrant)
 	if !ok {
 		return nil
@@ -347,36 +344,11 @@ func (a *account) deleteGrantLocked(store *diskStore, id string, clearFreeze boo
 		clear(entry.access[i].hash[:])
 	}
 	a.grants = slices.Delete(a.grants, index, index+1)
-	if clearFreeze {
-		if err := a.clearFreezeHeld(entry.thumb, now); err != nil {
-			a.notify()
-			return err
-		}
-	}
 	a.notify()
 	return nil
 }
 
-func (a *account) clearFreezeHeld(thumb [32]byte, now time.Time) error {
-	if !now.Before(a.state.FrozenUntil) || len(a.state.FreezeThumb) != 32 ||
-		subtle.ConstantTimeCompare(a.state.FreezeThumb, thumb[:]) != 1 {
-		return nil
-	}
-	state := a.state
-	state.FrozenUntil = time.Time{}
-	state.FreezeStart = time.Time{}
-	state.FreezeThumb = nil
-	state.FreezeSuccessors = nil
-	return a.saveState(state)
-}
-
 func (a *account) issueGrantLocked(store *diskStore, name, kind, scope, passkeyID string, thumb [32]byte, now time.Time, keepPasskey bool) (tokenResponse, error) {
-	if !a.state.MovedAt.IsZero() {
-		return tokenResponse{}, movedError{a.state.Successor}
-	}
-	if now.Before(a.state.FrozenUntil) {
-		return tokenResponse{}, errFrozen
-	}
 	if a.liveGrantCount(now, thumb) >= maxGrants {
 		return tokenResponse{}, errFull
 	}
@@ -384,7 +356,7 @@ func (a *account) issueGrantLocked(store *diskStore, name, kind, scope, passkeyI
 		if keepPasskey && passkeyID == "" {
 			passkeyID = old.passkeyID
 		}
-		if err := a.deleteGrantLocked(store, old.id, false, now); err != nil {
+		if err := a.deleteGrantLocked(store, old.id); err != nil {
 			return tokenResponse{}, err
 		}
 	}
@@ -482,11 +454,8 @@ func (a *account) issueAccessLocked(store *diskStore, entry grantEntry, now time
 }
 
 func (a *account) touchGrantLocked(id string, now time.Time) error {
-	if !a.state.MovedAt.IsZero() {
-		return movedError{a.state.Successor}
-	}
 	entry, ok := a.grantByID(id)
-	if !ok || entry.ended {
+	if !ok {
 		return errGrantRevoked
 	}
 	if elapsed := now.Sub(entry.lastUsed); elapsed >= 0 && elapsed < lastSeenInterval {
@@ -498,20 +467,6 @@ func (a *account) touchGrantLocked(id string, now time.Time) error {
 		a.notify()
 		return err
 	}
-	return nil
-}
-
-func (a *account) endGrantsLocked() error {
-	for _, entry := range a.grants {
-		if entry.ended {
-			continue
-		}
-		entry.ended = true
-		if err := a.saveGrant(entry); err != nil {
-			return err
-		}
-	}
-	a.notify()
 	return nil
 }
 
@@ -530,7 +485,7 @@ func (a *account) revokePasskeyGrantsLocked(store *diskStore, passkeyID string, 
 		if !ok || entry.passkeyID != passkeyID {
 			continue
 		}
-		if err := a.deleteGrantLocked(store, entry.id, true, now); err != nil {
+		if err := a.deleteGrantLocked(store, entry.id); err != nil {
 			return thumbs, err
 		}
 	}
@@ -538,31 +493,22 @@ func (a *account) revokePasskeyGrantsLocked(store *diskStore, passkeyID string, 
 }
 
 func (a *account) pruneOrphanPasskeyGrants(store *diskStore) error {
-	if !a.state.MovedAt.IsZero() {
-		return nil
-	}
 	var err error
 	for _, entry := range append([]grantEntry(nil), a.grants...) {
-		if entry.ended || entry.passkeyID == "" {
+		if entry.passkeyID == "" {
 			continue
 		}
 		if _, _, exists := a.passkeyByID(entry.passkeyID); exists {
 			continue
 		}
-		err = errors.Join(err, a.deleteGrantLocked(store, entry.id, true, time.Time{}))
+		err = errors.Join(err, a.deleteGrantLocked(store, entry.id))
 	}
 	return err
 }
 
 func (a *account) expireGrants(store *diskStore, now time.Time) error {
-	if !a.state.MovedAt.IsZero() {
-		return nil
-	}
 	var errs error
 	for _, entry := range append([]grantEntry(nil), a.grants...) {
-		if entry.ended {
-			continue
-		}
 		if now.Before(entry.lastUsed.Add(refreshLifetime)) {
 			kept, dropped := pruneAccess(entry.access, now)
 			if len(dropped) == 0 {
@@ -579,7 +525,7 @@ func (a *account) expireGrants(store *diskStore, now time.Time) error {
 			}
 			continue
 		}
-		errs = errors.Join(errs, a.deleteGrantLocked(store, entry.id, true, now))
+		errs = errors.Join(errs, a.deleteGrantLocked(store, entry.id))
 	}
 	return errs
 }
@@ -620,10 +566,8 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request, class accessC
 	live, present := accessFound(entry, sum, now)
 	kind := entry.kind
 	thumb := entry.thumb
-	successor := account.state.Successor
-	moved := !account.state.MovedAt.IsZero() || (exists && entry.ended)
 	var checkErr error
-	if exists && present && !moved {
+	if exists && present {
 		checkErr = account.check(now, false)
 	}
 	account.mu.Unlock()
@@ -637,10 +581,6 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request, class accessC
 	}
 	if kind != requestKind(r) {
 		fail(w, http.StatusForbidden, "forbidden")
-		return caller{}, false
-	}
-	if moved {
-		respond(w, http.StatusGone, movedResponse{Error: "moved", Successor: successor})
 		return caller{}, false
 	}
 	if !live {
@@ -736,7 +676,7 @@ func (s *Server) deleteGrant(w http.ResponseWriter, r *http.Request, c caller, i
 		fail(w, http.StatusForbidden, "forbidden")
 		return
 	}
-	if err := a.deleteGrantLocked(s.store, id, true, now); err != nil {
+	if err := a.deleteGrantLocked(s.store, id); err != nil {
 		storeError(w, err)
 		return
 	}

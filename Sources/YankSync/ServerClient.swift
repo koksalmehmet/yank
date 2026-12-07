@@ -224,11 +224,6 @@ public enum SyncHTTPError: Error, Equatable, Sendable, CustomStringConvertible, 
     public var debugDescription: String { description }
 }
 
-public enum SyncAccountEnrollment: Sendable {
-    case token(String)
-    case predecessor(AccountKeys)
-}
-
 public enum SyncPairingKind: String, Encodable, Sendable { case request, response }
 
 public enum SyncPushRequest: Sendable {
@@ -313,7 +308,7 @@ public struct SyncServerClient: Sendable {
         return info
     }
 
-    public func createAccount(_ account: AccountKeys, name: String, enrollment: SyncAccountEnrollment) async throws(SyncHTTPError) {
+    public func createAccount(_ account: AccountKeys, name: String, enrollmentToken: String) async throws(SyncHTTPError) {
         guard validDeviceName(name), account.accountID.count == Wire.idSize, account.authorityKey.count == Wire.keySize
         else { throw .invalidRequest }
         let publicKey: Data
@@ -325,30 +320,18 @@ public struct SyncServerClient: Sendable {
             ("authority_key", Wire.base64URL(publicKey)),
             ("name", name)
         ])
-        let authenticated: AccountKeys?
-        var headers = ["Content-Type": SyncForm.contentType]
-        switch enrollment {
-        case .token(let token):
-            guard !token.isEmpty, token.utf8.allSatisfy({ (33...126).contains($0) }) else { throw .invalidRequest }
-            headers["Yank-Enrol"] = token
-            authenticated = nil
-        case .predecessor(let predecessor):
-            authenticated = predecessor
+        guard !enrollmentToken.isEmpty, enrollmentToken.utf8.allSatisfy({ (33...126).contains($0) }) else {
+            throw .invalidRequest
         }
+        let headers = ["Content-Type": SyncForm.contentType, "Yank-Enrol": enrollmentToken]
         let response = try await response(for: Call(method: "POST", path: "/v1/accounts", headers: headers, body: body,
-                                                    account: authenticated, nonceRoute: true))
+                                                    account: nil, nonceRoute: true))
         try SyncHTTPStatus.reject(response, expecting: [200, 201])
         if response.status == 201 {
             _ = try await session.storeIssued(body: response.body, accountID: account.accountID, name: name, refresh: nil)
             return
         }
         _ = try await session.establish(account: account, name: name, transport: transport)
-    }
-
-    public func freeze(_ account: AccountKeys, successor: Data) async throws(SyncHTTPError) {
-        guard successor.count == Wire.idSize, successor != account.accountID else { throw .invalidRequest }
-        _ = try await send("POST", "/v1/accounts/freeze", account: account,
-                           body: encode(SuccessorBody(successor: Wire.hex(successor))), expecting: [204])
     }
 
     public func changes(_ account: AccountKeys, after: UInt64, limit: Int? = nil,
@@ -507,7 +490,6 @@ private extension SyncServerClient {
     struct InboxTokenCreate: Encodable { let name: String; let kind: String }
     struct ShareBody: Encodable { let id: String; let ciphertext: String; let expiresAt: UInt64; let oneView: Bool }
     struct CreatedID: Decodable { let id: String }
-    struct SuccessorBody: Encodable { let successor: String }
     struct PairingPost: Encodable { let id: String; let message: String }
     struct PairingFetch: Encodable { let id: String; let kind: SyncPairingKind }
     struct Messages: Decodable { let messages: [String] }

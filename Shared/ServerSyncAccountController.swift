@@ -2424,8 +2424,6 @@ extension ServerSyncController {
             "This is the device you are using. Remove it from another device."
         case .http(.deviceNotApproved):
             "This device is not approved yet. Approve it from a device that is already signed in."
-        case .keyChainFull:
-            "This account’s key has changed as many times as it can. Devices can’t be removed any more."
         case .recoverySetupNeeded:
             "Yank couldn’t make your recovery key. Try again."
         case .http(.network), .http(.unreachable):

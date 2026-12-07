@@ -39,7 +39,9 @@ extension SyncAccountCoordinator {
         guard try await serverRotatesKeys(access.client) else { throw .keyRotationUnsupported }
         do {
             if let refreshed = try await maintainKeys(access) { access = refreshed }
-            guard try await access.client.listDevices(access.keys).epoch == access.keys.epoch else {
+            let registered = try await registerWrapKey(access)
+            guard try await ownMacMatches(access.keys, list: registered.list, pair: registered.pair,
+                                          client: access.client) else {
                 throw SyncAccountError.http(.epochMismatch)
             }
             return try await uploadNewRecoveryKey(access)
@@ -160,45 +162,73 @@ extension SyncAccountCoordinator {
         } catch { throw .wrap(error) }
     }
 
-    /// Takes the wrap of the newest key chain that another device made for this one, however many rotations this
-    /// device missed. False when none waits.
+    /// What a wrap holds, compared with the chain this device keeps.
+    private enum OpenedWrap {
+        /// The wrap ends with this device's newest key: it has this chain already.
+        case current
+        /// A chain that continues this device's own, from a sender that this device's newest data key vouches for.
+        case chain(Data)
+        /// The wrap does not hold this device's newest key. The chain slid past it while this device was offline.
+        case lost
+    }
+
+    /// Takes the wrap of the newest key chain that another device made for this one, if this device missed no more
+    /// than 14 rotations. False when none waits or this device has the chain already. A device whose newest key
+    /// the chain has dropped can no longer be vouched for: it is retired and must pair again.
     private func collectWrap(_ access: SyncAccountAccess) async throws -> Bool {
         guard let wrap = try await access.client.fetchWrap(access.keys) else { return false }
-        guard wrap.epoch > access.keys.epoch else {
-            try await access.client.acknowledgeWrap(access.keys)
-            return false
-        }
         let pair = try await wrapKeyPair(access.client)
-        let chain: Data
+        let opened: OpenedWrap
         do {
-            chain = try openSentWrap(wrap, access: access, pair: pair)
-            try await checkOwnMac(chain: chain, access: access, pair: pair)
+            opened = try openSentWrap(wrap, access: access, pair: pair)
+            if case .chain(let received) = opened { try await checkOwnMac(chain: received, access: access, pair: pair) }
         } catch let error as SyncError {
             try await access.client.acknowledgeWrap(access.keys)
             throw SyncAccountError.crypto(error)
         }
-        try await vault.store(chain, for: access.account.id)
-        try await access.client.acknowledgeWrap(access.keys)
-        return true
+        switch opened {
+        case .current:
+            try await access.client.acknowledgeWrap(access.keys)
+            return false
+        case .chain(let received):
+            try await vault.store(received, for: access.account.id)
+            try await access.client.acknowledgeWrap(access.keys)
+            return true
+        case .lost:
+            try await access.client.acknowledgeWrap(access.keys)
+            do { try await access.state.markRetired(.unknown) }
+            catch { throw SyncAccountError.state(error) }
+            throw SyncAccountError.needsPairingAgain(.unknown)
+        }
     }
 
-    /// Opens a wrap after checking that the sender is a device of this account, by the mac that this device's own
-    /// newest data key makes over its entry, and that the chain it holds is the start of the one received.
+    /// Opens a wrap, then finds where this device's newest key stands in the chain it holds. The sender must be a
+    /// device of this account: the mac that this device's own newest data key makes over its entry is the one the
+    /// sender sent for that position. The device does not store the epoch, so the wrap's epoch is only checked
+    /// against the chain length it implies.
     private func openSentWrap(_ wrap: SyncSelfWrap, access: SyncAccountAccess, pair: DeviceWrapKeys) throws(SyncError)
-        -> Data {
-        guard wrap.sender.macs.count == wrap.epoch, access.keys.epoch < wrap.epoch,
+        -> OpenedWrap {
+        guard wrap.epoch >= 1, wrap.epoch <= Int(Int32.max),
+              wrap.sender.macs.count == Wire.chainLength(epoch: wrap.epoch) - 1,
               let thumbprint = Wire.readBase64URL(wrap.sender.thumbprint, count: Wire.keySize),
               let senderKey = Wire.readBase64URL(wrap.sender.wrapKey, count: Wire.keySize),
-              let senderMac = Wire.readBase64URL(wrap.sender.macs[access.keys.epoch], count: Wire.keySize),
               let wrapped = Wire.readBase64URL(wrap.wrapped) else { throw .invalidPayload }
+        let received = try sync.openKeyWrap(wrapped, epoch: wrap.epoch, accountID: access.keys.accountID,
+                                            recipient: pair, sender: senderKey)
+        let position: Int
+        switch try sync.keyChainPlace(of: access.seed, in: received) {
+        case .current: return .current
+        case .lost: return .lost
+        case .behind(let place): position = place
+        }
+        guard let senderMac = Wire.readBase64URL(wrap.sender.macs[position], count: Wire.keySize) else {
+            throw .invalidPayload
+        }
         let expected = try sync.deviceMac(dataKey: access.keys.dataKey, accountID: access.keys.accountID,
                                           thumbprint: thumbprint, wrapKey: senderKey, name: wrap.sender.name,
                                           kind: wrap.sender.kind)
         guard YankSync.sameBytes(expected, senderMac) else { throw .authenticationFailed }
-        let chain = try sync.openKeyWrap(wrapped, epoch: wrap.epoch, accountID: access.keys.accountID, recipient: pair,
-                                         sender: senderKey)
-        guard chain.starts(with: access.seed) else { throw .authenticationFailed }
-        return chain
+        return .chain(received)
     }
 
     /// The rotating device made this device's entry with the new data key. Seeing that mac proves that the key
@@ -206,23 +236,31 @@ extension SyncAccountCoordinator {
     private func checkOwnMac(chain: Data, access: SyncAccountAccess, pair: DeviceWrapKeys) async throws {
         let newKeys = try sync.accountKeys(seed: chain)
         let list = try await access.client.listDevices(access.keys)
-        guard let own = list.devices.first(where: \.current), let mac = own.mac.flatMap({ Wire.readBase64URL($0, count: Wire.keySize) })
-        else { throw SyncError.authenticationFailed }
-        let expected = try await sync.deviceMac(dataKey: newKeys.dataKey, accountID: newKeys.accountID,
-                                                thumbprint: access.client.deviceThumbprint(), wrapKey: pair.publicKey,
-                                                name: own.name, kind: own.kind)
-        guard YankSync.sameBytes(expected, mac) else { throw SyncError.authenticationFailed }
+        guard try await ownMacMatches(newKeys, list: list, pair: pair, client: access.client) else {
+            throw SyncError.authenticationFailed
+        }
     }
 
-    /// After a rotation that this device sent but did not see finish: adopts the new chain if the server is at the
-    /// next epoch and holds this device's entry made with the new key, and drops it otherwise.
+    /// Whether this device's entry in `list` carries the mac that `keys` make. Only a device that holds the newest
+    /// key chain can have set it, so this is how a device knows that it has not missed a rotation.
+    private func ownMacMatches(_ keys: AccountKeys, list: SyncServerDeviceList, pair: DeviceWrapKeys,
+                               client: SyncServerClient) async throws -> Bool {
+        guard let own = list.devices.first(where: \.current),
+              let mac = own.mac.flatMap({ Wire.readBase64URL($0, count: Wire.keySize) }) else { return false }
+        let expected = try await sync.deviceMac(dataKey: keys.dataKey, accountID: keys.accountID,
+                                                thumbprint: client.deviceThumbprint(), wrapKey: pair.publicKey,
+                                                name: own.name, kind: own.kind)
+        return YankSync.sameBytes(expected, mac)
+    }
+
+    /// After a rotation that this device sent but did not see finish: adopts the new chain if the server holds this
+    /// device's entry made with the new key, and drops it otherwise.
     private func settleRotation(_ access: SyncAccountAccess) async throws -> Bool {
         let chainSlot = try slotID(.nextChain, owner: access.account.id)
         guard let next = try await vault.load(for: chainSlot) else { return false }
-        let list = try await access.client.listDevices(access.keys)
         var adopted = false
-        if next.count == access.seed.count + Wire.seedSize, next.starts(with: access.seed),
-           list.epoch == access.keys.epoch + 1 {
+        if Wire.isKeyChainSize(next.count),
+           try YankSync.sameBytes(sync.chainAfterRotation(access.seed, adding: Data(next.suffix(Wire.seedSize))), next) {
             let pair = try await wrapKeyPair(access.client)
             do {
                 try await checkOwnMac(chain: next, access: access, pair: pair)
@@ -263,8 +301,11 @@ extension SyncAccountCoordinator {
             if let refreshed = try await maintainKeys(access) { access = refreshed }
             let registered = try await registerWrapKey(access)
             var list = registered.list
-            guard list.epoch == access.keys.epoch else { throw SyncAccountError.http(.epochMismatch) }
-            guard access.seed.count < Wire.seedSize * Wire.maxChainLength else { throw SyncAccountError.keyChainFull }
+            guard access.seed.count == Wire.seedSize * Wire.chainLength(epoch: list.epoch),
+                  try await ownMacMatches(access.keys, list: list, pair: registered.pair,
+                                          client: access.client) else {
+                throw SyncAccountError.http(.epochMismatch)
+            }
             if list.recoveryData == nil {
                 _ = try await uploadNewRecoveryKey(access)
                 list = try await access.client.listDevices(access.keys)
@@ -274,24 +315,26 @@ extension SyncAccountCoordinator {
                 throw SyncAccountError.http(.currentDevice)
             }
             guard list.devices.contains(where: { $0.id == removedID }) else { throw SyncAccountError.http(.notFound) }
+            let resealed = try await resealRecordsOfDroppedKey(access, settled: [:])
             return try await sendRotation(removing: removedID, access: access, pair: registered.pair, list: list,
-                                          own: own, recoveryData: recoveryData)
+                                          own: own, recoveryData: recoveryData, resealed: resealed)
         } catch { throw .wrap(error) }
     }
 
     private func sendRotation(removing removedID: String, access: SyncAccountAccess, pair: DeviceWrapKeys,
                               list: SyncServerDeviceList, own: SyncServerDevice,
-                              recoveryData: SyncRecoveryData) async throws -> [String] {
-        let epoch = access.keys.epoch + 1
-        let chain = try access.seed + sync.makeSeed()
+                              recoveryData: SyncRecoveryData,
+                              resealed: [SyncRecordID: UInt64]) async throws -> [String] {
+        let epoch = list.epoch + 1
+        let chain = try sync.chainAfterRotation(access.seed, adding: sync.makeSeed())
         let newKeys = try sync.accountKeys(seed: chain)
         let recovery = try rotatedRecovery(recoveryData, access: access, chain: chain, newKeys: newKeys)
         let ownThumbprint = try await access.client.deviceThumbprint()
         var senderMacs: [String] = []
-        for index in 0..<epoch {
-            let earlier = try sync.accountKeys(seed: Data(access.seed.prefix(Wire.seedSize * (index + 1))))
-            let mac = try sync.deviceMac(dataKey: earlier.dataKey, accountID: earlier.accountID, thumbprint: ownThumbprint,
-                                         wrapKey: pair.publicKey, name: own.name, kind: own.kind)
+        for key in Wire.chainKeys(chain).dropLast() {
+            let mac = try sync.deviceMac(dataKey: sync.dataKey(ofKey: key), accountID: newKeys.accountID,
+                                         thumbprint: ownThumbprint, wrapKey: pair.publicKey, name: own.name,
+                                         kind: own.kind)
             senderMacs.append(Wire.base64URL(mac))
         }
         let sender = SyncWrapSender(thumbprint: Wire.base64URL(ownThumbprint), wrapKey: Wire.base64URL(pair.publicKey),
@@ -321,8 +364,9 @@ extension SyncAccountCoordinator {
             wraps.append(SyncRotationWrap(id: device.id, wrapKey: Wire.base64URL(entry.wrapKey), mac: Wire.base64URL(mac),
                                           wrapped: Wire.base64URL(wrapped)))
         }
+        _ = try await resealRecordsOfDroppedKey(access, settled: resealed)
         let request = try SyncRotation(
-            from: access.keys.epoch, to: epoch, remove: removedID,
+            from: list.epoch, to: epoch, remove: removedID,
             authority: Wire.base64URL(sync.crypto.x25519PublicKey(privateKey: newKeys.authorityKey)),
             recovery: recovery, sender: sender, wraps: wraps, drop: dropped.map(\.id))
         let account = access.account
