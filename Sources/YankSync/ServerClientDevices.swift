@@ -16,19 +16,88 @@ public struct SyncServerDevice: Decodable, Equatable, Identifiable, Sendable {
     public let lastUsedAt: Int64
     /// This is the device that asked.
     public let current: Bool
-    /// True for a device that signed in with the recovery key on a gated account and waits for approval.
-    /// It enters at `availableAt` (seconds since 1970) unless a device approves it earlier or denies it.
-    public let pending: Bool?
-    public let availableAt: Int64?
     /// SHA-256 of the pairing request that admitted the device, as base64url. The device's own entry in the
     /// encrypted device list holds the same hash.
     public let requestHash: String?
+    /// The device's key thumbprint, its wrap key and the mac that vouches for them, as base64url. A device
+    /// that has no wrap key cannot receive a new account key.
+    let thumbprint: String?
+    let wrapKey: String?
+    let mac: String?
+    /// True while the device has not collected the wrap of the newest account key.
+    let wrapPending: Bool?
 }
 
 public struct SyncServerDeviceList: Decodable, Equatable, Sendable {
     /// Once true, the server signs in only devices that an existing device approved.
     public let gated: Bool
+    /// How many times the account key has changed.
+    public let epoch: Int
+    /// True once the account has a recovery key that is separate from the account key.
+    public let recovery: Bool
     public let devices: [SyncServerDevice]
+}
+
+/// The recovery data of one key epoch, as the server stores it.
+struct SyncRecoveryUpload: Encodable, Sendable {
+    let handle: String
+    let key: String
+    let blob: String
+
+    init(keys: RecoveryKeys, publicKey: Data, blob: Data) {
+        handle = Wire.base64URL(keys.handle)
+        key = Wire.base64URL(publicKey)
+        self.blob = Wire.base64URL(blob)
+    }
+}
+
+/// One entry of a rotation: a device that stays, with its new mac and, unless it is the device that rotates,
+/// the new key wrapped to it and the entry of the device that wrapped it.
+struct SyncRotationWrap: Encodable, Sendable {
+    struct Sender: Encodable, Sendable {
+        let thumbprint: String
+        let wrapKey: String
+        let mac: String
+        let name: String
+        let kind: SyncDeviceKind
+    }
+
+    let id: String
+    let wrapKey: String
+    let mac: String
+    let sender: Sender?
+    let wrapped: String
+}
+
+struct SyncRotation: Encodable, Sendable {
+    let from: Int
+    let to: Int
+    let remove: String
+    let authority: String
+    let recovery: SyncRecoveryUpload
+    let wraps: [SyncRotationWrap]
+    let drop: [String]
+}
+
+/// A wrap of a new account key, addressed to this device.
+struct SyncSelfWrap: Decodable, Sendable {
+    struct Sender: Decodable, Sendable {
+        let thumbprint: String
+        let wrapKey: String
+        let mac: String
+        let name: String
+        let kind: SyncDeviceKind
+    }
+
+    let epoch: Int
+    let sender: Sender
+    let wrapped: String
+}
+
+struct SyncRecoveryBlob: Decodable, Sendable {
+    let account: String
+    let epoch: Int
+    let blob: String
 }
 
 public extension SyncServerClient {
@@ -36,31 +105,62 @@ public extension SyncServerClient {
         try decodeValue(SyncServerDeviceList.self, await send("GET", "/v1/devices", account: account, expecting: [200]))
     }
 
-    /// Admits a device key to the account. Do this before the device signs in.
-    func approveDevice(_ account: AccountKeys, thumbprint: Data, name: String, kind: SyncDeviceKind,
-                       requestHash: Data? = nil) async throws(SyncHTTPError) {
-        guard thumbprint.count == Wire.keySize, validDeviceName(name),
-              requestHash.map({ $0.count == Wire.keySize }) ?? true else { throw .invalidRequest }
-        let body = try encodeValue(ApproveDevice(thumbprint: Wire.base64URL(thumbprint), name: name, kind: kind,
-                                                 requestHash: requestHash.map(Wire.base64URL)))
-        _ = try await send("POST", "/v1/devices/approve", account: account, body: body, expecting: [204])
-    }
-
-    /// Admits a pending device (see `SyncServerDevice.pending`) now instead of at its `availableAt`.
-    /// `removeDevice` with the same id denies it.
-    func approvePendingDevice(_ account: AccountKeys, id: String) async throws(SyncHTTPError) {
-        _ = try await send("POST", "/v1/devices/" + id + "/approve", account: account, expecting: [204])
-    }
-
     /// Turns on device approval. Every device that is signed in stays approved.
     func gateDevices(_ account: AccountKeys) async throws(SyncHTTPError) {
         _ = try await send("POST", "/v1/devices/gate", account: account, expecting: [204])
     }
+}
 
-    /// Ends one device on the server. Every other device keeps working. Throws `currentDevice`
-    /// when `id` is the device that asks.
-    func removeDevice(_ account: AccountKeys, id: String) async throws(SyncHTTPError) {
-        _ = try await send("DELETE", "/v1/devices/" + id, account: account, expecting: [204])
+extension SyncServerClient {
+    /// Admits a device key to the account, with the wrap key and mac that let a later rotation reach it.
+    /// Do this before the device signs in.
+    func approveDevice(_ account: AccountKeys, thumbprint: Data, name: String, kind: SyncDeviceKind,
+                       requestHash: Data? = nil, wrapKey: Data? = nil, mac: Data? = nil) async throws(SyncHTTPError) {
+        guard thumbprint.count == Wire.keySize, validDeviceName(name),
+              requestHash.map({ $0.count == Wire.keySize }) ?? true,
+              (wrapKey == nil) == (mac == nil) else { throw .invalidRequest }
+        let body = try encodeValue(ApproveDevice(thumbprint: Wire.base64URL(thumbprint), name: name, kind: kind,
+                                                 requestHash: requestHash.map(Wire.base64URL),
+                                                 wrapKey: wrapKey.map(Wire.base64URL), mac: mac.map(Wire.base64URL)))
+        _ = try await send("POST", "/v1/devices/approve", account: account, body: body, expecting: [204])
+    }
+
+    /// Records this device's own wrap key and the mac an approving device made for it.
+    /// `ref` names the device in the encrypted device list; the server keeps it only if the device has none.
+    func setWrapKey(_ account: AccountKeys, wrapKey: Data, mac: Data, ref: Data) async throws(SyncHTTPError) {
+        let body = try encodeValue(WrapKeyBody(wrapKey: Wire.base64URL(wrapKey), mac: Wire.base64URL(mac),
+                                               ref: Wire.base64URL(ref)))
+        _ = try await send("POST", "/v1/devices/wrap-key", account: account, body: body, expecting: [204])
+    }
+
+    /// The wrap of the newest account key addressed to this device, or nil when none waits.
+    func fetchWrap(_ account: AccountKeys) async throws(SyncHTTPError) -> SyncSelfWrap? {
+        do {
+            return try decodeValue(SyncSelfWrap.self,
+                                   await send("GET", "/v1/devices/self/wrap", account: account, expecting: [200]))
+        } catch SyncHTTPError.notFound { return nil }
+    }
+
+    func acknowledgeWrap(_ account: AccountKeys) async throws(SyncHTTPError) {
+        _ = try await send("DELETE", "/v1/devices/self/wrap", account: account, expecting: [204])
+    }
+
+    /// Changes the account to its next key epoch in one step (see `SyncRotation`).
+    func rotate(_ account: AccountKeys, _ rotation: SyncRotation) async throws(SyncHTTPError) {
+        _ = try await send("POST", "/v1/account/rotate", account: account, body: encodeValue(rotation),
+                           expecting: [204])
+    }
+
+    /// Stores the first recovery data of an account that has none.
+    func setRecovery(_ account: AccountKeys, _ recovery: SyncRecoveryUpload) async throws(SyncHTTPError) {
+        _ = try await send("POST", "/v1/recovery", account: account, body: encodeValue(recovery), expecting: [204])
+    }
+
+    /// The recovery blob filed under a recovery handle. Needs no sign-in. Throws `notFound` for an unknown handle.
+    func fetchRecoveryBlob(handle: Data) async throws(SyncHTTPError) -> SyncRecoveryBlob {
+        let body = try encodeValue(RecoveryHandleBody(handle: Wire.base64URL(handle)))
+        return try decodeValue(SyncRecoveryBlob.self,
+                               await send("POST", "/v1/recovery/fetch", body: body, expecting: [200]))
     }
 }
 
@@ -69,4 +169,16 @@ private struct ApproveDevice: Encodable {
     let name: String
     let kind: SyncDeviceKind
     let requestHash: String?
+    let wrapKey: String?
+    let mac: String?
+}
+
+private struct WrapKeyBody: Encodable {
+    let wrapKey: String
+    let mac: String
+    let ref: String
+}
+
+private struct RecoveryHandleBody: Encodable {
+    let handle: String
 }

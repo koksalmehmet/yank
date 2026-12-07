@@ -168,10 +168,13 @@ public struct SyncRecordPage: Decodable, Sendable {
 public enum SyncHTTPError: Error, Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
     case badRequest, unauthorized, forbidden, notFound, exists, inboxKeyChanged, inboxKeyDowngrade, rekeyRequired, libraryClosed, tooLarge, frozen
     case invalidGrant, invalidDPoP, notReady, dpopNonce, oidcRequired, accountUnknown
-    /// The account holds this device back until `availableAt` (seconds since 1970) unless a device approves it.
-    case devicePending(availableAt: UInt64)
+    /// The account admits only devices that another device approved, and this device's key is not one of them.
+    case deviceNotApproved
     /// The device to remove is the one that asked.
     case currentDevice
+    /// The account is not at the key epoch the request is based on, or the request does not name exactly the
+    /// approved devices. Read the device list again.
+    case epochMismatch, devicesMismatch
     case moved(successor: Data?)
     case conflict(current: SyncRemoteRecord?)
     case moveConflict(position: UInt64)
@@ -198,8 +201,10 @@ public enum SyncHTTPError: Error, Equatable, Sendable, CustomStringConvertible, 
         case .dpopNonce: "dpopNonce"
         case .oidcRequired: "oidcRequired"
         case .accountUnknown: "accountUnknown"
-        case .devicePending: "devicePending"
+        case .deviceNotApproved: "deviceNotApproved"
         case .currentDevice: "currentDevice"
+        case .epochMismatch: "epochMismatch"
+        case .devicesMismatch: "devicesMismatch"
         case .moved: "moved"
         case .conflict: "conflict"
         case .moveConflict: "moveConflict"
@@ -281,6 +286,13 @@ public struct SyncServerClient: Sendable {
 
     public func signIn(_ account: AccountKeys, name: String) async throws(SyncHTTPError) -> SyncGrant {
         try await session.establish(account: account, name: name, transport: transport)
+    }
+
+    /// Signs in on an account whose key chain this device has just unwrapped with the recovery key.
+    func signIn(recovering account: AccountKeys, recoveryAuthorityKey: Data, name: String)
+        async throws(SyncHTTPError) -> SyncGrant {
+        try await session.establish(account: account, name: name, recoveryAuthorityKey: recoveryAuthorityKey,
+                                    transport: transport)
     }
 
     func revokeOwnGrant(accountID: Data) async {
@@ -620,10 +632,12 @@ enum SyncHTTPStatus {
         case (401, "oidc-required"): throw .oidcRequired
         case (401, _): throw .unauthorized
         case (403, "forbidden"): throw .forbidden
-        case (403, "device-pending"): throw .devicePending(availableAt: try decode(PendingBody.self, response.body).availableAt)
+        case (403, "device-not-approved"): throw .deviceNotApproved
         case (404, "not-found"): throw .notFound
         case (409, "exists"): throw .exists
         case (409, "current-device"): throw .currentDevice
+        case (409, "epoch-mismatch"): throw .epochMismatch
+        case (409, "devices-mismatch"): throw .devicesMismatch
         case (409, "inbox-key-changed"): throw .inboxKeyChanged
         case (409, "inbox-key-downgrade"): throw .inboxKeyDowngrade
         case (409, "rekey-required"): throw .rekeyRequired
@@ -650,7 +664,6 @@ enum SyncHTTPStatus {
 
     private struct MoveFailure: Decodable { let successor: String }
     private struct Position: Decodable { let position: UInt64 }
-    private struct PendingBody: Decodable { let availableAt: UInt64 }
     private struct ConflictBody: Decodable {
         let record: SyncRemoteRecord?
         init(from decoder: any Decoder) throws {

@@ -53,6 +53,8 @@ struct PairingHello: Sendable {
     let publicKey: Data
     let mlkemPublicKey: Data
     let thumbprint: Data
+    /// The device's long-term key for receiving a new account key (see `wrapKeyPair`).
+    let wrapKey: Data
     let name: String
     let platform: SyncDevicePlatform
 
@@ -71,8 +73,8 @@ extension PairingRequest {
 }
 
 extension YankSync {
-    private static let helloFieldCount = 5
-    private static let browserHelloFieldCount = 6
+    private static let helloFieldCount = 6
+    private static let browserHelloFieldCount = 7
     private static let maxPlatformBytes = 32
     private static let checkDigitCount = 6
     private static let checkModulus: UInt32 = 1_000_000
@@ -81,21 +83,22 @@ extension YankSync {
         try parsePairingCode(code).capability & Self.pairing2Capability != 0
     }
 
-    /// The guest's first message: its fresh keys, the key of its device connection, its name and platform.
+    /// The guest's first message: its fresh keys, the key of its device connection, its name and platform,
+    /// and its wrap key.
     func makePairing2Request(code: String, address: SyncServerAddress, now: UInt64, profile: SyncDeviceProfile,
-                             thumbprint: Data) throws(SyncError) -> PairingRequest {
+                             thumbprint: Data, wrapKey: Data) throws(SyncError) -> PairingRequest {
         let parsed = try parsePairingCode(code)
         guard parsed.capability & Self.pairing2Capability != 0,
               parsed.capability & Self.browserDirectionCapability == 0 else { throw .invalidCode }
         let platform = Data(profile.platform.rawValue.utf8)
-        guard thumbprint.count == Wire.keySize, validDeviceName(profile.name),
+        guard thumbprint.count == Wire.keySize, wrapKey.count == Wire.keySize, validDeviceName(profile.name),
               (1...Self.maxPlatformBytes).contains(platform.count) else { throw .invalidPayload }
         let keys = try pairingKeys(parsed.commitment)
         let privateKey = try crypto.x25519PrivateKey()
         let publicKey = try crypto.x25519PublicKey(privateKey: privateKey)
         let mlkemSeed = try mlkemSeedForRequest(capability: parsed.capability)
         let hybridKey = try mlkemPublicKey(seed: mlkemSeed, capability: parsed.capability)
-        let plaintext = try Wire.frame([publicKey, hybridKey, thumbprint, platform, Data(profile.name.utf8)])
+        let plaintext = try Wire.frame([publicKey, hybridKey, thumbprint, platform, Data(profile.name.utf8), wrapKey])
         let aad = try Wire.labeled("pairing-hello", keys.id, address.bytes)
         let message = try sealPairingEnvelope(plaintext, key: keys.request,
                                               nonce: crypto.randomBytes(count: Wire.nonceSize), aad: aad)
@@ -188,12 +191,12 @@ extension YankSync {
         let fromScannedCode = offer.capability & Self.browserDirectionCapability != 0
         let fields = try Self.readFrame(plaintext, count: fromScannedCode ? Self.browserHelloFieldCount : Self.helloFieldCount)
         if fromScannedCode {
-            guard fields[5].count == Wire.idSize,
-                  try pairingCommitment(publicKey: fields[0], random: fields[5], capability: offer.capability)
+            guard fields[6].count == Wire.idSize,
+                  try pairingCommitment(publicKey: fields[0], random: fields[6], capability: offer.capability)
                     == offer.commitment else { throw .invalidPayload }
         }
         let hybridKey = fields[1]
-        guard fields[0].count == Wire.keySize, fields[2].count == Wire.keySize,
+        guard fields[0].count == Wire.keySize, fields[2].count == Wire.keySize, fields[5].count == Wire.keySize,
               hybridKey.isEmpty || (hybridKey.count == PostQuantum.mlkemPublicSize && Self.isHybrid(offer.capability)
                                     && PostQuantum.mlkemWorks),
               (1...Self.maxPlatformBytes).contains(fields[3].count),
@@ -201,7 +204,7 @@ extension YankSync {
               let name = String(data: fields[4], encoding: .utf8), validDeviceName(name)
         else { throw .invalidPayload }
         return try PairingHello(message: message, requestHash: crypto.sha256(message), publicKey: fields[0],
-                                mlkemPublicKey: hybridKey, thumbprint: fields[2], name: name,
+                                mlkemPublicKey: hybridKey, thumbprint: fields[2], wrapKey: fields[5], name: name,
                                 platform: SyncDevicePlatform(rawValue: platform))
     }
 
@@ -230,11 +233,11 @@ extension YankSync {
         return (mac, SyncPairingCheck(digits: digits))
     }
 
-    private static func sameBytes(_ left: Data, _ right: Data) -> Bool {
+    static func sameBytes(_ left: Data, _ right: Data) -> Bool {
         left.count == right.count && zip(left, right).reduce(UInt8(0)) { $0 | ($1.0 ^ $1.1) } == 0
     }
 
-    private static func readFrame(_ bytes: Data, count: Int) throws(SyncError) -> [Data] {
+    static func readFrame(_ bytes: Data, count: Int) throws(SyncError) -> [Data] {
         var remainder = bytes[...]
         var fields: [Data] = []
         for _ in 0..<count {

@@ -28,7 +28,7 @@ extension SyncAccountCoordinator {
 
     func openMarker(_ record: SyncRemoteRecord, keys: AccountKeys, id: SyncRecordID) throws(SyncError) {
         guard try record.entry.recordID() == id, record.entry.position > 0 else { throw .invalidRecord }
-        let bytes = try sync.openRecord(record.sealedRecord(), accountID: keys.accountID, dataKey: keys.dataKey,
+        let bytes = try sync.openRecord(record.sealedRecord(), accountID: keys.accountID, dataKeys: keys.dataKeys,
                                         collection: id.collection, recordID: id.id)
         do {
             let marker = try JSONDecoder().decode(AccountMarker.self, from: bytes)
@@ -139,7 +139,8 @@ extension SyncAccountCoordinator {
         switch error {
         case .needsPairingAgain(let retirement): retirement
         case .http(.moved(let successor)), .engine(.http(.moved(let successor))): .moved(successor: successor)
-        case .http(.accountUnknown), .engine(.http(.accountUnknown)): .unknown
+        case .http(.accountUnknown), .engine(.http(.accountUnknown)),
+             .http(.deviceNotApproved), .engine(.http(.deviceNotApproved)): .unknown
         default: nil
         }
     }

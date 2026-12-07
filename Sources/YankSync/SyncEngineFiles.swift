@@ -225,7 +225,7 @@ extension SyncEngine {
         catch { throw .http(error) }
         let envelope: SyncRecordEnvelope
         do {
-            let plain = try sync.openRecord(record.sealedRecord(), accountID: keys.accountID, dataKey: keys.dataKey,
+            let plain = try sync.openRecord(record.sealedRecord(), accountID: keys.accountID, dataKeys: keys.dataKeys,
                                            collection: id.collection, recordID: id.id)
             envelope = try SyncRecordEnvelope(bytes: plain)
         } catch { throw .record(error) }
@@ -363,7 +363,7 @@ extension SyncEngine {
         let envelope: SyncRecordEnvelope
         do {
             envelope = try SyncRecordEnvelope(bytes: sync.openRecord(pending.sealed, accountID: keys.accountID,
-                dataKey: keys.dataKey, collection: id.collection, recordID: id.id))
+                dataKeys: keys.dataKeys, collection: id.collection, recordID: id.id))
         } catch { throw .state(error) }
         let item = SyncIncomingItem(id: id, envelope: envelope)
         do { try await adapter.acknowledge(item, at: position) }
@@ -587,7 +587,7 @@ extension SyncEngine {
                 try await freeze.renewIfDue()
                 let current = try await client.getRecord(keys, id)
                 guard current.entry.position == agreement.position else { throw SyncHTTPError.invalidResponse }
-                let plain = try sync.openRecord(current.sealedRecord(), accountID: keys.accountID, dataKey: keys.dataKey,
+                let plain = try sync.openRecord(current.sealedRecord(), accountID: keys.accountID, dataKeys: keys.dataKeys,
                                                 collection: collection, recordID: id.id)
                 let envelope = try SyncRecordEnvelope(bytes: plain)
                 guard try sync.crypto.sha256(envelope.encoded()) == agreement.envelopeDigest else {

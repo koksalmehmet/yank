@@ -140,9 +140,10 @@ extension YankSync {
     }
 
     private static let pairingLifetime: UInt64 = 10 * 60
-    private static let pairingHPKESize = Wire.keySize + 4 + Wire.seedSize + 4 + MemoryLayout<UInt64>.size + Wire.tagSize
-    private static let hybridSeedCiphertextSize = 4 + Wire.seedSize + 4 + MemoryLayout<UInt64>.size + Wire.tagSize
-    static let hybridSealedSize = Wire.keySize + PostQuantum.mlkemCiphertextSize + hybridSeedCiphertextSize
+    /// What a seal adds to the key chain it carries: framing, the expiry and the tag, and the encapsulated keys.
+    private static let seedFramingSize = 4 + 4 + MemoryLayout<UInt64>.size + Wire.tagSize
+    private static let classicalSealOverhead = Wire.keySize + seedFramingSize
+    private static let hybridSealOverhead = Wire.keySize + PostQuantum.mlkemCiphertextSize + seedFramingSize
     private static let classicalRequestSize = 1 + Wire.nonceSize + Wire.keySize + Wire.tagSize
     private static let hybridRequestPlainSize = 4 + Wire.keySize + 4 + PostQuantum.mlkemPublicSize
     private static let hybridRequestSize = 1 + Wire.nonceSize + hybridRequestPlainSize + Wire.tagSize
@@ -232,7 +233,7 @@ extension YankSync {
                                                     nonce: Data, ephemeralPrivateKey: Data? = nil) throws(SyncError) -> Data {
         let offer = approval.offer
         guard now < offer.expires else { throw .expired }
-        guard seed.count == Wire.seedSize else { throw .invalidLength }
+        guard Wire.isKeyChainSize(seed.count) else { throw .invalidLength }
         let recipient = approval.recipientPublicKey
         let sealed: Data
         if approval.mlkemPublicKey.isEmpty {
@@ -334,7 +335,9 @@ extension YankSync {
     }
 
     private func openClassicalPairingSeed(_ payload: Data, request: PairingRequest, now: UInt64) throws(SyncError) -> Data {
-        let fields = try Wire.fields(payload, sizes: Wire.keySize, Wire.idSize, Self.pairingHPKESize)
+        let fields = try Self.readFrame(payload, count: 3)
+        guard fields[0].count == Wire.keySize, fields[1].count == Wire.idSize,
+              Wire.isKeyChainSize(fields[2].count - Self.classicalSealOverhead) else { throw .invalidFraming }
         let sender = fields[0]
         guard try pairingCommitment(publicKey: sender, random: fields[1], capability: request.capability) == request.commitment else {
             throw .senderKeyMismatch
@@ -356,7 +359,9 @@ extension YankSync {
     private func openHybridPairingSeed(_ payload: Data, request: PairingRequest, now: UInt64) throws(SyncError) -> Data {
         let fields: [Data]
         do {
-            fields = try Wire.fields(payload, sizes: Wire.keySize, Wire.idSize, Self.hybridSealedSize)
+            fields = try Self.readFrame(payload, count: 3)
+            guard fields[0].count == Wire.keySize, fields[1].count == Wire.idSize,
+                  Wire.isKeyChainSize(fields[2].count - Self.hybridSealOverhead) else { throw SyncError.invalidFraming }
         } catch {
             throw .senderKeyMismatch
         }
@@ -425,7 +430,9 @@ extension YankSync {
     }
 
     private func seedFromPlaintext(_ plaintext: Data, now: UInt64) throws(SyncError) -> Data {
-        let seedAndExpiry = try Wire.fields(plaintext, sizes: Wire.seedSize, MemoryLayout<UInt64>.size)
+        let seedAndExpiry = try Self.readFrame(plaintext, count: 2)
+        guard Wire.isKeyChainSize(seedAndExpiry[0].count), seedAndExpiry[1].count == MemoryLayout<UInt64>.size
+        else { throw .invalidFraming }
         guard now < Wire.readInteger(seedAndExpiry[1], as: UInt64.self) else { throw .expired }
         return seedAndExpiry[0]
     }

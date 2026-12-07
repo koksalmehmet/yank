@@ -56,7 +56,7 @@ extension SyncAccountCoordinator {
         do {
             let access = try await activeAccess()
             try await requireWritable(access)
-            let devices = await access.devices.list()
+            let devices = try await approvedRecords(access)
             guard let device = devices.first(where: { $0.id == target }), device.platform.value == .iOS,
                   device.receivesClips?.value == true,
                   let handle = device.pushHandle.value else { throw SyncAccountError.deviceHasNoPushHandle }
@@ -98,7 +98,7 @@ extension SyncAccountCoordinator {
             try await requireWritable(access)
             var seen: Set<Data> = []
             var outcomes: [SyncDeviceWake] = []
-            for device in await access.devices.list() where device.id != deviceID && device.platform.value == .iOS {
+            for device in try await approvedRecords(access) where device.id != deviceID && device.platform.value == .iOS {
                 guard let handle = device.pushHandle.value, seen.insert(handle).inserted else { continue }
                 try await requireWritable(access)
                 guard !Task.isCancelled else { throw SyncAccountError.cancelled }
