@@ -394,10 +394,14 @@ public actor SyncAccountCoordinator {
     }
 
     public func recoveryKeyToConfirm() async throws(SyncAccountError) -> SyncRecoveryPresentation? {
-        guard journal.recoveryUnconfirmed, let account = journal.active else { return nil }
+        guard let account = journal.active else { return nil }
         do {
+            let unsettled = try await vault.load(for: slotID(.nextRecovery, owner: account.id)) != nil
+            guard journal.recoveryUnconfirmed || unsettled else { return nil }
             let access = try await access(to: account)
             guard await access.state.retirement == nil else { return nil }
+            try await settleNextRecovery(access)
+            guard journal.recoveryUnconfirmed else { return nil }
             return try await presentation(access)
         } catch { throw .wrap(error) }
     }

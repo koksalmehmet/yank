@@ -210,7 +210,6 @@ export interface PasskeySummary {
   readonly name: string;
   readonly hasPrf: boolean;
   readonly hasWrappedSeed: boolean;
-  readonly seedInvalidated: boolean;
   readonly created: number;
   readonly lastUsed?: number;
 }
@@ -244,7 +243,7 @@ export type PasskeyLoginFinishResponse =
     } & IssuedGrant)
   | {
       readonly status: 'pairing-required';
-      readonly reason: 'no-prf' | 'rotated' | 'unwrapped';
+      readonly reason: 'no-prf' | 'unwrapped';
       readonly accountId: string;
       readonly passkeyId: string;
       readonly credentialId: string;
@@ -357,8 +356,6 @@ export interface PublicShareInfo {
   readonly oneView: boolean;
   readonly ciphertext?: string;
 }
-
-export type ShareExpiryChoice = 'one-view' | '1-day' | '7-days';
 
 export function canonicalJsonString(value: unknown): string {
   if (value === null || typeof value !== 'object') {

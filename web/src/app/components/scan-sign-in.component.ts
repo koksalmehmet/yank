@@ -26,8 +26,11 @@ type ScanOutcome = 'paired' | 'expired' | 'stopped' | 'failed';
       } @else if (digits()) {
         <div class="confirm-block" role="status">
           <p class="confirm-code" [attr.aria-label]="'Number ' + spacedDigits()">{{ spacedDigits() }}</p>
-          <p class="confirm-caption">Confirm on your other device. It shows the same number.</p>
+          <p class="confirm-caption">
+            {{ confirmed() ? 'Waiting for your phone…' : 'Confirm on your phone. It shows the same number.' }}
+          </p>
         </div>
+        <button type="button" class="btn primary full" [disabled]="confirmed()" (click)="confirm()">They match</button>
         <button type="button" class="btn full" (click)="restart()">Cancel</button>
       } @else if (qr(); as code) {
         <yank-qr-image [code]="code" />
@@ -45,6 +48,9 @@ export class ScanSignInComponent implements OnInit, OnDestroy {
   private readonly router = inject(Router);
 
   readonly digits = signal<string | null>(null);
+  /** The digits the person said match. The browser opens the seed only from an answer that shows exactly these. */
+  private readonly confirmedDigits = signal<string | null>(null);
+  readonly confirmed = computed(() => this.confirmedDigits() !== null && this.confirmedDigits() === this.digits());
   readonly error = signal<string | null>(null);
   readonly qr = signal<QrCode | null>(null);
 
@@ -64,6 +70,10 @@ export class ScanSignInComponent implements OnInit, OnDestroy {
     this.stop();
   }
 
+  confirm(): void {
+    this.confirmedDigits.set(this.digits());
+  }
+
   restart(): void {
     this.stop();
     this.begin();
@@ -72,6 +82,7 @@ export class ScanSignInComponent implements OnInit, OnDestroy {
   private begin(): void {
     this.error.set(null);
     this.digits.set(null);
+    this.confirmedDigits.set(null);
     this.qr.set(null);
     const controller = new AbortController();
     this.abort = controller;
@@ -89,6 +100,7 @@ export class ScanSignInComponent implements OnInit, OnDestroy {
     let outcome: ScanOutcome = 'expired';
     while (outcome === 'expired' && !signal.aborted) {
       this.digits.set(null);
+      this.confirmedDigits.set(null);
       outcome = await this.runOffer(signal);
     }
     if (outcome === 'paired') {
@@ -119,11 +131,15 @@ export class ScanSignInComponent implements OnInit, OnDestroy {
         return 'expired';
       }
       try {
-        const progress = await this.auth.pollPairing2(offer, signal);
+        const progress = await this.auth.pollPairing2(offer, this.confirmedDigits(), signal);
         if (progress.state === 'paired') {
           return 'paired';
         }
         if (progress.state === 'check') {
+          const shown = this.digits();
+          if (shown !== null && shown !== progress.digits) {
+            return this.failed(signal, new Error('The number changed. Try again.'), 'Pairing failed.');
+          }
           this.digits.set(progress.digits);
         }
       } catch (err) {

@@ -440,44 +440,6 @@ yank-mark {
   background: var(--fill);
 }
 
-.segmented {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 2px;
-  padding: 2px;
-  border-radius: var(--r-row);
-  background: var(--fill-2);
-}
-
-.segmented.three {
-  grid-template-columns: 1fr 1fr 1fr;
-}
-
-.auth-panel .segmented {
-  margin-bottom: 20px;
-}
-
-.segmented button {
-  height: 28px;
-  padding: 0 var(--s2);
-  border: 0;
-  border-radius: var(--r-ctl);
-  background: transparent;
-  color: var(--text-2);
-  font-family: inherit;
-  font-size: 13px;
-  font-weight: 400;
-  line-height: 1;
-  cursor: pointer;
-}
-
-.segmented button[aria-selected="true"],
-.segmented button[aria-checked="true"] {
-  background: var(--bg);
-  color: var(--text);
-  font-weight: 600;
-  box-shadow: var(--shadow-seg);
-}
 
 .field-group {
   display: grid;
@@ -499,13 +461,6 @@ yank-mark {
   color: var(--text);
 }
 
-.field-format {
-  font-size: 12px;
-  font-weight: 400;
-  color: var(--text-2);
-}
-
-textarea.key-input,
 input.text-input,
 textarea.clip-textarea {
   width: 100%;
@@ -516,14 +471,6 @@ textarea.clip-textarea {
   font-size: 13px;
   outline: none;
   padding: var(--s2) var(--s3);
-}
-
-textarea.key-input {
-  min-height: 76px;
-  padding: var(--s2) var(--s3);
-  font-family: var(--mono);
-  line-height: 1.5;
-  resize: none;
 }
 
 textarea.clip-textarea {
@@ -541,7 +488,6 @@ input.text-input {
   line-height: 1.35;
 }
 
-textarea.key-input:focus,
 input.text-input:focus,
 textarea.clip-textarea:focus {
   border-color: var(--accent-text);
@@ -549,13 +495,11 @@ textarea.clip-textarea:focus {
   outline: none;
 }
 
-textarea.key-input.invalid,
 input.text-input.invalid {
   border-color: var(--bad);
   background: var(--fill);
 }
 
-textarea.key-input::placeholder,
 input.text-input::placeholder,
 textarea.clip-textarea::placeholder {
   color: var(--text-2);
@@ -1295,12 +1239,6 @@ textarea.clip-textarea::placeholder {
   gap: var(--s2);
 }
 
-.sheet-target-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .undo-bar {
   position: fixed;
   left: 50%;
@@ -1332,7 +1270,30 @@ textarea.clip-textarea::placeholder {
   display: none;
 }
 
+.hud-note {
+  position: fixed;
+  left: 50%;
+  bottom: calc(var(--s5) + 48px);
+  transform: translateX(-50%);
+  z-index: 40;
+  display: inline-flex;
+  align-items: center;
+  max-width: calc(100vw - 32px);
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: var(--hud-bg);
+  color: var(--hud-text);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .undo-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -1352,12 +1313,6 @@ textarea.clip-textarea::placeholder {
   margin: var(--s1) 0 0;
   font-size: 12px;
   color: var(--text-2);
-}
-
-.inline-doc-link {
-  color: var(--text);
-  text-decoration: underline;
-  text-underline-offset: 2px;
 }
 
 .preview-head h2:focus:not(:focus-visible),
@@ -1419,23 +1374,6 @@ textarea.clip-textarea::placeholder {
   margin: 4px 0 0;
   color: var(--text-2);
   font-size: 12px;
-}
-
-.token-name-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-top: 16px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--line);
-  font-size: 12px;
-  color: var(--text-2);
-}
-
-.token-name-row strong {
-  color: var(--text);
-  font-weight: 600;
 }
 
 .copy-field {
@@ -1779,7 +1717,6 @@ textarea.clip-textarea::placeholder {
   .avatar,
   .menu-item,
   .link-btn,
-  .segmented button,
   .tab,
   .clip-row {
     min-width: var(--touch);

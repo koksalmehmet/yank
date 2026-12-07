@@ -6,46 +6,16 @@ import Foundation
 enum SyncCopy {
     static let secureStorageUnavailable = "Secure sync storage is unavailable."
     static let recoveryKeyCopiedDuration: TimeInterval = 2
-    static let sectionDescription = "Your clips can follow you across devices through your own iCloud — free, no separate Yank account needed."
-    static let optInDescription = "Off by default. When on, clips sync through your private iCloud database."
-    static let localOnlySectionDescription = "This build keeps clips on this device. iCloud sync is available in the official signed app."
-
-    static let protectedClips = "Pinned, bookmarked, and tagged clips are always kept."
-
-    static let welcomeSyncDescription = "When on, your clips sync through your private iCloud database and merge with your other devices. Removing a clip, the auto-delete window and the history limit apply on every device you sync."
-
-    /// A synced limit can trim history on every device.
-    static func historyLimitScope(syncEnabled: Bool, serverSync: Bool = false) -> String {
-        if serverSync { return "This limit applies to every device in your server sync account." }
-        return syncEnabled
-            ? "This limit applies to every device signed in to your iCloud — changing it here changes it everywhere."
-            : "This limit applies to this device."
-    }
-
-    static func backupFooter(syncEnabled: Bool) -> String {
-        let restore = syncEnabled
-            ? "When off, a restored iPhone starts without history and gets recent clips back from iCloud sync, up to your history limit."
-            : "Sync is off, so a restored iPhone would start without history."
-        return "Off by default. \(restore) iOS treats this as a request and may still include the files."
-    }
-
-    /// Only the device making the reduction asks for confirmation.
-    static func historyLimitReduction(syncEnabled: Bool, serverSync: Bool = false) -> String {
-        let scope = if serverSync { "on every device in your server sync account" }
-        else if syncEnabled { "on this device and on every device signed in to your iCloud" }
-        else { "on this device" }
-        return "This permanently deletes your oldest unprotected clips to fit the new size, \(scope). \(protectedClips) This cannot be undone."
-    }
+    static let protectedClips = "Saved items are always kept."
 
     static func clearHistoryTitle(syncEnabled: Bool, serverSync: Bool = false) -> String {
         if serverSync { return "Clear history across devices?" }
         return syncEnabled ? "Clear all clips on every device?" : "Clear all clips on this device?"
     }
 
-    /// Clearing history also removes protected clips.
     static func clearHistoryMessage(syncEnabled: Bool, serverSync: Bool = false) -> String {
         if serverSync {
-            return "This permanently deletes every clip on this Mac. Clips this Mac knows about will also be deleted from other devices as they sync."
+            return "This permanently deletes every clip on this Mac. Clips this Mac knows about will also be deleted from other devices as they sync. Saved items stay."
         }
         let scope = syncEnabled
             ? "from this device and from every device signed in to your iCloud"
@@ -53,7 +23,7 @@ enum SyncCopy {
         let timing = syncEnabled
             ? " History clears on this device now. iCloud and your other devices finish clearing when they next sync; clips another device has not synced yet may remain."
             : ""
-        return "This permanently deletes every clip, including pinned, bookmarked, and tagged clips, \(scope). This cannot be undone.\(timing)"
+        return "This permanently deletes every clip \(scope). Saved items stay. This cannot be undone.\(timing)"
     }
 
     private static func duration(minutes: Int) -> String {
@@ -63,11 +33,6 @@ enum SyncCopy {
             else if minutes % minutesPerHour == 0 { (minutes / minutesPerHour, "hour") }
             else { (minutes, "minute") }
         return count == 1 ? "1 \(unit)" : "\(count) \(unit)s"
-    }
-
-    /// Zero disables auto-delete.
-    static func retentionLabel(minutes: Int) -> String {
-        minutes == 0 ? "Never" : duration(minutes: minutes)
     }
 
     static func retentionScope(syncEnabled: Bool) -> String? {

@@ -48,6 +48,25 @@ extension SyncAccountCoordinator {
         } catch { throw .wrap(error) }
     }
 
+    /// After a stop between the upload of a new recovery key and its storage as the key to confirm: when the server
+    /// holds the recovery data of the key in the `nextRecovery` slot, the key becomes the one to confirm, so the person
+    /// is not left with a recovery key nobody has seen. Otherwise the upload never happened and the slot is dropped.
+    /// Does nothing while an operation runs, because that operation may be the one that wrote the slot.
+    func settleNextRecovery(_ access: SyncAccountAccess) async throws {
+        guard !performingOperation else { return }
+        let slot = try slotID(.nextRecovery, owner: access.account.id)
+        guard let recovery = try await vault.load(for: slot) else { return }
+        let keys = try sync.recoveryKeys(recovery: recovery)
+        if try await access.client.listDevices(access.keys).recoveryData?.handle == Wire.base64URL(keys.handle) {
+            try await vault.store(recovery, for: slotID(.pendingRecovery, owner: access.account.id))
+            try save {
+                $0.recoveryUnconfirmed = true
+                $0.recoveryChanged = true
+            }
+        }
+        try await vault.delete(for: slot)
+    }
+
     /// Makes a recovery key, seals the current chain to it and uploads it: `POST /v1/recovery` on an account that has
     /// none, a replacement on one that has. The key waits in the vault until the person confirms saving it.
     private func uploadNewRecoveryKey(_ access: SyncAccountAccess) async throws -> SyncRecoveryPresentation {

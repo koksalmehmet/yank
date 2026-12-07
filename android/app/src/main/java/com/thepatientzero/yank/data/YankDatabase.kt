@@ -52,15 +52,6 @@ interface ClipDao {
 
     @Query(
         """
-        SELECT COUNT(*) FROM clips
-        WHERE deletedAtMs IS NULL AND pendingDeleteAtMs IS NULL
-          AND (syncAccountId IS NULL OR syncAccountId != :accountId)
-        """,
-    )
-    fun observeLiveClipCountOutsideAccount(accountId: String): Flow<Int>
-
-    @Query(
-        """
         SELECT * FROM clips
         WHERE deletedAtMs IS NULL AND pendingDeleteAtMs IS NULL AND syncAccountId = :accountId
         """,
@@ -111,6 +102,14 @@ interface ClipDao {
         """,
     )
     suspend fun getUnprotectedLiveClipsNewestFirst(): List<ClipEntity>
+
+    @Query(
+        """
+        SELECT * FROM clips
+        WHERE deletedAtMs IS NULL AND pendingDeleteAtMs IS NULL AND (isPinned = 1 OR isBookmarked = 1)
+        """,
+    )
+    suspend fun getProtectedLiveClips(): List<ClipEntity>
 }
 
 @Dao
@@ -127,8 +126,19 @@ interface SnippetDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(snippet: SnippetEntity)
 
-    @Query("DELETE FROM snippets WHERE syncAccountId = :accountId")
-    suspend fun deleteForAccount(accountId: String)
+    @Query("SELECT COUNT(*) FROM snippets WHERE deleted = 0 AND keyword = :keyword COLLATE NOCASE")
+    suspend fun countLiveWithKeyword(keyword: String): Int
+
+    @Query("SELECT * FROM snippets WHERE syncAccountId = :accountId AND dirty = 1")
+    suspend fun getDirtyForAccount(accountId: String): List<SnippetEntity>
+
+    /** Gives the items made without an account to [accountId], to be uploaded. */
+    @Query("UPDATE snippets SET syncAccountId = :accountId, syncPosition = 0, dirty = 1 WHERE syncAccountId = ''")
+    suspend fun adoptLocal(accountId: String)
+
+    /** Keeps every item of an account on this phone as an item of no account; the next connection sends or matches it. */
+    @Query("UPDATE snippets SET syncAccountId = '', syncPosition = 0, dirty = 1 WHERE syncAccountId = :accountId")
+    suspend fun detachFromAccount(accountId: String)
 }
 
 @Dao
@@ -142,8 +152,19 @@ interface QuicklinkDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(quicklink: QuicklinkEntity)
 
-    @Query("DELETE FROM quicklinks WHERE syncAccountId = :accountId")
-    suspend fun deleteForAccount(accountId: String)
+    @Query("SELECT COUNT(*) FROM quicklinks WHERE deleted = 0 AND keyword = :keyword COLLATE NOCASE")
+    suspend fun countLiveWithKeyword(keyword: String): Int
+
+    @Query("SELECT * FROM quicklinks WHERE syncAccountId = :accountId AND dirty = 1")
+    suspend fun getDirtyForAccount(accountId: String): List<QuicklinkEntity>
+
+    /** Gives the items made without an account to [accountId], to be uploaded. */
+    @Query("UPDATE quicklinks SET syncAccountId = :accountId, syncPosition = 0, dirty = 1 WHERE syncAccountId = ''")
+    suspend fun adoptLocal(accountId: String)
+
+    /** Keeps every item of an account on this phone as an item of no account; the next connection sends or matches it. */
+    @Query("UPDATE quicklinks SET syncAccountId = '', syncPosition = 0, dirty = 1 WHERE syncAccountId = :accountId")
+    suspend fun detachFromAccount(accountId: String)
 }
 
 @Dao
@@ -212,7 +233,7 @@ interface PendingFileRemovalDao {
         StagedUploadEntity::class,
         PendingFileRemovalEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = true,
 )
 abstract class YankDatabase : RoomDatabase() {
@@ -342,13 +363,21 @@ abstract class YankDatabase : RoomDatabase() {
             }
         }
 
+        /** Lets Saved items be written here: a mark for the ones the server has not seen. Every existing row stays. */
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE snippets ADD COLUMN dirty INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE quicklinks ADD COLUMN dirty INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun create(context: Context): YankDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
                 YankDatabase::class.java,
                 DATABASE_NAME,
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .build()
         }
     }

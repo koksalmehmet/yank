@@ -206,6 +206,9 @@ object SyncCrypto {
     private const val UINT32_MASK: Long = 0xFFFFFFFFL
     private const val PAIRING_HELLO_FIELDS: Int = 6
     private const val PAIRING_PLATFORM_MAX_BYTES: Int = 32
+    private const val BYTE_MASK: Int = 0xff
+    private const val CONTROL_LIMIT: Int = 0x20
+    private const val DELETE_BYTE: Int = 0x7f
     private const val PAIRING_CHECK_BYTES: Int = 4
     private const val PAIRING_CHECK_DIGITS: Int = 6
     private const val PAIRING_CHECK_MODULUS: Long = 1_000_000L
@@ -1391,7 +1394,8 @@ object SyncCrypto {
         if (publicKey.size != KEY_LENGTH || thumbprint.size != HASH_LENGTH || fields[5].size != KEY_LENGTH ||
             (mlkemPublicKey.isNotEmpty() && !mlkemAllowed) ||
             fields[3].size !in 1..PAIRING_PLATFORM_MAX_BYTES ||
-            fields[4].size !in 1..DEVICE_LABEL_MAX_BYTES
+            fields[4].size !in 1..DEVICE_LABEL_MAX_BYTES ||
+            hasControlByte(fields[4])
         ) {
             throw SyncCryptoException("Invalid pairing hello")
         }
@@ -1523,6 +1527,13 @@ object SyncCrypto {
         if (offset != bytes.size) throw SyncCryptoException("Trailing bytes in framed payload")
         return fields
     }
+
+    /** True when UTF-8 text holds a control character: a byte below 0x20 or 0x7f, which no multi-byte character uses. */
+    private fun hasControlByte(bytes: ByteArray): Boolean =
+        bytes.any { byte ->
+            val value = byte.toInt() and BYTE_MASK
+            value < CONTROL_LIMIT || value == DELETE_BYTE
+        }
 
     private fun decodeUtf8(bytes: ByteArray): String = try {
         Charsets.UTF_8.newDecoder()

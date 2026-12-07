@@ -18,7 +18,7 @@ use crate::sync::{
         is_pairing2, normalize_server_address, random_bytes, recovery_handle_matches,
     },
     links::{InviteLink, PairingLink},
-    models::{ServerDeviceList, ServerInfo},
+    models::{InboxToken, SHARE_LINK_DAYS, ServerDeviceList, ServerInfo},
     now_unix_seconds, secret_store,
 };
 use crate::theme::{apply_theme, install_theme_watchers};
@@ -36,7 +36,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 const SYNC_POLL_WAIT_SECONDS: u64 = 20;
@@ -131,6 +131,8 @@ enum SyncUiMessage {
     },
     Devices {
         generation: u64,
+        /// The recovery generation when the list was asked for.
+        recovery_generation: u64,
         list: ServerDeviceList,
         info: ServerInfo,
     },
@@ -231,6 +233,9 @@ pub struct AppContext {
     pub sync_status: Rc<RefCell<String>>,
     server_devices: Rc<RefCell<Option<(ServerDeviceList, ServerInfo)>>>,
     unsaved_recovery: Rc<RefCell<Option<String>>>,
+    /// The requests that set up or replace recovery data. While one is in flight, or a device list was fetched
+    /// around one, the keyring copy of the recovery key made for it is not cleaned up.
+    recovery_requests: Arc<RecoveryActivity>,
     sync_generation: Arc<AtomicU64>,
     sync_worker: Rc<RefCell<Option<SyncWorkerHandle>>>,
     pairing_join_task: Rc<RefCell<Option<tokio::task::JoinHandle<()>>>>,
@@ -388,9 +393,6 @@ impl AppContext {
             CommandId::IgnoreNextCopy => {
                 self.clipboard.set_ignore_next();
                 self.toast_active_window("Next copy will be ignored");
-            }
-            CommandId::SyncNow => {
-                self.trigger_sync_once();
             }
             CommandId::NewSavedItem => self.open_save_dialog(None),
             CommandId::ClearClipboardHistory => {
@@ -588,10 +590,14 @@ impl AppContext {
 
     /// Drops the unsaved recovery key when the server holds the recovery data of another key, which another
     /// device set up first: the key here is useless, so it is never shown for saving.
-    fn drop_unsaved_recovery_of_other_key(&self, list: &ServerDeviceList) {
+    /// A list that was fetched while a recovery request started or ended, or is still running, is not trusted.
+    fn drop_unsaved_recovery_of_other_key(&self, list: &ServerDeviceList, fetched_at: u64) {
         let Some(listed) = list.recovery_data.as_ref() else {
             return;
         };
+        if self.recovery_requests.in_flight() || self.recovery_requests.generation() != fetched_at {
+            return;
+        }
         let unsaved = self.unsaved_recovery.borrow().clone();
         if let Some(text) = unsaved
             && recovery_handle_matches(&text, &listed.handle) == Ok(false)
@@ -622,8 +628,10 @@ impl AppContext {
             on_done(Err(NOT_CONNECTED_MESSAGE.to_string()));
             return;
         };
+        let request = RecoveryRequest::open(&self.recovery_requests);
         self.run_background(
             async move {
+                let _request = request;
                 let made = if replace {
                     session.replace_recovery().await
                 } else {
@@ -748,57 +756,6 @@ impl AppContext {
             let _ = secret_store::delete_seed(old_server.as_deref(), old_account.as_deref(), epoch)
                 .await;
             let _ = secret_store::delete_custom_headers(headers_epoch).await;
-        });
-    }
-
-    pub fn discard_custom_headers<F: FnOnce(Result<(), String>) + 'static>(&self, on_done: F) {
-        let (tx, mut rx) = tokio::sync::oneshot::channel();
-        self.runtime.spawn(async move {
-            let outcome = secret_store::discard_custom_headers()
-                .await
-                .map_err(|err| err.to_string());
-            let _ = tx.send(outcome);
-        });
-        let mut cb_opt = Some(on_done);
-        glib::timeout_add_local(Duration::from_millis(50), move || match rx.try_recv() {
-            Ok(outcome) => {
-                if let Some(cb) = cb_opt.take() {
-                    cb(outcome);
-                }
-                glib::ControlFlow::Break
-            }
-            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => glib::ControlFlow::Continue,
-            Err(_) => glib::ControlFlow::Break,
-        });
-    }
-
-    pub fn load_custom_headers<
-        F: FnOnce(Result<secret_store::StoredHeaders, String>) + 'static,
-    >(
-        &self,
-        on_loaded: F,
-    ) {
-        if let Some(cached) = secret_store::cached_custom_headers() {
-            on_loaded(Ok(cached));
-            return;
-        }
-        let (tx, mut rx) = tokio::sync::oneshot::channel();
-        self.runtime.spawn(async move {
-            let headers = secret_store::load_custom_headers()
-                .await
-                .map_err(|err| err.to_string());
-            let _ = tx.send(headers);
-        });
-        let mut cb_opt = Some(on_loaded);
-        glib::timeout_add_local(Duration::from_millis(50), move || match rx.try_recv() {
-            Ok(headers) => {
-                if let Some(cb) = cb_opt.take() {
-                    cb(headers);
-                }
-                glib::ControlFlow::Break
-            }
-            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => glib::ControlFlow::Continue,
-            Err(_) => glib::ControlFlow::Break,
         });
     }
 
@@ -1247,6 +1204,35 @@ impl AppContext {
         });
     }
 
+    /// The inbox tokens the person made, apart from the two that the email switch makes. Empty when none can be read.
+    pub fn list_other_tokens<F: FnOnce(Vec<InboxToken>) + 'static>(&self, on_done: F) {
+        let Some(session) = self.sync_session.borrow().clone() else {
+            on_done(Vec::new());
+            return;
+        };
+        self.run_background(
+            async move { session.list_other_tokens().await },
+            move |res| match res {
+                Ok(tokens) => on_done(tokens),
+                Err(err) => {
+                    eprintln!("yank: could not read the inbox tokens: {err}");
+                    on_done(Vec::new());
+                }
+            },
+        );
+    }
+
+    pub fn revoke_token<F: FnOnce(Result<(), String>) + 'static>(&self, id: String, on_done: F) {
+        let Some(session) = self.sync_session.borrow().clone() else {
+            on_done(Err(NOT_CONNECTED_MESSAGE.to_string()));
+            return;
+        };
+        self.run_background(
+            async move { session.revoke_token(&id).await },
+            move |res| on_done(res.map_err(|err| err.to_string())),
+        );
+    }
+
     /// Makes the code this device offers. A server that has pairing 2 gets a code that needs nothing typed.
     pub fn start_add_device_offer<F: FnOnce(Result<PairingOffer, String>) + 'static>(&self, on_done: F) {
         let Some(mut session) = self.sync_session.borrow().clone() else {
@@ -1345,8 +1331,10 @@ impl AppContext {
         // The sync worker holds the old key, so it stops until the removal is settled and restarts on the key
         // that is then current.
         drop(self.stop_sync_worker());
+        let request = RecoveryRequest::open(&self.recovery_requests);
         self.run_background(
             async move {
+                let _request = request;
                 if let Err(err) = session.refresh_server_info().await {
                     eprintln!("yank: could not read the server's features: {err}");
                 }
@@ -1468,12 +1456,6 @@ impl AppContext {
         }
     }
 
-    pub fn trigger_sync_once(&self) {
-        if self.sync_worker.borrow().is_some() {
-            self.wake_sync();
-        }
-    }
-
     pub fn set_web_client_address(&self, raw: &str) -> Result<String, String> {
         let trimmed = raw.trim();
         let canonical = if trimmed.is_empty() {
@@ -1506,11 +1488,13 @@ impl AppContext {
             self.toast_active_window("Connect to a sync server to share links");
             return;
         };
-        let web_client = self.settings.borrow().web_client_address.trim().to_string();
-        if web_client.is_empty() {
-            self.toast_active_window("Set a web client address in Devices settings before sharing links");
-            return;
-        }
+        let configured = self.settings.borrow().web_client_address.trim().to_string();
+        // Without an address from an invite link, the server is taken to serve the web client itself.
+        let web_client = if configured.is_empty() {
+            session.server_address().to_string()
+        } else {
+            configured
+        };
         let generation = self.sync_generation.load(Ordering::SeqCst);
         let tx = self.sync_ui_tx.clone();
         self.runtime.spawn(async move {
@@ -1592,9 +1576,10 @@ impl AppContext {
         let wake = Arc::new(tokio::sync::Notify::new());
         let wake_worker = wake.clone();
         let active_gen = self.sync_generation.clone();
+        let recovery = self.recovery_requests.clone();
 
         let handle = self.runtime.spawn(async move {
-            run_sync_worker(session, db_path, tx, wake_worker, active_gen, generation).await;
+            run_sync_worker(session, db_path, tx, wake_worker, active_gen, recovery, generation).await;
         });
 
         *self.sync_worker.borrow_mut() = Some(SyncWorkerHandle { handle, wake });
@@ -1841,6 +1826,42 @@ async fn new_account_recovery_key(session: &SyncSession) -> String {
     }
 }
 
+/// The requests that set up or replace recovery data. The generation changes whenever one starts or ends, so a
+/// device list can tell that it was fetched around one.
+#[derive(Default)]
+struct RecoveryActivity {
+    open: AtomicUsize,
+    generation: AtomicU64,
+}
+
+impl RecoveryActivity {
+    fn in_flight(&self) -> bool {
+        self.open.load(Ordering::SeqCst) > 0
+    }
+
+    fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+}
+
+/// Marks one such request as in flight until it is dropped.
+struct RecoveryRequest(Arc<RecoveryActivity>);
+
+impl RecoveryRequest {
+    fn open(activity: &Arc<RecoveryActivity>) -> Self {
+        activity.open.fetch_add(1, Ordering::SeqCst);
+        activity.generation.fetch_add(1, Ordering::SeqCst);
+        Self(activity.clone())
+    }
+}
+
+impl Drop for RecoveryRequest {
+    fn drop(&mut self) {
+        self.0.open.fetch_sub(1, Ordering::SeqCst);
+        self.0.generation.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
 async fn run_enroll(
     tx: tokio::sync::mpsc::UnboundedSender<EnrollNote>,
     norm: String,
@@ -2012,6 +2033,7 @@ async fn run_sync_worker(
     tx: tokio::sync::mpsc::UnboundedSender<SyncUiMessage>,
     wake: Arc<tokio::sync::Notify>,
     active_gen: Arc<AtomicU64>,
+    recovery: Arc<RecoveryActivity>,
     my_gen: u64,
 ) {
     let scope = session.account_scope();
@@ -2376,10 +2398,12 @@ async fn run_sync_worker(
             .unwrap_or(0);
         let pending_issues = retry_count + inbox_issues + upload_errors;
 
+        let recovery_generation = recovery.generation();
         match session.list_devices().await {
             Ok(list) => {
                 let _ = tx.send(SyncUiMessage::Devices {
                     generation: my_gen,
+                    recovery_generation,
                     list,
                     info: session.server_info.clone(),
                 });
@@ -2505,6 +2529,7 @@ pub fn run_application() -> glib::ExitCode {
             sync_status: Rc::new(RefCell::new("Off".to_string())),
             server_devices: Rc::new(RefCell::new(None)),
             unsaved_recovery: Rc::new(RefCell::new(None)),
+            recovery_requests: Arc::new(RecoveryActivity::default()),
             sync_generation: Arc::new(AtomicU64::new(0)),
             sync_worker: Rc::new(RefCell::new(None)),
             pairing_join_task: Rc::new(RefCell::new(None)),
@@ -2696,13 +2721,14 @@ pub fn run_application() -> glib::ExitCode {
                         }
                         SyncUiMessage::Devices {
                             generation,
+                            recovery_generation,
                             list,
                             info,
                         } => {
                             if generation != current_gen || !ctx_s.has_active_sync() {
                                 continue;
                             }
-                            ctx_s.drop_unsaved_recovery_of_other_key(&list);
+                            ctx_s.drop_unsaved_recovery_of_other_key(&list, recovery_generation);
                             *ctx_s.server_devices.borrow_mut() = Some((list, info));
                         }
                         SyncUiMessage::KeysChanged { generation, chain } => {
@@ -2720,7 +2746,13 @@ pub fn run_application() -> glib::ExitCode {
                                 continue;
                             }
                             if ctx_s.clipboard.copy_text(&link) {
-                                ctx_s.toast_active_window("Link copied · opens once, expires in 7 days");
+                                let expires = glib::DateTime::now_local()
+                                    .and_then(|now| now.add_days(SHARE_LINK_DAYS as i32))
+                                    .ok()
+                                    .and_then(|date| date.format("%-d %b").ok())
+                                    .map(|text| text.to_string())
+                                    .unwrap_or_default();
+                                ctx_s.toast_active_window(&format!("Link copied · opens once, expires {expires}"));
                             } else {
                                 ctx_s.toast_active_window("Could not copy share link");
                             }

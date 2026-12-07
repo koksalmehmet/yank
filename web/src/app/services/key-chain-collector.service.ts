@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { Injectable, inject } from '@angular/core';
-import { base64UrlDecode, equalBytes } from '../crypto/bytes';
-import { deviceMac, openKeyWrap } from '../crypto/key-rotation';
-import { AccountKeys, SEED_SIZE, deriveAccountKeys } from '../crypto/protocol';
+import { base64UrlDecode, equalBytes, normalizeServerAddress } from '../crypto/bytes';
+import { deleteNextChain, loadNextChain } from '../crypto/device-store';
+import { chainAfterRotation, deviceMac, entryVouchedBy, openKeyWrap } from '../crypto/key-rotation';
+import { AccountKeys, SEED_SIZE, deriveAccountKeys, isKeyChainSize } from '../crypto/protocol';
 import { GrantService } from './grant.service';
 import { DeviceWrap } from '../models/sync.models';
 import { AccountAuth, SyncApiService } from './sync-api.service';
@@ -49,25 +50,72 @@ export class KeyChainCollector {
     }
   }
 
+  /**
+   * The chain of a rotation this browser sent but did not see finish, when the server now holds this browser's entry
+   * made under it. Null when none was saved or it did not finish; the saved chain is dropped in that case. The caller
+   * calls `clearSavedRotation` once it holds the chain safely.
+   */
+  async settleRotation(auth: AccountAuth, keys: AccountKeys): Promise<Uint8Array<ArrayBuffer> | null> {
+    const address = normalizeServerAddress(auth.serverOrigin);
+    const next = await loadNextChain(address, keys.accountHeader);
+    if (!next) {
+      return null;
+    }
+    if (await this.rotationFinished(auth, keys, next)) {
+      return next;
+    }
+    await deleteNextChain(address, keys.accountHeader);
+    return null;
+  }
+
+  async clearSavedRotation(auth: AccountAuth, accountId: string): Promise<void> {
+    await deleteNextChain(normalizeServerAddress(auth.serverOrigin), accountId);
+  }
+
+  /** Whether `next` is the chain the account now uses: it follows the held chain and the server holds this browser's entry made under it. */
+  private async rotationFinished(auth: AccountAuth, keys: AccountKeys, next: Uint8Array): Promise<boolean> {
+    if (
+      !isKeyChainSize(next.byteLength) ||
+      !equalBytes(chainAfterRotation(keys.chain, next.subarray(next.byteLength - SEED_SIZE)), next)
+    ) {
+      return false;
+    }
+    const nextKeys = await deriveAccountKeys(next);
+    const pair = await this.wraps.pair(auth.serverOrigin);
+    const list = await this.api.listDevices(auth);
+    const thumbprint = await this.grants.deviceKeyThumbprint(auth.serverOrigin);
+    return entryVouchedBy(nextKeys, list.devices.find((device) => device.current), thumbprint, pair.publicKeyBytes);
+  }
+
   private async open(auth: AccountAuth, keys: AccountKeys, wrap: DeviceWrap): Promise<CollectedWrap> {
     const pair = await this.wraps.pair(auth.serverOrigin);
     const senderKey = base64UrlDecode(wrap.sender.wrapKey);
     const chain = await openKeyWrap(base64UrlDecode(wrap.wrapped), wrap.epoch, keys.accountId, pair, senderKey);
     const held = splitKeys(keys.chain);
     const received = splitKeys(chain);
-    const position = lastIndexOfKey(received, held[held.length - 1]);
-    if (position < 0) {
-      if (lastIndexOfKey(held, received[received.length - 1]) >= 0) {
-        // The wrap is older than the key this browser holds.
-        await this.api.acknowledgeWrap(auth);
-        return NO_WRAP;
+    const newest = held[held.length - 1];
+    // The checks run in this order so that a replayed or forged wrap never makes this browser give up its keys.
+    if (!equalBytes(received[0], held[0])) {
+      // Another account's first key: not a wrap of this account's chain.
+      await this.api.acknowledgeWrap(auth);
+      return NO_WRAP;
+    }
+    if (received.every((key) => lastIndexOfKey(held, key) >= 0)) {
+      if (equalBytes(received[received.length - 1], newest)) {
+        return { kind: 'current' };
       }
+      // The wrap is older than the key this browser holds.
+      await this.api.acknowledgeWrap(auth);
+      return NO_WRAP;
+    }
+    const position = lastIndexOfKey(received, newest);
+    if (position < 0) {
       throw new KeyChainGapError();
     }
     if (position === received.length - 1) {
       return { kind: 'current' };
     }
-    if (!equalBytes(received[0], held[0]) || !keysFollowInOrder(received.slice(0, position), held)) {
+    if (!keysFollowInOrder(received.slice(0, position), held)) {
       throw new Error('The new key does not continue the key this browser holds.');
     }
     if (wrap.sender.macs.length !== received.length - 1) {
@@ -93,12 +141,8 @@ export class KeyChainCollector {
     const next = await deriveAccountKeys(chain);
     const list = await this.api.listDevices(auth);
     const own = list.devices.find((device) => device.current);
-    if (!own?.mac) {
-      throw new Error('The new key could not be checked.');
-    }
     const thumbprint = await this.grants.deviceKeyThumbprint(auth.serverOrigin);
-    const expected = await deviceMac(next.dataKey, next.accountId, thumbprint, wrapKey, own.name, own.kind);
-    if (!equalBytes(expected, base64UrlDecode(own.mac))) {
+    if (!(await entryVouchedBy(next, own, thumbprint, wrapKey))) {
       throw new Error('The new key could not be checked.');
     }
   }

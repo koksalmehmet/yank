@@ -22,8 +22,6 @@ import {
 import {
   PAIRING_2_CAPABILITY,
   bitsToDigits,
-  decodePairingCode,
-  encodeConfirmation,
   encodePairingCode,
   packDigits,
 } from './codes';
@@ -112,8 +110,6 @@ export interface PairingRequestState {
   readonly pairingIdHex: string;
   readonly message: Uint8Array<ArrayBuffer>;
   readonly requestHash: Uint8Array<ArrayBuffer>;
-  readonly confirmation: string;
-  readonly confirmationSpaced: string;
   readonly expires: number;
   readonly address: string;
   readonly privateKey: CryptoKey;
@@ -591,57 +587,6 @@ async function newMlkemKeys(
   }
 }
 
-export async function createPairingRequest(
-  code: string,
-  serverAddress: string,
-  nowSeconds: number,
-  overrideKeyPair?: { readonly privateKey: CryptoKey; readonly publicKeyBytes: Uint8Array<ArrayBuffer> },
-  overrideNonce?: Uint8Array,
-  overrideMlkemSeed?: Uint8Array
-): Promise<PairingRequestState> {
-  const decoded = await decodePairingCode(code);
-  if (!decoded.ok) {
-    throw new Error(`Invalid pairing code: ${decoded.reason}`);
-  }
-  const commitment = decoded.bytes;
-  const capability = decoded.capability;
-  const { pairingId, requestKey, responseKey } = await derivePairingKeys(commitment);
-  const pair = overrideKeyPair ?? (await x25519GenerateKeyPair());
-  const nonce = overrideNonce ?? randomBytes(GCM_NONCE_SIZE);
-  const { seed: mlkemSeed, publicKey: mlkemPublic } = await newMlkemKeys(capability, overrideMlkemSeed);
-  const hybrid = mlkemPublic.byteLength !== 0;
-  const plaintext = hybrid ? frame(pair.publicKeyBytes, mlkemPublic) : pair.publicKeyBytes;
-  const aadLabel = hybrid ? 'yank-sync/1/pairing-request-pq' : 'yank-sync/1/pairing-request';
-  const aad = frame(utf8Encode(aadLabel), pairingId, utf8Encode(serverAddress));
-  try {
-    const ct = await aesGcmSeal(requestKey, nonce, plaintext, aad);
-    const message = concatBytes(new Uint8Array([PROTOCOL_VERSION]), nonce, ct);
-    const requestHash = await sha256(message);
-    const conf = await encodeConfirmation(pairingId, serverAddress, pair.publicKeyBytes, hybrid ? mlkemPublic : undefined);
-    return {
-      pairingId,
-      pairingIdHex: hexEncode(pairingId),
-      message,
-      requestHash,
-      confirmation: conf.canonical,
-      confirmationSpaced: conf.spaced,
-      expires: nowSeconds + PAIRING_WINDOW_SECONDS,
-      address: serverAddress,
-      privateKey: pair.privateKey,
-      publicKeyBytes: pair.publicKeyBytes,
-      commitment,
-      capability,
-      mlkemSeed,
-      mlkemPublicKey: mlkemPublic,
-      requestKey,
-      responseKey,
-    };
-  } catch (err) {
-    mlkemSeed.fill(0);
-    throw err;
-  }
-}
-
 /**
  * Opens the seed. `trustedSender` is the existing device's key from the ack the person compared digits for; it
  * replaces the commitment check when this device made the code, because that code names this device's own key.
@@ -804,8 +749,6 @@ async function sealHello(params: HelloParams): Promise<PairingHelloState> {
       pairingIdHex: hexEncode(pairingId),
       message,
       requestHash: await sha256(message),
-      confirmation: '',
-      confirmationSpaced: '',
       expires: params.nowSeconds + PAIRING_WINDOW_SECONDS,
       address: params.serverAddress,
       privateKey: params.keyPair.privateKey,
