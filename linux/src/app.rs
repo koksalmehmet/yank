@@ -17,7 +17,6 @@ use crate::sync::{
         PairingOffer, ID_SIZE, SEED_SIZE, derive_account_keys, normalize_server_address,
         random_bytes,
     },
-    models::ShareExpiryChoice,
     now_unix_seconds, secret_store,
 };
 use crate::theme::{apply_theme, install_theme_watchers};
@@ -296,7 +295,6 @@ impl AppContext {
 
     pub fn run_command(&self, cmd: CommandId) {
         match cmd {
-            CommandId::OpenPanel => self.show_panel(),
             CommandId::OpenPreferences => self.open_preferences(None),
             CommandId::OpenDevices => self.open_preferences(Some(PreferencesPageId::Devices)),
             CommandId::OpenFirstRun => self.show_first_run(),
@@ -1105,20 +1103,20 @@ impl AppContext {
         Ok(canonical)
     }
 
-    pub fn create_share_link_for_clip(&self, clip: ClipItem, choice: ShareExpiryChoice) {
+    pub fn create_share_link_for_clip(&self, clip: ClipItem) {
         let Some(session) = self.sync_session.borrow().clone() else {
             self.toast_active_window("Connect to a sync server to share links");
             return;
         };
         let web_client = self.settings.borrow().web_client_address.trim().to_string();
         if web_client.is_empty() {
-            self.toast_active_window("Set a web client address in Sync settings before sharing links");
+            self.toast_active_window("Set a web client address in Devices settings before sharing links");
             return;
         }
         let generation = self.sync_generation.load(Ordering::SeqCst);
         let tx = self.sync_ui_tx.clone();
         self.runtime.spawn(async move {
-            match session.create_share_link(&clip, choice, &web_client).await {
+            match session.create_share_link(&clip, &web_client).await {
                 Ok(link) => {
                     let _ = tx.send(SyncUiMessage::ShareCreated { generation, link });
                 }
@@ -2241,7 +2239,7 @@ pub fn run_application() -> glib::ExitCode {
                                 continue;
                             }
                             if ctx_s.clipboard.copy_text(&link) {
-                                ctx_s.toast_active_window("Share link copied");
+                                ctx_s.toast_active_window("Link copied · opens once, expires in 7 days");
                             } else {
                                 ctx_s.toast_active_window("Could not copy share link");
                             }

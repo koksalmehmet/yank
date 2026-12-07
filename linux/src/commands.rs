@@ -3,7 +3,6 @@
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CommandId {
-    OpenPanel,
     OpenPreferences,
     OpenDevices,
     OpenFirstRun,

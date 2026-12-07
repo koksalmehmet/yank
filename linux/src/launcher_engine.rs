@@ -50,7 +50,7 @@ pub enum LauncherAction {
     LaunchApp { desktop_id: String },
     OpenFile { path: PathBuf },
     PasteClip { clip_id: String, text: Option<String> },
-    CopySnippet { snippet_id: String, content: String },
+    CopySnippet { content: String },
     CopyText { text: String, feedback: String },
     RunCommand { command: CommandId },
     WebSearch { url: String },
@@ -502,7 +502,6 @@ fn snippet_to_item(snippet: &SnippetItem, group: ResultGroup, score: i32) -> Lau
         secondary_mono: true,
         icon: RowIcon::Named("text-x-generic-symbolic".to_string()),
         action: LauncherAction::CopySnippet {
-            snippet_id: snippet.id.clone(),
             content: snippet.content.clone(),
         },
         score,
