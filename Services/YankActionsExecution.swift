@@ -44,7 +44,7 @@ final class YankActionsExecution {
     private let startTimer: @MainActor (LauncherTimer) -> UUID?
     private let cancelTimer: @MainActor (UUID) -> Void
     private let timerLines: @MainActor () -> [String]
-    private let expandSnippet: @MainActor (String) throws -> String
+    private let expandSnippet: @MainActor (String) async throws -> String
     private let hideForColour: @MainActor () -> Void
     private weak var clipboardReceipt: ClipboardReceipt?
 
@@ -57,7 +57,7 @@ final class YankActionsExecution {
         startTimer: @escaping @MainActor (LauncherTimer) -> UUID?,
         cancelTimer: @escaping @MainActor (UUID) -> Void,
         timerLines: @escaping @MainActor () -> [String],
-        expandSnippet: @escaping @MainActor (String) throws -> String,
+        expandSnippet: @escaping @MainActor (String) async throws -> String,
         hideForColour: @escaping @MainActor () -> Void,
         rememberGrabText: @escaping @MainActor (String) -> Void = { _ in }
     ) {
@@ -135,7 +135,7 @@ final class YankActionsExecution {
         case .listReminders:
             return .text(try await eventKit.remindersText(limit: try listedLimit(values)))
         case .expandSnippet:
-            return .text(try expandSnippet(values.text(.name)))
+            return .text(try await expandSnippet(values.text(.name)))
         case .startTimer:
             guard let request = LauncherTimer(parsing: try values.text(.duration)) else {
                 throw YankPlanError("Use a duration such as 5m or 1h 30m.")

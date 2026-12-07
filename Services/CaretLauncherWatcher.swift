@@ -520,7 +520,12 @@ final class CaretLauncherWatcher {
         guard inputIsUnchanged() else { return }
         let pasteboard = NSPasteboard.general
         let intent = PasteController.deferredWriteCoordinator.begin(for: pasteboard)
-        guard let expansion = await LauncherManagedAction.expand(item.content, store: store, settings: settings),
+        let context = SavedTextContext(
+            selection: "", app: NSRunningApplication(processIdentifier: target.pid)?.localizedName ?? ""
+        )
+        guard let expansion = await LauncherManagedAction.expand(
+                item.content, context: context, store: store, settings: settings
+              ),
               !expansion.text.isEmpty, inputIsUnchanged(), isPasteTarget(target),
               let range = await settledRange(of: typed, in: target), inputIsUnchanged(),
               target.permitsTrigger(at: range.location) else { return }

@@ -2102,7 +2102,7 @@ final class LauncherModel {
 
     func runManagedAction(
         _ managed: LauncherManagedAction, action: LauncherCommand.Action, for item: LauncherItem,
-        previousApp: NSRunningApplication?
+        previousApp: NSRunningApplication?, fills: [String: String] = [:]
     ) async -> LauncherManagedAction.Failure? {
         guard canRun(action, for: item) else { return .couldNotRun }
         #if DEBUG
@@ -2142,9 +2142,15 @@ final class LauncherModel {
         } else {
             validateTarget = nil
         }
+        let context: SavedTextContext
+        if case let .saved(saved) = item.content, saved.kind == .text {
+            context = savedContext(for: saved, in: previousApp, fills: fills)
+        } else {
+            context = SavedTextContext()
+        }
         let failure = await managed.run(for: item, store: store, settings: settings, axPermission: axPermission,
                                         previousApp: previousApp, pushAccount: activePushAccount,
-                                        selection: savedSelection(for: managed, in: previousApp),
+                                        context: context,
                                         validateTarget: validateTarget) { message in
             if !Task.isCancelled, selectedItem?.id == item.id { failedAction = (item.id, message) }
         }
@@ -2162,11 +2168,16 @@ final class LauncherModel {
         return nil
     }
 
-    /// The selected text a saved item's {selection} fills with. It stays empty when the item does not use it.
-    private func savedSelection(for managed: LauncherManagedAction, in app: NSRunningApplication?) -> String {
-        guard case let .saved(saved, _, _) = managed,
-              LauncherSnippetTemplate(saved.content).usesSelection else { return "" }
-        return selectedText(in: app)?.text ?? ""
+    /// What the placeholders of a saved text item fill with. The selection is only read when the item uses it.
+    private func savedContext(
+        for saved: SavedItem, in app: NSRunningApplication?, fills: [String: String] = [:]
+    ) -> SavedTextContext {
+        let usesSelection = LauncherSnippetTemplate(saved.content).usesSelection
+        return SavedTextContext(
+            selection: usesSelection ? selectedText(in: app)?.text ?? "" : "",
+            app: app?.localizedName ?? "",
+            fills: fills
+        )
     }
 
     func runEventKitAction(_ action: LauncherCommand.Action, for item: LauncherItem) async -> Bool {
@@ -3738,7 +3749,7 @@ extension LauncherModel {
             },
             expandSnippet: { [weak self] name in
                 guard let self else { throw YankPlanError("Could not expand the snippet.") }
-                return try self.expandedSnippet(named: name)
+                return try await self.expandedSnippet(named: name)
             },
             hideForColour: { [weak self] in self?.hideForColourSample?() },
             rememberGrabText: { [weak self] text in
@@ -3747,7 +3758,7 @@ extension LauncherModel {
         )
     }
 
-    private func expandedSnippet(named name: String) throws -> String {
+    private func expandedSnippet(named name: String) async throws -> String {
         let query = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let matches = library.savedItems.filter { saved in
             saved.kind == .text
@@ -3759,10 +3770,11 @@ extension LauncherModel {
                 ? "Could not find that snippet."
                 : "More than one snippet has that name.")
         }
-        let clipboard = NSPasteboard.general.string(forType: .string) ?? ""
-        return LauncherSnippetTemplate(snippet.content).expand(
-            clipboard: clipboard, now: .now, locale: .current, timeZone: .current
-        ).text
+        guard let expansion = await LauncherManagedAction.expand(
+            snippet.content, context: savedContext(for: snippet, in: targetApplication),
+            store: store, settings: settings
+        ) else { throw YankPlanError("Could not expand the snippet.") }
+        return expansion.text
     }
 
     func undoFailedDoPlan() async -> [String] {
