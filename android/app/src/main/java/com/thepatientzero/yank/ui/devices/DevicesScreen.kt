@@ -71,6 +71,7 @@ import kotlinx.coroutines.launch
 
 private const val DEVICES_TAG = "YankDevices"
 private const val TOAST_DURATION_MS = 1500L
+private const val MILLIS_PER_SECOND = 1000L
 private const val COPY_FEEDBACK_MS = 2000L
 private val TOP_BAR_HEIGHT = 52.dp
 private val TOP_BAR_SIDE = 72.dp
@@ -205,7 +206,7 @@ fun DevicesScreen(
                         syncState.devices.forEachIndexed { index, device ->
                             GroupRow(
                                 title = device.name,
-                                value = if (device.isCurrentDevice) "This phone" else formatPlatformLabel(device.platform),
+                                value = formatDeviceStatus(device, System.currentTimeMillis() / MILLIS_PER_SECOND),
                                 divider = index < syncState.devices.lastIndex,
                                 onClick = if (device.canRemove) ({ deviceToRemove = device }) else null,
                             )
@@ -325,7 +326,12 @@ fun DevicesScreen(
         AlertDialog(
             onDismissRequest = { deviceToRemove = null },
             title = { Text("Remove ${device.name}?") },
-            text = { Text("It stops syncing. Yank changes the account key, and your other devices keep working.") },
+            text = {
+                val pairAgain = syncState.devices.filter { it.needsPairAgain && it.idHex != device.idHex }
+                val lines = listOf("It stops syncing. Yank changes the account key, and your other devices keep working.") +
+                    pairAgain.map { "${it.name} (old version) will need to pair again." }
+                Text(lines.joinToString("\n\n"))
+            },
             confirmButton = {
                 TextButton(
                     onClick = {

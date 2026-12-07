@@ -78,6 +78,8 @@ data class ServerDevice(
     val mac: String? = null,
     /** True while the device has not collected the wrap of the newest account key. */
     val wrapPending: Boolean = false,
+    /** When the server last saw the device, in seconds since 1970; 0 when it never did. */
+    val lastSeenAt: Long = 0L,
 )
 
 @Serializable

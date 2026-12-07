@@ -101,6 +101,10 @@ data class SyncDeviceEntry(
     val isCurrentDevice: Boolean,
     /** True when idHex is the server's id for the device, so the server can end it. */
     val canRemove: Boolean = false,
+    /** When the server last saw the device, in seconds since 1970; 0 when unknown. */
+    val lastSeenAtSeconds: Long = 0L,
+    /** The device cannot take a new account key, so removing another device makes it pair again. */
+    val needsPairAgain: Boolean = false,
 )
 
 data class SyncUiState(
@@ -2305,6 +2309,8 @@ class SyncEngine(
                 platform = if (device.kind == SERVER_KIND_BROWSER) PLATFORM_WEB else platformsByName[device.name].orEmpty(),
                 isCurrentDevice = device.current,
                 canRemove = !device.current && rotatesKeys,
+                lastSeenAtSeconds = device.lastSeenAt,
+                needsPairAgain = rotatesKeys && !device.current && (device.wrapKey == null || device.wrapPending),
             )
         }
     }
