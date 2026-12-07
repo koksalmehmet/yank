@@ -5,21 +5,20 @@ import Foundation
 
 public enum SyncEngineError: Error, Equatable, Sendable {
     case http(SyncHTTPError)
-    case invalidConfiguration, incompatibleServer, alreadyRunning, cancelled, accountOperationPending
+    case invalidConfiguration, incompatibleServer, alreadyRunning, cancelled
     case state(SyncError), adapter(SyncError), record(SyncError), file(SyncError)
     case fileDownload(SyncHTTPError)
     case recordTooLarge, fileTooLarge, conflictsExhausted
 }
 
 public enum SyncEngineStatus: Equatable, Sendable {
-    case idle, syncing, waiting, frozen, waitingForNetwork
+    case idle, syncing, waiting, waitingForNetwork
     case failed(SyncEngineError)
     case needsPairingAgain(SyncAccountRetirement)
 
     public static func failure(_ error: SyncEngineError) -> Self {
         switch error {
         case .http(.network), .fileDownload(.network): .waitingForNetwork
-        case .http(.frozen): .frozen
         default: .failed(error)
         }
     }
@@ -38,7 +37,6 @@ public enum SyncEngineEvent: Sendable {
 
 public struct SyncPassResult: Sendable {
     public fileprivate(set) var issues: [SyncRecordIssue] = []
-    public fileprivate(set) var frozen = false
     public fileprivate(set) var retirement: SyncAccountRetirement?
     public fileprivate(set) var shouldWakePhones = false
     public fileprivate(set) var inboxArrivals = 0
@@ -68,11 +66,9 @@ public actor SyncEngine {
     var pendingInboxDeletions: [String: PendingInboxDeletion] = [:]
     var reportedUnopenableInboxIDs: Set<String> = []
     private var retirement: SyncAccountRetirement?
-    private static let freezeRetry: Duration = .seconds(30)
     static let inboxDeleteBaseDelay: TimeInterval = 5
     static let inboxDeleteMaxDelay: TimeInterval = 300
     static let inboxDeleteMaxExponent = 6
-    static let inboxDeleteFreezeDelay: TimeInterval = 30
     private static let inventoryInterval: TimeInterval = 7 * 24 * 60 * 60
     public private(set) var status: SyncEngineStatus = .idle
 
@@ -158,10 +154,6 @@ public actor SyncEngine {
             try await pass(info: limits(), firstPage: nil, result: &result, mode: mode)
             complete(&result, healthy: .idle)
             return result
-        } catch .http(.frozen) {
-            result.frozen = true
-            complete(&result, healthy: .idle)
-            return result
         } catch {
             if let retired = try await handleFailure(error) { return retiredResult(retired, result) }
             throw error
@@ -197,20 +189,11 @@ public actor SyncEngine {
                 firstPage = nil
                 failures = 0
                 complete(&result, healthy: .waiting)
-                if result.frozen {
-                    try await pause(Self.freezeRetry)
-                } else if !result.issues.isEmpty {
+                if !result.issues.isEmpty {
                     try await pause(.seconds(5))
                 } else {
                     firstPage = try await waitForChanges(info: current, generation: generation)
                 }
-            } catch .http(.frozen) {
-                firstPage = nil
-                failures = 0
-                result.frozen = true
-                complete(&result, healthy: .waiting)
-                do { try await pause(Self.freezeRetry) }
-                catch { if !Task.isCancelled { throw error } }
             } catch {
                 firstPage = nil
                 if let retired = try await handleFailure(error) {
@@ -218,7 +201,7 @@ public actor SyncEngine {
                     return
                 }
                 if error == .cancelled || error == .http(.cancelled) || Task.isCancelled { break }
-                if error == .incompatibleServer || error == .accountOperationPending { throw error }
+                if error == .incompatibleServer { throw error }
                 info = nil
                 failures = min(failures + 1, 6)
                 let backoff = Double(1 << (failures - 1)) * Double.random(in: 0.75...1.25)
@@ -322,9 +305,8 @@ public actor SyncEngine {
     private func handleFailure(_ error: SyncEngineError) async throws(SyncEngineError) -> SyncAccountRetirement? {
         let retired: SyncAccountRetirement
         switch error {
-        case .http(.moved(let successor)): retired = .moved(successor: successor)
         case .http(.accountUnknown): retired = .unknown
-        case .cancelled, .http(.cancelled), .accountOperationPending:
+        case .cancelled, .http(.cancelled):
             publish(.idle)
             return nil
         default:
@@ -352,9 +334,7 @@ public actor SyncEngine {
     }
 
     private func complete(_ result: inout SyncPassResult, healthy: SyncEngineStatus) {
-        if result.frozen {
-            publish(.frozen)
-        } else if let issue = result.issues.first {
+        if let issue = result.issues.first {
             publish(.failure(issue.error))
         } else {
             publish(healthy)
@@ -374,11 +354,7 @@ public actor SyncEngine {
 
     func checkWritable() async throws(SyncEngineError) {
         try checkCancellation()
-        switch try await retiredAccount() {
-        case .moved(let successor): throw .http(.moved(successor: successor))
-        case .unknown: throw .http(.unauthorized)
-        case nil: break
-        }
+        if try await retiredAccount() != nil { throw .http(.unauthorized) }
     }
 
     func save(_ change: @Sendable (inout SyncState.Contents) -> Void) async throws(SyncEngineError) {
@@ -411,19 +387,15 @@ public actor SyncEngine {
         var imported = false
         var discardPage = false
         if mode == .normal {
-            do {
-                try await registerInboxKeyIfNeeded()
-                let decision = inboxImportDecision(firstPage)
-                discardPage = decision.discardPage
-                if decision.shouldImport {
-                    try await importWaitingInbox(info: info, arrivals: &inboxArrivals, result: &result)
-                    imported = inboxArrivals > 0
-                    discardPage = discardPage || imported
-                }
-                try await retryPendingInboxDeletions()
-            } catch .http(.frozen) {
-                result.frozen = true
-            } catch { throw error }
+            try await registerInboxKeyIfNeeded()
+            let decision = inboxImportDecision(firstPage)
+            discardPage = decision.discardPage
+            if decision.shouldImport {
+                try await importWaitingInbox(info: info, arrivals: &inboxArrivals, result: &result)
+                imported = inboxArrivals > 0
+                discardPage = discardPage || imported
+            }
+            try await retryPendingInboxDeletions()
         }
         var unavailable: Set<SyncRecordID> = []
         try await pullSettingsBeforeClips(info: info)
@@ -437,14 +409,10 @@ public actor SyncEngine {
         if preLibraries == nil || preLibraries != librariesWatermark {
             result.librariesChanged = true
         }
-        if mode == .normal, !result.frozen, inboxClips != nil,
+        if mode == .normal, inboxClips != nil,
            prePull != inboxWatermark || (imported && (inboxWatermark ?? 0) > 0) {
             let beforePostPull = inboxArrivals
-            do {
-                try await importWaitingInbox(info: info, arrivals: &inboxArrivals, result: &result)
-            } catch .http(.frozen) {
-                result.frozen = true
-            } catch { throw error }
+            try await importWaitingInbox(info: info, arrivals: &inboxArrivals, result: &result)
             if inboxArrivals > beforePostPull {
                 try await pull(info: info, firstPage: nil, unavailable: &unavailable, result: &result,
                                singlePage: false)
@@ -455,18 +423,14 @@ public actor SyncEngine {
         if !snapshot.needsInventory, inventoryNeeded {
             try await inventory(info: info, unavailable: &unavailable, result: &result)
         }
-        if mode == .normal, !result.frozen {
-            do {
-                try await push(info: info, unavailable: unavailable, result: &result)
-                var pushAvailable = info.push
-                #if DEBUG && os(macOS)
-                pushAvailable = pushAvailable || SyncPushOutbox.directory != nil
-                #endif
-                result.shouldWakePhones = pushAvailable && previousUploads != uploadedChanges
-                try await deleteRemovedFiles()
-            } catch .http(.frozen) {
-                result.frozen = true
-            } catch { throw error }
+        if mode == .normal {
+            try await push(info: info, unavailable: unavailable, result: &result)
+            var pushAvailable = info.push
+            #if DEBUG && os(macOS)
+            pushAvailable = pushAvailable || SyncPushOutbox.directory != nil
+            #endif
+            result.shouldWakePhones = pushAvailable && previousUploads != uploadedChanges
+            try await deleteRemovedFiles()
         }
         result.inboxArrivals = inboxArrivals
     }

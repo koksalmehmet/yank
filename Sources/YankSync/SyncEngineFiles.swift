@@ -33,9 +33,9 @@ extension SyncEngine {
         catch {
             try checkCancellation()
             switch error {
-            case .unauthorized, .forbidden, .invalidGrant, .invalidDPoP, .notReady, .dpopNonce,
+            case .unauthorized, .forbidden, .invalidGrant, .invalidDPoP, .dpopNonce,
                  .oidcRequired, .accountUnknown,
-                 .moved, .frozen, .rateLimited, .cancelled, .notFound, .tooLarge:
+                 .rateLimited, .cancelled, .notFound, .tooLarge:
                 throw .http(error)
             default:
                 throw .fileDownload(error)

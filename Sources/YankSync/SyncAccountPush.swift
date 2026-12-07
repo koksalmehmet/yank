@@ -138,15 +138,10 @@ extension SyncAccountCoordinator {
         #endif
         do { try await access.client.push(access.keys, request) }
         catch {
-            let retirement: SyncAccountRetirement
-            switch error {
-            case .moved(let successor): retirement = .moved(successor: successor)
-            case .accountUnknown: retirement = .unknown
-            default: throw .http(error)
-            }
-            do { try await access.state.markRetired(retirement) }
+            guard error == .accountUnknown else { throw .http(error) }
+            do { try await access.state.markRetired(.unknown) }
             catch { throw .state(error) }
-            throw .needsPairingAgain(retirement)
+            throw .needsPairingAgain(.unknown)
         }
     }
 

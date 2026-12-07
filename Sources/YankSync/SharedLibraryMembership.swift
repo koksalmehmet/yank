@@ -212,7 +212,7 @@ public extension SyncAccountCoordinator {
             } catch {
                 switch error {
                 case .libraryConflict, .http(.network), .http(.unreachable), .http(.badGateway),
-                     .http(.internalServer), .http(.rateLimited), .http(.frozen):
+                     .http(.internalServer), .http(.rateLimited):
                     throw error
                 default:
                     break

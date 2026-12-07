@@ -221,7 +221,7 @@ final class IOSAppRuntime {
                 return .failed
             }
             if store.items != previous || library.libraryForSync != previousLibrary { return .newData }
-            return result.issues.isEmpty && !result.frozen && result.retirement == nil ? .noData : .failed
+            return result.issues.isEmpty && result.retirement == nil ? .noData : .failed
         }
         serverWakeTask = task
         defer { serverWakeTask = nil }

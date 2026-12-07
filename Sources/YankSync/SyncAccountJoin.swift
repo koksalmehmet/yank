@@ -14,12 +14,10 @@ extension SyncAccountCoordinator {
             let id = try Self.markerID()
             let record = try await client.getRecord(keys, id)
             try openMarker(record, keys: keys, id: id)
-        } catch SyncHTTPError.moved(let successor) where resumedJoin {
-            throw .needsPairingAgain(.moved(successor: successor))
         } catch SyncHTTPError.accountUnknown where resumedJoin {
             throw .needsPairingAgain(.unknown)
         } catch SyncHTTPError.accountUnknown, SyncHTTPError.invalidGrant, SyncHTTPError.notFound,
-                SyncHTTPError.moved, SyncHTTPError.invalidResponse {
+                SyncHTTPError.invalidResponse {
             throw .noAccountForRecoveryKey
         } catch is SyncError {
             throw .noAccountForRecoveryKey
@@ -138,7 +136,6 @@ extension SyncAccountCoordinator {
     static func retirementReported(by error: SyncAccountError) -> SyncAccountRetirement? {
         switch error {
         case .needsPairingAgain(let retirement): retirement
-        case .http(.moved(let successor)), .engine(.http(.moved(let successor))): .moved(successor: successor)
         case .http(.accountUnknown), .engine(.http(.accountUnknown)),
              .http(.deviceNotApproved), .engine(.http(.deviceNotApproved)): .unknown
         default: nil
@@ -147,7 +144,6 @@ extension SyncAccountCoordinator {
 
     func ensureComplete(_ result: SyncPassResult) throws(SyncAccountError) {
         if let retirement = result.retirement { throw .needsPairingAgain(retirement) }
-        if result.frozen { throw .http(.frozen) }
         if !result.issues.isEmpty { throw .incompleteSync(result.issues) }
     }
 }
