@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { concatBytes, frame, randomBytes, readU32be, u32be, utf8Encode } from './bytes';
+import { concatBytes, frame, randomBytes, readU32be, u32be, unframe, utf8Encode } from './bytes';
 import { aesGcmSeal, hkdfExpand, hkdfExtract, hmacSha256, x25519PublicFromPrivate } from './primitives';
 import {
   GCM_NONCE_SIZE,
@@ -15,6 +15,7 @@ import {
 
 const RECOVERY_HANDLE_SIZE = 16;
 const KEY_SIZE = 32;
+const EPOCH_FIELD_SIZE = 4;
 
 /** What a recovery key opens: the handle the server files its blob under, and the keys that seal and prove it. */
 export interface RecoveryKeys {
@@ -96,7 +97,12 @@ export async function sealKeyWrap(
     throw new Error('Invalid key length');
   }
   const info = keyWrapInfo(accountId, epoch, recipientPublicKey, sender.publicKeyBytes);
-  return hpkeAuthSeal(concatBytes(u32be(epoch), key), recipientPublicKey, sender, info, info);
+  const plain = frame(u32be(epoch), key);
+  try {
+    return await hpkeAuthSeal(plain, recipientPublicKey, sender, info, info);
+  } finally {
+    plain.fill(0);
+  }
 }
 
 export async function openKeyWrap(
@@ -108,9 +114,13 @@ export async function openKeyWrap(
 ): Promise<Uint8Array<ArrayBuffer>> {
   const info = keyWrapInfo(accountId, epoch, recipient.publicKeyBytes, senderPublicKey);
   const plain = await hpkeAuthOpen(wrapped, recipient.privateKey, recipient.publicKeyBytes, senderPublicKey, info, info);
-  if (plain.byteLength !== 4 + SEED_SIZE || readU32be(plain, 0) !== epoch) {
+  try {
+    const [number, key] = unframe(plain, [EPOCH_FIELD_SIZE, SEED_SIZE]);
+    if (readU32be(number, 0) !== epoch) {
+      throw new Error('Invalid key wrap');
+    }
+    return key.slice();
+  } finally {
     plain.fill(0);
-    throw new Error('Invalid key wrap');
   }
-  return plain.slice(4);
 }

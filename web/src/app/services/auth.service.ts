@@ -42,6 +42,7 @@ import {
 import { GrantScope, PasskeySummary, canonicalJsonString, detectBrowserName } from '../models/sync.models';
 import { GrantService, type EstablishedGrant } from './grant.service';
 import type { StoredGrant } from '../crypto/device-store';
+import { KeyChainCollector } from './key-chain-collector.service';
 import { OidcService } from './oidc.service';
 import { WrapKeyService } from './wrap-key.service';
 import { ServerConfigService, validateSyncServerOrigin } from './server-config.service';
@@ -119,6 +120,7 @@ function bytesToStandardBase64(bytes: Uint8Array): string {
 export class AuthService {
   private readonly api = inject(SyncApiService);
   private readonly grants = inject(GrantService);
+  private readonly collector = inject(KeyChainCollector);
   private readonly wrapKeys = inject(WrapKeyService);
   private readonly serverConfig = inject(ServerConfigService);
   private readonly oidc = inject(OidcService);
@@ -385,22 +387,17 @@ export class AuthService {
       return { outcome: 'pairing-required', pending };
     }
 
+    const prfOutput = prf.output;
+    const credentialId = base64UrlDecode(finish.credentialId);
     let keys: AccountKeys | null = null;
     let established: EstablishedGrant | null = null;
+    let collectedChain = false;
     try {
       let seed: Uint8Array<ArrayBuffer>;
       try {
-        seed = await unwrapSeedWithPrf(
-          finish.wrappedSeed,
-          finish.prfSalt,
-          prf.output,
-          finish.accountId,
-          base64UrlDecode(finish.credentialId)
-        );
+        seed = await unwrapSeedWithPrf(finish.wrappedSeed, finish.prfSalt, prfOutput, finish.accountId, credentialId);
       } catch {
         throw new Error('Could not unlock account keys with this passkey.');
-      } finally {
-        prf.output.fill(0);
       }
       keys = await deriveAccountKeys(seed);
       if (keys.accountHeader !== finish.accountId) {
@@ -410,6 +407,13 @@ export class AuthService {
         await this.verifyAccountMarker(keys, { serverOrigin, accountId: keys.accountHeader });
       } catch {
         throw new Error('Could not verify your account with this passkey.');
+      }
+      const newChain = await this.collector.collect({ serverOrigin, accountId: keys.accountHeader }, keys);
+      if (newChain) {
+        const newKeys = await deriveAccountKeys(newChain);
+        wipeKeys(keys);
+        keys = newKeys;
+        collectedChain = true;
       }
       if (this.serverConfig.origin() !== serverOrigin) {
         throw new Error('Sync server changed during sign-in.');
@@ -440,6 +444,9 @@ export class AuthService {
       });
       this.sessionNoticeState.set(null);
       this.suggestPasskeyState.set(false);
+      if (collectedChain) {
+        await this.storeCollectedChain(finish.passkeyId, credentialId, keys, prfOutput);
+      }
       return { outcome: 'signed-in' };
     } catch (err) {
       if (established?.issued) {
@@ -456,7 +463,39 @@ export class AuthService {
         wipeKeys(keys);
       }
       throw err instanceof Error ? err : new Error('Could not sign in.');
+    } finally {
+      prfOutput.fill(0);
     }
+  }
+
+  /** Puts the chain this sign-in collected under the passkey, so the next sign-in starts from it, then clears the wrap. */
+  private async storeCollectedChain(
+    passkeyId: string,
+    credentialId: Uint8Array,
+    keys: AccountKeys,
+    prfOutput: Uint8Array
+  ): Promise<void> {
+    const headers = this.authHeaders;
+    if (!headers) {
+      return;
+    }
+    try {
+      await this.uploadPasskeyChain(headers, passkeyId, credentialId, keys, prfOutput);
+      await this.api.acknowledgeWrap(headers);
+    } catch (err) {
+      console.warn('Could not store the new account key under the passkey.', err);
+    }
+  }
+
+  private async uploadPasskeyChain(
+    headers: AccountAuth,
+    passkeyId: string,
+    credentialId: Uint8Array,
+    keys: AccountKeys,
+    prfOutput: Uint8Array
+  ): Promise<void> {
+    const wrapped = await wrapSeedWithPrf(keys.chain, prfOutput, keys.accountHeader, credentialId);
+    await this.api.updatePasskeySeed(headers, passkeyId, wrapped.prfSalt, wrapped.wrappedSeed);
   }
 
   async registerPasskey(name: string): Promise<PasskeyRegisterResult | null> {
@@ -894,8 +933,7 @@ export class AuthService {
         return false;
       }
       try {
-        const wrapped = await wrapSeedWithPrf(keys.chain, output, keys.accountHeader, credentialId);
-        await this.api.updatePasskeySeed(headers, passkey.id, wrapped.prfSalt, wrapped.wrappedSeed);
+        await this.uploadPasskeyChain(headers, passkey.id, credentialId, keys, output);
         return true;
       } finally {
         output.fill(0);
