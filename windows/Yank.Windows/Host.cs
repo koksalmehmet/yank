@@ -30,6 +30,9 @@ internal sealed class Host
     private const string KeyWelcome = "welcome.done";
     private const string KeyPanel = "hotkey.launcher";
     private const string KeyPanelMigrated = "hotkey.panelMigrated";
+    private const string KeyAliasesMigrated = "saved.aliasesMigrated";
+    private const string AliasPrefix = "alias.";
+    private const string SnippetIdPrefix = "snippet:";
     private const string LegacyLauncherKey = "Alt+Space";
     private const string KeyRetention = "history.retentionDays";
     private const string KeyForgetSecrets = "capture.forgetSecrets";
@@ -51,7 +54,6 @@ internal sealed class Host
 
     public static IReadOnlyList<int> RetentionChoices { get; } = [7, 30, 90, 365, 0];
 
-    private readonly Dictionary<int, string> _binds = [];
     private DispatcherQueue _queue = null!;
     private MessageHook _hook = null!;
     private TrayIcon _tray = null!;
@@ -91,7 +93,6 @@ internal sealed class Host
     private IReadOnlyList<IndexedFile> _files = [];
     private nint _pasteTarget;
     private long _suppressUntil;
-    private int _nextBind = Metrics.BindIdBase;
     private bool _syncing;
     private bool _serverEndedAccount;
     private string _panelQuery = "";
@@ -372,15 +373,6 @@ internal sealed class Host
         {
             ShowSettings();
         }
-        else if (_binds.TryGetValue(id, out var entryId))
-        {
-            var entry = PanelSearch.Find(Snapshot(), entryId);
-            if (entry is not null)
-            {
-                RememberForeground();
-                Activate(entry, reveal: false, plain: false);
-            }
-        }
     }
 
     public void OnTray(int message)
@@ -466,7 +458,7 @@ internal sealed class Host
         _awakeTimer?.Stop();
         Lock.Stop();
         Native.SetThreadExecutionState(Native.EsContinuous);
-        foreach (var id in new[] { HotkeyPanel, HotkeySettings }.Concat(_binds.Keys))
+        foreach (var id in new[] { HotkeyPanel, HotkeySettings })
         {
             Native.UnregisterHotKey(_hook.Handle, id);
         }
@@ -725,19 +717,6 @@ internal sealed class Host
                 break;
             case "allowSleep":
                 AllowSleep();
-                break;
-            case "webSearch":
-                var searchText = query.Trim();
-                if (searchText.Length == 0)
-                {
-                    ShowPanel();
-                }
-                else
-                {
-                    Open("https://www.bing.com/search?q=" + Uri.EscapeDataString(searchText));
-                    HidePanels();
-                }
-
                 break;
             default:
                 ShowHud("That command is not available.", undo: false);
@@ -2750,9 +2729,47 @@ internal sealed class Host
         }
 
         PanelKey = ParseGesture(savedKey, HotkeyGesture.PanelDefault);
+        MigrateAliases();
         var lockEnabled = Database.GetSetting(KeyAppLockEnabled) == "1";
         var lockTimeout = AppLockTimeoutMeta.Parse(Database.GetSetting(KeyAppLockTimeout));
         Lock.Configure(lockEnabled, lockTimeout);
+    }
+
+    // Saved keywords replace per-item aliases: an alias for a Saved item becomes its keyword once.
+    private void MigrateAliases()
+    {
+        if (Database.GetSetting(KeyAliasesMigrated) == "1")
+        {
+            return;
+        }
+
+        foreach (var (key, value) in Database.ListSettings())
+        {
+            if (!key.StartsWith(AliasPrefix, StringComparison.Ordinal) || !value.StartsWith(SnippetIdPrefix, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var alias = key[AliasPrefix.Length..].TrimStart(';');
+            var snippet = Database.FindSnippet(value[SnippetIdPrefix.Length..]);
+            if (snippet is null || snippet.Deleted || snippet.Keyword.Length > 0 || alias.Length == 0 || alias.Any(char.IsWhiteSpace))
+            {
+                continue;
+            }
+
+            if (Database.ListSnippets().Any(item => string.Equals(item.Keyword, alias, StringComparison.OrdinalIgnoreCase)))
+            {
+                continue;
+            }
+
+            var now = NowMillis();
+            snippet.Keyword = alias;
+            snippet.KeywordChangedAt = now;
+            Database.SaveLocalSnippet(snippet, ActiveScope);
+            Database.DeleteSetting(key);
+        }
+
+        Database.SetSetting(KeyAliasesMigrated, "1");
     }
 
     private void RegisterSavedHotkeys()
@@ -2766,28 +2783,6 @@ internal sealed class Host
         if (!TryRegister(HotkeySettings, HotkeyGesture.SettingsDefault))
         {
             Log.Write("Hotkey", new InvalidOperationException("Ctrl+, is already in use."));
-        }
-
-        foreach (var (key, value) in Database.ListSettings())
-        {
-            if (!key.StartsWith("bind.", StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            try
-            {
-                var gesture = HotkeyGesture.Parse(key["bind.".Length..]);
-                var id = _nextBind++;
-                if (TryRegister(id, gesture))
-                {
-                    _binds[id] = value;
-                }
-            }
-            catch (Exception ex)
-            {
-                Log.Write("Hotkey", ex);
-            }
         }
     }
 
