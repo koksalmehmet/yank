@@ -285,7 +285,10 @@ enum YankToolShare {
                     id: id,
                     key: key
                 )
-                guard PasteController.copyTextToClipboard(link) != nil else { return (false, "Could not copy the link") }
+                guard PasteController.copyTextToClipboard(link) != nil else {
+                    await account.deleteShare(id: created)
+                    return (false, "Could not copy the link")
+                }
                 return (true, "Link copied")
             case .exists:
                 continue

@@ -30,7 +30,10 @@ enum ClipShareAction {
                 await account.deleteShare(id: created.id)
                 return (false, ClipShareSealer.lockedFailureMessage)
             }
-            guard PasteController.copyTextToClipboard(created.url) != nil else { return (false, "Could not copy the link") }
+            guard PasteController.copyTextToClipboard(created.url) != nil else {
+                await account.deleteShare(id: created.id)
+                return (false, "Could not copy the link")
+            }
             return (true, "Link copied")
         case .failure(let error):
             return (false, error.message)
