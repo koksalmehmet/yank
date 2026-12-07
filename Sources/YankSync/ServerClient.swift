@@ -226,6 +226,7 @@ public enum SyncPairingKind: String, Encodable, Sendable { case request, respons
 
 public enum SyncPushRequest: Sendable {
     case clip(handle: Data, payload: Data)
+    case notice(handle: Data, payload: Data)
     case wake(handle: Data)
 }
 
@@ -415,6 +416,10 @@ public struct SyncServerClient: Sendable {
         case .clip(let handle, let payload):
             guard handle.count == Wire.keySize, !payload.isEmpty, payload.count <= 2048 else { throw .invalidRequest }
             value = Push(handle: Wire.base64URL(handle), kind: "clip", payload: Wire.base64URL(payload))
+        case .notice(let handle, let payload):
+            guard handle.count == Wire.keySize, !payload.isEmpty, payload.count <= YankSync.pushPayloadLimit
+            else { throw .invalidRequest }
+            value = Push(handle: Wire.base64URL(handle), kind: "notice", payload: Wire.base64URL(payload))
         case .wake(let handle):
             guard handle.count == Wire.keySize else { throw .invalidRequest }
             value = Push(handle: Wire.base64URL(handle), kind: "wake", payload: nil)

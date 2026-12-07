@@ -70,6 +70,49 @@ extension SyncAccountCoordinator {
         } catch { throw .wrap(error) }
     }
 
+    /// Seals an alert for one phone and asks the relay to deliver it. The same alert is also written to the
+    /// `notices` collection by the caller, which is how computers see it.
+    public func sendNotice(type: SyncNoticeType, title: String, body: String, notice: Data?,
+                           to target: Data) async throws(SyncAccountError) {
+        try begin()
+        defer { end() }
+        do {
+            let access = try await activeAccess()
+            try await requireWritable(access)
+            let devices = try await approvedRecords(access)
+            guard let device = devices.first(where: { $0.id == target }), device.platform.value == .iOS,
+                  let handle = device.pushHandle.value else { throw SyncAccountError.deviceHasNoPushHandle }
+            let now = clock()
+            let (expires, overflow) = now.addingReportingOverflow(Self.pushLifetime)
+            guard !overflow else { throw SyncError.invalidExpiry }
+            let payload = try sync.sealPushNotice(type: type, title: title, body: body, notice: notice,
+                                                  expires: expires, now: now, accountID: access.keys.accountID,
+                                                  deviceID: device.id, pushKey: access.keys.pushKey)
+            try await postPush(.notice(handle: handle, payload: payload), access: access)
+        } catch { throw .wrap(error) }
+    }
+
+    /// Opens an alert the phone received. A payload that is not a notice, or was already shown, gives `nil`.
+    public func receiveNotice(_ payload: Data) async throws(SyncAccountError) -> SyncPushNotice? {
+        guard let active = journal.active, journal.joining == nil else { return nil }
+        do {
+            let state = try state(for: active.id)
+            guard await state.retirement == nil else { return nil }
+            let access = try await access(to: active)
+            let now = clock()
+            let message: SyncPushNotice
+            do {
+                message = try sync.openPushNotice(payload, now: now, accountID: active.id, deviceID: deviceID,
+                                                  pushKey: access.keys.pushKey)
+            } catch { return nil }
+            guard journal.active == active, journal.joining == nil,
+                  try await state.claimPushMessage(message.id, expires: message.expires, now: clock()) else {
+                return nil
+            }
+            return message
+        } catch { throw .wrap(error) }
+    }
+
     public func receiveClip(_ payload: Data) async throws(SyncAccountError) -> SyncPushClip? {
         guard let active = journal.active, journal.joining == nil else { return nil }
         do {
@@ -165,6 +208,11 @@ enum SyncPushOutbox {
         case .clip(_, let sealed):
             payload = [
                 "aps": ["alert": ["title": "Yank", "body": "A clip was sent to this device."], "mutable-content": 1],
+                "yank": Wire.base64URL(sealed)
+            ]
+        case .notice(_, let sealed):
+            payload = [
+                "aps": ["alert": ["title": "Yank", "body": "Yank has a notice for this device."], "mutable-content": 1],
                 "yank": Wire.base64URL(sealed)
             ]
         case .wake:
