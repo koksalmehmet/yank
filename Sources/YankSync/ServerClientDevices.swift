@@ -37,8 +37,9 @@ public struct SyncServerDeviceList: Decodable, Equatable, Sendable {
     public let epoch: Int
     /// True once the account has a recovery key that is separate from the account key.
     public let recovery: Bool
-    /// When the person last confirmed saving the recovery key, in seconds since 1970. Nil until then.
-    public let recoverySavedAt: Int64?
+    /// When the recovery key was last set (account creation, a rotation or a new recovery key), in seconds since
+    /// 1970. Nil for an account without a separate recovery key.
+    public let recoverySetAt: Int64?
     public let devices: [SyncServerDevice]
 }
 
@@ -154,11 +155,6 @@ extension SyncServerClient {
     func replaceRecovery(_ account: AccountKeys, _ recovery: SyncRecoveryUpload) async throws(SyncHTTPError) {
         _ = try await send("POST", "/v1/recovery/replace", account: account, body: encodeValue(recovery),
                            expecting: [204])
-    }
-
-    /// Records that the person confirmed saving the current recovery key.
-    func markRecoverySaved(_ account: AccountKeys) async throws(SyncHTTPError) {
-        _ = try await send("POST", "/v1/recovery/saved", account: account, expecting: [204])
     }
 
     /// Stores the first recovery data of an account that has none.
