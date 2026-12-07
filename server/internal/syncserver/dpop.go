@@ -33,6 +33,7 @@ const (
 	maxProofReplays      = 65_536
 	accessLifetime       = 10 * time.Minute
 	refreshLifetime      = 60 * 24 * time.Hour
+	lastSeenInterval     = time.Hour
 	wwwAuthenticateToken = `DPoP error="invalid_token", algs="ES256"`
 	wwwAuthenticateProof = `DPoP error="invalid_dpop_proof", algs="ES256"`
 )

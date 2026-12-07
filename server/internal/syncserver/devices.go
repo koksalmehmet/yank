@@ -53,6 +53,8 @@ type deviceView struct {
 	Kind        string `json:"kind"`
 	CreatedAt   int64  `json:"createdAt"`
 	LastUsedAt  int64  `json:"lastUsedAt"`
+	// LastSeenAt is the last authenticated request of the device, in seconds, written at most once an hour.
+	LastSeenAt  int64  `json:"lastSeenAt"`
 	Current     bool   `json:"current"`
 	RequestHash string `json:"requestHash,omitempty"`
 	Thumbprint  string `json:"thumbprint,omitempty"`
@@ -65,9 +67,11 @@ type deviceView struct {
 type deviceList struct {
 	Gated bool `json:"gated"`
 	// Epoch counts key rotations. Recovery is true once the account has a recovery key of its own.
-	Epoch    int          `json:"epoch"`
-	Recovery bool         `json:"recovery"`
-	Devices  []deviceView `json:"devices"`
+	Epoch    int  `json:"epoch"`
+	Recovery bool `json:"recovery"`
+	// RecoverySavedAt is when the person last confirmed saving the recovery key, in seconds; absent until then.
+	RecoverySavedAt int64        `json:"recoverySavedAt,omitempty"`
+	Devices         []deviceView `json:"devices"`
 }
 
 func (a *account) deviceByThumb(thumb [32]byte) (int, bool) {
@@ -235,6 +239,9 @@ func (s *Server) listDevices(w http.ResponseWriter, c caller) {
 		return
 	}
 	page := deviceList{Gated: a.gateEnforced(), Epoch: a.state.Epoch, Recovery: a.state.Recovery != nil, Devices: []deviceView{}}
+	if !a.state.RecoverySavedAt.IsZero() {
+		page.RecoverySavedAt = a.state.RecoverySavedAt.Unix()
+	}
 	listed := make(map[[32]byte]struct{}, len(a.state.Devices))
 	for _, device := range a.state.Devices {
 		listed[device.Thumb] = struct{}{}
@@ -243,8 +250,11 @@ func (s *Server) listDevices(w http.ResponseWriter, c caller) {
 			RequestHash: device.Ref, Thumbprint: binaryEncoding.EncodeToString(device.Thumb[:]),
 			WrapKey: encodeOptional(device.WrapKey), Mac: encodeOptional(device.Mac), WrapPending: device.Wrap != nil, Current: subtle.ConstantTimeCompare(device.Thumb[:], c.grant.thumb[:]) == 1,
 		}
-		if grant, ok := a.grantByThumb(device.Thumb); ok && grant.refreshLive(now) {
-			view.LastUsedAt = grant.lastUsed.Unix()
+		if grant, ok := a.grantByThumb(device.Thumb); ok {
+			view.LastSeenAt = grant.lastUsed.Unix()
+			if grant.refreshLive(now) {
+				view.LastUsedAt = view.LastSeenAt
+			}
 		}
 		page.Devices = append(page.Devices, view)
 	}
@@ -254,7 +264,7 @@ func (s *Server) listDevices(w http.ResponseWriter, c caller) {
 		}
 		page.Devices = append(page.Devices, deviceView{
 			ID: grant.id, Name: grant.name, Kind: grant.kind, CreatedAt: grant.created.Unix(),
-			LastUsedAt: grant.lastUsed.Unix(), Current: grant.id == c.grant.id,
+			LastUsedAt: grant.lastUsed.Unix(), LastSeenAt: grant.lastUsed.Unix(), Current: grant.id == c.grant.id,
 		})
 	}
 	w.Header().Set("Cache-Control", "no-store")

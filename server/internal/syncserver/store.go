@@ -57,6 +57,8 @@ type accountState struct {
 	// Epoch counts key rotations; Recovery is the recovery data of the current epoch.
 	Epoch    int             `json:"epoch,omitempty"`
 	Recovery *recoveryRecord `json:"recovery,omitempty"`
+	// RecoverySavedAt is when the person last confirmed saving the recovery key; zero while unconfirmed.
+	RecoverySavedAt time.Time `json:"recoverySavedAt,omitzero"`
 }
 
 type movedError struct{ successor string }

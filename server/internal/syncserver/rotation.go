@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"time"
 )
 
 const (
@@ -229,6 +230,70 @@ func (s *Server) setRecovery(w http.ResponseWriter, r *http.Request, a *account)
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// replaceRecovery swaps the recovery data for new data made with a new recovery key. The account key does not
+// change, and the new key counts as unsaved until the person confirms it.
+func (s *Server) replaceRecovery(w http.ResponseWriter, r *http.Request, a *account) {
+	input, ok := decodeJSON[setRecoveryRequest](w, r, s.cfg.MaxJSONBytes)
+	if !ok {
+		return
+	}
+	record, valid := decodeRecovery(input)
+	if !valid {
+		fail(w, http.StatusBadRequest, "bad-request")
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := a.check(s.now(), true); err != nil {
+		storeError(w, err)
+		return
+	}
+	previous := a.state.Recovery
+	if previous == nil {
+		fail(w, http.StatusNotFound, "not-found")
+		return
+	}
+	if err := s.recoveries.set(record.Handle, a.id); err != nil {
+		storeError(w, err)
+		return
+	}
+	state := a.state
+	state.Recovery = record
+	state.RecoverySavedAt = time.Time{}
+	if err := a.saveState(state); err != nil {
+		storeError(w, err)
+		return
+	}
+	if subtle.ConstantTimeCompare(previous.Handle, record.Handle) != 1 {
+		if err := s.recoveries.remove(previous.Handle); err != nil {
+			s.logger.Print("recovery index cleanup failed")
+		}
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// recoverySaved records that the person confirmed saving the current recovery key.
+func (s *Server) recoverySaved(w http.ResponseWriter, a *account) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	now := s.now()
+	if err := a.check(now, true); err != nil {
+		storeError(w, err)
+		return
+	}
+	if a.state.Recovery == nil {
+		fail(w, http.StatusNotFound, "not-found")
+		return
+	}
+	state := a.state
+	state.RecoverySavedAt = now
+	if err := a.saveState(state); err != nil {
+		storeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // recoveryFetch answers a device that holds the recovery key with the blob it can open.
 func (s *Server) recoveryFetch(w http.ResponseWriter, r *http.Request) {
 	input, ok := decodeJSON[recoveryFetchRequest](w, r, s.cfg.MaxJSONBytes)
@@ -409,6 +474,7 @@ func (s *Server) rotate(w http.ResponseWriter, r *http.Request, c caller) {
 	state.Epoch = input.To
 	state.AuthorityKey = authority
 	state.Recovery = recovery
+	state.RecoverySavedAt = time.Time{}
 	state.Devices = make([]approvedDevice, 0, len(a.state.Devices))
 	var ended [][32]byte
 	for _, device := range a.state.Devices {

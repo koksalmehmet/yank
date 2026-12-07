@@ -88,7 +88,7 @@ authenticates a rotation.
 | A grant or a passkey is revoked | **Partly stopped.** Revoking a grant ends its refresh token and the access tokens issued from it. It does not shut out a device that still knows the seed: that device signs in again with the authority grant. Only changing the account key (section 5) shuts a device out. Revoking a passkey deletes its wrapped seed, ends every grant bound to that passkey, and asks open tabs to wipe the seed. A browser that has already unwrapped the seed can still sign in with the authority grant after that revocation, as any seed holder can, until the account key changes. Revocation cannot take back a seed already unwrapped. An active browser clears its unwrapped seed before any new sign-in attempt after a rejection. Removing server rows cannot retract a seed already extracted by a compromised browser, nor historical ciphertext or backups already copied by a previous key holder. Historical copies already taken remain outside revocation's reach. |
 | The server gives a device a key of its own choosing, or adds a device | **Stopped.** Keys travel only inside a pairing exchange the server cannot read or alter (section 5). |
 | Someone who learned a pairing 2 code posts a request with a copied name, or races the real device | **Stopped.** The guest shows digits only after an ack that proves the host key the code names, and only for its own request. The host acts on the request the person picks and sends the seed only after the person confirms matching digits. An attacker cannot compute the digits of a request it did not make for the guest. A wrong pick ends with digits on one screen and none on the other, and the person cancels. |
-| A removed device signs in again with the key it holds | **Stopped.** Removing a device rotates the key chain: the account's authority key and recovery key change, the removed device holds neither the new key nor the recovery key, and the server refuses the old authority key. It can still read what it copied before its removal and the inbox items and push payloads sent after it (section 5, removing one device). |
+| A removed device signs in again with the key it holds | **Stopped.** Removing a device rotates the key chain: the account's authority key and recovery key change, the removed device holds neither the new key nor the recovery key, and the server refuses the old authority key. The new key goes only to devices in the visible device list. It can still read what it copied before its removal and the inbox items and push payloads sent after it (section 5, removing one device). |
 | The server changes a record, or moves it to another id, collection or account | **Stopped.** These are authenticated with the record. |
 | The server replaces part of a file | **Stopped.** The record holds a hash of the whole file, checked before the file is shown. |
 | The server replays an older copy of a record | **Harmless** to a device that holds the newer state: merging is per field by change time, and an old copy changes nothing. Deleted items stay deleted because the deletion is kept for good. |
@@ -472,6 +472,15 @@ the original seed. Devices keep the whole chain, wrapped by their own keychain o
   so that setup can be resumed; it is deleted on confirmation and never sent anywhere. A rotating device also keeps
   the new chain and `R'` in two vault entries until it sees the server at the new epoch with its own entry carrying
   the new mac; a crash between sending and noting the result then loses nothing.
+- A rotation wraps the new key only to devices in the list `GET /v1/devices` returns, which is the list the person sees.
+  A device that is not in it, or that shows no valid mac, gets nothing, so no hidden device receives the new key.
+  Updated apps publish their wrap key by themselves the first time they sync after the update; a device that did
+  not is dropped, and the remove dialog says so before it starts.
+- The recovery blob always holds the whole chain, so a person who recovers can read records of every epoch.
+- **A new recovery key without a rotation.** `POST /v1/recovery/replace` swaps the recovery data for data made with a
+  new recovery key and leaves the account key alone. The old recovery key stops working. The new one counts as unsaved
+  until `POST /v1/recovery/saved` records that the person confirmed it; `GET /v1/devices` then returns the time as
+  `recoverySavedAt`. A rotation and a replacement both clear that time.
 - Senders skip any device that the encrypted device list names but that `GET /v1/devices` does not list, once
   the account is gated. An entry of the encrypted list cannot be deleted, so this is what stops a removed
   device from receiving push wakes. A device in the encrypted list is matched to its server entry by the hash of
@@ -1619,9 +1628,12 @@ the nonce limit carries `Retry-After` and no `DPoP-Nonce`; every other answer ca
 - Pairing 2 messages: the hello (label `pairing-hello`) in a request, the ack (label `pairing-ack`) and the
   seed (as pairing 1) in responses.
 - `GET /v1/devices` (session access) returns `{"gated":bool,"epoch":n,"recovery":bool,"devices":[{"id","name","kind",
-  "createdAt","lastUsedAt","current","requestHash","thumbprint","wrapKey","mac","wrapPending"}]}`: the approved devices,
+  "createdAt","lastUsedAt","lastSeenAt","current","requestHash","thumbprint","wrapKey","mac","wrapPending"}]}`: the approved devices,
   and every signed-in client that is not approved, such as a browser with a passkey. `epoch` counts rotations;
-  `recovery` is true once the account has a recovery key of its own. `requestHash`, `thumbprint`, `wrapKey`, `mac`
+  `recovery` is true once the account has a recovery key of its own; `recoverySavedAt` (seconds) is when the person
+  last confirmed saving it, and is absent until then. `lastSeenAt` (seconds) is the device's last authenticated
+  request, which the server writes at most once an hour, so a client can say "Up to date" while it is recent and
+  "Can't reach it since <date>" once it is more than a day old. `requestHash`, `thumbprint`, `wrapKey`, `mac`
   and `wrapPending` appear when set; `wrapPending` is true while the device has not collected its wrap.
 - `POST /v1/devices/approve` (scope `account`, browser or app) with `{"thumbprint":base64url of 32 bytes,"name","kind":"app"|"browser"}`
   answers 204, and takes `"requestHash"`, `"wrapKey"` and `"mac"` (unpadded base64url, the last two together).
@@ -1631,7 +1643,12 @@ the nonce limit carries `Retry-After` and no `DPoP-Nonce`; every other answer ca
   `F("yank-sync/1/device-ref", device id)` in base64url, names the device in the encrypted device list; the server
   keeps it only if the device has none yet.
 - `POST /v1/recovery` with `{"handle","key","blob"}` stores the first recovery data of an account that has none and
-  answers 204, or 409 `exists`.
+  answers 204, or 409 `exists`. `POST /v1/recovery/replace` takes the same body, replaces existing recovery data and
+  answers 204, or 404 `not-found` when there is none. `POST /v1/recovery/saved` answers 204, or 404 `not-found`.
+- `GET /pair` and `GET /invite` need no credential and are for a person who opens a link in a browser. `GET /pair`
+  answers 302 to `<web client address>/pair` when one is set; the fragment, which holds the code, stays in the browser and
+  never reaches the server. Without one, and always for `GET /invite`, they answer a short page: "Open this link on a
+  device with Yank installed." with a link to the downloads.
 - `POST /v1/account/rotate` (scope `account`, app) switches the account's key as described in section 5:
   `{"from":e,"to":e+1,"remove":id or "","authority":pk,"recovery":{"handle","key","blob"},"wraps":[{"id","wrapKey","mac",
   "sender":{"thumbprint","wrapKey","mac","name","kind"},"wrapped"}],"drop":[ids]}` answers 204, 409 `epoch-mismatch`,

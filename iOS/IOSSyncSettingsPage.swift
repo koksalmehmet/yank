@@ -28,6 +28,9 @@ struct IOSSyncSettingsPage: View {
     @State private var headersAddress: SyncServerAddress?
     @State private var dialog = IOSSyncDialog()
 
+    private static let unreachableAfter: TimeInterval = 3 * 24 * 60 * 60
+    private static let upToDate = "Up to date"
+
     private var server: ServerSyncController? { runtime?.serverSync }
 
     private var route: SyncRoute {
@@ -145,6 +148,17 @@ struct IOSSyncSettingsPage: View {
                 },
                 scanned: applyScannedCode
             )
+        }
+        .confirmationDialog(
+            dialog.removingDevice.map { "Remove \($0.name)?" } ?? "",
+            isPresented: Binding(get: { dialog.removingDevice != nil }, set: { if !$0 { dialog.removingDevice = nil } }),
+            titleVisibility: .visible,
+            presenting: dialog.removingDevice
+        ) { device in
+            Button("Remove", role: .destructive) { remove(device) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("It stops syncing. Yank changes the account key, and your other devices keep working.")
         }
         .transaction { if reduceMotion { $0.disablesAnimations = true } }
         .onAppear(perform: initializeForm)
@@ -444,7 +458,18 @@ struct IOSSyncSettingsPage: View {
                     .disabled(busy)
             }
         } else {
-            if !devices.isEmpty {
+            if let list = server?.serverDevices {
+                Section {
+                    ForEach(list.devices.sorted(by: Self.listOrder)) { device in
+                        serverDeviceRow(device)
+                    }
+                } header: {
+                    Text("Devices")
+                } footer: {
+                    if let notice = dialog.removalNotice { Text(notice) }
+                }
+                .task(id: server?.devices.map(\.id)) { await server?.refreshServerDevices() }
+            } else if !devices.isEmpty {
                 Section("Devices") {
                     ForEach(devices) { device in
                         LabeledContent(device.name, value: device.kind)
@@ -693,6 +718,54 @@ struct IOSSyncSettingsPage: View {
 
     private func removeDevice() {
         dialog.removing = true
+    }
+
+    private static func listOrder(_ first: SyncServerDevice, _ second: SyncServerDevice) -> Bool {
+        if first.current != second.current { return first.current }
+        return first.name.localizedStandardCompare(second.name) == .orderedAscending
+    }
+
+    private func serverDeviceRow(_ device: SyncServerDevice) -> some View {
+        HStack(spacing: Space.md) {
+            VStack(alignment: .leading, spacing: Space.xxs) {
+                Text(device.current ? IOSDeviceWords.thisDevice : device.name)
+                Text(serverDeviceDetail(device))
+                    .font(.yank(.footnote))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: Space.md)
+            if !device.current {
+                Menu {
+                    Button("Remove", role: .destructive) { dialog.removingDevice = device }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .frame(minWidth: ControlTarget.touch, minHeight: ControlTarget.touch)
+                        .contentShape(Rectangle())
+                }
+                .disabled(accountBusy)
+                .accessibilityLabel("Actions for \(device.name)")
+            }
+        }
+    }
+
+    private func serverDeviceDetail(_ device: SyncServerDevice) -> String {
+        if device.current { return server?.status == .syncing ? SyncCopy.syncingHeadline : Self.upToDate }
+        let lastSeen = Date(timeIntervalSince1970: TimeInterval(device.lastUsedAt))
+        guard Date.now.timeIntervalSince(lastSeen) > Self.unreachableAfter else { return Self.upToDate }
+        return "Can’t reach it since \(lastSeen.formatted(.dateTime.day().month(.abbreviated)))"
+    }
+
+    private func remove(_ device: SyncServerDevice) {
+        guard let server else { return }
+        dialog.removalNotice = nil
+        Task {
+            guard let mustPairAgain = await server.removeDevice(device.id) else { return }
+            var notice = "\(device.name) removed"
+            if !mustPairAgain.isEmpty {
+                notice += ". \(ListFormatter.localizedString(byJoining: mustPairAgain)) will need to pair again."
+            }
+            dialog.removalNotice = notice
+        }
     }
 
     private func turnOff() {
@@ -1104,6 +1177,8 @@ private final class IOSSyncDialog {
     var pendingRoute: SyncRoute?
     var queuedRoute: SyncRoute?
     var removing = false
+    var removingDevice: SyncServerDevice?
+    var removalNotice: String?
     var routeError: String?
     var scanning = false
     var scanUnavailable = false
