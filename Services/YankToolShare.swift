@@ -242,7 +242,7 @@ enum YankToolShare {
     static func share(
         _ tool: YankLoadedTool, choice: ClipShareChoice, account: ServerSyncController?
     ) async -> (copied: Bool, message: String) {
-        guard let account, case .active = account.accountStatus, account.keyChange == nil,
+        guard let account, case .active = account.accountStatus,
               !account.serverAddress.isEmpty else {
             return (false, "Sign in to Yank sync before sharing a tool.")
         }

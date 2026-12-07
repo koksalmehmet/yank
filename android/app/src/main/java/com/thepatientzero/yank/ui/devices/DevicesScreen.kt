@@ -100,6 +100,7 @@ fun DevicesScreen(
     var showHeaders by remember { mutableStateOf(false) }
     var showRemoveThisPhone by remember { mutableStateOf(false) }
     var deviceToRemove by remember { mutableStateOf<SyncDeviceEntry?>(null) }
+    var showNewRecoveryKey by remember { mutableStateOf(false) }
 
     var inboxTokens by remember { mutableStateOf<List<InboxTokenInfo>>(emptyList()) }
     var inboxError by remember { mutableStateOf<String?>(null) }
@@ -216,6 +217,22 @@ fun DevicesScreen(
                     }
                 }
 
+                val recovery = syncState.recovery
+                if (syncState.connected && recovery != null) {
+                    Spacer(modifier = Modifier.height(YankSpace.s3))
+                    GroupCard {
+                        GroupRow(
+                            title = "Recovery key",
+                            value = if (recovery.savedAtSeconds > 0L) "Saved " + formatShortDate(recovery.savedAtSeconds) else null,
+                        )
+                        GroupRow(
+                            title = if (recovery.separate) "Make a new one…" else "Set up a separate one…",
+                            divider = false,
+                            onClick = { showNewRecoveryKey = true },
+                        )
+                    }
+                }
+
                 if (syncState.connected) {
                     ConnectedGroups(
                         syncState = syncState,
@@ -328,8 +345,11 @@ fun DevicesScreen(
             title = { Text("Remove ${device.name}?") },
             text = {
                 val pairAgain = syncState.devices.filter { it.needsPairAgain && it.idHex != device.idHex }
-                val lines = listOf("It stops syncing. Yank changes the account key, and your other devices keep working.") +
-                    pairAgain.map { "${it.name} (old version) will need to pair again." }
+                val lines = listOfNotNull(
+                    "It stops syncing. Yank changes the account key, and your other devices keep working.",
+                    pairAgain.takeIf { it.isNotEmpty() }?.let { "${it.joinToString { entry -> entry.name }} will need to pair again." },
+                    "Yank also makes your recovery key. Save it when it appears.".takeIf { syncState.recovery?.separate == false },
+                )
                 Text(lines.joinToString("\n\n"))
             },
             confirmButton = {
@@ -362,6 +382,43 @@ fun DevicesScreen(
             },
             dismissButton = {
                 TextButton(onClick = { deviceToRemove = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    if (showNewRecoveryKey) {
+        val firstSeparateKey = syncState.recovery?.separate == false
+        AlertDialog(
+            onDismissRequest = { showNewRecoveryKey = false },
+            title = { Text(if (firstSeparateKey) "Set up a separate recovery key?" else "Make a new recovery key?") },
+            text = {
+                Text(if (firstSeparateKey) "Your devices keep working. Yank shows the new key once." else "The old one stops working.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showNewRecoveryKey = false
+                        scope.launch {
+                            try {
+                                syncEngine.makeNewRecoveryKey()
+                                performYankHaptic(view, YankHaptic.CONFIRM)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                Log.w(DEVICES_TAG, "Failed to make a new recovery key: ${error.message}", error)
+                                performYankHaptic(view, YankHaptic.REJECT)
+                                showToast(error.message ?: "Could not make a new recovery key", isError = true)
+                            }
+                        }
+                    },
+                ) {
+                    Text(if (firstSeparateKey) "Set up" else "Make new key")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewRecoveryKey = false }) {
                     Text("Cancel")
                 }
             },

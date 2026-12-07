@@ -15,7 +15,7 @@ final class AppStatus {
     var mcpServer: MCPServerController?
     var hasServerSyncAccount: Bool {
         switch serverSync?.accountStatus {
-        case .active, .changingKey: true
+        case .active: true
         default: false
         }
     }

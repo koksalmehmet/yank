@@ -48,11 +48,11 @@ type approveDeviceRequest struct {
 }
 
 type deviceView struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Kind        string `json:"kind"`
-	CreatedAt   int64  `json:"createdAt"`
-	LastUsedAt  int64  `json:"lastUsedAt"`
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Kind       string `json:"kind"`
+	CreatedAt  int64  `json:"createdAt"`
+	LastUsedAt int64  `json:"lastUsedAt"`
 	// LastSeenAt is the last authenticated request of the device, in seconds, written at most once an hour.
 	LastSeenAt  int64  `json:"lastSeenAt"`
 	Current     bool   `json:"current"`
@@ -70,8 +70,17 @@ type deviceList struct {
 	Epoch    int  `json:"epoch"`
 	Recovery bool `json:"recovery"`
 	// RecoverySetAt is when the recovery key was last set, in seconds; absent for an account without one.
-	RecoverySetAt int64        `json:"recoverySetAt,omitempty"`
-	Devices       []deviceView `json:"devices"`
+	RecoverySetAt int64 `json:"recoverySetAt,omitempty"`
+	// RecoveryData lets a rotating device check the recovery seal key against its mac and seal the new chain to it.
+	RecoveryData *recoveryView `json:"recoveryData,omitempty"`
+	Devices      []deviceView  `json:"devices"`
+}
+
+type recoveryView struct {
+	Handle  string `json:"handle"`
+	Key     string `json:"key"`
+	SealKey string `json:"sealKey"`
+	Mac     string `json:"mac"`
 }
 
 func (a *account) deviceByThumb(thumb [32]byte) (int, bool) {
@@ -164,6 +173,15 @@ func (a *account) gateLocked(now time.Time) error {
 	return a.saveState(state)
 }
 
+// gateOnceLocked turns the gate on if it is not on yet. Later calls change nothing, so a client can repeat the
+// request that sets recovery data without admitting devices that signed in since. The caller holds a.mu.
+func (a *account) gateOnceLocked(now time.Time) error {
+	if a.state.Gated {
+		return nil
+	}
+	return a.gateLocked(now)
+}
+
 func validThumbprint(text string) ([32]byte, bool) {
 	var thumb [32]byte
 	raw, ok := decodeFixed(text, len(thumb))
@@ -226,6 +244,12 @@ func (s *Server) listDevices(w http.ResponseWriter, c caller) {
 	page := deviceList{Gated: a.gateEnforced(), Epoch: a.state.Epoch, Recovery: a.state.Recovery != nil, Devices: []deviceView{}}
 	if !a.state.RecoverySetAt.IsZero() {
 		page.RecoverySetAt = a.state.RecoverySetAt.Unix()
+	}
+	if recovery := a.state.Recovery; recovery != nil {
+		page.RecoveryData = &recoveryView{
+			Handle: binaryEncoding.EncodeToString(recovery.Handle), Key: binaryEncoding.EncodeToString(recovery.Key),
+			SealKey: binaryEncoding.EncodeToString(recovery.SealKey), Mac: binaryEncoding.EncodeToString(recovery.Mac),
+		}
 	}
 	listed := make(map[[32]byte]struct{}, len(a.state.Devices))
 	for _, device := range a.state.Devices {

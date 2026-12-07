@@ -70,7 +70,7 @@ extension YankSyncSettings {
             switch controller.accountStatus {
             case .needsPairingAgain:
                 removedAccount(onServer: controller.serverAddress)
-            case .active, .changingKey:
+            case .active:
                 activeServer(controller)
             default:
                 localDevices(detail: "Clips stay on this Mac")
@@ -82,7 +82,7 @@ extension YankSyncSettings {
 
     @ViewBuilder
     private func activeServer(_ controller: ServerSyncController) -> some View {
-        let busy = controller.isBusy || controller.keyChange != nil
+        let busy = controller.isBusy
         let recoveryKeyUnconfirmed = switch controller.accountStatus {
         case .active(_, true): true
         default: false
@@ -119,8 +119,11 @@ extension YankSyncSettings {
                         if recoveryKeyUnconfirmed {
                             Button("Save it…") { state.deferredRecoveryKeyAccount = nil }
                                 .disabled(controller.recoveryKey == nil || busy)
+                        } else if controller.serverDevices?.recovery == false {
+                            Button("Set up a separate one…") { state.showSeparateRecoveryKey = true }
+                                .disabled(busy || controller.recoveryKey != nil)
                         } else {
-                            Button("Make a new one…") { makeNewRecoveryKey(controller) }
+                            Button("Make a new one…") { state.showMakeNewRecoveryKey = true }
                                 .disabled(busy || controller.recoveryKey != nil)
                         }
                     }
@@ -312,7 +315,7 @@ extension YankSyncSettings {
 
     private var isServerSetUp: Bool {
         switch syncController?.accountStatus {
-        case .active, .changingKey, .joining: true
+        case .active, .joining: true
         default: false
         }
     }
@@ -332,12 +335,6 @@ extension YankSyncSettings {
             state.pendingSyncRoute = nil
             if changed { finishRouteChange() } else { state.afterRoute = nil }
         }
-    }
-
-    /// The new key shows in the save sheet; the old one stops working as soon as it is made.
-    private func makeNewRecoveryKey(_ controller: ServerSyncController) {
-        state.deferredRecoveryKeyAccount = nil
-        Task { await controller.makeNewRecoveryKey() }
     }
 
     private func recoveryKeyStatus(_ controller: ServerSyncController) -> String {

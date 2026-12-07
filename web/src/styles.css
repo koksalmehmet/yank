@@ -1354,10 +1354,6 @@ textarea.clip-textarea::placeholder {
   color: var(--text-2);
 }
 
-.item-row-error {
-  margin-top: var(--s1);
-}
-
 .inline-doc-link {
   color: var(--text);
   text-decoration: underline;

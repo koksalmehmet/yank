@@ -44,6 +44,7 @@ import {
   parseSavedItem,
 } from '../models/sync.models';
 import { ActiveSession, AuthService } from './auth.service';
+import { KeyRotationService } from './key-rotation.service';
 import { ServerConfigService } from './server-config.service';
 import { AccountAuth, ApiError, DetachedAccountAuth, SyncApiService } from './sync-api.service';
 
@@ -65,6 +66,7 @@ const deleteUndoWindowMs = 10_000;
 const inboxTokenNameMaxBytes = 64;
 const inboxCommitAttempts = 3;
 const inboxCommitRetryMs = 250;
+const KEY_WAIT_RETRY_MS = 5000;
 const recordWriteRefusedStatuses: ReadonlySet<number> = new Set([400, 401, 403, 404, 410, 413, 423, 429]);
 
 export interface UnreadableInboxItem {
@@ -93,6 +95,12 @@ interface PendingInboxCommit {
   readonly writeSalt: Uint8Array;
   readonly ciphertext: Uint8Array;
   readonly uploaded: readonly string[];
+}
+
+function wipeAll(keys: readonly Uint8Array[]): void {
+  for (const key of keys) {
+    key.fill(0);
+  }
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -128,6 +136,7 @@ interface PlannedInboxClip {
 export class ClipStoreService {
   private readonly api = inject(SyncApiService);
   private readonly auth = inject(AuthService);
+  private readonly keyRotation = inject(KeyRotationService);
   private readonly serverConfig = inject(ServerConfigService);
 
   private readonly clipsMap = signal<Map<string, ClipEntry>>(new Map());
@@ -389,14 +398,14 @@ export class ClipStoreService {
     }
 
     const accountId = new Uint8Array(active.keys.accountId);
-    const dataKey = new Uint8Array(active.keys.dataKey);
+    const dataKeys = active.keys.dataKeys.map((key) => new Uint8Array(key));
     const detachedBatch = Promise.allSettled(
       pendingItems.map((item) =>
-        this.deleteClipWithCredentials(item.clip, item.deletedAt, accountId, dataKey, null, detached, null)
+        this.deleteClipWithCredentials(item.clip, item.deletedAt, accountId, dataKeys, null, detached, null)
       )
     ).finally(() => {
       accountId.fill(0);
-      dataKey.fill(0);
+      wipeAll(dataKeys);
     });
     return Promise.allSettled([...existingTasks, detachedBatch]).then(() => undefined);
   }
@@ -815,18 +824,18 @@ export class ClipStoreService {
     const gen = this.generation;
     const detached = this.api.snapshotDetachedAuth(active.serverOrigin, active.grantId);
     const accountId = new Uint8Array(active.keys.accountId);
-    const dataKey = new Uint8Array(active.keys.dataKey);
+    const dataKeys = active.keys.dataKeys.map((key) => new Uint8Array(key));
     const task = this.deleteClipWithCredentials(
       clip,
       initialDeletedAt,
       accountId,
-      dataKey,
+      dataKeys,
       headers,
       detached,
       { gen, owner }
     ).finally(() => {
       accountId.fill(0);
-      dataKey.fill(0);
+      wipeAll(dataKeys);
     });
     const tracked = task.then(
       () => undefined,
@@ -844,7 +853,7 @@ export class ClipStoreService {
     clip: ClipEntry,
     initialDeletedAt: number,
     accountId: Uint8Array,
-    dataKey: Uint8Array,
+    dataKeys: readonly Uint8Array[],
     headers: AccountAuth | null,
     detached: DetachedAccountAuth | null,
     liveOwner: { readonly gen: number; readonly owner: string } | null
@@ -868,7 +877,7 @@ export class ClipStoreService {
       const sealed = await sealRecord(
         utf8Encode(canonicalJsonString(envelope)),
         accountId,
-        dataKey,
+        dataKeys[0],
         'clips',
         idBytes
       );
@@ -894,7 +903,7 @@ export class ClipStoreService {
         if (!(err instanceof ApiError) || err.status !== 412 || !err.conflictRecord) {
           throw err;
         }
-        const decoded = await this.decodeRemoteRecord(err.conflictRecord, accountId, dataKey);
+        const decoded = await this.decodeRemoteRecord(err.conflictRecord, accountId, dataKeys);
         if (!decoded) {
           throw new Error('Could not open the current copy of this clip.');
         }
@@ -1061,6 +1070,10 @@ export class ClipStoreService {
     let failures = 0;
 
     while (!signal.aborted && this.isCurrent(gen, owner)) {
+      await this.keyRotation.maintain();
+      if (signal.aborted || !this.isCurrent(gen, owner)) {
+        break;
+      }
       const active = this.auth.session();
       const headers = this.auth.authHeaders;
       if (!active || !headers) {
@@ -1077,7 +1090,21 @@ export class ClipStoreService {
         failures = 0;
         this.syncErrorState.set(null);
         if (page.records.length > 0) {
-          await this.applyRemoteRecords(page.records, active.keys.accountId, active.keys.dataKey, gen, owner);
+          const unreadable = await this.applyRemoteRecords(
+            page.records,
+            active.keys.accountId,
+            active.keys.dataKeys,
+            gen,
+            owner
+          );
+          // The account has a newer key than this browser holds. Keep the position so these records are read again.
+          if (unreadable && (await this.keyRotation.maintain(true))) {
+            this.syncStatusState.set('error');
+            this.syncErrorState.set('Waiting for the new account key…');
+            await this.delayRetry(KEY_WAIT_RETRY_MS, signal);
+            waitSeconds = 0;
+            continue;
+          }
         }
         if (!this.isCurrent(gen, owner)) {
           break;
@@ -1133,20 +1160,22 @@ export class ClipStoreService {
     }
   }
 
+  /** Applies what it can open. Returns true when a record could not be opened, which may mean its key has not arrived yet. */
   private async applyRemoteRecords(
     records: readonly RemoteRecord[],
     accountId: Uint8Array,
-    dataKey: Uint8Array,
+    dataKeys: readonly Uint8Array[],
     gen: number,
     owner: string
-  ): Promise<void> {
+  ): Promise<boolean> {
     const nextClips = new Map(this.clipsMap());
     const nextSaved = new Map(this.savedMap());
     let clipsChanged = false;
     let savedChanged = false;
+    let unreadable = false;
     for (const record of records) {
       if (!this.isCurrent(gen, owner)) {
-        return;
+        return false;
       }
       const isSaved = record.collection === SAVED_TEXT_COLLECTION || record.collection === SAVED_LINK_COLLECTION;
       if (record.collection !== 'clips' && !isSaved) {
@@ -1156,11 +1185,12 @@ export class ClipStoreService {
       if (known && known.position >= record.position) {
         continue;
       }
-      const envelope = await this.openRemoteEnvelope(record, accountId, dataKey);
+      const envelope = await this.openRemoteEnvelope(record, accountId, dataKeys);
       if (!this.isCurrent(gen, owner)) {
-        return;
+        return false;
       }
       if (!envelope) {
+        unreadable = true;
         continue;
       }
       if (isSaved) {
@@ -1182,19 +1212,20 @@ export class ClipStoreService {
     if (savedChanged && this.isCurrent(gen, owner)) {
       this.savedMap.set(nextSaved);
     }
+    return unreadable;
   }
 
   private async openRemoteEnvelope(
     record: RemoteRecord,
     accountId: Uint8Array,
-    dataKey: Uint8Array
+    dataKeys: readonly Uint8Array[]
   ): Promise<RecordEnvelope | null> {
     try {
       const plain = await openRecord(
         base64UrlDecode(record.salt),
         base64UrlDecode(record.ciphertext),
         accountId,
-        dataKey,
+        dataKeys,
         record.collection,
         hexDecode(record.id)
       );
@@ -1215,9 +1246,9 @@ export class ClipStoreService {
   private async decodeRemoteRecord(
     record: RemoteRecord,
     accountId: Uint8Array,
-    dataKey: Uint8Array
+    dataKeys: readonly Uint8Array[]
   ): Promise<ClipEntry | null> {
-    const envelope = await this.openRemoteEnvelope(record, accountId, dataKey);
+    const envelope = await this.openRemoteEnvelope(record, accountId, dataKeys);
     return envelope ? this.clipFromEnvelope(record, envelope) : null;
   }
 
@@ -1824,7 +1855,7 @@ export class ClipStoreService {
     let keep: Set<string> | null = null;
     let entry: ClipEntry | null = null;
     if (record) {
-      entry = await this.decodeRemoteRecord(record, active.keys.accountId, active.keys.dataKey);
+      entry = await this.decodeRemoteRecord(record, active.keys.accountId, active.keys.dataKeys);
       if (!entry) {
         return null;
       }

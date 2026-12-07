@@ -358,24 +358,44 @@ struct SyncRecoveryKeySheet: View {
     }
 }
 
-struct SyncChangeAccountKeySheet: View {
+struct SyncNewRecoveryKeySheet: View {
+    static let title = "Make a new recovery key?"
+
     let cancel: () -> Void
     let confirm: () -> Void
-    static let title = "Change the key for the whole account?"
 
     var body: some View {
         SyncSheet(title: Self.title) {
-            Text("Every other device stops syncing until you pair it again. You’ll get a new recovery key.")
+            Text("The old one stops working.")
                 .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Text(SyncCopy.keyChangeLibraries)
+            HStack {
+                Spacer()
+                Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
+                Button("Make new key", action: confirm)
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+    }
+}
+
+struct SyncSeparateRecoveryKeySheet: View {
+    static let title = "Set up a separate recovery key?"
+
+    let cancel: () -> Void
+    let confirm: () -> Void
+
+    var body: some View {
+        SyncSheet(title: Self.title) {
+            Text("Your devices keep working. Yank shows the new key once.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
                 Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
-                Button("Change account key", role: .destructive, action: confirm)
-                    .onKeyPress(.return, phases: .all) { _ in .handled }
+                Button("Set up", action: confirm)
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
             }
         }
     }
@@ -385,6 +405,8 @@ struct SyncRemoveDeviceSheet: View {
     let name: String
     /// Devices that cannot get the new key and need to pair again afterwards.
     let pairAgain: [String]
+    /// True on an account that has no separate recovery key yet: the removal makes one.
+    let makesRecoveryKey: Bool
     let busy: Bool
     let cancel: () -> Void
     let confirm: () -> Void
@@ -394,6 +416,10 @@ struct SyncRemoveDeviceSheet: View {
             Text("It stops syncing. Yank changes the account key, and your other devices keep working.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            if makesRecoveryKey {
+                Text("Yank also makes your recovery key. Save it when it appears.")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if !pairAgain.isEmpty {
                 Text("\(ListFormatter.localizedString(byJoining: pairAgain)) will need to pair again.")
                     .fixedSize(horizontal: false, vertical: true)
@@ -467,43 +493,6 @@ struct SyncICloudAddSheet: View {
                 .tint(Color.yankAmber)
                 .foregroundStyle(Color.yankAmberInk)
                 .keyboardShortcut(.defaultAction)
-                .frame(maxWidth: .infinity, alignment: .trailing)
-        }
-    }
-}
-
-struct SyncKeyChangeSheet: View {
-    let status: String
-    let progress: Double
-    var action: Action? = nil
-
-    struct Action {
-        let title: String
-        let perform: () -> Void
-    }
-
-    var body: some View {
-        SyncSheet(title: "Changing the Account Key") {
-            ProgressView(value: progress) { Text(status) }
-                .accessibilityLabel("Changing the account key")
-                .accessibilityValue("\(progress.formatted(.percent.precision(.fractionLength(0)))), \(status)")
-            if let action {
-                Button(action.title, action: action.perform)
-                    .keyboardShortcut(.cancelAction)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-            }
-        }
-    }
-}
-
-struct SyncKeyChangeFailureSheet: View {
-    let close: () -> Void
-
-    var body: some View {
-        SyncSheet(title: "Changing the Account Key") {
-            Text("The account key was not changed.").foregroundStyle(.secondary)
-            Button("Close", action: close)
-                .keyboardShortcut(.cancelAction)
                 .frame(maxWidth: .infinity, alignment: .trailing)
         }
     }

@@ -80,10 +80,7 @@ struct SettingsView: View {
                 }
             }
         }
-        .interactiveDismissDisabled(
-            syncRuntime?.serverSync?.recoveryKey != nil
-                || syncRuntime?.serverSync?.keyChange != nil
-        )
+        .interactiveDismissDisabled(syncRuntime?.serverSync?.recoveryKey != nil)
         .alert("Lock Yank", isPresented: $showLockUnavailable) {
             Button("OK", role: .cancel) {}
         } message: {

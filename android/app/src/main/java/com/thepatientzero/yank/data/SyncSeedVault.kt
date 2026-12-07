@@ -40,8 +40,6 @@ data class StoredSyncConfig(
     val pendingClearHistoryAtMs: Long,
     /** The recovery key the person has not yet confirmed saving, or null. It lives here and nowhere else. */
     val pendingRecovery: ByteArray?,
-    /** The pending recovery key replaced an earlier one, because the account key changed. */
-    val recoveryKeyChanged: Boolean,
 ) {
     val accountIdHex: String get() = accountKeys.accountHeader
 }
@@ -136,7 +134,6 @@ class SyncSeedVault(context: Context) {
             pendingRequestHashBase64 = prefs.getString(KEY_PENDING_REQUEST_HASH, null),
             pendingClearHistoryAtMs = prefs.getLong(KEY_PENDING_CLEAR_HISTORY_MS, 0L),
             pendingRecovery = pendingRecovery,
-            recoveryKeyChanged = prefs.getBoolean(KEY_RECOVERY_CHANGED, false),
         )
     }
 
@@ -162,9 +159,7 @@ class SyncSeedVault(context: Context) {
                 .putLong(KEY_BOOKMARK, 0L)
                 .putBoolean(KEY_RECOVERY_CONFIRMED, false)
                 .remove(KEY_SEALED_PENDING_RECOVERY)
-                .remove(KEY_RECOVERY_CHANGED)
                 .remove(KEY_SEALED_NEXT_CHAIN)
-                .remove(KEY_SEALED_NEXT_RECOVERY)
                 .putBoolean(KEY_INBOX_RECORD_REGISTERED, false)
                 .putBoolean(KEY_INBOX_XWING_REGISTERED, false)
                 .remove(KEY_INBOX_KEY_REGISTERED)
@@ -205,9 +200,7 @@ class SyncSeedVault(context: Context) {
                 .putLong(KEY_BOOKMARK, 0L)
                 .putBoolean(KEY_RECOVERY_CONFIRMED, recoveryKeyConfirmed)
                 .remove(KEY_SEALED_PENDING_RECOVERY)
-                .remove(KEY_RECOVERY_CHANGED)
                 .remove(KEY_SEALED_NEXT_CHAIN)
-                .remove(KEY_SEALED_NEXT_RECOVERY)
                 .putBoolean(KEY_INBOX_RECORD_REGISTERED, false)
                 .putBoolean(KEY_INBOX_XWING_REGISTERED, false)
                 .remove(KEY_INBOX_KEY_REGISTERED)
@@ -272,7 +265,6 @@ class SyncSeedVault(context: Context) {
         prefs.edit()
             .putBoolean(KEY_RECOVERY_CONFIRMED, true)
             .remove(KEY_SEALED_PENDING_RECOVERY)
-            .remove(KEY_RECOVERY_CHANGED)
             .commit()
     }
 
@@ -281,8 +273,21 @@ class SyncSeedVault(context: Context) {
         prefs.edit()
             .putString(KEY_SEALED_PENDING_RECOVERY, SyncCrypto.base64UrlEncode(sealBytes(recovery)))
             .putBoolean(KEY_RECOVERY_CONFIRMED, false)
-            .remove(KEY_RECOVERY_CHANGED)
             .commit()
+    }
+
+    /**
+     * Sets the recovery key that waits for the person. A null [recovery] with [confirmed] true means they hold the
+     * current one. This also puts an earlier state back.
+     */
+    fun setRecoveryState(recovery: ByteArray?, confirmed: Boolean) {
+        val edit = prefs.edit()
+        if (recovery == null) {
+            edit.remove(KEY_SEALED_PENDING_RECOVERY)
+        } else {
+            edit.putString(KEY_SEALED_PENDING_RECOVERY, SyncCrypto.base64UrlEncode(sealBytes(recovery)))
+        }
+        edit.putBoolean(KEY_RECOVERY_CONFIRMED, confirmed).commit()
     }
 
     /** The recovery key kept until the person confirms saving it, or null. Unlike the config, it never falls back to the account key. */
@@ -293,7 +298,6 @@ class SyncSeedVault(context: Context) {
         prefs.edit()
             .remove(KEY_SEALED_PENDING_RECOVERY)
             .putBoolean(KEY_RECOVERY_CONFIRMED, false)
-            .remove(KEY_RECOVERY_CHANGED)
             .commit()
     }
 
@@ -305,42 +309,23 @@ class SyncSeedVault(context: Context) {
         SyncCrypto.deviceWrapKeys(secret)
     }
 
-    /** The key chain and recovery key of a rotation that was sent and not yet seen to succeed, or null. */
-    fun loadNextRotation(): Pair<ByteArray, ByteArray>? {
-        val chain = loadSealedChain(KEY_SEALED_NEXT_CHAIN) ?: return null
-        val recovery = loadSealed(KEY_SEALED_NEXT_RECOVERY, SyncCrypto.SEED_LENGTH) ?: return null
-        return chain to recovery
-    }
+    /** The key chain of a rotation that was sent and not yet seen to succeed, or null. */
+    fun loadNextRotation(): ByteArray? = loadSealedChain(KEY_SEALED_NEXT_CHAIN)
 
-    fun saveNextRotation(chain: ByteArray, recovery: ByteArray) {
-        prefs.edit()
-            .putString(KEY_SEALED_NEXT_CHAIN, SyncCrypto.base64UrlEncode(sealBytes(chain)))
-            .putString(KEY_SEALED_NEXT_RECOVERY, SyncCrypto.base64UrlEncode(sealBytes(recovery)))
-            .commit()
+    fun saveNextRotation(chain: ByteArray) {
+        prefs.edit().putString(KEY_SEALED_NEXT_CHAIN, SyncCrypto.base64UrlEncode(sealBytes(chain))).commit()
     }
 
     fun discardNextRotation() {
-        prefs.edit().remove(KEY_SEALED_NEXT_CHAIN).remove(KEY_SEALED_NEXT_RECOVERY).commit()
+        prefs.edit().remove(KEY_SEALED_NEXT_CHAIN).commit()
     }
 
-    /** The account moves to [chain]: its new recovery key waits for the person, and every record is listed again. */
-    fun completeRotation(chain: ByteArray, recovery: ByteArray) {
-        prefs.edit()
-            .putString(KEY_SEALED_SEED, SyncCrypto.base64UrlEncode(sealBytes(chain)))
-            .putString(KEY_SEALED_PENDING_RECOVERY, SyncCrypto.base64UrlEncode(sealBytes(recovery)))
-            .putBoolean(KEY_RECOVERY_CONFIRMED, false)
-            .putBoolean(KEY_RECOVERY_CHANGED, true)
-            .putBoolean(KEY_NEEDS_INVENTORY, true)
-            .remove(KEY_SEALED_NEXT_CHAIN)
-            .remove(KEY_SEALED_NEXT_RECOVERY)
-            .commit()
-    }
-
-    /** Takes a longer key chain that another device sent, and lists every record again under it. */
+    /** Takes a longer key chain, from a rotation or from a wrap another device sent, and lists every record again under it. */
     fun saveChain(chain: ByteArray) {
         prefs.edit()
             .putString(KEY_SEALED_SEED, SyncCrypto.base64UrlEncode(sealBytes(chain)))
             .putBoolean(KEY_NEEDS_INVENTORY, true)
+            .remove(KEY_SEALED_NEXT_CHAIN)
             .commit()
     }
 
@@ -501,9 +486,7 @@ class SyncSeedVault(context: Context) {
                 .remove(KEY_BOOKMARK)
                 .remove(KEY_RECOVERY_CONFIRMED)
                 .remove(KEY_SEALED_PENDING_RECOVERY)
-                .remove(KEY_RECOVERY_CHANGED)
                 .remove(KEY_SEALED_NEXT_CHAIN)
-                .remove(KEY_SEALED_NEXT_RECOVERY)
                 .remove(KEY_INBOX_KEY_REGISTERED)
                 .remove(KEY_INBOX_RECORD_REGISTERED)
                 .remove(KEY_INBOX_XWING_REGISTERED)
@@ -591,9 +574,7 @@ class SyncSeedVault(context: Context) {
         private const val KEY_SEALED_SEED = "sealed_seed"
         private const val KEY_SEALED_PENDING_RECOVERY = "sealed_pending_recovery"
         private const val KEY_SEALED_NEXT_CHAIN = "sealed_next_chain"
-        private const val KEY_SEALED_NEXT_RECOVERY = "sealed_next_recovery"
         private const val KEY_SEALED_WRAP_SECRET = "sealed_wrap_secret"
-        private const val KEY_RECOVERY_CHANGED = "recovery_changed"
         private const val KEY_BOOKMARK = "bookmark"
         private const val KEY_RECOVERY_CONFIRMED = "recovery_confirmed"
         private const val KEY_INBOX_KEY_REGISTERED = "inbox_key_registered"

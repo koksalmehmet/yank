@@ -4,7 +4,10 @@
 import Foundation
 
 public struct SyncServerAddress: Equatable, Sendable {
+    /// The canonical form, which always names the port. It is what the protocol binds, signs and keys by.
     public let text: String
+    /// The same address as a person writes it in a link: the scheme's default port (443, or 80 for http) is left out.
+    public let link: String
     public var bytes: Data { Data(text.utf8) }
 
     public init(_ input: String) throws(SyncError) {
@@ -51,7 +54,9 @@ public struct SyncServerAddress: Equatable, Sendable {
             port = value
         }
         guard scheme == "https" || loopback else { throw .invalidAddress }
-        text = "\(scheme)://\(host):\(port)"
+        let canonical = "\(scheme)://\(host):\(port)"
+        text = canonical
+        link = port == (scheme == "https" ? 443 : 80) ? "\(scheme)://\(host)" : canonical
     }
 
     private static func isDNSHost(_ host: String) -> Bool {

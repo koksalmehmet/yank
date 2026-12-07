@@ -121,6 +121,8 @@ export interface ServerInfo {
   readonly maxWaitSeconds: number;
   readonly push: boolean;
   readonly oidc?: OidcServerConfig;
+  /** What this server can do, such as `key-rotation`. Missing on a server from before the feature list. */
+  readonly features?: readonly string[];
 }
 
 export type GrantScope = 'account' | 'session';
@@ -130,10 +132,75 @@ export interface DeviceEntry {
   readonly name: string;
   readonly kind: string;
   readonly createdAt: number;
+  /** When the device last held a live sign-in; 0 when it has none. */
   readonly lastUsedAt: number;
+  /** When the server last heard from the device. It writes this at most once an hour. */
+  readonly lastSeenAt: number;
   readonly current: boolean;
   /** SHA-256 of the pairing request that approved this device, in unpadded base64url. */
   readonly requestHash: string | null;
+  readonly thumbprint: string | null;
+  readonly wrapKey: string | null;
+  readonly mac: string | null;
+  /** True while the device has not collected the wrap of the latest key. */
+  readonly wrapPending: boolean;
+}
+
+export interface DeviceList {
+  /** How many times the account key has been rotated. */
+  readonly epoch: number;
+  /** The recovery data, or null while the account has no recovery key of its own. */
+  readonly recoveryData: RecoveryData | null;
+  /** Unix seconds when the recovery key was last set, or null when the account has none. */
+  readonly recoverySetAt: number | null;
+  readonly devices: readonly DeviceEntry[];
+}
+
+export interface DeviceWrap {
+  readonly epoch: number;
+  readonly sender: DeviceWrapSender;
+  readonly wrapped: string;
+}
+
+export interface DeviceWrapSender {
+  readonly thumbprint: string;
+  readonly wrapKey: string;
+  /** The sender's device mac under the data key of each earlier epoch, oldest first. */
+  readonly macs: readonly string[];
+  readonly name: string;
+  readonly kind: 'app' | 'browser';
+}
+
+export interface RotationRecovery {
+  /** The recovery data's mac under the data key of the new epoch. */
+  readonly mac: string;
+  readonly blob: string;
+}
+
+/** What the server holds so that the recovery key can open the account, in unpadded base64url. */
+export interface RecoveryData {
+  readonly handle: string;
+  readonly key: string;
+  readonly sealKey: string;
+  readonly mac: string;
+}
+
+export interface RotationWrap {
+  readonly id: string;
+  readonly wrapKey: string;
+  readonly mac: string;
+  readonly wrapped: string;
+}
+
+export interface AccountRotation {
+  readonly from: number;
+  readonly to: number;
+  readonly remove: string;
+  readonly authority: string;
+  readonly recovery: RotationRecovery;
+  readonly sender: DeviceWrapSender;
+  readonly wraps: readonly RotationWrap[];
+  readonly drop: readonly string[];
 }
 
 export interface PasskeySummary {

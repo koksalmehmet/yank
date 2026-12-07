@@ -38,7 +38,7 @@ struct KeyRotationTests {
         let first = try sync.makeSeed()
         let original = try sync.accountKeys(seed: first)
         let rotated = try sync.accountKeys(seed: first + sync.makeSeed())
-        let id = try SyncRecordID(collection: .account, id: Data(repeating: 1, count: Wire.idSize))
+        let id = try SyncRecordID(collection: .clips, id: Data(repeating: 1, count: Wire.idSize))
         let sealed = try sync.sealRecord(Data("old".utf8), accountID: original.accountID, dataKey: original.dataKey,
                                          collection: id.collection, recordID: id.id)
         let opened = try sync.openRecord(sealed, accountID: rotated.accountID, dataKeys: rotated.dataKeys,
@@ -51,8 +51,11 @@ struct KeyRotationTests {
         let chain = try sync.makeSeed() + sync.makeSeed()
         let recovery = try sync.makeSeed()
         let keys = try sync.recoveryKeys(recovery: recovery)
-        let blob = try sync.sealRecoveryBlob(chain: chain, keys: keys)
+        let blob = try sync.sealRecoveryBlob(chain: chain, handle: keys.handle, sealKey: keys.sealPublicKey)
         #expect(try sync.openRecoveryBlob(blob, keys: keys) == chain)
+        let longer = chain + (try sync.makeSeed())
+        let resealed = try sync.sealRecoveryBlob(chain: longer, handle: keys.handle, sealKey: keys.sealPublicKey)
+        #expect(try sync.openRecoveryBlob(resealed, keys: keys) == longer)
         let other = try sync.recoveryKeys(recovery: sync.makeSeed())
         #expect(other.handle != keys.handle)
         #expect(throws: SyncError.self) { try sync.openRecoveryBlob(blob, keys: other) }
@@ -64,8 +67,8 @@ struct KeyRotationTests {
         let sender = try sync.deviceWrapKeys(secret: sync.makeSeed())
         let recipient = try sync.deviceWrapKeys(secret: sync.makeSeed())
         let stranger = try sync.deviceWrapKeys(secret: sync.makeSeed())
-        let key = try sync.makeSeed()
-        let wrapped = try sync.sealKeyWrap(key: key, epoch: 1, accountID: account, recipient: recipient.publicKey,
+        let key = try sync.makeSeed() + sync.makeSeed()
+        let wrapped = try sync.sealKeyWrap(chain: key, epoch: 1, accountID: account, recipient: recipient.publicKey,
                                            sender: sender)
         #expect(try sync.openKeyWrap(wrapped, epoch: 1, accountID: account, recipient: recipient,
                                      sender: sender.publicKey) == key)

@@ -118,10 +118,19 @@ data class SyncUiState(
     val statusText: String = "Off",
     val errorMessage: String? = null,
     val pendingRecoveryKey: String? = null,
-    /** The pending recovery key replaces an earlier one, because the account key changed. */
-    val recoveryKeyChanged: Boolean = false,
+    /** The account's recovery key as the server reports it; null when it is not known or the server cannot change it. */
+    val recovery: RecoveryStatus? = null,
     val devices: List<SyncDeviceEntry> = emptyList(),
 )
+
+/**
+ * What the server says about the recovery key. [separate] is false for an account whose recovery key is still its
+ * account key. [savedAtSeconds] is when the server stored it, in seconds since 1970, or 0.
+ */
+data class RecoveryStatus(val separate: Boolean, val savedAtSeconds: Long)
+
+/** The device list with the facts that come with it. */
+private class DeviceListing(val devices: List<SyncDeviceEntry>, val recovery: RecoveryStatus?)
 
 private data class ActiveOutgoingPairing(
     val offer: PairingOffer,
@@ -224,7 +233,6 @@ class SyncEngine(
             lastSyncedAtMs = config.lastSyncedAtMs,
             statusText = if (config.lastSyncedAtMs > 0L) "Synced" else "Connected",
             pendingRecoveryKey = pendingRecoveryText(config),
-            recoveryKeyChanged = config.recoveryKeyChanged,
         )
     }
 
@@ -241,14 +249,14 @@ class SyncEngine(
     suspend fun refreshDevices() {
         val started = vault.beginAccountWork() ?: return
         withContext(AccountGenerationElement(started.second)) {
-            _state.value = _state.value.copy(devices = loadDeviceEntries(started.first))
+            _state.value = _state.value.withListing(loadDeviceEntries(started.first))
         }
     }
 
     /**
      * Removes one device and changes the account key, so the removed device cannot sign in again. The other
      * devices keep working and collect the new key at their next sync. Returns the names of devices that could
-     * not take the new key and must pair again. The new recovery key waits for the person in the state.
+     * not take the new key and must pair again. An account without a recovery key gets one, which waits for the person in the state.
      */
     suspend fun removeDevice(deviceId: String): List<String> = syncMutex.withLock {
         val started = vault.beginAccountWork() ?: throw IllegalStateException("Sync is not connected.")
@@ -261,14 +269,37 @@ class SyncEngine(
                 throw IllegalStateException(removalFailureMessage(error), error)
             }
             val changed = vault.loadConfig() ?: throw IllegalStateException("Sync is not connected.")
-            _state.value = _state.value.copy(
-                pendingRecoveryKey = pendingRecoveryText(changed),
-                recoveryKeyChanged = changed.recoveryKeyChanged,
-                devices = loadDeviceEntries(changed),
-            )
+            _state.value = _state.value.copy(pendingRecoveryKey = pendingRecoveryText(changed))
+                .withListing(loadDeviceEntries(changed))
             toPairAgain
         }
     }
+
+    /**
+     * Makes a new recovery key, or the first separate one for an account that still uses its account key. The old
+     * one stops working at once. The new key waits for the person in the state, where the save screen shows it.
+     */
+    suspend fun makeNewRecoveryKey() = syncMutex.withLock {
+        val started = vault.beginAccountWork() ?: throw IllegalStateException("Sync is not connected.")
+        withContext(AccountGenerationElement(started.second)) {
+            val config = started.first
+            check(http.getInfo(config.serverAddress).rotatesKeys) { RECOVERY_NEEDS_NEWER_SERVER }
+            try {
+                keyChain.renewRecovery(config)
+            } catch (error: SyncHttpException) {
+                throw IllegalStateException(recoveryFailureMessage(error), error)
+            }
+            val changed = vault.loadConfig() ?: throw IllegalStateException("Sync is not connected.")
+            _state.value = _state.value.copy(pendingRecoveryKey = pendingRecoveryText(changed))
+                .withListing(loadDeviceEntries(changed))
+        }
+    }
+
+    private fun recoveryFailureMessage(error: SyncHttpException): String =
+        if (error.statusCode == STATUS_CONFLICT) RECOVERY_CHANGED_ELSEWHERE else syncFailureMessage(error)
+
+    private fun SyncUiState.withListing(listing: DeviceListing): SyncUiState =
+        copy(devices = listing.devices, recovery = listing.recovery)
 
     private fun removalFailureMessage(error: SyncHttpException): String = when (error.errorCode) {
         "epoch-mismatch" -> "Another device changed the account key at the same time. Try again."
@@ -772,7 +803,7 @@ class SyncEngine(
 
     fun confirmRecoveryKeySaved() {
         vault.markRecoveryConfirmed()
-        _state.value = _state.value.copy(pendingRecoveryKey = null, recoveryKeyChanged = false)
+        _state.value = _state.value.copy(pendingRecoveryKey = null)
     }
 
     suspend fun importLocalClipsToCurrentAccount(): Int = syncMutex.withLock {
@@ -1125,10 +1156,6 @@ class SyncEngine(
 
             if (info.rotatesKeys && keyChain.maintain(config)) {
                 config = vault.loadConfig() ?: return@withContext
-                _state.value = _state.value.copy(
-                    pendingRecoveryKey = pendingRecoveryText(config),
-                    recoveryKeyChanged = config.recoveryKeyChanged,
-                )
             }
 
             if (config.pendingMarkerWrite) {
@@ -1197,7 +1224,7 @@ class SyncEngine(
 
             val syncedAt = System.currentTimeMillis()
             vault.updateLastSyncedAt(syncedAt)
-            val devices = loadDeviceEntries(config)
+            val listing = loadDeviceEntries(config)
             serverEndedAccount = false
             val notices = ArrayList<String>(2)
             if (reportedUnopenable) notices.add(InboxNeedsAnotherDeviceException.MESSAGE)
@@ -1207,8 +1234,7 @@ class SyncEngine(
                 lastSyncedAtMs = syncedAt,
                 statusText = if (hadRecordIssues) "Sync problem" else "Synced just now",
                 errorMessage = notices.joinToString("\n").ifEmpty { null },
-                devices = devices,
-            )
+            ).withListing(listing)
         } catch (cancelled: CancellationException) {
             _state.value = _state.value.copy(isSyncing = false)
             throw cancelled
@@ -2292,17 +2318,17 @@ class SyncEngine(
         }
     }
 
-    private suspend fun loadDeviceEntries(config: StoredSyncConfig): List<SyncDeviceEntry> {
+    private suspend fun loadDeviceEntries(config: StoredSyncConfig): DeviceListing {
         val (rotatesKeys, listed) = try {
             http.getInfo(config.serverAddress).rotatesKeys to http.listDevices(config.serverAddress, config.accountKeys)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
             Log.w(TAG, "Could not read the device list: ${error.message}")
-            return readDeviceEntries(config)
+            return DeviceListing(readDeviceEntries(config), _state.value.recovery)
         }
         val platformsByName = deviceDao.getDevicesForAccount(config.accountIdHex).associate { it.name to it.platform }
-        return listed.devices.map { device ->
+        val entries = listed.devices.map { device ->
             SyncDeviceEntry(
                 idHex = device.id,
                 name = device.name,
@@ -2310,9 +2336,11 @@ class SyncEngine(
                 isCurrentDevice = device.current,
                 canRemove = !device.current && rotatesKeys,
                 lastSeenAtSeconds = device.lastSeenAt,
-                needsPairAgain = rotatesKeys && !device.current && (device.wrapKey == null || device.wrapPending),
+                needsPairAgain = rotatesKeys && !device.current && device.wrapKey == null,
             )
         }
+        val recovery = RecoveryStatus(separate = listed.recovery, savedAtSeconds = listed.recoverySetAt).takeIf { rotatesKeys }
+        return DeviceListing(entries, recovery)
     }
 
     private suspend fun readDeviceEntries(config: StoredSyncConfig): List<SyncDeviceEntry> {
@@ -3785,6 +3813,9 @@ class SyncEngine(
         private const val COLLECTION_SNIPPETS = "snippets"
         private const val COLLECTION_QUICKLINKS = "quicklinks"
         private const val COLLECTION_SETTINGS = "settings"
+        private const val STATUS_CONFLICT = 409
+        private const val RECOVERY_NEEDS_NEWER_SERVER = "This server cannot make a new recovery key. Update it first."
+        private const val RECOVERY_CHANGED_ELSEWHERE = "Another device changed the recovery key at the same time. Try again."
         private const val REMOVAL_NEEDS_NEWER_SERVER = "This server cannot change the account key. Update it to remove a device."
         private const val DEVICE_CLOCK_SECONDS_LIMIT = 100_000_000_000L
         private const val MILLIS_PER_SECOND = 1000L

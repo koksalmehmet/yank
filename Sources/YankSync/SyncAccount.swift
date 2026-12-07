@@ -10,8 +10,10 @@ public enum SyncAccountError: Error, Equatable, Sendable {
     case pairingAbandoned, pairingAlreadyUsed, pairingNotStarted, pairingAlreadyStarted, pairingExpired
     /// The account admits only devices that approve each other through pairing 2, so a device that types a code cannot join.
     case newDeviceNeedsUpdate
-    /// The account has changed its key as many times as a key chain holds. Move to a new account key instead.
+    /// The account has changed its key as many times as a key chain holds, so no more devices can be removed.
     case keyChainFull
+    /// The server did not return the recovery data of an account that was just given a recovery key.
+    case recoverySetupNeeded
     /// The server is too old to change the account key.
     case keyRotationUnsupported
     /// The recovery key of this account is not kept on any device, and the person has already confirmed it.
@@ -43,7 +45,6 @@ public struct SyncRecoveryPresentation: Sendable, CustomStringConvertible, Custo
 public enum SyncAccountStatus: Equatable, Sendable {
     case empty, joining, active(accountID: Data, recoveryKeyUnconfirmed: Bool)
     case settingUp(address: SyncServerAddress)
-    case changingKey(accountID: Data, stage: SyncKeyChangeStage)
     case needsPairingAgain(SyncAccountRetirement)
 }
 
@@ -74,9 +75,8 @@ struct SyncAccountJournal: Codable, Sendable {
     var joining: Join?
     var retiring: Data?
     var wakeTimes: [Data: [UInt64]]?
-    var lastKeyChangeFrom: Data?
     var recoveryUnconfirmed = false
-    /// True while the unconfirmed recovery key is one a key rotation made.
+    /// True while the unconfirmed recovery key is one that the person asked to make, not the first one of the account.
     var recoveryChanged: Bool?
     var pairing: Pairing?
     var completedOfferDeviceID: Data?
@@ -121,11 +121,6 @@ public actor SyncAccountCoordinator {
     var keyRotationServers: [String: Bool] = [:]
     var outgoingPairing: OutgoingSyncPairing?
     var incomingPairing: IncomingSyncPairing?
-    var keyChangeRun: Data?
-    var keyChangeCommitting = false
-    var keyChangeLapseRetried = false
-    var keyChangeNotReadyRetried = false
-    var keyChangeCancelWaiters: [CheckedContinuation<Result<Void, SyncAccountError>, Never>] = []
 
     public init(directory: URL, sync: YankSync, vault: any SyncSeedVault,
                 adapters: [any SyncCollectionAdapter] = [],
@@ -189,7 +184,6 @@ public actor SyncAccountCoordinator {
         if journal.joining != nil { return .joining }
         guard let account = journal.active else { return .empty }
         let state = try state(for: account.id)
-        if let change = await state.pendingKeyChange { return .changingKey(accountID: account.id, stage: change.stage) }
         if let retired = await state.retirement { return .needsPairingAgain(retired) }
         return .active(accountID: account.id, recoveryKeyUnconfirmed: journal.recoveryUnconfirmed)
     }
@@ -333,7 +327,6 @@ public actor SyncAccountCoordinator {
             $0.setupCreationMayHaveRun = nil
             $0.pairing = nil
             $0.recoveryUnconfirmed = true
-            $0.lastKeyChangeFrom = nil
         }
         return result
     }
@@ -400,7 +393,7 @@ public actor SyncAccountCoordinator {
     }
 
     public func showsKeyChangeRecoveryNotice() -> Bool {
-        journal.recoveryUnconfirmed && (journal.lastKeyChangeFrom != nil || journal.recoveryChanged == true)
+        journal.recoveryUnconfirmed && journal.recoveryChanged == true
     }
 
     public func recoveryKeyToConfirm() async throws(SyncAccountError) -> SyncRecoveryPresentation? {
@@ -595,10 +588,10 @@ public actor SyncAccountCoordinator {
         } catch { throw .wrap(error) }
     }
 
-    func install(_ access: SyncAccountAccess, recoveryUnconfirmed: Bool, pairingCompleted: Bool = false) async throws(SyncAccountError) {
+    func install(_ access: SyncAccountAccess, pairingCompleted: Bool = false) async throws(SyncAccountError) {
         let predecessor = journal.active
         let old = predecessor?.id
-        if !recoveryUnconfirmed, let old, old != access.account.id {
+        if let old, old != access.account.id {
             do { try await releaseSharedLibraries() }
             catch { throw .wrap(error) }
         }
@@ -606,8 +599,7 @@ public actor SyncAccountCoordinator {
             $0.active = access.account
             $0.joining = nil
             $0.pairing = nil
-            $0.recoveryUnconfirmed = recoveryUnconfirmed
-            $0.lastKeyChangeFrom = recoveryUnconfirmed ? old : nil
+            $0.recoveryUnconfirmed = false
             $0.completedJoinAccountID = pairingCompleted ? access.account.id : nil
             $0.completedOfferDeviceID = nil
             $0.retiring = old == access.account.id ? nil : old

@@ -76,8 +76,6 @@ data class ServerDevice(
     val thumbprint: String? = null,
     val wrapKey: String? = null,
     val mac: String? = null,
-    /** True while the device has not collected the wrap of the newest account key. */
-    val wrapPending: Boolean = false,
     /** When the server last saw the device, in seconds since 1970; 0 when it never did. */
     val lastSeenAt: Long = 0L,
 )
@@ -90,6 +88,10 @@ data class ServerDeviceList(
     val epoch: Int = 0,
     /** True once the account has a recovery key that is separate from its account key. */
     val recovery: Boolean = false,
+    /** When the recovery key was made or last replaced, in seconds since 1970; 0 when the account has none. */
+    val recoverySetAt: Long = 0L,
+    /** The public recovery data that a device checks against its mac before it seals a new chain to it. */
+    val recoveryData: ServerRecoveryData? = null,
     val devices: List<ServerDevice> = emptyList(),
 )
 
@@ -115,31 +117,52 @@ private data class RecoveryHandleBody(
     val handle: String,
 )
 
-/** The recovery data of one key epoch, as the server stores it (unpadded base64url). */
+/** The recovery data of an account as a device uploads it: the public keys, their mac and the sealed chain (unpadded base64url). */
 @Serializable
 data class ServerRecovery(
     val handle: String,
+    /** The public recovery authority key. */
     val key: String,
+    val sealKey: String,
+    val mac: String,
     val blob: String,
 )
 
-/** The entry of the device that wrapped a key, as the receiving device checks it. */
+/** The recovery data the server keeps besides the blob. */
+@Serializable
+data class ServerRecoveryData(
+    val handle: String,
+    val key: String,
+    val sealKey: String,
+    val mac: String,
+)
+
+/** What a rotation changes of the recovery data: the chain sealed again to the same seal key, and the mac made again. */
+@Serializable
+data class ServerRotationRecovery(
+    val mac: String,
+    val blob: String,
+)
+
+/**
+ * The entry of the device that rotated the key, as the receiving device checks it. [macs] holds that device's mac
+ * under the data key of each earlier epoch, oldest first, so a device at any earlier epoch can check it.
+ */
 @Serializable
 data class ServerWrapSender(
     val thumbprint: String,
     val wrapKey: String,
-    val mac: String,
+    val macs: List<String>,
     val name: String,
     val kind: String,
 )
 
-/** One device that stays through a rotation: its new mac and, unless it rotates, the new key wrapped to it. */
+/** One device that stays through a rotation: its new mac and, unless it rotates, the whole new chain wrapped to it. */
 @Serializable
 data class ServerRotationWrap(
     val id: String,
     val wrapKey: String,
     val mac: String,
-    val sender: ServerWrapSender? = null,
     val wrapped: String,
 )
 
@@ -149,12 +172,13 @@ data class ServerRotation(
     val to: Int,
     val remove: String,
     val authority: String,
-    val recovery: ServerRecovery,
+    val recovery: ServerRotationRecovery,
+    val sender: ServerWrapSender,
     val wraps: List<ServerRotationWrap>,
     val drop: List<String>,
 )
 
-/** A wrap of a new account key, addressed to this device. */
+/** A wrap of a new account key chain, addressed to this device. */
 @Serializable
 data class ServerSelfWrap(
     val epoch: Int,
@@ -675,12 +699,25 @@ class SyncHttpClient(
         expectNoContent(sendJson(serverAddress, keys, "POST", "/v1/account/rotate", payload))
     }
 
-    /** Stores the first recovery data of an account that has none. An account that has some already is left as it is. */
-    suspend fun setRecovery(serverAddress: String, keys: AccountKeys, recovery: ServerRecovery) {
+    /** Stores the first recovery data of an account that has none. The server answers 409 when it has some. */
+    suspend fun createRecovery(serverAddress: String, keys: AccountKeys, recovery: ServerRecovery) {
         val payload = json.encodeToString(ServerRecovery.serializer(), recovery).toByteArray(Charsets.UTF_8)
-        val response = sendJson(serverAddress, keys, "POST", "/v1/recovery", payload)
-        if (response.status == 409) return
-        expectNoContent(response)
+        expectNoContent(sendJson(serverAddress, keys, "POST", "/v1/recovery", payload))
+    }
+
+    /** Like [createRecovery], but an account that has recovery data already is left as it is. */
+    suspend fun setRecovery(serverAddress: String, keys: AccountKeys, recovery: ServerRecovery) {
+        try {
+            createRecovery(serverAddress, keys, recovery)
+        } catch (error: SyncHttpException) {
+            if (error.statusCode != STATUS_CONFLICT) throw error
+        }
+    }
+
+    /** Swaps the recovery data of an account that has some. The server answers 404 when there is none to replace. */
+    suspend fun replaceRecovery(serverAddress: String, keys: AccountKeys, recovery: ServerRecovery) {
+        val payload = json.encodeToString(ServerRecovery.serializer(), recovery).toByteArray(Charsets.UTF_8)
+        expectNoContent(sendJson(serverAddress, keys, "POST", "/v1/recovery/replace", payload))
     }
 
     /** The recovery blob filed under a recovery handle, or null for an unknown handle. Needs no sign-in. */
@@ -1624,6 +1661,7 @@ class SyncHttpClient(
 
     companion object {
         private const val TAG = "YankSyncHttp"
+        private const val STATUS_CONFLICT = 409
         private const val DEFAULT_CONNECT_TIMEOUT_MS = 10_000
         private const val DEFAULT_READ_TIMEOUT_MS = 20_000
         private const val REVOKE_TIMEOUT_MS = 5_000

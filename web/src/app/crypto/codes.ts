@@ -122,14 +122,14 @@ export async function encodePairingCode(commitment: Uint8Array, capability: numb
   return group4(body + ALPHABET[capability] + bitsToChars(checkHash, PAIRING_CHECK_DIGITS));
 }
 
-export async function decodePairingCode(text: string, pairing2 = false): Promise<PairingCodeDecodeResult> {
+export async function decodePairingCode(text: string): Promise<PairingCodeDecodeResult> {
   const parsed = readDigits(text, PAIRING_CODE_DIGITS);
   if (!parsed.ok) {
     return parsed;
   }
   const commitment = packDigits(parsed.digits.slice(0, PAIRING_BODY_DIGITS));
   const capability = parsed.digits[PAIRING_BODY_DIGITS];
-  if (((capability & PAIRING_2_CAPABILITY) !== 0) !== pairing2 || capability > MAX_CAPABILITY) {
+  if ((capability & PAIRING_2_CAPABILITY) !== 0 || capability > MAX_CAPABILITY) {
     return { ok: false, reason: 'check' };
   }
   const checkDigits = parsed.digits.slice(PAIRING_BODY_DIGITS + 1);

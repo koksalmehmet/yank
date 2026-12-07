@@ -249,7 +249,6 @@ internal fun RecoveryKeyGate(
     val view = LocalView.current
     RecoveryKeyDialog(
         recoveryKey = recoveryKey,
-        keyChanged = syncState.recoveryKeyChanged,
         onCopy = {
             val payload = if (syncState.serverAddress.isNotBlank()) {
                 "$RECOVERY_PASTE_PREFIX${syncState.serverAddress}\n$recoveryKey"
@@ -270,7 +269,6 @@ internal fun RecoveryKeyGate(
 @Composable
 private fun RecoveryKeyDialog(
     recoveryKey: String,
-    keyChanged: Boolean,
     onCopy: () -> Boolean,
     onConfirmed: () -> Unit,
 ) {
@@ -323,7 +321,7 @@ private fun RecoveryKeyDialog(
     AlertDialog(
         onDismissRequest = {},
         properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
-        title = { Text(if (keyChanged) "Your recovery key changed. Save the new one." else "Save your recovery key") },
+        title = { Text("Save your recovery key") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -448,9 +446,12 @@ internal fun formatDeviceStatus(device: SyncDeviceEntry, nowSeconds: Long): Stri
     device.isCurrentDevice -> "This phone"
     device.lastSeenAtSeconds <= 0L -> formatPlatformLabel(device.platform)
     nowSeconds - device.lastSeenAtSeconds <= DEVICE_REACHABLE_SECONDS -> "Up to date"
-    else -> "Can’t reach it since " +
-        SimpleDateFormat("d MMM", Locale.getDefault()).format(Date(device.lastSeenAtSeconds * MILLIS_PER_SECOND))
+    else -> "Can’t reach it since " + formatShortDate(device.lastSeenAtSeconds)
 }
+
+/** A day and month such as "4 Dec", from seconds since 1970. */
+internal fun formatShortDate(seconds: Long): String =
+    SimpleDateFormat("d MMM", Locale.getDefault()).format(Date(seconds * MILLIS_PER_SECOND))
 
 private const val DEVICE_REACHABLE_SECONDS = 24L * 60L * 60L
 private const val MILLIS_PER_SECOND = 1000L

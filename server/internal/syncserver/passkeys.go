@@ -201,7 +201,7 @@ func validWrappedSeed(text string) bool {
 		return false
 	}
 	keys, rest := (len(raw)-passkeyWrapOverhead)/passkeyChainKeySize, (len(raw)-passkeyWrapOverhead)%passkeyChainKeySize
-	return rest == 0 && keys <= maxKeyEpoch+1
+	return rest == 0 && keys <= maxChainKeys
 }
 
 func storedCredential(cred webauthn.Credential) webauthn.Credential {
