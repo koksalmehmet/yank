@@ -120,8 +120,10 @@ authenticates a rotation.
 
 Everything comes from the **account seed**: 20 random bytes made on the first device.
 
-- The **recovery key** is the seed itself, shown once at setup as eight groups of four characters
-  and a check group, to print or keep in a password manager.
+- The **recovery key** is shown once at setup as eight groups of four characters and a check group, to print or
+  keep in a password manager. On an account made before draft 14 it is the seed itself; from draft 14 it is a
+  separate secret that opens the key chain through the server's recovery data (section 5, "Key chain, recovery key
+  and rotation").
 - HKDF over the seed, with a distinct label for each purpose, gives:
   the **account id** (16 bytes, the account's name on the server);
   the **authority key** (32 bytes, an X25519 scalar; the server stores only the authority public key);
@@ -288,7 +290,8 @@ The six-digit check needs an independent review before it is called final.
 
 ### Recovering
 
-A new device with the server address and the recovery key has the seed. The check group catches a
+A new device with the server address and the recovery key has the seed (on an account that has a separate recovery
+key it fetches the key chain with it, section 5). The check group catches a
 mistyped key. The device derives the account's keys and asks for the **account marker**: a record
 with a fixed id that the first device wrote, sealed under the data key. If the marker is missing
 or does not open, the device says that no account was found for this key on this server. It never
