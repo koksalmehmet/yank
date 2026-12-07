@@ -106,7 +106,6 @@ final class IOSSettings {
         defaults?.set(route.rawValue, forKey: SettingsKeys.syncRoute)
         defaults?.set(syncEnabled, forKey: SettingsKeys.syncEnabled)
     }
-    var spotlightIndexing: Bool { didSet { defaults?.set(spotlightIndexing, forKey: SettingsKeys.spotlightIndexing) } }
     var includeHistoryInBackups: Bool {
         didSet { defaults?.set(includeHistoryInBackups, forKey: SettingsKeys.includeHistoryInBackups) }
     }
@@ -148,7 +147,6 @@ final class IOSSettings {
         let density: ClipDensity
         let syncedHistoryLimit: SyncedHistoryLimit
         let syncRoute: SyncRoute
-        let spotlightIndexing: Bool
         let includeHistoryInBackups: Bool
         let hapticsEnabled: Bool
         let appLockEnabled: Bool
@@ -179,8 +177,6 @@ final class IOSSettings {
             includeHistoryInBackups = defaults?.bool(forKey: SettingsKeys.includeHistoryInBackups) ?? false
             hapticsEnabled = defaults?.object(forKey: SettingsKeys.hapticsEnabled) as? Bool ?? true
             appLockEnabled = defaults?.bool(forKey: SettingsKeys.appLockEnabled) ?? SettingsDefaults.appLockEnabled
-            let storedSpotlight = defaults?.bool(forKey: SettingsKeys.spotlightIndexing) ?? false
-            spotlightIndexing = appLockEnabled ? false : storedSpotlight
             appLockTimeout = AppLockTimeout(storedSeconds: defaults?.object(forKey: SettingsKeys.appLockTimeoutSeconds) as? Int)
             foregroundCaptureMode = IOSForegroundCaptureMode(
                 rawValue: defaults?.string(forKey: IOSSettings.foregroundCaptureModeKey) ?? ""
@@ -205,7 +201,6 @@ final class IOSSettings {
         self.density = stored.density
         self.syncedHistoryLimit = stored.syncedHistoryLimit
         self.syncRoute = stored.syncRoute
-        self.spotlightIndexing = stored.spotlightIndexing
         self.includeHistoryInBackups = stored.includeHistoryInBackups
         self.hapticsEnabled = stored.hapticsEnabled
         self.appLockEnabled = stored.appLockEnabled
@@ -225,11 +220,16 @@ final class IOSSettings {
         density = stored.density
         syncedHistoryLimit = stored.syncedHistoryLimit
         syncRoute = stored.syncRoute
-        spotlightIndexing = stored.spotlightIndexing
         includeHistoryInBackups = stored.includeHistoryInBackups
         hapticsEnabled = stored.hapticsEnabled
         appLockEnabled = stored.appLockEnabled
         appLockTimeout = stored.appLockTimeout
+        foregroundCaptureMode = stored.foregroundCaptureMode
+        confirmedCaptureMethods = stored.confirmedCaptureMethods
+        captureSetupCompleted = stored.captureSetupCompleted
+        seedDefaults()
+    }
+
     /// A fresh install, with no stored settings at all, starts at the default "Keep clips for" choice.
     /// An install that stored settings keeps its window, and one that never chose stays at Forever.
     /// Defaults that may read as empty before the first unlock never count as a fresh install.
@@ -242,12 +242,6 @@ final class IOSSettings {
             return KeepFor.defaultChoice.minutes
         }
         return SettingsDefaults.storedRetentionMinutes(in: defaults)
-    }
-
-        foregroundCaptureMode = stored.foregroundCaptureMode
-        confirmedCaptureMethods = stored.confirmedCaptureMethods
-        captureSetupCompleted = stored.captureSetupCompleted
-        seedDefaults()
     }
 
     /// Seed missing keys so the store and extensions apply the same limits as the UI.
@@ -274,9 +268,6 @@ final class IOSSettings {
         if defaults.string(forKey: SettingsKeys.syncRoute) != syncRoute.rawValue
             || defaults.object(forKey: SettingsKeys.syncEnabled) as? Bool != syncEnabled {
             setSyncRoute(syncRoute)
-        }
-        if defaults.object(forKey: SettingsKeys.spotlightIndexing) == nil {
-            defaults.set(spotlightIndexing, forKey: SettingsKeys.spotlightIndexing)
         }
         if defaults.object(forKey: SettingsKeys.hapticsEnabled) == nil {
             defaults.set(hapticsEnabled, forKey: SettingsKeys.hapticsEnabled)

@@ -27,10 +27,6 @@ struct AppGroupContainer: Sendable {
         url.appendingPathComponent(KeyboardHistoryProjection.filename)
     }
 
-    var pinnedWidgetProjectionURL: URL {
-        url.appendingPathComponent(PinnedWidgetProjection.filename)
-    }
-
     var appLockStateURL: URL {
         url.appendingPathComponent(AppLockSharedState.filename)
     }

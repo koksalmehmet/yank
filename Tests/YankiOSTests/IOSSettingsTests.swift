@@ -14,7 +14,6 @@ struct IOSSettingsTests {
 
         #expect(settings.storageUnavailable)
         #expect(!settings.syncEnabled)
-        #expect(!settings.spotlightIndexing)
         #expect(settings.foregroundCaptureMode == .undecided)
         #expect(!settings.setForegroundCaptureMode(.automatic))
         #expect(!settings.setForegroundCaptureMode(.explicitOnly))
@@ -52,7 +51,6 @@ struct IOSSettingsTests {
         #expect(defaults.string(forKey: SettingsKeys.viewMode) == settings.viewMode.rawValue)
         #expect(defaults.string(forKey: SettingsKeys.density) == settings.density.rawValue)
         #expect(defaults.object(forKey: SettingsKeys.syncEnabled) != nil)
-        #expect(defaults.object(forKey: SettingsKeys.spotlightIndexing) != nil)
         #expect(defaults.object(forKey: IOSSettings.foregroundCaptureModeKey) == nil)
     }
 
@@ -136,7 +134,6 @@ struct IOSSettingsTests {
         settings.density = .snug
         settings.setHistoryLimit(.deep)
         settings.setRetentionMinutes(30 * SyncedSettings.minutesPerDay)
-        settings.spotlightIndexing = true
 
         let reloaded = IOSSettings(defaults: defaults)
         #expect(reloaded.themeID == "mint")
@@ -144,7 +141,6 @@ struct IOSSettingsTests {
         #expect(reloaded.density == .snug)
         #expect(reloaded.historyLimit == .deep)
         #expect(reloaded.retentionMinutes == 30 * SyncedSettings.minutesPerDay)
-        #expect(reloaded.spotlightIndexing)
     }
 
     @Test("A user-chosen history limit is stamped; an adopted one keeps the remote stamp")

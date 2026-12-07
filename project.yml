@@ -136,6 +136,7 @@ targets:
       - Services/DebugSyncSettings.swift
       - iOS/AppGroupContainer.swift
       - iOS/AppGroupContext.swift
+      - iOS/RemovedFeatureCleanup.swift
       - iOS/BackupExclusion.swift
       - iOS/ClipStore.swift
       - iOS/ClipStore+Mutations.swift
@@ -144,7 +145,6 @@ targets:
       - iOS/PasteboardBootTime.swift
       - iOS/PasteboardImageReader.swift
       - iOS/IOSSyncedSettingsBridge.swift
-      - iOS/HistoryLimitConfirmation.swift
       - iOS/RetentionConfirmation.swift
       - iOS/YankIOSDesignSystem.swift
       - iOS/YankApp.swift
@@ -169,7 +169,6 @@ targets:
       - iOS/IOSAppLock.swift
       - iOS/CaptureClipIntent.swift
       - iOS/Widgets/YankControlIntents.swift
-      - Shared/SpotlightIndexer.swift
       - iOS/YankAppDelegate.swift
       - iOS/IOSAppRuntime.swift
       - iOS/IOSLauncherLibraryStore.swift
@@ -182,7 +181,6 @@ targets:
       - path: iOS/Assets.xcassets
     dependencies:
       - sdk: AppIntents.framework
-      - sdk: WidgetKit.framework
       - target: YankKeyboard
         embed: true
       - target: YankShare
@@ -241,7 +239,6 @@ targets:
       - Sources/YankCore/KeyboardClipSearch.swift
       - Sources/YankCore/KeyboardHistoryProjection.swift
       - Sources/YankCore/KeyboardHistoryReader.swift
-      - Sources/YankCore/PinnedWidgetProjection.swift
       - Sources/YankCore/LauncherCommand.swift
       - Sources/YankCore/LauncherLibrary.swift
       - Sources/YankCore/SavedItem.swift
@@ -284,7 +281,6 @@ targets:
       - Sources/YankCore/ClipboardSearchIndex.swift
       - Sources/YankCore/ContentClassifier.swift
       - Sources/YankCore/KeyboardHistoryProjection.swift
-      - Sources/YankCore/PinnedWidgetProjection.swift
       - Sources/YankCore/PNGDownsampler.swift
       - Sources/YankCore/ShareCaptureInbox.swift
       - Sources/YankCore/ShareImageImportPolicy.swift
@@ -311,32 +307,13 @@ targets:
         CODE_SIGN_ENTITLEMENTS: iOS/Yank-iOS-Extension.entitlements
         TARGETED_DEVICE_FAMILY: "1,2"
 
-  # Widgets and controls read the App Group projection.
+  # The Control Center controls; they open Yank and read nothing from the App Group.
   YankWidgets:
     type: app-extension
     platform: iOS
     deploymentTarget: "17.0"
     sources:
-      - Sources/YankCore/ClipboardItem.swift
-      - Sources/YankCore/AppLockPolicy.swift
-      - Sources/YankCore/ClipboardSearchIndex.swift
-      - Sources/YankCore/ContentClassifier.swift
-      - Sources/YankCore/KeyboardHistoryProjection.swift
-      - Sources/YankCore/KeyboardHistoryReader.swift
-      - Sources/YankCore/PinnedWidgetProjection.swift
-      - Sources/YankCore/ShareCaptureInbox.swift
-      - Sources/YankCore/SyncBlobPolicy.swift
-      - Shared/DesignScale.swift
-      - Shared/YankInk.swift
-      - Shared/ClipKind.swift
-      - Shared/ClipPresentationCache.swift
-      - Shared/YankWordmark.swift
-      - Shared/Theme.swift
-      - iOS/YankIOSDesignSystem.swift
-      - iOS/ClipSourceIconView.swift
-      - iOS/AppGroupContainer.swift
       - iOS/Widgets/YankControlIntents.swift
-      - iOS/Widgets/PinnedClipsWidget.swift
       - iOS/Widgets/YankControls.swift
       - iOS/Widgets/YankWidgetBundle.swift
       - path: Privacy/Extensions/PrivacyInfo.xcprivacy

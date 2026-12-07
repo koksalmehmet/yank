@@ -368,6 +368,9 @@ final class IOSAppRuntime {
         settings.reloadAfterDefaultsReadable()
         applyReloadedAppLockSettings()
         reconcilePushRegistration()
+        if let context = AppGroupContext.live() {
+            Task { await RemovedFeatureCleanup.run(in: context) }
+        }
         if !store.items.isEmpty {
             settings.completeCaptureSetup()
         }
@@ -407,6 +410,9 @@ final class IOSAppRuntime {
         settings.reloadAfterDefaultsReadable()
         applyReloadedAppLockSettings()
         reconcilePushRegistration()
+        if let context = AppGroupContext.live() {
+            Task { await RemovedFeatureCleanup.run(in: context) }
+        }
         if !store.items.isEmpty {
             settings.completeCaptureSetup()
         }

@@ -133,16 +133,13 @@ final class HistorySnapshotWriter {
         tombstones: [UUID: Date],
         keyboardProjectionURL: URL? = nil,
         keyboardRetentionMinutes: Int = 0,
-        pinnedWidgetProjectionURL: URL? = nil,
         afterSuccessfulWrite: (@Sendable () -> Void)? = nil,
-        onKeyboardProjectionError: (@Sendable (Error) -> Void)? = nil,
-        onPinnedWidgetProjectionError: (@Sendable (Error) -> Void)? = nil
+        onKeyboardProjectionError: (@Sendable (Error) -> Void)? = nil
     ) -> HistorySnapshotWriteReceipt {
         scheduledWriteID += 1
         let writeID = scheduledWriteID
         let receipt = HistorySnapshotWriteReceipt()
         let coalescedReceipts = (pendingWrite?.receipts ?? []) + [receipt]
-        let pinnedWidgetGeneration = pinnedWidgetProjectionURL.map(PinnedWidgetProjection.currentGeneration(for:))
         pendingWrite = PendingWrite(
             id: writeID,
             operation: makeWriteOperation(
@@ -151,11 +148,8 @@ final class HistorySnapshotWriter {
                 tombstones: tombstones,
                 keyboardProjectionURL: keyboardProjectionURL,
                 keyboardRetentionMinutes: keyboardRetentionMinutes,
-                pinnedWidgetProjectionURL: pinnedWidgetProjectionURL,
-                pinnedWidgetGeneration: pinnedWidgetGeneration,
                 afterSuccessfulWrite: afterSuccessfulWrite,
-                onKeyboardProjectionError: onKeyboardProjectionError,
-                onPinnedWidgetProjectionError: onPinnedWidgetProjectionError
+                onKeyboardProjectionError: onKeyboardProjectionError
             ),
             receipts: coalescedReceipts
         )
@@ -193,50 +187,14 @@ final class HistorySnapshotWriter {
         }
     }
 
-    func schedulePinnedWidgetProjection(
-        items: [ClipboardItem],
-        to url: URL,
-        onError: (@Sendable (Error) -> Void)? = nil,
-        afterWrite: (@Sendable () -> Void)? = nil
-    ) {
-        let generation = PinnedWidgetProjection.currentGeneration(for: url)
-        queue.async {
-            do {
-                _ = try PinnedWidgetProjection(items: items)
-                    .writeIfCurrent(to: url, expectedGeneration: generation)
-            } catch {
-                onError?(error)
-            }
-            afterWrite?()
-        }
-    }
-
-    func schedulePinnedWidgetProjectionClear(
-        at url: URL,
-        onError: (@Sendable (Error) -> Void)? = nil,
-        afterWrite: (@Sendable () -> Void)? = nil
-    ) {
-        queue.async {
-            do {
-                try PinnedWidgetProjection.clear(at: url)
-            } catch {
-                onError?(error)
-            }
-            afterWrite?()
-        }
-    }
-
     private func makeWriteOperation(
         items: [ClipboardItem],
         preservedElements: [HeldHistoryElement],
         tombstones: [UUID: Date],
         keyboardProjectionURL: URL?,
         keyboardRetentionMinutes: Int,
-        pinnedWidgetProjectionURL: URL?,
-        pinnedWidgetGeneration: UInt64?,
         afterSuccessfulWrite: (@Sendable () -> Void)?,
-        onKeyboardProjectionError: (@Sendable (Error) -> Void)?,
-        onPinnedWidgetProjectionError: (@Sendable (Error) -> Void)?
+        onKeyboardProjectionError: (@Sendable (Error) -> Void)?
     ) -> @Sendable () -> Result<Void, any Error> {
         let historyURL = self.historyURL
         let tombstonesURL = self.tombstonesURL
@@ -296,14 +254,6 @@ final class HistorySnapshotWriter {
                         .write(to: keyboardProjectionURL)
                 } catch {
                     onKeyboardProjectionError?(error)
-                }
-            }
-            if let pinnedWidgetProjectionURL, let pinnedWidgetGeneration {
-                do {
-                    _ = try PinnedWidgetProjection(items: items)
-                        .writeIfCurrent(to: pinnedWidgetProjectionURL, expectedGeneration: pinnedWidgetGeneration)
-                } catch {
-                    onPinnedWidgetProjectionError?(error)
                 }
             }
             afterSuccessfulWrite?()
