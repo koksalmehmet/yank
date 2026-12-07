@@ -132,7 +132,10 @@ export interface DeviceEntry {
   readonly name: string;
   readonly kind: string;
   readonly createdAt: number;
+  /** When the device last held a live sign-in; 0 when it has none. */
   readonly lastUsedAt: number;
+  /** When the server last heard from the device. It writes this at most once an hour. */
+  readonly lastSeenAt: number;
   readonly current: boolean;
   /** SHA-256 of the pairing request that approved this device, in unpadded base64url. */
   readonly requestHash: string | null;
@@ -144,11 +147,12 @@ export interface DeviceEntry {
 }
 
 export interface DeviceList {
-  readonly gated: boolean;
   /** How many times the account key has been rotated. */
   readonly epoch: number;
   /** True once the account has a recovery key of its own. */
   readonly recovery: boolean;
+  /** Unix seconds when the recovery key was last set, or null when the account has none. */
+  readonly recoverySetAt: number | null;
   readonly devices: readonly DeviceEntry[];
 }
 

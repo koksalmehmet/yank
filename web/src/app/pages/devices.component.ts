@@ -134,6 +134,12 @@ function removalMessage(name: string, result: RotationResult): string {
               <div class="fr">
                 <button type="button" class="link-btn" (click)="openCreateModal()">New token…</button>
               </div>
+              @if (recoveryLabel(); as label) {
+                <div class="fr">
+                  <span class="l">Recovery key</span>
+                  <span class="fr-value">{{ label }}</span>
+                </div>
+              }
               <div class="fr">
                 <span class="l">Server</span>
                 <span class="fr-value">{{ serverHost() }}</span>
@@ -287,6 +293,9 @@ function removalMessage(name: string, result: RotationResult): string {
           <section class="sheet" (click)="$event.stopPropagation()">
             <h2 id="dlg-title-remove-device">Remove {{ target.name }}?</h2>
             <p class="sheet-note">It signs out of Yank straight away and the account key changes. Your other devices keep working.</p>
+            @if (addAgainNote(target); as note) {
+              <p class="sheet-note">{{ note }}</p>
+            }
             @if (removeDeviceError(); as removeError) {
               <p class="error-text sheet-error" role="alert">{{ removeError }}</p>
             }
@@ -490,6 +499,11 @@ export class DevicesComponent implements OnInit {
   readonly addDeviceOpen = signal(false);
   readonly removeDeviceTarget = signal<DeviceEntry | null>(null);
   readonly removeDeviceError = signal<string | null>(null);
+  private readonly recoverySetAt = signal<number | null>(null);
+  readonly recoveryLabel = computed(() => {
+    const setAt = this.recoverySetAt();
+    return setAt === null ? null : `Set ${formatShortDate(setAt)}`;
+  });
   readonly removalNotice = signal<string | null>(null);
   /** False on a server that cannot change the account key, where removing a device would leave the old key working. */
   readonly rotationSupported = signal(false);
@@ -526,7 +540,7 @@ export class DevicesComponent implements OnInit {
       if (a.current !== b.current) {
         return a.current ? -1 : 1;
       }
-      return b.lastUsedAt - a.lastUsedAt;
+      return b.lastSeenAt - a.lastSeenAt;
     })
   );
 
@@ -575,6 +589,7 @@ export class DevicesComponent implements OnInit {
     try {
       const list = await this.api.listDevices(headers);
       this.devices.set(list.devices);
+      this.recoverySetAt.set(list.recoverySetAt);
     } catch (error) {
       console.warn('Could not load signed-in devices.', error);
       this.devicesError.set('Could not load signed-in devices.');
@@ -635,7 +650,7 @@ export class DevicesComponent implements OnInit {
   }
 
   deviceMeta(item: DeviceEntry): string {
-    const seen = item.lastUsedAt > 0 ? item.lastUsedAt : item.createdAt;
+    const seen = item.lastSeenAt > 0 ? item.lastSeenAt : item.createdAt;
     if (item.current || Math.floor(Date.now() / millisPerSecond) - seen <= secondsPerDay) {
       return 'Up to date';
     }
@@ -757,6 +772,17 @@ export class DevicesComponent implements OnInit {
   onDeviceAdded(name: string): void {
     this.announcement.set(`${name} added`);
     void this.refreshDevices();
+  }
+
+  /** Devices that have not published a wrap key cannot receive the new account key, so they are dropped and added again. */
+  addAgainNote(target: DeviceEntry): string | null {
+    const names = this.devices()
+      .filter((device) => device.id !== target.id && !device.current && (device.wrapPending || !device.wrapKey || !device.mac))
+      .map((device) => device.name);
+    if (names.length === 0) {
+      return null;
+    }
+    return `${new Intl.ListFormat('en', { style: 'long', type: 'conjunction' }).format(names)} must be added again.`;
   }
 
   openRemoveDevice(item: DeviceEntry): void {

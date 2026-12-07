@@ -7,7 +7,6 @@ import {
   WrapKeys,
   deriveRecoveryKeys,
   deviceMac,
-  openKeyWrap,
   recoveryAuthorityPublicKey,
   sealKeyWrap,
   sealRecoveryBlob,
@@ -17,6 +16,7 @@ import { AccountKeys, MAX_KEY_CHAIN_LENGTH, SEED_SIZE, deriveAccountKeys } from 
 import { DeviceEntry, DeviceList, RotationWrap } from '../models/sync.models';
 import { ActiveSession, AuthService } from './auth.service';
 import { GrantService } from './grant.service';
+import { KeyChainCollector, KeyChainGapError } from './key-chain-collector.service';
 import { AccountAuth, SyncApiService } from './sync-api.service';
 import { WrapKeyService } from './wrap-key.service';
 
@@ -43,6 +43,7 @@ interface Signed {
 export class KeyRotationService {
   private readonly api = inject(SyncApiService);
   private readonly auth = inject(AuthService);
+  private readonly collector = inject(KeyChainCollector);
   private readonly grants = inject(GrantService);
   private readonly wraps = inject(WrapKeyService);
 
@@ -143,67 +144,23 @@ export class KeyRotationService {
   /** Takes the wrap of the next key epoch that another device made for this browser. */
   private async collectWrap(signed: Signed): Promise<void> {
     const { headers, session } = signed;
-    const wrap = await this.api.fetchWrap(headers);
-    if (!wrap) {
-      return;
-    }
-    const keys = session.keys;
-    if (wrap.epoch <= keys.epoch) {
-      await this.api.acknowledgeWrap(headers);
-      return;
-    }
-    if (wrap.epoch !== keys.epoch + 1) {
-      await this.auth.signOut(
-        false,
-        false,
-        true,
-        true,
-        'The account key changed while this browser was away. Add this browser again.'
-      );
-      return;
-    }
-    const pair = await this.wraps.pair(headers.serverOrigin);
-    let chain: Uint8Array<ArrayBuffer>;
+    let chain: Uint8Array<ArrayBuffer> | null;
     try {
-      const senderKey = base64UrlDecode(wrap.sender.wrapKey);
-      const expected = await deviceMac(
-        keys.dataKey,
-        keys.accountId,
-        base64UrlDecode(wrap.sender.thumbprint),
-        senderKey,
-        wrap.sender.name,
-        wrap.sender.kind
-      );
-      if (!equalBytes(expected, base64UrlDecode(wrap.sender.mac))) {
-        throw new Error('The new key did not come from a device of this account.');
-      }
-      const newKey = await openKeyWrap(base64UrlDecode(wrap.wrapped), wrap.epoch, keys.accountId, pair, senderKey);
-      chain = concatBytes(keys.chain, newKey);
-      newKey.fill(0);
-      await this.checkOwnMac(headers, chain, pair);
+      chain = await this.collector.collect(headers, session.keys);
     } catch (err) {
-      await this.api.acknowledgeWrap(headers);
+      if (err instanceof KeyChainGapError) {
+        await this.auth.signOut(false, false, true, true, err.message);
+        return;
+      }
       throw err;
+    }
+    if (!chain) {
+      return;
     }
     const passkeyUpdated = await this.auth.adoptKeyChain(chain);
     await this.api.acknowledgeWrap(headers);
     if (!passkeyUpdated) {
       console.warn('The passkey was not updated, so it still holds the old account key.');
-    }
-  }
-
-  /** The device that rotated made this browser's entry with the new data key, which only a holder of the new key could do. */
-  private async checkOwnMac(headers: AccountAuth, chain: Uint8Array, pair: WrapKeys): Promise<void> {
-    const next = await deriveAccountKeys(chain);
-    const list = await this.api.listDevices(headers);
-    const own = list.devices.find((device) => device.current);
-    if (!own?.mac) {
-      throw new Error('The new key could not be checked.');
-    }
-    const thumbprint = await this.grants.deviceKeyThumbprint(headers.serverOrigin);
-    const expected = await deviceMac(next.dataKey, next.accountId, thumbprint, pair.publicKeyBytes, own.name, own.kind);
-    if (!equalBytes(expected, base64UrlDecode(own.mac))) {
-      throw new Error('The new key could not be checked.');
     }
   }
 

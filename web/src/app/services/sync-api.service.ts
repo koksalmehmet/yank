@@ -778,10 +778,11 @@ function parseDeviceList(value: unknown): DeviceList {
     }
   }
   const epoch = value['epoch'];
+  const recoverySetAt = value['recoverySetAt'];
   return {
-    gated: value['gated'] === true,
     epoch: typeof epoch === 'number' && Number.isInteger(epoch) && epoch >= 0 ? epoch : 0,
     recovery: value['recovery'] === true,
+    recoverySetAt: isUnixTime(recoverySetAt) && recoverySetAt > 0 ? recoverySetAt : null,
     devices,
   };
 }
@@ -823,11 +824,12 @@ function parseDeviceEntry(value: unknown): DeviceEntry | null {
   const kind = value['kind'];
   const createdAt = value['createdAt'];
   const lastUsedAt = value['lastUsedAt'];
+  const lastSeenAt = value['lastSeenAt'];
   const current = value['current'];
   if (typeof id !== 'string' || id.length === 0 || typeof name !== 'string' || name.length === 0) {
     return null;
   }
-  if (typeof kind !== 'string' || !isUnixTime(createdAt) || !isUnixTime(lastUsedAt) || typeof current !== 'boolean') {
+  if (typeof kind !== 'string' || !isUnixTime(createdAt) || !isUnixTime(lastUsedAt) || !isUnixTime(lastSeenAt) || typeof current !== 'boolean') {
     return null;
   }
   return {
@@ -836,6 +838,7 @@ function parseDeviceEntry(value: unknown): DeviceEntry | null {
     kind,
     createdAt,
     lastUsedAt,
+    lastSeenAt,
     current,
     requestHash: optionalString(value['requestHash']),
     thumbprint: optionalString(value['thumbprint']),
