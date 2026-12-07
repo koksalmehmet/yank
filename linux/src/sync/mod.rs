@@ -28,8 +28,9 @@ use crate::sync::crypto::{
 };
 use crate::sync::models::{
     AccountMarker, ClipAnnotationClocks, ClipSourceWire, ClipWire, DeviceField, DeviceRecordWire,
-    InboxToken, LiveClipWire, RecordEnvelope, RemoteRecord, SHARE_LINK_DAYS, ServerDeviceList,
-    ServerInfo, SettingsWire, SnippetFieldWire, SnippetWire,
+    EMAIL_TOKEN_KIND, EMAIL_TOKEN_NAME, InboxToken, LiveClipWire, RecordEnvelope, RemoteRecord,
+    SHARE_LINK_DAYS, ServerDeviceList, ServerInfo, SettingsWire, SnippetFieldWire, SnippetWire,
+    WEBHOOK_TOKEN_KIND, WEBHOOK_TOKEN_NAME,
 };
 use crate::sync::secret_store::SecretStoreError;
 use base64::{
@@ -54,6 +55,16 @@ const SETTINGS_KNOWN_KEYS: [&str; 4] = ["historyLimit", "retentionMinutes", "ret
 const DEVICE_NAME_MAX_BYTES: usize = 64;
 const SECONDS_PER_DAY: i64 = 24 * 60 * 60;
 const DEVICES_CURSOR_START: &str = "clips/ffffffffffffffffffffffffffffffff";
+const EMAIL_INTAKE_PATH: &str = "/v1/inbox/email";
+const SEND_KEY_PREFIX: &str = "yank-send-key-1:";
+
+/// What the "Send to Yank by email" switch shows once, right after it makes its tokens.
+#[derive(Debug, Clone)]
+pub struct EmailKeys {
+    pub address: String,
+    pub email_token: String,
+    pub send_key: String,
+}
 
 #[derive(Debug)]
 pub enum SyncError {
@@ -323,10 +334,53 @@ impl SyncSession {
         Ok(self.client.list_devices(&self.keys).await?)
     }
 
-    /// The inbox tokens that do not belong to the "Send to Yank by email" switch.
-    pub async fn list_other_tokens(&self) -> Result<Vec<InboxToken>, SyncError> {
-        let list = self.client.list_inbox_tokens(&self.keys).await?;
-        Ok(list.tokens.into_iter().filter(InboxToken::is_other).collect())
+    pub async fn list_inbox_tokens(&self) -> Result<Vec<InboxToken>, SyncError> {
+        Ok(self.client.list_inbox_tokens(&self.keys).await?.tokens)
+    }
+
+    /// Makes the email token and the webhook token, or neither: a half-made pair is removed again.
+    pub async fn turn_on_email(&self) -> Result<EmailKeys, SyncError> {
+        let email = self
+            .client
+            .create_inbox_token(&self.keys, EMAIL_TOKEN_NAME, EMAIL_TOKEN_KIND)
+            .await?;
+        let webhook = match self
+            .client
+            .create_inbox_token(&self.keys, WEBHOOK_TOKEN_NAME, WEBHOOK_TOKEN_KIND)
+            .await
+        {
+            Ok(webhook) => webhook,
+            Err(err) => {
+                if let Err(undo) = self.client.delete_inbox_token(&self.keys, &email.id).await {
+                    eprintln!("yank: could not remove the half-made email token: {undo}");
+                }
+                return Err(err.into());
+            }
+        };
+        let address = strip_default_port(self.server_address());
+        let send_key = serde_json::json!({
+            "server": address,
+            "account": self.keys.account_header(),
+            "token": webhook.token,
+            "name": WEBHOOK_TOKEN_NAME,
+            "kind": WEBHOOK_TOKEN_KIND,
+            "inboxKey": URL_SAFE_NO_PAD.encode(self.keys.inbox_public_key()),
+        });
+        Ok(EmailKeys {
+            address: format!("{address}{EMAIL_INTAKE_PATH}"),
+            email_token: email.token,
+            send_key: format!("{SEND_KEY_PREFIX}{}", URL_SAFE_NO_PAD.encode(send_key.to_string())),
+        })
+    }
+
+    /// Removes the switch's own tokens and no others.
+    pub async fn turn_off_email(&self) -> Result<(), SyncError> {
+        for token in self.list_inbox_tokens().await? {
+            if token.is_email_switch_token() {
+                self.client.delete_inbox_token(&self.keys, &token.id).await?;
+            }
+        }
+        Ok(())
     }
 
     pub async fn revoke_token(&self, id: &str) -> Result<(), SyncError> {
