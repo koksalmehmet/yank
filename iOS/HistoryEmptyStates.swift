@@ -3,12 +3,6 @@
 
 import SwiftUI
 
-enum CaptureSetupCopy {
-    static func completionActionTitle(confirmedMethodCount: Int) -> String {
-        confirmedMethodCount == 0 ? "Skip for Now" : "Continue"
-    }
-}
-
 struct FirstRunSections: OptionSet, Equatable, Identifiable {
     let rawValue: Int
     var id: Int { rawValue }
