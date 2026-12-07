@@ -3018,7 +3018,6 @@ final class LauncherModel {
 
     private func settingRow(_ setting: LauncherSetting) -> LauncherItem? {
         guard setting.isAvailable else { return nil }
-        if setting == .tags, !FoundationModelEnricher.isAvailable { return nil }
         let value = setting.value(in: settings)
         let action = value.map { LauncherCommand.Action(id: "toggleSetting", title: $0 ? "Turn off" : "Turn on") } ?? .open
         let detail = value.map { $0 ? "Yank setting · On" : "Yank setting · Off" } ?? "Yank setting"
