@@ -843,7 +843,9 @@ class SyncEngine(
                 database.withTransaction {
                     clipDao.deleteTombstonesForAccount(oldAccountId)
                     clipDao.clearSyncMetadataForLiveAccountClips(oldAccountId)
+                    snippetDao.detachUnsyncedFromAccount(oldAccountId)
                     snippetDao.deleteForAccount(oldAccountId)
+                    quicklinkDao.detachUnsyncedFromAccount(oldAccountId)
                     quicklinkDao.deleteForAccount(oldAccountId)
                     deviceDao.deleteForAccount(oldAccountId)
                     stagedUploadDao.deleteForAccount(oldAccountId)
@@ -1152,6 +1154,9 @@ class SyncEngine(
             }
 
             if (pushSettingsReportingIssue(config)) hadRecordIssues = true
+
+            repository.migrateProtectedClipsToSaved()
+            if (pushDirtySaved(config, info)) hadRecordIssues = true
 
             val pushIssues = pushDirtyClips(config, info, unavailable)
             if (pushIssues) hadRecordIssues = true
@@ -2005,7 +2010,7 @@ class SyncEngine(
         val createdAt = item["createdAt"]?.jsonPrimitive?.longOrNull ?: System.currentTimeMillis()
         val (remoteText, remoteTextAt) = remoteStringField(item, "text", createdAt) ?: return
         database.withTransaction {
-            val existing = snippetDao.getById(idHex)?.takeIf { it.syncAccountId == accountId }
+            val existing = snippetDao.getById(idHex)?.takeIf { it.syncAccountId == accountId || it.syncAccountId.isEmpty() }
             val saved = mergeSavedFields(existing, item, createdAt) ?: return@withTransaction
             val (text, textAt) = mergeStringField(existing?.text, existing?.textChangedAtMs, remoteText.orEmpty(), remoteTextAt)
             snippetDao.upsert(
@@ -2024,6 +2029,7 @@ class SyncEngine(
                     deleted = saved.deleted,
                     deletedChangedAtMs = saved.deletedChangedAtMs,
                     syncPosition = maxOf(existing?.syncPosition ?: 0L, position),
+                    dirty = existing?.dirty == true,
                 ),
             )
         }
@@ -2038,7 +2044,7 @@ class SyncEngine(
         val createdAt = item["createdAt"]?.jsonPrimitive?.longOrNull ?: System.currentTimeMillis()
         val (remoteAddress, remoteAddressAt) = remoteStringField(item, "address", createdAt) ?: return
         database.withTransaction {
-            val existing = quicklinkDao.getById(idHex)?.takeIf { it.syncAccountId == accountId }
+            val existing = quicklinkDao.getById(idHex)?.takeIf { it.syncAccountId == accountId || it.syncAccountId.isEmpty() }
             val saved = mergeSavedFields(existing, item, createdAt) ?: return@withTransaction
             val (address, addressAt) = mergeStringField(
                 existing?.address,
@@ -2062,6 +2068,7 @@ class SyncEngine(
                     deleted = saved.deleted,
                     deletedChangedAtMs = saved.deletedChangedAtMs,
                     syncPosition = maxOf(existing?.syncPosition ?: 0L, position),
+                    dirty = existing?.dirty == true,
                 ),
             )
         }
@@ -2918,6 +2925,133 @@ class SyncEngine(
         clipDao.upsert(entity)
     }
 
+    /** Uploads the Saved items that were made or changed here, text items and links. True when one did not go. */
+    private suspend fun pushDirtySaved(config: StoredSyncConfig, info: ServerInfo): Boolean {
+        val accountId = config.accountIdHex
+        database.withTransaction {
+            snippetDao.adoptLocal(accountId)
+            quicklinkDao.adoptLocal(accountId)
+        }
+        var hadIssues = false
+        for (snippet in snippetDao.getDirtyForAccount(accountId)) {
+            if (!pushSavedItem(config, info, COLLECTION_SNIPPETS, snippet.id) { snippetDao.getById(snippet.id) }) hadIssues = true
+        }
+        for (link in quicklinkDao.getDirtyForAccount(accountId)) {
+            if (!pushSavedItem(config, info, COLLECTION_QUICKLINKS, link.id) { quicklinkDao.getById(link.id) }) hadIssues = true
+        }
+        return hadIssues
+    }
+
+    /**
+     * Writes one Saved item. When another device wrote it first, the server's copy is merged in and the write is tried
+     * again. False when it did not go; the next sync tries again.
+     */
+    private suspend fun pushSavedItem(
+        config: StoredSyncConfig,
+        info: ServerInfo,
+        collection: String,
+        idHex: String,
+        load: suspend () -> SavedFields?,
+    ): Boolean {
+        try {
+            repeat(SAVED_PUSH_ATTEMPTS) {
+                val local = load() ?: return true
+                if (!local.dirty) return true
+                val sealed = SyncCrypto.sealRecord(
+                    jsonBytes = canonicalJson(savedEnvelope(local)).toByteArray(Charsets.UTF_8),
+                    accountId = config.accountKeys.accountId,
+                    dataKey = config.accountKeys.dataKey,
+                    collection = collection,
+                    recordId = SyncCrypto.hexDecode(idHex),
+                )
+                if (sealed.ciphertext.size.toLong() > info.maxRecordBytes) {
+                    Log.w(TAG, "Saved item $collection/$idHex is larger than the server takes")
+                    return false
+                }
+                try {
+                    val position = http.putRecord(
+                        serverAddress = config.serverAddress,
+                        keys = config.accountKeys,
+                        collection = collection,
+                        idHex = idHex,
+                        writeSalt = sealed.writeSalt,
+                        ciphertext = sealed.ciphertext,
+                        basedOnPosition = local.syncPosition.takeIf { it > 0L },
+                    )
+                    markSavedUploaded(local, position)
+                    return true
+                } catch (conflict: SyncHttpException) {
+                    if (recordWriteDisposition(conflict.statusCode) != RecordWriteDisposition.CONFLICT) throw conflict
+                    val current = conflict.conflictRecord
+                        ?: http.getRecord(config.serverAddress, config.accountKeys, collection, idHex)
+                    if (!applyRemoteRecord(config, info, current)) return false
+                }
+            }
+            return false
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: SyncHttpException) {
+            if (isFatalSyncHttpError(error)) throw error
+            Log.w(TAG, "Saved upload failed for $collection/$idHex: ${error.message}")
+            return false
+        } catch (error: Exception) {
+            Log.w(TAG, "Saved upload failed for $collection/$idHex: ${error.message}")
+            return false
+        }
+    }
+
+    /** The record of a Saved item: every field with its change time. Text items hold `text`, links hold `address`. */
+    private fun savedEnvelope(item: SavedFields): JsonObject {
+        fun field(value: String?, changedAt: Long) = JsonObject(
+            mapOf(
+                "value" to (value?.let { JsonPrimitive(it) } ?: JsonNull),
+                "changedAt" to JsonPrimitive(changedAt),
+            ),
+        )
+        val fields = linkedMapOf<String, JsonElement>(
+            "name" to field(item.name, item.nameChangedAtMs),
+            "keyword" to field(item.keyword, item.keywordChangedAtMs),
+            "group" to field(item.group, item.groupChangedAtMs),
+            "deleted" to JsonObject(
+                mapOf("value" to JsonPrimitive(item.deleted), "changedAt" to JsonPrimitive(item.deletedChangedAtMs)),
+            ),
+        )
+        when (item) {
+            is SnippetEntity -> {
+                fields["createdAt"] = JsonPrimitive(item.createdAtMs)
+                fields["text"] = field(item.text, item.textChangedAtMs)
+            }
+            is QuicklinkEntity -> {
+                fields["createdAt"] = JsonPrimitive(item.createdAtMs)
+                fields["address"] = field(item.address, item.addressChangedAtMs)
+            }
+        }
+        return JsonObject(
+            mapOf(
+                "v" to JsonPrimitive(1),
+                "files" to JsonObject(emptyMap()),
+                "item" to JsonObject(fields),
+            ),
+        )
+    }
+
+    /** Notes the position of an uploaded item, and clears its mark unless it changed again meanwhile. */
+    private suspend fun markSavedUploaded(sent: SavedFields, position: Long) {
+        database.withTransaction {
+            when (sent) {
+                is SnippetEntity -> {
+                    val latest = snippetDao.getById(sent.id) ?: return@withTransaction
+                    snippetDao.upsert(latest.copy(syncPosition = position, dirty = latest != sent))
+                }
+                is QuicklinkEntity -> {
+                    val latest = quicklinkDao.getById(sent.id) ?: return@withTransaction
+                    quicklinkDao.upsert(latest.copy(syncPosition = position, dirty = latest != sent))
+                }
+                else -> Unit
+            }
+        }
+    }
+
     private suspend fun pushDirtyClips(
         config: StoredSyncConfig,
         info: ServerInfo,
@@ -3726,6 +3860,7 @@ class SyncEngine(
     companion object {
         private const val TAG = "YankSyncEngine"
         private const val COLLECTION_ACCOUNT = "account"
+        private const val SAVED_PUSH_ATTEMPTS = 3
         private const val COLLECTION_CLIPS = "clips"
         private const val COLLECTION_SNIPPETS = "snippets"
         private const val COLLECTION_QUICKLINKS = "quicklinks"

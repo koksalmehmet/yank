@@ -56,6 +56,12 @@ interface SavedFields {
     val groupChangedAtMs: Long
     val deleted: Boolean
     val deletedChangedAtMs: Long
+
+    /** The position of the item on the server when it was last synced; 0 before then. */
+    val syncPosition: Long
+
+    /** True while the item holds a change the server has not seen. */
+    val dirty: Boolean
 }
 
 @Entity(
@@ -76,7 +82,8 @@ data class SnippetEntity(
     val createdAtMs: Long,
     override val deleted: Boolean,
     override val deletedChangedAtMs: Long,
-    val syncPosition: Long,
+    override val syncPosition: Long,
+    override val dirty: Boolean = false,
 ) : SavedFields
 
 /** A link in Saved. Its address may hold a {query} blank. */
@@ -98,7 +105,8 @@ data class QuicklinkEntity(
     val createdAtMs: Long,
     override val deleted: Boolean,
     override val deletedChangedAtMs: Long,
-    val syncPosition: Long,
+    override val syncPosition: Long,
+    override val dirty: Boolean = false,
 ) : SavedFields
 
 @Entity(

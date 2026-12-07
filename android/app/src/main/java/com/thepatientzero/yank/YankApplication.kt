@@ -46,6 +46,7 @@ class YankApplication : Application() {
         applicationScope.launch {
             syncEngine.loadPersistedDevices()
             pendingDeleteController.commitOrphanedDeletesOnStartup()
+            if (clipRepository.migrateProtectedClipsToSaved() > 0) syncEngine.requestBackgroundSync()
         }
         if (syncEngine.isConnected()) {
             syncEngine.schedulePeriodicSync()
