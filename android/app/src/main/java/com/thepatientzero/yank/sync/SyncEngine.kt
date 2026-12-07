@@ -843,10 +843,8 @@ class SyncEngine(
                 database.withTransaction {
                     clipDao.deleteTombstonesForAccount(oldAccountId)
                     clipDao.clearSyncMetadataForLiveAccountClips(oldAccountId)
-                    snippetDao.detachUnsyncedFromAccount(oldAccountId)
-                    snippetDao.deleteForAccount(oldAccountId)
-                    quicklinkDao.detachUnsyncedFromAccount(oldAccountId)
-                    quicklinkDao.deleteForAccount(oldAccountId)
+                    snippetDao.detachFromAccount(oldAccountId)
+                    quicklinkDao.detachFromAccount(oldAccountId)
                     deviceDao.deleteForAccount(oldAccountId)
                     stagedUploadDao.deleteForAccount(oldAccountId)
                     pendingFileRemovalDao.deleteForAccount(oldAccountId)
