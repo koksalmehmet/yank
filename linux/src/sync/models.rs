@@ -35,6 +35,31 @@ impl ServerInfo {
     }
 }
 
+const EMAIL_TOKEN_KIND: &str = "email";
+const WEBHOOK_TOKEN_KIND: &str = "webhook";
+const WEBHOOK_TOKEN_NAME: &str = "Webhook";
+
+/// One named token that lets something send into this account's inbox.
+#[derive(Debug, Clone, Deserialize)]
+pub struct InboxToken {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+}
+
+impl InboxToken {
+    /// The "Send to Yank by email" switch makes and removes its own two tokens. Every other token is the person's.
+    pub fn is_other(&self) -> bool {
+        self.kind != EMAIL_TOKEN_KIND && !(self.kind == WEBHOOK_TOKEN_KIND && self.name == WEBHOOK_TOKEN_NAME)
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct InboxTokenList {
+    #[serde(default)]
+    pub tokens: Vec<InboxToken>,
+}
+
 /// A device signed in to the account on the server. The wrap key and its mac let a later key change reach the device.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

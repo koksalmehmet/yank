@@ -411,6 +411,7 @@ internal sealed class YankWindow
         _host.ForgetSecrets ? "1" : "0",
         _host.EmailOn ? "1" : "0",
         _host.EmailBusy ? "1" : "0",
+        string.Join(',', _host.OtherTokens.Select(static token => token.Id)),
         _host.RetentionDays.ToString(CultureInfo.InvariantCulture),
         _host.PanelKey.Text,
         _arming ? "1" : "0",
@@ -1053,6 +1054,11 @@ internal sealed class YankWindow
             Row("Recovery key", RecoveryControls(newRecovery)),
             EmailRow(),
         }));
+        if (_host.OtherTokens.Count > 0)
+        {
+            section.Children.Add(OtherTokens(_host.OtherTokens));
+        }
+
         section.Children.Add(Form(new List<UIElement> { Row("Sync on this PC", turnOff) }));
         return section;
     }
@@ -1537,6 +1543,30 @@ internal sealed class YankWindow
         {
             _dialogOpen = false;
         }
+    }
+
+    private UIElement OtherTokens(IReadOnlyList<InboxTokenInfo> tokens)
+    {
+        var rows = new List<UIElement>();
+        foreach (var token in tokens)
+        {
+            var revoke = Widgets.Quiet("Revoke");
+            AutomationProperties.SetName(revoke, $"Revoke {token.Name}");
+            revoke.IsEnabled = !_host.EmailBusy;
+            revoke.Click += async (_, _) =>
+            {
+                if (await ConfirmDestructiveAsync($"Revoke {token.Name}?", "Whatever uses it stops working straight away.", "Revoke"))
+                {
+                    _host.RevokeToken(token.Id);
+                }
+            };
+            rows.Add(Row(token.Name, revoke));
+        }
+
+        var list = new StackPanel { Spacing = Space.Sm };
+        list.Children.Add(Widgets.Text("Other tokens", TypeScale.Caption, secondary: true, semibold: true));
+        list.Children.Add(Form(rows));
+        return list;
     }
 
     private UIElement EmailRow()
