@@ -15,6 +15,8 @@ import {
   untracked,
   viewChild,
 } from '@angular/core';
+import { IconComponent } from '../components/icon.component';
+import { TabsComponent } from '../components/tabs.component';
 import { TopbarComponent } from '../components/topbar.component';
 import { LibrarySnippetItem, LoadedLibrary } from '../models/sync.models';
 import { AuthService } from '../services/auth.service';
@@ -24,49 +26,45 @@ import { LibraryStoreService } from '../services/library-store.service';
 const millisecondsPerSecond = 1000;
 
 @Component({
-  selector: 'yank-libraries',
+  selector: 'yank-saved',
   standalone: true,
-  imports: [TopbarComponent],
+  imports: [IconComponent, TabsComponent, TopbarComponent],
   encapsulation: ViewEncapsulation.None,
   template: `
     <div class="app-screen">
       <yank-topbar
-        [mobileBackLabel]="mobilePreviewOpen() ? 'Libraries' : null"
-        (mobileBack)="closeMobilePreview()" />
+        [mobileBackLabel]="mobilePreviewOpen() ? 'Saved' : null"
+        (mobileBack)="closeMobilePreview()">
+        <div slot-search class="topbar-search" [class.is-hidden]="mobilePreviewOpen()">
+          <yank-icon name="search" />
+          <input
+            #searchInput
+            id="search-snippets-input"
+            type="search"
+            placeholder="Search"
+            aria-label="Search saved"
+            [value]="query()"
+            (input)="onSearchInput($event)" />
+        </div>
+        <yank-tabs slot-tabs class="tabs-top" />
+      </yank-topbar>
+      @if (!mobilePreviewOpen()) {
+        <yank-tabs class="tabs-row" />
+      }
 
-      <h1 class="sr-only">Libraries</h1>
+      <h1 class="sr-only">Saved</h1>
       <div class="split" [class.mobile-preview-open]="mobilePreviewOpen()">
-        <aside class="list-pane" aria-label="Shared snippet libraries">
-          <div class="search-wrap">
-            <div class="search-box">
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="var(--secondary)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="7" cy="7" r="4" />
-                <path d="m10 10 3.5 3.5" />
-              </svg>
-              <input
-                #searchInput
-                id="search-snippets-input"
-                type="search"
-                placeholder="Search snippets"
-                aria-label="Search snippets"
-                [value]="query()"
-                (input)="onSearchInput($event)" />
-              @if (!query()) {
-                <span class="kbd">/</span>
-              }
-            </div>
-          </div>
-
+        <aside class="list-pane" aria-label="Saved">
           <div
             #snippetList
             class="clip-scroll"
             role="listbox"
-            aria-label="Library snippets"
+            aria-label="Saved items"
             (keydown)="onListKeydown($event)">
             @if (store.loading() && store.libraries().length === 0) {
               <div class="list-state" role="status">
                 <span class="spinner" aria-hidden="true"></span>
-                <span>Loading libraries…</span>
+                <span>Loading saved items…</span>
               </div>
             } @else if (store.error(); as err) {
               <div class="list-state list-state-column" role="alert">
@@ -76,17 +74,14 @@ const millisecondsPerSecond = 1000;
             } @else if (filteredLibraries().length === 0) {
               <div class="empty-row">
                 @if (query().trim()) {
-                  <p class="empty-list-title">No snippets matching “{{ query().trim() }}”</p>
+                  <p class="empty-list-title">Nothing saved matching “{{ query().trim() }}”</p>
                 } @else {
-                  <p class="empty-list-title">No shared snippet libraries</p>
-                  <p class="empty-note">Libraries shared with your account appear here.</p>
+                  <p class="empty-list-title">Nothing saved yet</p>
+                  <p class="empty-note">Saved items shared with your account appear here.</p>
                 }
               </div>
             } @else {
-              @for (library of filteredLibraries(); track library.id; let idx = $index) {
-                @if (idx > 0) {
-                  <div class="group-sep" role="separator"></div>
-                }
+              @for (library of filteredLibraries(); track library.id) {
                 <p class="section-label">{{ library.name }}</p>
                 @if (library.updatesUnverified) {
                   <p class="library-closure" role="status">Library updates couldn’t be verified.</p>
@@ -100,28 +95,24 @@ const millisecondsPerSecond = 1000;
                   <div class="empty-row">No snippets</div>
                 } @else {
                   @for (snippet of library.snippets; track snippet.id) {
-                    <button
-                      type="button"
-                      class="clip-row"
-                      role="option"
-                      [attr.data-snippet-key]="snippetKey(snippet)"
-                      [attr.tabindex]="selectedSnippet() && snippetKey(selectedSnippet()!) === snippetKey(snippet) ? 0 : -1"
-                      [class.selected]="selectedKey() === snippetKey(snippet)"
-                      [attr.aria-selected]="selectedKey() === snippetKey(snippet)"
-                      (click)="selectSnippet(snippet, true)">
-                      <span class="clip-body">
+                    <div class="clip-line" role="presentation" [class.selected]="selectedKey() === snippetKey(snippet)">
+                      <button
+                        type="button"
+                        class="clip-row"
+                        role="option"
+                        [attr.data-snippet-key]="snippetKey(snippet)"
+                        [attr.tabindex]="selectedSnippet() && snippetKey(selectedSnippet()!) === snippetKey(snippet) ? 0 : -1"
+                        [attr.aria-selected]="selectedKey() === snippetKey(snippet)"
+                        (click)="selectSnippet(snippet, true)">
+                        <span class="clip-glyph" aria-hidden="true">
+                          <yank-icon name="text" />
+                        </span>
                         <span class="clip-title">{{ snippet.name }}</span>
                         @if (snippet.keyword) {
-                          <span class="clip-sub">{{ snippet.keyword }}</span>
+                          <span class="clip-meta mono">{{ snippet.keyword }}</span>
                         }
-                      </span>
-                      @if (snippet.keyword) {
-                        <span class="clip-meta">{{ snippet.keyword }}</span>
-                      }
-                      <svg class="clip-chevron" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="m6 4 4 4-4 4" />
-                      </svg>
-                    </button>
+                      </button>
+                    </div>
                   }
                 }
               }
@@ -132,14 +123,13 @@ const millisecondsPerSecond = 1000;
         <main class="preview-pane" aria-label="Snippet preview">
           @if (selectedSnippet(); as snippet) {
             <div class="preview-head">
-              <div class="preview-title-block">
-                <h2 #previewHeading tabindex="-1">{{ snippet.name }}</h2>
-                <p class="preview-source">
-                  {{ snippet.libraryName }}@if (snippet.keyword) { · {{ snippet.keyword }} }
-                </p>
-              </div>
+              <p class="preview-source">
+                {{ snippet.libraryName }}@if (snippet.keyword) { · {{ snippet.keyword }} }
+              </p>
+              <h2 #previewHeading tabindex="-1">{{ snippet.name }}</h2>
               <div class="actions">
                 <button type="button" class="btn primary" (click)="copySnippet(snippet)">
+                  <yank-icon name="copy" />
                   {{ copiedKey() === snippetKey(snippet) ? 'Copied' : 'Copy' }}
                 </button>
               </div>
@@ -166,7 +156,7 @@ const millisecondsPerSecond = 1000;
     </div>
   `,
 })
-export class LibrariesComponent implements OnInit {
+export class SavedComponent implements OnInit {
   private readonly auth = inject(AuthService);
   private readonly clipboard = inject(ClipboardService);
   readonly store = inject(LibraryStoreService);
