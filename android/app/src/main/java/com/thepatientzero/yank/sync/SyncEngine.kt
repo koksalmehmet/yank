@@ -103,6 +103,8 @@ data class SyncDeviceEntry(
     val canRemove: Boolean = false,
     /** When the server last saw the device, in seconds since 1970; 0 when unknown. */
     val lastSeenAtSeconds: Long = 0L,
+    /** When the device was added, in seconds since 1970; 0 when unknown. */
+    val createdAtSeconds: Long = 0L,
     /** The device cannot take a new account key, so removing another device makes it pair again. */
     val needsPairAgain: Boolean = false,
 )
@@ -323,7 +325,7 @@ class SyncEngine(
         return createAccount(link.serverAddress, link.token)
     }
 
-    suspend fun createAccount(rawAddress: String, enrolToken: String): String = syncMutex.withLock {
+    private suspend fun createAccount(rawAddress: String, enrolToken: String): String = syncMutex.withLock {
         val address = parseAddress(rawAddress).canonical
         val token = enrolToken.trim()
         require(token.isNotEmpty()) { "Enter the enrolment token." }
@@ -803,36 +805,6 @@ class SyncEngine(
         _state.value = _state.value.copy(pendingRecoveryKey = null)
     }
 
-    suspend fun importLocalClipsToCurrentAccount(): Int = syncMutex.withLock {
-        val config = vault.loadConfig() ?: return 0
-        val accountId = config.accountIdHex
-        val importedCount = withContext(Dispatchers.IO) {
-            database.withTransaction {
-                val outside = clipDao.getLiveClipsOutsideAccount(accountId)
-                for (clip in outside) {
-                    clipDao.upsert(
-                        clip.copy(
-                            syncAccountId = accountId,
-                            syncPosition = 0L,
-                            dirty = true,
-                            localRevision = clip.localRevision + 1L,
-                            rejectedRevision = null,
-                            rejectedMaxRecordBytes = 0L,
-                            rejectedMaxFileBytes = 0L,
-                            fileDescriptorJson = null,
-                            remoteClipJson = null,
-                        ),
-                    )
-                }
-                outside.size
-            }
-        }
-        if (importedCount > 0) {
-            requestBackgroundSync()
-        }
-        importedCount
-    }
-
     suspend fun clearHistoryAcrossDevices() {
         val clearAtMs = System.currentTimeMillis()
         repository.clearAllHistory(clearAtMs)
@@ -881,35 +853,7 @@ class SyncEngine(
         revokeCancelled?.let { throw it }
     }
 
-    fun requestHeaderNames(rawAddress: String): List<String> = visibleRequestHeaders(rawAddress).map { it.name }
-
-    fun requestHeaderAt(rawAddress: String, index: Int): SyncRequestHeader? =
-        visibleRequestHeaders(rawAddress).getOrNull(index)
-
-    fun addRequestHeader(rawAddress: String, name: String, value: String) {
-        val address = canonicalHeaderAddress(rawAddress)
-        val headers = draftRequestHeaders(address)
-        headers.add(SyncRequestHeader(name.trim(), value))
-        commitRequestHeaders(address, headers)
-    }
-
-    fun replaceRequestHeader(rawAddress: String, index: Int, name: String, value: String) {
-        val address = canonicalHeaderAddress(rawAddress)
-        val headers = draftRequestHeaders(address)
-        if (index !in headers.indices) throw IllegalArgumentException("That header is no longer there.")
-        headers[index] = SyncRequestHeader(name.trim(), value)
-        commitRequestHeaders(address, headers)
-    }
-
-    fun removeRequestHeader(rawAddress: String, index: Int) {
-        val address = canonicalHeaderAddress(rawAddress)
-        val headers = draftRequestHeaders(address)
-        if (index !in headers.indices) return
-        headers.removeAt(index)
-        commitRequestHeaders(address, headers)
-    }
-
-    fun updateWebClientAddress(raw: String): String? {
+    private fun updateWebClientAddress(raw: String): String? {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) {
             vault.saveWebClientAddress("")
@@ -2327,6 +2271,7 @@ class SyncEngine(
                 isCurrentDevice = device.current,
                 canRemove = !device.current && rotatesKeys,
                 lastSeenAtSeconds = device.lastSeenAt,
+                createdAtSeconds = device.createdAt,
                 needsPairAgain = rotatesKeys && !device.current && device.wrapKey == null,
             )
         }
@@ -3709,26 +3654,6 @@ class SyncEngine(
             errorMessage = syncFailureMessage(error),
             pendingRecoveryKey = vault.loadConfig()?.let(::pendingRecoveryText) ?: SyncCrypto.encodeRecoveryKey(keys.seed),
         )
-    }
-
-    private fun visibleRequestHeaders(rawAddress: String): List<SyncRequestHeader> {
-        val address = runCatching { canonicalHeaderAddress(rawAddress) }.getOrNull() ?: return emptyList()
-        return draftRequestHeaders(address)
-    }
-
-    private fun draftRequestHeaders(address: String): MutableList<SyncRequestHeader> {
-        val stored = vault.loadRequestHeaders() ?: return mutableListOf()
-        if (stored.first != address) return mutableListOf()
-        return stored.second.toMutableList()
-    }
-
-    private fun canonicalHeaderAddress(rawAddress: String): String {
-        val address = parseAddress(rawAddress).canonical
-        val connected = vault.loadConfig()?.serverAddress
-        if (connected != null && connected != address) {
-            throw IllegalArgumentException("Disconnect before changing server headers.")
-        }
-        return address
     }
 
     private fun commitRequestHeaders(address: String, headers: List<SyncRequestHeader>) {
