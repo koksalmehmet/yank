@@ -1440,7 +1440,7 @@ fn recovery_status(summary: &RecoverySummary) -> String {
         return "Not saved yet".to_string();
     }
     if !summary.has_own {
-        return "Not set up".to_string();
+        return "Not saved yet".to_string();
     }
     match summary.set_at.and_then(|seconds| glib::DateTime::from_unix_local(seconds).ok()) {
         Some(date) => format!("Saved {}", date.format("%-d %b").map(|text| text.to_string()).unwrap_or_default()),
@@ -1595,6 +1595,20 @@ fn show_recovery_key_sheet(
     sheet.present(Some(parent));
 }
 
+/// The names of devices as part of a sentence: "A", "A and B", "A, B and C".
+fn join_names(names: &[String]) -> String {
+    match names.split_last() {
+        None => String::new(),
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// What the person is told about the devices that cannot take the new account key.
+fn pair_again_line(names: &[String]) -> String {
+    format!("{} will need to pair again.", join_names(names))
+}
+
 /// Asks whether to remove a device. Removing changes the account key, so it says what that means first.
 fn confirm_device_removal(dialog: &adw::PreferencesDialog, ctx: &AppContext, device: &ListedDevice) {
     let preview = ctx.removal_preview(&device.id);
@@ -1604,10 +1618,7 @@ fn confirm_device_removal(dialog: &adw::PreferencesDialog, ctx: &AppContext, dev
         body.push_str(REMOVE_MAKES_RECOVERY_KEY);
     }
     if !preview.must_pair_again.is_empty() {
-        body.push_str(&format!(
-            " {} cannot take the new key and must pair again.",
-            preview.must_pair_again.join(", ")
-        ));
+        body.push_str(&format!(" {}", pair_again_line(&preview.must_pair_again)));
     }
     let alert = adw::AlertDialog::new(Some(&format!("Remove {}?", device.name)), Some(&body));
     alert.add_response("cancel", "Cancel");
@@ -1630,13 +1641,11 @@ fn confirm_device_removal(dialog: &adw::PreferencesDialog, ctx: &AppContext, dev
             let failed = notice.result.is_err();
             match notice.result {
                 Ok(pair_again) => {
-                    dialog_done.add_toast(adw::Toast::new(&format!("{removed} removed")));
+                    let mut notice = format!("{removed} removed.");
                     if !pair_again.is_empty() {
-                        dialog_done.add_toast(adw::Toast::new(&format!(
-                            "{} must pair again",
-                            pair_again.join(", ")
-                        )));
+                        notice.push_str(&format!(" {}", pair_again_line(&pair_again)));
                     }
+                    dialog_done.add_toast(adw::Toast::new(&notice));
                 }
                 Err(err) => dialog_done.add_toast(adw::Toast::new(&format!("Could not remove {removed}: {err}"))),
             }

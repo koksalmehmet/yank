@@ -573,7 +573,9 @@ internal sealed class YankWindow
             remove.Click += async (_, _) =>
             {
                 var warning = _host.RemovalMakesRecoveryKey ? "\nYank also makes your recovery key. Save it when it appears." : "";
-                if (await ConfirmDestructiveAsync($"Remove {device.Name}?", "It stops syncing. Your other devices keep working." + warning, "Remove"))
+                var pairAgain = _host.DevicesToPairAgain(device.Id);
+                var pairAgainLine = pairAgain.Count == 0 ? "" : $"\n{Host.JoinNames(pairAgain)} will need to pair again.";
+                if (await ConfirmDestructiveAsync($"Remove {device.Name}?", "It stops syncing. Your other devices keep working." + warning + pairAgainLine, "Remove"))
                 {
                     _host.RemoveDevice(device.Id, device.Name);
                 }
@@ -1084,7 +1086,7 @@ internal sealed class YankWindow
         {
             Row("Server", Widgets.Text(_host.Server, TypeScale.Input, secondary: true)),
             Row("Sync", sync),
-            Row("Recovery key", newRecovery),
+            Row("Recovery key", RecoveryControls(newRecovery)),
             EmailRow(),
             Row("Web client address", webClientControls),
         }));
@@ -1114,6 +1116,21 @@ internal sealed class YankWindow
         unlock.Click += (_, _) => _ = _host.Lock.UnlockAsync(Chrome.Handle(_window), reason);
         stack.Children.Add(unlock);
         return stack;
+    }
+
+    private UIElement RecoveryControls(Button newRecovery)
+    {
+        var controls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Space.Md };
+        controls.Children.Add(new TextBlock
+        {
+            Text = _host.RecoveryStatus,
+            FontFamily = Theme.Sans,
+            FontSize = TypeScale.Input,
+            Foreground = Theme.Secondary,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        controls.Children.Add(newRecovery);
+        return controls;
     }
 
     private UIElement RecoveryCard(string recovery)

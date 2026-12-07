@@ -72,7 +72,7 @@ public sealed record ServerDevice(
 /// <summary>The public recovery data of an account (unpadded base64url), which a rotating device checks against its mac.</summary>
 public sealed record ServerRecoveryData(string Handle, string Key, string SealKey, string Mac);
 
-public sealed record ServerDeviceList(bool Gated, int Epoch, bool Recovery, ServerRecoveryData? RecoveryData, IReadOnlyList<ServerDevice> Devices);
+public sealed record ServerDeviceList(bool Gated, int Epoch, bool Recovery, ServerRecoveryData? RecoveryData, IReadOnlyList<ServerDevice> Devices, long RecoverySetAt);
 
 public sealed record StoredRecord(string Collection, string Id, ulong Position, byte[] Salt, byte[] Ciphertext);
 
@@ -197,15 +197,16 @@ public sealed partial class SyncClient : IDisposable
                 throw new SyncException(200, "bad-request", "A device entry was missing its id.");
             }
 
-            // lastSeenAt is the server's own sighting; lastUsedAt is the older field for a server that has none.
-            var seen = device.LastSeenAt > 0 ? device.LastSeenAt : device.LastUsedAt;
+            // lastSeenAt is the server's own sighting; lastUsedAt is the older field for a server that has none, and a
+            // device never seen falls back to the day it was added.
+            var seen = device.LastSeenAt > 0 ? device.LastSeenAt : device.LastUsedAt > 0 ? device.LastUsedAt : device.CreatedAt;
             devices.Add(new ServerDevice(device.Id, device.Name ?? "", device.Kind ?? "", device.Current, device.RequestHash, device.Thumbprint, device.WrapKey, device.Mac, device.WrapPending, seen));
         }
 
         var recovery = list.RecoveryData is { Handle: not null, Key: not null, SealKey: not null, Mac: not null } data
             ? new ServerRecoveryData(data.Handle, data.Key, data.SealKey, data.Mac)
             : null;
-        return new ServerDeviceList(list.Gated, list.Epoch, list.Recovery, recovery, devices);
+        return new ServerDeviceList(list.Gated, list.Epoch, list.Recovery, recovery, devices, list.RecoverySetAt);
     }
 
     public async Task CreateAccount(string enrolToken, CancellationToken cancellationToken)
@@ -1416,6 +1417,7 @@ public sealed partial class SyncClient : IDisposable
         public bool WrapPending { get; set; }
         public long LastSeenAt { get; set; }
         public long LastUsedAt { get; set; }
+        public long CreatedAt { get; set; }
     }
 
     private sealed class DeviceListDto
@@ -1424,6 +1426,7 @@ public sealed partial class SyncClient : IDisposable
         public int Epoch { get; set; }
         public bool Recovery { get; set; }
         public RecoveryDataDto? RecoveryData { get; set; }
+        public long RecoverySetAt { get; set; }
         public List<DeviceDto>? Devices { get; set; }
     }
 
