@@ -38,7 +38,7 @@ impl ServerInfo {
 pub const EMAIL_TOKEN_KIND: &str = "email";
 pub const EMAIL_TOKEN_NAME: &str = "Email";
 pub const WEBHOOK_TOKEN_KIND: &str = "webhook";
-pub const WEBHOOK_TOKEN_NAME: &str = "Webhook";
+pub const WEBHOOK_TOKEN_NAME: &str = "Send to Yank by email";
 
 /// One named token that lets something send into this account's inbox.
 #[derive(Debug, Clone, Deserialize)]

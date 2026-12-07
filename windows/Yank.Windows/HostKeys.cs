@@ -15,6 +15,13 @@ internal sealed partial class Host
     private const string WindowsPlatform = "windows";
     private const int DigitGroupSize = 3;
 
+    /// <summary>
+    /// Only one pass at a time changes the account key or the recovery key on the server: a device removal, a new
+    /// recovery key, or the background pass of the sync. Without it a pass could read a recovery key that another one
+    /// is replacing and drop the new one as "the server holds another".
+    /// </summary>
+    private readonly SemaphoreSlim _keyChainGate = new(1, 1);
+
     private readonly List<PairingHello> _hellos = [];
     private PairingHello? _pickedHello;
 
@@ -32,6 +39,9 @@ internal sealed partial class Host
     /// <summary>True while the server holds no recovery data, so removing a device makes the account's recovery key first.</summary>
     public bool RemovalMakesRecoveryKey => _serverDevices is { Recovery: false };
 
+    /// <summary>True when the account has a recovery key of its own, so a new one ends the old one.</summary>
+    public bool HasOwnRecoveryKey => _serverDevices is { RecoveryData: not null };
+
     /// <summary>What the recovery row says: not saved while the key shown is unconfirmed or the account has none of its own, else the day it was set.</summary>
     public string RecoveryStatus =>
         RecoveryKey is not null || _serverDevices is not { RecoveryData: not null }
@@ -46,9 +56,8 @@ internal sealed partial class Host
             ? []
             : _serverDevices.Devices.Where(device => !device.Current && device.Id != removedId && device.WrapKey is null).Select(static device => device.Name).ToList();
 
-    /// <summary>Names as a sentence part: "A", "A and B", "A, B and C".</summary>
-    public static string JoinNames(IReadOnlyList<string> names) =>
-        names.Count <= 1 ? string.Join("", names) : string.Join(", ", names.Take(names.Count - 1)) + " and " + names[^1];
+    /// <summary>Names as a sentence part in the person's language: "A", "A and B", "A, B and C".</summary>
+    public static string JoinNames(IReadOnlyList<string> names) => ListFormat.Join(names);
 
     public string OfferGuestName => _pickedHello?.Name ?? "";
 
@@ -118,6 +127,19 @@ internal sealed partial class Host
         }
     }
 
+    private async Task HoldKeyChainGate(Func<Task> work)
+    {
+        await _keyChainGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            await work().ConfigureAwait(false);
+        }
+        finally
+        {
+            _keyChainGate.Release();
+        }
+    }
+
     private KeyChainSync NewKeyChain(SyncClient client, SyncEngine engine) =>
         new(client, new HostKeyChainStore(Database), engine.DeviceId, Log.Write);
 
@@ -133,7 +155,20 @@ internal sealed partial class Host
     /// Publishes this device's wrap key, collects a key chain another device sent and settles a rotation this device
     /// started. Returns the new keys when the chain changed, so the caller reconnects before syncing.
     /// </summary>
-    private async Task<AccountKeys?> MaintainKeysAsync(SyncClient client, SyncEngine engine, CancellationToken token)
+    private async Task<AccountKeys?> MaintainKeysAsync(SyncClient client, SyncEngine engine, long generation, CancellationToken token)
+    {
+        await _keyChainGate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            return generation == _accountGeneration ? await MaintainKeysHoldingGateAsync(client, engine, token).ConfigureAwait(false) : null;
+        }
+        finally
+        {
+            _keyChainGate.Release();
+        }
+    }
+
+    private async Task<AccountKeys?> MaintainKeysHoldingGateAsync(SyncClient client, SyncEngine engine, CancellationToken token)
     {
         var chain = NewKeyChain(client, engine);
         try
@@ -177,7 +212,7 @@ internal sealed partial class Host
         SyncBusy = true;
         SyncError = "";
         Changed?.Invoke();
-        _ = Task.Run(async () =>
+        _ = Task.Run(() => HoldKeyChainGate(async () =>
         {
             var chain = NewKeyChain(client, engine);
             try
@@ -208,7 +243,7 @@ internal sealed partial class Host
                     Changed?.Invoke();
                 });
             }
-        });
+        }));
     }
 
     private static string RemovedNotice(string name, IReadOnlyList<string> pairAgain) =>
@@ -225,7 +260,7 @@ internal sealed partial class Host
         SyncBusy = true;
         SyncError = "";
         Changed?.Invoke();
-        _ = Task.Run(async () =>
+        _ = Task.Run(() => HoldKeyChainGate(async () =>
         {
             var chain = NewKeyChain(client, engine);
             try
@@ -252,7 +287,7 @@ internal sealed partial class Host
                     Changed?.Invoke();
                 });
             }
-        });
+        }));
     }
 
     private static string KeyErrorText(Exception ex) => ex switch
@@ -656,7 +691,7 @@ internal sealed partial class Host
                         JoinExpiresAt = 0;
                         SaveAccount(origin, account, seen: true);
                         SyncNow();
-                        ShowHud("Paired with your account.", undo: false);
+                        ShowHud("Device added", undo: false);
                     });
                     return;
                 }

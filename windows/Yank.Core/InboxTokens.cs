@@ -22,7 +22,7 @@ public static class EmailSwitch
     public const string EmailKind = "email";
     public const string WebhookKind = "webhook";
     public const string EmailTokenName = "Email";
-    public const string WebhookTokenName = "Webhook";
+    public const string WebhookTokenName = "Send to Yank by email";
     public const string EmailPath = "/v1/inbox/email";
 
     private const string SendKeyPrefix = "yank-send-key-1:";

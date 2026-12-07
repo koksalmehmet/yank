@@ -121,7 +121,13 @@ internal sealed partial class Host
     public AppLock Lock { get; } = new();
     public event Action? Changed;
     public bool Quitting { get; private set; }
-    public string SyncStatus { get; private set; } = "Not syncing";
+    public bool SyncNeedsAttention { get; private set; }
+
+    /// <summary>The tray line for devices, in the words of the other platforms. A sync that failed says so only here, never with its raw message.</summary>
+    public string DevicesStatus => _syncing ? "Devices: syncing" : SyncNeedsAttention ? "Devices: needs attention" : "Devices: up to date";
+
+    /// <summary>The server ended this PC's place in the account. Clips stay; only adding it again or turning sync off is left.</summary>
+    public bool AccountRemoved => _serverEndedAccount;
     public bool Paused { get; private set; }
     public bool WelcomePending => Database.GetSetting(KeyWelcome) != "1";
     public bool HasAccount => _keys is not null;
@@ -282,19 +288,6 @@ internal sealed partial class Host
 
         Database.SetSetting(KeyAppLockEnabled, enabled ? "1" : "0");
         Lock.ApplySettings(enabled, Lock.Timeout);
-    }
-
-    public void SetAppLockTimeout(AppLockTimeout timeout)
-    {
-        Lock.CheckIdleExpiry();
-        if (Lock.IsEnabled && Lock.IsLocked)
-        {
-            Changed?.Invoke();
-            return;
-        }
-
-        Database.SetSetting(KeyAppLockTimeout, ((int)timeout).ToString(CultureInfo.InvariantCulture));
-        Lock.ApplySettings(Lock.IsEnabled, timeout);
     }
 
     private nint ActiveUnlockWindowHandle()
@@ -692,7 +685,7 @@ internal sealed partial class Host
     private void CopyAndSay(string text)
     {
         CopyText(text, false);
-        ShowHud("Copied.", undo: false);
+        ShowHud("Copied", undo: false);
     }
 
     public void Run(string commandId, string query = "")
@@ -785,7 +778,7 @@ internal sealed partial class Host
 
         var undoLabel = count == 1
             ? $"Deleted “{_lastDeletedTitle}”"
-            : $"{count.ToString(CultureInfo.InvariantCulture)} deleted";
+            : $"{count.ToString(CultureInfo.InvariantCulture)} clips deleted";
         var scope = _pendingDeletedClips.Count > 0 ? UndoScope.Clip : UndoScope.Snippet;
         ArmUndo(undoLabel, scope, RestorePendingDeletions);
     }
@@ -1279,7 +1272,7 @@ internal sealed partial class Host
         {
             try
             {
-                if (await MaintainKeysAsync(client, engine, token).ConfigureAwait(false) is { } rotatedKeys)
+                if (await MaintainKeysAsync(client, engine, generation, token).ConfigureAwait(false) is { } rotatedKeys)
                 {
                     _queue.TryEnqueue(() =>
                     {
@@ -1318,13 +1311,11 @@ internal sealed partial class Host
                             Log.Write("Sync", new InvalidOperationException(issue));
                         }
 
-                        SyncStatus = result.Issues.Count == 1
-                            ? "Synced with 1 issue: " + result.Issues[0]
-                            : "Synced with " + result.Issues.Count.ToString(CultureInfo.InvariantCulture) + " issues.";
+                        SyncNeedsAttention = true;
                     }
                     else
                     {
-                        SyncStatus = "Synced just now";
+                        SyncNeedsAttention = false;
                     }
 
                     _deviceNames = null;
@@ -1368,7 +1359,7 @@ internal sealed partial class Host
 
                     if (!Quitting)
                     {
-                        SyncStatus = ex.Message;
+                        SyncNeedsAttention = true;
                         Changed?.Invoke();
                     }
                 });
@@ -1422,7 +1413,7 @@ internal sealed partial class Host
         _inboxTokens = [];
         EmailKeysToShow = null;
         Server = "";
-        SyncStatus = "Not syncing";
+        SyncNeedsAttention = false;
         try
         {
             _grants.EndAccount();
@@ -1671,7 +1662,12 @@ internal sealed partial class Host
                         return;
                     }
 
-                    CopyText(created.Link, excludeFromHistory: true);
+                    if (!CopyTextSafe(created.Link, excludeFromHistory: true))
+                    {
+                        ShowHud("Could not copy the link", undo: false);
+                        return;
+                    }
+
                     ShowHud($"Link copied · opens once, expires {DateTime.Now.Add(lifetime).ToString("d MMM", CultureInfo.CurrentCulture)}", undo: false);
                 });
             }
@@ -2393,7 +2389,7 @@ internal sealed partial class Host
                         JoinExpiresAt = 0;
                         SaveAccount(origin, account, seen: true);
                         SyncNow();
-                        ShowHud("Paired with your account.", undo: false);
+                        ShowHud("Device added", undo: false);
                     });
                     return;
                 }
@@ -2597,7 +2593,7 @@ internal sealed partial class Host
                 _queue.TryEnqueue(() =>
                 {
                     CancelPairing();
-                    ShowHud("Device paired.", undo: false);
+                    ShowHud("Device added", undo: false);
                 });
                 return;
             }
@@ -2790,7 +2786,7 @@ internal sealed partial class Host
         catch (Exception ex)
         {
             Log.Write("Sync", ex);
-            SyncStatus = ex.Message;
+            SyncNeedsAttention = true;
         }
     }
 
@@ -3046,7 +3042,7 @@ internal sealed partial class Host
             Deleted = false,
             DeletedChangedAt = now,
         }, ActiveScope);
-        ShowHud("Saved.", undo: false);
+        ShowHud("Saved", undo: false);
         AfterLocalChange();
         return null;
     }
