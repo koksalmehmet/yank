@@ -54,6 +54,7 @@ internal sealed partial class Host
     private const string RunPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string RunValue = "Yank";
     private const string SyncLockedMessage = "Unlock Yank to change sync settings.";
+    private const string ConnectNotRecognised = "That is not an invite link, a pairing link or a saved recovery key.";
 
     public static Host Shared { get; } = new();
 
@@ -1103,27 +1104,32 @@ internal sealed partial class Host
         Changed?.Invoke();
     }
 
-    public void CreateAccount(string inviteLink)
+    /// <summary>Connects with what the person pasted: an invite link, a pairing link or a saved recovery key.</summary>
+    public void Connect(string text)
     {
-        if (RequireUnlocked(SyncLockedMessage))
+        if (!RequireUnlocked(SyncLockedMessage))
         {
-            _ = CreateAccountAsync(inviteLink);
+            return;
         }
-    }
 
-    public void Join(string pairingLink)
-    {
-        if (RequireUnlocked(SyncLockedMessage))
+        if (SyncLinks.ParseRecoveryNote(text) is { } note)
         {
-            _ = JoinAsync(pairingLink);
+            _ = RecoveryAsync(note.ServerAddress, note.Key);
+            return;
         }
-    }
 
-    public void UseRecovery(string server, string recovery)
-    {
-        if (RequireUnlocked(SyncLockedMessage))
+        switch (SyncLinks.Parse(text))
         {
-            _ = RecoveryAsync(server, recovery);
+            case InviteLink:
+                _ = CreateAccountAsync(text);
+                break;
+            case PairingLink:
+                _ = JoinAsync(text);
+                break;
+            default:
+                SyncError = ConnectNotRecognised;
+                Changed?.Invoke();
+                break;
         }
     }
 
@@ -1134,7 +1140,7 @@ internal sealed partial class Host
             return false;
         }
 
-        return CopyTextSafe(recovery, excludeFromHistory: true);
+        return CopyTextSafe(SyncLinks.RecoveryNoteFor(Server, recovery), excludeFromHistory: true);
     }
 
     public bool CopyTextSafe(string text, bool excludeFromHistory)

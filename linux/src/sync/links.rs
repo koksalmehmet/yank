@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 const PAIR_PATH: &str = "/pair";
 const INVITE_PATH: &str = "/invite";
 const LEGACY_PAIRING_PREFIX: &str = "yank-pair:";
+const RECOVERY_NOTE_PREFIX: &str = "Yank recovery key for ";
 const INVITE_VERSION: u8 = 1;
 const PRINTABLE_ASCII: std::ops::RangeInclusive<u8> = b'!'..=b'~';
 
@@ -31,6 +32,13 @@ pub struct InviteLink {
     pub token: String,
     pub web_client_address: Option<String>,
     pub headers: Vec<CustomHeader>,
+}
+
+/// The note a saved recovery key leaves on the clipboard: the server it belongs to, then the key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveryNote {
+    pub server_address: String,
+    pub key: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +60,25 @@ struct InvitePayload {
 /// The text the QR code and the copied link carry. The code stays after the `#`, so no server sees it.
 pub fn pairing_link(server_address: &str, compact_code: &str) -> String {
     format!("{}{PAIR_PATH}#{compact_code}", strip_default_port(server_address))
+}
+
+/// The text a copied recovery key carries, so pasting it later needs no server address typed.
+pub fn recovery_note(server_address: &str, key: &str) -> String {
+    format!("{RECOVERY_NOTE_PREFIX}{}\n{key}", strip_default_port(server_address))
+}
+
+/// Reads a pasted recovery note, or None when the text is not one.
+pub fn parse_recovery_note(raw: &str) -> Option<RecoveryNote> {
+    let mut lines = raw.lines().map(str::trim).filter(|line| !line.is_empty());
+    let address = lines.next()?.strip_prefix(RECOVERY_NOTE_PREFIX)?;
+    let key = lines.collect::<Vec<_>>().join(" ");
+    if key.is_empty() {
+        return None;
+    }
+    Some(RecoveryNote {
+        server_address: normalize_server_address(address.trim()).ok()?,
+        key,
+    })
 }
 
 /// Reads a pairing or invite link, or None when the text is neither.
