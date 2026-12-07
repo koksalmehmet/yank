@@ -9,8 +9,8 @@ internal sealed record EmailKeys(string Address, string EmailToken, string SendK
 /// <summary>The "Send to Yank by email" switch: an email token and a webhook token made and removed together.</summary>
 internal sealed partial class Host
 {
-    private const int TooManyRequests = 429;
-    private const string TooManyTokensMessage = "Too many inbox tokens. Revoke one before creating another.";
+    private const string TurnOnFailed = "Could not turn this on. Try again.";
+    private const string TurnOffFailed = "Could not turn this off. Try again.";
 
     private IReadOnlyList<InboxTokenInfo> _inboxTokens = [];
 
@@ -41,7 +41,7 @@ internal sealed partial class Host
             var shown = await MakeEmailTokensAsync(client, keys, CancellationToken.None).ConfigureAwait(false);
             var tokens = await client.ListInboxTokens(CancellationToken.None).ConfigureAwait(false);
             return (tokens, shown);
-        });
+        }, TurnOnFailed);
     }
 
     public void TurnOffEmail()
@@ -59,10 +59,10 @@ internal sealed partial class Host
             }
 
             return (await client.ListInboxTokens(CancellationToken.None).ConfigureAwait(false), null);
-        });
+        }, TurnOffFailed);
     }
 
-    public void RevokeToken(string id)
+    public void RevokeToken(string id, string name)
     {
         if (_client is not { } client || EmailBusy || !RequireUnlocked(SyncLockedMessage))
         {
@@ -73,10 +73,10 @@ internal sealed partial class Host
         {
             await client.DeleteInboxToken(id, CancellationToken.None).ConfigureAwait(false);
             return (await client.ListInboxTokens(CancellationToken.None).ConfigureAwait(false), null);
-        });
+        }, $"Could not revoke {name}. Try again.");
     }
 
-    private void RunEmailChange(Func<Task<(IReadOnlyList<InboxTokenInfo> Tokens, EmailKeys? Shown)>> change)
+    private void RunEmailChange(Func<Task<(IReadOnlyList<InboxTokenInfo> Tokens, EmailKeys? Shown)>> change, string failure)
     {
         EmailBusy = true;
         SyncError = "";
@@ -100,7 +100,7 @@ internal sealed partial class Host
                 _queue.TryEnqueue(() =>
                 {
                     EmailBusy = false;
-                    SyncError = ex is SyncException { Status: TooManyRequests } ? TooManyTokensMessage : ex.Message;
+                    SyncError = failure;
                     Changed?.Invoke();
                 });
             }

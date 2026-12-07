@@ -98,8 +98,12 @@ internal sealed class MenuWindow
         _selected = -1;
         AddItem("Open Yank", _host.PanelKey.Text, _host.ShowPanel);
         AddItem(_host.Paused ? "Resume" : "Pause", "", _host.TogglePause);
-        _rows.Children.Add(Line());
-        _rows.Children.Add(Status("Devices: " + _host.SyncStatus));
+        if (_host.HasAccount)
+        {
+            _rows.Children.Add(Line());
+            _rows.Children.Add(Status(_host.DevicesStatus));
+        }
+
         _rows.Children.Add(Line());
         AddItem("Settings…", "Ctrl+,", _host.ShowSettings);
         AddItem("Quit Yank", "", _host.Quit);

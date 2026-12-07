@@ -32,6 +32,9 @@ internal sealed partial class Host
     /// <summary>True while the server holds no recovery data, so removing a device makes the account's recovery key first.</summary>
     public bool RemovalMakesRecoveryKey => _serverDevices is { Recovery: false };
 
+    /// <summary>True when the account has a recovery key of its own, so a new one ends the old one.</summary>
+    public bool HasOwnRecoveryKey => _serverDevices is { RecoveryData: not null };
+
     /// <summary>What the recovery row says: not saved while the key shown is unconfirmed or the account has none of its own, else the day it was set.</summary>
     public string RecoveryStatus =>
         RecoveryKey is not null || _serverDevices is not { RecoveryData: not null }

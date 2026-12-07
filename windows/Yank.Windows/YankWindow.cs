@@ -417,6 +417,8 @@ internal sealed class YankWindow
         _arming ? "1" : "0",
         _connecting ? "1" : "0",
         _host.HasAccount ? "1" : "0",
+        _host.AccountRemoved ? "1" : "0",
+        _host.HasOwnRecoveryKey ? "1" : "0",
         _host.Server,
         _host.RecoveryKey is null ? "0" : "1",
         _host.IsSyncing ? "1" : "0",
@@ -472,7 +474,7 @@ internal sealed class YankWindow
             new(
                 "",
                 thisDevice?.Name ?? Environment.MachineName,
-                _host.HasAccount ? _host.SyncStatus : "Clips stay on this PC",
+                _host.HasAccount ? UpToDate : "Clips stay on this PC",
                 GlyphFor(thisDevice?.Platform ?? "windows"),
                 IsThisDevice: true,
                 CanRemove: false),
@@ -487,11 +489,6 @@ internal sealed class YankWindow
 
     private static string DeviceStatus(ListedDevice device)
     {
-        if (device.NeedsPairAgain)
-        {
-            return "Needs to pair again";
-        }
-
         if (device.IsThisDevice)
         {
             return UpToDate;
@@ -692,11 +689,6 @@ internal sealed class YankWindow
                 }
             }),
         };
-        if (_host.Lock.IsEnabled)
-        {
-            rows.Add(LockTimeoutRow());
-        }
-
         page.Children.Add(Form(rows));
         return page;
     }
@@ -718,30 +710,6 @@ internal sealed class YankWindow
             RefreshSettingsContent(activate: false);
         };
         return Row("Yank key", button);
-    }
-
-    private UIElement LockTimeoutRow()
-    {
-        var index = Array.IndexOf(AppLockTimeoutMeta.All, _host.Lock.Timeout);
-        var box = new ComboBox
-        {
-            Width = ControlWidth,
-            SelectedIndex = index >= 0 ? index : Array.IndexOf(AppLockTimeoutMeta.All, AppLockTimeoutMeta.Default),
-        };
-        AutomationProperties.SetName(box, "Require after");
-        foreach (var choice in AppLockTimeoutMeta.All)
-        {
-            box.Items.Add(AppLockTimeoutMeta.Label(choice));
-        }
-
-        box.SelectionChanged += (_, _) =>
-        {
-            if (box.SelectedIndex >= 0 && box.SelectedIndex < AppLockTimeoutMeta.All.Length)
-            {
-                _host.SetAppLockTimeout(AppLockTimeoutMeta.All[box.SelectedIndex]);
-            }
-        };
-        return Row("Require after", box);
     }
 
     private StackPanel HistoryPage()
@@ -1019,30 +987,21 @@ internal sealed class YankWindow
         return page;
     }
 
-    private UIElement AccountSection()
+    private UIElement AccountSection() => _host.AccountRemoved ? RemovedAccountSection() : ActiveAccountSection();
+
+    private UIElement ActiveAccountSection()
     {
         var section = new StackPanel { Spacing = Space.Lg };
-        var turnOff = Widgets.Quiet("Turn off…");
-        AutomationProperties.SetName(turnOff, "Turn off sync on this PC");
-        turnOff.Click += async (_, _) =>
-        {
-            var confirmed = await ConfirmDestructiveAsync(
-                "Turn off sync?",
-                "This PC leaves the account. Your clips stay on this PC. To sync again, add it from another device or use your recovery key.",
-                "Turn off");
-            if (confirmed)
-            {
-                _pairingConfirmDraft = "";
-                _host.ForgetServer();
-            }
-        };
-
-        var newRecovery = Widgets.Quiet("Make a new one…");
-        AutomationProperties.SetName(newRecovery, "Make a new recovery key");
+        var hasOwnKey = _host.HasOwnRecoveryKey;
+        var newRecovery = Widgets.Quiet(hasOwnKey ? "Make a new one…" : "Set up a separate one…");
+        AutomationProperties.SetName(newRecovery, hasOwnKey ? "Make a new recovery key" : "Set up a separate recovery key");
         newRecovery.IsEnabled = !_host.SyncBusy;
         newRecovery.Click += async (_, _) =>
         {
-            if (await ConfirmDestructiveAsync("Make a new recovery key?", "The old one stops working. Yank shows the new one once.", "Make a new one"))
+            var confirmed = hasOwnKey
+                ? await ConfirmDestructiveAsync("Make a new recovery key?", "The old one stops working.", "Make new key")
+                : await ConfirmDestructiveAsync("Set up a separate recovery key?", "Your devices keep working. Yank shows the new key once.", "Set up");
+            if (confirmed)
             {
                 _host.MakeNewRecoveryKey();
             }
@@ -1059,7 +1018,41 @@ internal sealed class YankWindow
             section.Children.Add(OtherTokens(_host.OtherTokens));
         }
 
-        section.Children.Add(Form(new List<UIElement> { Row("Sync on this PC", turnOff) }));
+        return section;
+    }
+
+    /// <summary>The server ended this PC's place in the account. Clips stay; the person adds the PC again or turns sync off.</summary>
+    private UIElement RemovedAccountSection()
+    {
+        var section = new StackPanel { Spacing = Space.Lg };
+        section.Children.Add(Form(new List<UIElement>
+        {
+            Row("Server", Widgets.Text(_host.Server, TypeScale.Input, secondary: true)),
+            Row("This PC is no longer in the account.", Widgets.Text("Your clips are still on this PC.", TypeScale.Input, secondary: true)),
+        }));
+
+        var again = Widgets.Quiet("Add this PC again");
+        again.Click += (_, _) =>
+        {
+            _pairingConfirmDraft = "";
+            _host.ForgetServer();
+            _host.ClearSyncError();
+            _connecting = true;
+            RefreshSettingsContent(activate: false);
+        };
+        var turnOff = Widgets.Quiet("Turn off sync");
+        turnOff.Click += async (_, _) =>
+        {
+            if (await ConfirmDestructiveAsync("Turn off sync?", "This PC leaves the account. Your clips stay on this PC. To sync again, add it from another device or use your recovery key.", "Turn off"))
+            {
+                _pairingConfirmDraft = "";
+                _host.ForgetServer();
+            }
+        };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Space.Md, HorizontalAlignment = HorizontalAlignment.Right };
+        buttons.Children.Add(turnOff);
+        buttons.Children.Add(again);
+        section.Children.Add(buttons);
         return section;
     }
 
@@ -1553,13 +1546,7 @@ internal sealed class YankWindow
             var revoke = Widgets.Quiet("Revoke");
             AutomationProperties.SetName(revoke, $"Revoke {token.Name}");
             revoke.IsEnabled = !_host.EmailBusy;
-            revoke.Click += async (_, _) =>
-            {
-                if (await ConfirmDestructiveAsync($"Revoke {token.Name}?", "Whatever uses it stops working straight away.", "Revoke"))
-                {
-                    _host.RevokeToken(token.Id);
-                }
-            };
+            revoke.Click += (_, _) => _host.RevokeToken(token.Id, token.Name);
             rows.Add(Row(token.Name, revoke));
         }
 
