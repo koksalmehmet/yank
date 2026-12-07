@@ -21,7 +21,7 @@ final class YankSyncState {
     var afterRoute: YankAddDeviceChoice?
     var pendingSyncRoute: SyncRoute?
     var syncRouteChanging = false
-    var showChangeAccountKey = false
+    var showMakeNewRecoveryKey = false
     var removingDevice: SyncServerDevice?
     var deferredRecoveryKeyAccount: Data?
     var showNewToken = false
@@ -34,7 +34,6 @@ final class YankSyncState {
     var libraryInviteLink: (libraryName: String, url: String)?
     var pendingLeaveLibrary: SharedSnippetLibrary?
     var pendingRemoveMember: (library: SharedSnippetLibrary, member: SyncLibraryMember)?
-    var startingKeyChange = false
     var waitingClipsExpanded = false
     @ObservationIgnored let hud = YankActionHUD()
     @ObservationIgnored private var pendingDeleteCommit: Task<Void, Never>?
@@ -81,7 +80,7 @@ final class YankSyncState {
         showConnect = false
         showICloudAdd = false
         afterRoute = nil
-        showChangeAccountKey = false
+        showMakeNewRecoveryKey = false
         removingDevice = nil
         deferredRecoveryKeyAccount = nil
         showNewToken = false
