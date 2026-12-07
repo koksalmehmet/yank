@@ -178,7 +178,8 @@ yank-tabs {
   display: block;
 }
 
-yank-icon {
+yank-icon,
+yank-mark {
   display: inline-flex;
 }
 
