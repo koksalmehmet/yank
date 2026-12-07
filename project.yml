@@ -113,6 +113,7 @@ targets:
       - Shared/ThumbnailCache.swift
       - Shared/ClipPresentationCache.swift
       - Shared/SyncCopy.swift
+      - Shared/SyncDeviceRows.swift
       - Shared/SyncDebugFixtures.swift
       - Shared/ServerSyncAccountController.swift
       - Shared/SyncCodeViews.swift
