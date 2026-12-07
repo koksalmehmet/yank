@@ -531,9 +531,6 @@ export class SignInComponent implements OnInit, OnDestroy {
   }
 
   pendingUnlockNotice(pending: PendingPasskeyUnlock): string {
-    if (pending.reason === 'rotated') {
-      return 'Account key changed. Scan with Yank on your phone once to unlock your clips and update this passkey.';
-    }
     if (pending.reason === 'unwrapped') {
       return 'Passkey verified. Scan with Yank on your phone once to unlock your clips and finish passkey setup.';
     }
