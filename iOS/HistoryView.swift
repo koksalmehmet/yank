@@ -229,7 +229,7 @@ struct HistoryView: View {
                 settings: settings,
                 syncRuntime: syncRuntime,
                 syncSettingsRequest: syncSettingsRequest,
-                onReviewSetup: onReviewCaptureMethods
+                onDevicesChanged: { showCapsule($0, symbol: "checkmark", isError: false) }
             )
             .tint(settings.theme.foreground)
         }

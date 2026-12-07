@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import LocalAuthentication
 import SwiftUI
 
 struct SettingsView: View {
@@ -8,41 +9,50 @@ struct SettingsView: View {
     @Bindable var settings: IOSSettings
     var syncRuntime: IOSAppRuntime? = nil
     var syncSettingsRequest = 0
-    var onReviewSetup: (() -> Void)? = nil
+    /// Called after a device was added or clips were restored, with the words to show.
+    var onDevicesChanged: (String) -> Void = { _ in }
+
+    private enum DeviceScreen: String, Identifiable {
+        case addDevice
+        case recoveryKey
+
+        var id: String { rawValue }
+    }
 
     @State private var showSync = false
     @State private var showClearConfirm = false
-    @State private var historyLimitConfirmation = HistoryLimitConfirmation()
     @State private var retentionConfirmation = RetentionConfirmation()
-    @State private var wordmarkPulse = 0
-    @State private var settingsSearch = ""
     @State private var showLockUnavailable = false
+    @State private var deviceScreen: DeviceScreen?
+    @State private var screenAwaitingServerMove: DeviceScreen?
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ScaledMetric(relativeTo: .caption) private var checkmarkSize: CGFloat = TypeScale.caption
 
     private var usesServerSync: Bool { settings.syncRoute == .yourServer }
 
-    private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—"
+    private var server: ServerSyncController? { syncRuntime?.serverSync }
+
+    private var serverAccountIsActive: Bool {
+        guard let server else { return false }
+        if case .active = server.accountStatus { return true }
+        return false
+    }
+
+    private var keyboardIsOn: Bool {
+        AppGroupContainer.keyboardSeen || settings.confirmedCaptureMethods.contains(.keyboard)
     }
 
     var body: some View {
         NavigationStack {
             Form {
-                if showsAnySettings {
-                    if shows(Self.generalKeywords) { generalSection }
-                    if shows(Self.privacyKeywords) { privacySection }
-                    if shows(Self.syncKeywords) { syncSection }
-                    if shows(Self.historyKeywords) { historySection }
-                    if shows(Self.dataKeywords) { dataSection }
-                    if shows(Self.aboutKeywords) { aboutSection }
-                } else {
-                    ContentUnavailableView.search(text: settingsSearch)
+                generalSection
+                historySection
+                devicesSection
+                Section {
+                    NavigationLink("About Yank") { AboutPage(settings: settings) }
                 }
             }
-            .searchable(text: $settingsSearch, prompt: "Search settings")
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(isPresented: $showSync) {
@@ -56,8 +66,6 @@ struct SettingsView: View {
                     Button("Done") { dismiss() }
                 }
             }
-            .animation(IOSMotion.state(reduceMotion), value: settings.themeID)
-            .animation(IOSMotion.state(reduceMotion), value: settings.foregroundCaptureMode)
             .animation(IOSMotion.state(reduceMotion), value: settings.appLockEnabled)
         }
         .overlay {
@@ -80,144 +88,64 @@ struct SettingsView: View {
         } message: {
             Text("Set a passcode in Settings to unlock Yank.")
         }
-    }
-
-    private static let generalKeywords = "General Accent colour Haptics Clipboard access Ask Next Time Check When Yank Opens Only When I Ask Pause capture Set up keyboard & capture"
-    private static let privacyKeywords = "Privacy Lock Yank Require after"
-    private static let syncKeywords = "Sync Off iCloud Your server"
-    private static let historyKeywords = "History Clipboard Keep limit Auto-delete Spotlight Indexing"
-    private static let dataKeywords = "Data Include History in Device Backups Clear History backup"
-    private static let aboutKeywords = "About version GitHub Privacy Policy Report an Issue"
-
-    private func shows(_ keywords: String) -> Bool {
-        let query = settingsSearch.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return true }
-        return keywords.localizedStandardContains(query)
-    }
-
-    private var showsAnySettings: Bool {
-        shows(Self.generalKeywords)
-            || shows(Self.privacyKeywords)
-            || shows(Self.syncKeywords)
-            || shows(Self.historyKeywords)
-            || shows(Self.dataKeywords)
-            || shows(Self.aboutKeywords)
+        .confirmationDialog(
+            "Move sync to your server?",
+            isPresented: Binding(
+                get: { screenAwaitingServerMove != nil },
+                set: { if !$0 { screenAwaitingServerMove = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Continue") {
+                deviceScreen = screenAwaitingServerMove
+                screenAwaitingServerMove = nil
+            }
+            Button("Cancel", role: .cancel) { screenAwaitingServerMove = nil }
+        } message: {
+            Text("Sync moves from iCloud to your server. Clips stay on \(IOSDeviceWords.onThisDevice) until the server account is set up.")
+        }
+        .fullScreenCover(item: $deviceScreen) { screen in
+            if let syncRuntime {
+                switch screen {
+                case .addDevice:
+                    IOSAddDeviceView(
+                        runtime: syncRuntime,
+                        settings: settings,
+                        close: { deviceScreen = nil },
+                        joined: { finishDevices("Device added") }
+                    )
+                case .recoveryKey:
+                    IOSRecoveryKeyView(
+                        runtime: syncRuntime,
+                        settings: settings,
+                        close: { deviceScreen = nil },
+                        restored: { finishDevices("Clips restored") }
+                    )
+                }
+            }
+        }
     }
 
     // MARK: - General
 
-    private static let accentSwatchSize: CGFloat = 26
-
     private var generalSection: some View {
-        Section("General") {
-            VStack(alignment: .leading, spacing: Space.sm) {
-                Text("Accent")
-                    .font(.yank(.body))
-                LazyVGrid(
-                    columns: [GridItem(.adaptive(minimum: ControlTarget.touch), spacing: Space.xs)],
-                    spacing: Space.xs
-                ) {
-                    ForEach(AppTheme.allCases) { theme in
-                        accentSwatch(theme)
+        Section {
+            Button {
+                AppSettingsLink.openAppSettings()
+            } label: {
+                LabeledContent("Yank keyboard") {
+                    HStack(spacing: Space.sm) {
+                        Text(keyboardIsOn ? "On" : "Off")
+                        Image(systemName: "chevron.right")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.tertiary)
                     }
                 }
-                .padding(.vertical, Space.xxs)
             }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Accent colour")
+            .foregroundStyle(.primary)
 
-            Toggle("Haptics", isOn: Binding(
-                get: { settings.hapticsEnabled },
-                set: { enabled in
-                    settings.hapticsEnabled = enabled
-                    IOSMotion.lightImpact(enabled: enabled)
-                }
-            ))
-
-            Picker(
-                "Clipboard access",
-                selection: Binding(
-                    get: { settings.foregroundCaptureMode },
-                    set: { settings.setForegroundCaptureMode($0) }
-                )
-            ) {
-                ForEach(IOSForegroundCaptureMode.settingsChoices) { mode in
-                    Text(mode.choiceTitle).tag(mode)
-                }
-            }
-            .disabled(settings.storageUnavailable)
-
-            Toggle("Pause capture", isOn: Binding(
-                get: { settings.foregroundCaptureMode == .explicitOnly },
-                set: { enabled in
-                    settings.setForegroundCaptureMode(enabled ? .explicitOnly : .automatic)
-                }
-            ))
-            .disabled(settings.storageUnavailable)
-
-            if let onReviewSetup {
-                Button("Set up keyboard & capture") {
-                    dismiss()
-                    onReviewSetup()
-                }
-            }
-        }
-    }
-
-    private func accentSwatch(_ theme: AppTheme) -> some View {
-        let selected = settings.themeID == theme.id
-        return Button { selectTheme(theme) } label: {
-            Circle()
-                .fill(theme.color)
-                .frame(width: Self.accentSwatchSize, height: Self.accentSwatchSize)
-                .overlay(
-                    Circle().strokeBorder(Color.yankStrongSwatchBorder, lineWidth: selected ? 2.5 : 0)
-                )
-                .overlay(
-                    Image(systemName: "checkmark")
-                        .font(.system(size: checkmarkSize, weight: .bold))
-                        .foregroundStyle(theme.onAccent)
-                        .opacity(selected ? 1 : 0)
-                )
-                .scaleEffect(selected && !reduceMotion ? 1.10 : 1)
-                .frame(minWidth: ControlTarget.touch, maxWidth: .infinity, minHeight: ControlTarget.touch)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(theme.label)
-        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-        .animation(IOSMotion.snappy(reduceMotion), value: settings.themeID)
-    }
-
-    // MARK: - Privacy
-
-    private var privacySection: some View {
-        Section("Privacy") {
-            Toggle("Lock Yank", isOn: Binding(
-                get: { settings.appLockEnabled },
-                set: { enabled in
-                    if enabled {
-                        guard IOSAppLock.shared.deviceAuthenticationIsAvailable() else {
-                            showLockUnavailable = true
-                            return
-                        }
-                        settings.appLockEnabled = true
-                        if settings.spotlightIndexing {
-                            settings.spotlightIndexing = false
-                        }
-                        IOSAppLock.shared.applySettings(enabled: true, timeout: settings.appLockTimeout)
-                    } else {
-                        Task { @MainActor in
-                            if await IOSAppLock.shared.authenticateToDisable() {
-                                settings.appLockEnabled = false
-                                IOSAppLock.shared.applySettings(enabled: false, timeout: settings.appLockTimeout)
-                                store.publishPinnedWidgetProjection()
-                            }
-                        }
-                    }
-                }
-            ))
-            .disabled(settings.storageUnavailable)
+            Toggle(lockTitle, isOn: lockBinding)
+                .disabled(settings.storageUnavailable)
 
             if settings.appLockEnabled {
                 Picker("Require after", selection: Binding(
@@ -233,71 +161,67 @@ struct SettingsView: View {
                 }
                 .disabled(settings.storageUnavailable)
             }
+
+            NavigationLink {
+                CaptureModePage(settings: settings)
+            } label: {
+                LabeledContent("Capture from clipboard", value: settings.foregroundCaptureMode.choiceTitle)
+            }
+        } header: {
+            sectionTitle("General")
         }
     }
 
-    // MARK: - Sync
+    private var lockTitle: String {
+        let context = LAContext()
+        var error: NSError?
+        _ = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error)
+        switch context.biometryType {
+        case .faceID: return "Require Face ID"
+        case .touchID: return "Require Touch ID"
+        case .opticID: return "Require Optic ID"
+        default: return "Require passcode"
+        }
+    }
 
-    private var syncSection: some View {
-        Section {
-            NavigationLink {
-                IOSSyncSettingsPage(store: store, settings: settings, runtime: syncRuntime)
-            } label: {
-                HStack {
-                    Text("Sync")
-                    Spacer()
-                    Text(settings.syncRoute.label)
-                        .foregroundStyle(.secondary)
+    private var lockBinding: Binding<Bool> {
+        Binding(
+            get: { settings.appLockEnabled },
+            set: { enabled in
+                if enabled {
+                    guard IOSAppLock.shared.deviceAuthenticationIsAvailable() else {
+                        showLockUnavailable = true
+                        return
+                    }
+                    settings.appLockEnabled = true
+                    if settings.spotlightIndexing { settings.spotlightIndexing = false }
+                    IOSAppLock.shared.applySettings(enabled: true, timeout: settings.appLockTimeout)
+                } else {
+                    Task { @MainActor in
+                        if await IOSAppLock.shared.authenticateToDisable() {
+                            settings.appLockEnabled = false
+                            IOSAppLock.shared.applySettings(enabled: false, timeout: settings.appLockTimeout)
+                            store.publishPinnedWidgetProjection()
+                        }
+                    }
                 }
             }
-        }
+        )
     }
 
     // MARK: - History
 
     private var historySection: some View {
-        Group {
         Section {
-            Picker("Keep", selection: Binding(
-                get: { settings.historyLimit },
-                set: { selectHistoryLimit($0) }
-            )) {
-                ForEach(HistoryLimit.allCases, id: \.self) { tier in
-                    Text("\(tier.label) · \(tier.subtitle)").tag(tier)
-                }
-            }
-            .confirmationDialog(
-                "Reduce History Limit?",
-                isPresented: Binding(
-                    get: { historyLimitConfirmation.isConfirming },
-                    set: { if !$0 { historyLimitConfirmation.cancel() } }
-                ),
-                titleVisibility: .visible
-            ) {
-                Button("Reduce & Delete", role: .destructive) {
-                    if let tier = historyLimitConfirmation.confirm() {
-                        settings.setHistoryLimit(tier)
-                    }
-                }
-                Button("Cancel", role: .cancel) { historyLimitConfirmation.cancel() }
-            } message: {
-                Text(SyncCopy.historyLimitReduction(syncEnabled: settings.syncEnabled, serverSync: usesServerSync))
-            }
-        } header: {
-            Text("History")
-        } footer: {
-            Text("\(SyncCopy.protectedClips) \(SyncCopy.historyLimitScope(syncEnabled: settings.syncEnabled, serverSync: usesServerSync))")
-        }
-
-        Section {
-            Picker("Auto-delete", selection: Binding(
+            Picker("Keep clips for", selection: Binding(
                 get: { settings.retentionMinutes },
                 set: { selectRetentionMinutes($0) }
             )) {
                 ForEach(SettingsDefaults.retentionChoices, id: \.self) { minutes in
-                    Text(SyncCopy.retentionLabel(minutes: minutes)).tag(minutes)
+                    Text(Self.retentionTitle(minutes: minutes)).tag(minutes)
                 }
             }
+            .pickerStyle(.navigationLink)
             .confirmationDialog(
                 SyncCopy.retentionReductionTitle(minutes: retentionConfirmation.pending?.minutes ?? 0),
                 isPresented: Binding(
@@ -322,47 +246,19 @@ struct SettingsView: View {
                     ))
                 }
             }
-        } footer: {
-            Text(SyncCopy.retentionCaption(syncEnabled: settings.syncEnabled, serverSync: usesServerSync))
-        }
 
-        Section {
-            Toggle("Spotlight Indexing", isOn: Binding(
-                get: { settings.spotlightIndexing && !settings.appLockEnabled },
-                set: { newValue in
-                    guard !settings.appLockEnabled else {
-                        settings.spotlightIndexing = false
-                        SpotlightIndexer.setAppLockEnabled(true)
-                        return
-                    }
-                    settings.spotlightIndexing = newValue
-                    if newValue {
-                        SpotlightIndexer.index(store.items)
-                    } else {
-                        SpotlightIndexer.clear()
-                    }
+            // iOS never keeps clips that apps mark as passwords or one-time codes, so this is a fact, not a switch.
+            LabeledContent("Forget passwords and codes", value: "On")
+
+            Toggle("Pause", isOn: Binding(
+                get: { settings.foregroundCaptureMode == .explicitOnly },
+                set: { paused in
+                    settings.setForegroundCaptureMode(paused ? .explicitOnly : .automatic)
                 }
             ))
-            .disabled(settings.appLockEnabled)
-        } footer: {
-            if settings.appLockEnabled {
-                Text("Spotlight indexing is off while Lock Yank is on.")
-            }
-        }
-        }
-        .onChange(of: settings.historyLimit) { _, _ in store.enforceRetentionAndLimit() }
-        .onChange(of: settings.retentionMinutes) { _, _ in
-            retentionConfirmation.cancel()
-            store.enforceRetentionAndLimit()
-        }
-    }
+            .disabled(settings.storageUnavailable)
 
-    // MARK: - Data
-
-    private var dataSection: some View {
-        Section {
-            Toggle("Include History in Device Backups", isOn: $settings.includeHistoryInBackups)
-            Button("Clear History", role: .destructive) { showClearConfirm = true }
+            Button("Clear history…", role: .destructive) { showClearConfirm = true }
                 .confirmationDialog(
                     SyncCopy.clearHistoryTitle(syncEnabled: settings.syncEnabled, serverSync: usesServerSync),
                     isPresented: $showClearConfirm,
@@ -382,44 +278,16 @@ struct SettingsView: View {
                     ].compactMap { $0 }.joined(separator: " "))
                 }
         } header: {
-            Text("Data")
-        } footer: {
-            let backup = usesServerSync
-                ? "Off by default. Rejoin your server sync account to restore synced clips. iOS treats this as a request and may still include the files."
-                : SyncCopy.backupFooter(syncEnabled: settings.syncEnabled)
-            Text("\(store.items.count) clips on this device. \(backup)")
+            sectionTitle("History")
+        }
+        .onChange(of: settings.retentionMinutes) { _, _ in
+            retentionConfirmation.cancel()
+            store.enforceRetentionAndLimit()
         }
     }
 
-    // MARK: - About
-
-    private var aboutSection: some View {
-        Section("About") {
-            HStack {
-                YankWordmark(size: 20, dotColor: settings.theme.color, pulseTrigger: wordmarkPulse)
-                Spacer()
-                Text(appVersion)
-                    .foregroundStyle(.secondary)
-            }
-            Link("GitHub", destination: URL(string: "https://github.com/koksalmehmet/yank")!)
-            Link("Privacy Policy", destination: YankLinks.privacyPolicy)
-            Link("Report an Issue", destination: URL(string: "https://github.com/koksalmehmet/yank/issues/new")!)
-        }
-    }
-
-    private func selectTheme(_ theme: AppTheme) {
-        IOSMotion.selectionFeedback(enabled: settings.hapticsEnabled)
-        wordmarkPulse &+= 1
-        withAnimation(IOSMotion.state(reduceMotion)) { settings.themeID = theme.id }
-    }
-
-    private func selectHistoryLimit(_ tier: HistoryLimit) {
-        guard let applied = historyLimitConfirmation.select(
-            tier,
-            current: settings.historyLimit,
-            items: store.items
-        ) else { return }
-        settings.setHistoryLimit(applied)
+    private static func retentionTitle(minutes: Int) -> String {
+        minutes == 0 ? "Forever" : SyncCopy.retentionLabel(minutes: minutes)
     }
 
     private func selectRetentionMinutes(_ minutes: Int) {
@@ -430,5 +298,130 @@ struct SettingsView: View {
             syncEnabled: settings.syncRoute != .off
         ) else { return }
         settings.setRetentionMinutes(applied)
+    }
+
+    // MARK: - Devices
+
+    private var devicesSection: some View {
+        Section {
+            NavigationLink {
+                IOSSyncSettingsPage(store: store, settings: settings, runtime: syncRuntime)
+            } label: {
+                LabeledContent("Your devices", value: deviceCountText)
+            }
+
+            Button {
+                addDevice()
+            } label: {
+                chevronRow("Add device")
+            }
+            .foregroundStyle(.primary)
+            .disabled(syncRuntime == nil)
+
+            if syncRuntime != nil && !serverAccountIsActive {
+                Button {
+                    open(.recoveryKey)
+                } label: {
+                    chevronRow("Use recovery key")
+                }
+                .foregroundStyle(.primary)
+            }
+        } header: {
+            sectionTitle("Devices")
+        }
+    }
+
+    private var deviceCountText: String {
+        guard serverAccountIsActive, let server, !server.devices.isEmpty else { return "" }
+        return String(server.devices.count)
+    }
+
+    private func chevronRow(_ title: String) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Image(systemName: "chevron.right")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.tertiary)
+        }
+        .contentShape(Rectangle())
+    }
+
+    /// A phone already on a server account shows its own code for the new device; any other phone scans one.
+    private func addDevice() {
+        guard serverAccountIsActive, let server else {
+            open(.addDevice)
+            return
+        }
+        showSync = true
+        Task { await server.startAddingDevice() }
+    }
+
+    private func open(_ screen: DeviceScreen) {
+        if settings.syncRoute == .icloud {
+            screenAwaitingServerMove = screen
+        } else {
+            deviceScreen = screen
+        }
+    }
+
+    private func finishDevices(_ message: String) {
+        deviceScreen = nil
+        dismiss()
+        onDevicesChanged(message)
+    }
+
+    private func sectionTitle(_ title: String) -> some View {
+        Text(title)
+            .font(.yank(.footnote, weight: .semibold))
+            .textCase(nil)
+    }
+}
+
+/// How Yank saves clips from the clipboard: ask next time, check when Yank opens, or only when asked.
+private struct CaptureModePage: View {
+    @Bindable var settings: IOSSettings
+
+    var body: some View {
+        Form {
+            Section {
+                Picker("Capture from clipboard", selection: Binding(
+                    get: { settings.foregroundCaptureMode },
+                    set: { settings.setForegroundCaptureMode($0) }
+                )) {
+                    ForEach(IOSForegroundCaptureMode.settingsChoices) { mode in
+                        Text(mode.choiceTitle).tag(mode)
+                    }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+                .disabled(settings.storageUnavailable)
+            } footer: {
+                Text(settings.foregroundCaptureMode.choiceDescription)
+            }
+        }
+        .navigationTitle("Capture from clipboard")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct AboutPage: View {
+    let settings: IOSSettings
+
+    private var appVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—"
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                LabeledContent("Version", value: appVersion)
+                Link("GitHub", destination: URL(string: "https://github.com/koksalmehmet/yank")!)
+                Link("Privacy Policy", destination: YankLinks.privacyPolicy)
+                Link("Report an Issue", destination: URL(string: "https://github.com/koksalmehmet/yank/issues/new")!)
+            }
+        }
+        .navigationTitle("About Yank")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
