@@ -57,6 +57,11 @@ final class IOSSavedStore: SavedSyncStore {
             .sorted { $0.newestChange > $1.newestChange }
     }
 
+    /// The current time to the millisecond, the precision the change times of a record keep.
+    nonisolated static func now() -> Date {
+        Date(timeIntervalSince1970: (Date().timeIntervalSince1970 * 1_000).rounded() / 1_000)
+    }
+
     func record(id: UUID) -> SavedRecord? {
         savedForSync.first { $0.id == id && !$0.isDeleted }
     }
@@ -124,7 +129,7 @@ final class IOSSavedStore: SavedSyncStore {
     func update(id: UUID, _ change: (inout SavedRecord, Date) -> Void) throws {
         try loadIfNeeded()
         guard var current = record(id: id) else { return }
-        change(&current, Date())
+        change(&current, Self.now())
         try save(current)
     }
 
@@ -132,14 +137,14 @@ final class IOSSavedStore: SavedSyncStore {
     func delete(id: UUID) throws -> SavedRecord? {
         guard let original = record(id: id) else { return nil }
         var removed = original
-        removed.delete(now: Date())
+        removed.delete(now: Self.now())
         try save(removed)
         return original
     }
 
     func restore(_ original: SavedRecord) throws {
         guard var current = savedForSync.first(where: { $0.id == original.id }) else { return }
-        current.restore(original, now: Date())
+        current.restore(original, now: Self.now())
         try save(current)
     }
 
@@ -172,6 +177,40 @@ final class IOSSavedStore: SavedSyncStore {
         try prepare(folder)
         try data.write(to: url, options: .atomic)
         try protect(url)
+    }
+
+    /// Keeps a file as a Saved file and takes the file at `url` over. The same bytes saved twice stay one
+    /// record, and the earlier one is returned.
+    func addFile(at url: URL, fileName: String, mimeType: String, origin: String) throws -> SavedRecord {
+        try loadIfNeeded()
+        let digest = try Self.hexDigest(of: url)
+        if let existing = savedForSync.first(where: { !$0.isDeleted && $0.kind == .file && $0.sha256 == digest }) {
+            do {
+                try FileManager.default.removeItem(at: url)
+            } catch {
+                clipStoreLog.error("Could not remove a file that was already saved.")
+            }
+            return existing
+        }
+        guard let size = try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? UInt64 else {
+            throw CocoaError(.fileReadUnknown)
+        }
+        let record = SavedRecord.file(
+            fileName: fileName, mimeType: mimeType, size: size, sha256: digest, origin: origin, kept: true,
+            now: Self.now(), deviceOrigin: DeviceIdentity.current, deviceName: IOSDeviceWords.name
+        )
+        try receiveSavedFile(at: url, id: record.id, name: .content)
+        do {
+            try save(record)
+        } catch {
+            if let kept = fileURL(id: record.id, name: .content) {
+                do { try FileManager.default.removeItem(at: kept) } catch {
+                    clipStoreLog.error("Could not remove a file that was not saved.")
+                }
+            }
+            throw error
+        }
+        return record
     }
 
     /// Moves a file the person picked or the sync downloaded into place, replacing an earlier copy.

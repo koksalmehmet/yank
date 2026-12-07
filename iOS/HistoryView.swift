@@ -44,7 +44,7 @@ struct HistoryView: View {
     @State var appliedQuery = ""
     @State private var searchDebounceTask: Task<Void, Never>?
     @State private var showSettings = false
-    @State private var showQRReader = false
+    @State private var addition: IOSAddition?
     @State private var syncSettingsRequest = 0
 
     @State private var editor: SavedDraft?
@@ -221,9 +221,10 @@ struct HistoryView: View {
             UIAccessibility.post(notification: .announcement, argument: outcome.bannerMessage)
             showCapsule(outcome.bannerMessage, symbol: outcome.bannerSymbol, isError: outcome.isError)
         }
-        .fullScreenCover(isPresented: $showQRReader) {
-            IOSQRCodeReader(read: saveQRCode, close: { showQRReader = false })
-        }
+        .modifier(IOSAdditionsModifier(
+            addition: $addition, history: store, saved: syncRuntime?.saved,
+            announce: { showCapsule($0, symbol: $1 ? "exclamationmark.triangle" : "checkmark", isError: $1) }
+        ))
         .sheet(isPresented: $showSettings) {
             SettingsView(
                 store: store,
@@ -261,12 +262,7 @@ struct HistoryView: View {
                 .accessibilityAddTraits(.isHeader)
         }
         ToolbarItem(placement: .topBarTrailing) {
-            Menu {
-                Button { showQRReader = true } label: { Label("Read QR code", systemImage: "qrcode.viewfinder") }
-            } label: {
-                Image(systemName: "plus")
-            }
-            .accessibilityLabel("Add")
+            IOSAddMenu(addition: $addition)
         }
         ToolbarItem(placement: .topBarTrailing) {
             Button {
@@ -289,11 +285,13 @@ struct HistoryView: View {
         case .recent:
             recentContent
         case .saved:
-            if let library = syncRuntime?.library {
+            if let library = syncRuntime?.library, let saved = syncRuntime?.saved {
                 SavedListView(
                     library: library,
+                    saved: saved,
                     history: store,
                     query: appliedQuery,
+                    filesStayLocal: settings.syncRoute != .yourServer,
                     announce: { showCapsule($0, symbol: $1 ? "exclamationmark.triangle" : "checkmark", isError: $1) },
                     editor: $editor
                 )
@@ -476,17 +474,6 @@ struct HistoryView: View {
                 return
             }
             editor = SavedDraft(content: text)
-        }
-    }
-
-    private func saveQRCode(_ text: String) {
-        showQRReader = false
-        Task {
-            if await store.addClip(text: text, source: "QR code") {
-                showCapsule("QR code saved", symbol: "qrcode")
-            } else {
-                showCapsule("Yank couldn’t save the code.", symbol: "exclamationmark.triangle", isError: true)
-            }
         }
     }
 

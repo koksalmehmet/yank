@@ -451,7 +451,7 @@ final class IOSAppRuntime {
         await libraryLoad?.value
         do { try await store.prepareSourcesForCloudSync() }
         catch { clipStoreLog.error("Could not prepare clip sources.") }
-        do { try notices.deleteExpired(now: Date()) }
+        do { try notices.deleteExpired(now: IOSSavedStore.now()) }
         catch { clipStoreLog.error("Could not delete expired notices.") }
     }
 
