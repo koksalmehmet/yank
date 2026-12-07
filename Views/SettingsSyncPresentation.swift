@@ -47,11 +47,7 @@ extension YankSyncSettings {
                 confirm: { remove(device) }
             )
         } else if state.showSeparateRecoveryKey {
-            SyncSeparateRecoveryKeySheet(
-                pairAgain: devicesToPairAgain(removing: nil),
-                cancel: { state.showSeparateRecoveryKey = false },
-                confirm: setUpSeparateRecoveryKey
-            )
+            SyncSeparateRecoveryKeySheet(cancel: { state.showSeparateRecoveryKey = false }, confirm: makeNewRecoveryKey)
         } else if state.showMakeNewRecoveryKey {
             SyncNewRecoveryKeySheet(cancel: { state.showMakeNewRecoveryKey = false }, confirm: makeNewRecoveryKey)
         } else if state.showAddDevice {
@@ -153,26 +149,16 @@ extension YankSyncSettings {
     /// The new key shows in the save sheet; the old one stops working as soon as it is made.
     private func makeNewRecoveryKey() {
         state.showMakeNewRecoveryKey = false
+        state.showSeparateRecoveryKey = false
         guard let controller = syncController else { return }
         state.deferredRecoveryKeyAccount = nil
         Task { await controller.makeNewRecoveryKey() }
     }
 
-    private func devicesToPairAgain(removing removed: SyncServerDevice?) -> [String] {
+    private func devicesToPairAgain(removing removed: SyncServerDevice) -> [String] {
         (syncController?.serverDevices?.devices ?? [])
-            .filter { $0.id != removed?.id && SyncListedDevice($0, record: nil).needsToPairAgainAfterRemoval }
+            .filter { $0.id != removed.id && SyncListedDevice($0, record: nil).needsToPairAgainAfterRemoval }
             .map(\.name)
-    }
-
-    private func setUpSeparateRecoveryKey() {
-        state.showSeparateRecoveryKey = false
-        guard let controller = syncController else { return }
-        state.deferredRecoveryKeyAccount = nil
-        Task {
-            guard let mustPairAgain = await controller.changeRecoveryKey(), !mustPairAgain.isEmpty else { return }
-            state.hud.show(.init(message: "\(ListFormatter.localizedString(byJoining: mustPairAgain)) will need to pair again"),
-                           on: NSApp.keyWindow?.screen)
-        }
     }
 
     private func remove(_ device: SyncServerDevice) {

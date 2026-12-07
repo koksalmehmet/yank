@@ -382,20 +382,14 @@ struct SyncNewRecoveryKeySheet: View {
 struct SyncSeparateRecoveryKeySheet: View {
     static let title = "Set up a separate recovery key?"
 
-    /// Devices that cannot get the new account key and need to pair again afterwards.
-    let pairAgain: [String]
     let cancel: () -> Void
     let confirm: () -> Void
 
     var body: some View {
         SyncSheet(title: Self.title) {
-            Text("Yank changes the account key and makes a recovery key that is separate from it. Your other devices keep working.")
+            Text("Yank makes a recovery key that is separate from your account key. Your devices keep working.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            if !pairAgain.isEmpty {
-                Text("\(ListFormatter.localizedString(byJoining: pairAgain)) will need to pair again.")
-                    .fixedSize(horizontal: false, vertical: true)
-            }
             HStack {
                 Spacer()
                 Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
