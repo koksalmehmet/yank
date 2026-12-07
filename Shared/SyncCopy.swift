@@ -96,7 +96,6 @@ enum SyncCopy {
         date.formatted(date: .abbreviated, time: .shortened)
     }
 
-    static let routeOff = "Sync is off."
     static let disabled = "iCloud sync is off."
     static let signedOut = "Sign in to iCloud to sync your clips across devices."
     static let notProvisioned = "iCloud sync is not available in this build."
@@ -104,7 +103,6 @@ enum SyncCopy {
     // MARK: - Status vocabulary shared by both apps
 
     static let syncingHeadline = "Syncing…"
-    static let syncedHeadline = "Synced"
     static let problemHeadline = "Sync problem"
     static let inboxNeedsAnotherDevice = "Another device can import some inbox items. Yank left them waiting."
     static let tryAgain = "Try again"
@@ -122,22 +120,6 @@ enum SyncCopy {
 
     static func receivedSoFar(_ count: Int) -> String {
         count == 1 ? "1 clip received so far" : "\(count.formatted()) clips received so far"
-    }
-
-    enum Symbol {
-        static let syncing = "arrow.triangle.2.circlepath"
-        static let synced = "checkmark.icloud"
-        static let problem = "exclamationmark.icloud"
-        static let off = "xmark.icloud"
-    }
-
-    private static let justNowSeconds: TimeInterval = 60
-
-    static func syncedText(lastSynced: Date, now: Date = Date()) -> String {
-        if now.timeIntervalSince(lastSynced) < justNowSeconds {
-            return "\(syncedHeadline) just now"
-        }
-        return "\(syncedHeadline) \(lastSynced.formatted(.relative(presentation: .named)))"
     }
 
     enum FailureAction: Equatable {
