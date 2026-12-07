@@ -463,19 +463,18 @@ fn clip_to_item(
         };
         RowIcon::Named(name.to_string())
     };
-    let origin = if clip.device_origin.is_empty() {
-        local_device
+    let age = format_compact_age(clip.timestamp_ms);
+    let from_other_device = !clip.device_origin.is_empty() && clip.device_origin != local_device;
+    let secondary = if from_other_device {
+        format!("{} · {age}", clip.device_origin)
     } else {
-        clip.device_origin.as_str()
+        age
     };
     LauncherItem {
         item_key: format!("clip:{}", clip.id),
         group,
         title: clip.display_title(),
-        secondary: format!(
-            "{origin} · {}",
-            format_compact_age(clip.timestamp_ms)
-        ),
+        secondary,
         title_mono: clip.kind == ClipKind::Code,
         secondary_mono: false,
         icon,

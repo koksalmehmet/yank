@@ -816,6 +816,7 @@ internal sealed class Host
                 AiTitle = item.AiTitle,
                 AiEnrichedAt = item.AiEnrichedAt,
                 DeviceOrigin = deviceOrigin,
+                DeviceName = DeviceNames.Normalize(null),
                 SourceJson = item.SourceJson,
                 ExtrasJson = item.ExtrasJson,
                 FromInbox = item.FromInbox,
@@ -1878,6 +1879,7 @@ internal sealed class Host
                 Created = now,
                 Changed = now,
                 DeviceOrigin = deviceOrigin,
+                DeviceName = DeviceNames.Normalize(null),
             };
             TextCapturePlan.Apply(existing, body);
         }
@@ -1887,6 +1889,7 @@ internal sealed class Host
             existing.Created = now;
             existing.Changed = now;
             existing.DeviceOrigin = deviceOrigin;
+            existing.DeviceName = DeviceNames.Normalize(null);
         }
 
         existing.SourceApp = source;
@@ -1913,6 +1916,7 @@ internal sealed class Host
                 Changed = now,
                 Image = pngBytes,
                 DeviceOrigin = deviceOrigin,
+                DeviceName = DeviceNames.Normalize(null),
             };
         }
         else
@@ -1920,6 +1924,7 @@ internal sealed class Host
             existing.Created = now;
             existing.Changed = now;
             existing.DeviceOrigin = deviceOrigin;
+            existing.DeviceName = DeviceNames.Normalize(null);
         }
 
         existing.SourceApp = source;
@@ -2943,13 +2948,13 @@ internal sealed class Host
             Apps = _apps,
             Files = _files,
             Usage = usage,
-            DeviceNames = DeviceNames(),
+            DeviceNames = DeviceNamesById(),
             LocalDevice = SyncCrypto.Hex(Database.DeviceId()),
         };
     }
 
     // Rebuilt after each sync pass and whenever the account changes, not on every keystroke.
-    private Dictionary<string, string> DeviceNames()
+    private Dictionary<string, string> DeviceNamesById()
     {
         var scope = ActiveScope;
         if (_deviceNames is null || _deviceNamesScope != scope)

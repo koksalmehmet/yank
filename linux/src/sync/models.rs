@@ -148,6 +148,8 @@ pub struct LiveClipWire {
     pub modified_at: i64,
     #[serde(default)]
     pub device_origin: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub annotation_clocks: Option<ClipAnnotationClocks>,
     #[serde(skip_serializing_if = "Option::is_none")]

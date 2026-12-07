@@ -38,6 +38,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const INLINE_TEXT_LIMIT: usize = 50_000;
 const PREVIEW_CHARS: usize = 500;
 const CONFLICT_RETRIES: usize = 3;
+const DEVICE_NAME_MAX_BYTES: usize = 64;
 const SECONDS_PER_DAY: i64 = 24 * 60 * 60;
 const DEVICES_CURSOR_START: &str = "clips/ffffffffffffffffffffffffffffffff";
 
@@ -890,6 +891,11 @@ impl SyncSession {
             }
         }
 
+        let origin = if clip.device_origin.is_empty() {
+            self.device_name.clone()
+        } else {
+            clip.device_origin.clone()
+        };
         let live = LiveClipWire {
             clip_type: if clip.kind == ClipKind::Image {
                 "image".to_string()
@@ -914,11 +920,8 @@ impl SyncSession {
             ai_title: clip.ai_title.clone(),
             ai_enriched_at: clip.ai_enriched_at_ms,
             modified_at: clip.modified_at_ms,
-            device_origin: if clip.device_origin.is_empty() {
-                self.device_name.clone()
-            } else {
-                clip.device_origin.clone()
-            },
+            device_origin: origin.clone(),
+            device_name: Some(origin).filter(|name| !name.is_empty() && name.len() <= DEVICE_NAME_MAX_BYTES),
             annotation_clocks: Some(ClipAnnotationClocks {
                 pinned_at: clip.pinned_at_ms,
                 bookmarked_at: clip.bookmarked_at_ms,
@@ -1798,7 +1801,10 @@ impl SyncSession {
             original_size_bytes: live.original_size_bytes,
             has_rich_content: live.has_rich_content,
             has_rich_file: live.has_rich_file,
-            device_origin: live.device_origin,
+            device_origin: live
+                .device_name
+                .filter(|name| !name.is_empty())
+                .unwrap_or(live.device_origin),
             remote_files: envelope.files,
             remote_extras: extras,
             remote_position: Some(rec.position),
@@ -2004,6 +2010,7 @@ fn build_inbox_clips(
                 ai_enriched_at: None,
                 modified_at: when_ms,
                 device_origin: String::new(),
+                device_name: None,
                 annotation_clocks: None,
                 source: None,
             };
@@ -2128,6 +2135,7 @@ fn make_inbox_text_clip(
         ai_enriched_at: None,
         modified_at: when_ms,
         device_origin: String::new(),
+        device_name: None,
         annotation_clocks: None,
         source: None,
     };

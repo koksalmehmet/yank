@@ -64,7 +64,7 @@ public actor InMemorySyncSeedVault: SyncSeedVault {
     public func deleteAll() { seeds.removeAll() }
 
     public func store(_ seed: Data, for accountID: Data) throws(SyncError) {
-        guard seed.count == Wire.seedSize, accountID.count == Wire.idSize else { throw .invalidLength }
+        guard Wire.isKeyChainSize(seed.count), accountID.count == Wire.idSize else { throw .invalidLength }
         seeds[accountID] = seed
     }
 

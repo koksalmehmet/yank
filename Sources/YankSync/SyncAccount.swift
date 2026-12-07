@@ -10,6 +10,12 @@ public enum SyncAccountError: Error, Equatable, Sendable {
     case pairingAbandoned, pairingAlreadyUsed, pairingNotStarted, pairingAlreadyStarted, pairingExpired
     /// The account admits only devices that approve each other through pairing 2, so a device that types a code cannot join.
     case newDeviceNeedsUpdate
+    /// The account has changed its key as many times as a key chain holds. Move to a new account key instead.
+    case keyChainFull
+    /// The server is too old to change the account key.
+    case keyRotationUnsupported
+    /// The recovery key of this account is not kept on any device, and the person has already confirmed it.
+    case recoveryKeyUnavailable
     case deviceHasNoPushHandle, incompleteSync([SyncRecordIssue])
     case libraryConflict, libraryHistoryConflict, libraryRollback, libraryUnverified, libraryActivationPending
     case missingLibraryMemberKey(String)
@@ -70,6 +76,8 @@ struct SyncAccountJournal: Codable, Sendable {
     var wakeTimes: [Data: [UInt64]]?
     var lastKeyChangeFrom: Data?
     var recoveryUnconfirmed = false
+    /// True while the unconfirmed recovery key is one a key rotation made.
+    var recoveryChanged: Bool?
     var pairing: Pairing?
     var completedOfferDeviceID: Data?
     var completedJoinAccountID: Data?
@@ -109,6 +117,8 @@ public actor SyncAccountCoordinator {
     private var states: [Data: SyncState] = [:]
     private var clients: [String: SyncServerClient] = [:]
     var performingOperation = false
+    /// Whether each server (by address) offers the key chain routes, learned from `info()`.
+    var keyRotationServers: [String: Bool] = [:]
     var outgoingPairing: OutgoingSyncPairing?
     var incomingPairing: IncomingSyncPairing?
     var keyChangeRun: Data?
@@ -214,7 +224,7 @@ public actor SyncAccountCoordinator {
                 let access = try await access(to: active)
                 guard await access.state.retirement == nil,
                       await access.state.pendingKeyChange == nil else { throw SyncAccountError.accountOperationPending }
-                return try presentation(access)
+                return try await presentation(access)
             }
             guard journal.active == nil else { throw SyncAccountError.accountAlreadyActive }
             guard journal.joining == nil, incomingPairing == nil else { throw SyncAccountError.accountOperationPending }
@@ -315,7 +325,8 @@ public actor SyncAccountCoordinator {
         try await writeMarker(access)
         try await register(pending, access: access)
         try await registerInboxKey(access)
-        let result = try presentation(access)
+        try await establishRecovery(access)
+        let result = try await presentation(access)
         try save {
             $0.active = pending.account
             $0.setup = nil
@@ -336,9 +347,13 @@ public actor SyncAccountCoordinator {
             guard journal.setup == nil, incomingPairing == nil else {
                 throw SyncAccountError.accountOperationPending
             }
-            let seed: Data
-            do { seed = try sync.readRecoveryKey(recoveryKey) }
+            let typed: Data
+            do { typed = try sync.readRecoveryKey(recoveryKey) }
             catch { throw SyncAccountError.invalidRecoveryKey }
+            let client = client(at: address)
+            await client.rememberDeviceName(profile.name)
+            let recovered = try await recoveredChain(typed, client: client)
+            let seed = recovered?.chain ?? typed
             let keys = try sync.accountKeys(seed: seed)
             let account = SyncLocalAccount(id: keys.accountID, address: address.text)
             if let joining = journal.joining, joining.account != account || joining.requestHash != nil {
@@ -354,8 +369,10 @@ public actor SyncAccountCoordinator {
                     throw SyncAccountError.noAccountForRecoveryKey
                 }
             }
-            let client = client(at: address)
-            await client.rememberDeviceName(profile.name)
+            if let recovered {
+                _ = try await client.signIn(recovering: keys, recoveryAuthorityKey: recovered.authorityKey,
+                                            name: profile.name)
+            }
             try await checkMarker(keys, client: client)
             if journal.active == account {
                 try await finishRetirement()
@@ -383,7 +400,7 @@ public actor SyncAccountCoordinator {
     }
 
     public func showsKeyChangeRecoveryNotice() -> Bool {
-        journal.recoveryUnconfirmed && journal.lastKeyChangeFrom != nil
+        journal.recoveryUnconfirmed && (journal.lastKeyChangeFrom != nil || journal.recoveryChanged == true)
     }
 
     public func recoveryKeyToConfirm() async throws(SyncAccountError) -> SyncRecoveryPresentation? {
@@ -391,14 +408,19 @@ public actor SyncAccountCoordinator {
         do {
             let access = try await access(to: account)
             guard await access.state.retirement == nil, await access.state.pendingKeyChange == nil else { return nil }
-            return try presentation(access)
+            return try await presentation(access)
         } catch { throw .wrap(error) }
     }
 
-    public func confirmRecoveryKey(for accountID: Data) throws(SyncAccountError) {
+    public func confirmRecoveryKey(for accountID: Data) async throws(SyncAccountError) {
         guard !performingOperation else { throw .busy }
         guard journal.active?.id == accountID else { throw .noActiveAccount }
-        try save { $0.recoveryUnconfirmed = false }
+        do { try await vault.delete(for: slotID(.pendingRecovery, owner: accountID)) }
+        catch { throw .wrap(error) }
+        try save {
+            $0.recoveryUnconfirmed = false
+            $0.recoveryChanged = nil
+        }
     }
 
     public func makeEngine(onEvent: @escaping @Sendable (SyncEngineEvent) -> Void = { _ in })
@@ -408,8 +430,9 @@ public actor SyncAccountCoordinator {
         guard journal.joining == nil else { throw .accountOperationPending }
         do {
             try await finishRetirement()
-            let access = try await activeAccess()
+            var access = try await activeAccess()
             guard await access.state.pendingKeyChange == nil else { throw SyncAccountError.accountOperationPending }
+            if await access.state.retirement == nil, let refreshed = try await maintainKeys(access) { access = refreshed }
             return try SyncEngine(client: access.client, keys: access.keys, sync: sync, state: access.state,
                                   adapters: adapters + [access.devices], inboxClips: inboxClips, onEvent: onEvent)
         } catch { throw .wrap(error) }
@@ -543,9 +566,16 @@ public actor SyncAccountCoordinator {
         guard await access.state.pendingKeyChange == nil, journal.joining == nil else { throw .accountOperationPending }
     }
 
-    func presentation(_ access: SyncAccountAccess) throws(SyncAccountError) -> SyncRecoveryPresentation {
-        do { return try SyncRecoveryPresentation(accountID: access.keys.accountID, text: sync.recoveryKey(seed: access.seed)) }
-        catch { throw .crypto(error) }
+    /// The recovery key to show. An account with a separate recovery key shows it from the moment it was made until
+    /// the person confirms; after that no device holds it. An account without one has its account key as recovery key.
+    func presentation(_ access: SyncAccountAccess) async throws(SyncAccountError) -> SyncRecoveryPresentation {
+        do {
+            let pending = try await vault.load(for: slotID(.pendingRecovery, owner: access.account.id))
+            guard let secret = pending ?? (access.seed.count == Wire.seedSize ? access.seed : nil) else {
+                throw SyncAccountError.recoveryKeyUnavailable
+            }
+            return try SyncRecoveryPresentation(accountID: access.keys.accountID, text: sync.recoveryKey(seed: secret))
+        } catch { throw .wrap(error) }
     }
 
     func finishRetirement() async throws(SyncAccountError) {
