@@ -14,6 +14,8 @@ extension YankSyncState {
         if showConnect { return "Connect to your Yank server" }
         if showICloudAdd { return "iPhone, iPad or another Mac" }
         if showNewToken { return "New token" }
+        if showTurnOffEmail { return SyncTurnOffEmailSheet.title }
+        if emailKeys != nil { return "Send to Yank by email" }
         if showNewLibrary { return "New library" }
         if showJoinLibrary, let controller, case .active = controller.accountStatus { return "Join library" }
         if let invite = libraryInviteLink { return "Invite to \(invite.libraryName)" }
@@ -65,6 +67,14 @@ extension YankSyncSettings {
                 create: { name, kind in await controller.createInboxToken(name: name, kind: kind) },
                 close: { state.showNewToken = false }
             )
+        } else if state.showTurnOffEmail, let controller = syncController {
+            SyncTurnOffEmailSheet(
+                busy: state.emailSwitching,
+                cancel: { state.showTurnOffEmail = false },
+                confirm: { turnOffEmail(controller) }
+            )
+        } else if let keys = state.emailKeys {
+            SyncEmailKeysSheet(keys: keys, close: { state.emailKeys = nil })
         } else if state.showNewLibrary, let controller = syncController {
             SyncNewLibrarySheet(
                 create: { name in await controller.createSharedLibrary(name: name) != nil },

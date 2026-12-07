@@ -403,7 +403,8 @@ final class CaretLauncherWatcher {
     }
 
     /// Follows what is typed after the trigger. A keyword that matches a text Saved item is pasted over the typed
-    /// letters as soon as nothing longer could still match.
+    /// letters as soon as nothing longer could still match. When a longer keyword starts with it, the match waits
+    /// for a space, tab, return or punctuation mark, and that mark stays after the pasted text.
     private func track(
         _ key: CaretLauncherKeyboardLayout.Key, code: Int, target: CaretLauncherTarget, composing: Bool, isRepeat: Bool
     ) {
@@ -416,15 +417,40 @@ final class CaretLauncherWatcher {
             typed = String(current.dropLast())
             return
         }
-        guard case let .text(text) = key, !text.contains(where: \.isWhitespace),
-              current.count < Self.longestKeyword else {
+        let character: String? = if case let .text(text) = key, !text.contains(where: \.isWhitespace) { text } else { nil }
+        let saved = library()
+        if let character, current.count < Self.longestKeyword {
+            let next = current + character
+            if saved.hasKeyword(startingWith: next) {
+                typed = next
+                if let item = saved.expandableSavedItem(typed: next) {
+                    scheduleAcceptance(item, target: target, typed: next, delimiter: "")
+                }
+                return
+            }
+        }
+        if let delimiter = Self.delimiter(key, code: code), let item = saved.savedItem(spelled: current) {
+            scheduleAcceptance(item, target: target, typed: current, delimiter: delimiter)
+            return
+        }
+        guard let character, current.count < Self.longestKeyword else {
             endSession()
             return
         }
-        let next = current + text
-        typed = next
-        guard let item = library().expandableSavedItem(typed: next) else { return }
-        scheduleAcceptance(item, target: target, typed: next)
+        typed = current + character
+    }
+
+    /// The text a key leaves in the field when it ends a keyword: a space, tab, return or punctuation mark.
+    private static func delimiter(_ key: CaretLauncherKeyboardLayout.Key, code: Int) -> String? {
+        switch code {
+        case kVK_Return, kVK_ANSI_KeypadEnter: return "\n"
+        case kVK_Tab: return "\t"
+        default: break
+        }
+        guard case let .text(text) = key, text.count == 1 else { return nil }
+        let isSpace = text == " "
+        let isPunctuation = text.unicodeScalars.allSatisfy { CharacterSet.punctuationCharacters.contains($0) }
+        return isSpace || isPunctuation ? text : nil
     }
 
     private func disableAfterTimeouts() {
@@ -461,14 +487,15 @@ final class CaretLauncherWatcher {
         return target.isEligibleFocus
     }
 
-    private func scheduleAcceptance(_ item: SavedItem, target: CaretLauncherTarget, typed: String) {
+    private func scheduleAcceptance(_ item: SavedItem, target: CaretLauncherTarget, typed: String, delimiter: String) {
         endSession()
         let session = self.session
         let inputCounts = PasteController.caretInputCounts()
         commitTask = Task(priority: .userInitiated) { @MainActor [weak self] in
             guard let self, self.session == session else { return }
             defer { if self.session == session { self.commitTask = nil } }
-            await self.accept(item, target: target, typed: typed, session: session, inputCounts: inputCounts)
+            await self.accept(item, target: target, typed: typed, delimiter: delimiter, session: session,
+                              inputCounts: inputCounts)
         }
     }
 
@@ -483,8 +510,10 @@ final class CaretLauncherWatcher {
     }
 
     private func accept(
-        _ item: SavedItem, target: CaretLauncherTarget, typed: String, session: Int, inputCounts: [UInt32]
+        _ item: SavedItem, target: CaretLauncherTarget, typed typedKeyword: String, delimiter: String, session: Int,
+        inputCounts: [UInt32]
     ) async {
+        let typed = typedKeyword + delimiter
         func inputIsUnchanged() -> Bool {
             !Task.isCancelled && self.session == session && !interveningKey && PasteController.caretInputCounts() == inputCounts
         }
@@ -495,10 +524,12 @@ final class CaretLauncherWatcher {
               !expansion.text.isEmpty, inputIsUnchanged(), isPasteTarget(target),
               let range = await settledRange(of: typed, in: target), inputIsUnchanged(),
               target.permitsTrigger(at: range.location) else { return }
-        let caretAfterInsertion = NSRange(location: range.location + expansion.text.utf16.count, length: 0)
+        let pasted = expansion.text + delimiter
+        let caretOffset = expansion.caretOffset > 0 ? expansion.caretOffset + delimiter.utf16.count : 0
+        let caretAfterInsertion = NSRange(location: range.location + pasted.utf16.count, length: 0)
         guard CGPreflightPostEventAccess(), let pasteKey = keyboard?.pasteKey,
               let dispatch = PasteController.preparePaste(
-                caretOffset: expansion.caretOffset, targetPID: target.pid, pasteKey: pasteKey,
+                caretOffset: caretOffset, targetPID: target.pid, pasteKey: pasteKey,
                 canMoveCaret: { [weak self] in
                     self?.isPasteTarget(target) == true && target.hasSelection(caretAfterInsertion)
                 }
@@ -506,7 +537,7 @@ final class CaretLauncherWatcher {
             Log.paste.error("Could not prepare the caret launcher paste")
             return
         }
-        guard let write = PasteController.prepareTemporaryTextWrite(expansion.text, to: pasteboard) else {
+        guard let write = PasteController.prepareTemporaryTextWrite(pasted, to: pasteboard) else {
             Log.paste.error("Could not preserve the clipboard for the caret launcher paste")
             showNotice("Could not preserve the clipboard.")
             return
@@ -649,16 +680,31 @@ private struct CaretLauncherKeyboardLayout {
 }
 
 private extension LauncherLibrary {
-    /// The text Saved item whose keyword is exactly what was typed, when no other keyword continues it.
-    func expandableSavedItem(typed: String) -> SavedItem? {
+    /// Every text Saved item with its keyword spelled as it is typed: with the trigger, in lower case.
+    var spelledTextKeywords: [(item: SavedItem, keyword: String)] {
         let trigger = String(CaretLauncherInput.trigger)
-        let wanted = typed.lowercased()
-        let spelled: [(item: SavedItem, keyword: String)] = savedItems.compactMap { item in
+        return savedItems.compactMap { item in
             guard item.kind == .text, let keyword = item.keyword else { return nil }
             return (item, (keyword.hasPrefix(trigger) ? keyword : trigger + keyword).lowercased())
         }
-        guard let match = spelled.first(where: { $0.keyword == wanted }),
-              !spelled.contains(where: { $0.keyword != wanted && $0.keyword.hasPrefix(wanted) }) else { return nil }
-        return match.item
+    }
+
+    /// The text Saved item whose keyword is exactly what was typed.
+    func savedItem(spelled typed: String) -> SavedItem? {
+        let wanted = typed.lowercased()
+        return spelledTextKeywords.first { $0.keyword == wanted }?.item
+    }
+
+    func hasKeyword(startingWith typed: String) -> Bool {
+        let wanted = typed.lowercased()
+        return spelledTextKeywords.contains { $0.keyword.hasPrefix(wanted) }
+    }
+
+    /// The exact match, when no other keyword continues it.
+    func expandableSavedItem(typed: String) -> SavedItem? {
+        let wanted = typed.lowercased()
+        guard let item = savedItem(spelled: typed),
+              !spelledTextKeywords.contains(where: { $0.keyword != wanted && $0.keyword.hasPrefix(wanted) }) else { return nil }
+        return item
     }
 }

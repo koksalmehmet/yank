@@ -503,6 +503,49 @@ struct SyncKeyChangeFailureSheet: View {
     }
 }
 
+/// A value shown once, with a button that copies it.
+struct SyncCopyRow: View {
+    let label: String
+    let value: String
+    var primary = true
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.xxs) {
+            Text(label)
+                .font(.system(size: TypeScale.caption, weight: .semibold))
+                .foregroundStyle(.secondary)
+            HStack(spacing: Space.sm) {
+                Text(value)
+                    .font(.system(size: TypeScale.caption, design: .monospaced))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, Space.sm)
+                    .padding(.vertical, Space.xs)
+                    .background(Color.yankSubtleFill, in: RoundedRectangle(cornerRadius: Radius.sm))
+                if primary {
+                    Button(copied ? "Copied" : "Copy", action: copy)
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityLabel("Copy \(label)")
+                } else {
+                    Button(copied ? "Copied" : "Copy", action: copy)
+                        .buttonStyle(.bordered)
+                        .accessibilityLabel("Copy \(label)")
+                }
+            }
+        }
+    }
+
+    private func copy() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(value, forType: .string)
+        copied = true
+        Feedback.emit(.capture, allowsSound: false)
+    }
+}
+
 struct SyncNewTokenSheet: View {
     let serverAddress: String
     let create: (String, SyncInboxTokenKind) async -> SyncIssuedInboxToken?
@@ -513,7 +556,6 @@ struct SyncNewTokenSheet: View {
     @State private var kind: SyncInboxTokenKind = .webhook
     @State private var creating = false
     @State private var created: SyncIssuedInboxToken?
-    @State private var copiedField: String?
 
     private var sendKeyHelp: String {
         switch kind {
@@ -529,7 +571,7 @@ struct SyncNewTokenSheet: View {
                 SyncSheet(title: "Send key created") {
                     Text("Shown once. Save it before closing.")
                         .foregroundStyle(.secondary)
-                    copyRow(label: "Send key", value: sendKey, field: "sendKey", primary: true)
+                    SyncCopyRow(label: "Send key", value: sendKey)
                     Text(sendKeyHelp)
                         .font(.system(size: TypeScale.caption))
                         .foregroundStyle(.secondary)
@@ -544,8 +586,8 @@ struct SyncNewTokenSheet: View {
                 SyncSheet(title: "Token created") {
                     Text("Shown once. Save it before closing.")
                         .foregroundStyle(.secondary)
-                    copyRow(label: "Token", value: created.token, field: "token", primary: true)
-                    copyRow(label: "Email address", value: "\(serverAddress)/v1/inbox/email", field: "address", primary: false)
+                    SyncCopyRow(label: "Token", value: created.token)
+                    SyncCopyRow(label: "Email address", value: "\(serverAddress)/v1/inbox/email", primary: false)
                     HStack {
                         Spacer()
                         Button("Done", action: close)
@@ -584,39 +626,6 @@ struct SyncNewTokenSheet: View {
             }
             .onAppear { nameFocused = true }
         }
-    }
-
-    private func copyRow(label: String, value: String, field: String, primary: Bool) -> some View {
-        VStack(alignment: .leading, spacing: Space.xxs) {
-            Text(label)
-                .font(.system(size: TypeScale.caption, weight: .semibold))
-                .foregroundStyle(.secondary)
-            HStack(spacing: Space.sm) {
-                Text(value)
-                    .font(.system(size: TypeScale.caption, design: .monospaced))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, Space.sm)
-                    .padding(.vertical, Space.xs)
-                    .background(Color.yankSubtleFill, in: RoundedRectangle(cornerRadius: Radius.sm))
-                if primary {
-                    Button(copiedField == field ? "Copied" : "Copy") { copy(value, field: field) }
-                        .buttonStyle(.borderedProminent)
-                } else {
-                    Button(copiedField == field ? "Copied" : "Copy") { copy(value, field: field) }
-                        .buttonStyle(.bordered)
-                }
-            }
-        }
-    }
-
-    private func copy(_ value: String, field: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(value, forType: .string)
-        copiedField = field
-        Feedback.emit(.capture, allowsSound: false)
     }
 
     private func submit() {

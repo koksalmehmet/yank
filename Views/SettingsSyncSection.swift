@@ -125,6 +125,14 @@ extension YankSyncSettings {
                     .buttonStyle(.bordered)
                 }
             }
+            syncRow(.inboxTokens) {
+                Toggle("Send to Yank by email", isOn: Binding(
+                    get: { controller.emailSwitchIsOn },
+                    set: { setEmailSwitch(controller, on: $0) }
+                ))
+                .focused($syncFocus, equals: .inboxTokens)
+                .disabled(busy || state.emailSwitching || controller.inboxTokensLoading)
+            }
             syncRow(.server) {
                 LabeledContent("Server") {
                     Text(displayAddress(controller.serverAddress))
@@ -136,7 +144,7 @@ extension YankSyncSettings {
                 }
             }
         }
-        inboxTokensSection(controller: controller, busy: busy)
+        otherTokensSection(controller: controller, busy: busy)
         sharedLibrariesSection(controller: controller, busy: busy)
     }
 
@@ -303,6 +311,30 @@ extension YankSyncSettings {
         }
     }
 
+    private func setEmailSwitch(_ controller: ServerSyncController, on: Bool) {
+        guard !state.emailSwitching else { return }
+        guard on else {
+            state.showTurnOffEmail = true
+            return
+        }
+        state.emailSwitching = true
+        Task {
+            let address = "\(displayAddress(controller.serverAddress))/v1/inbox/email"
+            state.emailKeys = await controller.turnOnEmailSwitch(address: address)
+            state.emailSwitching = false
+        }
+    }
+
+    func turnOffEmail(_ controller: ServerSyncController) {
+        guard !state.emailSwitching else { return }
+        state.emailSwitching = true
+        Task {
+            _ = await controller.turnOffEmailSwitch()
+            state.emailSwitching = false
+            state.showTurnOffEmail = false
+        }
+    }
+
     func displayAddress(_ address: String) -> String {
         guard let port = address.lastIndex(of: ":") else { return address }
         let suffix = address[port...]
@@ -315,9 +347,9 @@ extension YankSyncSettings {
     // MARK: Pieces
 
     @ViewBuilder
-    private func inboxTokensSection(controller: ServerSyncController, busy: Bool) -> some View {
+    private func otherTokensSection(controller: ServerSyncController, busy: Bool) -> some View {
         Section {
-            ForEach(controller.inboxTokens) { token in
+            ForEach(controller.inboxTokens.filter { !EmailSwitch.owns($0) }) { token in
                 syncRow {
                     HStack(spacing: Space.md) {
                         VStack(alignment: .leading, spacing: Space.xxs) {
@@ -337,15 +369,14 @@ extension YankSyncSettings {
                     }
                 }
             }
-            syncRow(.inboxTokens) {
+            syncRow {
                 Button("New token…") { state.showNewToken = true }
                     .buttonStyle(.bordered)
-                    .focused($syncFocus, equals: .inboxTokens)
                     .frame(maxWidth: .infinity, alignment: .trailing)
                     .disabled(busy)
             }
         } header: {
-            Text("Send to Yank by email").font(.system(size: TypeScale.caption, weight: .semibold))
+            Text("Other tokens").font(.system(size: TypeScale.caption, weight: .semibold))
         }
         .task(id: controller.accountStatus) {
             await controller.refreshInboxTokens()

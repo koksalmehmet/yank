@@ -307,12 +307,6 @@ final class SettingsManager {
         NotificationCenter.default.post(name: .yankMenuBarVisibilityChanged, object: nil)
     }
 
-    func setMenuBarIconStyle(_ value: MenuBarIconStyle) {
-        menuBarIconStyle = value
-        save()
-        NotificationCenter.default.post(name: .yankMenuBarIconStyleChanged, object: nil)
-    }
-
     func setCapturePaused(_ value: Bool) {
         guard value != capturePaused else { return }
         capturePaused = value
