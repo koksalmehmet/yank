@@ -86,10 +86,11 @@ struct LauncherLibraryDraft {
     }
 
     func validate(in library: LauncherLibrary) throws(LauncherLibraryError) {
+        if case .alias = kind { return }
         var scratch = library
         if kind == .text, libraryID != nil {
             try scratch.saveSnippet(id: id, name: name, keyword: keyword, text: content, group: group, now: .now)
-        } else if kind != .alias {
+        } else {
             try save(in: &scratch, now: .now)
         }
     }
