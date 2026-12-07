@@ -25,6 +25,9 @@ final class YankSyncState {
     var removingDevice: SyncServerDevice?
     var deferredRecoveryKeyAccount: Data?
     var showNewToken = false
+    var showTurnOffEmail = false
+    var emailSwitching = false
+    var emailKeys: EmailSwitchKeys?
     var showNewLibrary = false
     var showJoinLibrary = false
     var pendingJoinLibraryLink: String?
@@ -82,6 +85,8 @@ final class YankSyncState {
         removingDevice = nil
         deferredRecoveryKeyAccount = nil
         showNewToken = false
+        showTurnOffEmail = false
+        emailKeys = nil
         showNewLibrary = false
         showJoinLibrary = false
         pendingJoinLibraryLink = nil
