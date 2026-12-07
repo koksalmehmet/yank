@@ -10,7 +10,7 @@ import { AccountAuth, SyncApiService } from '../services/sync-api.service';
 import { ModalDialogDirective } from './modal-dialog.directive';
 
 const EMAIL_TOKEN_NAME = 'Email';
-const WEBHOOK_TOKEN_NAME = 'Send to Yank by email';
+const WEBHOOK_TOKEN_NAME = 'Webhook';
 const EMAIL_ADDRESS_LABEL = 'Email intake URL (POST message/rfc822)';
 const EMAIL_TOKEN_LABEL = 'Email bearer token (YANK_EMAIL_TOKEN)';
 const WEBHOOK_KEY_LABEL = 'Webhook send key (YANK_SEND_KEY)';
