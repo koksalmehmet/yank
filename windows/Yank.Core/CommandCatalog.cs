@@ -19,6 +19,7 @@ public static class CommandCatalog
         new("pastePlain", "Paste as plain text", ["paste", "plain", "text", "format"], "Ctrl+Alt+Shift+V"),
         new("cleanLink", "Clean link on clipboard", ["link", "clean", "tracking", "url"], ""),
         new("emptyClipboardSoon", "Empty the clipboard in 1 minute", ["clear", "clipboard", "empty", "wipe"], ""),
+        new("captureArea", "Capture area", ["screenshot", "screen", "capture", "area", "snip"], ""),
         new("grabText", "Grab text", ["ocr", "text", "screen", "capture"], ""),
         new("pickColour", "Pick colour", ["color", "colour", "eyedropper", "hex"], ""),
         new("translate", "Translate", ["translate", "language"], ""),

@@ -28,6 +28,7 @@ internal sealed partial class Host
     private const int PairingMinutes = 10;
     private const int ShareDefaultDays = 7;
     private const int BgraBytesPerPixel = 4;
+    private const int PanelHideSettleMilliseconds = 150;
     private const string KeyWelcome = "welcome.done";
     private const string KeyPanel = "hotkey.launcher";
     private const string KeyPanelMigrated = "hotkey.panelMigrated";
@@ -714,6 +715,9 @@ internal sealed partial class Host
                 break;
             case "emptyClipboardSoon":
                 EmptyClipboardSoon();
+                break;
+            case "captureArea":
+                CaptureArea();
                 break;
             case "grabText":
                 GrabText();
@@ -2124,33 +2128,73 @@ internal sealed partial class Host
 
     private void GrabText()
     {
-        var hwnd = _pasteTarget;
         HidePanels();
-        _ = GrabAsync(hwnd);
+        _ = GrabAsync();
     }
 
-    private async Task GrabAsync(nint hwnd)
+    private async Task GrabAsync()
     {
         try
         {
-            var text = await ScreenText.Read(hwnd);
-            _queue.TryEnqueue(() =>
+            if (await PickAreaAsync() is not { } area)
             {
-                if (text.Trim().Length == 0)
-                {
-                    ShowHud("No text was found.", undo: false);
-                    return;
-                }
+                return;
+            }
 
-                StoreText("", text);
-                PasteText(text);
-            });
+            var text = await ScreenText.Read(area.Bgra, area.Width, area.Height);
+            if (text.Trim().Length == 0)
+            {
+                ShowHud("No text was found.", undo: false);
+                return;
+            }
+
+            StoreText("", text);
+            PasteText(text);
         }
         catch (Exception ex)
         {
             Log.Write("Grab", ex);
-            _queue.TryEnqueue(() => ShowHud(ex.Message, undo: false));
+            ShowHud(ex.Message, undo: false);
         }
+    }
+
+    private void CaptureArea()
+    {
+        HidePanels();
+        _ = CaptureAreaAsync();
+    }
+
+    private async Task CaptureAreaAsync()
+    {
+        try
+        {
+            if (await PickAreaAsync() is not { } area)
+            {
+                return;
+            }
+
+            var png = await ScreenCapture.EncodePngAsync(area.Bgra, area.Width, area.Height);
+            if (png.Length > Metrics.MaxImageBytes)
+            {
+                ShowHud("That capture is larger than " + (Metrics.MaxImageBytes / (1024 * 1024)).ToString(CultureInfo.InvariantCulture) + " MB, so Yank left it out.", undo: false);
+                return;
+            }
+
+            RememberImageClip("", png);
+            ShowHud("Saved to your clips", undo: false);
+        }
+        catch (Exception ex)
+        {
+            Log.Write("Capture", ex);
+            ShowHud(ex.Message, undo: false);
+        }
+    }
+
+    /// <summary>Lets the panels finish hiding, then asks the person to drag over part of the screen.</summary>
+    private static async Task<CapturedArea?> PickAreaAsync()
+    {
+        await Task.Delay(PanelHideSettleMilliseconds);
+        return await AreaPicker.Pick();
     }
 
     private void PickColour()
