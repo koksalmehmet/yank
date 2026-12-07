@@ -222,7 +222,7 @@ function removalMessage(name: string, result: RotationResult): string {
       }
 
       @if (addDeviceOpen()) {
-        <yank-add-device (added)="onDeviceAdded($event)" (closed)="addDeviceOpen.set(false)" />
+        <yank-add-device (added)="onDeviceAdded()" (closed)="addDeviceOpen.set(false)" />
       }
 
       @if (removeDeviceTarget(); as target) {
@@ -489,8 +489,8 @@ export class DevicesComponent implements OnInit {
     }
   }
 
-  onDeviceAdded(name: string): void {
-    this.announcement.set(`${name} added`);
+  onDeviceAdded(): void {
+    this.announcement.set('Device added');
     void this.refreshDevices();
   }
 
