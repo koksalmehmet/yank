@@ -37,6 +37,14 @@ Additional upstream contributions incorporated later via merged pull requests
 retain their authorship in the Git history and are credited to their respective
 authors.
 
+Speech engine
+-------------
+Dictation, the keyboards and meetings use transcribe.cpp, built from Hex's fork at one pinned commit
+(docs/transcribe-cpp/README.md):
+  https://github.com/anomalyco/transcribe.cpp
+  Copyright (c) 2026 The transcribe.cpp authors
+  Licensed under the MIT License; the licence text is in docs/transcribe-cpp/LICENSE.
+
 Assets
 ------
 Interface sound effects are derived from Kenney's Interface Sounds pack:
