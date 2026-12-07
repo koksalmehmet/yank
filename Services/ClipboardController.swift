@@ -25,7 +25,6 @@ final class ClipboardController {
     private var clipboardWatcher: ClipboardWatcher?
     private var launcherWindowController: LauncherWindowController?
     private var caretLauncherWatcher: CaretLauncherWatcher?
-    private var enrichmentService: ClipEnrichmentService?
     private var historyMemory: HistoryMemory?
     private var cloudSync: CloudKitSyncService?
     private(set) weak var launcherModel: LauncherModel?
@@ -220,19 +219,6 @@ final class ClipboardController {
 
         configureSyncServices(launcher: launcher)
 
-        let enrichment = ClipEnrichmentService(store: store, settings: dependencies.settings)
-        enrichmentService = enrichment
-        if dependencies.settings.aiTaggingEnabled { enrichment.start() }
-        observerTokens.append(
-            NotificationCenter.default.addObserver(forName: .yankAITaggingChanged,
-                                                   object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in
-                    guard let self, let enrichment = self.enrichmentService else { return }
-                    if self.dependencies.settings.aiTaggingEnabled { enrichment.start() } else { enrichment.stop() }
-                }
-            }
-        )
-
         dependencies.hub.setPrimaryPanelProvider { [weak self] in self?.makePrimaryPanel() }
         dependencies.hub.showCapturePaused(watcher.isPaused)
         observerTokens.append(
@@ -292,8 +278,6 @@ final class ClipboardController {
         dependencies.hub.setPrimaryPanelProvider(nil)
         // Visual reset only: quitting and the update relaunch keep the saved pause.
         dependencies.hub.showCapturePaused(false)
-        enrichmentService?.stop()
-        enrichmentService = nil
     }
 
     // MARK: - App lifecycle and sync

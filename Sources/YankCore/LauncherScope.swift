@@ -14,12 +14,11 @@ enum LauncherScope: String, CaseIterable, Sendable {
         in registry: LauncherCommandRegistry,
         usage: LauncherUsage,
         now: Date,
-        limit: Int,
-        aliases: LauncherAliases = LauncherAliases()
+        limit: Int
     ) -> [LauncherCommand] {
         LauncherSearch.commands(
             matching: query, in: registry, includingProvider: includes,
-            usage: usage, now: now, limit: limit, aliases: aliases
+            usage: usage, now: now, limit: limit
         )
     }
 
