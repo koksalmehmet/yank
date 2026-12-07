@@ -1970,7 +1970,8 @@ tag. A number inside `F` is 8 bytes, big-endian. `‖` joins bytes.
 
 **The server address** as bytes is `scheme://host:port` in ASCII, and requests go to exactly that
 address. Scheme and host are in lower case. The port is always written: 443 for `https` and 80 for
-`http` when the person gave none. There is no path. An international host name is in its ASCII
+`http` when the person gave none. (A link such as `https://sync.example/pair#…` leaves the default port out; a
+parser gives both forms the same bytes.) There is no path. An international host name is in its ASCII
 (`xn--`) form. An IPv6 address is in square brackets, written as RFC 5952 says: lower case, no
 leading zeros in a group, the longest run of two or more zero groups (the first, on a tie) written
 as `::`, and every group, including the last 32 bits of an IPv4-mapped or IPv4-compatible
