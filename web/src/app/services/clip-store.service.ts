@@ -67,6 +67,7 @@ const inboxTokenNameMaxBytes = 64;
 const inboxCommitAttempts = 3;
 const inboxCommitRetryMs = 250;
 const KEY_WAIT_RETRY_MS = 5000;
+const SAVED_KEYWORD_PREFIX_PATTERN = /^;+/;
 const recordWriteRefusedStatuses: ReadonlySet<number> = new Set([400, 401, 403, 404, 413, 429]);
 
 export interface UnreadableInboxItem {
@@ -124,6 +125,9 @@ function isInboxTokenName(name: string): boolean {
   }
   return true;
 }
+
+/** Something the person must fix in the Save form; its message is meant to be shown as it is. */
+export class SavedFormError extends Error {}
 
 interface PlannedInboxClip {
   readonly idHex: string;
@@ -762,11 +766,23 @@ export class ClipStoreService {
     return entry;
   }
 
-  async saveClipText(clip: ClipEntry): Promise<SavedEntry> {
+  /** Saves a text clip under [name] with an optional [keywordInput] (typed with or without the leading ";"). */
+  async saveClipText(clip: ClipEntry, name: string, keywordInput: string): Promise<SavedEntry> {
     const active = this.auth.session();
     const headers = this.auth.authHeaders;
     if (!active || !headers) {
       throw new Error('Not signed in');
+    }
+    const title = name.trim();
+    if (!title) {
+      throw new SavedFormError('Give it a name.');
+    }
+    const keyword = keywordInput.trim().replace(SAVED_KEYWORD_PREFIX_PATTERN, '');
+    if (/\s/.test(keyword)) {
+      throw new SavedFormError('A keyword has no spaces.');
+    }
+    if (keyword && this.savedItems().some((item) => item.keyword?.toLowerCase() === keyword.toLowerCase())) {
+      throw new SavedFormError(`Another Saved item already uses ;${keyword}.`);
     }
     const text = await this.ensureTextLoaded(clip);
     if (!text.trim()) {
@@ -778,8 +794,8 @@ export class ClipStoreService {
     const field = <T>(value: T): { readonly value: T; readonly changedAt: number } => ({ value, changedAt: nowMs });
     const item: Record<string, unknown> = {
       createdAt: nowMs,
-      name: field(clip.title),
-      keyword: field(null),
+      name: field(title),
+      keyword: field(keyword || null),
       text: field(text),
       deleted: field(false),
     };

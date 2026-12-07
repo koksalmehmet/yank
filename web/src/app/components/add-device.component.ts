@@ -111,7 +111,7 @@ export class AddDeviceComponent implements OnInit, OnDestroy {
   private readonly clipboard = inject(ClipboardService);
 
   /** Fires with the new device's name once it has signed in. */
-  readonly added = output<string>();
+  readonly added = output<void>();
   readonly closed = output<void>();
 
   readonly phase = signal<Phase>('starting');
@@ -345,7 +345,7 @@ export class AddDeviceComponent implements OnInit, OnDestroy {
       }
       const { devices } = await this.api.listDevices(headers);
       if (devices.some((device) => device.requestHash === hash && device.lastUsedAt > 0)) {
-        this.added.emit(guest.name);
+        this.added.emit();
         this.closed.emit();
         return;
       }

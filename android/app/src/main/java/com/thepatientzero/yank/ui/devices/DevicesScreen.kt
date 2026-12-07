@@ -193,10 +193,10 @@ fun DevicesScreen(
                     GroupCard {
                         GroupRow(
                             title = "Recovery key",
-                            value = if (recovery.savedAtSeconds > 0L) {
-                                "Saved " + formatShortDate(recovery.savedAtSeconds)
-                            } else {
-                                "Not saved yet"
+                            value = when {
+                                syncState.pendingRecoveryKey != null -> "Not saved yet"
+                                recovery.savedAtSeconds > 0L -> "Saved " + formatShortDate(recovery.savedAtSeconds)
+                                else -> "Saved"
                             },
                         )
                         GroupRow(
@@ -239,14 +239,16 @@ fun DevicesScreen(
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(YankSpace.s5))
-                    GroupCard {
-                        GroupRow(
-                            title = "Turn off sync",
-                            titleColor = colors.bad,
-                            divider = false,
-                            onClick = { showTurnOffSync = true },
-                        )
+                    if (syncState.accountRemoved) {
+                        Spacer(modifier = Modifier.height(YankSpace.s5))
+                        GroupCard {
+                            GroupRow(
+                                title = "Turn off sync",
+                                titleColor = colors.bad,
+                                divider = false,
+                                onClick = { showTurnOffSync = true },
+                            )
+                        }
                     }
                 } else {
                     Spacer(modifier = Modifier.height(YankSpace.s3))
@@ -370,7 +372,7 @@ fun DevicesScreen(
             text = {
                 Text(
                     "It stops syncing with ${syncState.serverAddress}. Your other devices keep working. " +
-                        "Clips already on this phone stay here; Saved items from other devices are removed.",
+                        "Your clips and Saved items stay on this phone.",
                 )
             },
             confirmButton = {

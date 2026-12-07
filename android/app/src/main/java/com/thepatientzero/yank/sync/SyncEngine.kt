@@ -111,6 +111,8 @@ data class SyncUiState(
     val lastSyncedAtMs: Long = 0L,
     val statusText: String = "Off",
     val errorMessage: String? = null,
+    /** True when the server says this phone is no longer in the account; the only way on is to turn sync off. */
+    val accountRemoved: Boolean = false,
     val pendingRecoveryKey: String? = null,
     /** The account's recovery key as the server reports it; null when it is not known or the server cannot change it. */
     val recovery: RecoveryStatus? = null,
@@ -310,11 +312,18 @@ class SyncEngine(
     /** Sets up the first device of a server from its single-use invite link, so nothing is typed. */
     suspend fun createAccountFromInvite(link: SyncInviteLink): String {
         check(vault.loadConfig() == null) { "This device already has an account." }
+        // The headers go out with the request itself, so they are saved first and dropped again if no account results.
         if (link.headers.isNotEmpty()) commitRequestHeaders(link.serverAddress, link.headers)
+        val recoveryKey = try {
+            createAccount(link.serverAddress, link.token)
+        } catch (error: Exception) {
+            if (link.headers.isNotEmpty() && vault.loadConfig() == null) vault.clearRequestHeaders()
+            throw error
+        }
         link.webClientAddress?.let { address ->
             updateWebClientAddress(address)?.let { problem -> Log.w(TAG, "Ignored the web address of the invite: $problem") }
         }
-        return createAccount(link.serverAddress, link.token)
+        return recoveryKey
     }
 
     private suspend fun createAccount(rawAddress: String, enrolToken: String): String = syncMutex.withLock {
@@ -1180,6 +1189,7 @@ class SyncEngine(
                 lastSyncedAtMs = syncedAt,
                 statusText = if (hadRecordIssues) "Sync problem" else "Synced just now",
                 errorMessage = notices.joinToString("\n").ifEmpty { null },
+                accountRemoved = false,
             ).withListing(listing)
         } catch (cancelled: CancellationException) {
             _state.value = _state.value.copy(isSyncing = false)
@@ -1194,6 +1204,7 @@ class SyncEngine(
                 isSyncing = false,
                 statusText = "Sync problem",
                 errorMessage = syncFailureMessage(error),
+                accountRemoved = serverEndedAccount,
             )
             throw error
         }

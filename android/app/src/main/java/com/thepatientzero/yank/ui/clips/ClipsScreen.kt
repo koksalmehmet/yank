@@ -367,7 +367,7 @@ fun ClipsScreen(
                     showToast("Link copied · opens once, expires ${formatShortDate(link.expiresAtSeconds)}")
                 } else {
                     performYankHaptic(view, YankHaptic.REJECT)
-                    showToast("Could not copy link", isError = true)
+                    showToast("Could not copy the link", isError = true)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -565,7 +565,7 @@ fun ClipsScreen(
                         tab == SAVED_TAB && savedRows.isEmpty() ->
                             CenteredMessage(
                                 if (needle.isNotEmpty()) {
-                                    "Nothing saved matches “${query.trim()}”."
+                                    "No saved items match “${query.trim()}”."
                                 } else {
                                     "Save a clip. It shows up here."
                                 },

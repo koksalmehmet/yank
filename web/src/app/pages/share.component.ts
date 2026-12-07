@@ -8,7 +8,7 @@ import { base64UrlDecode, base64UrlEncode, hexDecode, utf8Encode } from '../cryp
 import { BrandMarkComponent } from '../components/brand-mark.component';
 import { IconComponent } from '../components/icon.component';
 import { ShareKind, SharePayload, openShare } from '../crypto/protocol';
-import { formatByteSize } from '../models/sync.models';
+import { formatByteSize, formatShortDate } from '../models/sync.models';
 import { ClipboardService } from '../services/clipboard.service';
 import { ServerConfigService, parseServerOrigin } from '../services/server-config.service';
 import { ApiError, SyncApiService } from '../services/sync-api.service';
@@ -261,9 +261,10 @@ export class ShareComponent implements OnInit, OnDestroy {
     if (this.oneView()) {
       parts.push('opens once');
     }
-    const expiry = this.expiryDisplay();
-    if (expiry) {
-      parts.push(expiry.charAt(0).toLowerCase() + expiry.slice(1));
+    const exp = this.expiresAt();
+    if (Number.isFinite(exp) && exp > 0) {
+      const verb = exp > this.nowSeconds() ? 'expires' : 'expired';
+      parts.push(`${verb} ${formatShortDate(exp)}`);
     }
     return parts.join(' · ');
   }

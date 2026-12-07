@@ -29,12 +29,13 @@ import {
   formatShortDate,
 } from '../models/sync.models';
 import { AuthService } from '../services/auth.service';
-import { ClipStoreService, LoadedImageFile } from '../services/clip-store.service';
+import { ClipStoreService, LoadedImageFile, SavedFormError } from '../services/clip-store.service';
 import { ClipboardService } from '../services/clipboard.service';
 import { ApiError } from '../services/sync-api.service';
 
 const inboxIdPrefixChars = 8;
 const SHARE_TOAST_MS = 4000;
+const SHARE_COPY_FAILED = 'Could not copy the link';
 const NARROW_VIEWPORT_PX = 768;
 const MS_PER_DAY = 86_400_000;
 
@@ -242,7 +243,7 @@ interface SavedClipNotice {
                   {{ copiedClipId() === clip.id ? 'Copied' : 'Copy' }}
                 </button>
                 @if (clip.type === 'text') {
-                  <button type="button" class="btn" [disabled]="savedClipIds().has(clip.id) || savingClipId() === clip.id" (click)="saveSelected()">
+                  <button type="button" class="btn" [disabled]="savedClipIds().has(clip.id)" (click)="saveSelected()">
                     {{ savedClipIds().has(clip.id) ? 'Saved' : 'Save' }}
                   </button>
                 }
@@ -338,7 +339,7 @@ interface SavedClipNotice {
                 {{ copiedClipId() === clip.id ? 'Copied' : 'Copy' }}
               </button>
               @if (clip.type === 'text') {
-                <button type="button" class="btn" [disabled]="savedClipIds().has(clip.id) || savingClipId() === clip.id" (click)="saveSelected()">
+                <button type="button" class="btn" [disabled]="savedClipIds().has(clip.id)" (click)="saveSelected()">
                   {{ savedClipIds().has(clip.id) ? 'Saved' : 'Save' }}
                 </button>
               }
@@ -388,6 +389,55 @@ interface SavedClipNotice {
             <div class="sheet-actions">
               <button type="button" class="btn" autofocus (click)="closeShareModal()">Done</button>
             </div>
+          </section>
+        </dialog>
+      }
+
+      @if (saveClipTarget()) {
+        <dialog
+          class="scrim"
+          yankDialog="save-clip-title"
+          (click)="!saveClipBusy() && closeSaveClip()"
+          (cancel)="onDialogCancel($event, saveClipBusy(), 'save-clip')">
+          <section class="sheet" (click)="$event.stopPropagation()">
+            <h2 id="save-clip-title">Save clip</h2>
+            <form (submit)="submitSaveClip($event)">
+              <div class="field-group">
+                <label class="field-label" for="save-clip-name">Name</label>
+                <input
+                  id="save-clip-name"
+                  autofocus
+                  type="text"
+                  class="text-input"
+                  [disabled]="saveClipBusy()"
+                  autocomplete="off"
+                  [value]="saveClipName()"
+                  (input)="onSaveClipNameInput($event)" />
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="save-clip-keyword">Keyword</label>
+                <input
+                  id="save-clip-keyword"
+                  type="text"
+                  class="text-input"
+                  [disabled]="saveClipBusy()"
+                  autocomplete="off"
+                  autocapitalize="off"
+                  spellcheck="false"
+                  placeholder=";addr"
+                  [value]="saveClipKeyword()"
+                  (input)="onSaveClipKeywordInput($event)" />
+              </div>
+              @if (saveClipError()) {
+                <p class="error-text sheet-error" role="alert">{{ saveClipError() }}</p>
+              }
+              <div class="sheet-actions">
+                <button type="button" class="btn" [disabled]="saveClipBusy()" (click)="closeSaveClip()">Cancel</button>
+                <button type="submit" class="btn primary" [disabled]="saveClipBusy()">
+                  {{ saveClipBusy() ? 'Saving…' : 'Save' }}
+                </button>
+              </div>
+            </form>
           </section>
         </dialog>
       }
@@ -445,7 +495,6 @@ export class HistoryComponent implements OnInit, OnDestroy {
   readonly mobilePreviewOpen = signal(false);
   readonly copiedClipId = signal<string | null>(null);
   readonly copyError = signal<string | null>(null);
-  readonly savingClipId = signal<string | null>(null);
   readonly savedClipIds = signal<ReadonlySet<string>>(new Set());
   readonly fileError = signal<FileErrorState | null>(null);
   readonly discardingInboxId = signal<string | null>(null);
@@ -462,6 +511,12 @@ export class HistoryComponent implements OnInit, OnDestroy {
   readonly createdShareUrl = signal<string | null>(null);
   readonly shareCopied = signal(false);
   readonly shareCopyError = signal<string | null>(null);
+
+  readonly saveClipTarget = signal<ClipEntry | null>(null);
+  readonly saveClipName = signal('');
+  readonly saveClipKeyword = signal('');
+  readonly saveClipBusy = signal(false);
+  readonly saveClipError = signal<string | null>(null);
 
   readonly newClipModalOpen = signal(false);
   readonly newClipText = signal('');
@@ -627,7 +682,7 @@ export class HistoryComponent implements OnInit, OnDestroy {
 
   @HostListener('document:keydown', ['$event'])
   onKeydown(event: KeyboardEvent): void {
-    if (this.shareModalOpen() || this.newClipModalOpen()) {
+    if (this.shareModalOpen() || this.newClipModalOpen() || this.saveClipTarget() !== null) {
       return;
     }
     if (event.defaultPrevented) {
@@ -674,7 +729,7 @@ export class HistoryComponent implements OnInit, OnDestroy {
 
   @HostListener('document:paste', ['$event'])
   onPaste(event: ClipboardEvent): void {
-    if (this.shareModalOpen() || this.newClipModalOpen()) {
+    if (this.shareModalOpen() || this.newClipModalOpen() || this.saveClipTarget() !== null) {
       return;
     }
     const target = event.target as HTMLElement | null;
@@ -858,13 +913,15 @@ export class HistoryComponent implements OnInit, OnDestroy {
     return `Could not save inbox item ${id.slice(0, inboxIdPrefixChars)}`;
   }
 
-  onDialogCancel(event: Event, busy: boolean, which: 'share' | 'new-clip'): void {
+  onDialogCancel(event: Event, busy: boolean, which: 'share' | 'new-clip' | 'save-clip'): void {
     event.preventDefault();
     if (busy) {
       return;
     }
     if (which === 'share') {
       this.closeShareModal();
+    } else if (which === 'save-clip') {
+      this.closeSaveClip();
     } else {
       this.closeNewClipModal();
     }
@@ -942,22 +999,59 @@ export class HistoryComponent implements OnInit, OnDestroy {
     }
   }
 
-  async saveSelected(): Promise<void> {
+  /** Opens the form that names the clip and gives it an optional keyword. */
+  saveSelected(): void {
     const clip = this.selectedClip();
-    if (!clip || clip.type !== 'text' || this.savingClipId() !== null) {
+    if (!clip || clip.type !== 'text' || this.saveClipTarget() !== null) {
       return;
     }
     this.copyError.set(null);
-    this.savingClipId.set(clip.id);
+    this.saveClipName.set(clip.title);
+    this.saveClipKeyword.set('');
+    this.saveClipError.set(null);
+    this.saveClipTarget.set(clip);
+  }
+
+  closeSaveClip(): void {
+    if (this.saveClipBusy()) {
+      return;
+    }
+    this.saveClipTarget.set(null);
+    this.saveClipError.set(null);
+  }
+
+  onSaveClipNameInput(event: Event): void {
+    this.saveClipName.set((event.target as HTMLInputElement).value);
+    this.saveClipError.set(null);
+  }
+
+  onSaveClipKeywordInput(event: Event): void {
+    this.saveClipKeyword.set((event.target as HTMLInputElement).value);
+    this.saveClipError.set(null);
+  }
+
+  async submitSaveClip(event: Event): Promise<void> {
+    event.preventDefault();
+    const clip = this.saveClipTarget();
+    if (!clip || this.saveClipBusy()) {
+      return;
+    }
+    this.saveClipBusy.set(true);
+    this.saveClipError.set(null);
     try {
-      await this.store.saveClipText(clip);
+      await this.store.saveClipText(clip, this.saveClipName(), this.saveClipKeyword());
       this.savedClipIds.update((ids) => new Set(ids).add(clip.id));
       this.announcement.set('Saved');
+      this.saveClipTarget.set(null);
     } catch (err) {
-      console.warn('Could not save the clip.', err);
-      this.copyError.set('Could not save this clip. Try again.');
+      if (err instanceof SavedFormError) {
+        this.saveClipError.set(err.message);
+      } else {
+        console.warn('Could not save the clip.', err);
+        this.saveClipError.set('Could not save this clip. Try again.');
+      }
     } finally {
-      this.savingClipId.set(null);
+      this.saveClipBusy.set(false);
     }
   }
 
@@ -991,7 +1085,7 @@ export class HistoryComponent implements OnInit, OnDestroy {
       } else {
         this.shareExpiresAt.set(link.expiresAt);
         this.createdShareUrl.set(link.url);
-        this.shareCopyError.set(copied.message);
+        this.shareCopyError.set(SHARE_COPY_FAILED);
         this.shareModalOpen.set(true);
       }
     } catch (err) {
@@ -1034,7 +1128,7 @@ export class HistoryComponent implements OnInit, OnDestroy {
       this.announcement.set('Copied');
     } else {
       this.shareCopied.set(false);
-      this.shareCopyError.set(result.message);
+      this.shareCopyError.set(SHARE_COPY_FAILED);
     }
   }
 
