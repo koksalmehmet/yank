@@ -241,7 +241,7 @@ struct LauncherItem: Identifiable {
         if let sharedLibraryName { return sharedLibraryName }
         return switch kind {
         case "Clip": "Recent"
-        case "Snippet", "Quicklink", "Bookmark": "Saved"
+        case "Saved", "Bookmark": "Saved"
         case "Application", "File": "Apps and files"
         default: "Commands"
         }
@@ -283,11 +283,6 @@ struct LauncherItem: Identifiable {
         if case let .replyDraft(.ready(text, _)) = content,
            text.contains(where: \.isNewline) || text.count > Self.singleLineTranslationLength { return text }
         return nil
-    }
-
-    var isTranslationReady: Bool {
-        if case .translationResult(.ready) = content { return true }
-        return false
     }
 
     var isRewrittenPreview: Bool {
@@ -1950,7 +1945,7 @@ final class LauncherModel {
         guard !draftSaveFailed else { return }
         deletion = nil
         self.draft = nil
-        let provider = SavedItem.kind(of: draft.content) == .link
+        let provider = updated.savedItems.first { $0.id == savedID }?.kind == .link
             ? LauncherLibrary.quicklinkProvider : LauncherLibrary.snippetProvider
         refresh(resetSelection: false, selecting: .init(provider: provider, name: savedID.uuidString))
     }

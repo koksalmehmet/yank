@@ -12,31 +12,14 @@ struct MenuBarIconStyleTests {
     @Test func savedStyleDefaultsToColor() {
         #expect(MenuBarIconStyle.initialStyle(storedRawValue: nil) == .color)
         #expect(MenuBarIconStyle.initialStyle(storedRawValue: "bogus") == .color)
-        #expect(MenuBarIconStyle.initialStyle(storedRawValue: "plain") == .plain)
+        #expect(MenuBarIconStyle.initialStyle(storedRawValue: "plain") == .color)
     }
 
     @Test func savedValuesStayStable() {
         #expect(MenuBarIconStyle.color.rawValue == "color")
-        #expect(MenuBarIconStyle.plain.rawValue == "plain")
     }
 
-    @Test func plainIconWithoutMarksIsASystemTemplate() {
-        let image = HubController.glyph(for: state(.plain))
-
-        #expect(image.isTemplate)
-        #expect(image.accessibilityDescription == "Yank")
-    }
-
-    @Test func attentionKeepsThePlainGlyphAsASystemTemplate() {
-        let synced = HubController.glyph(for: state(.plain, syncProblem: true))
-        let update = HubController.glyph(for: state(.plain, updateText: "Update available"))
-
-        #expect(synced.isTemplate)
-        #expect(update.isTemplate)
-        #expect(synced.accessibilityDescription == "Yank, sync problem")
-    }
-
-    @Test func pausedIconUsesTheOutlineTemplateInBothStyles() {
+    @Test func pausedIconUsesTheOutlineTemplate() {
         for style in MenuBarIconStyle.allCases {
             let image = HubController.glyph(for: state(style, paused: true))
             #expect(image.isTemplate)
@@ -48,7 +31,7 @@ struct MenuBarIconStyleTests {
         #expect(!HubController.glyph(for: state(.color)).isTemplate)
     }
 
-    @Test func bothStylesDrawAVisibleIcon() throws {
+    @Test func theIconDrawsVisibly() throws {
         for style in MenuBarIconStyle.allCases {
             let image = HubController.glyph(for: state(style))
             let rep = try #require(NSBitmapImageRep(
