@@ -301,11 +301,6 @@ struct SyncRecoveryKeySheet: View {
                     SyncCodeText(label: "Recovery key", code: key, groupsPerLine: Self.groupsPerLine, pointSize: 22, lineHeight: 32)
                         .padding(Space.sm)
                         .background(.background, in: RoundedRectangle(cornerRadius: Radius.sm))
-                    if afterKeyChange {
-                        Text(SyncCopy.keyChangeLibraries)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
                     HStack(alignment: .top, spacing: Space.sm) {
                         Button(copiedAt == nil ? "Copy" : "Copied", action: copy)
                             .onKeyPress(.return, phases: .all) { _ in .handled }
@@ -373,6 +368,9 @@ struct SyncChangeAccountKeySheet: View {
             Text("Every other device stops syncing until you pair it again. You’ll get a new recovery key.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            Text(SyncCopy.keyChangeLibraries)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
                 Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
@@ -390,7 +388,7 @@ extension SyncServerDevice {
 
 struct SyncRemoveDeviceSheet: View {
     let name: String
-    /// Devices on an old version, which cannot get the new key and must pair again afterwards.
+    /// Devices that cannot get the new key and need to pair again afterwards.
     let pairAgain: [String]
     let busy: Bool
     let cancel: () -> Void
@@ -402,7 +400,7 @@ struct SyncRemoveDeviceSheet: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if !pairAgain.isEmpty {
-                Text("\(ListFormatter.localizedString(byJoining: pairAgain)) \(pairAgain.count == 1 ? "is" : "are") on an old version and must pair again.")
+                Text("\(ListFormatter.localizedString(byJoining: pairAgain)) will need to pair again.")
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack {
