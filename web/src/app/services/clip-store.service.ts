@@ -46,6 +46,7 @@ import { ActiveSession, AuthService } from './auth.service';
 import { KeyRotationService } from './key-rotation.service';
 import { NoticesService } from './notices.service';
 import { CollectionSink, SinkRecord } from './record-writer.service';
+import { BROWSER_PAGE_TEXT_ATTACHMENT, BROWSER_SAVE_TOKEN_NAME } from '../models/saved.models';
 import { SavedFormError, SavedRecordsService } from './saved-records.service';
 import { ServerConfigService } from './server-config.service';
 import { SettingsSyncService } from './settings-sync.service';
@@ -146,8 +147,9 @@ export class ClipStoreService {
   private readonly keyRotation = inject(KeyRotationService);
   private readonly serverConfig = inject(ServerConfigService);
   /** Stores for the collections beside clips, snippets and quicklinks, by collection name. */
+  private readonly savedRecords = inject(SavedRecordsService);
   private readonly sinks: ReadonlyMap<string, CollectionSink> = new Map(
-    [inject(SavedRecordsService), inject(NoticesService), inject(SettingsSyncService)].map((sink) => [sink.collection, sink])
+    [this.savedRecords, inject(NoticesService), inject(SettingsSyncService)].map((sink) => [sink.collection, sink])
   );
 
   private readonly clipsMap = signal<Map<string, ClipEntry>>(new Map());
@@ -1516,6 +1518,9 @@ export class ClipStoreService {
     }
     const attribution = this.inboxAttribution(item, opened);
     const kind = attribution.kind;
+    if (kind === 'webhook' && attribution.source === BROWSER_SAVE_TOKEN_NAME) {
+      return this.importBrowserSave(item, opened);
+    }
     const label = this.inboxSourceLabel(kind, attribution.source, opened.sender);
     const when = opened.receivedAt * millisPerSecond;
     const plans: PlannedInboxClip[] = [];
@@ -1590,6 +1595,25 @@ export class ClipStoreService {
     if (waitingOnWrite) {
       return 'retry';
     }
+    return 'imported';
+  }
+
+  /** What the browser extension sent goes to Saved, not to the clips: a page with its readable text, or a note. */
+  private async importBrowserSave(item: InboxListItem, opened: OpenedInboxItem): Promise<InboxImportOutcome> {
+    if (opened.text.trim().length === 0) {
+      console.warn('Inbox item has nothing to save.', item.id);
+      return 'unreadable';
+    }
+    let pageText: string | null = null;
+    const attachment = opened.attachments.find((entry) => entry.name === BROWSER_PAGE_TEXT_ATTACHMENT);
+    if (attachment) {
+      try {
+        pageText = this.utf8Text(base64UrlDecode(attachment.data));
+      } catch (err) {
+        console.warn('Could not read the page text of an inbox item.', item.id, err);
+      }
+    }
+    await this.savedRecords.importFromBrowser(item.id, opened.text, opened.title, pageText);
     return 'imported';
   }
 

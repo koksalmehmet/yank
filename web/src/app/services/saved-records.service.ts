@@ -115,9 +115,9 @@ export class SavedRecordsService implements CollectionSink {
     return this.entries().get(id) ?? null;
   }
 
-  async createNote(text: string, group: string | null): Promise<SavedNote> {
+  async createNote(text: string, group: string | null, idHex?: string): Promise<SavedNote> {
     const body = this.checkNoteText(text);
-    const entry = await this.create('note', noteNameFromText(body), group, { text: body, renamed: false }, {}, {});
+    const entry = await this.create('note', noteNameFromText(body), group, { text: body, renamed: false }, {}, {}, idHex);
     return entry as SavedNote;
   }
 
@@ -166,7 +166,7 @@ export class SavedRecordsService implements CollectionSink {
    * Saves a page. An address that already has a live page updates that record instead of adding another.
    * `text` is the readable text, or null when only the address is kept.
    */
-  async savePage(address: string, title: string, text: string | null, group: string | null): Promise<SavedPage> {
+  async savePage(address: string, title: string, text: string | null, group: string | null, idHex?: string): Promise<SavedPage> {
     if (!isWebAddress(address) || address.length > PAGE_ADDRESS_MAX_CHARS) {
       throw new SavedFormError('Enter an address that starts with http:// or https://.');
     }
@@ -201,7 +201,8 @@ export class SavedRecordsService implements CollectionSink {
         group,
         { address, title: pageTitle, readIndex: 0, hasText: textFile !== null },
         {},
-        files
+        files,
+        idHex
       )) as SavedPage;
       if (keptText !== null) {
         this.pageTexts.set(created.id, keptText);
@@ -212,6 +213,23 @@ export class SavedRecordsService implements CollectionSink {
         await this.deleteFiles([textFile.descriptor]);
       }
       throw err;
+    }
+  }
+
+  /**
+   * Saves what the browser extension sent. An address becomes a page, with the readable text when the extension sent
+   * it, and any other text becomes a note. The record's id is the inbox item's id, so two devices importing the same
+   * item write one record. A page already saved under the same address, and a note with the same text, are kept as they are.
+   */
+  async importFromBrowser(itemIdHex: string, text: string, title: string | undefined, pageText: string | null): Promise<void> {
+    if (this.find(itemIdHex)) {
+      return;
+    }
+    const body = text.trim();
+    if (isWebAddress(body)) {
+      await this.savePage(body, title ?? '', pageText, null, itemIdHex);
+    } else if (!this.items().some((item) => item.kind === 'note' && item.text === text)) {
+      await this.createNote(text, null, itemIdHex);
     }
   }
 
@@ -427,13 +445,14 @@ export class SavedRecordsService implements CollectionSink {
     group: string | null,
     fields: Readonly<Record<string, unknown>>,
     attributes: Readonly<Record<string, unknown>>,
-    files: Record<string, FileDescriptor>
+    files: Record<string, FileDescriptor>,
+    chosenId?: string
   ): Promise<SavedRecordEntry> {
     const active = this.auth.session();
     if (!active) {
       throw new Error('Not signed in');
     }
-    const idHex = hexEncode(randomBytes(16));
+    const idHex = chosenId ?? hexEncode(randomBytes(16));
     const wire = newSavedWire(
       { kind, name, group, fields, attributes, deviceName: active.sessionName, deviceOrigin: active.sessionName },
       Date.now()

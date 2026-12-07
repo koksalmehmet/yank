@@ -4,6 +4,11 @@
 import type { FileDescriptor } from '../crypto/protocol';
 import type { RecordEnvelope } from './sync.models';
 
+/** The webhook token the "Save from the browser" switch makes. Items sent with it are saved, not imported as clips. */
+export const BROWSER_SAVE_TOKEN_NAME = 'Save from the browser';
+/** The attachment of such an item that carries a page's readable text. */
+export const BROWSER_PAGE_TEXT_ATTACHMENT = 'page.txt';
+
 export const SAVED_COLLECTION = 'saved';
 export const NOTICES_COLLECTION = 'notices';
 export const SETTINGS_COLLECTION = 'settings';
@@ -141,6 +146,10 @@ function intField(wire: Record<string, unknown>, key: string): number | null {
   return typeof value === 'number' && Number.isInteger(value) ? value : null;
 }
 
+function parseStrings(value: unknown): readonly string[] {
+  return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : [];
+}
+
 export function parseTodos(value: unknown): readonly SavedTodo[] {
   if (!Array.isArray(value)) {
     return [];
@@ -239,9 +248,7 @@ export function parseSavedRecord(id: string, position: number, envelope: RecordE
         endedAt: intField(wire, 'endedAt'),
         speakers: parseSpeakers(fieldValue(wire, 'speakers')),
         summary: stringField(wire, 'summary') ?? '',
-        decisions: Array.isArray(fieldValue(wire, 'decisions'))
-          ? (fieldValue(wire, 'decisions') as unknown[]).filter((entry): entry is string => typeof entry === 'string')
-          : [],
+        decisions: parseStrings(fieldValue(wire, 'decisions')),
         todos: parseTodos(fieldValue(wire, 'todos')),
         hasTranscript: boolField(wire, 'hasTranscript') === true && common.files[MEETING_TRANSCRIPT_FILE] !== undefined,
       };
@@ -363,14 +370,20 @@ export function truncateUtf8(text: string, maxBytes: number): string {
   return result;
 }
 
+export interface Sentence {
+  readonly text: string;
+  /** True when a blank line follows, so a reader starts a new paragraph. */
+  readonly endsParagraph: boolean;
+}
+
 /** Splits text into the sentences `readIndex` counts. */
-export function splitSentences(text: string): readonly string[] {
+export function splitSentences(text: string): readonly Sentence[] {
   const segmenter = new Intl.Segmenter('en', { granularity: 'sentence' });
-  const sentences: string[] = [];
+  const sentences: Sentence[] = [];
   for (const part of segmenter.segment(text)) {
     const trimmed = part.segment.trim();
     if (trimmed.length > 0) {
-      sentences.push(trimmed);
+      sentences.push({ text: trimmed, endsParagraph: /\n\s*\n/.test(part.segment) });
     }
   }
   return sentences;
