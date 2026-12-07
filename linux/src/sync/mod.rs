@@ -7,6 +7,7 @@ pub mod fields;
 pub mod key_chain;
 pub mod links;
 pub mod models;
+pub mod notices;
 pub mod pairing;
 pub mod reseal;
 pub mod rotation;
@@ -14,9 +15,10 @@ pub mod secret_store;
 
 use crate::config::RetentionDays;
 use crate::storage::{
-    ClipItem, ClipKind, SavedKind, SnippetItem, Storage, SyncRetryRecord,
+    ClipItem, ClipKind, DirtyNotice, SavedKind, SnippetItem, Storage, SyncRetryRecord,
     snippet_differs_from_remote,
 };
+use crate::sync::notices::NoticeEntry;
 use crate::sync::client::{SyncApiError, SyncClient};
 use crate::sync::crypto::{
     AccountKeys, CryptoError, FIXED_RECORD_ID, FIXED_RECORD_ID_HEX, FileDescriptor, ID_SIZE,
@@ -52,6 +54,7 @@ const PUBLISHED_HISTORY_LIMIT: i64 = 1000;
 const KNOWN_HISTORY_LIMITS: [i64; 3] = [100, 500, 1000];
 const MINUTES_PER_DAY: i64 = 24 * 60;
 const SETTINGS_COLLECTION: &str = "settings";
+const NOTICES_COLLECTION: &str = "notices";
 const SETTINGS_KNOWN_KEYS: [&str; 4] = ["historyLimit", "retentionMinutes", "retentionDays", "updatedAt"];
 const DEVICE_NAME_MAX_BYTES: usize = 64;
 const SECONDS_PER_DAY: i64 = 24 * 60 * 60;
@@ -189,6 +192,8 @@ pub struct SyncPullOutcome {
     pub retention: Option<RemoteRetention>,
     pub snippets: Vec<SnippetItem>,
     pub devices: Vec<SyncedDevice>,
+    /// Notices from the server with the position of each record.
+    pub notices: Vec<(NoticeEntry, u64)>,
     pub failed_retries: Vec<SyncRetryRecord>,
     pub inbox_arrivals: usize,
     pub inbox_needs_device: usize,
@@ -1633,6 +1638,7 @@ impl SyncSession {
         let mut clips = Vec::new();
         let mut snippets = Vec::new();
         let mut devices = Vec::new();
+        let mut notices = Vec::new();
         let mut failed_retries = Vec::new();
         let mut retention: Option<RemoteRetention> = None;
 
@@ -1677,6 +1683,11 @@ impl SyncSession {
                         });
                     }
                 },
+                NOTICES_COLLECTION => match self.decode_notice_record(rec) {
+                    Ok(entry) => notices.push((entry, rec.position)),
+                    // A notice is short-lived and never changes, so one that cannot be read is skipped.
+                    Err(reason) => eprintln!("yank: notice {} skipped: {reason}", rec.id),
+                },
                 _ => {}
             }
         }
@@ -1686,6 +1697,7 @@ impl SyncSession {
             retention,
             snippets,
             devices,
+            notices,
             failed_retries,
             inbox_arrivals,
             inbox_needs_device,
@@ -1994,6 +2006,92 @@ impl SyncSession {
             account_scope: Some(self.account_scope()),
         };
         DecodeResult::Ready(item)
+    }
+
+    /// Opens a record and returns its envelope. For the collections whose items are plain JSON.
+    fn open_envelope(&self, rec: &RemoteRecord) -> Result<RecordEnvelope, String> {
+        let id_bytes = decode_hex_id(&rec.id).map_err(|err| format!("invalid record id: {err}"))?;
+        let salt = decode_fixed_b64::<KEY_SIZE>(&rec.salt).map_err(|err| format!("invalid record salt: {err}"))?;
+        let ciphertext = URL_SAFE_NO_PAD
+            .decode(&rec.ciphertext)
+            .map_err(|err| format!("invalid ciphertext encoding: {err}"))?;
+        let plain = open_record_for_account(&salt, &ciphertext, &self.keys, &rec.collection, &id_bytes)
+            .map_err(|err| format!("decrypt failed: {err}"))?;
+        let envelope = serde_json::from_slice::<RecordEnvelope>(&plain)
+            .map_err(|err| format!("invalid envelope JSON: {err}"))?;
+        if envelope.v != PROTOCOL_VERSION {
+            return Err("unknown record version".to_string());
+        }
+        Ok(envelope)
+    }
+
+    fn decode_notice_record(&self, rec: &RemoteRecord) -> Result<NoticeEntry, String> {
+        let envelope = self.open_envelope(rec)?;
+        NoticeEntry::from_item(&rec.id, &envelope.item)
+    }
+
+    /// Writes a notice. A notice never changes, so a record that is already on the server is left as it is,
+    /// except that a deletion replaces the live copy.
+    pub async fn upload_notice(&self, dirty: &DirtyNotice, db_path: &Path) -> Result<u64, SyncError> {
+        let id_bytes = decode_hex_id(dirty.entry.id())?;
+        let scope = self.account_scope();
+        let envelope = RecordEnvelope {
+            v: PROTOCOL_VERSION,
+            files: BTreeMap::new(),
+            item: dirty.entry.to_item(),
+        };
+        let json = serde_json::to_vec(&envelope).map_err(|err| SyncError::Serialization(err.to_string()))?;
+        let sealed = seal_record(
+            &json,
+            &self.keys.account_id,
+            &self.keys.data_key,
+            NOTICES_COLLECTION,
+            &id_bytes,
+        )?;
+        if (sealed.ciphertext.len() as u64) > self.server_info.max_record_bytes {
+            return Err(SyncError::RecordTooLarge);
+        }
+        match self
+            .client
+            .put_record(
+                &self.keys,
+                NOTICES_COLLECTION,
+                dirty.entry.id(),
+                &sealed.write_salt,
+                sealed.ciphertext,
+                dirty.remote_position,
+            )
+            .await
+        {
+            Ok(position) => {
+                match Storage::open(db_path) {
+                    Ok(store) => {
+                        if let Err(err) = store.mark_notice_synced(&dirty.entry, position, &scope) {
+                            eprintln!("yank: could not mark a notice as sent: {err}");
+                        }
+                    }
+                    Err(err) => eprintln!("yank: could not open the database to mark a notice as sent: {err}"),
+                }
+                Ok(position)
+            }
+            Err(SyncApiError::Status {
+                status: 412,
+                conflict_record: Some(current),
+                ..
+            }) => {
+                // The server holds a copy already. Merging it here marks the notice for another write only when
+                // ours (a deletion) wins over what the server holds.
+                let remote = self
+                    .decode_notice_record(&current)
+                    .map_err(SyncError::Serialization)?;
+                let mut store = Storage::open(db_path).map_err(|err| SyncError::Serialization(err.to_string()))?;
+                store
+                    .apply_pull_batch(&scope, &[], &[], &[], &[(remote, current.position)], &[], &[], None)
+                    .map_err(|err| SyncError::Serialization(err.to_string()))?;
+                Ok(current.position)
+            }
+            Err(err) => Err(SyncError::Api(err)),
+        }
     }
 
     fn decode_snippet_record(&self, rec: &RemoteRecord) -> DecodeResult<SnippetItem> {

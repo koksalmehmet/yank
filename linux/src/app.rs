@@ -2242,6 +2242,7 @@ async fn run_sync_worker(
                             &outcome.clips,
                             &outcome.snippets,
                             &devices,
+                            &outcome.notices,
                             &outcome.failed_retries,
                             &[],
                             Some(outcome.next_bookmark),
@@ -2319,6 +2320,7 @@ async fn run_sync_worker(
                         &r_clips,
                         &r_snips,
                         &dev_rows,
+                        &[],
                         &still_failed,
                         &resolved,
                         None,
@@ -2405,6 +2407,37 @@ async fn run_sync_worker(
                     upload_errors += 1;
                     out_of_space |= err.is_out_of_space();
                     eprintln!("yank: snippet upload deferred for {}: {err}", snippet.id);
+                    match report_pass_end(&tx, my_gen, &err) {
+                        PassAction::Return => return,
+                        PassAction::Pause => {
+                            halt = true;
+                            break;
+                        }
+                        PassAction::Continue => {}
+                    }
+                }
+            }
+        }
+
+        if !halt {
+            let now_ms = crate::storage::now_millis();
+            if let Err(err) = Storage::open(&db_path).and_then(|store| store.delete_expired_notices(now_ms)) {
+                eprintln!("yank: could not delete expired notices: {err}");
+            }
+            let dirty_notices = Storage::open(&db_path)
+                .and_then(|store| store.list_dirty_notices())
+                .unwrap_or_else(|err| {
+                    eprintln!("yank: could not list notices to send: {err}");
+                    Vec::new()
+                });
+            for dirty in dirty_notices {
+                if active_gen.load(Ordering::SeqCst) != my_gen {
+                    return;
+                }
+                if let Err(err) = session.upload_notice(&dirty, &db_path).await {
+                    upload_errors += 1;
+                    out_of_space |= err.is_out_of_space();
+                    eprintln!("yank: notice upload deferred for {}: {err}", dirty.entry.id());
                     match report_pass_end(&tx, my_gen, &err) {
                         PassAction::Return => return,
                         PassAction::Pause => {
