@@ -10,6 +10,8 @@ import Darwin
 final class AppStatus {
     var hotkeyRegistrationFailed = false
     var serverSync: ServerSyncController?
+    /// The other Apple devices on this Apple Account, as the sync last read them.
+    var appleDevices: [SyncAppleDevice] = []
     var mcpServer: MCPServerController?
     var hasServerSyncAccount: Bool {
         switch serverSync?.accountStatus {
