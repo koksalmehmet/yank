@@ -7,7 +7,7 @@ pub mod models;
 pub mod secret_store;
 
 use crate::storage::{
-    ClipItem, ClipKind, SnippetItem, Storage, SyncRetryRecord,
+    ClipItem, ClipKind, SavedKind, SnippetItem, Storage, SyncRetryRecord,
     snippet_differs_from_remote,
 };
 use crate::sync::client::{SyncApiError, SyncClient};
@@ -1001,49 +1001,39 @@ impl SyncSession {
         let id_bytes = decode_hex_id(&initial_snippet.id)?;
         let scope = self.account_scope();
         let mut working = initial_snippet.clone();
+        let collection = working.kind.collection();
         let mut base_position = working.remote_position;
 
         for _ in 0..CONFLICT_RETRIES {
-            let wire = if working.deleted {
-                SnippetWire {
-                    created_at: working.created_at_ms,
-                    name: SnippetFieldWire {
-                        value: String::new(),
-                        changed_at: working.title_changed_at_ms,
-                    },
-                    keyword: SnippetFieldWire {
-                        value: None,
-                        changed_at: working.keyword_changed_at_ms,
-                    },
-                    text: SnippetFieldWire {
-                        value: String::new(),
-                        changed_at: working.content_changed_at_ms,
-                    },
-                    deleted: SnippetFieldWire {
-                        value: true,
-                        changed_at: working.deleted_changed_at_ms,
-                    },
-                }
-            } else {
-                SnippetWire {
-                    created_at: working.created_at_ms,
-                    name: SnippetFieldWire {
-                        value: working.title.clone(),
-                        changed_at: working.title_changed_at_ms,
-                    },
-                    keyword: SnippetFieldWire {
-                        value: working.keyword.clone().filter(|k| !k.is_empty()),
-                        changed_at: working.keyword_changed_at_ms,
-                    },
-                    text: SnippetFieldWire {
-                        value: working.content.clone(),
-                        changed_at: working.content_changed_at_ms,
-                    },
-                    deleted: SnippetFieldWire {
-                        value: false,
-                        changed_at: working.deleted_changed_at_ms,
-                    },
-                }
+            let live = !working.deleted;
+            let content_field = SnippetFieldWire {
+                value: if live { working.content.clone() } else { String::new() },
+                changed_at: working.content_changed_at_ms,
+            };
+            let (text, address) = match working.kind {
+                SavedKind::Text => (Some(content_field), None),
+                SavedKind::Link => (None, Some(content_field)),
+            };
+            let wire = SnippetWire {
+                created_at: working.created_at_ms,
+                name: SnippetFieldWire {
+                    value: if live { working.title.clone() } else { String::new() },
+                    changed_at: working.title_changed_at_ms,
+                },
+                keyword: Some(SnippetFieldWire {
+                    value: working.keyword.clone().filter(|k| live && !k.is_empty()),
+                    changed_at: working.keyword_changed_at_ms,
+                }),
+                group: Some(SnippetFieldWire {
+                    value: working.group.clone().filter(|g| live && !g.is_empty()),
+                    changed_at: working.group_changed_at_ms,
+                }),
+                text,
+                address,
+                deleted: SnippetFieldWire {
+                    value: !live,
+                    changed_at: working.deleted_changed_at_ms,
+                },
             };
 
             let mut item_val = serde_json::to_value(&wire)
@@ -1065,7 +1055,7 @@ impl SyncSession {
                 &json,
                 &self.keys.account_id,
                 &self.keys.data_key,
-                "snippets",
+                collection,
                 &id_bytes,
             )?;
             if (sealed.ciphertext.len() as u64) > self.server_info.max_record_bytes {
@@ -1076,7 +1066,7 @@ impl SyncSession {
                 .client
                 .put_record(
                     &self.keys,
-                    "snippets",
+                    collection,
                     &working.id,
                     &sealed.write_salt,
                     sealed.ciphertext,
@@ -1473,7 +1463,7 @@ impl SyncSession {
                         });
                     }
                 },
-                "snippets" => match self.decode_snippet_record(rec) {
+                "snippets" | "quicklinks" => match self.decode_snippet_record(rec) {
                     DecodeResult::Ready(snippet) => snippets.push(snippet),
                     DecodeResult::Failed(reason) => {
                         failed_retries.push(SyncRetryRecord {
@@ -1569,7 +1559,7 @@ impl SyncSession {
                         });
                     }
                 },
-                "snippets" => match self.decode_snippet_record(&rec) {
+                "snippets" | "quicklinks" => match self.decode_snippet_record(&rec) {
                     DecodeResult::Ready(snippet) => {
                         snippets.push(snippet);
                         resolved.push((retry.collection.clone(), retry.id.clone()));
@@ -1846,27 +1836,49 @@ impl SyncSession {
         if envelope.v != PROTOCOL_VERSION || !envelope.files.is_empty() {
             return DecodeResult::Failed("invalid snippet envelope".to_string());
         }
+        let Some(kind) = SavedKind::of_collection(&rec.collection) else {
+            return DecodeResult::Failed("not a Saved collection".to_string());
+        };
         let extras = extract_snippet_extras(&envelope.item);
         let wire = match serde_json::from_value::<SnippetWire>(envelope.item) {
             Ok(w) => w,
             Err(err) => return DecodeResult::Failed(format!("invalid snippet JSON: {err}")),
         };
+        let content = match kind {
+            SavedKind::Text => wire.text,
+            SavedKind::Link => wire.address,
+        };
+        let Some(content) = content else {
+            return DecodeResult::Failed("saved item has no content".to_string());
+        };
+        let keyword = wire.keyword.unwrap_or(SnippetFieldWire {
+            value: None,
+            changed_at: 0,
+        });
+        let group = wire.group.unwrap_or(SnippetFieldWire {
+            value: None,
+            changed_at: 0,
+        });
         if wire.deleted.value
             && (!wire.name.value.is_empty()
-                || wire.keyword.value.is_some()
-                || !wire.text.value.is_empty())
+                || keyword.value.is_some()
+                || group.value.is_some()
+                || !content.value.is_empty())
         {
             return DecodeResult::Failed("deleted snippet retained content".to_string());
         }
         DecodeResult::Ready(SnippetItem {
             id: rec.id.clone(),
+            kind,
             created_at_ms: wire.created_at,
             title: wire.name.value,
             title_changed_at_ms: wire.name.changed_at,
-            keyword: wire.keyword.value.filter(|k| !k.is_empty()),
-            keyword_changed_at_ms: wire.keyword.changed_at,
-            content: wire.text.value,
-            content_changed_at_ms: wire.text.changed_at,
+            keyword: keyword.value.filter(|k| !k.is_empty()),
+            keyword_changed_at_ms: keyword.changed_at,
+            group: group.value.filter(|g| !g.is_empty()),
+            group_changed_at_ms: group.changed_at,
+            content: content.value,
+            content_changed_at_ms: content.changed_at,
             deleted: wire.deleted.value,
             deleted_changed_at_ms: wire.deleted.changed_at,
             remote_position: Some(rec.position),
@@ -2294,7 +2306,7 @@ fn extract_clip_extras(
 fn extract_snippet_extras(
     item: &serde_json::Value,
 ) -> Option<serde_json::Map<String, serde_json::Value>> {
-    const KNOWN: &[&str] = &["createdAt", "name", "keyword", "text", "deleted"];
+    const KNOWN: &[&str] = &["createdAt", "name", "keyword", "group", "text", "address", "deleted"];
     let obj = item.as_object()?;
     let mut extras = serde_json::Map::new();
     for (k, v) in obj {

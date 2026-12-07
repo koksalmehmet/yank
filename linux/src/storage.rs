@@ -525,14 +525,64 @@ fn source_extras_bytes(extras: &Option<serde_json::Map<String, serde_json::Value
     }
 }
 
+/// A text item syncs as a snippet record and a link item as a quicklink record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SavedKind {
+    Text,
+    Link,
+}
+
+impl SavedKind {
+    pub fn collection(self) -> &'static str {
+        match self {
+            Self::Text => "snippets",
+            Self::Link => "quicklinks",
+        }
+    }
+
+    pub fn of_collection(collection: &str) -> Option<Self> {
+        match collection {
+            "snippets" => Some(Self::Text),
+            "quicklinks" => Some(Self::Link),
+            _ => None,
+        }
+    }
+
+    fn to_db(self) -> i32 {
+        match self {
+            Self::Text => 0,
+            Self::Link => 1,
+        }
+    }
+
+    fn from_db(value: i32) -> Self {
+        if value == 1 { Self::Link } else { Self::Text }
+    }
+
+    /// A link is one word with a scheme and "://" that forms an address. Anything else is text.
+    pub fn of_content(content: &str) -> Self {
+        let trimmed = content.trim();
+        let is_address = trimmed.split_once("://").is_some_and(|(scheme, rest)| {
+            !scheme.is_empty()
+                && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+                && !rest.is_empty()
+                && !trimmed.chars().any(char::is_whitespace)
+        });
+        if is_address { Self::Link } else { Self::Text }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SnippetItem {
     pub id: String,
+    pub kind: SavedKind,
     pub created_at_ms: i64,
     pub title: String,
     pub title_changed_at_ms: i64,
     pub keyword: Option<String>,
     pub keyword_changed_at_ms: i64,
+    pub group: Option<String>,
+    pub group_changed_at_ms: i64,
     pub content: String,
     pub content_changed_at_ms: i64,
     pub deleted: bool,
@@ -549,13 +599,18 @@ impl SnippetItem {
         let clean_kw = keyword
             .map(|k| k.trim().trim_start_matches(';').to_string())
             .filter(|k| !k.is_empty());
+        let kind = SavedKind::of_content(&content);
+        let content = if kind == SavedKind::Link { content.trim().to_string() } else { content };
         Self {
             id: hex::encode(random_bytes::<ID_SIZE>()),
+            kind,
             created_at_ms: now,
             title,
             title_changed_at_ms: now,
             keyword: clean_kw,
             keyword_changed_at_ms: now,
+            group: None,
+            group_changed_at_ms: now,
             content,
             content_changed_at_ms: now,
             deleted: false,
@@ -571,8 +626,16 @@ impl SnippetItem {
         self.created_at_ms
             .max(self.title_changed_at_ms)
             .max(self.keyword_changed_at_ms)
+            .max(self.group_changed_at_ms)
             .max(self.content_changed_at_ms)
             .max(self.deleted_changed_at_ms)
+    }
+
+    /// A link always opens. Text items written before links existed that hold a web address with a blank open too.
+    pub fn opens_address(&self) -> bool {
+        self.kind == SavedKind::Link
+            || (self.content.contains("{query}")
+                && (self.content.starts_with("https://") || self.content.starts_with("http://")))
     }
 
     pub fn merge_with(&self, remote: &Self) -> Self {
@@ -588,6 +651,7 @@ impl SnippetItem {
             self.clone()
         };
         merged.created_at_ms = self.created_at_ms.min(remote.created_at_ms);
+        merged.kind = remote.kind;
 
         if self.deleted == remote.deleted
             && self.deleted_changed_at_ms == remote.deleted_changed_at_ms
@@ -619,6 +683,19 @@ impl SnippetItem {
             } else {
                 merged.keyword = self.keyword.clone();
                 merged.keyword_changed_at_ms = self.keyword_changed_at_ms;
+            }
+
+            let group_less = match (&self.group, &remote.group) {
+                (None, Some(_)) => true,
+                (Some(a), Some(b)) => a.as_bytes() < b.as_bytes(),
+                _ => false,
+            };
+            if field_remote_wins(self.group_changed_at_ms, remote.group_changed_at_ms, group_less) {
+                merged.group = remote.group.clone();
+                merged.group_changed_at_ms = remote.group_changed_at_ms;
+            } else {
+                merged.group = self.group.clone();
+                merged.group_changed_at_ms = self.group_changed_at_ms;
             }
 
             if field_remote_wins(
@@ -765,6 +842,9 @@ impl Storage {
                 title_changed_at_ms INTEGER NOT NULL DEFAULT 0,
                 keyword TEXT,
                 keyword_changed_at_ms INTEGER NOT NULL DEFAULT 0,
+                group_name TEXT,
+                group_changed_at_ms INTEGER NOT NULL DEFAULT 0,
+                kind INTEGER NOT NULL DEFAULT 0,
                 content TEXT NOT NULL,
                 content_changed_at_ms INTEGER NOT NULL DEFAULT 0,
                 updated_at_ms INTEGER NOT NULL DEFAULT 0,
@@ -1292,7 +1372,7 @@ impl Storage {
             "SELECT {SNIPPET_COLUMNS}
              FROM snippets
              WHERE deleted = 0
-             ORDER BY MAX(created_at_ms, title_changed_at_ms, keyword_changed_at_ms, content_changed_at_ms) DESC"
+             ORDER BY MAX(created_at_ms, title_changed_at_ms, keyword_changed_at_ms, group_changed_at_ms, content_changed_at_ms) DESC"
         ))?;
         let rows = stmt.query_map([], row_to_snippet)?;
         let mut out = Vec::new();
@@ -1329,7 +1409,7 @@ impl Storage {
              SET remote_position = ?2,
                  account_scope = ?3,
                  needs_sync = CASE
-                     WHEN MAX(created_at_ms, title_changed_at_ms, keyword_changed_at_ms, content_changed_at_ms, deleted_changed_at_ms) = ?4
+                     WHEN MAX(created_at_ms, title_changed_at_ms, keyword_changed_at_ms, group_changed_at_ms, content_changed_at_ms, deleted_changed_at_ms) = ?4
                      THEN 0
                      ELSE needs_sync
                  END
@@ -1644,9 +1724,116 @@ impl Storage {
             )?;
         }
 
+        migrate_pinned_clips_exec(&tx)?;
         tx.commit()?;
         Ok((updated_count, deleted_count))
     }
+
+    /// Moves pinned and bookmarked text clips into Saved. Returns how many moved.
+    pub fn migrate_pinned_clips(&self) -> Result<usize, rusqlite::Error> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let moved = migrate_pinned_clips_exec(&tx)?;
+        tx.commit()?;
+        Ok(moved)
+    }
+}
+
+/// The longest text that becomes a Saved item. Longer clips stay protected clips.
+const MAX_MIGRATED_BYTES: usize = 64 * 1024;
+/// The longest name taken from a clip's first line.
+const MAX_MIGRATED_NAME_CHARS: usize = 60;
+
+/// A protected text clip becomes a Saved text item with the clip's own id, so a device that migrates
+/// later reaches the same record. Images and long text stay protected.
+fn migrate_pinned_clips_exec(conn: &Connection) -> Result<usize, rusqlite::Error> {
+    let ids: Vec<String> = {
+        let mut stmt = conn.prepare(
+            "SELECT id FROM clips WHERE deleted_at_ms IS NULL AND (pinned = 1 OR bookmarked = 1)",
+        )?;
+        stmt.query_map([], |row| row.get(0))?
+            .collect::<Result<Vec<String>, rusqlite::Error>>()?
+    };
+    let now = now_millis();
+    let mut moved = 0usize;
+    for id in ids {
+        let Some(clip) = get_clip_conn(conn, &id)? else {
+            continue;
+        };
+        let Some(text) = clip
+            .text_content
+            .as_deref()
+            .filter(|t| clip.kind != ClipKind::Image && !t.trim().is_empty() && t.len() <= MAX_MIGRATED_BYTES)
+        else {
+            continue;
+        };
+        let stamp = clip
+            .pinned_at_ms
+            .max(clip.bookmarked_at_ms)
+            .max(clip.tags_at_ms);
+        let stamp = if stamp > 0 { stamp } else { clip.modified_at_ms };
+        let exists = {
+            let mut stmt = conn.prepare("SELECT 1 FROM snippets WHERE id = ?1")?;
+            stmt.exists(params![clip.id])?
+        };
+        if !exists {
+            let title = clip
+                .ai_title
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    text.lines()
+                        .map(str::trim)
+                        .find(|line| !line.is_empty())
+                        .unwrap_or_default()
+                        .to_string()
+                });
+            let title = if title.chars().count() > MAX_MIGRATED_NAME_CHARS {
+                let head: String = title.chars().take(MAX_MIGRATED_NAME_CHARS - 1).collect();
+                format!("{head}…")
+            } else {
+                title
+            };
+            let item = SnippetItem {
+                id: clip.id.clone(),
+                kind: SavedKind::Text,
+                created_at_ms: clip.timestamp_ms,
+                title,
+                title_changed_at_ms: stamp,
+                keyword: None,
+                keyword_changed_at_ms: stamp,
+                group: clip
+                    .tags
+                    .first()
+                    .map(|tag| tag.trim().to_string())
+                    .filter(|tag| !tag.is_empty()),
+                group_changed_at_ms: stamp,
+                content: text.to_string(),
+                content_changed_at_ms: stamp,
+                deleted: false,
+                deleted_changed_at_ms: stamp,
+                remote_position: None,
+                needs_sync: true,
+                account_scope: None,
+                remote_extras: None,
+            };
+            upsert_snippet_exec(conn, &item)?;
+        }
+        conn.execute(
+            "UPDATE clips
+             SET pinned = 0, bookmarked = 0, tags_json = '[]',
+                 pinned_at_ms = MAX(?2, pinned_at_ms + 1),
+                 bookmarked_at_ms = MAX(?2, bookmarked_at_ms + 1),
+                 tags_at_ms = MAX(?2, tags_at_ms + 1),
+                 modified_at_ms = MAX(?2, modified_at_ms + 1),
+                 needs_sync = 1
+             WHERE id = ?1",
+            params![clip.id, now],
+        )?;
+        moved += 1;
+    }
+    Ok(moved)
 }
 
 const CLIP_COLUMNS: &str = "id, kind, text_content, image_bytes, source_app, source_address, \
@@ -1662,7 +1849,8 @@ fn clip_list_columns() -> String {
 
 const SNIPPET_COLUMNS: &str = "id, created_at_ms, title, title_changed_at_ms, keyword, \
     keyword_changed_at_ms, content, content_changed_at_ms, deleted, deleted_changed_at_ms, \
-    remote_position, needs_sync, account_scope, remote_extras_json";
+    remote_position, needs_sync, account_scope, remote_extras_json, \
+    group_name, group_changed_at_ms, kind";
 
 fn migrate_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
     let clip_cols = table_columns(conn, "clips")?;
@@ -1742,6 +1930,9 @@ fn migrate_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
         ("needs_sync", "ALTER TABLE snippets ADD COLUMN needs_sync INTEGER NOT NULL DEFAULT 0"),
         ("account_scope", "ALTER TABLE snippets ADD COLUMN account_scope TEXT"),
         ("remote_extras_json", "ALTER TABLE snippets ADD COLUMN remote_extras_json TEXT"),
+        ("group_name", "ALTER TABLE snippets ADD COLUMN group_name TEXT"),
+        ("group_changed_at_ms", "ALTER TABLE snippets ADD COLUMN group_changed_at_ms INTEGER NOT NULL DEFAULT 0"),
+        ("kind", "ALTER TABLE snippets ADD COLUMN kind INTEGER NOT NULL DEFAULT 0"),
     ];
     let mut added_snippet_clocks = false;
     for (col, sql) in snippet_migrations {
@@ -2047,8 +2238,9 @@ fn upsert_snippet_exec(conn: &Connection, snippet: &SnippetItem) -> Result<(), r
         "INSERT INTO snippets (
             id, created_at_ms, title, title_changed_at_ms, keyword, keyword_changed_at_ms,
             content, content_changed_at_ms, updated_at_ms, deleted, deleted_changed_at_ms,
-            remote_position, needs_sync, account_scope, remote_extras_json
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+            remote_position, needs_sync, account_scope, remote_extras_json,
+            group_name, group_changed_at_ms, kind
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
          ON CONFLICT(id) DO UPDATE SET
             created_at_ms = excluded.created_at_ms,
             title = excluded.title,
@@ -2063,7 +2255,10 @@ fn upsert_snippet_exec(conn: &Connection, snippet: &SnippetItem) -> Result<(), r
             remote_position = COALESCE(excluded.remote_position, snippets.remote_position),
             needs_sync = excluded.needs_sync,
             account_scope = COALESCE(excluded.account_scope, snippets.account_scope),
-            remote_extras_json = excluded.remote_extras_json",
+            remote_extras_json = excluded.remote_extras_json,
+            group_name = excluded.group_name,
+            group_changed_at_ms = excluded.group_changed_at_ms,
+            kind = excluded.kind",
         params![
             snippet.id,
             snippet.created_at_ms,
@@ -2080,6 +2275,9 @@ fn upsert_snippet_exec(conn: &Connection, snippet: &SnippetItem) -> Result<(), r
             i32::from(snippet.needs_sync),
             snippet.account_scope,
             extras_json,
+            snippet.group,
+            snippet.group_changed_at_ms,
+            snippet.kind.to_db(),
         ],
     )?;
     Ok(())
@@ -2176,13 +2374,17 @@ fn row_to_snippet(row: &rusqlite::Row<'_>) -> Result<SnippetItem, rusqlite::Erro
     let remote_extras = extras_json
         .as_deref()
         .and_then(|s| serde_json::from_str(s).ok());
+    let group_raw: Option<String> = row.get(14)?;
     Ok(SnippetItem {
         id: row.get(0)?,
+        kind: SavedKind::from_db(row.get(16)?),
         created_at_ms: row.get(1)?,
         title: row.get(2)?,
         title_changed_at_ms: row.get(3)?,
         keyword,
         keyword_changed_at_ms: row.get(5)?,
+        group: group_raw.filter(|g| !g.is_empty()),
+        group_changed_at_ms: row.get(15)?,
         content: row.get(6)?,
         content_changed_at_ms: row.get(7)?,
         deleted: row.get::<_, i32>(8)? != 0,
@@ -2219,6 +2421,8 @@ pub fn snippet_differs_from_remote(merged: &SnippetItem, remote: &SnippetItem) -
         || merged.title_changed_at_ms != remote.title_changed_at_ms
         || merged.keyword != remote.keyword
         || merged.keyword_changed_at_ms != remote.keyword_changed_at_ms
+        || merged.group != remote.group
+        || merged.group_changed_at_ms != remote.group_changed_at_ms
         || merged.content != remote.content
         || merged.content_changed_at_ms != remote.content_changed_at_ms
 }

@@ -177,8 +177,14 @@ pub struct SnippetFieldWire<T> {
 pub struct SnippetWire {
     pub created_at: i64,
     pub name: SnippetFieldWire<String>,
-    pub keyword: SnippetFieldWire<Option<String>>,
-    pub text: SnippetFieldWire<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keyword: Option<SnippetFieldWire<Option<String>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<SnippetFieldWire<Option<String>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<SnippetFieldWire<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<SnippetFieldWire<String>>,
     pub deleted: SnippetFieldWire<bool>,
 }
 

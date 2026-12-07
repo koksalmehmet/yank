@@ -2020,6 +2020,9 @@ pub fn run_application() -> glib::ExitCode {
                 return;
             }
         };
+        if let Err(err) = storage.borrow().migrate_pinned_clips() {
+            eprintln!("yank: could not move pinned clips into Saved: {err}");
+        }
 
         let runtime = Arc::new(
             tokio::runtime::Builder::new_multi_thread()

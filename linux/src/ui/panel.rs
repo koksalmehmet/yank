@@ -571,7 +571,7 @@ impl PanelWindow {
                 self.ctx.run_command(command);
                 self.window.set_visible(false);
             }
-            LauncherAction::WebSearch { url } => {
+            LauncherAction::OpenAddress { url } => {
                 if let Err(err) = gtk4::gio::AppInfo::launch_default_for_uri(&url, gtk4::gio::AppLaunchContext::NONE) {
                     self.show_toast(&format!("Could not open the browser: {err}"));
                     return;
