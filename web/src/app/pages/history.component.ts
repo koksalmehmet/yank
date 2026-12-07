@@ -18,6 +18,7 @@ import {
 } from '@angular/core';
 import { Router } from '@angular/router';
 import { ModalDialogDirective } from '../components/modal-dialog.directive';
+import { DigestCardComponent } from '../components/digest-card.component';
 import { IconComponent, IconName } from '../components/icon.component';
 import { TabsComponent } from '../components/tabs.component';
 import { TopbarComponent } from '../components/topbar.component';
@@ -69,7 +70,7 @@ interface SavedClipNotice {
 @Component({
   selector: 'yank-history',
   standalone: true,
-  imports: [IconComponent, ModalDialogDirective, TabsComponent, TopbarComponent],
+  imports: [DigestCardComponent, IconComponent, ModalDialogDirective, TabsComponent, TopbarComponent],
   encapsulation: ViewEncapsulation.None,
   template: `
     <div class="app-screen">
@@ -106,6 +107,7 @@ interface SavedClipNotice {
       <h1 class="sr-only">Recent</h1>
       <div class="split" [class.mobile-preview-open]="mobilePreviewOpen()">
         <aside class="list-pane" aria-label="Clips">
+          <yank-digest-card />
           @if (store.syncStatus() === 'error' && (store.liveClips().length > 0 || store.initialSyncDone())) {
             <div class="sync-banner" role="status">
               <span class="sync-banner-text">{{ reconnectingLabel() }}</span>
