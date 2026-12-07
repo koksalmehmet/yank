@@ -56,7 +56,7 @@ struct SettingsView: View {
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(isPresented: $showSync) {
-                IOSSyncSettingsPage(store: store, settings: settings, runtime: syncRuntime)
+                IOSSyncSettingsPage(store: store, settings: settings, runtime: syncRuntime, addDevice: addDevice)
             }
             .onChange(of: syncSettingsRequest, initial: true) { _, request in
                 if request != 0 { showSync = true }
@@ -282,7 +282,7 @@ struct SettingsView: View {
     private var devicesSection: some View {
         Section {
             NavigationLink {
-                IOSSyncSettingsPage(store: store, settings: settings, runtime: syncRuntime)
+                IOSSyncSettingsPage(store: store, settings: settings, runtime: syncRuntime, addDevice: addDevice)
             } label: {
                 LabeledContent("Your devices", value: deviceCountText)
             }

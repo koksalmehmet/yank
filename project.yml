@@ -158,8 +158,6 @@ targets:
       - iOS/IOSSyncControls.swift
       - iOS/IOSPairingScanner.swift
       - iOS/IOSAddDeviceViews.swift
-      - iOS/IOSDebugSyncActions.swift
-      - iOS/IOSSyncFixtures.swift
       - iOS/IOSClipShareAction.swift
       - iOS/ClipSourceIconView.swift
       - iOS/ClipRowView.swift

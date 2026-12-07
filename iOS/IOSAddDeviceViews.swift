@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import SwiftUI
-import UniformTypeIdentifiers
 
 /// Joining a server account and restoring from a recovery key both need this iPhone on the server route.
 @MainActor
@@ -336,7 +335,6 @@ struct IOSAddDeviceHostView: View {
 
     @ScaledMetric(relativeTo: .largeTitle) private var checkSize = 48.0
 
-    private static let linkPasteboardExpiry: TimeInterval = 120
     /// The board draws the code 150pt wide inside a 10pt border.
     private static let qrSide: CGFloat = 170
     private static let qrRadius: CGFloat = 10
@@ -470,11 +468,7 @@ struct IOSAddDeviceHostView: View {
 
     /// The link carries the pairing code, so it stays out of pasteboard history and expires.
     private func copy(_ link: String) {
-        UIPasteboard.general.setItems([[
-            UTType.plainText.identifier: link,
-            ConcealedPasteboardType.concealed: "",
-            ConcealedPasteboardType.transient: ""
-        ]], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(Self.linkPasteboardExpiry)])
+        IOSConcealedPasteboard.copy(link)
         AccessibilityNotification.Announcement("Copied").post()
     }
 

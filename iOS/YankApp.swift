@@ -1005,15 +1005,7 @@ struct YankApp: App {
 
     var body: some Scene {
         WindowGroup {
-            #if DEBUG
-            if let fixture = DebugSyncSettings.fixture {
-                IOSSyncFixtureView(fixture: fixture)
-            } else {
-                YankMainView(appDelegate: appDelegate, scenePhase: scenePhase)
-            }
-            #else
             YankMainView(appDelegate: appDelegate, scenePhase: scenePhase)
-            #endif
         }
     }
 }
