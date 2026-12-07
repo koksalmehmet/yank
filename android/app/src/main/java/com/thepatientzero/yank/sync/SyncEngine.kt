@@ -111,6 +111,8 @@ data class SyncUiState(
     val lastSyncedAtMs: Long = 0L,
     val statusText: String = "Off",
     val errorMessage: String? = null,
+    /** True when the server says this phone is no longer in the account; the only way on is to turn sync off. */
+    val accountRemoved: Boolean = false,
     val pendingRecoveryKey: String? = null,
     /** The account's recovery key as the server reports it; null when it is not known or the server cannot change it. */
     val recovery: RecoveryStatus? = null,
@@ -1180,6 +1182,7 @@ class SyncEngine(
                 lastSyncedAtMs = syncedAt,
                 statusText = if (hadRecordIssues) "Sync problem" else "Synced just now",
                 errorMessage = notices.joinToString("\n").ifEmpty { null },
+                accountRemoved = false,
             ).withListing(listing)
         } catch (cancelled: CancellationException) {
             _state.value = _state.value.copy(isSyncing = false)
@@ -1194,6 +1197,7 @@ class SyncEngine(
                 isSyncing = false,
                 statusText = "Sync problem",
                 errorMessage = syncFailureMessage(error),
+                accountRemoved = serverEndedAccount,
             )
             throw error
         }

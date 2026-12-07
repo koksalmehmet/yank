@@ -239,14 +239,16 @@ fun DevicesScreen(
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(YankSpace.s5))
-                    GroupCard {
-                        GroupRow(
-                            title = "Turn off sync",
-                            titleColor = colors.bad,
-                            divider = false,
-                            onClick = { showTurnOffSync = true },
-                        )
+                    if (syncState.accountRemoved) {
+                        Spacer(modifier = Modifier.height(YankSpace.s5))
+                        GroupCard {
+                            GroupRow(
+                                title = "Turn off sync",
+                                titleColor = colors.bad,
+                                divider = false,
+                                onClick = { showTurnOffSync = true },
+                            )
+                        }
                     }
                 } else {
                     Spacer(modifier = Modifier.height(YankSpace.s3))
@@ -370,7 +372,7 @@ fun DevicesScreen(
             text = {
                 Text(
                     "It stops syncing with ${syncState.serverAddress}. Your other devices keep working. " +
-                        "Clips already on this phone stay here; Saved items from other devices are removed.",
+                        "Your clips and Saved items stay on this phone.",
                 )
             },
             confirmButton = {
