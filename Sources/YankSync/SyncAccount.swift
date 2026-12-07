@@ -216,8 +216,7 @@ public actor SyncAccountCoordinator {
             try await finishRetirement()
             if let active = journal.active, journal.recoveryUnconfirmed, active.address == address.text {
                 let access = try await access(to: active)
-                guard await access.state.retirement == nil,
-                      await access.state.pendingKeyChange == nil else { throw SyncAccountError.accountOperationPending }
+                guard await access.state.retirement == nil else { throw SyncAccountError.accountOperationPending }
                 return try await presentation(access)
             }
             guard journal.active == nil else { throw SyncAccountError.accountAlreadyActive }
@@ -286,7 +285,7 @@ public actor SyncAccountCoordinator {
         guard let enrollmentToken else { throw SyncAccountError.enrollmentRequired }
         if !mayExist { try save { $0.setupCreationMayHaveRun = true } }
         do {
-            try await access.client.createAccount(access.keys, name: pending.profile.name, enrollment: .token(enrollmentToken))
+            try await access.client.createAccount(access.keys, name: pending.profile.name, enrollmentToken: enrollmentToken)
         }
         catch {
             guard !mayExist, [.badRequest, .forbidden, .invalidRequest].contains(error) else { throw error }
@@ -355,7 +354,7 @@ public actor SyncAccountCoordinator {
             if let active = journal.active {
                 let current = try state(for: active.id)
                 if active != account {
-                    guard await current.retirement != nil, await current.pendingKeyChange == nil else {
+                    guard await current.retirement != nil else {
                         throw SyncAccountError.accountAlreadyActive
                     }
                 } else if await current.retirement != nil {
@@ -400,7 +399,7 @@ public actor SyncAccountCoordinator {
         guard journal.recoveryUnconfirmed, let account = journal.active else { return nil }
         do {
             let access = try await access(to: account)
-            guard await access.state.retirement == nil, await access.state.pendingKeyChange == nil else { return nil }
+            guard await access.state.retirement == nil else { return nil }
             return try await presentation(access)
         } catch { throw .wrap(error) }
     }
@@ -424,7 +423,6 @@ public actor SyncAccountCoordinator {
         do {
             try await finishRetirement()
             var access = try await activeAccess()
-            guard await access.state.pendingKeyChange == nil else { throw SyncAccountError.accountOperationPending }
             if await access.state.retirement == nil, let refreshed = try await maintainKeys(access) { access = refreshed }
             return try SyncEngine(client: access.client, keys: access.keys, sync: sync, state: access.state,
                                   adapters: adapters + [access.devices], inboxClips: inboxClips, onEvent: onEvent)
@@ -556,7 +554,7 @@ public actor SyncAccountCoordinator {
 
     func requireWritable(_ access: SyncAccountAccess) async throws(SyncAccountError) {
         if let retired = await access.state.retirement { throw .needsPairingAgain(retired) }
-        guard await access.state.pendingKeyChange == nil, journal.joining == nil else { throw .accountOperationPending }
+        guard journal.joining == nil else { throw .accountOperationPending }
     }
 
     /// The recovery key to show. An account with a separate recovery key shows it from the moment it was made until
@@ -586,6 +584,10 @@ public actor SyncAccountCoordinator {
             try await grants.delete(for: old)
             try save { $0.retiring = nil }
         } catch { throw .wrap(error) }
+    }
+
+    func releaseSharedLibraries() async throws(SyncError) {
+        try await libraryAdapter?.releaseAfterAccountSuccession()
     }
 
     func install(_ access: SyncAccountAccess, pairingCompleted: Bool = false) async throws(SyncAccountError) {
