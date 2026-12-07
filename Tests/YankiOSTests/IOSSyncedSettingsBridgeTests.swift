@@ -34,7 +34,10 @@ struct IOSSyncedSettingsBridgeTests {
         #expect(store.items.count == 5)
 
         bridge.applySyncedSettings(
-            SyncedSettings(keepFor: .week, updatedAt: Date(timeIntervalSinceReferenceDate: 900))
+            SyncedSettings(
+                historyLimit: .unlimited, retentionMinutes: KeepFor.week.minutes,
+                updatedAt: Date(timeIntervalSinceReferenceDate: 900)
+            )
         )
 
         let keptIDs = Set(store.items.map(\.id))

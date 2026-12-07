@@ -37,9 +37,8 @@ public struct SyncListedDevice: Equatable, Identifiable, Sendable {
 extension SyncAccountCoordinator {
     /// The device list for a server account: every device the server signs in. A device that left the server is
     /// not listed, whatever its entry in the encrypted list still says.
+    /// A read, so it runs while another operation does and never answers busy.
     public func listedDevices() async throws(SyncAccountError) -> [SyncListedDevice] {
-        try begin()
-        defer { end() }
         let access = try await activeAccess()
         do {
             let list = try await access.client.listDevices(access.keys)
@@ -49,9 +48,8 @@ extension SyncAccountCoordinator {
     }
 
     /// Every device signed in to the account on the server, including browsers.
+    /// A read, so it runs while another operation does and never answers busy.
     public func serverDevices() async throws(SyncAccountError) -> SyncServerDeviceList {
-        try begin()
-        defer { end() }
         let access = try await activeAccess()
         do { return try await access.client.listDevices(access.keys) }
         catch { throw .http(error) }
