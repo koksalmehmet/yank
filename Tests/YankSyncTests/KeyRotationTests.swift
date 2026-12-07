@@ -13,7 +13,6 @@ struct KeyRotationTests {
         let sync = try sync()
         let seed = try sync.makeSeed()
         let keys = try sync.accountKeys(seed: seed)
-        #expect(keys.epoch == 0)
         #expect(keys.retiredDataKeys.isEmpty)
         #expect(keys.dataKeys == [keys.dataKey])
     }
@@ -24,7 +23,6 @@ struct KeyRotationTests {
         let second = try sync.makeSeed()
         let original = try sync.accountKeys(seed: first)
         let rotated = try sync.accountKeys(seed: first + second)
-        #expect(rotated.epoch == 1)
         #expect(rotated.accountID == original.accountID)
         #expect(rotated.pushKey == original.pushKey)
         #expect(rotated.inboxKey == original.inboxKey)

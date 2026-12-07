@@ -63,14 +63,6 @@ public final class ClipsAdapter: SyncCollectionAdapter {
         return newest.date
     }
 
-    public func rotationDisposition(for id: Data) throws(SyncError) -> SyncRotationDisposition {
-        let uuid = try UUID(syncBytes: id)
-        if let clip = store.itemsForSync().first(where: { $0.id == uuid }) {
-            return try explicitlyKept(clip) || isBlank(clip) ? .omit : .requireLocal
-        }
-        return metadata.entries[id]?.keptAt == nil ? .useServerCopy : .omit
-    }
-
     public func itemForUpload(_ item: SyncLocalItem, preserving remote: SyncIncomingItem)
         throws(SyncError) -> SyncLocalItem {
         let remoteWire = try decode(remote)

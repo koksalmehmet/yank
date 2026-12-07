@@ -4,7 +4,7 @@
 import Foundation
 
 public enum SyncAccountRetirement: Equatable, Sendable {
-    case moved(successor: Data?)
+    /// The server no longer knows the account, or no longer admits this device to it.
     case unknown
 }
 
@@ -15,38 +15,6 @@ public struct SyncAgreement: Codable, Equatable, Sendable {
     public let envelopeDigest: Data
     public let newestChange: Date
     public let files: [String: SyncFileDescriptor]
-}
-
-public enum SyncKeyChangeStage: String, Codable, Sendable {
-    case prepared, frozen, snapshotSaved, successorCreated, snapshotUploaded, moved, awaitingRecoveryConfirmation, lost
-    case abandoning
-}
-
-public struct SyncPendingKeyChange: Codable, Equatable, Sendable {
-    public let successorID: Data
-    public let snapshotPosition: UInt64?
-    public let stage: SyncKeyChangeStage
-    let moveRequested: Bool?
-
-    public init(successorID: Data, snapshotPosition: UInt64?, stage: SyncKeyChangeStage) throws(SyncError) {
-        try self.init(successorID: successorID, snapshotPosition: snapshotPosition, stage: stage, moveRequested: nil)
-    }
-
-    init(successorID: Data, snapshotPosition: UInt64?, stage: SyncKeyChangeStage, moveRequested: Bool?) throws(SyncError) {
-        guard successorID.count == Wire.idSize else { throw .invalidLength }
-        self.successorID = successorID
-        self.snapshotPosition = snapshotPosition
-        self.stage = stage
-        self.moveRequested = moveRequested
-    }
-
-    var canAbandon: Bool {
-        switch stage {
-        case .prepared, .frozen, .snapshotSaved, .successorCreated, .abandoning: true
-        case .snapshotUploaded: moveRequested == false
-        case .moved, .awaitingRecoveryConfirmation, .lost: false
-        }
-    }
 }
 
 public protocol SyncSeedVault: Sendable {
@@ -112,7 +80,6 @@ public actor SyncState {
 
     public var bookmark: UInt64 { contents.bookmark }
     public var retirement: SyncAccountRetirement? { contents.retirement }
-    public var pendingKeyChange: SyncPendingKeyChange? { contents.keyChange }
 
     public func agreement(for id: SyncRecordID) -> SyncAgreement? { contents.records[id]?.agreement }
 
@@ -123,10 +90,6 @@ public actor SyncState {
                                                    acceptedWrite: record.acceptedWrite)
         }
         return baselines
-    }
-
-    public func setPendingKeyChange(_ change: SyncPendingKeyChange?) throws(SyncError) {
-        try update { $0.keyChange = change }
     }
 
     public func markRetired(_ retirement: SyncAccountRetirement) throws(SyncError) {
@@ -201,13 +164,10 @@ public actor SyncState {
         var lastInventory: Date?
         var needsInventory = false
         var pairingCodes: [Data: UInt64] = [:]
-        var keyChange: SyncPendingKeyChange?
         var pushMessages: [Data: UInt64] = [:]
         var devices: [Data: SyncDeviceRecord]?
         var authoredDeviceFields: SyncAuthoredDeviceFields?
         var acknowledgedDevice: SyncDeviceRecord?
-        var rotationSnapshot: SyncRotationSnapshot?
-        var rotationFiles: Set<Data>?
     }
 
     struct RecordState: Codable, Sendable {

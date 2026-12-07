@@ -75,11 +75,24 @@ public struct YankSync: Sendable {
     static let keySize = 32
     static let idSize = 16
     static let seedSize = 20
-    /// A key chain holds one seed per key epoch. The first is the account's original seed.
+    /// A key chain holds the account's original seed and the newest 15 others: at most 16 keys. Past that, a
+    /// rotation drops the key after the original one.
     static let maxChainLength = 16
 
     static func isKeyChainSize(_ count: Int) -> Bool {
         count >= seedSize && count % seedSize == 0 && count <= seedSize * maxChainLength
+    }
+
+    /// How many keys the chain of an account that has rotated `epoch` times holds.
+    static func chainLength(epoch: Int) -> Int {
+        epoch >= maxChainLength - 1 ? maxChainLength : epoch + 1
+    }
+
+    /// The keys of a chain, oldest first. The chain must have a valid size.
+    static func chainKeys(_ chain: Data) -> [Data] {
+        stride(from: 0, to: chain.count, by: seedSize).map {
+            Data(chain[chain.startIndex + $0..<chain.startIndex + $0 + seedSize])
+        }
     }
 
     @_spi(SelfTest) public static func integer<T: FixedWidthInteger>(_ value: T) -> Data {

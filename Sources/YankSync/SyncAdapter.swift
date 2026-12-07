@@ -72,15 +72,10 @@ public struct SyncRebaseBaseline: Sendable {
     public let acceptedWrite: SyncAcceptedWrite?
 }
 
-public enum SyncRotationDisposition: Sendable {
-    case requireLocal, useServerCopy, omit
-}
-
 public protocol SyncCollectionAdapter: Sendable {
     var collection: RecordCollection { get }
     func localItems() async throws(SyncError) -> [SyncLocalItem]
     func localItem(id: Data) async throws(SyncError) -> SyncLocalItem?
-    func rotationDisposition(for id: Data) async throws(SyncError) -> SyncRotationDisposition
     func itemForUpload(_ item: SyncLocalItem, preserving remote: SyncIncomingItem) async throws(SyncError)
         -> SyncLocalItem
     func newestChange(in item: SyncIncomingItem) async throws(SyncError) -> Date
@@ -97,10 +92,6 @@ public protocol SyncCollectionAdapter: Sendable {
 public extension SyncCollectionAdapter {
     func localItem(id: Data) async throws(SyncError) -> SyncLocalItem? {
         try await localItems().first { $0.id == id }
-    }
-
-    func rotationDisposition(for id: Data) async throws(SyncError) -> SyncRotationDisposition {
-        .requireLocal
     }
 
     func itemForUpload(_ item: SyncLocalItem, preserving remote: SyncIncomingItem) async throws(SyncError)

@@ -63,7 +63,6 @@ enum DebugSyncFixture: String, CaseIterable {
     #if os(iOS)
     case connectedSyncing = "connected.syncing"
     case connectedOffline = "connected.waiting-for-network"
-    case connectedFrozen = "connected.frozen"
     case iCloudSyncing = "icloud.syncing"
     case iCloudSignedOut = "icloud.signed-out"
     case iCloudProblem = "icloud.problem"

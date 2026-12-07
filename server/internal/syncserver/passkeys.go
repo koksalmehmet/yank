@@ -346,25 +346,6 @@ func (s *diskStore) unbindPasskey(credID string, loc passkeyLoc) {
 	}
 }
 
-func (s *diskStore) clearMovedAccountPasskeysLocked(acc *account) error {
-	if len(acc.passkeys) == 0 {
-		return nil
-	}
-	dir := filepath.Join(acc.dir, "passkeys")
-	var removeErr error
-	for _, entry := range acc.passkeys {
-		s.unbindPasskey(entry.credentialID, passkeyLoc{account: acc.id, id: entry.id})
-		if err := os.Remove(filepath.Join(dir, entry.id)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			removeErr = errors.Join(removeErr, err)
-		}
-	}
-	if err := errors.Join(removeErr, syncDirectory(dir)); err != nil {
-		return err
-	}
-	acc.passkeys = nil
-	return nil
-}
-
 func (s *Server) passkeyOrigin(r *http.Request) (webOriginPolicy, bool) {
 	if len(s.webOrigins) == 0 {
 		return webOriginPolicy{}, false
@@ -942,7 +923,7 @@ func (s *Server) passkeyLoginFinish(w http.ResponseWriter, r *http.Request) {
 	matchedAccount.mu.Lock()
 	now = s.now().UTC()
 	index, entry, exists := matchedAccount.passkeyByID(matchedPasskeyID)
-	if !matchedAccount.state.MovedAt.IsZero() || !exists || entry.credentialID != validatedCredID ||
+	if !exists || entry.credentialID != validatedCredID ||
 		!bytes.Equal(entry.credential.ID, validatedCred.ID) ||
 		!bytes.Equal(entry.credential.PublicKey, validatedCred.PublicKey) {
 		matchedAccount.mu.Unlock()

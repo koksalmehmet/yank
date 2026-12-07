@@ -57,7 +57,6 @@ class SyncHttpException(
     val statusCode: Int,
     val errorCode: String,
     val conflictRecord: RemoteRecord? = null,
-    val movedSuccessor: String? = null,
     val accountGone: Boolean = false,
 ) : IOException(
     if (errorCode == DEVICE_NOT_APPROVED_CODE) DEVICE_NOT_APPROVED_MESSAGE else "Sync server error $statusCode ($errorCode)",
@@ -245,7 +244,6 @@ data class PutRecordResponse(
 data class ErrorBody(
     val error: String = "unknown",
     val record: RemoteRecord? = null,
-    val successor: String? = null,
 )
 
 @Serializable
@@ -1039,7 +1037,6 @@ class SyncHttpClient(
             try {
                 return refresh(serverAddress, keys, grant, generation)
             } catch (error: SyncHttpException) {
-                if (error.statusCode == 410) throw error
                 if (!isInvalidGrant(error)) throw error
                 withContext(Dispatchers.IO) { vault.deleteGrant(keys.accountHeader) }
             }
@@ -1483,7 +1480,6 @@ class SyncHttpClient(
             statusCode = status,
             errorCode = parsed.error,
             conflictRecord = parsed.record,
-            movedSuccessor = parsed.successor,
         )
     }
 

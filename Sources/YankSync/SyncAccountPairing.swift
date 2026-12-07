@@ -228,7 +228,7 @@ extension SyncAccountCoordinator {
             guard journal.setup == nil, journal.joining == nil else { throw SyncAccountError.accountOperationPending }
             if let old = journal.active {
                 let state = try state(for: old.id)
-                guard await state.retirement != nil, await state.pendingKeyChange == nil else {
+                guard await state.retirement != nil else {
                     throw SyncAccountError.accountAlreadyActive
                 }
             }

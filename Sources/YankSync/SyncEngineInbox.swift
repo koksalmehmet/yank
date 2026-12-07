@@ -335,12 +335,9 @@ extension SyncEngine {
             pendingInboxDeletions.removeValue(forKey: id)
         } catch {
             switch error {
-            case .moved, .unauthorized, .invalidGrant, .invalidDPoP, .notReady, .dpopNonce, .cancelled,
+            case .unauthorized, .invalidGrant, .invalidDPoP, .dpopNonce, .cancelled,
                  .oidcRequired, .accountUnknown:
                 throw .http(error)
-            case .frozen:
-                scheduleInboxDeletionRetry(for: id, minimumDelay: Self.inboxDeleteFreezeDelay)
-                throw .http(.frozen)
             case .rateLimited(let retryAfter):
                 scheduleInboxDeletionRetry(for: id, minimumDelay: retryAfter.map(Double.init) ?? 0)
             default:
@@ -367,10 +364,10 @@ extension SyncEngine {
 
     fileprivate func recordWriteRefused(_ error: SyncHTTPError) -> Bool {
         switch error {
-        case .exists, .conflict, .badRequest, .tooLarge, .frozen, .rateLimited,
-             .unauthorized, .invalidGrant, .invalidDPoP, .notReady, .dpopNonce,
+        case .exists, .conflict, .badRequest, .tooLarge, .rateLimited,
+             .unauthorized, .invalidGrant, .invalidDPoP, .dpopNonce,
              .oidcRequired, .accountUnknown,
-             .moved, .notFound, .forbidden:
+             .notFound, .forbidden:
             true
         default:
             false

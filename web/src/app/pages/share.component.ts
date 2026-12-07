@@ -361,7 +361,7 @@ export class ShareComponent implements OnInit, OnDestroy {
       if (gen !== this.loadGeneration) {
         return;
       }
-      if (err instanceof ApiError && (err.status === 404 || err.status === 410)) {
+      if (err instanceof ApiError && err.status === 404) {
         this.state.set('expired');
       } else {
         this.state.set('open-uncertain');
@@ -510,7 +510,7 @@ export class ShareComponent implements OnInit, OnDestroy {
       if (gen !== this.loadGeneration) {
         return;
       }
-      if (err instanceof ApiError && (err.status === 404 || err.status === 410)) {
+      if (err instanceof ApiError && err.status === 404) {
         this.state.set('expired');
       } else {
         this.state.set('error');

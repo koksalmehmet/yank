@@ -33,9 +33,9 @@ extension SyncEngine {
         catch {
             try checkCancellation()
             switch error {
-            case .unauthorized, .forbidden, .invalidGrant, .invalidDPoP, .notReady, .dpopNonce,
+            case .unauthorized, .forbidden, .invalidGrant, .invalidDPoP, .dpopNonce,
                  .oidcRequired, .accountUnknown,
-                 .moved, .frozen, .rateLimited, .cancelled, .notFound, .tooLarge:
+                 .rateLimited, .cancelled, .notFound, .tooLarge:
                 throw .http(error)
             default:
                 throw .fileDownload(error)
@@ -459,8 +459,7 @@ extension SyncEngine {
         catch { throw .file(.inputOutput) }
     }
 
-    private func sealFile(_ file: LocalFile, id: Data, in folder: URL,
-                          using existingKey: Data? = nil) throws(SyncEngineError) -> SyncFileDescriptor {
+    private func sealFile(_ file: LocalFile, id: Data, in folder: URL) throws(SyncEngineError) -> SyncFileDescriptor {
         do {
             try checkCancellation()
             let url = folder.appendingPathComponent(Wire.hex(id))
@@ -469,7 +468,7 @@ extension SyncEngine {
             defer { try? input.close() }
             let output = try FileHandle(forWritingTo: url)
             defer { try? output.close() }
-            let key = try existingKey ?? sync.crypto.randomBytes(count: Wire.keySize)
+            let key = try sync.crypto.randomBytes(count: Wire.keySize)
             let descriptor = try sync.sealFile(from: input, to: output, fileID: id, fileKey: key)
             guard SyncFileContent(descriptor) == file.content else { throw SyncError.fileHashMismatch }
             try checkCancellation()
@@ -485,156 +484,5 @@ extension SyncEngine {
         let overhead = 1 + YankSync.fileChunkCount(length) * UInt64(Wire.tagSize)
         let (size, overflow) = length.addingReportingOverflow(overhead)
         return overflow ? nil : size
-    }
-}
-
-extension SyncEngine {
-    func captureRotation(to successor: AccountKeys, freeze: SyncFreezeLease,
-                         onProgress: @escaping @Sendable (Int, Int) async -> Void = { _, _ in })
-        async throws -> SyncRotationSnapshot {
-        let previous = await state.snapshot()
-        let root = SyncRotationSnapshot.root(in: state)
-        try SyncDisk.createDirectory(root)
-        for folder in try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
-        where folder.lastPathComponent != previous.rotationSnapshot?.folder.uuidString {
-            try FileManager.default.removeItem(at: folder)
-        }
-        let folderID = UUID()
-        let folder = root.appendingPathComponent(folderID.uuidString, isDirectory: true)
-        let files = folder.appendingPathComponent("files", isDirectory: true)
-        let records = folder.appendingPathComponent("records", isDirectory: true)
-        try SyncDisk.createDirectory(files)
-        let info = try await limits()
-        let previousFiles = Dictionary(uniqueKeysWithValues: (previous.rotationSnapshot?.records ?? [])
-            .map { ($0.id, $0.files) })
-        var collections: [(collection: RecordCollection, adapter: any SyncCollectionAdapter,
-                           local: [SyncLocalItem], remote: [(SyncRecordID, SyncAgreement)])] = []
-        var total = 0
-        for (collection, adapter) in adapters.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
-            if collection == .libraries { continue }
-            try await freeze.renewIfDue()
-            let devices = adapter as? SyncDevices
-            let items: [SyncLocalItem]
-            if let devices {
-                items = try await devices.localItem(id: devices.deviceID).map { [$0] } ?? []
-            } else {
-                items = try await adapter.localItems()
-            }
-            let ids = Set(items.map(\.id))
-            guard ids.count == items.count else { throw SyncError.invalidRecord }
-            var remote: [(SyncRecordID, SyncAgreement)] = []
-            for (id, record) in previous.records where id.collection == collection && !ids.contains(id.id) {
-                if let devices, id.id != devices.deviceID { continue }
-                guard let agreement = record.agreement else { continue }
-                try await freeze.renewIfDue()
-                switch try await adapter.rotationDisposition(for: id.id) {
-                case .omit: continue
-                case .requireLocal: throw SyncEngineError.invalidConfiguration
-                case .useServerCopy: remote.append((id, agreement))
-                }
-            }
-            total += items.count + remote.count
-            collections.append((collection, adapter, items, remote))
-        }
-        await onProgress(0, total)
-        var captured: [SyncRotationSnapshot.Record] = []
-        var sourceFiles: Set<Data> = []
-        var allFiles: Set<Data> = []
-        for (collection, adapter, local, remote) in collections {
-            let collectionFolder = records.appendingPathComponent(collection.rawValue, isDirectory: true)
-            try SyncDisk.createDirectory(collectionFolder)
-            for item in local {
-                try await freeze.renewIfDue()
-                let id = try SyncRecordID(collection: collection, id: item.id)
-                let upload: SyncLocalItem
-                if adapter is SyncDevices {
-                    let envelope = try SyncRecordEnvelope(item: item.json, files: [:])
-                    var device = try SyncDeviceRecord.decode(SyncIncomingItem(id: id, envelope: envelope))
-                    if let agreement = previous.records[id]?.agreement,
-                       let remote = try await readDeviceIfNeeded(id, known: item, agreement: agreement,
-                                                                 adapter: adapter, info: info) {
-                        device = device.merged(with: try SyncDeviceRecord.decode(remote.item))
-                    }
-                    upload = try device.clearingPushRegistration().localItem()
-                } else {
-                    upload = try await uploadItem(item, id: id, adapter: adapter)
-                }
-                let agreed = previous.records[id]?.agreement?.files ?? [:]
-                var descriptors: [String: SyncFileDescriptor] = [:]
-                var reused: Set<Data> = []
-                let reusable = (Array(agreed.sorted { $0.key < $1.key }.map(\.value)) +
-                                Array((previousFiles[id] ?? [:]).sorted { $0.key < $1.key }.map(\.value)))
-                for name in item.fileNames.sorted() {
-                    try await freeze.renewIfDue()
-                    let url = try await adapter.fileForUpload(named: name, in: item)
-                    let content = try hashFile(at: url, limit: info.maxFileBytes)
-                    guard !content.sha256.isEmpty else { throw SyncEngineError.fileTooLarge }
-                    let matching = reusable.first { !reused.contains($0.id) && SyncFileContent($0) == content }
-                    let fileID = try matching?.id ?? sync.makeDeviceID()
-                    let descriptor = try sealFile(LocalFile(url: url, content: content), id: fileID, in: files,
-                                                  using: matching?.key)
-                    reused.insert(fileID)
-                    guard allFiles.insert(fileID).inserted else { throw SyncError.invalidFileDescriptor }
-                    descriptors[name] = descriptor
-                    if agreed.values.contains(where: { $0.id == fileID }) { sourceFiles.insert(fileID) }
-                }
-                let envelope = try SyncRecordEnvelope(item: upload.json, files: descriptors)
-                captured.append(try stageRotationRecord(id, envelope: envelope, newestChange: upload.newestChange,
-                                                        successor: successor, folder: collectionFolder, info: info))
-                await onProgress(captured.count, total)
-            }
-            for (id, agreement) in remote {
-                try await freeze.renewIfDue()
-                let current = try await client.getRecord(keys, id)
-                guard current.entry.position == agreement.position else { throw SyncHTTPError.invalidResponse }
-                let plain = try sync.openRecord(current.sealedRecord(), accountID: keys.accountID, dataKeys: keys.dataKeys,
-                                                collection: collection, recordID: id.id)
-                let envelope = try SyncRecordEnvelope(bytes: plain)
-                guard try sync.crypto.sha256(envelope.encoded()) == agreement.envelopeDigest else {
-                    throw SyncError.invalidRecord
-                }
-                for descriptor in envelope.files.values {
-                    try await freeze.renewIfDue()
-                    guard allFiles.insert(descriptor.id).inserted else { throw SyncError.invalidFileDescriptor }
-                    try await stageRotationFile(descriptor, in: files, info: info)
-                    sourceFiles.insert(descriptor.id)
-                }
-                captured.append(try stageRotationRecord(id, envelope: envelope, newestChange: agreement.newestChange,
-                                                        successor: successor, folder: collectionFolder, info: info))
-                await onProgress(captured.count, total)
-            }
-        }
-        let obsolete = (previous.rotationSnapshot?.obsoleteFiles ?? [])
-            .union(previous.rotationSnapshot?.fileIDs ?? []).subtracting(allFiles)
-        return SyncRotationSnapshot(folder: folderID, records: captured, sourceFiles: sourceFiles,
-                                    obsoleteFiles: obsolete)
-    }
-
-    private func stageRotationRecord(_ id: SyncRecordID, envelope: SyncRecordEnvelope, newestChange: Date,
-                                     successor: AccountKeys, folder: URL, info: SyncServerInfo)
-        throws -> SyncRotationSnapshot.Record {
-        let plain = try envelope.encoded()
-        let sealed = try sync.sealRecord(plain, accountID: successor.accountID, dataKey: successor.dataKey,
-                                         collection: id.collection, recordID: id.id)
-        guard UInt64(sealed.ciphertext.count) <= info.maxRecordBytes else { throw SyncEngineError.recordTooLarge }
-        try SyncDisk.write(sealed.writeSalt + sealed.ciphertext, to: folder.appendingPathComponent(Wire.hex(id.id)))
-        return try .init(id: id, digest: sync.crypto.sha256(plain), newestChange: newestChange, files: envelope.files)
-    }
-
-    private func stageRotationFile(_ descriptor: SyncFileDescriptor, in folder: URL, info: SyncServerInfo)
-        async throws {
-        guard let size = sealedSize(length: descriptor.length), size <= info.maxFileBytes else {
-            throw SyncEngineError.fileTooLarge
-        }
-        let sealed = folder.appendingPathComponent(Wire.hex(descriptor.id))
-        try await client.getFile(keys, id: descriptor.id, to: sealed)
-        let verification = folder.appendingPathComponent(UUID().uuidString)
-        try SyncDisk.emptyFile(verification)
-        defer { try? FileManager.default.removeItem(at: verification) }
-        let input = try FileHandle(forReadingFrom: sealed)
-        defer { try? input.close() }
-        let output = try FileHandle(forWritingTo: verification)
-        defer { try? output.close() }
-        try sync.openFile(from: input, to: output, descriptor: descriptor)
     }
 }

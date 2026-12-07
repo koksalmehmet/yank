@@ -1210,7 +1210,7 @@ export class HistoryComponent implements OnInit, OnDestroy {
   private classifyFileError(err: unknown, kind: 'image' | 'text'): FileErrorState {
     const noun = kind === 'image' ? 'Image' : 'Text';
     if (err instanceof ApiError) {
-      if (err.status === 404 || err.status === 410) {
+      if (err.status === 404) {
         return { message: `${noun} file is no longer available on the server.`, retryable: false };
       }
       return { message: `Could not reach the sync server to load this ${kind}.`, retryable: true };

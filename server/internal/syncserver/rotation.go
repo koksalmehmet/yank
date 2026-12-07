@@ -340,7 +340,7 @@ func (s *Server) recoveryFetch(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	record := a.state.Recovery
-	if record == nil || subtle.ConstantTimeCompare(record.Handle, handle) != 1 || !a.state.MovedAt.IsZero() {
+	if record == nil || subtle.ConstantTimeCompare(record.Handle, handle) != 1 {
 		fail(w, http.StatusNotFound, "not-found")
 		return
 	}

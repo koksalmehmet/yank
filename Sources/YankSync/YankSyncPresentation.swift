@@ -45,8 +45,6 @@ public enum YankSyncPresentation {
             return Status("Syncing…")
         case .waitingForNetwork:
             return Status("Waiting for the network")
-        case .frozen:
-            return Status("Paused while another device changes the key")
         case .failed(let failure):
             return Status("Sync problem", reason: failureReason(failure), isProblem: true)
         case .needsPairingAgain:

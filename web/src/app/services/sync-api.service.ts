@@ -63,12 +63,7 @@ export class SyncApiService {
   private readonly oidc = inject(OidcService);
   private readonly grants = inject(GrantService);
 
-  private movedHandler: ((serverOrigin: string, accountId: string) => void) | null = null;
   private oidcRequiredHandler: (() => void) | null = null;
-
-  setMovedHandler(handler: (serverOrigin: string, accountId: string) => void): void {
-    this.movedHandler = handler;
-  }
 
   setOidcRequiredHandler(handler: () => void): void {
     this.oidcRequiredHandler = handler;
@@ -202,7 +197,7 @@ export class SyncApiService {
   ): Promise<() => Promise<Response>> {
     const origin = this.assertBoundOrigin(auth.serverOrigin);
     const path = `/v1/records/${collection}/${id}`;
-    const token = await this.tokenOrMoved(origin, auth.accountId, null, 'use');
+    const token = await this.accessTokenFor(origin, auth.accountId, null, 'use');
     const proof = await this.grants.proofFor(origin, 'PUT', path, token);
     const headers: Record<string, string> = {
       'Authorization': `DPoP ${token}`,
@@ -233,7 +228,7 @@ export class SyncApiService {
   async prepareKeepaliveDeleteFile(auth: AccountAuth, fileIdHex: string): Promise<() => Promise<Response>> {
     const origin = this.assertBoundOrigin(auth.serverOrigin);
     const path = `/v1/files/${fileIdHex}`;
-    const token = await this.tokenOrMoved(origin, auth.accountId, null, 'use');
+    const token = await this.accessTokenFor(origin, auth.accountId, null, 'use');
     const proof = await this.grants.proofFor(origin, 'DELETE', path, token);
     const headers: Record<string, string> = {
       'Authorization': `DPoP ${token}`,
@@ -267,7 +262,7 @@ export class SyncApiService {
   async getFile(auth: AccountAuth, fileIdHex: string): Promise<Uint8Array<ArrayBuffer>> {
     const response = await this.accountFetch(auth, 'GET', `/v1/files/${fileIdHex}`, {}, 'use');
     if (!response.ok) {
-      await this.fail(response, auth);
+      await this.fail(response);
     }
     return new Uint8Array(await response.arrayBuffer());
   }
@@ -278,14 +273,14 @@ export class SyncApiService {
       body: toBuffer(storedBytes),
     }, 'use');
     if (!response.ok) {
-      await this.fail(response, auth);
+      await this.fail(response);
     }
   }
 
   async deleteFile(auth: AccountAuth, fileIdHex: string): Promise<void> {
     const response = await this.accountFetch(auth, 'DELETE', `/v1/files/${fileIdHex}`, {}, 'use');
     if (!response.ok && response.status !== 404) {
-      await this.fail(response, auth);
+      await this.fail(response);
     }
   }
 
@@ -310,7 +305,7 @@ export class SyncApiService {
       body: JSON.stringify({ id: pairingIdHex, message: base64UrlEncode(message) }),
     });
     if (!response.ok) {
-      await this.fail(response, null);
+      await this.fail(response);
     }
   }
 
@@ -354,7 +349,7 @@ export class SyncApiService {
       'use'
     );
     if (!response.ok) {
-      await this.fail(response, auth);
+      await this.fail(response);
     }
   }
 
@@ -378,7 +373,7 @@ export class SyncApiService {
       return null;
     }
     if (!response.ok) {
-      await this.fail(response, auth);
+      await this.fail(response);
     }
     return parseDeviceWrap(await response.json());
   }
@@ -399,7 +394,7 @@ export class SyncApiService {
         : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
     const response = await this.accountFetch(auth, method, path, init, 'use');
     if (!response.ok) {
-      await this.fail(response, auth);
+      await this.fail(response);
     }
   }
 
@@ -409,7 +404,7 @@ export class SyncApiService {
     }
     const response = await this.sendAccount(serverOrigin, 'DELETE', `/v1/grants/${grantId}`, '', {}, accessToken);
     if (!response.ok && response.status !== 404) {
-      await this.fail(response, null);
+      await this.fail(response);
     }
   }
 
@@ -444,14 +439,14 @@ export class SyncApiService {
       body: JSON.stringify({ prfSalt, wrappedSeed }),
     }, 'use');
     if (!response.ok) {
-      await this.fail(response, auth);
+      await this.fail(response);
     }
   }
 
   async deletePasskey(auth: AccountAuth, passkeyId: string): Promise<void> {
     const response = await this.accountFetch(auth, 'DELETE', `/v1/web/passkeys/${passkeyId}`, {}, 'use');
     if (!response.ok && response.status !== 404) {
-      await this.fail(response, auth);
+      await this.fail(response);
     }
   }
 
@@ -466,7 +461,7 @@ export class SyncApiService {
       sendOidc: true,
     });
     if (!response.ok) {
-      await this.fail(response, null);
+      await this.fail(response);
     }
     let parsed: unknown;
     try {
@@ -506,7 +501,7 @@ export class SyncApiService {
       deadlineMs: 15_000,
     });
     if (!response.ok) {
-      await this.fail(response, null);
+      await this.fail(response);
     }
     let parsed: unknown;
     try {
@@ -542,14 +537,14 @@ export class SyncApiService {
   async deleteInboxItem(auth: AccountAuth, id: string): Promise<void> {
     const response = await this.accountFetch(auth, 'DELETE', `/v1/inbox/${id}`, {}, 'use');
     if (!response.ok && response.status !== 404) {
-      await this.fail(response, auth);
+      await this.fail(response);
     }
   }
 
   async deleteInboxToken(auth: AccountAuth, tokenId: string): Promise<void> {
     const response = await this.accountFetch(auth, 'DELETE', `/v1/inbox/tokens/${tokenId}`, {}, 'use');
     if (!response.ok && response.status !== 404) {
-      await this.fail(response, auth);
+      await this.fail(response);
     }
   }
 
@@ -618,7 +613,7 @@ export class SyncApiService {
   private async accountJson<T>(auth: AccountAuth, method: string, path: string, init?: RequestInit): Promise<T> {
     const response = await this.accountFetch(auth, method, path, init ?? {}, 'use');
     if (!response.ok) {
-      await this.fail(response, auth);
+      await this.fail(response);
     }
     return (await response.json()) as T;
   }
@@ -632,7 +627,7 @@ export class SyncApiService {
   ): Promise<Response> {
     const origin = this.assertBoundOrigin(auth.serverOrigin);
     const { path, query } = splitQuery(pathAndQuery);
-    const token = await this.tokenOrMoved(origin, auth.accountId, null, mode);
+    const token = await this.accessTokenFor(origin, auth.accountId, null, mode);
     const first = await this.sendAccount(origin, method, path, query, init, token);
     if (first.status !== 401) {
       return first;
@@ -644,14 +639,14 @@ export class SyncApiService {
       }
       throw failure;
     }
-    const next = await this.tokenOrMoved(origin, auth.accountId, token, mode);
+    const next = await this.accessTokenFor(origin, auth.accountId, token, mode);
     if (next === token) {
       throw failure;
     }
     return this.sendAccount(origin, method, path, query, init, next);
   }
 
-  private async tokenOrMoved(
+  private async accessTokenFor(
     origin: string,
     accountId: string,
     rejected: string | null,
@@ -660,9 +655,6 @@ export class SyncApiService {
     try {
       return await this.grants.accessToken(origin, accountId, rejected, mode);
     } catch (err) {
-      if (err instanceof ApiError && err.status === 410) {
-        this.movedHandler?.(origin, accountId);
-      }
       if (err instanceof ApiError && err.status === 401 && err.code === 'oidc-required') {
         this.oidcRequiredHandler?.();
       }
@@ -717,17 +709,15 @@ export class SyncApiService {
   private async publicJson<T>(method: string, url: string, expectedOrigin: string, init?: RequestInit): Promise<T> {
     const response = await syncFetch(url, expectedOrigin, { ...init, method });
     if (!response.ok) {
-      await this.fail(response, null);
+      await this.fail(response);
     }
     return (await response.json()) as T;
   }
 
-  private async fail(response: Response, account: AccountAuth | null): Promise<never> {
+  private async fail(response: Response): Promise<never> {
     const error = await readApiError(response);
     if (error.status === 401 && error.code === 'oidc-required') {
       this.oidcRequiredHandler?.();
-    } else if (account && error.status === 410) {
-      this.movedHandler?.(account.serverOrigin, account.accountId);
     }
     throw error;
   }

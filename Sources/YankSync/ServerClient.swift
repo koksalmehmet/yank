@@ -166,8 +166,8 @@ public struct SyncRecordPage: Decodable, Sendable {
 }
 
 public enum SyncHTTPError: Error, Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
-    case badRequest, unauthorized, forbidden, notFound, exists, inboxKeyChanged, inboxKeyDowngrade, rekeyRequired, libraryClosed, tooLarge, frozen
-    case invalidGrant, invalidDPoP, notReady, dpopNonce, oidcRequired, accountUnknown
+    case badRequest, unauthorized, forbidden, notFound, exists, inboxKeyChanged, inboxKeyDowngrade, rekeyRequired, libraryClosed, tooLarge
+    case invalidGrant, invalidDPoP, dpopNonce, oidcRequired, accountUnknown
     /// The account admits only devices that another device approved, and this device's key is not one of them.
     case deviceNotApproved
     /// The device to remove is the one that asked.
@@ -175,7 +175,6 @@ public enum SyncHTTPError: Error, Equatable, Sendable, CustomStringConvertible, 
     /// The account is not at the key epoch the request is based on, or the request does not name exactly the
     /// approved devices. Read the device list again.
     case epochMismatch, devicesMismatch
-    case moved(successor: Data?)
     case conflict(current: SyncRemoteRecord?)
     case rateLimited(retryAfter: UInt64?)
     case rangeNotSatisfiable, internalServer, badGateway
@@ -193,10 +192,8 @@ public enum SyncHTTPError: Error, Equatable, Sendable, CustomStringConvertible, 
         case .rekeyRequired: "rekeyRequired"
         case .libraryClosed: "libraryClosed"
         case .tooLarge: "tooLarge"
-        case .frozen: "frozen"
         case .invalidGrant: "invalidGrant"
         case .invalidDPoP: "invalidDPoP"
-        case .notReady: "notReady"
         case .dpopNonce: "dpopNonce"
         case .oidcRequired: "oidcRequired"
         case .accountUnknown: "accountUnknown"
@@ -204,7 +201,6 @@ public enum SyncHTTPError: Error, Equatable, Sendable, CustomStringConvertible, 
         case .currentDevice: "currentDevice"
         case .epochMismatch: "epochMismatch"
         case .devicesMismatch: "devicesMismatch"
-        case .moved: "moved"
         case .conflict: "conflict"
         case .rateLimited: "rateLimited"
         case .rangeNotSatisfiable: "rangeNotSatisfiable"
@@ -222,11 +218,6 @@ public enum SyncHTTPError: Error, Equatable, Sendable, CustomStringConvertible, 
     }
 
     public var debugDescription: String { description }
-}
-
-public enum SyncAccountEnrollment: Sendable {
-    case token(String)
-    case predecessor(AccountKeys)
 }
 
 public enum SyncPairingKind: String, Encodable, Sendable { case request, response }
@@ -313,7 +304,7 @@ public struct SyncServerClient: Sendable {
         return info
     }
 
-    public func createAccount(_ account: AccountKeys, name: String, enrollment: SyncAccountEnrollment) async throws(SyncHTTPError) {
+    public func createAccount(_ account: AccountKeys, name: String, enrollmentToken: String) async throws(SyncHTTPError) {
         guard validDeviceName(name), account.accountID.count == Wire.idSize, account.authorityKey.count == Wire.keySize
         else { throw .invalidRequest }
         let publicKey: Data
@@ -325,30 +316,18 @@ public struct SyncServerClient: Sendable {
             ("authority_key", Wire.base64URL(publicKey)),
             ("name", name)
         ])
-        let authenticated: AccountKeys?
-        var headers = ["Content-Type": SyncForm.contentType]
-        switch enrollment {
-        case .token(let token):
-            guard !token.isEmpty, token.utf8.allSatisfy({ (33...126).contains($0) }) else { throw .invalidRequest }
-            headers["Yank-Enrol"] = token
-            authenticated = nil
-        case .predecessor(let predecessor):
-            authenticated = predecessor
+        guard !enrollmentToken.isEmpty, enrollmentToken.utf8.allSatisfy({ (33...126).contains($0) }) else {
+            throw .invalidRequest
         }
+        let headers = ["Content-Type": SyncForm.contentType, "Yank-Enrol": enrollmentToken]
         let response = try await response(for: Call(method: "POST", path: "/v1/accounts", headers: headers, body: body,
-                                                    account: authenticated, nonceRoute: true))
+                                                    account: nil, nonceRoute: true))
         try SyncHTTPStatus.reject(response, expecting: [200, 201])
         if response.status == 201 {
             _ = try await session.storeIssued(body: response.body, accountID: account.accountID, name: name, refresh: nil)
             return
         }
         _ = try await session.establish(account: account, name: name, transport: transport)
-    }
-
-    public func freeze(_ account: AccountKeys, successor: Data) async throws(SyncHTTPError) {
-        guard successor.count == Wire.idSize, successor != account.accountID else { throw .invalidRequest }
-        _ = try await send("POST", "/v1/accounts/freeze", account: account,
-                           body: encode(SuccessorBody(successor: Wire.hex(successor))), expecting: [204])
     }
 
     public func changes(_ account: AccountKeys, after: UInt64, limit: Int? = nil,
@@ -507,7 +486,6 @@ private extension SyncServerClient {
     struct InboxTokenCreate: Encodable { let name: String; let kind: String }
     struct ShareBody: Encodable { let id: String; let ciphertext: String; let expiresAt: UInt64; let oneView: Bool }
     struct CreatedID: Decodable { let id: String }
-    struct SuccessorBody: Encodable { let successor: String }
     struct PairingPost: Encodable { let id: String; let message: String }
     struct PairingFetch: Encodable { let id: String; let kind: SyncPairingKind }
     struct Messages: Decodable { let messages: [String] }
@@ -621,17 +599,10 @@ enum SyncHTTPStatus {
         case (409, "inbox-key-downgrade"): throw .inboxKeyDowngrade
         case (409, "rekey-required"): throw .rekeyRequired
         case (409, "library-closed"): throw .libraryClosed
-        case (409, "not-ready"): throw .notReady
-        case (410, _):
-            let successor = (try? JSONDecoder().decode(MoveFailure.self, from: response.body)).flatMap {
-                Wire.readHexID($0.successor)
-            }
-            throw .moved(successor: successor)
         case (412, "conflict"):
             throw .conflict(current: try decode(ConflictBody.self, response.body).record)
         case (413, "too-large"): throw .tooLarge
         case (416, "bad-request"): throw .rangeNotSatisfiable
-        case (423, _): throw .frozen
         case (429, _): throw .rateLimited(retryAfter: response.header("Retry-After").flatMap(UInt64.init))
         case (500, "internal"): throw .internalServer
         case (502, "bad-gateway"): throw .badGateway
@@ -639,7 +610,6 @@ enum SyncHTTPStatus {
         }
     }
 
-    private struct MoveFailure: Decodable { let successor: String }
     private struct ConflictBody: Decodable {
         let record: SyncRemoteRecord?
         init(from decoder: any Decoder) throws {

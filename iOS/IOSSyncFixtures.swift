@@ -101,7 +101,7 @@ struct IOSSyncFixtureState {
 
     var connected: Bool {
         switch fixture {
-        case .connectedSyncing, .connectedOffline, .connectedFrozen, .addDeviceApproved: true
+        case .connectedSyncing, .connectedOffline, .addDeviceApproved: true
         default: fixture.isConnected
         }
     }
@@ -122,7 +122,6 @@ struct IOSSyncFixtureState {
         case .problem: .failed(.http(.badGateway))
         case .connectedSyncing: .syncing
         case .connectedOffline: .waitingForNetwork
-        case .connectedFrozen: .frozen
         default: .waiting
         }
         return YankSyncPresentation.status(state, lastSynced: now.addingTimeInterval(-120), now: now,

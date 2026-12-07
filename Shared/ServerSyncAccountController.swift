@@ -679,7 +679,7 @@ final class ServerSyncController {
             }
             if result.librariesChanged { scheduleLibrarySync() }
             if let date = account?.reporting.completed(result) { lastSynced = date }
-            if !result.issues.isEmpty, result.retirement == nil, !result.frozen {
+            if !result.issues.isEmpty, result.retirement == nil {
                 let hasSizeLimit = result.issues.contains {
                     switch $0.error {
                     case .fileTooLarge, .recordTooLarge, .http(.tooLarge): true
@@ -765,8 +765,6 @@ final class ServerSyncController {
         case .waitingForNetwork:
             statusMessage = "Waiting for the network"
             account?.reporting.failed("Can’t reach the server")
-        case .frozen:
-            statusMessage = "Paused while another device changes the key"
         case .failed(let error):
             let reason = message ?? ServerSyncSession.failureMessage(error)
             statusMessage = reason
@@ -2424,8 +2422,6 @@ extension ServerSyncController {
             "This is the device you are using. Remove it from another device."
         case .http(.deviceNotApproved):
             "This device is not approved yet. Approve it from a device that is already signed in."
-        case .keyChainFull:
-            "This account’s key has changed as many times as it can. Devices can’t be removed any more."
         case .recoverySetupNeeded:
             "Yank couldn’t make your recovery key. Try again."
         case .http(.network), .http(.unreachable):
