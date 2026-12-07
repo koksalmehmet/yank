@@ -3,18 +3,6 @@
 
 import Foundation
 
-enum LauncherAppSortOrder: String, CaseIterable {
-    case mostUsed, recentlyUsed, name
-
-    var title: String {
-        switch self {
-        case .mostUsed: "Most used"
-        case .recentlyUsed: "Recently used"
-        case .name: "Name"
-        }
-    }
-}
-
 enum SettingsDefaults {
     static let themeID = AppTheme.amber.id
     static let viewMode: ClipViewMode = .list
@@ -24,7 +12,6 @@ enum SettingsDefaults {
     /// Zero disables auto-delete.
     static let retentionChoices = [0, 60, 240, 720] + [1, 7, 30, 90].map { $0 * SyncedSettings.minutesPerDay }
     static let syncEnabled = false
-    static let launcherAppSortOrder: LauncherAppSortOrder = .mostUsed
     static let appLockEnabled = false
     static let appLockTimeout: AppLockTimeout = .defaultChoice
 
