@@ -44,7 +44,7 @@ import { AccountAuth, ApiError, SyncApiService } from './sync-api.service';
 const insecureSignInMessage = 'Sign in needs HTTPS, or HTTP on this computer.';
 const framedPageMessage = 'Open Yank in its own browser tab to sign in.';
 const returnRouteStorageKey = 'yank.returnRoute';
-const allowedReturnRoutes: ReadonlySet<string> = new Set(['/history', '/libraries', '/devices']);
+const allowedReturnRoutes: ReadonlySet<string> = new Set(['/history', '/saved', '/devices']);
 const pendingWritesBeforeRevokeMs = 5_000;
 
 export function sanitizeReturnRoute(url: string | null | undefined): string | null {

@@ -5,6 +5,7 @@ import { Component, OnInit, ViewEncapsulation, computed, inject, signal } from '
 import { Router } from '@angular/router';
 import { ModalDialogDirective } from '../components/modal-dialog.directive';
 import { handleRadioGroupKeydown } from '../components/radio-group';
+import { IconComponent } from '../components/icon.component';
 import { TopbarComponent } from '../components/topbar.component';
 import { base64UrlEncode, utf8Encode } from '../crypto/bytes';
 import { x25519PublicFromPrivate } from '../crypto/primitives';
@@ -43,7 +44,7 @@ interface CreatedTokenDisplay {
 @Component({
   selector: 'yank-devices',
   standalone: true,
-  imports: [ModalDialogDirective, TopbarComponent],
+  imports: [IconComponent, ModalDialogDirective, TopbarComponent],
   encapsulation: ViewEncapsulation.None,
   template: `
     <div class="app-screen">
@@ -61,7 +62,7 @@ interface CreatedTokenDisplay {
                 <button type="button" class="btn compact" [disabled]="grantsLoading()" (click)="refreshGrants()">Retry</button>
               </div>
             }
-            <div [class.group]="!grantsLoading() && sortedGrants().length > 1">
+            <div>
               @if (grantsLoading() && sortedGrants().length === 0) {
                 <div class="list-state" role="status">
                   <span class="spinner" aria-hidden="true"></span>
@@ -74,28 +75,28 @@ interface CreatedTokenDisplay {
               } @else {
                 @for (item of sortedGrants(); track item.id) {
                   <div class="item-row">
+                    <span class="item-icon" aria-hidden="true">
+                      <yank-icon [name]="item.kind === 'browser' ? 'browser' : 'desktop'" [size]="20" />
+                    </span>
                     <div class="item-main">
-                      <div class="item-title-line">
-                        <span class="item-name">{{ item.name }}</span>
-                        @if (item.id === currentGrantId()) {
-                          <span class="muted-badge">This browser</span>
-                        }
-                      </div>
+                      <span class="item-name">{{ item.name }}</span>
                       <p class="item-meta">{{ grantMeta(item) }}</p>
                       @if (busyId() === item.id && item.id !== currentGrantId()) {
-                        <p class="item-status" role="status">Signing out…</p>
+                        <p class="item-status" role="status">Removing…</p>
                       } @else if (grantErrorFor(item.id); as rowErr) {
                         <p class="error-text item-row-error" role="alert">{{ rowErr }}</p>
                       }
                     </div>
-                    @if (canSignOut(item)) {
+                    @if (item.id === currentGrantId()) {
+                      <span class="item-tag">This browser</span>
+                    } @else if (canSignOut(item)) {
                       <button
                         type="button"
-                        class="btn"
-                        [attr.aria-label]="grantActionAriaLabel(item)"
+                        class="btn ghost"
+                        [attr.aria-label]="'Remove ' + item.name"
                         [disabled]="busyId() === item.id"
-                        (click)="signOutGrant(item)">
-                        {{ grantActionLabel(item) }}
+                        (click)="openRemoveDevice(item)">
+                        Remove
                       </button>
                     }
                   </div>
@@ -125,7 +126,7 @@ interface CreatedTokenDisplay {
                 <button type="button" class="btn compact" [disabled]="passkeysLoading()" (click)="refreshPasskeys()">Retry</button>
               </div>
             }
-            <div [class.group]="!passkeysLoading() && passkeys().length > 1">
+            <div>
               @if (passkeysLoading() && passkeys().length === 0) {
                 <div class="list-state" role="status">
                   <span class="spinner" aria-hidden="true"></span>
@@ -179,7 +180,7 @@ interface CreatedTokenDisplay {
                 <button type="button" class="btn compact" [disabled]="tokensLoading()" (click)="refreshTokens()">Retry</button>
               </div>
             }
-            <div [class.group]="!tokensLoading() && tokens().length > 1">
+            <div>
               @if (tokensLoading() && tokens().length === 0) {
                 <div class="list-state" role="status">
                   <span class="spinner" aria-hidden="true"></span>
@@ -254,6 +255,25 @@ interface CreatedTokenDisplay {
         </dialog>
       }
 
+      @if (removeDeviceTarget(); as target) {
+        <dialog
+          class="scrim"
+          yankDialog="dlg-title-remove-device"
+          (click)="busyId() !== target.id && closeRemoveDevice()"
+          (cancel)="onDialogCancel($event, busyId() === target.id, 'remove-device')">
+          <section class="sheet" (click)="$event.stopPropagation()">
+            <h2 id="dlg-title-remove-device">Remove {{ target.name }}?</h2>
+            <p class="sheet-note">It signs out of Yank straight away. Your other devices keep working.</p>
+            <div class="sheet-actions">
+              <button type="button" class="btn" [disabled]="busyId() === target.id" (click)="closeRemoveDevice()">Cancel</button>
+              <button type="button" class="btn primary" [disabled]="busyId() === target.id" (click)="confirmRemoveDevice(target)">
+                {{ busyId() === target.id ? 'Removing…' : 'Remove' }}
+              </button>
+            </div>
+          </section>
+        </dialog>
+      }
+
       @if (revokePasskeyTarget(); as target) {
         <dialog
           class="scrim"
@@ -268,7 +288,7 @@ interface CreatedTokenDisplay {
             }
             <div class="sheet-actions">
               <button type="button" class="btn" [disabled]="busyId() === target.id" (click)="closeRevokePasskey()">Cancel</button>
-              <button type="button" class="btn danger" [disabled]="busyId() === target.id" (click)="confirmRevokePasskey(target)">
+              <button type="button" class="btn primary" [disabled]="busyId() === target.id" (click)="confirmRevokePasskey(target)">
                 {{ busyId() === target.id ? 'Revoking…' : 'Revoke' }}
               </button>
             </div>
@@ -403,7 +423,7 @@ interface CreatedTokenDisplay {
             }
             <div class="sheet-actions">
               <button type="button" class="btn" [disabled]="busyId() === target.id" (click)="closeRevokeToken()">Cancel</button>
-              <button type="button" class="btn danger" [disabled]="busyId() === target.id" (click)="confirmRevoke(target)">
+              <button type="button" class="btn primary" [disabled]="busyId() === target.id" (click)="confirmRevoke(target)">
                 {{ busyId() === target.id ? 'Revoking…' : 'Revoke' }}
               </button>
             </div>
@@ -442,6 +462,7 @@ export class DevicesComponent implements OnInit {
   readonly addingPasskey = signal(false);
   readonly passkeyError = signal<string | null>(null);
   readonly passkeyNotice = signal<string | null>(null);
+  readonly removeDeviceTarget = signal<ClientGrant | null>(null);
   readonly revokePasskeyTarget = signal<PasskeySummary | null>(null);
   readonly revokePasskeyError = signal<string | null>(null);
 
@@ -582,26 +603,6 @@ export class DevicesComponent implements OnInit {
     return this.grantErrors().get(grantId) ?? null;
   }
 
-  grantActionLabel(item: ClientGrant): string {
-    if (this.busyId() === item.id) {
-      return 'Signing out…';
-    }
-    if (this.grantErrors().has(item.id)) {
-      return 'Retry';
-    }
-    return 'Sign out';
-  }
-
-  grantActionAriaLabel(item: ClientGrant): string {
-    if (item.id === this.currentGrantId()) {
-      return `Sign out ${item.name} (this browser)`;
-    }
-    if (this.grantErrors().has(item.id)) {
-      return `Retry signing out ${item.name}`;
-    }
-    return `Sign out ${item.name}`;
-  }
-
   canSignOut(item: ClientGrant): boolean {
     const session = this.auth.session();
     if (!session) {
@@ -681,7 +682,7 @@ export class DevicesComponent implements OnInit {
   onDialogCancel(
     event: Event,
     busy: boolean,
-    which: 'passkey' | 'revoke-passkey' | 'create-token' | 'created-token' | 'revoke-token'
+    which: 'passkey' | 'remove-device' | 'revoke-passkey' | 'create-token' | 'created-token' | 'revoke-token'
   ): void {
     event.preventDefault();
     if (busy) {
@@ -689,6 +690,8 @@ export class DevicesComponent implements OnInit {
     }
     if (which === 'passkey') {
       this.closePasskeyModal();
+    } else if (which === 'remove-device') {
+      this.closeRemoveDevice();
     } else if (which === 'revoke-passkey') {
       this.closeRevokePasskey();
     } else if (which === 'create-token') {
@@ -707,19 +710,26 @@ export class DevicesComponent implements OnInit {
     return `${kind} · Created ${created} · ${used}`;
   }
 
-  async signOutGrant(item: ClientGrant): Promise<void> {
-    const headers = this.auth.authHeaders;
-    if (!headers) {
+  openRemoveDevice(item: ClientGrant): void {
+    this.removeDeviceTarget.set(item);
+  }
+
+  closeRemoveDevice(): void {
+    const target = this.removeDeviceTarget();
+    if (target && this.busyId() === target.id) {
       return;
     }
-    if (item.id === this.currentGrantId()) {
-      const pendingWrites = this.clips.detachDeletesForSignOut();
-      this.clips.stopSync();
-      this.libraries.clear();
-      this.auth.clearReturnUrl();
-      this.auth.setSessionNotice(null);
-      await this.auth.signOut(true, true, true, true, undefined, pendingWrites);
-      await this.router.navigateByUrl('/signin');
+    this.removeDeviceTarget.set(null);
+  }
+
+  async confirmRemoveDevice(item: ClientGrant): Promise<void> {
+    await this.removeGrant(item);
+    this.removeDeviceTarget.set(null);
+  }
+
+  async removeGrant(item: ClientGrant): Promise<void> {
+    const headers = this.auth.authHeaders;
+    if (!headers) {
       return;
     }
     this.setGrantError(item.id, null);
@@ -727,10 +737,10 @@ export class DevicesComponent implements OnInit {
     try {
       await this.api.deleteGrant(headers, item.id);
       this.grants.update((list) => list.filter((entry) => entry.id !== item.id));
-      this.announcement.set(`Signed out ${item.name}`);
+      this.announcement.set(`Removed ${item.name}`);
     } catch (err) {
-      console.warn('Could not sign out remote device.', err);
-      this.setGrantError(item.id, 'Could not sign out this device. Try again.');
+      console.warn('Could not remove the remote device.', err);
+      this.setGrantError(item.id, 'Could not remove this device. Try again.');
     } finally {
       this.busyId.set(null);
     }

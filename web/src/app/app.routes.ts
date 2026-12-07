@@ -7,7 +7,7 @@ import { AuthService, sanitizeReturnRoute } from './services/auth.service';
 import { ServerConfigService } from './services/server-config.service';
 import { DevicesComponent } from './pages/devices.component';
 import { HistoryComponent } from './pages/history.component';
-import { LibrariesComponent } from './pages/libraries.component';
+import { SavedComponent } from './pages/saved.component';
 import { ShareComponent } from './pages/share.component';
 import { SignInComponent } from './pages/signin.component';
 
@@ -24,8 +24,8 @@ function pageNameForRoute(route: string | null): string | null {
   if (route === '/devices') {
     return 'Devices';
   }
-  if (route === '/libraries') {
-    return 'Libraries';
+  if (route === '/saved') {
+    return 'Saved';
   }
   return null;
 }
@@ -70,8 +70,9 @@ const requireSignedOut: CanActivateFn = async () => {
 
 export const appRoutes: Routes = [
   { path: 'signin', component: SignInComponent, canActivate: [requireSignedOut], title: 'Sign in · Yank' },
-  { path: 'history', component: HistoryComponent, canActivate: [requireSignedIn], title: 'History · Yank' },
-  { path: 'libraries', component: LibrariesComponent, canActivate: [requireSignedIn], title: 'Libraries · Yank' },
+  { path: 'history', component: HistoryComponent, canActivate: [requireSignedIn], title: 'Recent · Yank' },
+  { path: 'saved', component: SavedComponent, canActivate: [requireSignedIn], title: 'Saved · Yank' },
+  { path: 'libraries', pathMatch: 'full', redirectTo: 'saved' },
   { path: 'devices', component: DevicesComponent, canActivate: [requireSignedIn], title: 'Devices · Yank' },
   { path: 's', children: [{ path: '**', component: ShareComponent, title: 'Shared clip · Yank' }] },
   { path: 's-legacy', children: [{ path: '**', component: ShareComponent, title: 'Shared clip · Yank' }] },
