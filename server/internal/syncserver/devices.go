@@ -69,9 +69,9 @@ type deviceList struct {
 	// Epoch counts key rotations. Recovery is true once the account has a recovery key of its own.
 	Epoch    int  `json:"epoch"`
 	Recovery bool `json:"recovery"`
-	// RecoverySavedAt is when the person last confirmed saving the recovery key, in seconds; absent until then.
-	RecoverySavedAt int64        `json:"recoverySavedAt,omitempty"`
-	Devices         []deviceView `json:"devices"`
+	// RecoverySetAt is when the recovery key was last set, in seconds; absent for an account without one.
+	RecoverySetAt int64        `json:"recoverySetAt,omitempty"`
+	Devices       []deviceView `json:"devices"`
 }
 
 func (a *account) deviceByThumb(thumb [32]byte) (int, bool) {
@@ -239,8 +239,8 @@ func (s *Server) listDevices(w http.ResponseWriter, c caller) {
 		return
 	}
 	page := deviceList{Gated: a.gateEnforced(), Epoch: a.state.Epoch, Recovery: a.state.Recovery != nil, Devices: []deviceView{}}
-	if !a.state.RecoverySavedAt.IsZero() {
-		page.RecoverySavedAt = a.state.RecoverySavedAt.Unix()
+	if !a.state.RecoverySetAt.IsZero() {
+		page.RecoverySetAt = a.state.RecoverySetAt.Unix()
 	}
 	listed := make(map[[32]byte]struct{}, len(a.state.Devices))
 	for _, device := range a.state.Devices {

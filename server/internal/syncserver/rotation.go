@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
-	"time"
 )
 
 const (
@@ -223,6 +222,7 @@ func (s *Server) setRecovery(w http.ResponseWriter, r *http.Request, a *account)
 	}
 	state := a.state
 	state.Recovery = record
+	state.RecoverySetAt = s.now()
 	if err := a.saveState(state); err != nil {
 		storeError(w, err)
 		return
@@ -230,8 +230,7 @@ func (s *Server) setRecovery(w http.ResponseWriter, r *http.Request, a *account)
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// replaceRecovery swaps the recovery data for new data made with a new recovery key. The account key does not
-// change, and the new key counts as unsaved until the person confirms it.
+// replaceRecovery swaps the recovery data for new data made with a new recovery key. The account key does not change.
 func (s *Server) replaceRecovery(w http.ResponseWriter, r *http.Request, a *account) {
 	input, ok := decodeJSON[setRecoveryRequest](w, r, s.cfg.MaxJSONBytes)
 	if !ok {
@@ -259,7 +258,7 @@ func (s *Server) replaceRecovery(w http.ResponseWriter, r *http.Request, a *acco
 	}
 	state := a.state
 	state.Recovery = record
-	state.RecoverySavedAt = time.Time{}
+	state.RecoverySetAt = s.now()
 	if err := a.saveState(state); err != nil {
 		storeError(w, err)
 		return
@@ -268,28 +267,6 @@ func (s *Server) replaceRecovery(w http.ResponseWriter, r *http.Request, a *acco
 		if err := s.recoveries.remove(previous.Handle); err != nil {
 			s.logger.Print("recovery index cleanup failed")
 		}
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
-// recoverySaved records that the person confirmed saving the current recovery key.
-func (s *Server) recoverySaved(w http.ResponseWriter, a *account) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	now := s.now()
-	if err := a.check(now, true); err != nil {
-		storeError(w, err)
-		return
-	}
-	if a.state.Recovery == nil {
-		fail(w, http.StatusNotFound, "not-found")
-		return
-	}
-	state := a.state
-	state.RecoverySavedAt = now
-	if err := a.saveState(state); err != nil {
-		storeError(w, err)
-		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -474,7 +451,7 @@ func (s *Server) rotate(w http.ResponseWriter, r *http.Request, c caller) {
 	state.Epoch = input.To
 	state.AuthorityKey = authority
 	state.Recovery = recovery
-	state.RecoverySavedAt = time.Time{}
+	state.RecoverySetAt = s.now()
 	state.Devices = make([]approvedDevice, 0, len(a.state.Devices))
 	var ended [][32]byte
 	for _, device := range a.state.Devices {

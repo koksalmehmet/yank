@@ -181,10 +181,6 @@ func matchRoute(r *http.Request) route {
 	switch r.Method + " " + r.URL.Path {
 	case "GET /v1/info":
 		return route{name: "info"}
-	case "GET /pair":
-		return route{name: "pair-link"}
-	case "GET /invite":
-		return route{name: "invite-link"}
 	case "POST /v1/oauth/challenge":
 		return route{name: "oauth-challenge"}
 	case "POST /v1/oauth/token":
@@ -217,8 +213,6 @@ func matchRoute(r *http.Request) route {
 		return route{name: "recovery-fetch"}
 	case "POST /v1/recovery/replace":
 		return route{name: "replace-recovery"}
-	case "POST /v1/recovery/saved":
-		return route{name: "recovery-saved"}
 	case "GET /v1/changes":
 		return route{name: "changes"}
 	case "GET /v1/records":
@@ -450,9 +444,6 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, route route) {
 	case "passkey-login-finish":
 		s.passkeyLoginFinish(w, r)
 		return
-	case "pair-link", "invite-link":
-		s.linkPage(w, route.name == "pair-link")
-		return
 	case "recovery-fetch":
 		if hasOrigin(r) && !s.allowOIDC(w, r, oidcNeedUnbound, "", [32]byte{}) {
 			return
@@ -484,7 +475,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, route route) {
 	case "freeze-account", "move-account", "copy-files", "push", "put-inbox-key":
 		class = accessAccount
 	case "list-inbox-tokens", "create-inbox-token", "delete-inbox-token", "approve-device", "gate-devices",
-		"set-wrap-key", "ack-self-wrap", "rotate-account", "set-recovery", "replace-recovery", "recovery-saved",
+		"set-wrap-key", "ack-self-wrap", "rotate-account", "set-recovery", "replace-recovery",
 		"passkey-register-begin", "passkey-register-finish", "update-passkey-seed", "delete-passkey":
 		class = accessAccountBrowser
 	}
@@ -561,8 +552,6 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, route route) {
 		s.setRecovery(w, r, a)
 	case "replace-recovery":
 		s.replaceRecovery(w, r, a)
-	case "recovery-saved":
-		s.recoverySaved(w, a)
 	case "list-passkeys":
 		s.listPasskeys(w, r, a)
 	case "passkey-register-begin":
