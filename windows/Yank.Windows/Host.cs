@@ -1477,7 +1477,7 @@ internal sealed partial class Host
                 device.Current,
                 device.LastSeenAt,
                 CanRemove: !device.Current && _serverRotatesKeys,
-                NeedsPairAgain: _serverRotatesKeys && !device.Current && (device.WrapKey is null || device.WrapPending)))
+                NeedsPairAgain: _serverRotatesKeys && !device.Current && device.WrapKey is null))
             .OrderByDescending(device => device.IsThisDevice)
             .ThenBy(device => device.Name, StringComparer.CurrentCultureIgnoreCase)
             .ToList();

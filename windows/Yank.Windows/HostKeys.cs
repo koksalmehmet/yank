@@ -25,6 +25,9 @@ internal sealed partial class Host
     /// <summary>The names of the devices that answered this PC's pairing code and wait to be picked.</summary>
     public IReadOnlyList<string> OfferGuests => _hellos.Select(static hello => hello.Name).ToList();
 
+    /// <summary>True while the server holds no recovery data, so removing a device makes the account's recovery key first.</summary>
+    public bool RemovalMakesRecoveryKey => _serverDevices is { Recovery: false };
+
     public string OfferGuestName => _pickedHello?.Name ?? "";
 
     private sealed class HostKeyChainStore(YankDatabase database) : IKeyChainStore
@@ -129,7 +132,7 @@ internal sealed partial class Host
     /// <summary>Removes one device. The account moves to a new key, so the removed device cannot sign in again.</summary>
     public void RemoveDevice(string id, string name)
     {
-        if (_client is not { } client || _engine is not { } engine || SyncBusy || !RequireUnlocked(SyncLockedMessage))
+        if (_client is not { } client || _engine is not { } engine || _keys is not { } keys || SyncBusy || !RequireUnlocked(SyncLockedMessage))
         {
             return;
         }
@@ -142,7 +145,7 @@ internal sealed partial class Host
             var chain = NewKeyChain(client, engine);
             try
             {
-                var result = await chain.RemoveDeviceAsync(id, CancellationToken.None).ConfigureAwait(false);
+                var result = await chain.RemoveDeviceAsync(id, recovery => KeepPendingRecovery(keys.AccountId, recovery), CancellationToken.None).ConfigureAwait(false);
                 _queue.TryEnqueue(() =>
                 {
                     AdoptKeys(result.Keys);
@@ -217,7 +220,7 @@ internal sealed partial class Host
     private static string KeyErrorText(Exception ex) => ex switch
     {
         KeyChainException { Failure: KeyChainFailure.KeyChainFull } => "The key chain is full, so no more devices can be removed.",
-        KeyChainException { Failure: KeyChainFailure.RecoveryUnavailable } => "Make a new recovery key first. Removing a device needs one.",
+        KeyChainException { Failure: KeyChainFailure.RecoveryUnavailable } => "The server did not keep the new recovery key. Try again.",
         KeyChainException { Failure: KeyChainFailure.DeviceMissing } => "That device is no longer in the list.",
         KeyChainException { Failure: KeyChainFailure.CurrentDevice } => "A device cannot remove itself.",
         KeyChainException { Failure: KeyChainFailure.EpochMismatch } => "Your devices are on different keys. Sync, then try again.",
@@ -227,7 +230,7 @@ internal sealed partial class Host
         SyncException { Status: 409, Code: "current-device" } => "A device cannot remove itself.",
         SyncException { Status: 409, Code: "epoch-mismatch" } => "Your devices are on different keys. Sync, then try again.",
         SyncException { Status: 409, Code: "devices-mismatch" } => "The device list changed. Try again.",
-        SyncException { Status: 409, Code: "recovery-required" } => "Make a new recovery key first. Removing a device needs one.",
+        SyncException { Status: 409, Code: "recovery-required" } => "The account has no recovery key yet. Try again.",
         SyncException { Status: 409, Code: "exists" } => "This account already has a recovery key.",
         _ => ex.Message,
     };

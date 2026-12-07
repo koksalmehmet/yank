@@ -96,8 +96,9 @@ public sealed class KeyChainSync
     /// <summary>
     /// Removes one device by moving the account to a new key. Every remaining device with a verified wrap key gets
     /// the new chain; the others are dropped and must pair again. Nothing is uploaded until every step has checked.
+    /// An account without recovery data first gets a recovery key, which goes to <paramref name="keepRecovery"/> before it is sent.
     /// </summary>
-    public async Task<RotationResult> RemoveDeviceAsync(string removedId, CancellationToken cancellationToken)
+    public async Task<RotationResult> RemoveDeviceAsync(string removedId, Action<byte[]> keepRecovery, CancellationToken cancellationToken)
     {
         await MaintainAsync(cancellationToken).ConfigureAwait(false);
         var registered = await RegisterWrapKeyAsync(cancellationToken).ConfigureAwait(false);
@@ -114,7 +115,14 @@ public sealed class KeyChainSync
 
         if (list.RecoveryData is null)
         {
-            throw new KeyChainException(KeyChainFailure.RecoveryUnavailable, "This account has no recovery key of its own yet.");
+            var recovery = SyncCrypto.Random(SyncCrypto.SeedSize);
+            keepRecovery(recovery);
+            await UploadRecoveryAsync(recovery, false, cancellationToken).ConfigureAwait(false);
+            list = await _client.ListDevices(cancellationToken).ConfigureAwait(false);
+            if (list.RecoveryData is null || list.Epoch != Keys.Epoch)
+            {
+                throw new KeyChainException(KeyChainFailure.RecoveryUnavailable, "The server did not keep the new recovery key.");
+            }
         }
 
         var own = list.Devices.FirstOrDefault(static device => device.Current) ?? throw new KeyChainException(KeyChainFailure.DeviceMissing, "This device is not in the account's device list.");
@@ -411,7 +419,7 @@ public sealed class KeyChainSync
     /// <summary>The device's thumbprint and wrap key, when its mac is valid under the account's current data key. Null for a device that cannot be trusted to receive a new key.</summary>
     private (byte[] Thumbprint, byte[] WrapKey)? VerifiedEntry(ServerDevice device)
     {
-        if (device.WrapPending || device.Thumbprint is null || device.WrapKey is null || device.Mac is null)
+        if (device.Thumbprint is null || device.WrapKey is null || device.Mac is null)
         {
             return null;
         }

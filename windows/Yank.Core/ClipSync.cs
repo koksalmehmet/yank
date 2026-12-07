@@ -1023,11 +1023,11 @@ public sealed record SyncDeviceRecord(
 
         var nameObj = obj["name"] as JsonObject ?? throw new FormatException("Device record is missing name.");
         var name = nameObj["value"]?.GetValue<string>() ?? throw new FormatException("Device name is missing.");
-        var nameAt = nameObj["changedAt"]?.GetValue<ulong>() ?? throw new FormatException("Device name changedAt is missing.");
+        var nameAt = Seconds(nameObj["changedAt"]?.GetValue<ulong>()) ?? throw new FormatException("Device name changedAt is missing.");
 
         var platformObj = obj["platform"] as JsonObject ?? throw new FormatException("Device record is missing platform.");
         var platform = platformObj["value"]?.GetValue<string>() ?? throw new FormatException("Device platform is missing.");
-        var platformAt = platformObj["changedAt"]?.GetValue<ulong>() ?? throw new FormatException("Device platform changedAt is missing.");
+        var platformAt = Seconds(platformObj["changedAt"]?.GetValue<ulong>()) ?? throw new FormatException("Device platform changedAt is missing.");
 
         var pushObj = obj["pushHandle"] as JsonObject ?? throw new FormatException("Device record is missing pushHandle.");
         var pushText = pushObj["value"]?.GetValue<string>();
@@ -1037,7 +1037,7 @@ public sealed record SyncDeviceRecord(
             throw new FormatException("Device pushHandle has the wrong length.");
         }
 
-        var pushAt = pushObj["changedAt"]?.GetValue<ulong>() ?? throw new FormatException("Device pushHandle changedAt is missing.");
+        var pushAt = Seconds(pushObj["changedAt"]?.GetValue<ulong>()) ?? throw new FormatException("Device pushHandle changedAt is missing.");
 
         var hashObj = obj["requestHash"] as JsonObject ?? throw new FormatException("Device record is missing requestHash.");
         var hashText = hashObj["value"]?.GetValue<string>();
@@ -1047,18 +1047,25 @@ public sealed record SyncDeviceRecord(
             throw new FormatException("Device requestHash has the wrong length.");
         }
 
-        var hashAt = hashObj["changedAt"]?.GetValue<ulong>() ?? throw new FormatException("Device requestHash changedAt is missing.");
+        var hashAt = Seconds(hashObj["changedAt"]?.GetValue<ulong>()) ?? throw new FormatException("Device requestHash changedAt is missing.");
 
         bool? receivesClips = null;
         ulong? receivesAt = null;
         if (obj["receivesClips"] is JsonObject recObj)
         {
             receivesClips = recObj["value"]?.GetValue<bool>() ?? false;
-            receivesAt = recObj["changedAt"]?.GetValue<ulong>() ?? 0;
+            receivesAt = Seconds(recObj["changedAt"]?.GetValue<ulong>()) ?? 0;
         }
 
         return new SyncDeviceRecord(id, name, nameAt, platform, platformAt, pushHandle, pushAt, requestHash, hashAt, receivesClips, receivesAt);
     }
+
+    private const ulong MillisecondThreshold = 100_000_000_000;
+    private const ulong MillisecondsPerSecond = 1000;
+
+    /// <summary>Another client may write a device record time in milliseconds; a value of 1e11 or more is read as one.</summary>
+    private static ulong? Seconds(ulong? value) =>
+        value is { } time && time >= MillisecondThreshold ? time / MillisecondsPerSecond : value;
 
     public SyncDeviceRecord Merge(SyncDeviceRecord other)
     {

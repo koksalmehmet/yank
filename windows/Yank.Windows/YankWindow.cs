@@ -562,7 +562,8 @@ internal sealed class YankWindow
             remove.IsEnabled = !_host.SyncBusy;
             remove.Click += async (_, _) =>
             {
-                if (await ConfirmDestructiveAsync($"Remove {device.Name}?", "It stops syncing. Your other devices keep working.", "Remove"))
+                var warning = _host.RemovalMakesRecoveryKey ? "\nYank also makes your recovery key. Save it when it appears." : "";
+                if (await ConfirmDestructiveAsync($"Remove {device.Name}?", "It stops syncing. Your other devices keep working." + warning, "Remove"))
                 {
                     _host.RemoveDevice(device.Id, device.Name);
                 }
