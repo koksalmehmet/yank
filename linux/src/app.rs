@@ -392,9 +392,6 @@ impl AppContext {
                 self.clipboard.set_ignore_next();
                 self.toast_active_window("Next copy will be ignored");
             }
-            CommandId::SyncNow => {
-                self.trigger_sync_once();
-            }
             CommandId::NewSavedItem => self.open_save_dialog(None),
             CommandId::ClearClipboardHistory => {
                 let parent = self.active_parent_widget();
@@ -756,57 +753,6 @@ impl AppContext {
             let _ = secret_store::delete_seed(old_server.as_deref(), old_account.as_deref(), epoch)
                 .await;
             let _ = secret_store::delete_custom_headers(headers_epoch).await;
-        });
-    }
-
-    pub fn discard_custom_headers<F: FnOnce(Result<(), String>) + 'static>(&self, on_done: F) {
-        let (tx, mut rx) = tokio::sync::oneshot::channel();
-        self.runtime.spawn(async move {
-            let outcome = secret_store::discard_custom_headers()
-                .await
-                .map_err(|err| err.to_string());
-            let _ = tx.send(outcome);
-        });
-        let mut cb_opt = Some(on_done);
-        glib::timeout_add_local(Duration::from_millis(50), move || match rx.try_recv() {
-            Ok(outcome) => {
-                if let Some(cb) = cb_opt.take() {
-                    cb(outcome);
-                }
-                glib::ControlFlow::Break
-            }
-            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => glib::ControlFlow::Continue,
-            Err(_) => glib::ControlFlow::Break,
-        });
-    }
-
-    pub fn load_custom_headers<
-        F: FnOnce(Result<secret_store::StoredHeaders, String>) + 'static,
-    >(
-        &self,
-        on_loaded: F,
-    ) {
-        if let Some(cached) = secret_store::cached_custom_headers() {
-            on_loaded(Ok(cached));
-            return;
-        }
-        let (tx, mut rx) = tokio::sync::oneshot::channel();
-        self.runtime.spawn(async move {
-            let headers = secret_store::load_custom_headers()
-                .await
-                .map_err(|err| err.to_string());
-            let _ = tx.send(headers);
-        });
-        let mut cb_opt = Some(on_loaded);
-        glib::timeout_add_local(Duration::from_millis(50), move || match rx.try_recv() {
-            Ok(headers) => {
-                if let Some(cb) = cb_opt.take() {
-                    cb(headers);
-                }
-                glib::ControlFlow::Break
-            }
-            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => glib::ControlFlow::Continue,
-            Err(_) => glib::ControlFlow::Break,
         });
     }
 
@@ -1475,12 +1421,6 @@ impl AppContext {
     pub fn wake_sync(&self) {
         if let Some(worker) = self.sync_worker.borrow().as_ref() {
             worker.wake.notify_one();
-        }
-    }
-
-    pub fn trigger_sync_once(&self) {
-        if self.sync_worker.borrow().is_some() {
-            self.wake_sync();
         }
     }
 

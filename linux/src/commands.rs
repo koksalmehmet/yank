@@ -8,7 +8,6 @@ pub enum CommandId {
     OpenFirstRun,
     TogglePauseCapture,
     IgnoreNextCopy,
-    SyncNow,
     NewSavedItem,
     ClearClipboardHistory,
     Quit,
@@ -78,12 +77,6 @@ pub const COMMAND_CATALOGUE: &[CommandSpec] = &[
         title: "New Saved item",
         icon_name: "document-new-symbolic",
         keywords: &["saved", "snippet", "template", "text", "create", "keyword"],
-    },
-    CommandSpec {
-        id: CommandId::SyncNow,
-        title: "Sync now",
-        icon_name: "emblem-synchronizing-symbolic",
-        keywords: &["sync", "server", "refresh", "devices"],
     },
     CommandSpec {
         id: CommandId::OpenPreferences,
