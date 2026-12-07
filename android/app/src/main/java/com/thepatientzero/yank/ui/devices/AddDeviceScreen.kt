@@ -242,24 +242,27 @@ private fun OfferDevice(
     var status by remember { mutableStateOf<String?>(null) }
     var waitingForDevice by remember { mutableStateOf(false) }
     var expired by remember { mutableStateOf(false) }
+    var scanning by remember { mutableStateOf(false) }
     var nowEpochSec by remember { mutableLongStateOf(System.currentTimeMillis() / 1000L) }
+
+    fun showOffer(offer: PairingOffer) {
+        activeOffer = offer
+        nowEpochSec = System.currentTimeMillis() / 1000L
+        confirmationInput = ""
+        candidates = emptyList()
+        chosen = null
+        checkDigits = null
+        status = null
+        waitingForDevice = false
+        expired = false
+    }
 
     fun requestOffer() {
         if (starting) return
         starting = true
         scope.launch {
             runCatching { syncEngine.startPairingOffer() }
-                .onSuccess { offer ->
-                    activeOffer = offer
-                    nowEpochSec = System.currentTimeMillis() / 1000L
-                    confirmationInput = ""
-                    candidates = emptyList()
-                    chosen = null
-                    checkDigits = null
-                    status = null
-                    waitingForDevice = false
-                    expired = false
-                }
+                .onSuccess { offer -> showOffer(offer) }
                 .onFailure { error ->
                     Log.w(ADD_DEVICE_TAG, "Could not start pairing: ${error.message}", error)
                     onFailure(error.message ?: "Could not start pairing")
@@ -293,6 +296,34 @@ private fun OfferDevice(
             waitingForDevice = false
         }
         status = error.message ?: "Could not add the device"
+    }
+
+    fun useScannedLink(link: SyncLink) {
+        scanning = false
+        if (link !is SyncPairingLink || !link.shownByNewDevice) {
+            performYankHaptic(view, YankHaptic.REJECT)
+            onFailure("That code is not from a new device")
+            return
+        }
+        performYankHaptic(view, YankHaptic.CONFIRM)
+        scope.launch {
+            runCatching { syncEngine.startScannedPairing(link) }
+                .onSuccess { offer -> showOffer(offer) }
+                .onFailure { error ->
+                    Log.w(ADD_DEVICE_TAG, "Could not use the scanned code: ${error.message}", error)
+                    onFailure(error.message ?: "Could not use that code")
+                }
+        }
+    }
+
+    fun pasteScannedLink() {
+        val link = readClipboardLink(context)
+        if (link == null) {
+            performYankHaptic(view, YankHaptic.REJECT)
+            onFailure("That is not a Yank link")
+            return
+        }
+        useScannedLink(link)
     }
 
     suspend fun pick(offer: PairingOffer, candidate: PairingCandidate) {
@@ -356,8 +387,18 @@ private fun OfferDevice(
         }
     }
 
+    if (scanning) {
+        QrScannerScreen(
+            onScanned = { useScannedLink(it) },
+            onPasteLink = { pasteScannedLink() },
+            onClose = { scanning = false },
+        )
+        return
+    }
+
     val offer = activeOffer
     val pairing2 = offer != null && SyncCrypto.isPairing2(offer.capability)
+    val scannedOffer = offer != null && SyncCrypto.isScannedCode(offer.capability)
     val isExpired = expired || (offer != null && offer.expiresAt <= nowEpochSec)
     val picked = chosen
 
@@ -396,34 +437,36 @@ private fun OfferDevice(
                     )
                 }
             } else if (offer != null) {
-                val link = remember(offer) { SyncLinks.pairingLink(offer.serverAddress, offer.pairingCode) }
-                val qr = remember(link) { QrCodeBitmap.generate(link, QR_SIZE_PX).asImageBitmap() }
                 val remaining = (offer.expiresAt - nowEpochSec).coerceAtLeast(0L)
+                if (!scannedOffer) {
+                    val link = remember(offer) { SyncLinks.pairingLink(offer.serverAddress, offer.pairingCode) }
+                    val qr = remember(link) { QrCodeBitmap.generate(link, QR_SIZE_PX).asImageBitmap() }
 
-                Image(
-                    bitmap = qr,
-                    contentDescription = "Code to scan on the other device",
-                    modifier = Modifier
-                        .size(QR_SIZE)
-                        .clip(RoundedCornerShape(YankRadius.group))
-                        .background(Color.White)
-                        .padding(QR_PADDING),
-                )
-                Text(
-                    text = "Scan it with Yank on the other device, or open the link there.",
-                    fontSize = YankType.body,
-                    color = colors.text2,
-                    textAlign = TextAlign.Center,
-                )
-                TextButton(
-                    onClick = {
-                        val copied = ClipboardCapture.copyPlainText(context, repository, link, sensitive = true)
-                        performYankHaptic(view, if (copied) YankHaptic.CONFIRM else YankHaptic.REJECT)
-                        if (!copied) onFailure("Could not copy the link")
-                    },
-                    modifier = Modifier.heightIn(min = YankControlTarget.touch),
-                ) {
-                    Text(text = "Copy link", color = colors.accentText, fontSize = YankType.body)
+                    Image(
+                        bitmap = qr,
+                        contentDescription = "Code to scan on the other device",
+                        modifier = Modifier
+                            .size(QR_SIZE)
+                            .clip(RoundedCornerShape(YankRadius.group))
+                            .background(Color.White)
+                            .padding(QR_PADDING),
+                    )
+                    Text(
+                        text = "Scan it with Yank on the other device, or open the link there.",
+                        fontSize = YankType.body,
+                        color = colors.text2,
+                        textAlign = TextAlign.Center,
+                    )
+                    TextButton(
+                        onClick = {
+                            val copied = ClipboardCapture.copyPlainText(context, repository, link, sensitive = true)
+                            performYankHaptic(view, if (copied) YankHaptic.CONFIRM else YankHaptic.REJECT)
+                            if (!copied) onFailure("Could not copy the link")
+                        },
+                        modifier = Modifier.heightIn(min = YankControlTarget.touch),
+                    ) {
+                        Text(text = "Copy link", color = colors.accentText, fontSize = YankType.body)
+                    }
                 }
                 Text(
                     text = when {
@@ -478,7 +521,14 @@ private fun OfferDevice(
                     enabled = !starting,
                     onClick = { requestOffer() },
                 )
-                pairing2 && picked == null -> Unit
+                pairing2 && picked == null -> TextButton(
+                    onClick = { scanning = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = BUTTON_HEIGHT),
+                ) {
+                    Text(text = "Scan a code", color = colors.accentText, fontSize = YankType.body)
+                }
                 else -> PrimaryButton(
                     label = "Add device",
                     enabled = (picked != null || confirmationInput.isNotBlank()) && !waitingForDevice,
@@ -511,6 +561,14 @@ private fun OfferDevice(
             }
         }
     }
+}
+
+/** The Yank link on the clipboard, or null when it holds none. */
+private fun readClipboardLink(context: Context): SyncLink? {
+    val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+    val clip = manager?.primaryClip
+    val text = if (clip != null && clip.itemCount > 0) clip.getItemAt(0).coerceToText(context)?.toString()?.trim() else null
+    return text?.let { SyncLinks.parse(it) }
 }
 
 /** The digits both devices show during pairing 2, or the typed code of the older flow. */
@@ -670,14 +728,7 @@ private fun JoinDevice(
     }
 
     fun pasteLink() {
-        val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        val clip = manager?.primaryClip
-        val text = if (clip != null && clip.itemCount > 0) {
-            clip.getItemAt(0).coerceToText(context)?.toString()?.trim()
-        } else {
-            null
-        }
-        val parsed = text?.let { SyncLinks.parse(it) }
+        val parsed = readClipboardLink(context)
         if (parsed == null) {
             performYankHaptic(view, YankHaptic.REJECT)
             onFailure("That is not a Yank link")

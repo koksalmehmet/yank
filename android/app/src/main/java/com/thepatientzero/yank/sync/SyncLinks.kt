@@ -17,7 +17,12 @@ import kotlinx.serialization.json.jsonPrimitive
 sealed interface SyncLink
 
 /** `<server address>/pair#<code>`: the other device offers this phone a place in its account. */
-data class SyncPairingLink(val serverAddress: String, val pairingCode: String) : SyncLink
+data class SyncPairingLink(
+    val serverAddress: String,
+    val pairingCode: String,
+    /** The code is shown by a new device and meant for an existing device to scan. */
+    val shownByNewDevice: Boolean,
+) : SyncLink
 
 /** `<server address>/invite#<payload>`: a single-use link that sets up the first device of a server. */
 data class SyncInviteLink(
@@ -65,7 +70,7 @@ object SyncLinks {
         return try {
             val address = SyncServerAddress.parse(rawAddress, allowEmulatorHost = BuildConfig.DEBUG).canonical
             val (commitment, capability) = SyncCrypto.decodePairingCode(rawCode)
-            SyncPairingLink(address, SyncCrypto.encodePairingCode(commitment, capability))
+            SyncPairingLink(address, SyncCrypto.encodePairingCode(commitment, capability), SyncCrypto.isScannedCode(capability))
         } catch (error: IllegalArgumentException) {
             Log.d(TAG, "Rejected pairing link: ${error.message}")
             null
