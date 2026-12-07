@@ -165,6 +165,9 @@ func (a *account) gateLocked(now time.Time) error {
 			return err
 		}
 	}
+	if err := a.bindUnboundPasskeys(now); err != nil {
+		return err
+	}
 	if a.state.Gated {
 		return nil
 	}
@@ -280,7 +283,10 @@ func (s *Server) listDevices(w http.ResponseWriter, c caller) {
 	respond(w, http.StatusOK, page)
 }
 
-func (s *Server) endDeviceLocked(a *account, thumb [32]byte, now time.Time) error {
+// revokeDeviceAccessLocked ends everything that lets a device in: its grant, the passkey that grant signed in
+// with, every passkey the device registered, and its single sign-on binding. It leaves the approved-device
+// entry alone. The caller holds a.mu.
+func (s *Server) revokeDeviceAccessLocked(a *account, thumb [32]byte) error {
 	if grant, ok := a.grantByThumb(thumb); ok {
 		if grant.passkeyID != "" {
 			if _, err := s.removePasskeyLocked(a, grant.passkeyID); err != nil {
@@ -292,11 +298,13 @@ func (s *Server) endDeviceLocked(a *account, thumb [32]byte, now time.Time) erro
 		}
 		s.revokeOIDCThumb(a.id, thumb)
 	}
-	index, ok := a.deviceByThumb(thumb)
-	if !ok {
-		return nil
+	for _, entry := range slices.Clone(a.passkeys) {
+		if entry.device != thumb {
+			continue
+		}
+		if _, err := s.removePasskeyLocked(a, entry.id); err != nil {
+			return err
+		}
 	}
-	state := a.state
-	state.Devices = slices.Delete(slices.Clone(a.state.Devices), index, index+1)
-	return a.saveState(state)
+	return nil
 }

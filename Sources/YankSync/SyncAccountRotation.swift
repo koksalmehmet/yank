@@ -48,6 +48,25 @@ extension SyncAccountCoordinator {
         } catch { throw .wrap(error) }
     }
 
+    /// After a stop between the upload of a new recovery key and its storage as the key to confirm: when the server
+    /// holds the recovery data of the key in the `nextRecovery` slot, the key becomes the one to confirm, so the person
+    /// is not left with a recovery key nobody has seen. Otherwise the upload never happened and the slot is dropped.
+    /// Does nothing while an operation runs, because that operation may be the one that wrote the slot.
+    func settleNextRecovery(_ access: SyncAccountAccess) async throws {
+        guard !performingOperation else { return }
+        let slot = try slotID(.nextRecovery, owner: access.account.id)
+        guard let recovery = try await vault.load(for: slot) else { return }
+        let keys = try sync.recoveryKeys(recovery: recovery)
+        if try await access.client.listDevices(access.keys).recoveryData?.handle == Wire.base64URL(keys.handle) {
+            try await vault.store(recovery, for: slotID(.pendingRecovery, owner: access.account.id))
+            try save {
+                $0.recoveryUnconfirmed = true
+                $0.recoveryChanged = true
+            }
+        }
+        try await vault.delete(for: slot)
+    }
+
     /// Makes a recovery key, seals the current chain to it and uploads it: `POST /v1/recovery` on an account that has
     /// none, a replacement on one that has. The key waits in the vault until the person confirms saving it.
     private func uploadNewRecoveryKey(_ access: SyncAccountAccess) async throws -> SyncRecoveryPresentation {
@@ -164,8 +183,9 @@ extension SyncAccountCoordinator {
 
     /// What a wrap holds, compared with the chain this device keeps.
     private enum OpenedWrap {
-        /// The wrap ends with this device's newest key: it has this chain already.
-        case current
+        /// The wrap adds nothing: it holds only keys this device has, or starts with another original key. A replayed
+        /// or forged wrap lands here, and the device acknowledges it and keeps its keys.
+        case stale
         /// A chain that continues this device's own, from a sender that this device's newest data key vouches for.
         case chain(Data)
         /// The wrap does not hold this device's newest key. The chain slid past it while this device was offline.
@@ -187,7 +207,7 @@ extension SyncAccountCoordinator {
             throw SyncAccountError.crypto(error)
         }
         switch opened {
-        case .current:
+        case .stale:
             try await access.client.acknowledgeWrap(access.keys)
             return false
         case .chain(let received):
@@ -217,7 +237,7 @@ extension SyncAccountCoordinator {
                                             recipient: pair, sender: senderKey)
         let position: Int
         switch try sync.keyChainPlace(of: access.seed, in: received) {
-        case .current: return .current
+        case .foreign, .held: return .stale
         case .lost: return .lost
         case .behind(let place): position = place
         }

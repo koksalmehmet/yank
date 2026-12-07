@@ -217,6 +217,9 @@ func loadAccount(store *diskStore, id string) (*account, error) {
 	if err := a.pruneOrphanPasskeyGrants(store); err != nil {
 		return nil, err
 	}
+	if err := a.bindUnboundPasskeys(time.Now()); err != nil {
+		return nil, err
+	}
 	return a, nil
 }
 
@@ -387,7 +390,7 @@ func (s *diskStore) create(id string, authority []byte, now time.Time) (created 
 	return a, nil
 }
 
-func (s *diskStore) purge(now time.Time) ([]string, error) {
+func (s *diskStore) purge(now time.Time) error {
 	s.mu.RLock()
 	accounts := make([]*account, 0, len(s.accounts))
 	for _, a := range s.accounts {
@@ -401,8 +404,7 @@ func (s *diskStore) purge(now time.Time) ([]string, error) {
 		failures = errors.Join(failures, s.expireLocked(a, now))
 		a.mu.Unlock()
 	}
-	ids, err := s.purgeLibraries(now)
-	return ids, errors.Join(failures, err)
+	return errors.Join(failures, s.purgeLibraries(now))
 }
 
 func (s *diskStore) remove(a *account) error {

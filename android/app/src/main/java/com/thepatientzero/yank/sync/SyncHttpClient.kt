@@ -75,6 +75,8 @@ data class ServerDevice(
     val thumbprint: String? = null,
     val wrapKey: String? = null,
     val mac: String? = null,
+    /** When the device was added, in seconds since 1970; 0 when the server does not say. */
+    val createdAt: Long = 0L,
     /** When the server last saw the device, in seconds since 1970; 0 when it never did. */
     val lastSeenAt: Long = 0L,
 )

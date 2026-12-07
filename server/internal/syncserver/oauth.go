@@ -431,18 +431,10 @@ func (s *Server) authorityToken(w http.ResponseWriter, r *http.Request, fields m
 		return
 	}
 	account.mu.Lock()
-	if recoverySignIn && !account.deviceApproved(proof.thumb) {
-		if err := account.approveLocked(proof.thumb, approval{Name: fields["name"], Kind: fields["kind"]}, s.now()); err != nil {
-			account.mu.Unlock()
-			if errors.Is(err, errFull) {
-				slowDown(w, time.Minute)
-				return
-			}
-			storeError(w, err)
-			return
-		}
-	}
-	if !account.deviceApproved(proof.thumb) {
+	// A recovery sign-in admits a new device, but only as the last step before the grant, so a failure on the
+	// way leaves no approval behind.
+	approved := account.deviceApproved(proof.thumb)
+	if !approved && !recoverySignIn {
 		account.mu.Unlock()
 		s.challenges.consume(fields["challenge_id"], s.now())
 		fail(w, http.StatusForbidden, "device-not-approved")
@@ -465,6 +457,20 @@ func (s *Server) authorityToken(w http.ResponseWriter, r *http.Request, fields m
 		account.mu.Unlock()
 		s.rejectSignIn(w, r)
 		return
+	}
+	if !approved {
+		if err := account.approveLocked(proof.thumb, approval{Name: fields["name"], Kind: fields["kind"]}, s.now()); err != nil {
+			if fresh {
+				s.releaseOIDC(r)
+			}
+			account.mu.Unlock()
+			if errors.Is(err, errFull) {
+				slowDown(w, time.Minute)
+				return
+			}
+			storeError(w, err)
+			return
+		}
 	}
 	issued, err := account.issueGrantLocked(s.store, fields["name"], fields["kind"], scopeAccount, "", proof.thumb, s.now(), true)
 	if err != nil {

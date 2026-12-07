@@ -102,17 +102,17 @@ impl SyncSession {
             return Ok(false);
         };
         let (chain, new_keys) = match self.open_wrap(&wrap, wrap_keys) {
-            Ok(opened) => opened,
+            Ok(Some(opened)) => opened,
+            Ok(None) => {
+                self.client.acknowledge_self_wrap(&self.keys).await?;
+                return Ok(false);
+            }
             Err(err) => {
                 eprintln!("yank: refused a new account key: {err}");
                 self.refuse_wrap().await;
                 return Err(SyncError::KeyChain(WRAP_REFUSED));
             }
         };
-        if chain == self.keys.chain {
-            self.client.acknowledge_self_wrap(&self.keys).await?;
-            return Ok(false);
-        }
         let list = self.client.list_devices(&self.keys).await?;
         if !self.own_entry_has_new_mac(&list, &new_keys, wrap_keys).await? {
             self.refuse_wrap().await;
@@ -134,12 +134,14 @@ impl SyncSession {
 
     /// Opens a wrap after checking that its sender is a device of this account: the mac that the sender's entry
     /// carries for the newest key this device holds must be the one that key's data key makes. Returns the chain
-    /// and the keys it makes; a wrap that carries the chain this device already holds needs no sender check.
+    /// and the keys it makes, or None for a wrap to ignore and acknowledge: one whose first key is not this
+    /// account's first key, or one that holds only keys this device already holds. That is decided before anything
+    /// else, so a replayed or forged wrap can never make this device pair again.
     fn open_wrap(
         &self,
         wrap: &ServerSelfWrap,
         wrap_keys: &DeviceWrapKeys,
-    ) -> Result<(Vec<u8>, AccountKeys), SyncError> {
+    ) -> Result<Option<(Vec<u8>, AccountKeys)>, SyncError> {
         let thumbprint = decode_fixed_b64::<KEY_SIZE>(&wrap.sender.thumbprint)?;
         let sender_wrap_key = decode_fixed_b64::<KEY_SIZE>(&wrap.sender.wrap_key)?;
         let wrapped = URL_SAFE_NO_PAD
@@ -152,8 +154,17 @@ impl SyncSession {
             wrap_keys,
             &sender_wrap_key,
         )?;
-        if chain == self.keys.chain {
-            return Ok((chain, self.keys.clone()));
+        let held: Vec<&[u8]> = self.keys.chain.chunks_exact(SEED_SIZE).collect();
+        let first_key_differs = chain
+            .chunks_exact(SEED_SIZE)
+            .next()
+            .is_none_or(|first| !constant_time_equals(first, held[0]));
+        if first_key_differs
+            || chain
+                .chunks_exact(SEED_SIZE)
+                .all(|key| held.iter().any(|own| constant_time_equals(own, key)))
+        {
+            return Ok(None);
         }
         let position = key_wrap_anchor(&self.keys.chain, &chain)?;
         if wrap.sender.macs.len() + 1 != chain.len() / SEED_SIZE {
@@ -176,7 +187,7 @@ impl SyncSession {
             return Err(CryptoError::InvalidKeyWrap.into());
         }
         let new_keys = derive_account_keys(&chain)?;
-        Ok((chain, new_keys))
+        Ok(Some((chain, new_keys)))
     }
 
     /// True when this device's own entry carries the mac that only a holder of the new key could have made.

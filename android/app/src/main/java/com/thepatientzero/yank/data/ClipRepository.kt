@@ -66,9 +66,6 @@ class ClipRepository(
 
     fun observeLiveQuicklinks(): Flow<List<QuicklinkEntity>> = quicklinkDao.observeAllLiveQuicklinks()
 
-    fun observeLiveClipCountOutsideAccount(accountId: String): Flow<Int> =
-        clipDao.observeLiveClipCountOutsideAccount(accountId)
-
     suspend fun getClipById(id: String): ClipEntity? =
         withContext(Dispatchers.IO) { clipDao.getById(id) }
 

@@ -314,7 +314,7 @@ fun SettingsScreen(
                         onClick = { showRetentionDialog = true },
                     )
                     GroupRow(
-                        title = "Forget passwords and codes",
+                        title = "Forget passwords and one-time codes",
                         trailing = {
                             YankSwitch(
                                 checked = settings.forgetSensitive,

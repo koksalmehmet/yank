@@ -199,6 +199,13 @@ extension SyncAccountCoordinator {
             guard pairing.approval == nil, let chosen = pairing.chosen else { throw SyncAccountError.pairingNotStarted }
             let access = try await activeAccess()
             try await requireWritable(access)
+            let response = try sync.makePairingResponse(seed: access.seed, approval: chosen.approval, now: clock())
+            // The code is spent before the device is admitted, so a second confirmation cannot admit another device.
+            guard try await access.state.claimPairingCode(pairing.offer.pairingID,
+                                                         deadline: pairing.offer.expires, now: clock()) else {
+                try checkPairingDeadline(pairing.offer.expires)
+                throw SyncAccountError.pairingAlreadyUsed
+            }
             let kind: SyncDeviceKind = chosen.hello.platform == .web ? .browser : .app
             let mac = try sync.deviceMac(dataKey: access.keys.dataKey, accountID: access.keys.accountID,
                                          thumbprint: chosen.hello.thumbprint, wrapKey: chosen.hello.wrapKey,
@@ -207,12 +214,6 @@ extension SyncAccountCoordinator {
                                                   name: chosen.hello.name, kind: kind,
                                                   requestHash: chosen.hello.requestHash,
                                                   wrapKey: chosen.hello.wrapKey, mac: mac)
-            let response = try sync.makePairingResponse(seed: access.seed, approval: chosen.approval, now: clock())
-            guard try await access.state.claimPairingCode(pairing.offer.pairingID,
-                                                         deadline: pairing.offer.expires, now: clock()) else {
-                try checkPairingDeadline(pairing.offer.expires)
-                throw SyncAccountError.pairingAlreadyUsed
-            }
             pairing.approval = .init(hash: chosen.hello.requestHash, response: response)
             outgoingPairing = pairing
             return try await sendAndWatch(pairing, access: access)

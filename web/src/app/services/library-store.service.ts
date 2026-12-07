@@ -31,7 +31,7 @@ import {
   LoadedLibrary,
 } from '../models/sync.models';
 import { ActiveSession, AuthService } from './auth.service';
-import { AccountAuth, ApiError, SyncApiService } from './sync-api.service';
+import { AccountAuth, SyncApiService } from './sync-api.service';
 
 function fieldValue(field: unknown): unknown {
   return typeof field === 'object' && field !== null && 'value' in field ? field.value : undefined;
@@ -136,10 +136,7 @@ export class LibraryStoreService {
         if (summary.format !== LIBRARY_FORMAT || !isLibraryId(summary.id)) {
           continue;
         }
-        const library = await this.loadLibrary(headers, active.keys, summary, previousLibraries.get(summary.id));
-        if (library) {
-          loaded.push(library);
-        }
+        loaded.push(await this.loadLibrary(headers, active.keys, summary, previousLibraries.get(summary.id)));
       }
 
       if (!this.isCurrent(gen, activeKey)) {
@@ -166,13 +163,11 @@ export class LibraryStoreService {
     keys: AccountKeys,
     summary: LibrarySummary,
     previous?: LoadedLibrary
-  ): Promise<LoadedLibrary | null> {
+  ): Promise<LoadedLibrary> {
     const { id } = summary;
     const server = normalizeServerAddress(headers.serverOrigin);
     const storageKey = JSON.stringify([server, keys.accountHeader, id]);
     const libraryId = hexDecode(id);
-    const closed = summary.closed === true || previous?.closed === true;
-    const closesAt = summary.closesAt ?? previous?.closesAt ?? null;
     let accepted: LibraryMembership | undefined;
     try {
       let saved = await loadLibraryCheckpoint(storageKey);
@@ -202,15 +197,7 @@ export class LibraryStoreService {
       }
       const target = serverLibraryCheckpoint(summary.epoch, summary.r, summary.parentR, genesis);
       // A summary only describes the latest commit. History can supply missing rotations and expose older conflicts.
-      let history: unknown;
-      try {
-        history = await this.api.getLibraryHistory(headers, id);
-      } catch (err) {
-        if (closed && err instanceof ApiError && err.status === 404) {
-          return null;
-        }
-        throw err;
-      }
+      const history: unknown = await this.api.getLibraryHistory(headers, id);
       const verified = await verifyLibraryHistory(start, synced, target, history, {
         server, libraryId, accountId: keys.accountId, inboxKey: keys.inboxKey,
       });
@@ -236,11 +223,6 @@ export class LibraryStoreService {
           base64UrlDecode(summary.metaSalt), base64UrlDecode(summary.metaCiphertext), libraryId, verified.epoch, key
         );
         snippets = await this.loadLibrarySnippets(headers, id, libraryId, name, target, genesis, key);
-      } catch (err) {
-        if (closed && err instanceof ApiError && err.status === 404) {
-          return null;
-        }
-        throw err;
       } finally {
         key.fill(0);
       }
@@ -250,7 +232,7 @@ export class LibraryStoreService {
       }
       return {
         id, name, owner: verified.owner, epoch: verified.epoch, memberCount: summary.members.length,
-        closed, closesAt, updatesUnverified: false, snippets,
+        updatesUnverified: false, snippets,
       };
     } catch (err) {
       console.warn('Could not verify library updates.', id, err);
@@ -260,8 +242,6 @@ export class LibraryStoreService {
         owner: previous?.owner ?? accepted?.owner ?? summary.owner,
         epoch: previous?.epoch ?? accepted?.epoch ?? 0,
         memberCount: previous?.memberCount ?? 0,
-        closed: closed || (err instanceof ApiError && err.status === 409 && err.code === 'library-closed'),
-        closesAt,
         updatesUnverified: true,
         snippets: previous?.snippets ?? [],
       };

@@ -219,7 +219,7 @@ func (s *Server) commitLibraryRotation(w http.ResponseWriter, a *account, librar
 	}
 	defer unlock()
 	ownerID := a.id
-	if !lib.checkAccess(w, s.now(), ownerID, true) {
+	if !lib.checkAccess(w, ownerID) {
 		return empty, nil, false
 	}
 	if lib.state.Owner != ownerID {
@@ -450,7 +450,7 @@ func (s *Server) getLibraryRotation(w http.ResponseWriter, a *account, libraryID
 	}
 	lib.mu.Lock()
 	defer lib.mu.Unlock()
-	if !lib.checkAccess(w, s.now(), a.id, false) {
+	if !lib.checkAccess(w, a.id) {
 		return
 	}
 	if lib.failed {
@@ -498,7 +498,7 @@ func (s *Server) storeLibraryActivations(w http.ResponseWriter, a *account, libr
 	}
 	defer unlock()
 	ownerID := a.id
-	if !lib.checkAccess(w, s.now(), ownerID, true) {
+	if !lib.checkAccess(w, ownerID) {
 		return nil, false
 	}
 	if lib.state.Owner != ownerID {
@@ -568,7 +568,7 @@ func (s *Server) libraryHistory(w http.ResponseWriter, a *account, libraryID str
 	}
 	lib.mu.Lock()
 	defer lib.mu.Unlock()
-	if !lib.checkAccess(w, s.now(), a.id, false) {
+	if !lib.checkAccess(w, a.id) {
 		return
 	}
 	if lib.failed {

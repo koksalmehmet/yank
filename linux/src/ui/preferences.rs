@@ -7,13 +7,9 @@ use crate::app::{
 use crate::commands::{COMMAND_CATALOGUE, CommandId, PreferencesPageId};
 use crate::config::{PANEL_COMMAND, RetentionDays, SyncMode};
 use crate::storage::now_millis;
-use crate::sync::crypto::{PairingHello, PairingOffer, normalize_server_address};
-use crate::sync::links::{SyncLink, pairing_link, parse_link};
+use crate::sync::crypto::{PairingHello, PairingOffer};
+use crate::sync::links::{SyncLink, pairing_link, parse_link, parse_recovery_note, recovery_note};
 use crate::sync::now_unix_seconds;
-use crate::sync::secret_store::{
-    CustomHeader, MAX_CUSTOM_HEADERS, StoredHeaders, validate_custom_header,
-    validate_custom_headers,
-};
 use crate::ui::{
     format_countdown, format_grouped_code, hold_confirm_button, key_cap_group, qr_code_widget,
     trigger_tokens,
@@ -38,13 +34,9 @@ const ADD_DEVICE_SETUP_PAGE: &str = "setup";
 const ADD_DEVICE_CHECK_PAGE: &str = "check";
 const ADD_DEVICE_QR_SIZE: i32 = 180;
 const HELLO_POLL_SECONDS: u64 = 2;
-/// The position of "New account" among the ways to connect, where Back leaves the invite form.
-const NEW_ACCOUNT_METHOD: u32 = 0;
-/// The position of "Invite link" among the ways to connect.
-const INVITE_METHOD: u32 = 3;
 const JOIN_TYPE_TITLE: &str = "Confirmation";
 const JOIN_COMPARE_TITLE: &str = "Check that it shows the same number";
-const CONNECT_TITLE: &str = "Connect";
+const NOT_A_CONNECT_LINK: &str = "That is not an invite link, a pairing link or a saved recovery key.";
 const REMOVE_DEVICE_BODY: &str = "It stops syncing. Your other devices keep working.";
 const REMOVE_MAKES_RECOVERY_KEY: &str = "Yank also makes your recovery key. Save it when it appears.";
 const RECOVERY_KEY_KEPT: &str = "Your recovery key was made. Save it.";
@@ -382,97 +374,24 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
         .title("Server")
         .text(&ctx.settings.borrow().sync_server_address)
         .build();
-
-    let web_client_row = adw::EntryRow::builder()
-        .title("Web client address")
-        .text(&ctx.settings.borrow().web_client_address)
-        .show_apply_button(true)
-        .build();
-    {
-        let ctx_w = ctx.clone();
-        let dlg = dialog.clone();
-        web_client_row.connect_apply(move |entry| {
-            let value = entry.text().to_string();
-            match ctx_w.set_web_client_address(&value) {
-                Ok(saved) => {
-                    if saved != value {
-                        entry.set_text(&saved);
-                    }
-                    let msg = if saved.is_empty() {
-                        "Web client address cleared"
-                    } else {
-                        "Web client address saved"
-                    };
-                    dlg.add_toast(adw::Toast::new(msg));
-                }
-                Err(err) => {
-                    dlg.add_toast(adw::Toast::new(&err));
-                }
-            }
-        });
-    }
+    addr_row.set_editable(false);
 
     let status_row = adw::ActionRow::builder()
         .title("Status")
         .subtitle(ctx.sync_status_text())
         .use_markup(false)
         .build();
-    let sync_now_btn = gtk4::Button::with_label("Sync now");
-    sync_now_btn.set_valign(gtk4::Align::Center);
-    {
-        let ctx_s = ctx.clone();
-        let dlg = dialog.clone();
-        sync_now_btn.connect_clicked(move |_| {
-            if !ctx_s.has_active_sync() {
-                dlg.add_toast(adw::Toast::new("Connect to a sync server first"));
-                return;
-            }
-            ctx_s.run_command(CommandId::SyncNow);
-            dlg.add_toast(adw::Toast::new("Sync requested"));
-        });
-    }
-    status_row.add_suffix(&sync_now_btn);
-
     server_group.add(&mode_row);
     server_group.add(&addr_row);
-    server_group.add(&web_client_row);
     server_group.add(&status_row);
     page.add(&server_group);
 
-    let headers_section = HeadersSection::new(ctx, dialog, &addr_row);
-    page.add(&headers_section.group);
-
-    let connect_group = adw::PreferencesGroup::builder().title(CONNECT_TITLE).build();
-
-    let method_model = gtk4::StringList::new(&[
-        "New account",
-        "Join with a code",
-        "Use recovery key",
-        "Invite link",
-    ]);
-    let method_row = adw::ComboRow::builder()
-        .title("Method")
-        .model(&method_model)
-        .selected(0)
+    let connect_group = adw::PreferencesGroup::builder()
+        .title(INVITE_TITLE)
+        .description(INVITE_HINT)
         .build();
-    connect_group.add(&method_row);
 
-    let enrol_row = adw::PasswordEntryRow::new();
-    enrol_row.set_title("Enrol token");
-    connect_group.add(&enrol_row);
-
-    let pair_row = adw::EntryRow::builder()
-        .title("Pairing code")
-        .visible(false)
-        .build();
-    connect_group.add(&pair_row);
-
-    let recovery_row = adw::PasswordEntryRow::new();
-    recovery_row.set_title("Recovery key");
-    recovery_row.set_visible(false);
-    connect_group.add(&recovery_row);
-
-    let invite_row = adw::EntryRow::builder().title("Invite link").visible(false).build();
+    let invite_row = adw::EntryRow::builder().title("Invite link").build();
     connect_group.add(&invite_row);
 
     let connect_error_row = adw::ActionRow::builder()
@@ -515,19 +434,11 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
     pair_confirm_row.add_suffix(&copy_confirm_btn);
     connect_group.add(&pair_confirm_row);
 
-    let submit_btn = gtk4::Button::with_label("Create account");
+    let submit_btn = gtk4::Button::with_label("Connect");
     submit_btn.add_css_class("suggested-action");
     submit_btn.add_css_class("yank-primary-btn");
     submit_btn.set_valign(gtk4::Align::Center);
-    let back_btn = gtk4::Button::with_label("Back");
-    back_btn.set_valign(gtk4::Align::Center);
-    back_btn.set_visible(false);
-    {
-        let method_row = method_row.clone();
-        back_btn.connect_clicked(move |_| method_row.set_selected(NEW_ACCOUNT_METHOD));
-    }
     let submit_row = adw::ActionRow::builder().title("Account").build();
-    submit_row.add_suffix(&back_btn);
     submit_row.add_suffix(&submit_btn);
     connect_group.add(&submit_row);
     page.add(&connect_group);
@@ -659,61 +570,18 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
         });
     }
 
-    let apply_method_fields: Rc<dyn Fn(u32)> = {
-        let enrol_r = enrol_row.clone();
-        let pair_r = pair_row.clone();
-        let rec_r = recovery_row.clone();
-        let submit_b = submit_btn.clone();
-        let err_r = connect_error_row.clone();
-        let confirm_r = pair_confirm_row.clone();
-        let invite_r = invite_row.clone();
-        let back_b = back_btn.clone();
-        let group_r = connect_group.clone();
-        Rc::new(move |idx| {
-            enrol_r.set_visible(idx == 0);
-            pair_r.set_visible(idx == 1);
-            rec_r.set_visible(idx == 2);
-            invite_r.set_visible(idx == INVITE_METHOD);
-            back_b.set_visible(idx == INVITE_METHOD);
-            let invite_selected = idx == INVITE_METHOD;
-            group_r.set_title(if invite_selected { INVITE_TITLE } else { CONNECT_TITLE });
-            group_r.set_description(if invite_selected { Some(INVITE_HINT) } else { None });
-            err_r.set_visible(false);
-            if idx != 1 {
-                confirm_r.set_visible(false);
-            }
-            submit_b.set_label(match idx {
-                1 => "Join",
-                2 => "Use recovery key",
-                INVITE_METHOD => "Connect",
-                _ => "Create account",
-            });
-        })
-    };
-    {
-        let apply = apply_method_fields.clone();
-        method_row.connect_selected_notify(move |row| {
-            apply(row.selected());
-        });
-    }
-
     let apply_sync_visibility: Rc<dyn Fn(bool)> = {
         let ctx_v = ctx.clone();
         let addr_r = addr_row.clone();
-        let web_r = web_client_row.clone();
         let status_r = status_row.clone();
-        let headers_s = headers_section.clone();
         let conn_g = connect_group.clone();
         let dev_g = devices_group.clone();
         let refresh_devs = rebuild_devices.clone();
         let refresh_recovery = refresh_recovery.clone();
         Rc::new(move |self_hosted: bool| {
             let connected = self_hosted && ctx_v.has_active_sync();
-            addr_r.set_visible(self_hosted);
-            addr_r.set_editable(!connected);
-            web_r.set_visible(connected);
+            addr_r.set_visible(connected);
             status_r.set_visible(connected);
-            headers_s.group.set_visible(self_hosted);
             conn_g.set_visible(self_hosted && !connected);
             dev_g.set_visible(connected);
             refresh_recovery();
@@ -721,10 +589,7 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
                 addr_r.set_text(&ctx_v.settings.borrow().sync_server_address);
                 refresh_devs();
             }
-            if self_hosted {
-                headers_s.load();
-            } else {
-                headers_s.clear();
+            if !self_hosted {
                 status_r.set_subtitle("Off");
             }
         })
@@ -732,11 +597,6 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
 
     {
         let ctx_sub = ctx.clone();
-        let method_r = method_row.clone();
-        let addr_r = addr_row.clone();
-        let enrol_r = enrol_row.clone();
-        let pair_r = pair_row.clone();
-        let rec_r = recovery_row.clone();
         let invite_r = invite_row.clone();
         let err_r = connect_error_row.clone();
         let confirm_r = pair_confirm_row.clone();
@@ -750,55 +610,14 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
             if busy.get() {
                 return;
             }
-            let server = addr_r.text().trim().to_string();
             err_r.set_visible(false);
-            match method_r.selected() {
-                0 => {
-                    let token = enrol_r.text().trim().to_string();
-                    if server.is_empty() || token.is_empty() {
-                        err_r.set_subtitle("Enter a server address and enrol token.");
-                        err_r.set_visible(true);
-                        return;
-                    }
+            let pasted = invite_r.text().to_string();
+            match (parse_recovery_note(&pasted), parse_link(&pasted)) {
+                (None, Some(SyncLink::Pairing(link))) => {
+                    let (server, code) = (link.server_address, link.code);
                     busy.set(true);
                     btn.set_sensitive(false);
-                    btn.set_label("Creating account…");
-                    ctx_sub.enroll_account(
-                        server,
-                        token,
-                        enrollment_handler(
-                            btn,
-                            &busy,
-                            &err_r,
-                            &dlg,
-                            &ctx_sub,
-                            &apply_vis,
-                            "Create account",
-                        ),
-                    );
-                }
-                1 => {
-                    let typed = pair_r.text().trim().to_string();
-                    let (server, code) = match parse_link(&typed) {
-                        Some(SyncLink::Pairing(link)) => {
-                            addr_r.set_text(&link.server_address);
-                            (link.server_address, link.code)
-                        }
-                        Some(SyncLink::Invite(_)) => {
-                            err_r.set_subtitle("That is an invite link. Choose Invite link to use it.");
-                            err_r.set_visible(true);
-                            return;
-                        }
-                        None => (server, typed),
-                    };
-                    if server.is_empty() || code.is_empty() {
-                        err_r.set_subtitle("Enter a server address and pairing code.");
-                        err_r.set_visible(true);
-                        return;
-                    }
-                    busy.set(true);
-                    btn.set_sensitive(false);
-                    btn.set_label("Joining…");
+                    btn.set_label("Connecting…");
                     let btn_conf = btn.clone();
                     let busy_conf = busy.clone();
                     let err_conf = err_r.clone();
@@ -823,7 +642,7 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
                             Err(err) => {
                                 busy_conf.set(false);
                                 btn_conf.set_sensitive(true);
-                                btn_conf.set_label("Join");
+                                btn_conf.set_label("Connect");
                                 err_conf.set_subtitle(&err);
                                 err_conf.set_visible(true);
                             }
@@ -831,7 +650,7 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
                         move |res| {
                             busy_done.set(false);
                             btn_done.set_sensitive(true);
-                            btn_done.set_label("Join");
+                            btn_done.set_label("Connect");
                             if let Some(prev) = timer_done.borrow_mut().take() {
                                 prev.remove();
                             }
@@ -857,13 +676,7 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
                         },
                     );
                 }
-                INVITE_METHOD => {
-                    let Some(SyncLink::Invite(invite)) = parse_link(invite_r.text().trim()) else {
-                        err_r.set_subtitle("That is not an invite link.");
-                        err_r.set_visible(true);
-                        return;
-                    };
-                    addr_r.set_text(&invite.server_address);
+                (None, Some(SyncLink::Invite(invite))) => {
                     busy.set(true);
                     btn.set_sensitive(false);
                     btn.set_label("Connecting…");
@@ -880,16 +693,15 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
                         ),
                     );
                 }
-                _ => {
-                    let key = rec_r.text().trim().to_string();
-                    if server.is_empty() || key.is_empty() {
-                        err_r.set_subtitle("Enter a server address and recovery key.");
-                        err_r.set_visible(true);
-                        return;
-                    }
+                (None, None) => {
+                    err_r.set_subtitle(NOT_A_CONNECT_LINK);
+                    err_r.set_visible(true);
+                }
+                (Some(note), _) => {
+                    let (server, key) = (note.server_address, note.key);
                     busy.set(true);
                     btn.set_sensitive(false);
-                    btn.set_label("Recovering…");
+                    btn.set_label("Connecting…");
                     let btn_c = btn.clone();
                     let busy_c = busy.clone();
                     let err_c = err_r.clone();
@@ -898,7 +710,7 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
                     ctx_sub.join_with_recovery(server, key, move |res| {
                         busy_c.set(false);
                         btn_c.set_sensitive(true);
-                        btn_c.set_label("Use recovery key");
+                        btn_c.set_label("Connect");
                         match res {
                             Ok(SyncPersistence::Durable) => {
                                 vis_c(true);
@@ -964,9 +776,9 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
                 return;
             }
             let alert = adw::AlertDialog::new(
-                Some("Turn off server sync?"),
+                Some("Turn off sync?"),
                 Some(
-                    "This computer leaves the account. Your clips stay on this computer. To sync again, add it with a pairing code or your recovery key.",
+                    "This computer leaves the account. Your clips stay on this computer. To sync again, add it from another device or use your recovery key.",
                 ),
             );
             alert.add_response("cancel", "Cancel");
@@ -993,348 +805,6 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
     }
 
     page
-}
-
-#[derive(Clone)]
-struct HeadersSection {
-    group: adw::PreferencesGroup,
-    add_row: adw::ButtonRow,
-    error_row: adw::ActionRow,
-    rows: Rc<RefCell<Vec<adw::ActionRow>>>,
-    stored: Rc<RefCell<StoredHeaders>>,
-    loaded: Rc<Cell<bool>>,
-    load_generation: Rc<Cell<u64>>,
-    addr_row: adw::EntryRow,
-    ctx: AppContext,
-    dialog: adw::PreferencesDialog,
-}
-
-impl HeadersSection {
-    fn new(ctx: &AppContext, dialog: &adw::PreferencesDialog, addr_row: &adw::EntryRow) -> Self {
-        let group = adw::PreferencesGroup::builder().title("Headers").build();
-        let add_row = adw::ButtonRow::builder().title("Add header…").build();
-        let error_row = adw::ActionRow::builder()
-            .title("Saved headers could not be read")
-            .use_markup(false)
-            .visible(false)
-            .build();
-        let retry_btn = gtk4::Button::with_label("Retry");
-        retry_btn.add_css_class("flat");
-        retry_btn.set_valign(gtk4::Align::Center);
-        error_row.add_suffix(&retry_btn);
-        let discard_btn = gtk4::Button::with_label("Remove saved headers");
-        discard_btn.add_css_class("flat");
-        discard_btn.add_css_class("destructive-action");
-        discard_btn.set_valign(gtk4::Align::Center);
-        error_row.add_suffix(&discard_btn);
-        group.add(&error_row);
-        group.add(&add_row);
-        let section = Self {
-            group,
-            add_row: add_row.clone(),
-            error_row,
-            rows: Rc::new(RefCell::new(Vec::new())),
-            stored: Rc::new(RefCell::new(StoredHeaders::default())),
-            loaded: Rc::new(Cell::new(false)),
-            load_generation: Rc::new(Cell::new(0)),
-            addr_row: addr_row.clone(),
-            ctx: ctx.clone(),
-            dialog: dialog.clone(),
-        };
-        {
-            let sec = section.clone();
-            add_row.connect_activated(move |_| {
-                sec.open_editor(None);
-            });
-        }
-        {
-            let sec = section.clone();
-            retry_btn.connect_clicked(move |_| {
-                sec.load();
-            });
-        }
-        {
-            let sec = section.clone();
-            discard_btn.connect_clicked(move |_| {
-                sec.discard_unreadable();
-            });
-        }
-        {
-            let sec = section.clone();
-            addr_row.connect_changed(move |_| {
-                sec.rebuild_rows();
-            });
-        }
-        section
-    }
-
-    fn current_server(&self) -> Option<String> {
-        normalize_server_address(self.addr_row.text().as_str()).ok()
-    }
-
-    fn current_headers(&self) -> Vec<CustomHeader> {
-        match self.current_server() {
-            Some(server) => self.stored.borrow().for_server(&server),
-            None => Vec::new(),
-        }
-    }
-
-    fn load(&self) {
-        self.loaded.set(false);
-        self.error_row.set_visible(false);
-        self.rebuild_rows();
-        let generation = self.load_generation.get().wrapping_add(1);
-        self.load_generation.set(generation);
-        let sec = self.clone();
-        self.ctx.load_custom_headers(move |result| match result {
-            _ if sec.load_generation.get() != generation => {}
-            Ok(stored) => {
-                *sec.stored.borrow_mut() = stored;
-                sec.loaded.set(true);
-                sec.rebuild_rows();
-            }
-            Err(err) => {
-                sec.error_row.set_subtitle(&err);
-                sec.error_row.set_visible(true);
-                sec.rebuild_rows();
-            }
-        });
-    }
-
-    fn discard_unreadable(&self) {
-        let sec = self.clone();
-        self.ctx.discard_custom_headers(move |res| match res {
-            Ok(()) => sec.load(),
-            Err(reason) => sec.error_row.set_subtitle(&reason),
-        });
-    }
-
-    fn clear(&self) {
-        *self.stored.borrow_mut() = StoredHeaders::default();
-        self.rebuild_rows();
-    }
-
-    fn rebuild_rows(&self) {
-        let mut existing = self.rows.borrow_mut();
-        for row in existing.drain(..) {
-            self.group.remove(&row);
-        }
-        self.group.remove(&self.add_row);
-
-        let server = self.current_server();
-        let snapshot = self.current_headers();
-        let other_server = {
-            let stored = self.stored.borrow();
-            (!stored.headers.is_empty() && Some(&stored.server) != server.as_ref())
-                .then(|| stored.server.clone())
-        };
-        let description = match (&server, other_server) {
-            (None, _) => "Enter the server address first.".to_string(),
-            (Some(_), Some(other)) => format!(
-                "Sent with every request to this server. Adding a header replaces the headers saved for {other}."
-            ),
-            (Some(_), None) => "Sent with every request to this server.".to_string(),
-        };
-        self.group.set_description(Some(&description));
-
-        let editable = self.loaded.get() && server.is_some();
-        for (index, header) in snapshot.iter().enumerate() {
-            let row = adw::ActionRow::builder()
-                .title(&header.name)
-                .use_markup(false)
-                .build();
-
-            let edit_btn = gtk4::Button::from_icon_name("document-edit-symbolic");
-            edit_btn.add_css_class("flat");
-            edit_btn.set_valign(gtk4::Align::Center);
-            edit_btn.set_tooltip_text(Some("Edit header"));
-            edit_btn.update_property(&[gtk4::accessible::Property::Label("Edit header")]);
-            edit_btn.set_sensitive(editable);
-            {
-                let sec = self.clone();
-                edit_btn.connect_clicked(move |_| {
-                    sec.open_editor(Some(index));
-                });
-            }
-            row.add_suffix(&edit_btn);
-
-            let remove_btn = gtk4::Button::from_icon_name("user-trash-symbolic");
-            remove_btn.add_css_class("flat");
-            remove_btn.set_valign(gtk4::Align::Center);
-            remove_btn.set_tooltip_text(Some("Remove header"));
-            remove_btn.update_property(&[gtk4::accessible::Property::Label("Remove header")]);
-            remove_btn.set_sensitive(editable);
-            {
-                let sec = self.clone();
-                remove_btn.connect_clicked(move |_| {
-                    sec.remove_at(index);
-                });
-            }
-            row.add_suffix(&remove_btn);
-
-            self.group.add(&row);
-            existing.push(row);
-        }
-
-        self.add_row
-            .set_sensitive(editable && snapshot.len() < MAX_CUSTOM_HEADERS);
-        self.group.add(&self.add_row);
-    }
-
-    fn remove_at(&self, index: usize) {
-        let mut list = self.current_headers();
-        if index >= list.len() {
-            return;
-        }
-        list.remove(index);
-        self.persist(list);
-    }
-
-    fn persist(&self, headers: Vec<CustomHeader>) {
-        let Some(server) = self.current_server() else {
-            return;
-        };
-        *self.stored.borrow_mut() = StoredHeaders {
-            server: server.clone(),
-            headers: headers.clone(),
-        };
-        self.rebuild_rows();
-        let dlg = self.dialog.clone();
-        self.ctx
-            .save_custom_headers(server, headers, move |res| match res {
-                Ok(Some(SyncPersistence::Durable)) | Ok(None) => {}
-                Ok(Some(SyncPersistence::SessionOnly(reason))) => {
-                    dlg.add_toast(adw::Toast::new(&format!(
-                        "Headers saved for this session only — keyring unavailable ({reason})"
-                    )));
-                }
-                Err(err) => {
-                    dlg.add_toast(adw::Toast::new(&err));
-                }
-            });
-    }
-
-    fn open_editor(&self, edit_index: Option<usize>) {
-        if !self.loaded.get() || self.current_server().is_none() {
-            return;
-        }
-        let existing = edit_index.and_then(|idx| self.current_headers().get(idx).cloned());
-        if edit_index.is_some() && existing.is_none() {
-            return;
-        }
-        if edit_index.is_none() && self.current_headers().len() >= MAX_CUSTOM_HEADERS {
-            self.dialog
-                .add_toast(adw::Toast::new("At most 8 headers are allowed."));
-            return;
-        }
-
-        let sheet = adw::Dialog::builder()
-            .title(if existing.is_some() {
-                "Edit header"
-            } else {
-                "Add header"
-            })
-            .content_width(420)
-            .build();
-
-        let wrapper = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-        wrapper.append(&adw::HeaderBar::new());
-
-        let bx = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
-        bx.set_margin_top(16);
-        bx.set_margin_bottom(20);
-        bx.set_margin_start(24);
-        bx.set_margin_end(24);
-
-        let fields_group = adw::PreferencesGroup::new();
-        let name_row = adw::EntryRow::builder()
-            .title("Name")
-            .text(existing.as_ref().map(|h| h.name.as_str()).unwrap_or(""))
-            .build();
-        let value_row = adw::PasswordEntryRow::new();
-        value_row.set_title(if existing.is_some() {
-            "Value (leave blank to keep)"
-        } else {
-            "Value"
-        });
-        fields_group.add(&name_row);
-        fields_group.add(&value_row);
-        bx.append(&fields_group);
-
-        let err_lbl = gtk4::Label::new(None);
-        err_lbl.add_css_class("error");
-        err_lbl.set_wrap(true);
-        err_lbl.set_halign(gtk4::Align::Start);
-        err_lbl.set_visible(false);
-        bx.append(&err_lbl);
-
-        let actions = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-        let spacer = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-        spacer.set_hexpand(true);
-        actions.append(&spacer);
-
-        let cancel_btn = gtk4::Button::with_label("Cancel");
-        {
-            let sheet_c = sheet.clone();
-            cancel_btn.connect_clicked(move |_| {
-                sheet_c.close();
-            });
-        }
-        actions.append(&cancel_btn);
-
-        let save_btn = gtk4::Button::with_label("Save");
-        save_btn.add_css_class("suggested-action");
-        save_btn.add_css_class("yank-primary-btn");
-        {
-            let sec = self.clone();
-            let name_r = name_row.clone();
-            let val_r = value_row.clone();
-            let err_l = err_lbl.clone();
-            let sheet_s = sheet.clone();
-            let prev_value = existing.map(|h| h.value);
-            save_btn.connect_clicked(move |_| {
-                let name = name_r.text().to_string();
-                let typed_value = val_r.text().to_string();
-                let value = if typed_value.is_empty() {
-                    prev_value.clone().unwrap_or_default()
-                } else {
-                    typed_value
-                };
-                if let Err(msg) = validate_custom_header(&name, &value) {
-                    err_l.set_text(msg);
-                    err_l.set_visible(true);
-                    return;
-                }
-                let mut next = sec.current_headers();
-                match edit_index {
-                    Some(idx) if idx < next.len() => {
-                        next[idx] = CustomHeader { name, value };
-                    }
-                    None if next.len() < MAX_CUSTOM_HEADERS => {
-                        next.push(CustomHeader { name, value });
-                    }
-                    _ => {
-                        err_l.set_text("At most 8 headers are allowed.");
-                        err_l.set_visible(true);
-                        return;
-                    }
-                }
-                if let Err(msg) = validate_custom_headers(&next) {
-                    err_l.set_text(msg);
-                    err_l.set_visible(true);
-                    return;
-                }
-                sec.persist(next);
-                sheet_s.close();
-            });
-        }
-        actions.append(&save_btn);
-        bx.append(&actions);
-
-        wrapper.append(&bx);
-        sheet.set_child(Some(&wrapper));
-        sheet.present(Some(&self.dialog));
-    }
 }
 
 const MICROSECONDS_PER_SECOND: i64 = 1_000_000;
@@ -1440,7 +910,7 @@ fn recovery_status(summary: &RecoverySummary) -> String {
         return "Not saved yet".to_string();
     }
     if !summary.has_own {
-        return "Not set up".to_string();
+        return "Not saved yet".to_string();
     }
     match summary.set_at.and_then(|seconds| glib::DateTime::from_unix_local(seconds).ok()) {
         Some(date) => format!("Saved {}", date.format("%-d %b").map(|text| text.to_string()).unwrap_or_default()),
@@ -1527,11 +997,11 @@ fn show_recovery_key_sheet(
     copy_btn.set_valign(gtk4::Align::Start);
     let copy_recovery_action: Rc<dyn Fn()> = {
         let ctx_c = ctx.clone();
-        let key_str = recovery_key.to_string();
+        let note = recovery_note(&ctx.settings.borrow().sync_server_address, recovery_key);
         let err_l = copy_err;
         let btn_c = copy_btn.clone();
         Rc::new(move || {
-            if ctx_c.clipboard.copy_sensitive_text(&key_str) {
+            if ctx_c.clipboard.copy_sensitive_text(&note) {
                 err_l.set_visible(false);
                 btn_c.set_label("Copied");
                 let btn_reset = btn_c.clone();
@@ -1595,6 +1065,20 @@ fn show_recovery_key_sheet(
     sheet.present(Some(parent));
 }
 
+/// The names of devices as part of a sentence: "A", "A and B", "A, B and C".
+fn join_names(names: &[String]) -> String {
+    match names.split_last() {
+        None => String::new(),
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// What the person is told about the devices that cannot take the new account key.
+fn pair_again_line(names: &[String]) -> String {
+    format!("{} will need to pair again.", join_names(names))
+}
+
 /// Asks whether to remove a device. Removing changes the account key, so it says what that means first.
 fn confirm_device_removal(dialog: &adw::PreferencesDialog, ctx: &AppContext, device: &ListedDevice) {
     let preview = ctx.removal_preview(&device.id);
@@ -1604,10 +1088,7 @@ fn confirm_device_removal(dialog: &adw::PreferencesDialog, ctx: &AppContext, dev
         body.push_str(REMOVE_MAKES_RECOVERY_KEY);
     }
     if !preview.must_pair_again.is_empty() {
-        body.push_str(&format!(
-            " {} cannot take the new key and must pair again.",
-            preview.must_pair_again.join(", ")
-        ));
+        body.push_str(&format!(" {}", pair_again_line(&preview.must_pair_again)));
     }
     let alert = adw::AlertDialog::new(Some(&format!("Remove {}?", device.name)), Some(&body));
     alert.add_response("cancel", "Cancel");
@@ -1630,13 +1111,11 @@ fn confirm_device_removal(dialog: &adw::PreferencesDialog, ctx: &AppContext, dev
             let failed = notice.result.is_err();
             match notice.result {
                 Ok(pair_again) => {
-                    dialog_done.add_toast(adw::Toast::new(&format!("{removed} removed")));
+                    let mut notice = format!("{removed} removed.");
                     if !pair_again.is_empty() {
-                        dialog_done.add_toast(adw::Toast::new(&format!(
-                            "{} must pair again",
-                            pair_again.join(", ")
-                        )));
+                        notice.push_str(&format!(" {}", pair_again_line(&pair_again)));
                     }
+                    dialog_done.add_toast(adw::Toast::new(&notice));
                 }
                 Err(err) => dialog_done.add_toast(adw::Toast::new(&format!("Could not remove {removed}: {err}"))),
             }

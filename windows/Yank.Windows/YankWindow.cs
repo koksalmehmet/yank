@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 using System.Globalization;
-using Microsoft.Data.Sqlite;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -14,6 +13,7 @@ namespace Yank.Windows;
 internal sealed class YankWindow
 {
     private const string PasteLinkName = "Link the other device shows";
+    private const string ConnectFieldName = "Invite link";
     private const double TitleBarHeight = 32;
     private const double PagePadding = 32;
     private const double SidebarInset = 10;
@@ -25,12 +25,13 @@ internal sealed class YankWindow
     private const double ExplainWidth = 320;
     private const double SpinnerSize = 14;
     private const double ControlWidth = 160;
-    private const double ServerFieldWidth = 240;
     private const double ExcludedDialogWidth = 320;
     private const double TryItHeight = 64;
     private const double WelcomeInset = 48;
     private const int RecoveryGroupsPerLine = 3;
     private const string ThisDeviceLabel = "This PC";
+    private const string MoreGlyph = "\uE712";
+    private const double RowMenuSize = 32;
     private const string ProgramField = "Program";
     private const string MacGlyph = "";
     private const string PhoneGlyph = "";
@@ -43,13 +44,6 @@ internal sealed class YankWindow
         History,
         Devices,
         Commands,
-    }
-
-    private enum SyncMode
-    {
-        Create,
-        Join,
-        Recover,
     }
 
     private const string UpToDate = "Up to date";
@@ -84,11 +78,7 @@ internal sealed class YankWindow
     private string _deviceKey = "";
     private string _lastStructureKey = "";
     private string _tryText = "";
-    private SyncMode _syncMode = SyncMode.Create;
-    private string _syncServer = "";
-    private string _syncSecret = "";
-    private string _webClientDraft = "";
-    private string _webClientError = "";
+    private string _connectText = "";
     private string _pairingConfirmDraft = "";
     private bool _offerRenderedExpired;
     private Action? _copyRecoveryKeyAction;
@@ -427,7 +417,6 @@ internal sealed class YankWindow
         _connecting ? "1" : "0",
         _host.HasAccount ? "1" : "0",
         _host.Server,
-        _host.WebClientAddress,
         _host.RecoveryKey is null ? "0" : "1",
         _host.IsSyncing ? "1" : "0",
         _host.SyncBusy ? "1" : "0",
@@ -567,19 +556,32 @@ internal sealed class YankWindow
 
         if (device.CanRemove)
         {
-            var remove = Widgets.Quiet("Remove");
-            AutomationProperties.SetName(remove, $"Remove {device.Name}");
-            remove.IsEnabled = !_host.SyncBusy;
+            var more = new Button
+            {
+                Content = new TextBlock { Text = MoreGlyph, FontFamily = Theme.Icons, FontSize = DeviceIconSize, Foreground = Theme.Ink },
+                Background = Theme.Transparent,
+                BorderThickness = new Thickness(0),
+                Width = RowMenuSize,
+                Height = RowMenuSize,
+                Padding = new Thickness(0),
+                VerticalAlignment = VerticalAlignment.Center,
+                IsEnabled = !_host.SyncBusy,
+            };
+            AutomationProperties.SetName(more, $"More for {device.Name}");
+            var remove = new MenuFlyoutItem { Text = "Remove" };
             remove.Click += async (_, _) =>
             {
                 var warning = _host.RemovalMakesRecoveryKey ? "\nYank also makes your recovery key. Save it when it appears." : "";
-                if (await ConfirmDestructiveAsync($"Remove {device.Name}?", "It stops syncing. Your other devices keep working." + warning, "Remove"))
+                var pairAgain = _host.DevicesToPairAgain(device.Id);
+                var pairAgainLine = pairAgain.Count == 0 ? "" : $"\n{Host.JoinNames(pairAgain)} will need to pair again.";
+                if (await ConfirmDestructiveAsync($"Remove {device.Name}?", "It stops syncing. Your other devices keep working." + warning + pairAgainLine, "Remove"))
                 {
                     _host.RemoveDevice(device.Id, device.Name);
                 }
             };
-            Grid.SetColumn(remove, 2);
-            grid.Children.Add(remove);
+            more.Flyout = new MenuFlyout { Items = { remove } };
+            Grid.SetColumn(more, 2);
+            grid.Children.Add(more);
         }
 
         var line = Ruled(grid);
@@ -1019,48 +1021,13 @@ internal sealed class YankWindow
     private UIElement AccountSection()
     {
         var section = new StackPanel { Spacing = Space.Lg };
-        var sync = Widgets.Quiet(_host.IsSyncing ? "Syncing…" : "Sync now");
-        sync.IsEnabled = !_host.IsSyncing;
-        sync.Click += (_, _) => _host.SyncNow();
-
-        if (_webClientDraft.Length == 0 && _host.WebClientAddress.Length > 0)
-        {
-            _webClientDraft = _host.WebClientAddress;
-        }
-
-        var webClient = Field("Web client address");
-        webClient.PlaceholderText = "https://yank.example.com";
-        webClient.Text = _webClientDraft;
-        webClient.Width = ServerFieldWidth;
-        webClient.TextChanged += (_, _) =>
-        {
-            _webClientDraft = webClient.Text;
-            _webClientError = "";
-        };
-        var saveWebClient = Widgets.Quiet("Save");
-        AutomationProperties.SetName(saveWebClient, "Save web client address");
-        saveWebClient.Click += (_, _) =>
-        {
-            var error = _host.SetWebClientAddress(_webClientDraft);
-            _webClientError = error ?? "";
-            if (error is null)
-            {
-                _webClientDraft = _host.WebClientAddress;
-            }
-
-            RefreshSettingsContent(activate: false);
-        };
-        var webClientControls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Space.Md };
-        webClientControls.Children.Add(webClient);
-        webClientControls.Children.Add(saveWebClient);
-
         var turnOff = Widgets.Quiet("Turn off…");
         AutomationProperties.SetName(turnOff, "Turn off sync on this PC");
         turnOff.Click += async (_, _) =>
         {
             var confirmed = await ConfirmDestructiveAsync(
                 "Turn off sync?",
-                "This PC leaves the account. Your clips stay on this PC. To sync again, add it with a pairing code or your recovery key.",
+                "This PC leaves the account. Your clips stay on this PC. To sync again, add it from another device or use your recovery key.",
                 "Turn off");
             if (confirmed)
             {
@@ -1083,17 +1050,9 @@ internal sealed class YankWindow
         section.Children.Add(Form(new List<UIElement>
         {
             Row("Server", Widgets.Text(_host.Server, TypeScale.Input, secondary: true)),
-            Row("Sync", sync),
-            Row("Recovery key", newRecovery),
+            Row("Recovery key", RecoveryControls(newRecovery)),
             EmailRow(),
-            Row("Web client address", webClientControls),
         }));
-        if (_webClientError.Length > 0)
-        {
-            section.Children.Add(ErrorText(_webClientError));
-        }
-
-        section.Children.Add(HeadersSection(() => _host.Server));
         section.Children.Add(Form(new List<UIElement> { Row("Sync on this PC", turnOff) }));
         return section;
     }
@@ -1114,6 +1073,21 @@ internal sealed class YankWindow
         unlock.Click += (_, _) => _ = _host.Lock.UnlockAsync(Chrome.Handle(_window), reason);
         stack.Children.Add(unlock);
         return stack;
+    }
+
+    private UIElement RecoveryControls(Button newRecovery)
+    {
+        var controls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Space.Md };
+        controls.Children.Add(new TextBlock
+        {
+            Text = _host.RecoveryStatus,
+            FontFamily = Theme.Sans,
+            FontSize = TypeScale.Input,
+            Foreground = Theme.Secondary,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        controls.Children.Add(newRecovery);
+        return controls;
     }
 
     private UIElement RecoveryCard(string recovery)
@@ -1388,136 +1362,46 @@ internal sealed class YankWindow
 
     private UIElement ConnectForm()
     {
-        var stack = new StackPanel { Spacing = Space.Lg };
-        var methodBox = new ComboBox
-        {
-            Width = ControlWidth,
-            SelectedIndex = (int)_syncMode,
-            IsEnabled = !_host.SyncBusy,
-        };
-        AutomationProperties.SetName(methodBox, "Sync method");
-        methodBox.Items.Add("New account");
-        methodBox.Items.Add("Join with a code");
-        methodBox.Items.Add("Use recovery key");
-        stack.Children.Add(Form(new List<UIElement> { Row("Method", methodBox) }));
+        var link = Field(ConnectFieldName);
+        link.AcceptsReturn = true;
+        link.TextWrapping = TextWrapping.Wrap;
+        link.MinHeight = Metrics.RowHeight;
+        link.Height = double.NaN;
+        link.Text = _connectText;
+        link.IsEnabled = !_host.SyncBusy;
+        link.TextChanged += (_, _) => _connectText = link.Text;
 
-        var server = Field("Server address");
-        server.Text = _syncServer;
-        server.IsEnabled = !_host.SyncBusy;
-        var headers = HeadersSection(() => _syncServer);
-        server.TextChanged += (_, _) =>
-        {
-            _syncServer = server.Text;
-            headers.IsExpanded = false;
-        };
-
-        var secretPassword = new PasswordBox
-        {
-            Password = _syncSecret,
-            FontFamily = Theme.Sans,
-            FontSize = TypeScale.Input,
-            Height = Metrics.RowHeight,
-            Background = Theme.Group,
-            IsEnabled = !_host.SyncBusy,
-        };
-        secretPassword.PasswordChanged += (_, _) => _syncSecret = secretPassword.Password;
-
-        var pairingField = Field("Pairing code or link");
-        pairingField.Text = _syncSecret;
-        pairingField.IsEnabled = !_host.SyncBusy;
-        pairingField.TextChanged += (_, _) => _syncSecret = pairingField.Text;
-
-        var primary = Widgets.Primary("");
-        primary.IsEnabled = !_host.SyncBusy;
         var back = Widgets.Quiet("Back");
         back.IsEnabled = !_host.SyncBusy;
         back.Click += (_, _) =>
         {
-            _syncSecret = "";
+            _connectText = "";
             _host.ClearSyncError();
             _connecting = false;
             RefreshSettingsContent(activate: false);
         };
 
+        var primary = Widgets.Primary("");
+        primary.IsEnabled = !_host.SyncBusy;
+        var caption = Widgets.Text(_host.SyncBusy ? "Connecting…" : "Connect", TypeScale.Body, semibold: true);
+        caption.Foreground = Theme.OnAmber;
+        primary.Content = caption;
+        primary.Click += (_, _) => _host.Connect(_connectText);
+
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Space.Md, HorizontalAlignment = HorizontalAlignment.Right };
+        buttons.Children.Add(back);
+        buttons.Children.Add(primary);
+
         var form = new StackPanel { Spacing = Space.Md };
-        void ShowMode(SyncMode next)
+        form.Children.Add(link);
+        form.Children.Add(Widgets.Text("Whoever runs the server sends this link. It works once.", TypeScale.Control, secondary: true));
+        if (_host.SyncError.Length > 0)
         {
-            _syncMode = next;
-            headers.IsExpanded = false;
-            form.Children.Clear();
-            form.Children.Add(server);
-            form.Children.Add(headers);
-            if (next == SyncMode.Join)
-            {
-                pairingField.Text = _syncSecret;
-                form.Children.Add(pairingField);
-            }
-            else
-            {
-                var label = next == SyncMode.Recover ? "Recovery key" : "Invite link";
-                secretPassword.PlaceholderText = label;
-                secretPassword.Password = _syncSecret;
-                AutomationProperties.SetName(secretPassword, label);
-                form.Children.Add(secretPassword);
-                if (next != SyncMode.Recover)
-                {
-                    form.Children.Add(Widgets.Text("Whoever runs the server sends this link. It works once.", TypeScale.Control, secondary: true));
-                }
-            }
-
-            if (_host.SyncError.Length > 0)
-            {
-                form.Children.Add(ErrorText(_host.SyncError));
-            }
-
-            var busy = _host.SyncBusy;
-            var caption = Widgets.Text(
-                next switch
-                {
-                    SyncMode.Join => busy ? "Joining…" : "Join",
-                    SyncMode.Recover => busy ? "Recovering…" : "Use recovery key",
-                    _ => busy ? "Creating account…" : "Create account",
-                },
-                TypeScale.Body,
-                semibold: true);
-            caption.Foreground = Theme.OnAmber;
-            primary.Content = caption;
-            var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Space.Md, HorizontalAlignment = HorizontalAlignment.Right };
-            buttons.Children.Add(back);
-            buttons.Children.Add(primary);
-            form.Children.Add(buttons);
+            form.Children.Add(ErrorText(_host.SyncError));
         }
 
-        methodBox.SelectionChanged += (_, _) =>
-        {
-            var next = (SyncMode)Math.Clamp(methodBox.SelectedIndex, 0, (int)SyncMode.Recover);
-            if (next != _syncMode)
-            {
-                _syncSecret = "";
-                _host.ClearSyncError();
-                ShowMode(next);
-            }
-        };
-
-        primary.Click += (_, _) =>
-        {
-            switch (_syncMode)
-            {
-                case SyncMode.Join:
-                    _host.Join(_syncServer, _syncSecret);
-                    break;
-                case SyncMode.Recover:
-                    _host.UseRecovery(_syncServer, _syncSecret);
-                    break;
-                default:
-                    _host.CreateAccount(_syncServer, _syncSecret);
-                    break;
-            }
-        };
-
-        ShowMode(_syncMode);
-        stack.Children.Add(form);
-        return stack;
+        form.Children.Add(buttons);
+        return form;
     }
 
     private static TextBlock ErrorText(string message)
@@ -1617,147 +1501,6 @@ internal sealed class YankWindow
             button.Content = Widgets.Text(original, TypeScale.Body);
         };
         timer.Start();
-    }
-
-    private Expander HeadersSection(Func<string> address)
-    {
-        var body = new StackPanel { Spacing = Space.Md };
-        var error = Widgets.Text("", TypeScale.Control);
-        error.Foreground = Theme.Danger;
-        error.TextWrapping = TextWrapping.Wrap;
-        var section = new Expander
-        {
-            Header = "Headers",
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch,
-        };
-
-        void Run(Action action)
-        {
-            error.Text = "";
-            try
-            {
-                action();
-            }
-            catch (Exception ex) when (ex is FormatException or InvalidOperationException)
-            {
-                error.Text = ex.Message;
-            }
-            catch (SqliteException)
-            {
-                error.Text = "Windows could not access the saved headers.";
-            }
-        }
-
-        void ShowList(int? focusPosition = null)
-        {
-            body.Children.Clear();
-            var origin = ServerAddress.Canonical(address());
-            if (!ServerAddress.AllowsPlainHttp(origin))
-            {
-                throw new FormatException("Plain HTTP is only used for a server on this machine.");
-            }
-
-            var headers = _host.LoadSyncHeaders(origin);
-            Button? focus = null;
-            for (var index = 0; index < headers.Count; index++)
-            {
-                var position = index;
-                var name = headers[position].Name;
-                var edit = Widgets.Quiet("Edit");
-                AutomationProperties.SetName(edit, "Edit " + name);
-                edit.Click += (_, _) => Run(() => ShowEditor(origin, position));
-                if (position == focusPosition)
-                {
-                    focus = edit;
-                }
-
-                var remove = Widgets.Quiet("Remove");
-                AutomationProperties.SetName(remove, "Remove " + name);
-                remove.Click += (_, _) => Run(() =>
-                {
-                    var updated = _host.LoadSyncHeaders(origin).ToList();
-                    updated.RemoveAt(position);
-                    _host.SaveSyncHeaders(origin, updated);
-                    ShowList(position);
-                });
-                var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Space.Md };
-                actions.Children.Add(edit);
-                actions.Children.Add(remove);
-                body.Children.Add(Row(name, actions));
-            }
-
-            var add = Widgets.Quiet("Add");
-            add.IsEnabled = headers.Count < SyncRequestHeader.Limit;
-            add.Click += (_, _) => Run(() => ShowEditor(origin, null));
-            body.Children.Add(add);
-            if (focusPosition.HasValue)
-            {
-                (focus ?? add).Focus(FocusState.Programmatic);
-            }
-        }
-
-        void ShowEditor(string origin, int? position)
-        {
-            var name = Field("Name");
-            var value = new PasswordBox
-            {
-                PlaceholderText = "Value",
-                PasswordRevealMode = PasswordRevealMode.Hidden,
-                FontFamily = Theme.Sans,
-                FontSize = TypeScale.Input,
-                Height = Metrics.RowHeight,
-                Background = Theme.Group,
-            };
-            AutomationProperties.SetName(value, "Value");
-            value.Unloaded += (_, _) => value.Password = "";
-            if (position is int current)
-            {
-                var header = _host.LoadSyncHeaders(origin)[current];
-                name.Text = header.Name;
-                value.Password = header.Value;
-            }
-
-            var save = Widgets.Quiet("Save");
-            save.Click += (_, _) => Run(() =>
-            {
-                var updated = _host.LoadSyncHeaders(origin).ToList();
-                var header = new SyncRequestHeader(name.Text, value.Password);
-                if (position is int editing)
-                {
-                    updated[editing] = header;
-                }
-                else
-                {
-                    updated.Add(header);
-                }
-
-                _host.SaveSyncHeaders(origin, updated);
-                value.Password = "";
-                ShowList(position ?? updated.Count - 1);
-            });
-            var cancel = Widgets.Quiet("Cancel");
-            cancel.Click += (_, _) => Run(() => ShowList(position ?? SyncRequestHeader.Limit));
-            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Space.Md };
-            actions.Children.Add(save);
-            actions.Children.Add(cancel);
-            body.Children.Clear();
-            body.Children.Add(name);
-            body.Children.Add(value);
-            body.Children.Add(actions);
-            name.Focus(FocusState.Programmatic);
-        }
-
-        var note = Widgets.Text("Sent with every request to this server.", TypeScale.Control, secondary: true);
-        note.TextWrapping = TextWrapping.Wrap;
-        var content = new StackPanel { Spacing = Space.Md };
-        content.Children.Add(body);
-        content.Children.Add(note);
-        content.Children.Add(error);
-        section.Content = content;
-        section.Expanding += (_, _) => Run(() => ShowList());
-        section.Collapsed += (_, _) => body.Children.Clear();
-        return section;
     }
 
     private async Task<bool> ConfirmDestructiveAsync(string title, string message, string confirmLabel)

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
+using System.Globalization;
 using System.Security.Cryptography;
 
 namespace Yank.Windows;
@@ -30,6 +31,24 @@ internal sealed partial class Host
 
     /// <summary>True while the server holds no recovery data, so removing a device makes the account's recovery key first.</summary>
     public bool RemovalMakesRecoveryKey => _serverDevices is { Recovery: false };
+
+    /// <summary>What the recovery row says: not saved while the key shown is unconfirmed or the account has none of its own, else the day it was set.</summary>
+    public string RecoveryStatus =>
+        RecoveryKey is not null || _serverDevices is not { RecoveryData: not null }
+            ? "Not saved yet"
+            : _serverDevices.RecoverySetAt > 0
+                ? "Saved " + DateTimeOffset.FromUnixTimeSeconds(_serverDevices.RecoverySetAt).LocalDateTime.ToString("d MMM", CultureInfo.CurrentCulture)
+                : "Saved";
+
+    /// <summary>The devices that cannot take the new account key when this one is removed, so they pair again.</summary>
+    public IReadOnlyList<string> DevicesToPairAgain(string removedId) =>
+        !_serverRotatesKeys || _serverDevices is null
+            ? []
+            : _serverDevices.Devices.Where(device => !device.Current && device.Id != removedId && device.WrapKey is null).Select(static device => device.Name).ToList();
+
+    /// <summary>Names as a sentence part: "A", "A and B", "A, B and C".</summary>
+    public static string JoinNames(IReadOnlyList<string> names) =>
+        names.Count <= 1 ? string.Join("", names) : string.Join(", ", names.Take(names.Count - 1)) + " and " + names[^1];
 
     public string OfferGuestName => _pickedHello?.Name ?? "";
 
@@ -84,6 +103,13 @@ internal sealed partial class Host
         Database.SetSetting(KeyRecoverySeen, "0");
     }
 
+    /// <summary>The server holds the recovery key of another device, so the one made here is useless and is never shown for saving.</summary>
+    private void DiscardPendingRecovery(byte[] accountId)
+    {
+        Database.DeleteSetting(PendingRecoveryKey(accountId));
+        Database.SetSetting(KeyRecoverySeen, "1");
+    }
+
     private void ClearPendingRecovery()
     {
         if (_keys is not null)
@@ -121,7 +147,7 @@ internal sealed partial class Host
             await chain.MaintainAsync(token).ConfigureAwait(false);
             if (PendingRecovery(client.Keys.AccountId) is { } recovery)
             {
-                await chain.EnsureRecoveryAsync(recovery, token).ConfigureAwait(false);
+                await chain.EnsureRecoveryAsync(recovery, () => DiscardPendingRecovery(client.Keys.AccountId), token).ConfigureAwait(false);
             }
         }
         catch (Exception ex) when (ex is SyncException or HttpRequestException or KeyChainException or CryptographicException or FormatException)
@@ -156,15 +182,13 @@ internal sealed partial class Host
             var chain = NewKeyChain(client, engine);
             try
             {
-                var result = await chain.RemoveDeviceAsync(id, recovery => KeepPendingRecovery(keys.AccountId, recovery), CancellationToken.None).ConfigureAwait(false);
+                var result = await chain.RemoveDeviceAsync(id, recovery => KeepPendingRecovery(keys.AccountId, recovery), () => DiscardPendingRecovery(keys.AccountId), CancellationToken.None).ConfigureAwait(false);
                 _queue.TryEnqueue(() =>
                 {
                     AdoptKeys(result.Keys);
                     SyncBusy = false;
-                    SyncError = result.DroppedNames.Count == 0
-                        ? ""
-                        : "These devices must pair again: " + string.Join(", ", result.DroppedNames) + ".";
-                    ShowHud(name + " removed", undo: false);
+                    SyncError = "";
+                    ShowHud(RemovedNotice(name, result.DroppedNames), undo: false);
                     SyncNow();
                 });
             }
@@ -186,6 +210,9 @@ internal sealed partial class Host
             }
         });
     }
+
+    private static string RemovedNotice(string name, IReadOnlyList<string> pairAgain) =>
+        name + " removed." + (pairAgain.Count == 0 ? "" : " " + JoinNames(pairAgain) + " will need to pair again.");
 
     /// <summary>Makes a new recovery key and shows it once. The account key stays as it is, and the old recovery key stops working.</summary>
     public void MakeNewRecoveryKey()
@@ -256,7 +283,7 @@ internal sealed partial class Host
 
         var recovery = SyncCrypto.Random(SyncCrypto.SeedSize);
         KeepPendingRecovery(keys.AccountId, recovery);
-        await NewKeyChain(client, engine).EnsureRecoveryAsync(recovery, token).ConfigureAwait(false);
+        await NewKeyChain(client, engine).EnsureRecoveryAsync(recovery, () => DiscardPendingRecovery(keys.AccountId), token).ConfigureAwait(false);
     }
 
     private async Task RecoveryAsync(string server, string recovery)

@@ -3,15 +3,20 @@
 
 package com.thepatientzero.yank.ui.components
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
@@ -34,6 +39,7 @@ import com.thepatientzero.yank.ui.theme.YankType
 
 private val GROUP_ROW_MIN_HEIGHT = 52.dp
 private val CHEVRON_SIZE = 20.dp
+private val PROBLEM_DOT = 6.dp
 
 /** The small heading above a group of rows. */
 @Composable
@@ -62,6 +68,7 @@ fun GroupCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.()
 
 /**
  * One row of a group: the title on the left, then an optional value and chevron or any trailing control.
+ * A [subtitle] sits under the title; with [subtitleIsProblem] it has a red dot before it.
  * A row with [onClick] is a button; the divider is drawn under every row except the last.
  */
 @Composable
@@ -70,6 +77,8 @@ fun GroupRow(
     modifier: Modifier = Modifier,
     titleColor: Color = Color.Unspecified,
     value: String? = null,
+    subtitle: String? = null,
+    subtitleIsProblem: Boolean = false,
     showChevron: Boolean = false,
     divider: Boolean = true,
     onClick: (() -> Unit)? = null,
@@ -86,14 +95,24 @@ fun GroupRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(YankSpace.s2),
         ) {
-            Text(
-                text = title,
-                fontSize = YankType.body,
-                color = titleColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    fontSize = YankType.body,
+                    color = titleColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (subtitle != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (subtitleIsProblem) {
+                            Box(modifier = Modifier.size(PROBLEM_DOT).background(colors.bad, CircleShape))
+                            Spacer(modifier = Modifier.width(YankSpace.s2))
+                        }
+                        Text(text = subtitle, fontSize = YankType.meta, color = colors.text2, maxLines = 1)
+                    }
+                }
+            }
             if (!value.isNullOrEmpty()) {
                 Text(text = value, fontSize = YankType.body, color = colors.text2, maxLines = 1)
             }

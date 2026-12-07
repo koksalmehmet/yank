@@ -1341,6 +1341,8 @@ extension ServerSyncController {
         case .needsPairingAgain(let retirement):
             clearPairing()
             applyRetirement(retirement)
+        case .newDeviceNeedsUpdate:
+            actionError = "Update Yank on the new device, then try again."
         case .http(.network), .http(.unreachable):
             actionError = "Can’t reach this server. Check the connection."
         case .http(.rateLimited):
@@ -1588,13 +1590,6 @@ extension ServerSyncController {
         recoveryKeyFromKeyChange = key != nil && fromKeyChange
     }
 
-    private func noteLibraryClosed(id: UUID, closesAt: Date? = nil) {
-        let alreadyClosed = sharedLibraryStore.library(id: id)?.closed == true
-        guard sharedLibraryStore.markClosed(id: id, closesAt: closesAt) else { return }
-        pendingLibraryRotations.remove(id)
-        if !alreadyClosed { scheduleLibrarySync() }
-    }
-
     private func scheduleLibraryRetry(minimumDelay: UInt64 = 0) {
         guard lifecycle.canRun, !stopped, !suspended, case .active = accountStatus else { return }
         libraryRetryTask?.cancel()
@@ -1677,7 +1672,7 @@ extension ServerSyncController {
         } catch .needsPairingAgain(let retirement) {
             applyRetirement(retirement)
             return
-        } catch .cancelled, .http(.cancelled), .http(.libraryClosed) {
+        } catch .cancelled, .http(.cancelled) {
             return
         } catch let error {
             Log.app.warning("Could not fetch shared libraries: \(String(describing: error), privacy: .public)")
@@ -1695,11 +1690,6 @@ extension ServerSyncController {
         }
         for issue in fetched.failed {
             librarySyncIssues[issue.libraryID] = issue.detail
-        }
-        for local in sharedLibraryStore.libraries {
-            if let closesAt = fetched.unopenedClosedLibraries[local.idHex] {
-                noteLibraryClosed(id: local.id, closesAt: closesAt)
-            }
         }
 
         var remainingPendingRotations: Set<UUID> = []
@@ -1720,22 +1710,17 @@ extension ServerSyncController {
             }
             let applied = sharedLibraryStore.applyRemoteSummary(
                 id: uuid, name: remote.name, key: remote.key, epoch: remote.epoch,
-                owner: remote.owner, members: remote.members, serverPosition: remote.position,
-                closed: remote.closed, closesAt: remote.closesAt
+                owner: remote.owner, members: remote.members, serverPosition: remote.position
             )
             if !applied.saved {
                 librarySyncIssues[remote.idHex] = "Could not save this library locally."
-                if !remote.isClosed && remote.rekeyRequired && remote.owner == accountIDHex {
+                if remote.rekeyRequired && remote.owner == accountIDHex {
                     remainingPendingRotations.insert(uuid)
                 }
                 continue
             }
             if remote.position > applied.library.bookmark || applied.epochOrKeyChanged {
                 _ = await pullLibrary(libraryID: uuid, coordinator: coordinator)
-            }
-            if remote.isClosed || applied.library.closed {
-                pendingLibraryRotations.remove(uuid)
-                continue
             }
             if remote.rekeyRequired {
                 if remote.owner == accountIDHex {
@@ -1754,8 +1739,6 @@ extension ServerSyncController {
                     case .retryable(let retryAfter):
                         remainingPendingRotations.insert(uuid)
                         retryMinimumDelay = max(retryMinimumDelay, retryAfter)
-                    case .closed:
-                        pendingLibraryRotations.remove(uuid)
                     case .stopped:
                         return
                     }
@@ -1795,9 +1778,6 @@ extension ServerSyncController {
             } catch .http(.notFound) {
                 sharedLibraryStore.markDeleted(id: libraryID)
                 librarySyncIssues.removeValue(forKey: initial.idHex)
-                return false
-            } catch .http(.libraryClosed) {
-                noteLibraryClosed(id: libraryID)
                 return false
             } catch .needsPairingAgain(let retirement) {
                 applyRetirement(retirement)
@@ -1847,7 +1827,7 @@ extension ServerSyncController {
     }
 
     private func pushDirtySnippets(libraryID: UUID, coordinator: SyncAccountCoordinator) async {
-        guard let initial = sharedLibraryStore.library(id: libraryID), !initial.closed else { return }
+        guard let initial = sharedLibraryStore.library(id: libraryID), initial.syncsWithAccount else { return }
         let dirtyIDs = Array(initial.dirtySnippetIDs)
         for snippetID in dirtyIDs {
             guard !Task.isCancelled, lifecycle.canRun else { return }
@@ -1878,9 +1858,6 @@ extension ServerSyncController {
                 } catch .http(.notFound) {
                     sharedLibraryStore.markDeleted(id: libraryID)
                     librarySyncIssues.removeValue(forKey: liveLib.idHex)
-                    return
-                } catch .http(.libraryClosed) {
-                    noteLibraryClosed(id: libraryID)
                     return
                 } catch .needsPairingAgain(let retirement) {
                     applyRetirement(retirement)
@@ -1956,7 +1933,7 @@ extension ServerSyncController {
                 let lib = SharedSnippetLibrary(
                     id: uuid, name: created.name, key: created.key, epoch: created.epoch,
                     owner: created.owner, members: created.members, serverPosition: created.position,
-                    updatedAt: Date(), closed: created.isClosed, closesAt: created.closesAt
+                    updatedAt: Date()
                 )
                 guard sharedLibraryStore.upsert(lib, notifySync: true) else {
                     actionError = "Could not save the library locally."
@@ -1983,7 +1960,7 @@ extension ServerSyncController {
             guard case .active = accountStatus,
                   let coordinator = account?.coordinator else { return nil }
             for attempt in 0..<2 {
-                guard let lib = sharedLibraryStore.library(id: libraryID), !lib.closed else { return nil }
+                guard let lib = sharedLibraryStore.library(id: libraryID), lib.syncsWithAccount else { return nil }
                 do throws(SyncAccountError) {
                     return try await coordinator.createSharedLibraryInvite(
                         libraryID: lib.id.syncBytes, key: lib.key, expectedEpoch: lib.epoch
@@ -1996,9 +1973,6 @@ extension ServerSyncController {
                     return nil
                 } catch .http(.rateLimited) {
                     actionError = "Too many active invites for this library."
-                    return nil
-                } catch .http(.libraryClosed) {
-                    noteLibraryClosed(id: libraryID)
                     return nil
                 } catch {
                     Log.app.warning("Could not create invite for library \(lib.idHex, privacy: .public): \(String(describing: error), privacy: .public)")
@@ -2028,7 +2002,7 @@ extension ServerSyncController {
                 let lib = SharedSnippetLibrary(
                     id: uuid, name: joined.name, key: joined.key, epoch: joined.epoch,
                     owner: joined.owner, members: joined.members, serverPosition: joined.position,
-                    updatedAt: Date(), closed: joined.isClosed, closesAt: joined.closesAt
+                    updatedAt: Date()
                 )
                 guard sharedLibraryStore.upsert(lib, notifySync: true) else {
                     actionError = "Could not save the library locally."
@@ -2049,9 +2023,6 @@ extension ServerSyncController {
             } catch .libraryConflict {
                 actionError = "This library was updated before you joined. Ask the creator for a new invite link."
                 return nil
-            } catch .http(.libraryClosed) {
-                actionError = SyncCopy.libraryClosed
-                return nil
             } catch {
                 Log.app.warning("Could not join shared library: \(String(describing: error), privacy: .public)")
                 actionError = "Could not join the library. Check that the link matches your sync server."
@@ -2067,7 +2038,7 @@ extension ServerSyncController {
                   let lib = sharedLibraryStore.library(id: libraryID) else { return false }
             do throws(SyncAccountError) {
                 if lib.owner == accountIDHex {
-                    guard !lib.closed else { return false }
+                    guard lib.syncsWithAccount else { return false }
                     try await coordinator.deleteSharedLibrary(libraryID: lib.id.syncBytes)
                 } else {
                     try await coordinator.leaveSharedLibrary(libraryID: lib.id.syncBytes)
@@ -2081,9 +2052,6 @@ extension ServerSyncController {
                 librarySyncIssues.removeValue(forKey: lib.idHex)
                 signalLocalChange()
                 return true
-            } catch .http(.libraryClosed) {
-                noteLibraryClosed(id: libraryID)
-                return false
             } catch .needsPairingAgain(let retirement) {
                 applyRetirement(retirement)
                 return false
@@ -2111,7 +2079,6 @@ extension ServerSyncController {
         case ready(summary: SyncOpenedLibrary, library: SharedSnippetLibrary)
         case moved
         case deleted
-        case closed
         case stopped
         case failed(retryAfter: UInt64)
     }
@@ -2120,7 +2087,6 @@ extension ServerSyncController {
         case rotated
         case notNeeded(canPush: Bool)
         case retryable(retryAfter: UInt64)
-        case closed
         case stopped
     }
 
@@ -2128,7 +2094,7 @@ extension ServerSyncController {
         libraryID: UUID, coordinator: SyncAccountCoordinator
     ) async -> RotationSnapshotResult {
         guard let currentLocal = sharedLibraryStore.library(id: libraryID) else { return .deleted }
-        guard !currentLocal.closed else { return .closed }
+        guard currentLocal.syncsWithAccount else { return .deleted }
         let summary: SyncOpenedLibrary
         do throws(SyncAccountError) {
             summary = try await coordinator.fetchSharedLibrary(
@@ -2137,9 +2103,6 @@ extension ServerSyncController {
         } catch .http(.notFound) {
             sharedLibraryStore.markDeleted(id: libraryID)
             return .deleted
-        } catch .http(.libraryClosed) {
-            noteLibraryClosed(id: libraryID)
-            return .closed
         } catch .needsPairingAgain(let retirement) {
             applyRetirement(retirement)
             return .stopped
@@ -2151,8 +2114,7 @@ extension ServerSyncController {
         }
         let applied = sharedLibraryStore.applyRemoteSummary(
             id: libraryID, name: summary.name, key: summary.key, epoch: summary.epoch,
-            owner: summary.owner, members: summary.members, serverPosition: summary.position,
-            closed: summary.closed, closesAt: summary.closesAt
+            owner: summary.owner, members: summary.members, serverPosition: summary.position
         )
         guard applied.saved else { return .failed(retryAfter: 0) }
 
@@ -2168,9 +2130,6 @@ extension ServerSyncController {
             } catch .http(.notFound) {
                 sharedLibraryStore.markDeleted(id: libraryID)
                 return .deleted
-            } catch .http(.libraryClosed) {
-                noteLibraryClosed(id: libraryID)
-                return .closed
             } catch .needsPairingAgain(let retirement) {
                 applyRetirement(retirement)
                 return .stopped
@@ -2218,7 +2177,6 @@ extension ServerSyncController {
               let ready = sharedLibraryStore.library(id: libraryID), ready.epoch == summary.epoch else {
             return .failed(retryAfter: 0)
         }
-        if summary.isClosed || ready.closed { return .closed }
         return .ready(summary: summary, library: ready)
     }
 
@@ -2238,8 +2196,6 @@ extension ServerSyncController {
                 continue
             case .deleted:
                 return .notNeeded(canPush: false)
-            case .closed:
-                return .closed
             case .stopped:
                 return .stopped
             case .failed(let retryAfter):
@@ -2311,9 +2267,6 @@ extension ServerSyncController {
                 return .stopped
             } catch .cancelled, .http(.cancelled) {
                 return .stopped
-            } catch .http(.libraryClosed) {
-                noteLibraryClosed(id: libraryID)
-                return .closed
             } catch .missingLibraryMemberKey {
                 if userInitiated {
                     actionError = "A member hasn’t finished setting up sync yet. Try removing this member again later."
@@ -2360,27 +2313,19 @@ extension ServerSyncController {
             let fetched = try await coordinator.fetchSharedLibrary(
                 libraryID: libraryID.syncBytes, knownKey: knownKey, knownEpoch: previousEpoch
             )
-            if fetched.isClosed {
-                noteLibraryClosed(id: libraryID, closesAt: fetched.closesAt)
-                return .closed
-            }
             guard fetched.epoch > previousEpoch else { return nil }
             if let removeMember, fetched.members.contains(where: { $0.accountId == removeMember }) {
                 return nil
             }
             let applied = sharedLibraryStore.applyRemoteSummary(
                 id: libraryID, name: fetched.name, key: fetched.key, epoch: fetched.epoch,
-                owner: fetched.owner, members: fetched.members, serverPosition: fetched.position,
-                closed: fetched.closed, closesAt: fetched.closesAt
+                owner: fetched.owner, members: fetched.members, serverPosition: fetched.position
             )
             guard applied.saved else { return .retryable(retryAfter: 0) }
             librarySyncIssues.removeValue(forKey: fetched.idHex)
             signalLocalChange()
             _ = await pullLibrary(libraryID: libraryID, coordinator: coordinator, fromStart: true)
             return .rotated
-        } catch .http(.libraryClosed) {
-            noteLibraryClosed(id: libraryID)
-            return .closed
         } catch {
             return nil
         }
