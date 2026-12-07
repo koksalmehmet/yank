@@ -88,7 +88,7 @@ authenticates a rotation.
 | A grant or a passkey is revoked | **Partly stopped.** Revoking a grant ends its refresh token and the access tokens issued from it. It does not shut out a device that still knows the seed: that device signs in again with the authority grant. Only changing the account key (section 5) shuts a device out. Revoking a passkey deletes its wrapped seed, ends every grant bound to that passkey, and asks open tabs to wipe the seed. A browser that has already unwrapped the seed can still sign in with the authority grant after that revocation, as any seed holder can, until the account key changes. Revocation cannot take back a seed already unwrapped. An active browser clears its unwrapped seed before any new sign-in attempt after a rejection. Removing server rows cannot retract a seed already extracted by a compromised browser, nor historical ciphertext or backups already copied by a previous key holder. Historical copies already taken remain outside revocation's reach. |
 | The server gives a device a key of its own choosing, or adds a device | **Stopped.** Keys travel only inside a pairing exchange the server cannot read or alter (section 5). |
 | Someone who learned a pairing 2 code posts a request with a copied name, or races the real device | **Stopped.** The guest shows digits only after an ack that proves the host key the code names, and only for its own request. The host acts on the request the person picks and sends the seed only after the person confirms matching digits. An attacker cannot compute the digits of a request it did not make for the guest. A wrong pick ends with digits on one screen and none on the other, and the person cancels. |
-| A removed device signs in again with the seed and a key of its own | **Delayed and visible.** On a gated account the sign-in becomes a pending device that every approved device sees and can deny for 24 hours. It can still read what it copied before its removal, and it can ask again after a denial; only the key change ends that (section 5, removing one device). |
+| A removed device signs in again with the key it holds | **Stopped.** Removing a device rotates the key chain: the account's authority key and recovery key change, the removed device holds neither the new key nor the recovery key, and the server refuses the old authority key. It can still read what it copied before its removal and the inbox items and push payloads sent after it (section 5, removing one device). |
 | The server changes a record, or moves it to another id, collection or account | **Stopped.** These are authenticated with the record. |
 | The server replaces part of a file | **Stopped.** The record holds a hash of the whole file, checked before the file is shown. |
 | The server replays an older copy of a record | **Harmless** to a device that holds the newer state: merging is per field by change time, and an old copy changes nothing. Deleted items stay deleted because the deletion is kept for good. |
@@ -240,7 +240,7 @@ or, for the request key, messages that each carry a new random nonce.
 2. The new device (the **guest**) derives the pairing id and the request key from the code, makes
    a one-time X25519 key pair, an ML-KEM-768 key pair when bit 0x01 is set and it can run it, and
    seals under the request key a **hello**: its public keys, the SHA-256 thumbprint of the key it uses
-   for DPoP, its platform and its name. The authenticated data is the label `pairing-hello`, the
+   for DPoP, its platform, its name and its long-term wrap key (see the key chain below). The authenticated data is the label `pairing-hello`, the
    pairing id and the server address. A hello is not shaped like a pairing 1 request, so neither opens as the other.
 3. The host lists the hellos it can open, with name and platform. The person picks the new device.
    Nothing is typed. For the picked hello the host computes the X25519 shared secret with the guest's key,
@@ -265,7 +265,7 @@ or, for the request key, messages that each carry a new random nonce.
 **Direction 2: the new device shows the code.** A browser has no camera of its own to use here, and an existing
 device usually does. Capability bit 0x04 (always set with 0x02) makes the new device the maker of the code:
 it makes the one-time key pair and the 16 random bytes and shows `<server address>/pair#<code>`, where the code
-commits to *its* key. It posts a hello (the five fields above plus its 16 random bytes `r` as a sixth) to
+commits to *its* key. It posts a hello (the six fields above plus its 16 random bytes `r` as a seventh) to
 `POST /v1/pairing/request`. The existing device scans the link, derives the pairing id and request keys from the
 code, makes its own one-time key pair, and opens only a hello whose key and `r` match the code's commitment, so
 a person who learned the code cannot post a stand-in. The rest follows: the existing device posts the ack
@@ -275,6 +275,9 @@ seed to the new device's key. The code names the new device's key, but nothing n
 so the six digits are what authenticate it: a device that is not the scanner computes other digits.
 The new device checks nothing against the commitment in the ack or the seed; it accepts the seed only from
 the key of the ack it showed digits for.
+
+In pairing 2 the seed in the seal is the whole key chain: a multiple of 20 bytes, from 20 to 320 (at most 16
+epochs). The seal's size therefore varies with the chain, and a reader checks the length against that range.
 
 A mailbox keeps up to two responses (ack, seed) and up to four requests. With six digits the only
 attack that lasts is a live one against the person's comparison: guessing 6 digits has a one in a
@@ -403,32 +406,79 @@ added afterwards get keys it cannot.
 
 An account on a server can ask that a device key be approved before it may sign in. `POST /v1/devices/gate`
 turns this on and approves every key that holds a live grant, so no signed-in device is shut out. Pairing 2
-approves the guest's thumbprint (`POST /v1/devices/approve`) before the seed is sent.
-`DELETE /v1/devices/{id}` ends one device: it gates the account, then deletes that device's grants and
-tokens, its passkey and its approval, and revokes its OIDC thumbprint. Every other device keeps its key
-and its grant and is not asked to pair again. A device cannot remove itself: 409 `current-device`.
+approves the guest's thumbprint (`POST /v1/devices/approve`) before the seed is sent. Rotation (below) also
+turns it on. A device that signs in with the authority proof of an account that is gated, from a key no
+device approved, is refused: 403 `device-not-approved`. A device cannot remove itself: 409 `current-device`.
 
-Removal alone does not keep out a removed device that still holds the seed: it can ask to come back, which
-the paragraphs below make visible and vetoable, and it can read what it already copied. For a lost or
-stolen device, the remove flow also offers the key change above. Then the other devices pair again, and the
-removed device has nothing that opens the new account. A client calls the key change after the removal.
+#### Key chain, recovery key and rotation
 
-A person who lost every device must still get back in, and a removed device that still holds the seed must
-not. The server cannot tell them apart, because both prove the seed in the same way. So a sign-in with the
-account's authority proof from a key that no device approved is not refused outright: the server records it
-as a **pending device** and answers 403 `device-pending` with `{"error":"device-pending","availableAt":seconds}`.
-The proof is the one every sign-in uses, with its fresh server challenge, which the answer consumes, so a
-recorded request cannot be replayed. No second key is needed: the authority key already comes from the seed
-by HKDF with its own label, and the server already holds only its public part. After 24 hours
-(`deviceRecoveryDelay`) the same sign-in is admitted and the key becomes an approved device.
+An account made before draft 14 has one **key** (the 20-byte seed), and its recovery key is that seed. A
+removed device that still holds the seed could sign in again, so removal needs a key the removed device does
+not have. From draft 14 an account has a **key chain** `K0 ‖ K1 ‖ … ‖ Ke`: one 20-byte key per epoch, `K0`
+the original seed. Devices keep the whole chain, wrapped by their own keychain or keystore. Epoch `e` is the last one.
 
-Until then, `GET /v1/devices` lists the pending device with `"pending":true` and `"availableAt"`. Any approved
-device can admit it at once with `POST /v1/devices/{id}/approve`, or deny it with `DELETE /v1/devices/{id}`,
-which deletes the pending entry. A client tells the person while the delay runs and offers both. A removed device
-that signs in again with the seed therefore shows up on every other device for a day; if the person denies
-it, it can ask again, and the key change below is what ends that. A device paired with a typed code (pairing 1)
-cannot be approved, because that exchange carries no thumbprint, so a device that adds one to a gated account
-refuses (`newDeviceNeedsUpdate`) and tells the person to update the app on the new device.
+- The account id comes from `K0` as before and never changes. The authority key and the data key come from `Ke`
+  with the same labels as before. The push key, inbox key and X-Wing seed keep coming from `K0`, because the
+  senders of inbox items and push payloads hold public parts of them. A removed device that also controls the
+  server could read inbox items and push payloads sent after its removal; it cannot read records.
+- A record is sealed under the data key of the epoch in which it was written, and the envelope does not change.
+  A reader tries the newest data key first and then each older one, so a chain of one key behaves as before.
+  Old records stay under their keys; nothing is re-encrypted.
+- The **recovery key** `R` is a separate random 20-byte secret, shown to the person once as the same
+  36-character code as before, and **never stored on a device**. `prk = Extract(salt = "yank-sync/1/recovery", ikm = R)`
+  gives a *recovery handle* (16 bytes), a *recovery wrap key* (32 bytes) and a *recovery authority key*
+  (X25519). The server stores the handle, the public recovery authority key and a **recovery blob**: the chain
+  sealed under the wrap key with AES-GCM and a random nonce. It cannot read the blob. A person who lost every
+  device enters `R` and the server address, the device fetches the blob by handle (`POST /v1/recovery/fetch`),
+  unwraps the chain, and signs in with a *recovery proof*: the authority proof made with the recovery authority
+  key, sent with `recovery=1`. The server then admits that device's DPoP key at once. There is no wait. A removed
+  device holds neither `R` nor the current chain, so it cannot do this.
+- Each device has a long-term X25519 **wrap key pair**, kept in its keychain or keystore. It puts the public key in
+  its pairing hello (the sixth field; direction 2 adds `r` as the seventh) or, for a device that already belongs to the
+  account, sends it with `POST /v1/devices/wrap-key`. The approving device stores it on the server with a **device mac**:
+  `HMAC-SHA-256(dataKey_e, F("yank-sync/1/device-mac", account id, thumbprint, wrap key, name, kind))`. The server
+  cannot forge a device with a wrap key of its choosing, because it does not know `dataKey_e`. A device without a wrap
+  key (an app from before draft 14) cannot be given a new key.
+- **Removing a device always rotates the key.** The removing device makes `K(e+1)` and a new recovery key `R'`. It reads
+  `GET /v1/devices`, checks each device mac, and for every remaining approved device with a valid wrap key
+  makes a **wrap**: an HPKE sender-authenticated seal (mode_auth) of `F(e+1, K(e+1))` to that device's wrap key from
+  the removing device's own wrap key, with info `F("yank-sync/1/key-wrap", account id, e+1, recipient wrap key, sender wrap key)`.
+  A device whose mac is invalid, that has no wrap key, or that has not collected the previous wrap is dropped instead:
+  it cannot be trusted to receive a key, and it pairs again. The wrap is the plaintext `F(e+1 as 4 bytes, K(e+1))`,
+  and its HPKE `info` and `aad` are both `F("yank-sync/1/key-wrap", account id, e+1 as 4 bytes, recipient wrap key,
+  sender wrap key)`. The removing device first makes the account gated (`POST /v1/devices/gate`) so that every
+  signed-in device is in the list it names.
+  It sends everything in one request, `POST /v1/account/rotate`: the new epoch, the removed device id, the public
+  authority key of `K(e+1)`, the recovery handle, public recovery authority key and recovery blob for `R'`, the
+  wraps (each with the device's new mac under `dataKey(e+1)` and the sender's entry as it stood under `dataKey(e)`),
+  and the ids of the dropped devices, which the server also ends. The server checks that the epoch is the account's next one and that
+  the request names every approved device exactly once. Then, in one step, it switches the account's authority key,
+  stores the new recovery data and the wraps, deletes the removed and the dropped devices (tokens, passkeys, approvals)
+  and refuses the old authority key. Other devices keep their tokens.
+- A remaining device fetches its wrap with `GET /v1/devices/self/wrap`, checks that the sender's entry carries a valid
+  device mac under its current data key and that the epoch is its own plus one, opens the wrap, checks that its own
+  entry in `GET /v1/devices` now carries the mac that `dataKey(e+1)` makes (which only a holder of `K(e+1)` could have
+  set), appends the key to its chain, and acknowledges with `DELETE /v1/devices/self/wrap`. A wrap that fails a check
+  is acknowledged and refused. A device that finds a wrap more than one epoch ahead has missed one and pairs again. A device that was offline fetches it next time. Until it
+  has, it cannot read records of the new epoch; it keeps working otherwise.
+- The app shows the new recovery key once: "Your recovery key changed. Save the new one." A new account is
+  created the same way: its recovery key `R` is made when the account is, uploaded with `POST /v1/recovery`, and shown once.
+- The one place a device holds `R` is the seed vault entry of a recovery key the person has not yet confirmed saving,
+  so that setup can be resumed; it is deleted on confirmation and never sent anywhere. A rotating device also keeps
+  the new chain and `R'` in two vault entries until it sees the server at the new epoch with its own entry carrying
+  the new mac; a crash between sending and noting the result then loses nothing.
+- Senders skip any device that the encrypted device list names but that `GET /v1/devices` does not list, once
+  the account is gated. An entry of the encrypted list cannot be deleted, so this is what stops a removed
+  device from receiving push wakes. A device in the encrypted list is matched to its server entry by the hash of
+  its pairing request, by its `ref`, or, for the current device, by its id.
+- **Migration.** An account whose recovery key is its seed moves to this scheme when a device first removes a device,
+  or when a device first updates and the person chooses to set up a separate recovery key: the device does what a
+  rotation does, without a removal. An app from before draft 14 on a rotated account cannot sign in, because the
+  authority key changed, and shows that the device must pair again.
+
+Every key above is known only to the devices of the account and, for `R`, to the person. The server holds public keys,
+wrapped blobs and macs. Each wrap is sealed for one recipient and one epoch with a fresh key and nonce, and a chain
+key is never used for two epochs.
 
 `POST /v1/devices/approve` also takes an optional `"requestHash"`, the SHA-256 of the pairing request
 (unpadded base64url). `GET /v1/devices` returns it as `"requestHash"`. The device's entry in the encrypted device list holds
@@ -1405,8 +1455,10 @@ An error is a JSON object `{"error": "<code>"}` with a matching status.
 | 400 `use_dpop_nonce` | that request has no fresh server nonce; the answer carries `DPoP-Nonce` |
 | 401 `unauthorized` | a revoked, unknown or expired access token, or a wrong inbox token (these are not told apart). A moved account's ended grant answers 410 before this. A DPoP resource rejection of the access token also sends `WWW-Authenticate: DPoP error="invalid_token", algs="ES256"` |
 | 401 `invalid_dpop_proof` | the DPoP proof on a resource request is missing or not valid. The answer sends `WWW-Authenticate: DPoP error="invalid_dpop_proof", algs="ES256"` |
-| 403 `device-pending` | the account is gated and this device's DPoP key waits to be admitted; the body has `availableAt` |
-| 409 `current-device` | `DELETE /v1/devices/{id}` names the device that asked |
+| 403 `device-not-approved` | the account is gated and no device approved this device's DPoP key |
+| 409 `epoch-mismatch` | `POST /v1/account/rotate` does not name the account's next epoch |
+| 409 `devices-mismatch` | `POST /v1/account/rotate` does not name every approved device exactly once |
+| 409 `current-device` | `POST /v1/account/rotate` names the device that asked as the one to remove |
 | 403 `forbidden` | missing or wrong enrolment token, a scope or browser grant the route does not allow, a successor that is not linked or has no grant for this key, a freeze that is not live, names another successor or has another thumbprint |
 | 404 `not-found` | no such record, file, inbox item or share, or no inbox key when an item arrives |
 | 409 `exists` | the account, a file with other bytes, or a share id held by another account, already exists. A copied file id the successor already holds with other bytes is the same refusal |
@@ -1561,17 +1613,33 @@ the nonce limit carries `Retry-After` and no `DPoP-Nonce`; every other answer ca
   empty when there is none, and all stored responses in the order they came. Fetching removes nothing.
 - Pairing 2 messages: the hello (label `pairing-hello`) in a request, the ack (label `pairing-ack`) and the
   seed (as pairing 1) in responses.
-- `GET /v1/devices` (session access) returns `{"gated":bool,"devices":[{"id","name","kind","createdAt","lastUsedAt","current"}]}`:
-  the approved devices, and every signed-in client that is not approved, such as a browser with a passkey.
+- `GET /v1/devices` (session access) returns `{"gated":bool,"epoch":n,"recovery":bool,"devices":[{"id","name","kind",
+  "createdAt","lastUsedAt","current","requestHash","thumbprint","wrapKey","mac","wrapPending"}]}`: the approved devices,
+  and every signed-in client that is not approved, such as a browser with a passkey. `epoch` counts rotations;
+  `recovery` is true once the account has a recovery key of its own. `requestHash`, `thumbprint`, `wrapKey`, `mac`
+  and `wrapPending` appear when set; `wrapPending` is true while the device has not collected its wrap.
 - `POST /v1/devices/approve` (scope `account`, browser or app) with `{"thumbprint":base64url of 32 bytes,"name","kind":"app"|"browser"}`
-  answers 204. `POST /v1/devices/gate` answers 204. `DELETE /v1/devices/{id}` answers 204, 404 `not-found`
-  or 409 `current-device`.
-- `POST /v1/devices/{id}/approve` (scope `account`, browser or app) admits a pending device at once and answers
-  204, or 404 `not-found`. `DELETE /v1/devices/{id}` on a pending id denies it.
-- `GET /v1/devices` entries also carry `"pending":true` with `"availableAt"` for a pending device, and `"requestHash"`
-  when `POST /v1/devices/approve` named one (`"requestHash"` in its body: unpadded base64url of 32 bytes).
-- 403 `device-pending` with `{"error":"device-pending","availableAt":seconds}` answers `POST /v1/oauth/token` for a
-  valid authority proof from a key that no device approved on a gated account. The challenge is consumed.
+  answers 204, and takes `"requestHash"`, `"wrapKey"` and `"mac"` (unpadded base64url, the last two together).
+  `POST /v1/devices/gate` answers 204. A device cannot be removed except by `POST /v1/account/rotate`.
+- `POST /v1/devices/wrap-key` with `{"wrapKey","mac","ref"}` sets the caller's own wrap key and mac and answers 204.
+  The device keeps the name and kind its approver gave it, because the mac covers them. `ref`, the SHA-256 of
+  `F("yank-sync/1/device-ref", device id)` in base64url, names the device in the encrypted device list; the server
+  keeps it only if the device has none yet.
+- `POST /v1/recovery` with `{"handle","key","blob"}` stores the first recovery data of an account that has none and
+  answers 204, or 409 `exists`.
+- `POST /v1/account/rotate` (scope `account`, app) switches the account's key as described in section 5:
+  `{"from":e,"to":e+1,"remove":id or "","authority":pk,"recovery":{"handle","key","blob"},"wraps":[{"id","wrapKey","mac",
+  "sender":{"thumbprint","wrapKey","mac","name","kind"},"wrapped"}],"drop":[ids]}` answers 204, 409 `epoch-mismatch`,
+  409 `devices-mismatch` when the request does not name every approved device once, 409 `current-device` when
+  `remove` is the caller, or 400 `bad-request`. The caller's own entry in `wraps` has an empty `wrapped` and no
+  `sender`; it carries the caller's new mac. The account must already be gated.
+- `GET /v1/devices/self/wrap` answers `{"epoch","sender":{…},"wrapped"}` for the caller, or 404 `not-found`;
+  `DELETE /v1/devices/self/wrap` answers 204.
+- `POST /v1/recovery/fetch` with `{"handle"}` (no credential, rate limited) answers `{"account","epoch","blob"}` or
+  404 `not-found`. `POST /v1/oauth/token` with `recovery=1` checks the authority proof against the recovery key
+  and admits the device's DPoP key.
+- 403 `device-not-approved` answers `POST /v1/oauth/token` for a valid authority proof from a key that no device
+  approved on a gated account. The challenge is consumed.
 - The hash of a request, where section 5 uses one, is the SHA-256 of the decoded `message` bytes.
 - Everything under a pairing id is deleted ten minutes after its first message.
 
@@ -2001,7 +2069,7 @@ ciphertext, and the new device that sent an ML-KEM key does not open it.
 **Pairing 2.** Capability bit 0x02 is set in the code. Every label below starts with `yank-sync/1/`.
 
 ```
-hello plaintext = F(pkG, mlkemG, thumb, platform, name [, r])  r (16 bytes) only in direction 2; pkG 32 bytes, mlkemG 0 or 1184 bytes, thumb 32 bytes,
+hello plaintext = F(pkG, mlkemG, thumb, platform, name, wrapKey [, r])  wrapKey 32 bytes; r (16 bytes) only in direction 2; pkG 32 bytes, mlkemG 0 or 1184 bytes, thumb 32 bytes,
                                                               platform and name UTF-8, 1 to 32 and 1 to 64 bytes
 hello           = 0x01 ‖ nonce ‖ GCM(request key, nonce, hello plaintext, F("yank-sync/1/pairing-hello", pairing id, server address))
 requestHash h   = SHA-256(hello)
