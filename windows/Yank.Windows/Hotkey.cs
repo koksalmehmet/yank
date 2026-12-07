@@ -47,10 +47,9 @@ internal sealed class HotkeyGesture
     public uint Key { get; }
     public string Text { get; }
 
-    public static HotkeyGesture LauncherDefault { get; } = Parse("Alt+Space");
-    public static HotkeyGesture ClipboardDefault { get; } = Parse("Ctrl+Shift+V");
+    public static HotkeyGesture PanelDefault { get; } = Parse("Win+Shift+V");
     public static HotkeyGesture SettingsDefault { get; } = Parse("Ctrl+,");
-    public static HotkeyGesture AlternateLauncher { get; } = Parse("Ctrl+Alt+Space");
+    public static HotkeyGesture AlternatePanel { get; } = Parse("Ctrl+Alt+Space");
 
     public static HotkeyGesture Parse(string text)
     {
@@ -138,6 +137,11 @@ internal sealed class HotkeyGesture
     public static string Format(uint modifiers, uint key)
     {
         var parts = new List<string>();
+        if ((modifiers & Native.ModWin) != 0)
+        {
+            parts.Add("Win");
+        }
+
         if ((modifiers & Native.ModControl) != 0)
         {
             parts.Add("Ctrl");
@@ -151,11 +155,6 @@ internal sealed class HotkeyGesture
         if ((modifiers & Native.ModShift) != 0)
         {
             parts.Add("Shift");
-        }
-
-        if ((modifiers & Native.ModWin) != 0)
-        {
-            parts.Add("Win");
         }
 
         parts.Add(KeyName(key));
