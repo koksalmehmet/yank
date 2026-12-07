@@ -3,7 +3,7 @@
 
 namespace Yank.Core;
 
-internal static class TextLimits
+public static class TextLimits
 {
     /// <summary>The start of the text with at most the given number of characters, cut between characters.</summary>
     public static string Cut(string text, int limit)

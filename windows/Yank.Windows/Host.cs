@@ -683,6 +683,15 @@ internal sealed partial class Host
             actions.Add(new RowAction { Title = "Copy path", Accelerator = "Ctrl+Shift+C", Run = () => CopyText(path, false) });
         }
 
+        if (clip is not null)
+        {
+            foreach (var agent in HandOffAgents)
+            {
+                var target = agent;
+                actions.Add(new RowAction { Title = "Send to " + target.Title, Run = () => HandOff(clip, target) });
+            }
+        }
+
         if (entry.Kind is EntryKind.Clip or EntryKind.Snippet)
         {
             actions.Add(new RowAction { Title = "Delete", Accelerator = "Shift+Del", Danger = true, Run = () => DeleteEntry(entry) });

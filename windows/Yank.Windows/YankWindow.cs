@@ -418,6 +418,7 @@ internal sealed partial class YankWindow
         _host.AutoClearSeconds.ToString(CultureInfo.InvariantCulture),
         _host.CleanLinks ? "1" : "0",
         _host.AwakeStatus,
+        _host.HandOffFolder,
         _host.ChosenAgent?.Id ?? "",
         string.Join(',', AgentTool.All.Select(tool => _host.AgentFound(tool) ? tool.Id : "")),
         _host.LidClosedWorks ? "1" : "0",

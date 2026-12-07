@@ -25,8 +25,21 @@ internal sealed partial class YankWindow
         var look = Widgets.Quiet("Look again");
         look.Click += (_, _) => _host.LookForAgents();
         rows.Add(Row("Find your agents", look));
+        rows.Add(HandOffFolderRow());
         page.Children.Add(Form(rows));
         return page;
+    }
+
+    private UIElement HandOffFolderRow()
+    {
+        var control = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Space.Lg };
+        var folder = _host.HandOffFolder;
+        control.Children.Add(Widgets.Text(folder.Length == 0 ? "None" : Path.GetFileName(folder.TrimEnd(Path.DirectorySeparatorChar)), TypeScale.Input, secondary: true));
+        var choose = Widgets.Quiet("Choose…");
+        AutomationProperties.SetName(choose, "Folder for hand-offs");
+        choose.Click += (_, _) => _host.ChooseHandOffFolder();
+        control.Children.Add(choose);
+        return Row("Folder for hand-offs", control);
     }
 
     private UIElement AskWithRow()
