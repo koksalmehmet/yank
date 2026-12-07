@@ -109,37 +109,6 @@ final class ClipboardController {
             }
         )
 
-        // Off by default — clips can hold secrets; see `SettingsManager.spotlightIndexingEnabled`.
-        SpotlightIndexer.setAppLockEnabled(dependencies.settings.appLockEnabled)
-        if dependencies.settings.spotlightIndexingEnabled && !dependencies.settings.appLockEnabled {
-            SpotlightIndexer.index(store.items)
-        } else {
-            SpotlightIndexer.clear()
-        }
-        observerTokens.append(
-            NotificationCenter.default.addObserver(forName: .yankLocalStoreDidChange,
-                                                   object: store, queue: .main) { [weak self] _ in
-                Task { @MainActor in
-                    guard let self,
-                          self.dependencies.settings.spotlightIndexingEnabled,
-                          !self.dependencies.settings.appLockEnabled else { return }
-                    SpotlightIndexer.schedule(self.store.items)
-                }
-            }
-        )
-        observerTokens.append(
-            NotificationCenter.default.addObserver(forName: .yankSpotlightIndexingChanged,
-                                                   object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in
-                    guard let self else { return }
-                    if self.dependencies.settings.spotlightIndexingEnabled && !self.dependencies.settings.appLockEnabled {
-                        SpotlightIndexer.index(self.store.items)
-                    } else {
-                        SpotlightIndexer.clear()
-                    }
-                }
-            }
-        )
         observerTokens.append(
             NotificationCenter.default.addObserver(forName: .yankAppLockDidLock,
                                                    object: nil, queue: .main) { [weak self] _ in

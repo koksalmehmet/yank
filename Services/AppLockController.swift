@@ -69,7 +69,6 @@ final class AppLockController {
         hardLockGeneration &+= 1
         lockGeneration &+= 1
         isLocked = enabled
-        SpotlightIndexer.setAppLockEnabled(enabled)
         if enabled {
             PasteController.cancelPendingPaste()
             NotificationCenter.default.post(name: .yankAppLockDidLock, object: nil)
@@ -81,7 +80,6 @@ final class AppLockController {
         self.isEnabled = enabled
         self.timeout = timeout
         self.errorMessage = nil
-        SpotlightIndexer.setAppLockEnabled(enabled)
 
         guard enabled else {
             invalidatePendingAuthentication()
