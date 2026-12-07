@@ -217,10 +217,12 @@ pub struct ListedDevice {
 /// A sync state the person has to act on. The Devices page shows it at the top until it is settled.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SyncNotice {
-    /// The server wants a separate sign-in before it lets this computer sync.
-    SignInAgain,
+    /// The server wants a separate sign-in, which Yank on Linux cannot do.
+    SignInRequired,
     /// The saved account key is missing or does not match, so the computer has to pair again.
     ReconnectRequired,
+    /// Account creation stopped before it finished, so the computer has to connect again.
+    SetupUnfinished,
     /// The keyring did not answer, so the saved account key could not be read.
     KeyringUnavailable,
 }
@@ -546,15 +548,6 @@ impl AppContext {
     /// The sync state the person has to act on, if there is one.
     pub fn sync_notice(&self) -> Option<SyncNotice> {
         self.sync_notice.get()
-    }
-
-    /// Starts sync again on the connected account. The notice comes back when the server still wants the sign-in.
-    pub fn sign_in_again(&self) {
-        let session = self.sync_session.borrow().clone();
-        let persistence = self.sync_persistence.borrow().clone();
-        if let (Some(session), Some(persistence)) = (session, persistence) {
-            self.install_sync_session(session, persistence);
-        }
     }
 
     /// The server no longer knows this account. Clips stay; the person adds the computer again or turns sync off.
@@ -2031,7 +2024,7 @@ async fn run_enroll(
                             persistence,
                             start_worker: false,
                             hold: None,
-                            notice: Some(SyncNotice::SignInAgain),
+                            notice: Some(SyncNotice::SignInRequired),
                         })));
                         return;
                     }
@@ -2565,6 +2558,7 @@ pub fn run_application() -> glib::ExitCode {
             let s = settings.borrow().clone();
             if s.pending_account_creation {
                 eprintln!("yank: account creation did not finish; connect again to continue");
+                ctx.sync_notice.set(Some(SyncNotice::SetupUnfinished));
             } else if matches!(s.sync_mode, SyncMode::SelfHosted)
                 && !s.sync_server_address.is_empty()
                 && !s.sync_account_id_hex.is_empty()
@@ -2754,7 +2748,7 @@ pub fn run_application() -> glib::ExitCode {
                             if generation != current_gen || !ctx_s.has_active_sync() {
                                 continue;
                             }
-                            ctx_s.sync_notice.set(Some(SyncNotice::SignInAgain));
+                            ctx_s.sync_notice.set(Some(SyncNotice::SignInRequired));
                         }
                         SyncUiMessage::SetupFinished { generation } => {
                             if generation != current_gen || !ctx_s.has_active_sync() {
