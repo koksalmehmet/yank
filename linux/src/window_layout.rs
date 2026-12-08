@@ -89,6 +89,28 @@ impl Rect {
 }
 
 impl Placement {
+    /// The command id every platform spells the same way (docs/planning/feature-contracts.md).
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::LeftHalf => "leftHalf",
+            Self::RightHalf => "rightHalf",
+            Self::TopHalf => "topHalf",
+            Self::BottomHalf => "bottomHalf",
+            Self::TopLeft => "topLeft",
+            Self::TopRight => "topRight",
+            Self::BottomLeft => "bottomLeft",
+            Self::BottomRight => "bottomRight",
+            Self::LeftThird => "leftThird",
+            Self::CentreThird => "centerThird",
+            Self::RightThird => "rightThird",
+            Self::LeftTwoThirds => "leftTwoThirds",
+            Self::RightTwoThirds => "rightTwoThirds",
+            Self::Maximise => "maximize",
+            Self::Centre => "center",
+            Self::NextDisplay => "nextDisplay",
+        }
+    }
+
     /// Where the window goes, as a rectangle of the screen it is on or, for `NextDisplay`, of the next screen.
     /// `None` when there is no next screen to move to.
     fn target_frame(self, screen: Rect, next_screen: Option<Rect>, window: Rect) -> Option<Rect> {

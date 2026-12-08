@@ -727,9 +727,9 @@ impl PanelWindow {
             },
             KIND_PAGE => {
                 let address = stored.record.address().unwrap_or_default();
-                match gtk4::gio::AppInfo::launch_default_for_uri(&address, gtk4::gio::AppLaunchContext::NONE) {
+                match AppContext::open_web_address(&address) {
                     Ok(()) => self.window.set_visible(false),
-                    Err(err) => self.show_toast(&format!("Could not open the browser: {err}")),
+                    Err(message) => self.show_toast(&message),
                 }
             }
             KIND_MEETING => match meeting::meeting_view(&self.ctx, id, &self.detail_actions()) {

@@ -176,7 +176,7 @@ impl SyncedFields {
         }
         let changed_at = match self.fields.get(key) {
             Some(current) if current.value == value => return Ok(()),
-            Some(current) => now_ms.max(current.changed_at + 1),
+            Some(current) => now_ms.max(current.changed_at.saturating_add(1)),
             None => now_ms,
         };
         self.fields.insert(key.to_string(), Field { value, changed_at });
@@ -228,7 +228,7 @@ impl SyncedFields {
     }
 
     pub fn clean_links(&self) -> bool {
-        self.typed::<bool>(CLEAN_LINKS).unwrap_or(false)
+        self.typed::<bool>(CLEAN_LINKS).unwrap_or(true)
     }
 
     pub fn speech_model(&self) -> Option<String> {
@@ -249,13 +249,28 @@ impl SyncedFields {
     }
 
     pub fn app_styles(&self) -> Vec<AppStyle> {
-        self.typed(APP_STYLES).unwrap_or_default()
+        self.fields
+            .get(APP_STYLES)
+            .and_then(|field| decoded_app_styles(&field.value))
+            .unwrap_or_default()
     }
 
     fn typed<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
         let field = self.fields.get(key)?;
         serde_json::from_value(field.value.clone()).ok()
     }
+}
+
+/// The entries of an `appStyles` value this build understands. An entry from a newer client, with a style
+/// this build does not know, is skipped and not an error. `None` when the value is not a list.
+fn decoded_app_styles(value: &Value) -> Option<Vec<AppStyle>> {
+    let entries = value.as_array()?;
+    Some(
+        entries
+            .iter()
+            .filter_map(|entry| serde_json::from_value::<AppStyle>(entry.clone()).ok())
+            .collect(),
+    )
 }
 
 /// Whether a value is allowed for a key, by docs/SYNC-ITEMS.md.
@@ -279,14 +294,16 @@ pub fn is_valid(key: &str, value: &Value) -> bool {
                     FROM_CHARS.contains(&entry.from.chars().count()) && entry.to.chars().count() <= MAX_TO_CHARS
                 })
         }),
-        APP_STYLES => serde_json::from_value::<Vec<AppStyle>>(value.clone()).is_ok_and(|entries| {
-            entries.len() <= MAX_APP_STYLES
-                && entries.iter().all(|entry| {
-                    !entry.platform.is_empty()
-                        && APP_CHARS.contains(&entry.app.chars().count())
-                        && entry.name.chars().count() <= MAX_STYLE_NAME_CHARS
+        APP_STYLES => {
+            value.as_array().is_some_and(|all| all.len() <= MAX_APP_STYLES)
+                && decoded_app_styles(value).is_some_and(|entries| {
+                    entries.iter().all(|entry| {
+                        !entry.platform.is_empty()
+                            && APP_CHARS.contains(&entry.app.chars().count())
+                            && entry.name.chars().count() <= MAX_STYLE_NAME_CHARS
+                    })
                 })
-        }),
+        }
         AUTO_CLEAR_SECONDS => value
             .as_i64()
             .is_some_and(|seconds| (0..=MAX_AUTO_CLEAR_SECONDS).contains(&seconds)),

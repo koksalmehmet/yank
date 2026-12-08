@@ -361,7 +361,7 @@ impl SavedRecord {
         match self.fields.get_mut(key) {
             Some(current) if current.value == value => {}
             Some(current) => {
-                current.changed_at = now_ms.max(current.changed_at + 1);
+                current.changed_at = now_ms.max(current.changed_at.saturating_add(1));
                 current.value = value;
             }
             None => self.put(key, value, now_ms),
@@ -402,7 +402,7 @@ impl SavedRecord {
         let changed_at = self
             .fields
             .get(DELETED)
-            .map_or(now_ms, |current| now_ms.max(current.changed_at + 1));
+            .map_or(now_ms, |current| now_ms.max(current.changed_at.saturating_add(1)));
         self.fields.insert(
             DELETED.to_string(),
             Field {
@@ -418,7 +418,7 @@ impl SavedRecord {
         let changed_at = self
             .fields
             .get(DELETED)
-            .map_or(now_ms, |current| now_ms.max(current.changed_at + 1));
+            .map_or(now_ms, |current| now_ms.max(current.changed_at.saturating_add(1)));
         self.fields.insert(
             DELETED.to_string(),
             Field {
@@ -604,6 +604,15 @@ pub fn derived_name(text: &str) -> String {
             || DEFAULT_NOTE_NAME.to_string(),
             |line| line.chars().take(MAX_NAME_CHARS).collect(),
         )
+}
+
+/// The largest index not past `limit` where a character begins, to cut a text to a number of bytes.
+pub fn floor_char_boundary(text: &str, limit: usize) -> usize {
+    let mut index = limit.min(text.len());
+    while !text.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
 }
 
 /// An http or https address of the length a page record allows.

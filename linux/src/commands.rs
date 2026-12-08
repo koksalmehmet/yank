@@ -41,6 +41,36 @@ pub enum CommandId {
 }
 
 impl CommandId {
+    /// The id every platform spells the same way (docs/planning/feature-contracts.md, "Command ids").
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::OpenPreferences => "settings",
+            Self::OpenDevices => "openDevices",
+            Self::OpenFirstRun => "setUpKeys",
+            Self::TogglePauseCapture => "pauseCapture",
+            Self::IgnoreNextCopy => "ignoreNextCopy",
+            Self::NewSavedItem => "newSavedItem",
+            Self::NewNote => "note",
+            Self::Save => "save",
+            Self::PasteLastDictation => "pasteLastDictation",
+            Self::ReadAloud => "readAloud",
+            Self::RecordMeeting => "meeting",
+            Self::Digest => "digest",
+            Self::CleanLink => "cleanLink",
+            Self::PasteSeveral => "pasteSeveral",
+            Self::CaptureArea => "captureArea",
+            Self::GrabText => "grabText",
+            Self::PickColour => "pickColour",
+            Self::KeepAwakeForAgents => "keepAwakeForAgents",
+            Self::Ask => "ask",
+            Self::HandOffToAgent => "handOffToAgent",
+            Self::Layout(placement) => placement.id(),
+            Self::RestoreWindow => "restoreWindow",
+            Self::ClearClipboardHistory => "clearHistory",
+            Self::Quit => "quit",
+        }
+    }
+
     /// Whether this computer can run the command. A command it cannot run is not shown anywhere.
     pub fn is_available(self, settings: &Settings) -> bool {
         match self {

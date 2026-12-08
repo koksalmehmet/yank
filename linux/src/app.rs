@@ -238,7 +238,6 @@ pub struct ListedDevice {
     pub can_remove: bool,
 }
 
-#[derive(Clone)]
 /// A sync state the person has to act on. The Devices page shows it at the top until it is settled.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SyncNotice {
@@ -252,6 +251,7 @@ pub enum SyncNotice {
     KeyringUnavailable,
 }
 
+#[derive(Clone)]
 pub struct AppContext {
     pub app: adw::Application,
     pub settings: Rc<RefCell<Settings>>,

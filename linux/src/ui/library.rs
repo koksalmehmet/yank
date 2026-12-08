@@ -6,7 +6,7 @@
 use crate::app::AppContext;
 use crate::library_ai::Request;
 use crate::readable;
-use crate::sync::saved::{KIND_MEETING, MAX_NOTE_BYTES, SavedRecord, derived_name};
+use crate::sync::saved::{KIND_MEETING, MAX_NOTE_BYTES, SavedRecord, derived_name, floor_char_boundary};
 use gtk4::glib;
 use gtk4::prelude::*;
 use std::cell::{Cell, RefCell};
@@ -214,8 +214,8 @@ pub fn reader(ctx: &AppContext, id: &str, actions: &DetailActions) -> Option<Det
     {
         let ctx = ctx.clone();
         open.connect_clicked(move |_| {
-            if let Err(err) = gtk4::gio::AppInfo::launch_default_for_uri(&address, gtk4::gio::AppLaunchContext::NONE) {
-                ctx.tell(&format!("Could not open the browser: {err}"));
+            if let Err(message) = AppContext::open_web_address(&address) {
+                ctx.tell(&message);
             }
         });
     }
@@ -525,13 +525,4 @@ fn scroll_to_place(view: &gtk4::TextView, text: &str, sentence: usize) {
         let mark = buffer.create_mark(None, &buffer.iter_at_offset(offset), true);
         view.scroll_to_mark(&mark, 0.0, true, 0.0, 0.0);
     });
-}
-
-/// The largest index not past `limit` where a character begins.
-fn floor_char_boundary(text: &str, limit: usize) -> usize {
-    let mut index = limit.min(text.len());
-    while !text.is_char_boundary(index) {
-        index -= 1;
-    }
-    index
 }

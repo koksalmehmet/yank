@@ -35,6 +35,7 @@ const MAX_READ_BYTES: usize = 16 * 1024 * 1024;
 const PIPE_READ_TIMEOUT_MS: u64 = 1500;
 const KDE_PASSWORD_HINT_MIME: &str = "x-kde-passwordManagerHint";
 const URI_LIST_MIME: &str = "text/uri-list";
+const FILE_URI_PREFIX: &str = "file:";
 
 const CONCEALED_MIMES: &[&str] = &[
     "org.nspasteboard.ConcealedType",
@@ -278,7 +279,8 @@ fn handle_selection(
             .filter(|line| !line.is_empty() && !line.starts_with('#'))
             .map(str::to_string)
             .collect();
-        if !uris.is_empty() {
+        // A copy that lists only web or other addresses is not files: its image or text is read below.
+        if uris.iter().any(|uri| uri.get(..FILE_URI_PREFIX.len()).is_some_and(|scheme| scheme.eq_ignore_ascii_case(FILE_URI_PREFIX))) {
             let _ = tx.send(WaylandClipboardEvent::Files { uris, focus });
             return;
         }

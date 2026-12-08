@@ -18,6 +18,8 @@ use transcribe_cpp::{DiarizeOptions, Model};
 
 pub const YOU: &str = "you";
 pub const THEM: &str = "them";
+/// The most speakers one meeting record names, "you" and "them" among them.
+pub const MAX_SPEAKERS: usize = 16;
 const MEETINGS_DIRECTORY: &str = "meetings";
 const YOU_FILE: &str = "you.wav";
 const THEM_FILE: &str = "them.wav";
@@ -357,6 +359,8 @@ fn turns(dir: &Path) -> Result<Vec<Turn>, String> {
         .collect())
 }
 
+/// Gives the lines of "them" the label of the speaker whose turn they overlap most. The speakers past the number
+/// a record can name, after "you" and "them", and lines that overlap no turn, stay with "them".
 fn relabel(lines: Vec<Line>, turns: &[Turn]) -> (Vec<Line>, Vec<String>) {
     let mut labels: Vec<i32> = Vec::new();
     let relabelled = lines
@@ -370,13 +374,18 @@ fn relabel(lines: Vec<Line>, turns: &[Turn]) -> (Vec<Line>, Vec<String>) {
                 .map(|turn| (turn, (line.end.min(turn.end) - line.start.max(turn.start)).max(0)))
                 .filter(|(_, overlap)| *overlap > 0)
                 .max_by_key(|(_, overlap)| *overlap);
-            if let Some((turn, _)) = best {
-                let position = labels.iter().position(|label| *label == turn.speaker).unwrap_or_else(|| {
+            let Some((turn, _)) = best else {
+                return line;
+            };
+            let position = match labels.iter().position(|label| *label == turn.speaker) {
+                Some(position) => position,
+                None if labels.len() < MAX_SPEAKERS - 2 => {
                     labels.push(turn.speaker);
                     labels.len() - 1
-                });
-                line.speaker = format!("S{}", position + 1);
-            }
+                }
+                None => return line,
+            };
+            line.speaker = format!("S{}", position + 1);
             line
         })
         .collect();

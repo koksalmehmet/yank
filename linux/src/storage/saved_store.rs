@@ -16,6 +16,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 const FILES_DIRECTORY: &str = "saved-files";
@@ -25,6 +26,8 @@ const PRIVATE_FILE_MODE: u32 = 0o600;
 const COPY_PIECE: usize = 1 << 20;
 const COPY_STEM: &str = "copy";
 const TEMPORARY_EXTENSION: &str = "incoming";
+/// Gives each temporary file its own name, so that two copies running at once never write to the same file.
+static TEMPORARY_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// A download that broke off is kept this long, so that it can carry on.
 const PARTIAL_DOWNLOAD_EXTENSION: &str = "part";
 const PARTIAL_DOWNLOAD_KEPT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -360,11 +363,11 @@ pub fn copy_blob(directory: &Path, source: &Path) -> std::io::Result<LocalFile> 
 /// A new private file in `directory` to write a blob into.
 fn temporary_blob(directory: &Path, stem: &str) -> std::io::Result<(PathBuf, fs::File)> {
     crate::config::ensure_private_dir(directory)?;
-    let path = directory.join(format!("{stem}.{TEMPORARY_EXTENSION}"));
+    let unique = TEMPORARY_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let path = directory.join(format!("{stem}.{}.{unique}.{TEMPORARY_EXTENSION}", std::process::id()));
     let file = fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .mode(PRIVATE_FILE_MODE)
         .open(&path)?;
     Ok((path, file))
@@ -419,7 +422,8 @@ pub(super) fn apply_remote_saved(conn: &Connection, scope: &str, pulled: &[Pulle
                 (merged, files)
             }
         };
-        let needs_sync = merged != incoming.record || files_differ(&files, &remote_files);
+        // A deleted record keeps its files here but the server holds none, so only a live record can differ in files.
+        let needs_sync = merged != incoming.record || (!merged.is_deleted() && files_differ(&files, &remote_files));
         store_saved(conn, &merged, Some(&files), Some(incoming.position), needs_sync, Some(scope))?;
     }
     Ok(())
