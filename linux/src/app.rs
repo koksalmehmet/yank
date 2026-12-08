@@ -63,6 +63,7 @@ const KEY_CHAIN_CHECK_SECONDS: u64 = 60;
 /// The value of `sync_stopped` once the server no longer knows the account.
 const ACCOUNT_GONE: &str = "gone";
 const NOT_CONNECTED_MESSAGE: &str = "Connect to a sync server first";
+const CONNECTING_STOPPED: &str = "Connecting stopped. Try again.";
 const PRUNE_MIN_DELAY_MS: u64 = 1_000;
 const CLIP_DELETE_RETRY_DELAY: Duration = Duration::from_secs(1);
 const PRUNE_MAX_DELAY_MS: u64 = 3_600_000;
@@ -1126,7 +1127,12 @@ impl AppContext {
                 glib::ControlFlow::Break
             }
             Err(tokio::sync::oneshot::error::TryRecvError::Empty) => glib::ControlFlow::Continue,
-            Err(_) => glib::ControlFlow::Break,
+            Err(_) => {
+                if let Some(cb) = cb_opt.take() {
+                    cb(Err(CONNECTING_STOPPED.to_string()));
+                }
+                glib::ControlFlow::Break
+            }
         });
     }
 
@@ -1388,7 +1394,12 @@ impl AppContext {
                 glib::ControlFlow::Break
             }
             Err(tokio::sync::oneshot::error::TryRecvError::Empty) => glib::ControlFlow::Continue,
-            Err(_) => glib::ControlFlow::Break,
+            Err(_) => {
+                if let Some(cb) = cb_opt.take() {
+                    cb(Err(CONNECTING_STOPPED.to_string()));
+                }
+                glib::ControlFlow::Break
+            }
         });
     }
 
@@ -1510,7 +1521,13 @@ impl AppContext {
                 glib::ControlFlow::Break
             }
             Err(tokio::sync::oneshot::error::TryRecvError::Empty) => glib::ControlFlow::Continue,
-            Err(_) => glib::ControlFlow::Break,
+            Err(_) => {
+                let _ = this.pairing_join_task.borrow_mut().take();
+                if let Some(cb) = res_cb.take() {
+                    cb(Err(CONNECTING_STOPPED.to_string()));
+                }
+                glib::ControlFlow::Break
+            }
         });
     }
 
