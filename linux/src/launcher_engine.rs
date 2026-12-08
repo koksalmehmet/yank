@@ -6,6 +6,7 @@ use crate::config::{AppSortOrder, Settings};
 use crate::storage::{ClipItem, ClipKind, ItemUsage, SnippetItem, format_compact_age};
 use crate::sync::saved::{KIND_FILE, KIND_MEETING, KIND_NOTE, KIND_PAGE, SavedRecord};
 use gtk4::gio;
+use gtk4::glib;
 use gtk4::prelude::*;
 use std::collections::HashMap;
 use std::fs;
@@ -19,6 +20,9 @@ const KEYWORD_PREFIX: char = ';';
 const QUERY_BLANK: &str = "{query}";
 const KEYWORD_MATCH_SCORE: i32 = 1500;
 const CALCULATOR_SCORE: i32 = 1200;
+const MILLIS_PER_SECOND: i64 = 1000;
+const MILLIS_PER_MINUTE: i64 = 60 * MILLIS_PER_SECOND;
+const DAY_AND_MONTH: &str = "%-d %b";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResultGroup {
@@ -594,26 +598,21 @@ fn snippet_to_item(snippet: &SnippetItem, group: ResultGroup, score: i32) -> Lau
 }
 
 fn saved_to_item(record: &SavedRecord, group: ResultGroup, score: i32) -> LauncherItem {
-    let (icon, detail, primary_verb) = match record.kind.as_str() {
-        KIND_NOTE => (RowIcon::Named("document-edit-symbolic".to_string()), "note".to_string(), "Edit"),
+    let (icon, primary_verb) = match record.kind.as_str() {
+        KIND_NOTE => (RowIcon::Named("document-edit-symbolic".to_string()), "Edit"),
         KIND_PAGE => (
             RowIcon::Named("web-browser-symbolic".to_string()),
-            record.address().as_deref().map(address_host).unwrap_or_default(),
             if record.has_text() { "Read" } else { "Open" },
         ),
-        KIND_MEETING => (
-            RowIcon::Named("audio-input-microphone-symbolic".to_string()),
-            "meeting".to_string(),
-            "Open",
-        ),
+        KIND_MEETING => (RowIcon::Named("audio-input-microphone-symbolic".to_string()), "Open"),
         _ => (
             RowIcon::Gio(gio::content_type_get_symbolic_icon(
                 &record.mime_type().unwrap_or_default(),
             )),
-            record.size().map(format_size).unwrap_or_default(),
             "Open",
         ),
     };
+    let detail = saved_row_words(record);
     let secondary = match record.group() {
         Some(space) if !detail.is_empty() => format!("{detail} · {space}"),
         Some(space) => space,
@@ -634,10 +633,30 @@ fn saved_to_item(record: &SavedRecord, group: ResultGroup, score: i32) -> Launch
     }
 }
 
-/// The host of a web address, or the address itself when it has none.
-fn address_host(address: &str) -> String {
-    let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
-    rest.split(['/', '?', '#']).next().unwrap_or(rest).to_string()
+/// The words under a Saved row's name, the same as on the Mac: "note", "saved 7 Nov", "meeting · 38 min", a size.
+fn saved_row_words(record: &SavedRecord) -> String {
+    match record.kind.as_str() {
+        KIND_NOTE => "note".to_string(),
+        KIND_PAGE => format!("saved {}", day_and_month(record.created_at_ms)),
+        KIND_MEETING => match (record.started_at_ms(), record.ended_at_ms()) {
+            (Some(started), Some(ended)) => {
+                let minutes = ((ended - started) / MILLIS_PER_MINUTE).max(1);
+                format!("meeting · {minutes} min")
+            }
+            (Some(started), None) => format!("meeting · {}", day_and_month(started)),
+            (None, _) => "meeting".to_string(),
+        },
+        _ => record.size().map(format_size).unwrap_or_default(),
+    }
+}
+
+/// A day as "7 Nov".
+fn day_and_month(at_ms: i64) -> String {
+    glib::DateTime::from_unix_local(at_ms / MILLIS_PER_SECOND)
+        .ok()
+        .and_then(|time| time.format(DAY_AND_MONTH).ok())
+        .map(|text| text.to_string())
+        .unwrap_or_default()
 }
 
 /// A size as a person reads it: "812 KB", "2.4 MB".
