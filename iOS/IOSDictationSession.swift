@@ -31,7 +31,7 @@ final class IOSDictationSession {
     private(set) var message: String?
 
     @ObservationIgnored private let settings: IOSSettings
-    @ObservationIgnored private let engine = IOSSpeechEngine()
+    @ObservationIgnored private let engine = SpeechEngine(store: IOSSpeechModels.store)
     @ObservationIgnored private let bridge = KeyboardDictationBridge()
     @ObservationIgnored private let capture = IOSPCMCapture()
     @ObservationIgnored private let audio = AVAudioEngine()
@@ -64,8 +64,8 @@ final class IOSDictationSession {
             message = "Allow the microphone in Settings to dictate."
             return false
         }
-        guard IOSSpeechModels.installed().contains(where: \.transcribes) else {
-            message = IOSSpeechError.noModel.message
+        guard IOSSpeechModels.store.installed().contains(where: \.transcribes) else {
+            message = SpeechError.noModel.message
             return false
         }
         do {
@@ -167,19 +167,19 @@ final class IOSDictationSession {
 
     private func finish(job: UUID, heard: [Float]) async {
         let fields = settings.syncedFields
-        let models = IOSSpeechModels.installed()
+        let models = IOSSpeechModels.store.installed()
         let chosen = fields.speechModel.flatMap { id in models.first { $0.id == id && $0.transcribes } }
             ?? models.first { $0.transcribes }
         let result: DictationSnapshot
         let now = Date().timeIntervalSince1970
-        do throws(IOSSpeechError) {
-            guard let chosen else { throw IOSSpeechError.noModel }
+        do throws(SpeechError) {
+            guard let chosen else { throw SpeechError.noModel }
             let spoken = try await engine.transcribe(
                 heard, model: chosen.id, language: IOSSpeechSettings.languageHint(fields.speechLanguage),
-                vocabulary: (fields.vocabulary ?? []).map(\.term)
+                vocabulary: fields.vocabulary ?? []
             )
             let text = IOSDictationCleanup.clean(spoken.text, replacements: fields.replacements ?? [])
-            guard !text.isEmpty else { throw IOSSpeechError.tooShort }
+            guard !text.isEmpty else { throw SpeechError.tooShort }
             result = await deliver(text, job: job, at: now)
         } catch {
             result = DictationSnapshot(state: .ready, jobID: job, resultID: nil, text: nil, message: error.message,
