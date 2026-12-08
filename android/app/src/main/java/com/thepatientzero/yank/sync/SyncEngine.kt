@@ -2596,7 +2596,7 @@ class SyncEngine(
                 saved.createNote(cutToBytes(text, SavedRecord.MAX_NOTE_BYTES), id = wire.id)
             } else {
                 val address = text.trim()
-                if (address.length > SavedRecord.MAX_ADDRESS_CHARACTERS) return InboxImportOutcome.SKIPPED
+                if (address.length > SavedRecord.MAX_ADDRESS_CHARACTERS || !SavedRecord.isWebAddress(address)) return InboxImportOutcome.SKIPPED
                 if (saved.existingPage(address) != null) return InboxImportOutcome.ALREADY_PRESENT
                 val pageText = attachments.firstOrNull()?.let { attachment ->
                     val fields = attachment as? JsonObject ?: return InboxImportOutcome.SKIPPED

@@ -664,6 +664,10 @@ private fun ReaderFooter(
 private const val LINE_HEIGHT_FACTOR = 1.45f
 
 private fun openAddress(context: Context, address: String) {
+    if (!SavedRecord.isWebAddress(address)) {
+        Log.w(TAG, "A saved address that is not a web page was not opened")
+        return
+    }
     runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(address)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
         .onFailure { Log.w(TAG, "No app opens $address: ${it.message}") }
 }

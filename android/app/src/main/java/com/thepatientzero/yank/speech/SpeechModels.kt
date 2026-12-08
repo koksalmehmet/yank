@@ -193,6 +193,8 @@ class SpeechModelStore(context: Context) {
                             if (read < 0) break
                             output.write(buffer, 0, read)
                             received += read
+                            // A host sending more than the model's size is wrong; the size check below throws the file away.
+                            if (received > model.sizeBytes) break
                             flow.value = ModelState.Loading((received * PERCENT / model.sizeBytes).toInt().coerceIn(0, PERCENT_MAX))
                         }
                         output.fd.sync()
