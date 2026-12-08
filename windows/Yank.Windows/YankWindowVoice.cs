@@ -8,29 +8,24 @@ using Microsoft.UI.Xaml.Controls;
 
 namespace Yank.Windows;
 
-/// <summary>The Voice page of the settings window: the speech model, the language and the words dictation should know.</summary>
+/// <summary>The Voice group of the General page: the speech model, the language and the words dictation should know.</summary>
 internal sealed partial class YankWindow
 {
     private const double ListBoxHeight = 112;
     private const double ModelBoxWidth = 260;
     private const double MegabyteBytes = 1024d * 1024d;
     private const string AutomaticLanguageLabel = "Detect it";
+    private const string VoiceAnchor = "voice";
 
     private static readonly string[] CommonLanguages = ["en", "es", "fr", "de", "it", "pt", "nl", "pl", "ru", "tr", "ar", "hi", "ja", "ko", "zh"];
 
-    /// <summary>Opens Settings on the Voice page.</summary>
-    public void ShowVoiceSettings()
-    {
-        _place = Place.Voice;
-        _connecting = false;
-        _arming = false;
-        ShowSettings();
-    }
+    /// <summary>Opens Settings on the General page, at the Voice group.</summary>
+    public void ShowVoiceSettings() => ShowAt(Place.General, VoiceAnchor);
 
-    private StackPanel VoicePage()
+    private StackPanel VoiceGroup()
     {
-        var page = new StackPanel { Spacing = Space.Xxxl };
-        page.Children.Add(PageHeader("Voice"));
+        var group = Anchored(VoiceAnchor, Group("Voice"));
+        _voiceGroup = group;
         var rows = new List<UIElement>();
         if (!_host.SpeechEngineFound)
         {
@@ -53,12 +48,14 @@ internal sealed partial class YankWindow
 
         rows.Add(ToggleRow("Offer to record calls", _host.OfferCalls, _host.SetOfferCalls));
 
-        page.Children.Add(Form(rows));
-        page.Children.Add(WordsEditor("Vocabulary", "A term per line. Add the ways it gets misspelled after a colon: Yank: yank, yanc", _host.VocabularyText, _host.SaveVocabulary));
-        page.Children.Add(WordsEditor("Replacements", "What was heard, then an arrow, then what to write: dee dee -> DD", _host.ReplacementsText, _host.SaveReplacements));
-        page.Children.Add(WordsEditor("Writing styles", "A program per line with formal, casual, concise or verbatim: slack.exe: casual", _host.AppStylesText, _host.SaveAppStyles));
-        return page;
+        group.Children.Add(Form(rows));
+        group.Children.Add(WordsEditor("Vocabulary", "A term per line. Add the ways it gets misspelled after a colon: Yank: yank, yanc", _host.VocabularyText, _host.SaveVocabulary));
+        group.Children.Add(WordsEditor("Replacements", "What was heard, then an arrow, then what to write: dee dee -> DD", _host.ReplacementsText, _host.SaveReplacements));
+        group.Children.Add(WordsEditor("Writing styles", "A program per line with formal, casual, concise or verbatim: slack.exe: casual", _host.AppStylesText, _host.SaveAppStyles));
+        return group;
     }
+
+    private string SpeechPercentText() => _host.SpeechDownloadPercent.ToString(CultureInfo.InvariantCulture) + "%";
 
     private static string SizeLabel(long bytes) => (bytes / MegabyteBytes).ToString("0", CultureInfo.InvariantCulture) + " MB";
 
@@ -103,7 +100,8 @@ internal sealed partial class YankWindow
             AutomationProperties.SetName(stop, "Stop downloading " + model.Name);
             stop.Click += (_, _) => _host.CancelSpeechDownload();
             var control = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Space.Lg };
-            control.Children.Add(Widgets.Text(_host.SpeechDownloadPercent.ToString(CultureInfo.InvariantCulture) + "%", TypeScale.Input, secondary: true));
+            _speechPercentBlock = Widgets.Text(SpeechPercentText(), TypeScale.Input, secondary: true);
+            control.Children.Add(_speechPercentBlock);
             control.Children.Add(stop);
             return Row(title, control);
         }
@@ -177,11 +175,11 @@ internal sealed partial class YankWindow
         }
     }
 
-    /// <summary>A heading, a hint, and a box of lines that is saved when the person leaves it. A line Yank cannot use shows what is wrong.</summary>
+    /// <summary>A heading, a hint, and a box of lines that is saved when the person leaves it, closes the window or goes to another page. A line Yank cannot use shows what is wrong.</summary>
     private UIElement WordsEditor(string title, string hint, string text, Func<string, string?> save)
     {
         var heading = Widgets.Text(title, TypeScale.Input, semibold: true);
-        AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level2);
+        AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level3);
         var box = new TextBox
         {
             Text = text,
@@ -199,21 +197,34 @@ internal sealed partial class YankWindow
         problem.TextWrapping = TextWrapping.Wrap;
         problem.Visibility = Visibility.Collapsed;
         var saved = text;
-        box.LostFocus += (_, _) =>
+        bool SaveEdit()
         {
             if (box.Text.Trim() == saved.Trim())
             {
-                return;
+                return true;
             }
 
-            var error = save(box.Text);
-            if (error is null)
+            var attempt = box.Text;
+            var before = saved;
+            saved = attempt;
+            var error = save(attempt);
+            if (error is not null)
             {
-                saved = box.Text;
+                saved = before;
             }
 
             problem.Text = error ?? "";
             problem.Visibility = error is null ? Visibility.Collapsed : Visibility.Visible;
+            return error is null;
+        }
+
+        _pendingEdits.Add(SaveEdit);
+        box.GotFocus += (_, _) => _editingWords = true;
+        box.LostFocus += (_, _) =>
+        {
+            SaveEdit();
+            _editingWords = false;
+            _window.DispatcherQueue.TryEnqueue(OnHostChanged);
         };
         var stack = new StackPanel { Spacing = Space.Md };
         stack.Children.Add(heading);
