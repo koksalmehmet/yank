@@ -224,11 +224,11 @@ final class IOSSavedStore: SavedSyncStore {
         try protect(url)
     }
 
-    func hasSavedFile(id: UUID, name: SavedRecord.FileName, length: UInt64, sha256: Data) -> Bool {
+    func hasSavedFile(id: UUID, name: SavedRecord.FileName, length: UInt64, sha256: Data) async -> Bool {
         guard let url = fileURL(id: id, name: name),
               let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? UInt64,
               size == length else { return false }
-        return (try? Self.digest(of: url)) == sha256
+        return (try? await Task.detached { try Self.digest(of: url) }.value) == sha256
     }
 
     func savedFileForUpload(id: UUID, name: SavedRecord.FileName) throws -> URL {
