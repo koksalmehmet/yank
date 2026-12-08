@@ -26,6 +26,7 @@ const TABLE_JSON: &str = include_str!("../../docs/speech-models.json");
 const ROLE_DIARIZE: &str = "diarize";
 const FAMILY_PARAKEET: &str = "parakeet";
 const MULTILINGUAL: &str = "multilingual";
+const ENGLISH: &str = "en";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Family {
@@ -67,6 +68,23 @@ pub struct SpeechModel {
     pub detail: &'static str,
     pub family: Family,
     pub file: ModelFile,
+    /// The one language the model speaks, when it speaks only one.
+    only_language: Option<&'static str>,
+}
+
+impl SpeechModel {
+    /// The language to tell the engine: the model's only language when it has just one, whatever was chosen, and
+    /// otherwise the chosen one. `None` lets the engine pick.
+    pub fn language_for(&self, chosen: Option<&str>) -> Option<String> {
+        self.only_language.map(str::to_string).or_else(|| chosen.map(str::to_string))
+    }
+
+    /// Whether the speech this model writes down is English. With no language chosen, a model that speaks several
+    /// languages may have heard any of them, so it does not count.
+    pub fn writes_english(&self, chosen: Option<&str>) -> bool {
+        self.language_for(chosen)
+            .is_some_and(|tag| tag == ENGLISH || tag.strip_prefix(ENGLISH).is_some_and(|rest| rest.starts_with('-')))
+    }
 }
 
 #[derive(Deserialize)]
@@ -167,6 +185,13 @@ fn catalogue() -> &'static Catalogue {
                 detail: leak(detail_of(&entry.languages)),
                 family: if entry.family == FAMILY_PARAKEET { Family::Parakeet } else { Family::Other },
                 file: file_of(&entry.source),
+                only_language: match &entry.languages {
+                    Languages::List(tags) => match tags.as_slice() {
+                        [only] => Some(leak(only.clone())),
+                        _ => None,
+                    },
+                    Languages::Named(_) => None,
+                },
             })
             .collect();
         let default = *models
@@ -394,7 +419,7 @@ pub fn transcribe(request: &Request, pcm: &[f32]) -> Result<String, String> {
         "Could not start the speech engine".to_string()
     })?;
     let mut options = RunOptions::default();
-    options.language = request.language.map(str::to_string);
+    options.language = request.model.language_for(request.language);
     if current.model.supports(Feature::Vocabulary) && !request.vocabulary.is_empty() {
         options.vocabulary = request.vocabulary.iter().map(|entry| entry.term.clone()).collect();
         if request.model.family == Family::Parakeet {

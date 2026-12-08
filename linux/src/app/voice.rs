@@ -198,6 +198,7 @@ impl AppContext {
         let fields = self.storage.borrow().synced_fields();
         let model = speech::model_by_id(fields.speech_model().as_deref());
         let language = fields.speech_language();
+        let english = model.writes_english(language.as_deref());
         let vocabulary = fields.vocabulary();
         let replacements = fields.replacements();
         let style = style_for(&fields.app_styles(), &focus);
@@ -211,7 +212,7 @@ impl AppContext {
                         vocabulary: &vocabulary,
                     };
                     let heard = speech::transcribe(&request, &pcm)?;
-                    Ok::<String, String>(speech_text::replace(&speech_text::clean(&heard, style), &replacements))
+                    Ok::<String, String>(speech_text::replace(&speech_text::clean(&heard, style, english), &replacements))
                 })
                 .await
                 .unwrap_or_else(|err| {
