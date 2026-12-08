@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use crate::app::AppContext;
+use crate::clipboard::PASTE_DELAY_MS;
 use crate::commands::CommandId;
 use crate::launcher_engine::{
     DesktopAppEntry, LauncherAction, LauncherItem, ResultGroup, RowIcon, load_desktop_apps,
@@ -28,7 +29,6 @@ const PREVIEW_WIDTH: i32 = 360;
 const PREVIEW_MAX_HEIGHT: i32 = 280;
 const ACTIONS_WIDTH: i32 = 260;
 const TOAST_TIMEOUT_SECONDS: u32 = 4;
-const PASTE_DELAY_MS: u64 = 80;
 const EMPTY_MESSAGE: &str = "Copy something. It shows up here.";
 /// How many characters of a clip's title the delete toast shows.
 const TOAST_TITLE_CHARS: usize = 40;

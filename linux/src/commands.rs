@@ -16,8 +16,14 @@ pub enum CommandId {
     NewNote,
     /// Saves what is selected: a web address as a page, other text as a note.
     Save,
+    /// Starts dictating, or stops the dictation that is running.
+    Dictate,
     /// Types the last dictation again.
     PasteLastDictation,
+    /// Pastes the newest clip as plain text.
+    PastePlainText,
+    /// Empties the clipboard after a while.
+    EmptyClipboardLater,
     /// Reads the selected text aloud, or stops the reading.
     ReadAloud,
     /// Records a meeting, or ends the one being recorded.
@@ -30,6 +36,10 @@ pub enum CommandId {
     GrabText,
     PickColour,
     KeepAwakeForAgents,
+    /// Keeps the computer awake until a program the person picks ends.
+    KeepAwakeUntilCommandEnds,
+    /// Keeps the computer awake until the person turns it off.
+    AwakeIndefinitely,
     /// Asks the agent the person chose, and shows its answer as a card.
     Ask,
     HandOffToAgent,
@@ -52,7 +62,10 @@ impl CommandId {
             Self::NewSavedItem => "newSavedItem",
             Self::NewNote => "note",
             Self::Save => "save",
+            Self::Dictate => "dictate",
             Self::PasteLastDictation => "pasteLastDictation",
+            Self::PastePlainText => "pastePlainText",
+            Self::EmptyClipboardLater => "emptyClipboardLater",
             Self::ReadAloud => "readAloud",
             Self::RecordMeeting => "meeting",
             Self::Digest => "digest",
@@ -62,6 +75,8 @@ impl CommandId {
             Self::GrabText => "grabText",
             Self::PickColour => "pickColour",
             Self::KeepAwakeForAgents => "keepAwakeForAgents",
+            Self::KeepAwakeUntilCommandEnds => "keepAwakeUntilCommandEnds",
+            Self::AwakeIndefinitely => "awakeIndefinitely",
             Self::Ask => "ask",
             Self::HandOffToAgent => "handOffToAgent",
             Self::Layout(placement) => placement.id(),
@@ -76,7 +91,7 @@ impl CommandId {
         match self {
             Self::Ask => crate::agent_cli::chosen(settings).is_some(),
             Self::GrabText => crate::capture::text_recognition_available(),
-            Self::PasteLastDictation => crate::audio::is_available(),
+            Self::Dictate | Self::PasteLastDictation => crate::audio::is_available(),
             Self::ReadAloud => crate::read_aloud::is_available(),
             Self::RecordMeeting => crate::audio::is_available(),
             Self::Layout(_) | Self::RestoreWindow => crate::window_layout::available(),
@@ -86,7 +101,16 @@ impl CommandId {
 
     /// Commands that show a window of their own over the panel, which stays open until they are done.
     pub fn keeps_panel_open(self) -> bool {
-        matches!(self, Self::PasteSeveral | Self::Ask | Self::HandOffToAgent | Self::NewNote | Self::RecordMeeting | Self::Digest)
+        matches!(
+            self,
+            Self::PasteSeveral
+                | Self::Ask
+                | Self::HandOffToAgent
+                | Self::NewNote
+                | Self::RecordMeeting
+                | Self::Digest
+                | Self::KeepAwakeUntilCommandEnds
+        )
     }
 
     /// Commands that act on the window behind Yank's own, so they belong in the panel only.
@@ -177,10 +201,28 @@ pub const COMMAND_CATALOGUE: &[CommandSpec] = &[
         keywords: &["save", "selection", "page", "link", "library", "read later"],
     },
     CommandSpec {
+        id: CommandId::Dictate,
+        title: "Dictate",
+        icon_name: "audio-input-microphone-symbolic",
+        keywords: &["dictate", "speak", "voice", "speech", "talk", "transcribe"],
+    },
+    CommandSpec {
         id: CommandId::PasteLastDictation,
         title: "Paste last dictation",
         icon_name: "audio-input-microphone-symbolic",
         keywords: &["dictation", "voice", "speech", "again", "last", "type"],
+    },
+    CommandSpec {
+        id: CommandId::PastePlainText,
+        title: "Paste as plain text",
+        icon_name: "edit-paste-symbolic",
+        keywords: &["paste", "plain", "text", "format", "unformatted", "clean"],
+    },
+    CommandSpec {
+        id: CommandId::EmptyClipboardLater,
+        title: "Empty the clipboard later",
+        icon_name: "alarm-symbolic",
+        keywords: &["clear", "clipboard", "empty", "wipe", "erase", "timer", "password"],
     },
     CommandSpec {
         id: CommandId::ReadAloud,
@@ -217,6 +259,18 @@ pub const COMMAND_CATALOGUE: &[CommandSpec] = &[
         title: "Keep awake for agents",
         icon_name: "system-suspend-symbolic",
         keywords: &["awake", "agent", "claude", "codex", "sleep", "caffeinate", "lid"],
+    },
+    CommandSpec {
+        id: CommandId::KeepAwakeUntilCommandEnds,
+        title: "Keep awake until a command ends…",
+        icon_name: "utilities-terminal-symbolic",
+        keywords: &["awake", "command", "process", "build", "sleep", "caffeinate", "until", "ends"],
+    },
+    CommandSpec {
+        id: CommandId::AwakeIndefinitely,
+        title: "Keep awake until turned off",
+        icon_name: "system-suspend-symbolic",
+        keywords: &["caffeinate", "awake", "sleep", "keep awake"],
     },
     CommandSpec {
         id: CommandId::Ask,
