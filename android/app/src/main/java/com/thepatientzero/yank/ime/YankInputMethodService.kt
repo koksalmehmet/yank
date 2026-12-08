@@ -112,6 +112,8 @@ import com.thepatientzero.yank.ime.typing.TypingLanguage
 import com.thepatientzero.yank.ime.typing.TypingLanguages
 import com.thepatientzero.yank.ime.typing.TypingLexicon
 import com.thepatientzero.yank.speech.DictationSession
+import com.thepatientzero.yank.sync.SyncDeviceEntry
+import com.thepatientzero.yank.sync.SyncUiState
 import com.thepatientzero.yank.ui.components.YankSegmented
 import com.thepatientzero.yank.ui.speech.typeOnComputers
 import com.thepatientzero.yank.ui.theme.LocalReduceMotion
@@ -137,6 +139,10 @@ import kotlinx.coroutines.withContext
 import java.io.IOException
 
 private const val IME_TAG = "YankIme"
+
+/** The computers dictated words can be sent to: none while sync is off. */
+private fun pairedComputers(state: SyncUiState): List<SyncDeviceEntry> =
+    if (state.connected) typeOnComputers(state.devices) else emptyList()
 private const val DELETE_REPEAT_INITIAL_DELAY_MS = 400L
 private const val DELETE_REPEAT_INTERVAL_MS = 55L
 private const val ROW_FLASH_DURATION_MS = 220L
@@ -258,9 +264,7 @@ class YankInputMethodService :
                 val snippets by app.clipRepository.observeLiveSnippets().collectAsState(initial = emptyList())
                 val quicklinks by app.clipRepository.observeLiveQuicklinks().collectAsState(initial = emptyList())
                 val syncState by app.syncEngine.state.collectAsState()
-                val computers = remember(syncState.connected, syncState.devices) {
-                    if (syncState.connected) typeOnComputers(syncState.devices) else emptyList()
-                }
+                val computers = remember(syncState.connected, syncState.devices) { pairedComputers(syncState) }
                 val lockFlow by app.appLockManager.isLocked.collectAsState()
                 val pasteAuthorized by app.appLockManager.keyboardPasteAuthorized.collectAsState()
                 val keyboardLocked = settings.appLockEnabled &&
@@ -537,13 +541,10 @@ class YankInputMethodService :
     }
 
     /** Sends dictated words to the chosen computer, or types them here when none is chosen or it is no longer paired. */
-    private fun deliverDictation(text: String): Boolean {
-        val computer = typeOnComputers(app.syncEngine.state.value.devices).firstOrNull { it.idHex == dictationDestinationId }
+    private suspend fun deliverDictation(text: String): Boolean {
+        val computer = pairedComputers(app.syncEngine.state.value).firstOrNull { it.idHex == dictationDestinationId }
             ?: return insertDictation(text)
-        serviceScope.launch {
-            if (!app.syncEngine.sendTypedText(computer.idHex, text)) Log.w(IME_TAG, "Sync is off, so the dictated words were not sent")
-        }
-        return true
+        return app.syncEngine.sendTypedText(computer.idHex, text)
     }
 
     private fun insertDictation(text: String): Boolean {

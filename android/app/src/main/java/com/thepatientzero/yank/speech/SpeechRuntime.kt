@@ -178,30 +178,50 @@ class SpeechRuntime(
     }
 
     /**
-     * Transcribes a recording a piece at a time, each piece ending at a quiet moment, and joins the words with times in the
-     * whole recording. [onProgress] is told how much is done, from 0 to 1.
+     * Transcribes the piece of [recording] that starts at sample [start] and ends at a quiet moment, with word times in the
+     * whole recording. While the recording is still growing ([ended] false) the piece is always a full one and never the
+     * tail; once it has ended, the last piece runs to the end.
      */
-    suspend fun transcribeRecording(recording: PcmFile, job: Long, onProgress: (Float) -> Unit): LongResult {
+    suspend fun transcribePiece(recording: PcmFile, start: Long, ended: Boolean, job: Long): PieceResult {
         val settings = settingsStore.settings.value
-        val model = chosenModel(settings) ?: return LongResult.Failed(SpeechFailure.NoModel)
-        if (!SpeechEngine.isAvailable) return LongResult.Failed(SpeechFailure.NotOnThisDevice)
+        val model = chosenModel(settings) ?: return PieceResult.Failed(SpeechFailure.NoModel)
+        if (!SpeechEngine.isAvailable) return PieceResult.Failed(SpeechFailure.NotOnThisDevice)
+        val chunk = withContext(Dispatchers.IO) { recording.read(start, PcmFile.PIECE_SECONDS * SPEECH_SAMPLE_RATE) }
+        if (chunk.isEmpty()) return PieceResult.Done(emptyList(), 0)
+        val isLast = ended && start + chunk.size >= recording.sampleCount
+        val used = if (isLast) chunk.size else PcmFile.quietCut(chunk)
+        return when (val result = transcribe(model, chunk, used, job, settings)) {
+            is Outcome.Failed -> PieceResult.Failed(result.reason)
+            is Outcome.Done -> {
+                val offsetMs = start * MS_PER_SECOND / SPEECH_SAMPLE_RATE
+                PieceResult.Done(result.heard.words.map { it.copy(startMs = it.startMs + offsetMs, endMs = it.endMs + offsetMs) }, used)
+            }
+        }
+    }
+
+    /** What [transcribePiece] made: the words, and how many samples the piece covered. */
+    sealed interface PieceResult {
+        data class Done(val words: List<HeardWord>, val samples: Int) : PieceResult
+        data class Failed(val reason: SpeechFailure) : PieceResult
+    }
+
+    /**
+     * Transcribes a finished recording a piece at a time from sample [from], and joins the words with times in the whole
+     * recording. [onProgress] is told how much is done, from 0 to 1.
+     */
+    suspend fun transcribeRecording(recording: PcmFile, job: Long, from: Long = 0L, onProgress: (Float) -> Unit): LongResult {
         val total = recording.sampleCount
-        val pieceSamples = PcmFile.PIECE_SECONDS * SPEECH_SAMPLE_RATE
         val words = mutableListOf<HeardWord>()
-        var start = 0L
+        var start = from
         while (start < total) {
-            val chunk = withContext(Dispatchers.IO) { recording.read(start, pieceSamples) }
-            if (chunk.isEmpty()) break
-            val isLast = start + chunk.size >= total
-            val used = if (isLast) chunk.size else PcmFile.quietCut(chunk)
-            when (val result = transcribe(model, chunk, used, job, settings)) {
-                is Outcome.Failed -> return LongResult.Failed(result.reason)
-                is Outcome.Done -> {
-                    val offsetMs = start * MS_PER_SECOND / SPEECH_SAMPLE_RATE
-                    result.heard.words.mapTo(words) { it.copy(startMs = it.startMs + offsetMs, endMs = it.endMs + offsetMs) }
+            when (val piece = transcribePiece(recording, start, ended = true, job = job)) {
+                is PieceResult.Failed -> return LongResult.Failed(piece.reason)
+                is PieceResult.Done -> {
+                    if (piece.samples == 0) break
+                    words += piece.words
+                    start += piece.samples
                 }
             }
-            start += used
             onProgress(start.toFloat() / total)
         }
         return LongResult.Done(words)

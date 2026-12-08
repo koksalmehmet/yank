@@ -9,18 +9,23 @@ import android.text.format.DateFormat
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.thepatientzero.yank.data.SavedRepository
+import com.thepatientzero.yank.speech.HeardWord
 import com.thepatientzero.yank.speech.MeetingTranscript
 import com.thepatientzero.yank.speech.MicRecorder
 import com.thepatientzero.yank.speech.PcmFile
 import com.thepatientzero.yank.speech.SPEECH_SAMPLE_RATE
 import com.thepatientzero.yank.speech.SpeechFailure
 import com.thepatientzero.yank.speech.SpeechRuntime
+import com.thepatientzero.yank.speech.TranscriptSegment
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Date
@@ -28,7 +33,13 @@ import java.util.Date
 /** What the meeting recorder is doing. */
 sealed interface MeetingState {
     data object Idle : MeetingState
-    data class Recording(val name: String, val startedAtMs: Long, val level: Float) : MeetingState
+    /** [lines] are the stretches already written down, with no speaker: speakers are told apart once the recording ends. */
+    data class Recording(
+        val name: String,
+        val startedAtMs: Long,
+        val level: Float,
+        val lines: List<TranscriptSegment> = emptyList(),
+    ) : MeetingState
     data class Processing(val name: String, val progress: Float) : MeetingState
     data class Saved(val itemId: String) : MeetingState
     data class Failed(val message: String) : MeetingState
@@ -57,6 +68,10 @@ class MeetingRecorder(
     private var activeFile: File? = null
     @Volatile
     private var stopRequested = false
+    @Volatile
+    private var discardRequested = false
+    @Volatile
+    private var recordingEnded = false
 
     private val directory: File get() = File(context.filesDir, DIRECTORY).also { it.mkdirs() }
 
@@ -96,11 +111,16 @@ class MeetingRecorder(
             return
         }
         stopRequested = false
+        discardRequested = false
+        recordingEnded = false
         activeFile = file
         job = scope.launch {
             val title = name.trim().ifEmpty { CalendarNames.eventTitleAt(context, startedAt) ?: defaultName(startedAt) }
             mutableState.value = MeetingState.Recording(title, startedAt, 0f)
             ContextCompat.startForegroundService(context, Intent(context, MeetingService::class.java))
+            val live = LiveTranscript()
+            val liveJob = speech.newJob()
+            val liveWork = launch { transcribeWhileRecording(file, live, liveJob) }
             try {
                 PcmFile.Writer(file).use { writer ->
                     var samples = 0L
@@ -108,22 +128,73 @@ class MeetingRecorder(
                         val chunk = mic.read() ?: break
                         writer.append(chunk)
                         samples += chunk.size
-                        mutableState.value = MeetingState.Recording(title, startedAt, MicRecorder.level(chunk))
+                        val level = MicRecorder.level(chunk)
+                        mutableState.update { current -> (current as? MeetingState.Recording)?.copy(level = level) ?: current }
                     }
                 }
             } catch (error: java.io.IOException) {
                 Log.w(TAG, "Writing the recording failed: ${error.message}")
                 mutableState.value = MeetingState.Failed("The recording could not be written. Is the phone full?")
+                speech.abandon(liveJob)
                 return@launch
             } finally {
                 mic.stop()
+                recordingEnded = true
             }
-            process(file, startedAt, title)
+            if (discardRequested) {
+                speech.abandon(liveJob)
+                liveWork.cancelAndJoin()
+                file.delete()
+                activeFile = null
+                mutableState.value = MeetingState.Idle
+                return@launch
+            }
+            liveWork.join()
+            process(file, startedAt, title, live)
+        }
+    }
+
+    /** What has been written down while the recording runs: the words, and how far into the audio they reach. */
+    private class LiveTranscript {
+        val words = mutableListOf<HeardWord>()
+        var coveredSamples = 0L
+    }
+
+    /**
+     * Writes down each full piece of the recording as it is made, so the screen can show it. It stops when the microphone
+     * does; the rest, and the speakers, are done by [process].
+     */
+    private suspend fun transcribeWhileRecording(file: File, live: LiveTranscript, job: Long) {
+        val recording = PcmFile(file)
+        while (!recordingEnded) {
+            if (recording.sampleCount - live.coveredSamples < PIECE_SAMPLES) {
+                delay(LIVE_POLL_MS)
+                continue
+            }
+            when (val piece = speech.transcribePiece(recording, live.coveredSamples, ended = false, job = job)) {
+                is SpeechRuntime.PieceResult.Failed -> {
+                    Log.w(TAG, "Writing down while recording stopped: ${piece.reason}")
+                    return
+                }
+                is SpeechRuntime.PieceResult.Done -> {
+                    live.words += piece.words
+                    live.coveredSamples += piece.samples
+                    val lines = MeetingTranscript.segments(live.words, null)
+                    mutableState.update { current -> (current as? MeetingState.Recording)?.copy(lines = lines) ?: current }
+                }
+            }
         }
     }
 
     /** Ends the recording and starts turning it into a meeting. */
     fun stop() {
+        stopRequested = true
+    }
+
+    /** Throws away the recording in progress: the audio is deleted and nothing is written down. */
+    fun discardRecording() {
+        if (mutableState.value !is MeetingState.Recording) return
+        discardRequested = true
         stopRequested = true
     }
 
@@ -144,7 +215,7 @@ class MeetingRecorder(
         }
     }
 
-    private suspend fun process(file: File, startedAtMs: Long, title: String) {
+    private suspend fun process(file: File, startedAtMs: Long, title: String, live: LiveTranscript? = null) {
         val recording = PcmFile(file)
         if (recording.durationMs < MIN_MEETING_MS) {
             file.delete()
@@ -155,8 +226,8 @@ class MeetingRecorder(
         mutableState.value = MeetingState.Processing(title, 0f)
         val jobNumber = speech.newJob()
         try {
-            val words = when (
-                val result = speech.transcribeRecording(recording, jobNumber) { done ->
+            val words = live?.words.orEmpty() + when (
+                val result = speech.transcribeRecording(recording, jobNumber, from = live?.coveredSamples ?: 0L) { done ->
                     mutableState.value = MeetingState.Processing(title, done * TRANSCRIBE_SHARE)
                 }
             ) {
@@ -221,5 +292,7 @@ class MeetingRecorder(
         private const val MAX_SAMPLES = MAX_HOURS * 60L * 60L * SPEECH_SAMPLE_RATE
         private const val MIN_MEETING_MS = 5_000L
         private const val TRANSCRIBE_SHARE = 0.85f
+        private const val PIECE_SAMPLES = PcmFile.PIECE_SECONDS * SPEECH_SAMPLE_RATE
+        private const val LIVE_POLL_MS = 2_000L
     }
 }
