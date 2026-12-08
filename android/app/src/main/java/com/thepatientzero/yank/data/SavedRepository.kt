@@ -98,15 +98,15 @@ class SavedRepository(
 
     /** Removes an item and its files. The record stays as a deletion until it has synced. Returns what it was. */
     suspend fun delete(id: String): SavedRecord? = withContext(Dispatchers.IO) {
-        val record = database.withTransaction {
+        val was = database.withTransaction {
             val current = dao.getById(id)?.takeIf { !it.deleted } ?: return@withTransaction null
             val record = current.record() ?: return@withTransaction null
             val removed = record.deleted(System.currentTimeMillis())
             dao.upsert(SavedItemEntity.of(removed, current.syncAccountId, current.filesJson, current.syncPosition, dirty = true))
             record
         }
-        if (record != null) files.deleteAll(id)
-        record
+        if (was != null) files.deleteAll(id)
+        was
     }
 
     /** Puts a removed item back, as a new generation of the record. */
