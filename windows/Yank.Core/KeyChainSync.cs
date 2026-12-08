@@ -164,7 +164,7 @@ public sealed class KeyChainSync
 
             var recovery = SyncCrypto.Random(SyncCrypto.SeedSize);
             candidates.Add(recovery);
-            return await SendRotationAsync(removedId, registered.Pair, list, own, list.RecoveryData, recovery, keepRecovery, cancellationToken).ConfigureAwait(false);
+            return await SendRotationAsync(removedId, registered.Pair, list, own, recovery, keepRecovery, cancellationToken).ConfigureAwait(false);
         }
         catch
         {
@@ -528,7 +528,7 @@ public sealed class KeyChainSync
         _store.ClearPendingChain();
     }
 
-    private async Task<RotationResult> SendRotationAsync(string removedId, DeviceWrapKeys pair, ServerDeviceList list, ServerDevice own, ServerRecoveryData recoveryData, byte[] newRecovery, Action<byte[]> keepRecovery, CancellationToken cancellationToken)
+    private async Task<RotationResult> SendRotationAsync(string removedId, DeviceWrapKeys pair, ServerDeviceList list, ServerDevice own, byte[] newRecovery, Action<byte[]> keepRecovery, CancellationToken cancellationToken)
     {
         var epoch = list.Epoch + 1;
         var chain = AccountKeys.ChainAfter(Keys.Chain, SyncCrypto.Random(SyncCrypto.SeedSize));
@@ -544,7 +544,6 @@ public sealed class KeyChainSync
         }
 
         var newKeys = AccountKeys.FromChain(chain);
-        VerifyStoredRecovery(recoveryData);
         var recoveryUpload = MakeRecoveryUpload(newRecovery, newKeys);
         var thumbprint = _client.DeviceThumbprint();
         var senderMacs = new List<string>(newKeys.KeyCount - 1);
@@ -599,23 +598,6 @@ public sealed class KeyChainSync
         _store.ClearPendingChain();
         Keys = newKeys;
         return new RotationResult(newKeys, dropped.Select(static device => device.Name).ToList());
-    }
-
-    /// <summary>
-    /// The recovery data on the server must carry this account's mac under the data key held here: another device that holds an older
-    /// chain may have replaced it, and a rotation made on top of that would leave the recovery data unreadable to every later rotation.
-    /// </summary>
-    private void VerifyStoredRecovery(ServerRecoveryData data)
-    {
-        var handle = DecodeFixed(data.Handle, KeyChain.RecoveryHandleSize);
-        var authorityPublic = DecodeFixed(data.Key, SyncCrypto.KeySize);
-        var sealPublic = DecodeFixed(data.SealKey, SyncCrypto.KeySize);
-        var stored = DecodeFixed(data.Mac, SyncCrypto.KeySize);
-        var current = KeyChain.RecoveryMac(Keys.DataKey, Keys.AccountId, handle, authorityPublic, sealPublic);
-        if (!SyncCrypto.FixedTimeEquals(current, stored))
-        {
-            throw new KeyChainException(KeyChainFailure.Unverified, "The recovery data on the server does not carry this account's mac.");
-        }
     }
 
     /// <summary>The device's thumbprint and wrap key, when its mac is valid under the account's current data key. Null for a device that cannot be trusted to receive a new key.</summary>

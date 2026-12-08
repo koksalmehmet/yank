@@ -189,11 +189,37 @@ public sealed partial class SyncEngine
         var info = await _client.Info(cancellationToken).ConfigureAwait(false);
         var row = _database.FindJsonRecord(_scope, ClipSync.Notices, notice.Id)!;
         await PushJsonRecordAsync(ClipSync.Notices, row, info, cancellationToken).ConfigureAwait(false);
-        return alertPhones && info.PushesNotices ? await AlertPhonesAsync(notice, cancellationToken).ConfigureAwait(false) : 0;
+        return alertPhones && info.PushesNotices ? await AlertPhonesAsync(notice, info, cancellationToken).ConfigureAwait(false) : 0;
     }
 
-    private async Task<int> AlertPhonesAsync(Notice notice, CancellationToken cancellationToken)
+    /// <summary>
+    /// The other devices the server lists, on an account that approves its devices; null on any other account. A removed
+    /// device stays in the encrypted device list, so only the server's list says who may still be sent a notice.
+    /// </summary>
+    private async Task<IReadOnlyList<ServerDevice>?> ApprovedOtherDevicesAsync(ServerInfo info, CancellationToken cancellationToken)
     {
+        if (!info.RotatesKeys || !info.ListsDevices)
+        {
+            return null;
+        }
+
+        var list = await _client.ListDevices(cancellationToken).ConfigureAwait(false);
+        return list.Gated ? list.Devices.Where(static device => !device.Current).ToArray() : null;
+    }
+
+    /// <summary>A device is matched by the hash of its pairing request or by the reference it set itself.</summary>
+    private static bool IsListed(SyncDeviceRecord device, IReadOnlyList<ServerDevice> listed)
+    {
+        var requestHash = device.RequestHash is null ? null : SyncCrypto.Base64Url(device.RequestHash);
+        var reference = SyncCrypto.Base64Url(KeyChain.DeviceRef(device.Id));
+        return listed.Any(entry => entry.RequestHash is not null
+            && (string.Equals(entry.RequestHash, requestHash, StringComparison.Ordinal)
+                || string.Equals(entry.RequestHash, reference, StringComparison.Ordinal)));
+    }
+
+    private async Task<int> AlertPhonesAsync(Notice notice, ServerInfo info, CancellationToken cancellationToken)
+    {
+        var approved = await ApprovedOtherDevicesAsync(info, cancellationToken).ConfigureAwait(false);
         var now = PushMessages.NowSeconds();
         var expires = Math.Min(notice.Expires / 1000, now + (long)Notice.AlertLifetime.TotalSeconds);
         var own = SyncCrypto.Hex(_deviceId);
@@ -208,7 +234,7 @@ public sealed partial class SyncEngine
             }
 
             var device = SyncDeviceRecord.DecodeItem(deviceHex, item, new Dictionary<string, SyncFileDescriptor>());
-            if (device.PushHandle is null || device.Platform is not ("iOS" or "android"))
+            if (device.PushHandle is null || device.Platform is not ("iOS" or "android") || (approved is not null && !IsListed(device, approved)))
             {
                 continue;
             }

@@ -89,7 +89,8 @@ internal sealed partial class Host
 
         if (PendingRecovery(_keys.AccountId) is { } pending)
         {
-            return KeyChain.FormatRecovery(pending);
+            // While a removal or an upload is running, the key is kept but not shown: the server may still refuse it.
+            return SyncBusy ? null : KeyChain.FormatRecovery(pending);
         }
 
         return Database.GetSetting(KeyRecoverySeen) == "1" ? null : KeyChain.FormatRecovery(_keys.Chain.AsSpan(0, SyncCrypto.SeedSize));
@@ -240,9 +241,9 @@ internal sealed partial class Host
                 var result = await chain.RemoveDeviceAsync(id, PendingRecovery(keys.AccountId), recovery => KeepPendingRecovery(keys.AccountId, recovery), () => DiscardPendingRecovery(keys.AccountId), CancellationToken.None).ConfigureAwait(false);
                 await RunOnUiAsync(() =>
                 {
-                    AdoptKeys(result.Keys);
                     SyncBusy = false;
                     SyncError = "";
+                    AdoptKeys(result.Keys);
                     ShowHud(RemovedNotice(name, result.DroppedNames), undo: false);
                     SyncNow();
                 }).ConfigureAwait(false);

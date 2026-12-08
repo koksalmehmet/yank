@@ -45,6 +45,7 @@ internal sealed partial class Host
     private const string KeyServer = "sync.server";
     private const string KeyWebClient = "sync.webClient";
     private const string KeyProtected = "sync.protected";
+    private const string KeyRetired = "sync.retired";
     private const string KeyPendingServer = "sync.pendingServer";
     private const string KeyPendingProtected = "sync.pendingProtected";
     private const string KeyRecoverySeen = "sync.recoverySeen";
@@ -1485,13 +1486,25 @@ internal sealed partial class Host
         });
     }
 
-    /// <summary>The account no longer lists this PC, so the keys it held are of no use: they are deleted now, not when the person disconnects.</summary>
+    /// <summary>
+    /// The account no longer lists this PC, so the keys and grants it held are of no use: they are deleted now, not when the person
+    /// disconnects. The retirement is stored, so the next start still says the PC was removed.
+    /// </summary>
     private void WipeKeyChain()
     {
         Database.DeleteSetting(KeyProtected);
         Database.DeleteSetting(KeyPendingChain);
         Database.DeleteSetting(KeyWrapSecret);
         ClearPendingRecovery();
+        Database.SetSetting(KeyRetired, "1");
+        try
+        {
+            _grants.EndAccount();
+        }
+        catch (Exception ex) when (ex is CryptographicException or FormatException)
+        {
+            Log.Write("Sync", ex);
+        }
     }
 
     public void RecoverySaved()
@@ -1559,6 +1572,7 @@ internal sealed partial class Host
 
         Database.DeleteSetting(KeyProtected);
         Database.DeleteSetting(KeyServer);
+        Database.DeleteSetting(KeyRetired);
         Database.DeleteSetting(KeyRecoverySeen);
         Changed?.Invoke();
     }
@@ -2923,6 +2937,7 @@ internal sealed partial class Host
         Server = nextServer;
         Database.SetSetting(KeyServer, Server);
         Database.SetSetting(KeyProtected, Secrets.Protect(keys.Chain));
+        Database.DeleteSetting(KeyRetired);
         Database.SetSetting(KeyRecoverySeen, seen ? "1" : "0");
         ClearPendingSeed();
         Connect();
@@ -2947,6 +2962,14 @@ internal sealed partial class Host
         }
 
         var server = Database.GetSetting(KeyServer);
+        if (string.IsNullOrEmpty(seed) && !string.IsNullOrEmpty(server) && Database.GetSetting(KeyRetired) == "1")
+        {
+            Server = ServerAddress.Canonical(server);
+            _serverEndedAccount = true;
+            SyncNeedsAttention = true;
+            return;
+        }
+
         if (string.IsNullOrEmpty(seed) || string.IsNullOrEmpty(server))
         {
             return;
