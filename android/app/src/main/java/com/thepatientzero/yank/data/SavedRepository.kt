@@ -96,15 +96,17 @@ class SavedRepository(
     suspend fun setKeyword(id: String, keyword: String?): SavedItemEntity? =
         change(id) { record, now -> record.withKeyword(keyword, now) }
 
-    /** Removes an item. The record stays as a deletion until it has synced. Returns what it was, for Undo. */
+    /** Removes an item and its files. The record stays as a deletion until it has synced. Returns what it was. */
     suspend fun delete(id: String): SavedRecord? = withContext(Dispatchers.IO) {
-        database.withTransaction {
+        val record = database.withTransaction {
             val current = dao.getById(id)?.takeIf { !it.deleted } ?: return@withTransaction null
             val record = current.record() ?: return@withTransaction null
             val removed = record.deleted(System.currentTimeMillis())
             dao.upsert(SavedItemEntity.of(removed, current.syncAccountId, current.filesJson, current.syncPosition, dirty = true))
             record
         }
+        if (record != null) files.deleteAll(id)
+        record
     }
 
     /** Puts a removed item back, as a new generation of the record. */
