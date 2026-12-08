@@ -126,6 +126,7 @@ fun SettingsScreen(
     onOpenSpeech: () -> Unit,
     onOpenTypeOn: () -> Unit,
     onOpenMeetings: () -> Unit,
+    onOpenDigest: () -> Unit,
     onAddDevice: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -312,6 +313,12 @@ fun SettingsScreen(
                         subtitle = "Record, write down and save a meeting. The audio stays on this phone.",
                         showChevron = true,
                         onClick = onOpenMeetings,
+                    )
+                    GroupRow(
+                        title = "Daily digest",
+                        value = if (settings.digest.enabled) "On" else "Off",
+                        showChevron = true,
+                        onClick = onOpenDigest,
                     )
                     GroupRow(
                         title = "Notices from your devices",
