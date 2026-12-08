@@ -353,8 +353,8 @@ come from it, and the newest 15 others (see "The chain slides" below). Until the
   so every signed-in device is in the list the request must name; a device that has signed in but was never approved
   appears in `GET /v1/devices` under the id of its grant, and has no wrap key, so it is dropped.
   It sends everything in one request, `POST /v1/account/rotate`: the new epoch, the removed device id, the public
-  authority key of `K(e+1)`, the **recovery** change (the recovery blob, that is the new chain sealed to the same recovery
-  seal public key, and the recovery mac made again under `dataKey(e+1)`), the **sender**, the wraps (each with the device's new mac under `dataKey(e+1)`) and the ids of the dropped devices,
+  authority key of `K(e+1)`, the **recovery** change (the whole recovery data of a new recovery key: its handle, its two public keys, the new chain
+  sealed to its seal public key, and its recovery mac under `dataKey(e+1)`), the **sender**, the wraps (each with the device's new mac under `dataKey(e+1)`) and the ids of the dropped devices,
   which the server also ends. The sender is the removing device's own entry (thumbprint, wrap key, name, kind) with
   `macs`: its device mac under the data key of each key of the new chain except the newest, in the order of the new
   chain, so that a receiver can check the one for the newest key it holds. The server checks that the epoch is the
