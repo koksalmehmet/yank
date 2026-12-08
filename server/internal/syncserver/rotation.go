@@ -30,8 +30,8 @@ const (
 // recoveryRecord is what the server holds to let a person with the recovery key back in: the
 // handle derived from that key, the public recovery authority key, the public recovery seal key that every
 // rotation seals the new key chain to, a mac of those three under the account's data key, and the key chain
-// sealed to the seal key. The server cannot open the blob or make the mac. Only the blob and the mac change at
-// a rotation; the rest stays for as long as the recovery key does.
+// sealed to the seal key. The server cannot open the blob or make the mac. All of it changes at a rotation, which
+// brings a new recovery key, and at a replacement.
 type recoveryRecord struct {
 	Handle  []byte `json:"handle"`
 	Key     []byte `json:"key"`
@@ -99,8 +99,12 @@ type setRecoveryRequest = recoveryBody
 // replaceRecoveryRequest is new recovery data plus the epoch of the chain it seals, so a device that missed a
 // rotation cannot put an old chain back.
 type replaceRecoveryRequest struct {
-	recoveryBody
-	Epoch *int `json:"epoch"`
+	Handle  string `json:"handle"`
+	Key     string `json:"key"`
+	SealKey string `json:"sealKey"`
+	Mac     string `json:"mac"`
+	Blob    string `json:"blob"`
+	Epoch   *int   `json:"epoch"`
 }
 
 type wrapKeyRequest struct {
@@ -278,7 +282,8 @@ func (s *Server) replaceRecovery(w http.ResponseWriter, r *http.Request, a *acco
 	if !ok {
 		return
 	}
-	record, valid := decodeRecovery(input.recoveryBody)
+	record, valid := decodeRecovery(recoveryBody{Handle: input.Handle, Key: input.Key, SealKey: input.SealKey, Mac: input.Mac,
+		Blob: input.Blob})
 	if !valid || input.Epoch == nil {
 		fail(w, http.StatusBadRequest, "bad-request")
 		return

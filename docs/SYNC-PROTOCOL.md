@@ -96,7 +96,7 @@ authenticates a rotation.
 | The server replaces part of a file | **Stopped.** The record holds a hash of the whole file, checked before the file is shown. |
 | The server replays an older copy of a record | **Harmless** to a device that holds the newer state: merging is per field by change time, and an old copy changes nothing. Deleted items stay deleted because the deletion is kept for good. |
 | The server shows an old state to a newly paired device, withholds new records, or skips some | **Accepted.** A device cannot know about what it was never shown. |
-| A removed device reads or changes anything after its removal | **Stopped** once the account key has been changed (section 5): the removed device has no key for the new account. |
+| A removed device reads or changes anything after its removal | **Stopped** for the account's records once the account key has been changed (section 5): the removed device has no key for the new account and no grant to fetch with. Three things stay as they were: an inbox send key it made keeps posting until the person deletes it in Devices, a share link it holds keeps working until it expires or is revoked, and it still holds the key of any shared library, which it can use only together with the server, since its grant is gone. |
 | A removed device reads data that existed before its removal | **Accepted.** It held the old key, and with it the key of every file that existed then, whether or not it had downloaded the file. Captured copies and backups of the old account stay readable to it for good. |
 | The server, or a current member together with the server, plants or swaps the first pin of a library member's inbox key | **Stopped.** The pin tag is a MAC under a fresh invite secret. Forging it needs that secret, which only the owner and the holder of that invite ever have (section 14). |
 | The server hands a member a library key of its own choosing | **Stopped.** The new key is sealed with HPKE in sender-authenticated mode from the owner's inbox key. The member adopts it only when that box, and an activation for the same rotation, open under the owner key it pinned from the invite (section 14). |
@@ -434,7 +434,7 @@ come from it, and the newest 15 others (see "The chain slides" below). Until the
   account key, such as a device removed before this, can no longer sign in. A rotation seals the new chain to the
   recovery seal key, so a device that removes a device on an account without recovery data first makes the recovery
   key and uploads it (`POST /v1/recovery`), then rotates, in the same action; the person is shown the new recovery key
-  once, and the remove dialog says so beforehand. Every rotation after that brings a new recovery key too. An app from before draft 14 keeps working until the first rotation, after which it cannot sign
+  once. Every rotation after that brings a new recovery key too. An app from before draft 14 keeps working until the first rotation, after which it cannot sign
   in, because the authority key changed, and shows that the device must pair again. A device whose refresh token has
   expired (60 days without use) cannot fetch its wrap after a rotation, because its old authority key is refused, and
   pairs again.
