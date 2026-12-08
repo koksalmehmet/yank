@@ -11,9 +11,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
-import java.net.URI
-import java.net.URISyntaxException
-import java.net.URLDecoder
+import java.io.ByteArrayOutputStream
 import java.util.Locale
 
 /**
@@ -23,6 +21,9 @@ import java.util.Locale
  */
 class LinkCleaner private constructor(private val rules: Rules) {
     private class HostNames(val hosts: Set<String>, val names: Set<String>, val prefixes: List<String>)
+
+    /** The parts of an address that the rules look at; [host] is in lower case and [path] is as written. */
+    private class Link(val scheme: String, val host: String, val path: String)
 
     private class Wrapper(val hosts: Set<String>, val pathPrefix: String, val parameters: List<String>)
 
@@ -36,7 +37,7 @@ class LinkCleaner private constructor(private val rules: Rules) {
     /** The address to copy for [text], or [text] itself when it is not a link or has nothing to remove. */
     fun clean(text: String): String {
         val trimmed = text.trim()
-        if (trimmed.any { it.isWhitespace() } || !isWebAddress(trimmed)) return text
+        if (!isWebAddress(trimmed)) return text
         var address = trimmed
         for (unwrap in 0 until MAX_UNWRAPS) {
             address = unwrapped(address) ?: break
@@ -49,17 +50,28 @@ class LinkCleaner private constructor(private val rules: Rules) {
         return parsed.scheme.equals("http", ignoreCase = true) || parsed.scheme.equals("https", ignoreCase = true)
     }
 
-    private fun parse(address: String): URI? = try {
-        URI(address).takeIf { it.isAbsolute && !it.host.isNullOrEmpty() }
-    } catch (_: URISyntaxException) {
-        null
+    /**
+     * Splits [address] by hand, so characters a strict address parser refuses (| [ ] { } ^ " and underscores in a host) do not
+     * stop a link from being cleaned. Null when there is white space, no scheme or no host.
+     */
+    private fun parse(address: String): Link? {
+        if (address.any { it.isWhitespace() }) return null
+        val schemeEnd = address.indexOf(SCHEME_END)
+        if (schemeEnd <= 0) return null
+        val rest = address.substring(schemeEnd + SCHEME_END.length)
+        val authority = rest.takeWhile { it != '/' && it != '?' && it != '#' }
+        val hostAndPort = authority.substringAfterLast('@')
+        val host = if (hostAndPort.startsWith('[')) hostAndPort.substringBefore(']') else hostAndPort.substringBefore(':')
+        if (host.isEmpty()) return null
+        val path = rest.substring(authority.length).substringBefore('#').substringBefore('?')
+        return Link(address.substring(0, schemeEnd), host.lowercase(Locale.ROOT), path)
     }
 
     /** The address a wrapper link points at, or null when [address] is not one. */
     private fun unwrapped(address: String): String? {
         val parsed = parse(address) ?: return null
-        val host = parsed.host.lowercase(Locale.ROOT)
-        val path = parsed.rawPath.orEmpty()
+        val host = parsed.host
+        val path = parsed.path
         val query = queryOf(address)
         for (wrapper in rules.wrappers) {
             if (!matchesHost(host, wrapper.hosts) || !path.startsWith(wrapper.pathPrefix)) continue
@@ -74,7 +86,7 @@ class LinkCleaner private constructor(private val rules: Rules) {
     /** [address] without the parameters that only track. The rest keep their order and their encoding. */
     private fun stripped(address: String): String {
         val parsed = parse(address) ?: return address
-        val host = parsed.host.lowercase(Locale.ROOT)
+        val host = parsed.host
         val hostRules = rules.hostNames.filter { matchesHost(host, it.hosts) }
         val fragmentAt = address.indexOf('#')
         val beforeFragment = if (fragmentAt >= 0) address.substring(0, fragmentAt) else address
@@ -101,15 +113,32 @@ class LinkCleaner private constructor(private val rules: Rules) {
         return beforeFragment.substringAfter('?').split('&').filter { it.isNotEmpty() }
     }
 
-    private fun decode(value: String): String = try {
-        URLDecoder.decode(value, Charsets.UTF_8.name())
-    } catch (_: IllegalArgumentException) {
-        value
+    /** [value] with its %XX escapes decoded as UTF-8. A "+" stays a "+", and a "%" not followed by two hex digits stays as it is. */
+    private fun decode(value: String): String {
+        if ('%' !in value) return value
+        val bytes = ByteArrayOutputStream()
+        var at = 0
+        while (at < value.length) {
+            val high = if (value[at] == '%' && at + ESCAPE_LENGTH <= value.length) Character.digit(value[at + 1], HEX_RADIX) else -1
+            val low = if (high >= 0) Character.digit(value[at + 2], HEX_RADIX) else -1
+            if (low >= 0) {
+                bytes.write(high * HEX_RADIX + low)
+                at += ESCAPE_LENGTH
+            } else {
+                val point = value.codePointAt(at)
+                bytes.write(String(Character.toChars(point)).toByteArray(Charsets.UTF_8))
+                at += Character.charCount(point)
+            }
+        }
+        return bytes.toString(Charsets.UTF_8.name())
     }
 
     companion object {
         private const val ASSET_NAME = "link-cleaning.json"
         private const val MAX_UNWRAPS = 5
+        private const val SCHEME_END = "://"
+        private const val ESCAPE_LENGTH = 3
+        private const val HEX_RADIX = 16
 
         /** Reads the rules from the app's assets. Names are compared in lower case, as the rules say. */
         fun load(context: Context): LinkCleaner {

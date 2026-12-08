@@ -92,7 +92,7 @@ object DigestNotifier {
         }
         val built = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_tile_yank)
-            .setContentTitle("Your day")
+            .setContentTitle("This morning")
             .setContentText(parts.joinToString(", "))
             .setContentIntent(open)
             .setAutoCancel(true)

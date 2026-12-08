@@ -57,7 +57,7 @@ class AiProvider(context: Context, private val vault: SyncSeedVault) {
     /** Keeps the settings. Throws [AiProviderException] with the words to show when one cannot be used. */
     fun save(address: String, model: String, key: String) {
         val trimmedAddress = address.trim()
-        if (trimmedAddress.isNotEmpty() && parseAddress(trimmedAddress) == null) throw AiProviderException("Use an https address.")
+        if (trimmedAddress.isNotEmpty() && parseAddress(trimmedAddress) == null) throw AiProviderException("Use an https address, or http for this phone.")
         val trimmedKey = key.trim()
         if (!trimmedKey.all { it.code in KEY_CHARACTERS }) throw AiProviderException("Enter an API key without spaces or line breaks.")
         val trimmedModel = model.trim()
@@ -132,15 +132,20 @@ class AiProvider(context: Context, private val vault: SyncSeedVault) {
         private const val HTTP_FORBIDDEN = 403
         private val HTTP_OK_RANGE = 200..299
         private val KEY_CHARACTERS = 0x21..0x7E
+        private val LOOPBACK_HOSTS = setOf("localhost", "127.0.0.1", "[::1]")
 
-        /** The address of the person's own service, or null when it cannot be used: https, no login, query or fragment. */
+        /**
+         * The address of the person's own service, or null when it cannot be used: https, or http only to this phone itself;
+         * no login, query or fragment.
+         */
         fun parseAddress(address: String): AiEndpoint? {
             val uri = runCatching { URI(address.trim()) }.getOrNull() ?: return null
             val host = uri.host
-            if (uri.scheme?.lowercase() != "https" || host.isNullOrEmpty()) return null
+            val scheme = uri.scheme?.lowercase()
+            if (host.isNullOrEmpty() || !(scheme == "https" || (scheme == "http" && host in LOOPBACK_HOSTS))) return null
             if (uri.rawUserInfo != null || uri.rawQuery != null || uri.rawFragment != null || uri.port > MAX_PORT) return null
             val authority = if (uri.port == -1) host else "$host:${uri.port}"
-            return AiEndpoint(base = "https://$authority${uri.rawPath.orEmpty().trimEnd('/')}", host = authority)
+            return AiEndpoint(base = "$scheme://$authority${uri.rawPath.orEmpty().trimEnd('/')}", host = authority)
         }
     }
 }

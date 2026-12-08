@@ -16,7 +16,6 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
-import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.Cipher
@@ -123,7 +122,7 @@ class SyncSeedVault(context: Context) {
         val sealed = prefs.getString(SECRET_PREFIX + name, null) ?: return ""
         return try {
             String(unsealBytes(SyncCrypto.base64UrlDecode(sealed)), Charsets.UTF_8)
-        } catch (error: GeneralSecurityException) {
+        } catch (error: Exception) {
             Log.w(TAG, "A kept secret could not be opened: ${error.message}")
             ""
         }
