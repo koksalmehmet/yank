@@ -30,7 +30,7 @@ use crate::sync::crypto::{
     FileSealer, ID_SIZE,
     InboxPlaintext, InboxSave, KEY_SIZE, OpenedPairingRequest, PROTOCOL_VERSION, PairingOffer, PushNotice,
     PairingRequestState, SealedRecord, SharePayload, create_pairing_offer, create_pairing_request,
-    create_pairing_response, decode_recovery_key, derive_account_keys, encode_recovery_key,
+    create_pairing_response, decode_recovery_key, derive_account_keys, device_ref, encode_recovery_key,
     inbox_attachment_id, is_pairing2, open_file, open_inbox_item, open_pairing_request_for_offer,
     open_pairing_response, open_record_for_account, open_recovery_blob, pairing_code_capability,
     recovery_keys, seal_file, seal_push_notice, seal_record, seal_share, sealed_file_size, sha256,
@@ -797,6 +797,7 @@ impl SyncSession {
             expires: expires_secs,
         };
         let mut reached = 0usize;
+        let listed = self.listed_device_hashes().await?;
         for rec in self.fetch_device_records().await? {
             let Some(wire) = self.decode_device_wire(&rec) else {
                 continue;
@@ -809,6 +810,18 @@ impl SyncSession {
             if device_id == self.device_id {
                 continue;
             }
+            if let Some(listed) = &listed {
+                let request_hash = wire
+                    .request_hash
+                    .value
+                    .as_deref()
+                    .and_then(|encoded| decode_device_bytes::<KEY_SIZE>(encoded).ok());
+                let is_listed = request_hash.is_some_and(|hash| listed.contains(&hash))
+                    || listed.contains(&device_ref(&device_id));
+                if !is_listed {
+                    continue;
+                }
+            }
             let payload = seal_push_notice(&alert, &self.keys.account_id, &device_id, &self.keys.push_key)?;
             match self.client.push_notice(&self.keys, handle, &payload).await {
                 Ok(()) => reached += 1,
@@ -817,6 +830,27 @@ impl SyncSession {
             }
         }
         Ok(reached)
+    }
+
+    /// The pairing-request hashes and references of the other devices the server lists, on an account that
+    /// approves its devices; None on any other account. A removed device stays in the encrypted device list,
+    /// so only the server's list says who may still be sent a notice.
+    async fn listed_device_hashes(&self) -> Result<Option<Vec<[u8; KEY_SIZE]>>, SyncError> {
+        if !self.server_info.rotates_keys() {
+            return Ok(None);
+        }
+        let list = self.client.list_devices(&self.keys).await?;
+        if !list.gated {
+            return Ok(None);
+        }
+        Ok(Some(
+            list.devices
+                .iter()
+                .filter(|device| !device.current)
+                .filter_map(|device| device.request_hash.as_deref())
+                .filter_map(|hash| decode_fixed_b64::<KEY_SIZE>(hash).ok())
+                .collect(),
+        ))
     }
 
     pub async fn verify_account_marker(&self) -> Result<(), SyncError> {

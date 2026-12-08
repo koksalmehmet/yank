@@ -12,7 +12,7 @@ use crate::sync::crypto::{
     chain_after, chain_data_keys, constant_time_equals, derive_account_keys, device_mac, device_wrap_keys,
     encode_recovery_key, random_bytes, recovery_keys, recovery_mac, seal_key_wrap, seal_recovery_blob,
 };
-use crate::sync::models::{RecoveryBody, RotateBody, RotateSender, RotateWrap, ServerDevice};
+use crate::sync::models::{RecoveryBody, RotateBody, RotateSender, RotateWrap, ServerDevice, ServerDeviceList};
 use crate::sync::secret_store::{self, SecretStoreError};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 
@@ -24,6 +24,9 @@ const ROTATION_UNSUPPORTED: &str = "This server cannot change the account key.";
 const DEVICE_NOT_LISTED: &str = "That device is no longer on the account.";
 const OWN_WRAP_UNREGISTERED: &str = "This device has not registered its key yet. Wait for sync to finish, then try again.";
 const CANNOT_KEEP_RECOVERY: &str = "The new recovery key could not be saved on this device, so nothing was changed.";
+const RECOVERY_NOT_SAVED: &str = "Save your recovery key first.";
+/// The answers that say the server did not take what was sent. Any other failure may have come after it did.
+const DEFINITE_REFUSALS: [u16; 3] = [400, 404, 409];
 const CANNOT_KEEP_KEY: &str = "The new account key could not be saved on this device, so nothing was changed.";
 
 /// How a removal ended: the recovery key made along the way, which the person must be shown whatever else
@@ -50,7 +53,8 @@ struct Rotation<'a> {
 }
 
 impl SyncSession {
-    /// Removes a device by changing the account key. Nothing is sent unless every check passed.
+    /// Removes a device by changing the account key. Nothing is sent unless every check passed, and a recovery key
+    /// that the person has not confirmed saving yet stops the removal.
     pub async fn remove_device(&mut self, device_id: &str) -> RemovalOutcome {
         let mut created = None;
         let result = self.rotate_without(device_id, &mut created).await;
@@ -96,14 +100,57 @@ impl SyncSession {
         match sent {
             Ok(()) => Ok(recovery),
             Err(err) => {
-                // A refusal means the server does not trust the key, so no one needs it. After a lost connection it
-                // might, so the copy stays until the person confirms a key or the device list shows another handle.
-                if matches!(err, SyncApiError::Status { .. }) {
+                // A definite refusal means the server does not trust the key, so no one needs it. Any other failure
+                // may have come after the server took it, so the server is asked which handle it holds. When that
+                // cannot be told, the copy stays until the person confirms a key or the device list shows another handle.
+                if matches!(&err, SyncApiError::Status { status, .. } if DEFINITE_REFUSALS.contains(status)) {
                     self.put_back_unsaved_recovery(previous).await;
+                } else {
+                    match self.server_holds_recovery(&recovery).await {
+                        Some(true) => return Ok(recovery),
+                        Some(false) => self.put_back_unsaved_recovery(previous).await,
+                        None => {}
+                    }
                 }
                 Err(err.into())
             }
         }
+    }
+
+    /// Whether the server holds the recovery data of `recovery`, by its handle, or `None` when it cannot be asked.
+    async fn server_holds_recovery(&self, recovery: &[u8; SEED_SIZE]) -> Option<bool> {
+        let list = match self.client.list_devices(&self.keys).await {
+            Ok(list) => list,
+            Err(err) => {
+                eprintln!("yank: could not tell whether the server took the new recovery key: {err}");
+                return None;
+            }
+        };
+        match recovery_keys(recovery) {
+            Ok(keys) => Some(
+                list.recovery_data
+                    .is_some_and(|data| data.handle == URL_SAFE_NO_PAD.encode(keys.handle)),
+            ),
+            Err(err) => {
+                eprintln!("yank: could not derive the new recovery key's handle: {err}");
+                None
+            }
+        }
+    }
+
+    /// True when a recovery key waits in the keyring for the person to confirm saving it. A key whose data the
+    /// server does not hold is deleted: a rotation by another device replaced it, and nobody needs it.
+    async fn holds_unsaved_recovery(&self, list: &ServerDeviceList) -> Result<bool, SyncError> {
+        let server = self.client.base_url();
+        let Some(unsaved) = secret_store::load_unsaved_recovery(server).await? else {
+            return Ok(false);
+        };
+        let held = URL_SAFE_NO_PAD.encode(recovery_keys(&unsaved)?.handle);
+        if list.recovery_data.as_ref().is_some_and(|data| data.handle == held) {
+            return Ok(true);
+        }
+        secret_store::delete_unsaved_recovery(server).await?;
+        Ok(false)
     }
 
     /// Puts `recovery` in the keyring's slot for a key not yet confirmed saved, and returns what the slot held.
@@ -164,6 +211,9 @@ impl SyncSession {
             .iter()
             .find(|device| !device.current && device.id == device_id)
             .ok_or(SyncError::KeyChain(DEVICE_NOT_LISTED))?;
+        if self.holds_unsaved_recovery(&list).await? {
+            return Err(SyncError::KeyChain(RECOVERY_NOT_SAVED));
+        }
         let own_thumbprint = self.client.device_thumbprint().await?;
         let own_entry = self
             .remaining(own)
