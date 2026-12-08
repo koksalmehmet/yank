@@ -6,6 +6,10 @@ import Foundation
 /// The words under a Saved row's name, the same on the Mac and the iPhone.
 enum SavedRowWords {
     private static let abbreviatedDay = Date.FormatStyle().day().month(.abbreviated)
+    /// Due days read the same on every platform: the Gregorian calendar, whatever the device's calendar setting.
+    private static let gregorian = Calendar(identifier: .gregorian)
+    private static let dueDayFormat = Date.FormatStyle(calendar: gregorian).day().month(.abbreviated)
+    private static let dueWeekdayFormat = Date.FormatStyle(calendar: gregorian).weekday(.abbreviated)
     /// A due day this close after the meeting is shown as a weekday; a later one as a date.
     private static let weekdayWindowDays = 6
 
@@ -45,13 +49,14 @@ enum SavedRowWords {
     }
 
     private static func dueWords(_ due: Date, meetingDate: Date) -> String {
-        let calendar = Calendar.current
+        var calendar = gregorian
+        calendar.timeZone = .current
         let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: meetingDate),
                                            to: calendar.startOfDay(for: due)).day
         if let days, (0...weekdayWindowDays).contains(days) {
-            return due.formatted(.dateTime.weekday(.abbreviated))
+            return due.formatted(dueWeekdayFormat)
         }
-        return due.formatted(abbreviatedDay)
+        return due.formatted(dueDayFormat)
     }
 }
 
