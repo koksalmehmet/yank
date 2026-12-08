@@ -83,8 +83,8 @@ import java.time.LocalTime
 class MainActivity : FragmentActivity() {
     private val app: YankApplication get() = requireNotNull(application as? YankApplication)
     private var unlockPromptRequest by mutableIntStateOf(0)
-    private var dictationRequest by mutableIntStateOf(0)
-    private var digestRequest by mutableIntStateOf(0)
+    private var dictationRequested by mutableStateOf(false)
+    private var digestRequested by mutableStateOf(false)
     private var isActivityResumed by mutableStateOf(false)
     private var lockErrorMessage by mutableStateOf<String?>(null)
     private var captureErrorMessage by mutableStateOf<String?>(null)
@@ -178,11 +178,18 @@ class MainActivity : FragmentActivity() {
                 } else {
                     val navController = rememberNavController()
                     val startDestination = if (settings.firstRunCompleted) ROUTE_CLIPS else ROUTE_FIRST_RUN
-                    LaunchedEffect(digestRequest) {
-                        if (digestRequest > 0 && settings.firstRunCompleted) navController.navigate(ROUTE_DIGEST)
+                    // A tap on a notification is answered once: the request is cleared, so a later lock and unlock does not repeat it.
+                    LaunchedEffect(digestRequested, settings.firstRunCompleted) {
+                        if (digestRequested && settings.firstRunCompleted) {
+                            digestRequested = false
+                            navController.navigate(ROUTE_DIGEST)
+                        }
                     }
-                    LaunchedEffect(dictationRequest) {
-                        if (dictationRequest > 0 && settings.firstRunCompleted) navController.navigate(ROUTE_SPEECH)
+                    LaunchedEffect(dictationRequested, settings.firstRunCompleted) {
+                        if (dictationRequested && settings.firstRunCompleted) {
+                            dictationRequested = false
+                            navController.navigate(ROUTE_SPEECH)
+                        }
                     }
 
                     val contentModifier = Modifier
@@ -443,11 +450,11 @@ class MainActivity : FragmentActivity() {
     private fun handleUnlockIntent(intent: Intent?) {
         if (intent?.getBooleanExtra(EXTRA_OPEN_DIGEST, false) == true) {
             intent.removeExtra(EXTRA_OPEN_DIGEST)
-            digestRequest += 1
+            digestRequested = true
         }
         if (intent?.getBooleanExtra(EXTRA_OPEN_DICTATION, false) == true) {
             intent.removeExtra(EXTRA_OPEN_DICTATION)
-            dictationRequest += 1
+            dictationRequested = true
         }
         if (intent?.getBooleanExtra(EXTRA_UNLOCK_REQUEST, false) == true) {
             intent.removeExtra(EXTRA_UNLOCK_REQUEST)
