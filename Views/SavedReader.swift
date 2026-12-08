@@ -139,17 +139,7 @@ final class SavedReaderModel {
     }
 
     /// The notes as plain text, for copying.
-    var notesText: String {
-        var parts: [String] = []
-        if !record.summary.isEmpty { parts.append("Summary\n\(record.summary)") }
-        if !record.decisions.isEmpty { parts.append("Decisions\n" + record.decisions.map { "- \($0)" }.joined(separator: "\n")) }
-        if !record.todos.isEmpty {
-            parts.append("To-dos\n" + record.todos.map { todo in
-                "- \(todo.text)" + (todo.owner.map { " (\($0))" } ?? "")
-            }.joined(separator: "\n"))
-        }
-        return parts.joined(separator: "\n\n")
-    }
+    var notesText: String { record.notesText }
 
     func copyNotes() {
         message = PasteController.copyTextToClipboard(notesText) == nil ? "Could not copy the notes." : nil
@@ -364,7 +354,7 @@ struct SavedReaderView: View {
                             HStack {
                                 Label(todo.text, systemImage: todo.done ? "checkmark.square" : "square")
                                 Spacer(minLength: Space.md)
-                                if let owner = todo.owner { Text(owner).foregroundStyle(.secondary) }
+                                if let detail = SavedRowWords.detail(for: todo) { Text(detail).foregroundStyle(.secondary) }
                             }
                         }
                     }
