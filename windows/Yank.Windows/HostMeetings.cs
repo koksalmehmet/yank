@@ -384,12 +384,12 @@ internal sealed partial class Host
 
     private void KeepMeetingNotes(string id, WrittenNotes notes)
     {
-        if (SavedItems.Find(id) is not { IsDeleted: false, Kind: SavedRecord.KindMeeting })
+        if (SavedItems.Find(id) is not { IsDeleted: false, Kind: SavedRecord.KindMeeting } record)
         {
             return;
         }
 
-        SavedItems.SetMeetingNotes(id, notes.Summary, notes.Decisions, notes.Todos);
+        SavedItems.SetMeetingNotes(id, notes.Summary, notes.Decisions, NotesReply.CarryOver(notes.Todos, record.Todos));
         AfterLocalChange();
     }
 }

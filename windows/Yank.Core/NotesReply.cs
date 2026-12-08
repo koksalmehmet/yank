@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 using System.Globalization;
+using System.Text;
 
 namespace Yank.Core;
 
@@ -89,6 +90,30 @@ public static class NotesReply
             ? new WrittenNotes(reply.Trim(), [], [])
             : new WrittenNotes(string.Join(' ', summary.Where(static part => part.Length > 0)), decisions, todos);
     }
+
+    /// <summary>
+    /// To-dos from freshly written notes, where one that says the same as an existing to-do (compared trimmed, in one Unicode form and
+    /// ignoring case) keeps that to-do's id and done mark, so a ticked to-do does not come back unticked.
+    /// </summary>
+    public static IReadOnlyList<SavedTodo> CarryOver(IEnumerable<SavedTodo> fresh, IEnumerable<SavedTodo> existing)
+    {
+        var unmatched = existing.ToList();
+        return fresh.Select(todo =>
+        {
+            var words = Sameness(todo.Text);
+            var index = unmatched.FindIndex(old => Sameness(old.Text) == words);
+            if (index < 0)
+            {
+                return todo;
+            }
+
+            var match = unmatched[index];
+            unmatched.RemoveAt(index);
+            return todo with { Id = match.Id, Done = match.Done };
+        }).ToArray();
+    }
+
+    private static string Sameness(string text) => text.Trim().Normalize(NormalizationForm.FormC).ToLowerInvariant();
 
     private static SavedTodo? TodoOf(string item, DateOnly meetingDay)
     {
