@@ -14,6 +14,10 @@ internal sealed partial class YankWindow
     private const int PickerProgramLimit = 40;
     private const double ProgramPickerWidth = 240;
 
+    /// <summary>The programs running when the page was opened, or null until they have been listed. Listing walks every process, so it runs once per visit, off the window thread.</summary>
+    private IReadOnlyList<RunningProgram>? _awakePrograms;
+    private bool _awakeListing;
+
     /// <summary>Opens Settings on the Keep awake page.</summary>
     public void ShowAwakeSettings()
     {
@@ -23,8 +27,31 @@ internal sealed partial class YankWindow
         ShowSettings();
     }
 
+    private async Task ListAwakeProgramsAsync()
+    {
+        _awakeListing = true;
+        try
+        {
+            _awakePrograms = await Task.Run(() => Programs.Running());
+        }
+        finally
+        {
+            _awakeListing = false;
+        }
+
+        if (_place == Place.Awake)
+        {
+            RefreshSettingsContent(activate: false);
+        }
+    }
+
     private StackPanel AwakePage()
     {
+        if (_awakePrograms is null && !_awakeListing)
+        {
+            _ = ListAwakeProgramsAsync();
+        }
+
         var page = new StackPanel { Spacing = Space.Xxxl };
         page.Children.Add(PageHeader("Keep awake"));
 
@@ -39,7 +66,7 @@ internal sealed partial class YankWindow
         rows.Add(AgentsRow());
         rows.Add(ProgramRow());
         rows.Add(StartRow("For 1 hour", "awakeOneHour"));
-        rows.Add(StartRow("Until turned off", "awakeUntilOff"));
+        rows.Add(StartRow("Until turned off", "awakeIndefinitely"));
         page.Children.Add(Form(rows));
 
         var whileAwake = new StackPanel { Spacing = Space.Lg };
@@ -65,15 +92,15 @@ internal sealed partial class YankWindow
 
     private UIElement AgentsRow()
     {
-        var running = _host.RunningAgents;
+        var running = (_awakePrograms ?? []).Count(static program => Programs.AgentOf(program) is not null);
         var control = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Space.Lg };
         control.Children.Add(Widgets.Text(
-            running.Count == 0 ? "None running" : running.Count.ToString(CultureInfo.InvariantCulture) + " running",
+            running == 0 ? "None running" : running.ToString(CultureInfo.InvariantCulture) + " running",
             TypeScale.Input,
             secondary: true));
         var start = Widgets.Quiet("Start");
         AutomationProperties.SetName(start, "While an agent runs");
-        start.IsEnabled = running.Count > 0;
+        start.IsEnabled = running > 0;
         start.Click += (_, _) => _host.Run("keepAwakeForAgents");
         control.Children.Add(start);
         return Row("While an agent runs", control);
@@ -81,7 +108,7 @@ internal sealed partial class YankWindow
 
     private UIElement ProgramRow()
     {
-        var programs = Programs.Running()
+        var programs = (_awakePrograms ?? [])
             .OrderByDescending(static program => program.Cpu)
             .Take(PickerProgramLimit)
             .ToArray();

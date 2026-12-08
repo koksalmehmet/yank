@@ -180,6 +180,9 @@ internal static class Native
     [DllImport("user32.dll")]
     public static extern short GetAsyncKeyState(int key);
 
+    /// <summary>Whether the key is held down right now, whichever window has the focus.</summary>
+    public static bool IsKeyDown(uint key) => (GetAsyncKeyState((int)key) & KeyDownBit) != 0;
+
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(nint hwnd, int attribute, ref int value, int size);
 

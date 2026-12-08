@@ -25,7 +25,7 @@ internal sealed class NoteWindow
     private readonly DispatcherTimer _delay = new() { Interval = TimeSpan.FromMilliseconds(SaveDelayMilliseconds) };
     private string? _id;
     private bool _changed;
-    private bool _filling;
+    private string _loaded = "";
 
     public NoteWindow(Host host)
     {
@@ -42,7 +42,7 @@ internal sealed class NoteWindow
         AutomationProperties.SetName(_text, FieldName);
         _text.TextChanged += (_, _) =>
         {
-            if (_filling)
+            if (_text.Text == _loaded)
             {
                 return;
             }
@@ -86,9 +86,8 @@ internal sealed class NoteWindow
     {
         Flush();
         _id = id;
-        _filling = true;
         _text.Text = text;
-        _filling = false;
+        _loaded = _text.Text;
         _changed = false;
         _window.Title = title;
         Chrome.PlaceCentered(_window, NoteWidth, NoteHeight, TopFraction);
@@ -116,6 +115,7 @@ internal sealed class NoteWindow
         if (_host.SaveNote(_id, _text.Text) is { } saved)
         {
             _id = saved.Id;
+            _loaded = _text.Text;
             _window.Title = saved.DisplayName;
         }
     }

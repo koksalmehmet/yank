@@ -57,9 +57,21 @@ internal sealed partial class Host
         {
             _holdTimer?.Stop();
             _holdSpent = true;
+            if (!Native.IsKeyDown(PanelKey.Key))
+            {
+                // The key went up unseen, as it does while an elevated window has the focus, so the hold is over.
+                EndHold();
+                return;
+            }
+
             StartDictation();
         };
         _holdTimer.Start();
+        if (!Native.IsKeyDown(PanelKey.Key))
+        {
+            EndHold();
+        }
+
         return true;
     }
 
@@ -237,7 +249,7 @@ internal sealed partial class Host
             var language = Synced.SpeechLanguage;
             var vocabulary = Synced.Vocabulary;
             var spoken = await Task.Run(() => Engine.Transcribe(pcm, model.Id, path, language == SyncedSettings.AutoLanguage ? null : language, vocabulary));
-            var style = Synced.AppStyles.FirstOrDefault(entry => entry.Platform == SyncedSettings.WindowsPlatform && SameProgram(entry.App, program))?.Style;
+            var style = Synced.AppStyles.FirstOrDefault(entry => entry.IsWindows && SameProgram(entry.App, program))?.Style;
             var text = SpokenCleanup.Clean(spoken.Text, Synced.Replacements, style, SpeaksEnglish(model, language));
             if (text.Length == 0)
             {

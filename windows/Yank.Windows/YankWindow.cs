@@ -327,6 +327,11 @@ internal sealed partial class YankWindow
             return;
         }
 
+        if (_place != Place.Awake)
+        {
+            _awakePrograms = null;
+        }
+
         var page = _place switch
         {
             Place.History => HistoryPage(),

@@ -164,14 +164,14 @@ internal sealed partial class Host
                 .Append(question);
             foreach (var record in picks)
             {
-                var text = TextLimits.Cut(await FullTextAsync(record).ConfigureAwait(true), LibraryExcerptCharacters).Replace(ContentEnd, "", StringComparison.Ordinal);
+                var text = TextLimits.Cut(await FullTextAsync(record).ConfigureAwait(true), LibraryExcerptCharacters);
                 request.Append("\nTitle: ").Append(record.DisplayName);
                 if (record.Address is { Length: > 0 } address)
                 {
                     request.Append("\nAddress: ").Append(address);
                 }
 
-                request.Append('\n').Append(ContentStart).Append('\n').Append(text).Append('\n').Append(ContentEnd);
+                request.Append('\n').Append(Fenced(text));
             }
 
             var prompt = request.ToString();
@@ -234,7 +234,19 @@ internal sealed partial class Host
         (whole
             ? "Summarise this saved item in at most five short sentences. Answer with a text card."
             : "Summarise this part of a longer saved item in one short paragraph. Answer with a text card.")
-        + "\nTitle: " + title + "\n" + ContentStart + "\n" + text + "\n" + ContentEnd;
+        + "\nTitle: " + title + "\n" + Fenced(text);
+
+    /// <summary>Saved text between the content markers. The end marker is taken out of the text, so a saved page cannot close the block and add instructions.</summary>
+    private static string Fenced(string text)
+    {
+        // Taking one marker out can join its neighbours into a new one, so this goes on until none is left.
+        while (text.Contains(ContentEnd, StringComparison.Ordinal))
+        {
+            text = text.Replace(ContentEnd, "", StringComparison.Ordinal);
+        }
+
+        return ContentStart + "\n" + text + "\n" + ContentEnd;
+    }
 
     private static string GroupRequest(string title, string? address, string excerpt, IReadOnlyList<string> groups)
     {
@@ -249,7 +261,7 @@ internal sealed partial class Host
             request.Append("\nAddress: ").Append(address);
         }
 
-        return request.Append('\n').Append(ContentStart).Append('\n').Append(excerpt).Append('\n').Append(ContentEnd).ToString();
+        return request.Append('\n').Append(Fenced(excerpt)).ToString();
     }
 
     /// <summary>Splits text at paragraph breaks into parts the agent can take at once.</summary>

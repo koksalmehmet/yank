@@ -387,7 +387,7 @@ internal sealed partial class Host
         }
         else if (id == HotkeyPastePlain)
         {
-            Run("pastePlain");
+            Run("pastePlainText");
         }
         else if (id == HotkeySaveToLibrary)
         {
@@ -759,13 +759,13 @@ internal sealed partial class Host
             case CommandCatalog.SequenceId:
                 PasteSequence();
                 break;
-            case "pastePlain":
+            case "pastePlainText":
                 PastePlainText();
                 break;
             case "cleanLink":
                 CleanLinkOnClipboard();
                 break;
-            case "emptyClipboardSoon":
+            case "emptyClipboardLater":
                 EmptyClipboardSoon();
                 break;
             case "captureArea":
@@ -773,6 +773,9 @@ internal sealed partial class Host
                 break;
             case "grabText":
                 GrabText();
+                break;
+            case "readQR":
+                ReadQrCode();
                 break;
             case "pickColour":
                 PickColour();
@@ -807,7 +810,7 @@ internal sealed partial class Host
             case "awakeThreeHours":
                 KeepAwake(TimeSpan.FromHours(3));
                 break;
-            case "awakeUntilOff":
+            case "awakeIndefinitely":
                 KeepAwake(null);
                 break;
             case "allowSleep":
@@ -816,8 +819,11 @@ internal sealed partial class Host
             case "keepAwakeForAgents":
                 KeepAwakeForAgents();
                 break;
-            case "keepAwakeUntilCommand":
+            case "keepAwakeUntilCommandEnds":
                 ShowAwakeSettings();
+                break;
+            case "handOffToAgent":
+                HandOffNewestClip();
                 break;
             default:
                 if (!TryRunLayout(commandId))
@@ -1426,6 +1432,7 @@ internal sealed partial class Host
                     }
 
                     _deviceNames = null;
+                    ForgetDigest();
                     TypePhoneText();
                     WatchForPhones();
                     LoadRetention();
@@ -2246,6 +2253,39 @@ internal sealed partial class Host
         catch (Exception ex)
         {
             Log.Write("Grab", ex);
+            ShowHud(ex.Message, undo: false);
+        }
+    }
+
+    private void ReadQrCode()
+    {
+        HidePanels();
+        _ = ReadQrCodeAsync();
+    }
+
+    private async Task ReadQrCodeAsync()
+    {
+        try
+        {
+            if (await PickAreaAsync() is not { } area)
+            {
+                return;
+            }
+
+            var code = await Task.Run(() => QrCodeReader.Read(area.Bgra, area.Width, area.Height));
+            if (code is null)
+            {
+                ShowHud("No QR code found.", undo: false);
+                return;
+            }
+
+            StoreText("", code);
+            CopyText(code, false);
+            ShowHud("Code copied", undo: false);
+        }
+        catch (Exception ex)
+        {
+            Log.Write("QrCode", ex);
             ShowHud(ex.Message, undo: false);
         }
     }
@@ -3201,6 +3241,7 @@ internal sealed partial class Host
 
     private void AfterLocalChange()
     {
+        ForgetDigest();
         ScheduleSync();
         RefreshOpen();
         RefreshJumpList();

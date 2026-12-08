@@ -16,7 +16,6 @@ internal static class BrowserPage
     private const int DescendantsScope = 4;
     private const int MaxEdits = 12;
     private const string DefaultScheme = "https://";
-    private static readonly Guid AutomationClass = new("ff48dba4-60ef-4201-aa87-54103eef594e");
     private static readonly string[] TitleSeparators = [" - ", " \u2013 ", " \u2014 "];
 
     private static readonly HashSet<string> Browsers = new(StringComparer.OrdinalIgnoreCase)
@@ -33,7 +32,7 @@ internal static class BrowserPage
     {
         try
         {
-            var automation = (IUIAutomation)Activator.CreateInstance(Type.GetTypeFromCLSID(AutomationClass, throwOnError: true)!)!;
+            var automation = UiAutomation.Create();
             if (automation.ElementFromHandle(hwnd, out var window) < 0)
             {
                 return null;
@@ -86,123 +85,5 @@ internal static class BrowserPage
         var cut = TitleSeparators.Select(separator => windowTitle.LastIndexOf(separator, StringComparison.Ordinal)).Max();
         var title = (cut > 0 ? windowTitle[..cut] : windowTitle).Trim();
         return title.Length > 0 ? title : address;
-    }
-
-    [ComImport]
-    [Guid("30cbe57d-d9d0-452a-ab13-7ac5ac4825ee")]
-    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IUIAutomation
-    {
-        [PreserveSig]
-        int CompareElements();
-
-        [PreserveSig]
-        int CompareRuntimeIds();
-
-        [PreserveSig]
-        int GetRootElement();
-
-        [PreserveSig]
-        int ElementFromHandle(nint hwnd, out IUIAutomationElement element);
-
-        [PreserveSig]
-        int ElementFromPoint();
-
-        [PreserveSig]
-        int GetFocusedElement();
-
-        [PreserveSig]
-        int GetRootElementBuildCache();
-
-        [PreserveSig]
-        int ElementFromHandleBuildCache();
-
-        [PreserveSig]
-        int ElementFromPointBuildCache();
-
-        [PreserveSig]
-        int GetFocusedElementBuildCache();
-
-        [PreserveSig]
-        int CreateTreeWalker();
-
-        [PreserveSig]
-        int GetControlViewWalker();
-
-        [PreserveSig]
-        int GetContentViewWalker();
-
-        [PreserveSig]
-        int GetRawViewWalker();
-
-        [PreserveSig]
-        int GetRawViewCondition();
-
-        [PreserveSig]
-        int GetControlViewCondition();
-
-        [PreserveSig]
-        int GetContentViewCondition();
-
-        [PreserveSig]
-        int CreateCacheRequest();
-
-        [PreserveSig]
-        int CreateTrueCondition();
-
-        [PreserveSig]
-        int CreateFalseCondition();
-
-        [PreserveSig]
-        int CreatePropertyCondition(int propertyId, [MarshalAs(UnmanagedType.Struct)] object value, out IUIAutomationCondition condition);
-    }
-
-    [ComImport]
-    [Guid("d22108aa-8ac5-49a5-837b-37bbb3d7591e")]
-    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IUIAutomationElement
-    {
-        [PreserveSig]
-        int SetFocus();
-
-        [PreserveSig]
-        int GetRuntimeId();
-
-        [PreserveSig]
-        int FindFirst();
-
-        [PreserveSig]
-        int FindAll(int scope, IUIAutomationCondition condition, out IUIAutomationElementArray elements);
-
-        [PreserveSig]
-        int FindFirstBuildCache();
-
-        [PreserveSig]
-        int FindAllBuildCache();
-
-        [PreserveSig]
-        int BuildUpdatedCache();
-
-        [PreserveSig]
-        int GetCurrentPropertyValue(int propertyId, [MarshalAs(UnmanagedType.Struct)] out object value);
-    }
-
-    [ComImport]
-    [Guid("14314595-b4bc-4055-95f2-58f2e42c9855")]
-    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IUIAutomationElementArray
-    {
-        [PreserveSig]
-        int GetLength(out int length);
-
-        [PreserveSig]
-        int GetElement(int index, out IUIAutomationElement element);
-    }
-
-    [ComImport]
-    [Guid("352ffba8-0973-437c-a61f-f64cafd81df9")]
-    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IUIAutomationCondition
-    {
     }
 }

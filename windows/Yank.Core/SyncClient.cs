@@ -322,15 +322,13 @@ public sealed partial class SyncClient : IDisposable
             throw new FormatException("The inbox item has an invalid shape.");
         }
 
-        if (plain.Save is not (null or InboxSavePage or InboxSaveNote))
-        {
-            throw new FormatException("The inbox item has an unknown save marker.");
-        }
+        // A marker this build does not know is no marker: the item is kept as an ordinary inbox item.
+        var save = plain.Save is InboxSavePage or InboxSaveNote ? plain.Save : null;
 
         var attachments = new List<InboxAttachment>();
         if (plain.Attachments is not null)
         {
-            if ((!isEmail && plain.Save != InboxSavePage) || plain.Attachments.Count > InboxAttachmentLimit)
+            if ((!isEmail && save != InboxSavePage) || plain.Attachments.Count > InboxAttachmentLimit)
             {
                 throw new FormatException("The inbox item has invalid attachments.");
             }
@@ -364,7 +362,7 @@ public sealed partial class SyncClient : IDisposable
             throw new FormatException("The email inbox item had no content.");
         }
 
-        return new InboxPlain(plain.V, text, plain.Title, isEmail ? plain.Sender : null, source, kind, plain.ReceivedAt, attachments, plain.Save);
+        return new InboxPlain(plain.V, text, plain.Title, isEmail ? plain.Sender : null, source, kind, plain.ReceivedAt, attachments, save);
     }
 
     public async Task DeleteInbox(string id, CancellationToken cancellationToken)

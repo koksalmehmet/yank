@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
+using System.Text.RegularExpressions;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -9,51 +10,68 @@ using Windows.System;
 
 namespace Yank.Windows;
 
-/// <summary>Splits saved text into the paragraphs the reader shows. Text from a page is shown, never run.</summary>
-internal static class ReaderText
+/// <summary>
+/// Splits saved text into the paragraphs the reader shows and the sentences read aloud, by the one rule every platform follows
+/// (feature contract "Page text and reading position"), so a reading position means the same sentence on every device.
+/// </summary>
+internal static partial class ReaderText
 {
-    private const string Terminators = ".!?…。！？";
-    private const string Closers = "\"')]”’»";
+    private const string Terminators = ".!?…";
     private const string FullWidthTerminators = "。！？";
+    private const string Closers = "”’\"')]»";
 
+    /// <summary>The paragraphs of a text: a blank line splits them, and a single line break inside one is a space.</summary>
     public static IReadOnlyList<string> Paragraphs(string text) =>
-        text.Replace("\r\n", "\n", StringComparison.Ordinal)
-            .Split("\n\n", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(static paragraph => paragraph.Replace('\n', ' '))
+        ParagraphBreak().Split(text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n'))
+            .Select(static paragraph => LineBreak().Replace(paragraph, " ").Trim())
             .Where(static paragraph => paragraph.Length > 0)
             .ToArray();
 
-    /// <summary>The sentences of a paragraph. A sentence ends at a full stop, question mark or exclamation mark that is followed by a space or the end.</summary>
+    /// <summary>
+    /// The sentences of a paragraph. One ends after full stops, question marks, exclamation marks or ellipses and any closing quotes or
+    /// brackets that follow, when a space or the paragraph's end comes next. It ends right after the full-width marks 。！？ whatever follows.
+    /// </summary>
     public static IReadOnlyList<string> Sentences(string paragraph)
     {
         var sentences = new List<string>();
         var start = 0;
-        for (var index = 0; index < paragraph.Length; index++)
+        var index = 0;
+        while (index < paragraph.Length)
         {
-            if (!Terminators.Contains(paragraph[index], StringComparison.Ordinal))
+            if (!IsEndMark(paragraph[index]))
             {
+                index++;
                 continue;
             }
 
-            var end = index + 1;
-            while (end < paragraph.Length && (Terminators.Contains(paragraph[end], StringComparison.Ordinal) || Closers.Contains(paragraph[end], StringComparison.Ordinal)))
+            var end = index;
+            var fullWidth = false;
+            while (end < paragraph.Length && IsEndMark(paragraph[end]))
+            {
+                fullWidth |= FullWidthTerminators.Contains(paragraph[end], StringComparison.Ordinal);
+                end++;
+            }
+
+            while (end < paragraph.Length && Closers.Contains(paragraph[end], StringComparison.Ordinal))
             {
                 end++;
             }
 
-            var endsHere = end == paragraph.Length || char.IsWhiteSpace(paragraph[end]) || FullWidthTerminators.Contains(paragraph[index], StringComparison.Ordinal);
-            if (endsHere)
+            if (fullWidth || end == paragraph.Length || char.IsWhiteSpace(paragraph[end]))
             {
                 AddSentence(sentences, paragraph[start..end]);
                 start = end;
             }
 
-            index = end - 1;
+            index = end;
         }
 
         AddSentence(sentences, paragraph[start..]);
         return sentences;
     }
+
+    private static bool IsEndMark(char mark) =>
+        Terminators.Contains(mark, StringComparison.Ordinal) || FullWidthTerminators.Contains(mark, StringComparison.Ordinal);
 
     private static void AddSentence(List<string> sentences, string text)
     {
@@ -63,6 +81,12 @@ internal static class ReaderText
             sentences.Add(trimmed);
         }
     }
+
+    [GeneratedRegex(@"\n[ \t]*\n\s*", RegexOptions.CultureInvariant)]
+    private static partial Regex ParagraphBreak();
+
+    [GeneratedRegex(@"[ \t]*\n[ \t]*", RegexOptions.CultureInvariant)]
+    private static partial Regex LineBreak();
 }
 
 /// <summary>Reads a saved page or a meeting's notes inside the panel, and opens again where the person stopped.</summary>

@@ -17,7 +17,7 @@ internal sealed partial class Host
     private const int CopyPollMilliseconds = 25;
     private const int ClipboardSettleMilliseconds = 60;
 
-    /// <summary>Programs where Ctrl+C stops what is running, so Yank never presses it there.</summary>
+    /// <summary>Programs where Ctrl+C stops what is running, so Yank never presses it there. Terminals inside other programs are found by <see cref="UiAutomation.FocusIsTerminal"/>.</summary>
     private static readonly HashSet<string> ConsoleProgram = new(StringComparer.OrdinalIgnoreCase)
     {
         "cmd", "conhost", "openconsole", "powershell", "pwsh", "windowsterminal", "wt", "alacritty", "wezterm-gui", "mintty", "conemu", "conemu64", "putty", "kitty",
@@ -42,13 +42,14 @@ internal sealed partial class Host
 
     /// <summary>
     /// Copies what is selected in the window by pressing Ctrl+C there, and returns what landed on the clipboard. Returns null, after
-    /// saying why, when nothing was copied. Consoles are left alone, because Ctrl+C stops what is running in them. The clipboard is
-    /// put back as it was when the returned copy is disposed, and neither change is kept as a clip. With <paramref name="reportEmpty"/>
+    /// saying why, when nothing was copied. Consoles are left alone, because Ctrl+C stops what is running in them, and so is a
+    /// clipboard that Yank could not put back. The clipboard is put back as it was when the returned copy is disposed, and neither
+    /// change is kept as a clip. With <paramref name="reportEmpty"/>
     /// off, a selection that is empty comes back as a copy with no content instead of a message.
     /// </summary>
     private async Task<SelectionCopy?> CopySelectionAsync(nint target, bool reportEmpty = true)
     {
-        if (ConsoleProgram.Contains(Path.GetFileNameWithoutExtension(Native.ExecutableOf(target))))
+        if (ConsoleProgram.Contains(Path.GetFileNameWithoutExtension(Native.ExecutableOf(target))) || await Task.Run(() => UiAutomation.FocusIsTerminal()))
         {
             ShowHud("Select it in another window first.", undo: false);
             return null;
@@ -56,6 +57,12 @@ internal sealed partial class Host
 
         Native.ReleaseModifiers();
         var previous = await SnapshotClipboardAsync();
+        if (previous is null)
+        {
+            ShowHud("Your clipboard holds something Yank can’t put back, so it left it alone.", undo: false);
+            return null;
+        }
+
         var before = Native.ClipboardSequence();
         _suppressUntil = Environment.TickCount64 + CopyWaitMilliseconds + ClipboardSettleMilliseconds + Metrics.ClipboardSuppressMilliseconds;
         if (!Native.CopyKeystroke(target))
@@ -227,7 +234,10 @@ internal sealed partial class Host
             return;
         }
 
-        var record = SavedItems.SavePage(page.Address, page.Title, "");
+        _hud.ShowStatus("Saving the page…");
+        var readable = await PageFetcher.FetchAsync(page.Address, CancellationToken.None);
+        var title = page.Title == page.Address && readable?.Title is { Length: > 0 } fetched ? fetched : page.Title;
+        var record = SavedItems.SavePage(page.Address, title, readable?.Text ?? "");
         ArmUndo("Saved “" + ShortTitle(record.DisplayName) + "”", UndoScope.Snippet, () =>
         {
             SavedItems.Delete(record.Id);

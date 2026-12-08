@@ -73,6 +73,31 @@ internal sealed partial class Host
         }
     }
 
+    /// <summary>The "handOffToAgent" command: hands the newest clip to the agent chosen in Settings, or to the first one found.</summary>
+    private void HandOffNewestClip()
+    {
+        if (!RequireUnlocked("Unlock Yank to hand off a clip."))
+        {
+            return;
+        }
+
+        var tool = ChosenAgent is { } chosen && AgentFound(chosen) ? chosen : HandOffAgents.FirstOrDefault();
+        if (tool is null)
+        {
+            ShowHud("No agent was found on this PC", undo: false);
+            return;
+        }
+
+        var newest = Database.ListLiveClips().MaxBy(static summary => summary.Changed);
+        if (newest is null || Database.FindClip(newest.Id) is not { } clip)
+        {
+            ShowHud("There is no clip to hand off", undo: false);
+            return;
+        }
+
+        HandOff(clip, tool);
+    }
+
     public void HandOff(ClipRecord clip, AgentTool tool)
     {
         HidePanels();

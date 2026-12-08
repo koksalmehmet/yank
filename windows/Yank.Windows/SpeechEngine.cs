@@ -37,10 +37,18 @@ internal sealed class SpeechEngine : IDisposable
     private static bool _backendsReady;
 
     private readonly object _gate = new();
+    private readonly Func<string?> _detectorPath;
     private LoadedModel? _speech;
     private LoadedModel? _speakers;
+    private LoadedModel? _detector;
     private IntPtr _meetingStream;
     private IReadOnlyList<SpokenSegment> _meetingTurns = [];
+
+    /// <param name="detectorPath">Gives the speech detector's file, or null when it is not on this computer.</param>
+    public SpeechEngine(Func<string?> detectorPath)
+    {
+        _detectorPath = detectorPath;
+    }
 
     /// <summary>Whether the engine's library is here. Without it nothing else in this class works.</summary>
     public static bool IsPresent()
@@ -69,10 +77,16 @@ internal sealed class SpeechEngine : IDisposable
 
         lock (_gate)
         {
+            var (speech, offsetMs) = TrimToSpeech(pcm);
+            if (speech.Length < MinimumSamples)
+            {
+                return new SpokenText("", []);
+            }
+
             var loaded = Load(ref _speech, modelId, modelPath, TranscribeNative.RoleAsr);
             using var options = new RunOptions(loaded, language, vocabulary);
             var parameters = options.Parameters;
-            var status = TranscribeNative.transcribe_run(loaded.Session, pcm, pcm.Length, ref parameters);
+            var status = TranscribeNative.transcribe_run(loaded.Session, speech, speech.Length, ref parameters);
             if (!TranscribeNative.KeepsResult(status))
             {
                 throw new SpeechException(status switch
@@ -83,7 +97,10 @@ internal sealed class SpeechEngine : IDisposable
                 });
             }
 
-            return ReadResult(loaded.Session);
+            var spoken = ReadResult(loaded.Session);
+            return offsetMs == 0
+                ? spoken
+                : spoken with { Segments = spoken.Segments.Select(segment => segment with { StartMs = segment.StartMs + offsetMs, EndMs = segment.EndMs + offsetMs }).ToArray() };
         }
     }
 
@@ -189,6 +206,8 @@ internal sealed class SpeechEngine : IDisposable
             _speech = null;
             _speakers?.Dispose();
             _speakers = null;
+            _detector?.Dispose();
+            _detector = null;
         }
     }
 
@@ -202,6 +221,79 @@ internal sealed class SpeechEngine : IDisposable
         }
 
         TranscribeNative.RequireSize(name, which, managed);
+    }
+
+    /// <summary>
+    /// The audio from the first speech to the last, and how far into the recording it starts. Without the detector, or when it cannot run,
+    /// the audio is kept whole. No speech at all gives no audio.
+    /// </summary>
+    private (float[] Speech, long OffsetMs) TrimToSpeech(float[] pcm)
+    {
+        if (_detectorPath() is not { } path)
+        {
+            return (pcm, 0);
+        }
+
+        try
+        {
+            var loaded = Load(ref _detector, path, path, TranscribeNative.RoleVad);
+            if (TranscribeNative.transcribe_vad_session_init(loaded.Model, IntPtr.Zero, out var session) != TranscribeNative.StatusOk)
+            {
+                throw new SpeechException("Yank couldn’t start the speech detector.");
+            }
+
+            try
+            {
+                var parameters = new TranscribeNative.VadParams();
+                TranscribeNative.transcribe_vad_params_init(ref parameters);
+                RequireStructSize("detector parameters", TranscribeNative.AbiVadParams, parameters.StructSize, Marshal.SizeOf<TranscribeNative.VadParams>());
+                if (TranscribeNative.transcribe_vad_run(session, pcm, pcm.Length, ref parameters) != TranscribeNative.StatusOk)
+                {
+                    throw new SpeechException("The speech detector couldn’t read the audio.");
+                }
+
+                var result = new TranscribeNative.VadResult();
+                TranscribeNative.transcribe_vad_result_init(ref result);
+                RequireStructSize("detector result", TranscribeNative.AbiVadResult, result.StructSize, Marshal.SizeOf<TranscribeNative.VadResult>());
+                if (TranscribeNative.transcribe_vad_get_result(session, ref result) != TranscribeNative.StatusOk)
+                {
+                    throw new SpeechException("The speech detector couldn’t read the audio.");
+                }
+
+                if (result.NSegments == 0)
+                {
+                    return ([], 0);
+                }
+
+                var first = DetectedSegment(session, 0);
+                var last = DetectedSegment(session, result.NSegments - 1);
+                var start = (int)Math.Clamp(first.StartSample, 0, pcm.Length);
+                var end = (int)Math.Clamp(last.EndSample, start, pcm.Length);
+                return (pcm[start..end], (long)start * 1000 / SampleRate);
+            }
+            finally
+            {
+                TranscribeNative.transcribe_vad_session_free(session);
+            }
+        }
+        catch (Exception ex) when (ex is SpeechException or InvalidOperationException or EntryPointNotFoundException)
+        {
+            Log.Write("Speech", ex);
+            return (pcm, 0);
+        }
+    }
+
+    private static TranscribeNative.VadSegment DetectedSegment(IntPtr session, int index)
+    {
+        var row = new TranscribeNative.VadSegment();
+        TranscribeNative.transcribe_vad_segment_init(ref row);
+        RequireStructSize("detector segment", TranscribeNative.AbiVadSegment, row.StructSize, Marshal.SizeOf<TranscribeNative.VadSegment>());
+        if (TranscribeNative.transcribe_vad_get_segment(session, index, ref row) != TranscribeNative.StatusOk)
+        {
+            throw new SpeechException("The speech detector couldn’t read the audio.");
+        }
+
+        return row;
     }
 
     private static SpokenText ReadResult(IntPtr session)

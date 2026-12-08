@@ -21,6 +21,7 @@ internal static class TranscribeNative
 
     public const int RoleAsr = 1 << 0;
     public const int RoleDiarize = 1 << 1;
+    public const int RoleVad = 1 << 3;
 
     public const int FeatureVocabulary = 7;
     public const int ExtSlotRun = 0;
@@ -30,6 +31,10 @@ internal static class TranscribeNative
     public const int AbiSegment = 6;
     public const int AbiSpeakerSegment = 14;
     public const int AbiDiarizeInfo = 16;
+    public const int AbiVadSessionParams = 25;
+    public const int AbiVadParams = 26;
+    public const int AbiVadResult = 27;
+    public const int AbiVadSegment = 28;
 
     [StructLayout(LayoutKind.Sequential)]
     public struct Ext
@@ -102,6 +107,35 @@ internal static class TranscribeNative
         public int SampleRate;
         public int MaxSpeakers;
         public byte SupportsStreaming;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct VadParams
+    {
+        public ulong StructSize;
+        public double Threshold;
+        public double NegThreshold;
+        public int MinSpeechMs;
+        public int MinSilenceMs;
+        public int SpeechPadMs;
+        public int MaxSpeechMs;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct VadResult
+    {
+        public ulong StructSize;
+        public int NProbs;
+        public long FirstFrame;
+        public int NSegments;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct VadSegment
+    {
+        public ulong StructSize;
+        public long StartSample;
+        public long EndSample;
     }
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
@@ -195,6 +229,30 @@ internal static class TranscribeNative
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     public static extern int transcribe_diarize_get_segment(IntPtr session, int index, ref SpeakerSegment segment);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int transcribe_vad_session_init(IntPtr model, IntPtr parameters, out IntPtr session);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void transcribe_vad_session_free(IntPtr session);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void transcribe_vad_params_init(ref VadParams parameters);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int transcribe_vad_run(IntPtr session, float[] pcm, int sampleCount, ref VadParams parameters);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void transcribe_vad_result_init(ref VadResult result);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int transcribe_vad_get_result(IntPtr session, ref VadResult result);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void transcribe_vad_segment_init(ref VadSegment segment);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int transcribe_vad_get_segment(IntPtr session, int index, ref VadSegment segment);
 
     public static string Text(IntPtr pointer) => pointer == IntPtr.Zero ? "" : Marshal.PtrToStringUTF8(pointer) ?? "";
 

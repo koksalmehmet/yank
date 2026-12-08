@@ -47,6 +47,13 @@ public sealed class SpeechModelStore
         return entry is not null && IsInstalled(entry) ? PathFor(entry) : null;
     }
 
+    /// <summary>The file of the speech detector, or null when it is not on this computer, in which case audio is written down whole.</summary>
+    public string? DetectorPath()
+    {
+        var detector = SpeechCatalogue.Current.Detector;
+        return IsInstalled(detector) ? PathFor(detector) : null;
+    }
+
     public IReadOnlyList<SpeechModelEntry> Installed() => SpeechCatalogue.Current.Models.Where(IsInstalled).ToArray();
 
     /// <summary>Bytes of a download that stopped part way, so a retry can carry on from there.</summary>
@@ -64,10 +71,21 @@ public sealed class SpeechModelStore
     }
 
     /// <summary>
-    /// Downloads a model, carrying on from a partial file when there is one. The file counts only after its SHA-256 matches the list.
-    /// <paramref name="progress"/> gets the bytes held so far.
+    /// Downloads a model, carrying on from a partial file when there is one, together with the speech detector when that is not here yet.
+    /// A file counts only after its SHA-256 matches the list. <paramref name="progress"/> gets the model's bytes held so far.
     /// </summary>
     public async Task DownloadAsync(SpeechModelEntry entry, IProgress<long> progress, CancellationToken cancellationToken)
+    {
+        var detector = SpeechCatalogue.Current.Detector;
+        if (entry.Role != SpeechModelEntry.DetectorRole && !IsInstalled(detector))
+        {
+            await DownloadFileAsync(detector, new Progress<long>(), cancellationToken).ConfigureAwait(false);
+        }
+
+        await DownloadFileAsync(entry, progress, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task DownloadFileAsync(SpeechModelEntry entry, IProgress<long> progress, CancellationToken cancellationToken)
     {
         Directory.CreateDirectory(_directory);
         var partial = PartialPath(entry);
@@ -88,7 +106,15 @@ public sealed class SpeechModelStore
         {
             if (held < entry.Bytes)
             {
-                await Fetch(entry, partial, held, progress, cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    await Fetch(entry, partial, held, progress, cancellationToken).ConfigureAwait(false);
+                }
+                catch (SpeechModelException)
+                {
+                    File.Delete(partial);
+                    throw;
+                }
             }
 
             var digest = await Sha256Of(partial, cancellationToken).ConfigureAwait(false);
@@ -138,6 +164,11 @@ public sealed class SpeechModelStore
         int read;
         while ((read = await source.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
         {
+            if (total + read > entry.Bytes)
+            {
+                throw new SpeechModelException("The download was bigger than expected, so Yank threw it away. Try again.");
+            }
+
             await target.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
             total += read;
             if (total - reported >= ProgressStepBytes)
@@ -148,6 +179,10 @@ public sealed class SpeechModelStore
         }
 
         progress.Report(total);
+        if (total < entry.Bytes)
+        {
+            throw new HttpRequestException("The model server ended the download early.");
+        }
     }
 
     private static async Task<string> Sha256Of(string path, CancellationToken cancellationToken)

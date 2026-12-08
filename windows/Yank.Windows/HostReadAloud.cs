@@ -79,8 +79,12 @@ internal sealed partial class Host
         }
         finally
         {
-            _readCancel = null;
-            _readingId = "";
+            if (ReferenceEquals(_readCancel, cancel))
+            {
+                _readCancel = null;
+                _readingId = "";
+            }
+
             if (id.Length > 0)
             {
                 SetReadIndex(id, reached);

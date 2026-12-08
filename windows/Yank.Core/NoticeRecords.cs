@@ -32,10 +32,23 @@ public sealed record Notice(
     /// <summary>How long typed text stays valid. It is meant for the moment, not for later.</summary>
     public static readonly TimeSpan TypedTextLifetime = TimeSpan.FromMinutes(5);
 
+    /// <summary>How far a sender's clock may run ahead of this one before a notice from it is not believed.</summary>
+    public static readonly TimeSpan ClockSkew = TimeSpan.FromSeconds(30);
+
     private const string NoticeKey = "notice";
     private const string DeletedKey = "deletedAt";
 
     public bool IsExpired(long nowMillis) => Expires <= nowMillis;
+
+    /// <summary>
+    /// Whether typed text may be typed now: it was written within the last 5 minutes, not by a clock running ahead, and it never claimed to
+    /// last longer than 5 minutes. Another build could write a longer one, and it must not be typed whenever this computer next syncs.
+    /// </summary>
+    public bool IsFreshTypedText(long nowMillis)
+    {
+        var lifetime = (long)TypedTextLifetime.TotalMilliseconds;
+        return CreatedAt <= nowMillis + (long)ClockSkew.TotalMilliseconds && nowMillis - CreatedAt <= lifetime && Expires <= CreatedAt + lifetime;
+    }
 
     /// <summary>Whether the device with this id (32 hex digits) acts on the notice.</summary>
     public bool IsAddressedTo(string deviceIdHex) => To is null || string.Equals(To, deviceIdHex, StringComparison.Ordinal);

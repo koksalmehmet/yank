@@ -16,11 +16,19 @@ internal sealed partial class Host
     private const int MaxPreviewCharacters = 4000;
     private const string NewNoteTitle = "New note";
 
-    /// <summary>Files that start a program when opened. They are shown in File Explorer, never started from Yank.</summary>
-    private static readonly HashSet<string> CodeExtensions = new(StringComparer.OrdinalIgnoreCase)
+    /// <summary>The stream Windows reads to know a file came from outside this computer, so SmartScreen and Office Protected View check it.</summary>
+    private const string InternetZoneStream = ":Zone.Identifier";
+    private const string InternetZoneMark = "[ZoneTransfer]\r\nZoneId=3\r\n";
+
+    /// <summary>
+    /// The only kinds of file Yank opens: pictures, documents without macros, sound and video. Anything else, which includes every
+    /// type that can start a program or run a script when opened, is shown in File Explorer and never started from Yank.
+    /// </summary>
+    private static readonly HashSet<string> OpenableExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".exe", ".msi", ".bat", ".cmd", ".com", ".scr", ".ps1", ".psm1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".hta",
-        ".lnk", ".url", ".reg", ".cpl", ".jar", ".appx", ".msix", ".application", ".gadget", ".msc", ".pif",
+        ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".heic", ".tif", ".tiff",
+        ".pdf", ".txt", ".md", ".csv", ".docx", ".xlsx", ".pptx",
+        ".mp3", ".m4a", ".wav", ".flac", ".ogg", ".mp4", ".mov", ".mkv", ".webm",
     };
 
     private SavedLibrary? _savedItems;
@@ -249,9 +257,10 @@ internal sealed partial class Host
             if (!File.Exists(copy) || new FileInfo(copy).Length != content.Length)
             {
                 File.Copy(content.Path, copy, overwrite: true);
+                MarkAsFromInternet(copy);
             }
 
-            if (reveal || CodeExtensions.Contains(Path.GetExtension(name)))
+            if (reveal || !OpenableExtensions.Contains(Path.GetExtension(name)))
             {
                 Reveal(copy);
             }
@@ -264,6 +273,18 @@ internal sealed partial class Host
         {
             Log.Write("Saved file", ex);
             ShowHud(ex.Message, undo: false);
+        }
+    }
+
+    private static void MarkAsFromInternet(string path)
+    {
+        try
+        {
+            File.WriteAllText(path + InternetZoneStream, InternetZoneMark);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            Log.Write("Saved file", ex);
         }
     }
 

@@ -26,7 +26,7 @@ internal sealed partial class Host
     /// <summary>Whether the speech engine's library is installed next to Yank.</summary>
     public bool SpeechEngineFound => _engineFound ??= SpeechEngine.IsPresent();
 
-    private SpeechEngine Engine => _speechEngine ??= new SpeechEngine();
+    private SpeechEngine Engine => _speechEngine ??= new SpeechEngine(() => SpeechModels.DetectorPath());
 
     public IReadOnlyList<SpeechModelEntry> SpeechChoices => SpeechCatalogue.Current.Transcribers;
 
