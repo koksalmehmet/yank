@@ -54,7 +54,7 @@ fun DigestCardBanner(card: DigestCard, onOpen: () -> Unit, onDismiss: () -> Unit
             modifier = Modifier.weight(1f).padding(vertical = YankSpace.s3),
             verticalArrangement = Arrangement.spacedBy(YankSpace.s1),
         ) {
-            Text(text = "Your day", fontSize = YankType.meta, fontWeight = FontWeight.SemiBold, color = colors.text2)
+            Text(text = "This morning", fontSize = YankType.meta, fontWeight = FontWeight.SemiBold, color = colors.text2)
             for (line in lines) {
                 Text(text = line, fontSize = YankType.body, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
