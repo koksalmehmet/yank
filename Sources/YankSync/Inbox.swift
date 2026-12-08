@@ -27,10 +27,12 @@ public struct SyncInboxText: Sendable {
     public let kind: String
     public let receivedAt: Date
     public let attachments: [SyncInboxAttachment]
+    /// "page" or "note" when the sender asked for the item to be saved to the library instead of kept as a clip.
+    public let save: String?
 
     public init(id: Data, text: String, title: String? = nil, sender: String? = nil,
                 source: String, kind: String = "webhook", receivedAt: Date,
-                attachments: [SyncInboxAttachment] = []) {
+                attachments: [SyncInboxAttachment] = [], save: String? = nil) {
         self.id = id
         self.text = text
         self.title = title
@@ -39,6 +41,7 @@ public struct SyncInboxText: Sendable {
         self.kind = kind
         self.receivedAt = receivedAt
         self.attachments = attachments
+        self.save = save
     }
 }
 
@@ -47,12 +50,16 @@ public struct SyncInboxClip: Sendable {
     public let item: Data
     public let textFile: Data?
     public let imageFile: Data?
+    /// Where the record lives: a clip by default, or a saved page or note.
+    public let collection: RecordCollection
 
-    public init(id: Data? = nil, item: Data, textFile: Data?, imageFile: Data? = nil) {
+    public init(id: Data? = nil, item: Data, textFile: Data?, imageFile: Data? = nil,
+                collection: RecordCollection = .clips) {
         self.id = id
         self.item = item
         self.textFile = textFile
         self.imageFile = imageFile
+        self.collection = collection
     }
 }
 
@@ -75,6 +82,7 @@ struct InboxPlaintext: Sendable {
     let kind: String
     let receivedAt: Date
     let attachments: [SyncInboxAttachment]
+    let save: String?
 }
 
 struct InboxKeyRecord: Equatable, Sendable {
@@ -280,11 +288,13 @@ extension YankSync {
               effectiveKind == "webhook" || effectiveKind == "agent" || isEmail,
               (body.title?.utf8.count ?? 0) <= inboxTitleLimit,
               (body.sender?.utf8.count ?? 0) <= inboxSenderLimit,
-              body.receivedAt >= 0, body.receivedAt <= Int64.max / 1000
+              body.receivedAt >= 0, body.receivedAt <= Int64.max / 1000,
+              body.save == nil || (effectiveKind == "webhook" && (body.save == "page" || body.save == "note"))
         else { throw .invalidPayload }
         var attachments: [SyncInboxAttachment] = []
         if let rawAttachments = body.attachments {
-            guard isEmail, rawAttachments.count <= inboxAttachmentLimit else { throw .invalidPayload }
+            let allowed = isEmail ? inboxAttachmentLimit : (body.save == "page" ? 1 : 0)
+            guard rawAttachments.count <= allowed else { throw .invalidPayload }
             for entry in rawAttachments {
                 guard !entry.name.isEmpty, !entry.mime.isEmpty,
                       let data = Wire.readBase64URL(entry.data), !data.isEmpty
@@ -306,7 +316,8 @@ extension YankSync {
             source: effectiveSource,
             kind: effectiveKind,
             receivedAt: Date(timeIntervalSince1970: Double(body.receivedAt)),
-            attachments: attachments
+            attachments: attachments,
+            save: body.save
         )
     }
 
@@ -388,4 +399,5 @@ private struct InboxBody: Decodable {
     let kind: String?
     let receivedAt: Int64
     let attachments: [InboxAttachmentBody]?
+    let save: String?
 }

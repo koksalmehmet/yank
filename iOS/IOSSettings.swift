@@ -104,8 +104,14 @@ final class IOSSettings {
     var captureSetupCompleted: Bool {
         didSet { defaults?.set(captureSetupCompleted, forKey: Self.captureSetupCompletedKey) }
     }
+    /// The settings that sync as fields of their own: dictation vocabulary and word swaps, speech model and
+    /// language, per-app styles and the daily digest time.
+    private(set) var syncedFields: SyncedSettingFields {
+        didSet { persistSyncedFields() }
+    }
     let storageUnavailable: Bool
 
+    private static let syncedFieldsKey = "iosSyncedSettingFields"
     private static let confirmedCaptureMethodsKey = "iosConfirmedCaptureMethods"
     private static let captureSetupCompletedKey = "iosCaptureSetupCompleted"
     static let foregroundCaptureModeKey = "iosForegroundCaptureMode"
@@ -128,6 +134,7 @@ final class IOSSettings {
         let foregroundCaptureMode: IOSForegroundCaptureMode
         let confirmedCaptureMethods: Set<IOSCaptureMethod>
         let captureSetupCompleted: Bool
+        let syncedFields: SyncedSettingFields
 
         init(defaults: UserDefaults?, defaultsMayBeUnreadable: Bool = false) {
             themeID = defaults?.string(forKey: SettingsKeys.themeID) ?? SettingsDefaults.themeID
@@ -161,6 +168,7 @@ final class IOSSettings {
             )
             captureSetupCompleted =
                 defaults?.object(forKey: IOSSettings.captureSetupCompletedKey) as? Bool ?? false
+            syncedFields = IOSSettings.storedSyncedFields(in: defaults)
         }
     }
 
@@ -182,6 +190,7 @@ final class IOSSettings {
         self.foregroundCaptureMode = stored.foregroundCaptureMode
         self.confirmedCaptureMethods = stored.confirmedCaptureMethods
         self.captureSetupCompleted = stored.captureSetupCompleted
+        self.syncedFields = stored.syncedFields
         if !defaultsMayBeUnreadable {
             seedDefaults()
         }
@@ -201,6 +210,7 @@ final class IOSSettings {
         foregroundCaptureMode = stored.foregroundCaptureMode
         confirmedCaptureMethods = stored.confirmedCaptureMethods
         captureSetupCompleted = stored.captureSetupCompleted
+        syncedFields = stored.syncedFields
         seedDefaults()
     }
 
@@ -258,6 +268,42 @@ final class IOSSettings {
         if defaults.object(forKey: Self.captureSetupCompletedKey) == nil {
             defaults.set(captureSetupCompleted, forKey: Self.captureSetupCompletedKey)
         }
+    }
+
+    private static func storedSyncedFields(in defaults: UserDefaults?) -> SyncedSettingFields {
+        guard let data = defaults?.data(forKey: syncedFieldsKey) else { return SyncedSettingFields() }
+        do {
+            return SyncedSettingFields(try JSONDecoder().decode([String: LauncherField<ItemJSON>].self, from: data))
+        } catch {
+            clipStoreLog.error("Could not read the synced setting fields; starting without them.")
+            return SyncedSettingFields()
+        }
+    }
+
+    private func persistSyncedFields() {
+        guard let defaults else { return }
+        do {
+            defaults.set(try JSONEncoder().encode(syncedFields.fields), forKey: Self.syncedFieldsKey)
+        } catch {
+            clipStoreLog.error("Could not save the synced setting fields.")
+        }
+    }
+
+    /// A local choice of one of the synced fields, stamped now and published to the other devices.
+    func chooseFields(
+        _ change: (inout SyncedSettingFields, Date) throws(SyncedSettingFieldsError) -> Void
+    ) throws(SyncedSettingFieldsError) {
+        var next = syncedFields
+        try change(&next, Date())
+        guard next != syncedFields else { return }
+        syncedFields = next
+        NotificationCenter.default.post(name: .yankSyncedSettingsChanged, object: nil)
+    }
+
+    /// The fields another device settled on. Stays silent on `.yankSyncedSettingsChanged` so they are not
+    /// echoed back where they came from.
+    func adoptSyncedFields(_ fields: SyncedSettingFields) {
+        syncedFields = fields
     }
 
     func setHistoryLimit(_ value: HistoryLimit) {

@@ -204,6 +204,8 @@ public sealed class UsageRecord
     public long LastUsed { get; set; }
 }
 
+public sealed record JsonRecordRow(string Id, string Json, bool Dirty);
+
 public sealed record SyncAccountState(ulong Bookmark, bool NeedsInventory, long LastInventory, bool InboxReady, bool DeviceRegistered, bool MarkerReady, bool InboxXWingSettled = false);
 
 public sealed record SyncRecordState(ulong RemotePosition, string EnvelopeDigest, string FilesJson, string PendingJson, string RejectedDigest);
@@ -218,9 +220,17 @@ public sealed class YankDatabase : IDisposable
     private readonly SqliteConnection _connection;
     private readonly object _gate = new();
 
+    /// <summary>Where the content of saved items is kept, next to the database.</summary>
+    public string SavedFilesDirectory { get; }
+
+    /// <summary>Where speech models and recordings are kept, next to the database.</summary>
+    public string SpeechDirectory { get; }
+
     public YankDatabase(string path)
     {
         var directory = Path.GetDirectoryName(path);
+        SavedFilesDirectory = Path.Combine(string.IsNullOrEmpty(directory) ? "." : directory, "saved");
+        SpeechDirectory = Path.Combine(string.IsNullOrEmpty(directory) ? "." : directory, "speech");
         if (!string.IsNullOrEmpty(directory))
         {
             Directory.CreateDirectory(directory);
@@ -802,6 +812,14 @@ public sealed class YankDatabase : IDisposable
         }
     }
 
+    public void AddFileRemoval(string scope, string fileId)
+    {
+        lock (_gate)
+        {
+            AddFileRemovalUnlocked(scope, fileId);
+        }
+    }
+
     public void RemoveFileRemoval(string scope, string fileId)
     {
         lock (_gate)
@@ -916,6 +934,74 @@ public sealed class YankDatabase : IDisposable
             }
 
             return rows;
+        }
+    }
+
+    /// <summary>Stores the item of a record in a collection that keeps its items as JSON, such as notices.</summary>
+    public void SaveJsonRecord(string scope, string collection, string id, string json, bool dirty)
+    {
+        lock (_gate)
+        {
+            using var command = _connection.CreateCommand();
+            command.CommandText = """
+                INSERT INTO sync_json_records (scope, collection, id, json, dirty) VALUES ($scope, $collection, $id, $json, $dirty)
+                ON CONFLICT(scope, collection, id) DO UPDATE SET json=$json, dirty=$dirty
+                """;
+            command.Parameters.AddWithValue("$scope", scope);
+            command.Parameters.AddWithValue("$collection", collection);
+            command.Parameters.AddWithValue("$id", id);
+            command.Parameters.AddWithValue("$json", json);
+            command.Parameters.AddWithValue("$dirty", dirty ? 1 : 0);
+            command.ExecuteNonQuery();
+        }
+    }
+
+    public JsonRecordRow? FindJsonRecord(string scope, string collection, string id)
+    {
+        lock (_gate)
+        {
+            using var command = _connection.CreateCommand();
+            command.CommandText = "SELECT id, json, dirty FROM sync_json_records WHERE scope=$scope AND collection=$collection AND id=$id";
+            command.Parameters.AddWithValue("$scope", scope);
+            command.Parameters.AddWithValue("$collection", collection);
+            command.Parameters.AddWithValue("$id", id);
+            using var reader = command.ExecuteReader();
+            return reader.Read() ? new JsonRecordRow(reader.GetString(0), reader.GetString(1), reader.GetInt32(2) != 0) : null;
+        }
+    }
+
+    public IReadOnlyList<JsonRecordRow> ListJsonRecords(string scope, string collection, bool dirtyOnly = false)
+    {
+        lock (_gate)
+        {
+            using var command = _connection.CreateCommand();
+            command.CommandText = "SELECT id, json, dirty FROM sync_json_records WHERE scope=$scope AND collection=$collection"
+                + (dirtyOnly ? " AND dirty=1" : "") + " ORDER BY id";
+            command.Parameters.AddWithValue("$scope", scope);
+            command.Parameters.AddWithValue("$collection", collection);
+            using var reader = command.ExecuteReader();
+            var rows = new List<JsonRecordRow>();
+            while (reader.Read())
+            {
+                rows.Add(new JsonRecordRow(reader.GetString(0), reader.GetString(1), reader.GetInt32(2) != 0));
+            }
+
+            return rows;
+        }
+    }
+
+    /// <summary>Marks a record as uploaded, unless it changed since the copy that went up.</summary>
+    public void MarkJsonRecordClean(string scope, string collection, string id, string uploadedJson)
+    {
+        lock (_gate)
+        {
+            using var command = _connection.CreateCommand();
+            command.CommandText = "UPDATE sync_json_records SET dirty=0 WHERE scope=$scope AND collection=$collection AND id=$id AND json=$json";
+            command.Parameters.AddWithValue("$scope", scope);
+            command.Parameters.AddWithValue("$collection", collection);
+            command.Parameters.AddWithValue("$id", id);
+            command.Parameters.AddWithValue("$json", uploadedJson);
+            command.ExecuteNonQuery();
         }
     }
 
@@ -1171,6 +1257,14 @@ public sealed class YankDatabase : IDisposable
               device_id TEXT NOT NULL,
               record_json TEXT NOT NULL,
               PRIMARY KEY (scope, device_id)
+            );
+            CREATE TABLE IF NOT EXISTS sync_json_records (
+              scope TEXT NOT NULL,
+              collection TEXT NOT NULL,
+              id TEXT NOT NULL,
+              json TEXT NOT NULL,
+              dirty INTEGER NOT NULL DEFAULT 0,
+              PRIMARY KEY (scope, collection, id)
             );
             CREATE TABLE IF NOT EXISTS settings (
               key TEXT PRIMARY KEY,

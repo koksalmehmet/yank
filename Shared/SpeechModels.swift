@@ -1,0 +1,404 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
+import CryptoKit
+import Foundation
+import TranscribeCpp
+
+/// A speech model file kept on this device. The id is what the `speechModel` setting names.
+struct SpeechModel: Identifiable, Equatable, Sendable {
+    let id: String
+    let fileName: String
+    let bytes: Int64
+    /// Whether it turns speech into text.
+    let transcribes: Bool
+    /// Whether it tells speakers apart.
+    let separatesSpeakers: Bool
+}
+
+enum SpeechModelError: Error, Equatable {
+    case storageUnavailable
+    case catalogueUnavailable
+    case notAModel
+    case copyFailed
+    case downloadFailed
+    case checksumMismatch
+    case notEnoughSpace
+    case cancelled
+
+    var message: String {
+        switch self {
+        case .storageUnavailable: "Yank has no place to keep speech models."
+        case .catalogueUnavailable: "Yank couldn’t read its list of speech models."
+        case .notAModel: "That file isn’t a speech model Yank can use."
+        case .copyFailed: "Yank couldn’t save the model."
+        case .downloadFailed: "The download didn’t finish. Check your connection and try again."
+        case .checksumMismatch: "The download was damaged, so Yank threw it away. Try again."
+        case .notEnoughSpace: "There isn’t enough room for this model."
+        case .cancelled: "The download stopped."
+        }
+    }
+}
+
+/// Which languages a model understands: all of them, or a list of codes.
+enum SpeechLanguages: Decodable, Equatable, Sendable {
+    case multilingual
+    case only([String])
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        do {
+            self = .only(try container.decode([String].self))
+        } catch DecodingError.typeMismatch {
+            guard try container.decode(String.self) == "multilingual" else {
+                throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unknown languages value.")
+            }
+            self = .multilingual
+        }
+    }
+}
+
+/// One model in `docs/speech-models.json`, with the exact file to download and what it must hash to.
+struct SpeechCatalogueEntry: Identifiable, Decodable, Equatable, Sendable {
+    let id: String
+    let name: String
+    let family: String
+    let repository: String
+    let revision: String
+    let file: String
+    let bytes: Int64
+    let sha256: String
+    let languages: SpeechLanguages
+    let streams: Bool
+    let phone: Bool
+    let desktop: Bool
+    /// The local file name, when the downloaded name would clash with another model's.
+    let storedAs: String?
+    /// "diarize" for a model that tells speakers apart. Absent for one that writes speech down.
+    let role: String?
+
+    var fileName: String { storedAs ?? file }
+    var separatesSpeakers: Bool { role == "diarize" }
+
+    /// transcribe.cpp opens GGUF files only, so anything else in the list is not offered.
+    var isUsable: Bool { file.hasSuffix(".gguf") }
+
+    var downloadURL: URL? {
+        URL(string: "https://huggingface.co/\(repository)/resolve/\(revision)/\(file)")
+    }
+}
+
+struct SpeechCatalogue: Decodable, Sendable {
+    struct Defaults: Decodable, Sendable {
+        let desktop: String
+        let phone: String
+        /// The model that tells speakers apart, for meetings.
+        let diarize: String?
+    }
+
+    static let resourceName = "speech-models"
+
+    let models: [SpeechCatalogueEntry]
+    let defaults: Defaults
+
+    /// The list the app was built with.
+    static func bundled(in bundle: Bundle = .main) throws(SpeechModelError) -> SpeechCatalogue {
+        guard let url = bundle.url(forResource: resourceName, withExtension: "json") else {
+            throw .catalogueUnavailable
+        }
+        do {
+            return try JSONDecoder().decode(SpeechCatalogue.self, from: Data(contentsOf: url))
+        } catch {
+            speechLog.error("Could not read the speech model list.")
+            throw .catalogueUnavailable
+        }
+    }
+
+    func entry(_ id: String) -> SpeechCatalogueEntry? {
+        models.first { $0.id == id }
+    }
+
+    func entry(forFileName name: String) -> SpeechCatalogueEntry? {
+        models.first { $0.fileName == name }
+    }
+
+    var phoneModels: [SpeechCatalogueEntry] { models.filter { $0.phone && $0.isUsable } }
+    var desktopModels: [SpeechCatalogueEntry] { models.filter { $0.desktop && $0.isUsable } }
+}
+
+/// The speech models on this device, in a folder the backup leaves out. A model comes from the list in
+/// `SpeechCatalogue` (downloaded and checked against its SHA-256) or from a file the person chose.
+struct SpeechModelStore: Sendable {
+    private static let fileExtensions: Set<String> = ["gguf"]
+    private static let maxIDLength = 64
+    private static let allowedIDCharacters = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789._-")
+    private static let partialSuffix = ".part"
+
+    let directory: URL
+    let catalogue: SpeechCatalogue?
+
+    init(directory: URL, catalogue: SpeechCatalogue?) {
+        self.directory = directory
+        self.catalogue = catalogue
+    }
+
+    func installed() -> [SpeechModel] {
+        let names: [String]
+        do {
+            names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        } catch {
+            return []
+        }
+        return names.filter { Self.fileExtensions.contains(($0 as NSString).pathExtension) }.sorted().compactMap { name in
+            let url = directory.appendingPathComponent(name)
+            do {
+                let model = try Model(path: url.path, options: ModelOptions(metadataOnly: true))
+                let bytes = try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64 ?? 0
+                return SpeechModel(id: id(forFileName: name), fileName: name, bytes: bytes,
+                                   transcribes: model.roles.contains(.asr),
+                                   separatesSpeakers: model.roles.contains(.diarize))
+            } catch {
+                speechLog.error("Could not read the header of a speech model file.")
+                return nil
+            }
+        }
+    }
+
+    func url(for id: String) -> URL? {
+        let names: [String]
+        do {
+            names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        } catch {
+            return nil
+        }
+        return names.first { self.id(forFileName: $0) == id }.map { directory.appendingPathComponent($0) }
+    }
+
+    /// Downloads a model from the list. `progress` gets the bytes received so far, on a background queue.
+    /// The file is kept only when its size and SHA-256 are the ones the list names.
+    func download(_ entry: SpeechCatalogueEntry,
+                  progress: @escaping @Sendable (Int64) -> Void) async throws(SpeechModelError) -> SpeechModel {
+        guard let source = entry.downloadURL else { throw .downloadFailed }
+        try prepareDirectory()
+        guard hasRoom(for: entry.bytes) else { throw .notEnoughSpace }
+        let partial = directory.appendingPathComponent(entry.fileName + Self.partialSuffix)
+        let digest: String
+        do {
+            digest = try await SpeechDownload(destination: partial, expectedBytes: entry.bytes, onProgress: progress)
+                .run(source)
+        } catch {
+            removeFile(at: partial)
+            throw error as? SpeechModelError ?? .downloadFailed
+        }
+        guard digest == entry.sha256.lowercased() else {
+            speechLog.error("A downloaded speech model did not match its checksum.")
+            removeFile(at: partial)
+            throw .checksumMismatch
+        }
+        let target = directory.appendingPathComponent(entry.fileName)
+        do {
+            removeFile(at: target)
+            try FileManager.default.moveItem(at: partial, to: target)
+        } catch {
+            speechLog.error("Could not keep a downloaded speech model.")
+            removeFile(at: partial)
+            throw .copyFailed
+        }
+        return try confirmed(fileName: entry.fileName)
+    }
+
+    /// Copies a model the person chose from Files into place and returns it.
+    func add(from source: URL) throws(SpeechModelError) -> SpeechModel {
+        let name = source.lastPathComponent
+        guard Self.fileExtensions.contains((name as NSString).pathExtension), !id(forFileName: name).isEmpty else {
+            throw .notAModel
+        }
+        let accessed = source.startAccessingSecurityScopedResource()
+        defer { if accessed { source.stopAccessingSecurityScopedResource() } }
+        try prepareDirectory()
+        let target = directory.appendingPathComponent(name)
+        do {
+            removeFile(at: target)
+            try FileManager.default.copyItem(at: source, to: target)
+        } catch {
+            speechLog.error("Could not copy a speech model.")
+            throw .copyFailed
+        }
+        return try confirmed(fileName: name)
+    }
+
+    func remove(_ model: SpeechModel) {
+        removeFile(at: directory.appendingPathComponent(model.fileName))
+    }
+
+    /// The model's catalogue id when the file is one from the list, otherwise its file name without the
+    /// extension, lowercased, with anything outside the allowed characters turned into a dash, which keeps it
+    /// within what the `speechModel` setting accepts.
+    func id(forFileName name: String) -> String {
+        if let entry = catalogue?.entry(forFileName: name) { return entry.id }
+        let stem = (name as NSString).deletingPathExtension.lowercased()
+        let mapped = String(stem.unicodeScalars.map { Self.allowedIDCharacters.contains($0) ? Character($0) : "-" })
+        return String(mapped.prefix(Self.maxIDLength))
+    }
+
+    private func confirmed(fileName: String) throws(SpeechModelError) -> SpeechModel {
+        guard let model = installed().first(where: { $0.fileName == fileName }),
+              model.transcribes || model.separatesSpeakers else {
+            removeFile(at: directory.appendingPathComponent(fileName))
+            throw .notAModel
+        }
+        return model
+    }
+
+    private func prepareDirectory() throws(SpeechModelError) {
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+            var excluded = directory
+            var attributes = URLResourceValues()
+            attributes.isExcludedFromBackup = true
+            try excluded.setResourceValues(attributes)
+        } catch {
+            speechLog.error("Could not prepare the speech model folder.")
+            throw .storageUnavailable
+        }
+    }
+
+    private func hasRoom(for bytes: Int64) -> Bool {
+        do {
+            let values = try directory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+            guard let free = values.volumeAvailableCapacityForImportantUsage else { return true }
+            return free > bytes
+        } catch {
+            speechLog.error("Could not check the free space for a speech model.")
+            return true
+        }
+    }
+
+    private func removeFile(at url: URL) {
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch {
+            speechLog.error("Could not remove a speech model file.")
+        }
+    }
+}
+
+/// One download from start to finish: it writes to a partial file as the bytes arrive and hashes them on the
+/// way, so the checksum costs no second pass over a file of hundreds of megabytes.
+private final class SpeechDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private static let progressStep: Int64 = 1_048_576
+
+    private let destination: URL
+    private let expectedBytes: Int64
+    private let onProgress: @Sendable (Int64) -> Void
+    private let lock = NSLock()
+    private var session: URLSession?
+    private var continuation: CheckedContinuation<String, any Error>?
+    private var handle: FileHandle?
+    private var hasher = SHA256()
+    private var received: Int64 = 0
+    private var reported: Int64 = 0
+    private var failure: SpeechModelError?
+
+    init(destination: URL, expectedBytes: Int64, onProgress: @escaping @Sendable (Int64) -> Void) {
+        self.destination = destination
+        self.expectedBytes = expectedBytes
+        self.onProgress = onProgress
+    }
+
+    /// The lowercase hex SHA-256 of what was downloaded.
+    func run(_ url: URL) async throws -> String {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, any Error>) in
+                let queue = OperationQueue()
+                queue.maxConcurrentOperationCount = 1
+                let session = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: queue)
+                lock.lock()
+                self.continuation = continuation
+                self.session = session
+                lock.unlock()
+                session.dataTask(with: url).resume()
+                if Task.isCancelled { cancel() }
+            }
+        } onCancel: {
+            cancel()
+        }
+    }
+
+    private func cancel() {
+        lock.lock()
+        let session = session
+        lock.unlock()
+        session?.invalidateAndCancel()
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+            failure = .downloadFailed
+            completionHandler(.cancel)
+            return
+        }
+        do {
+            if FileManager.default.fileExists(atPath: destination.path) {
+                try FileManager.default.removeItem(at: destination)
+            }
+            guard FileManager.default.createFile(atPath: destination.path, contents: nil) else {
+                throw SpeechModelError.copyFailed
+            }
+            handle = try FileHandle(forWritingTo: destination)
+            completionHandler(.allow)
+        } catch {
+            speechLog.error("Could not start writing a speech model download.")
+            failure = .copyFailed
+            completionHandler(.cancel)
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        do {
+            try handle?.write(contentsOf: data)
+        } catch {
+            speechLog.error("Could not write a speech model download.")
+            failure = .copyFailed
+            dataTask.cancel()
+            return
+        }
+        hasher.update(data: data)
+        received += Int64(data.count)
+        if received - reported >= Self.progressStep || received == expectedBytes {
+            reported = received
+            onProgress(received)
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
+        do {
+            try handle?.close()
+        } catch {
+            speechLog.error("Could not close a speech model download.")
+            failure = failure ?? .copyFailed
+        }
+        handle = nil
+        lock.lock()
+        let continuation = continuation
+        self.continuation = nil
+        lock.unlock()
+        session.finishTasksAndInvalidate()
+        if let failure {
+            continuation?.resume(throwing: failure)
+        } else if let error {
+            let cancelled = (error as? URLError)?.code == .cancelled
+            if !cancelled { speechLog.error("A speech model download failed.") }
+            continuation?.resume(throwing: cancelled ? SpeechModelError.cancelled : SpeechModelError.downloadFailed)
+        } else if received != expectedBytes {
+            speechLog.error("A speech model download had the wrong size.")
+            continuation?.resume(throwing: SpeechModelError.downloadFailed)
+        } else {
+            let digest = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+            continuation?.resume(returning: digest)
+        }
+    }
+}

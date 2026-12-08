@@ -8,6 +8,7 @@ import { ServerConfigService } from './services/server-config.service';
 import { DevicesComponent } from './pages/devices.component';
 import { HistoryComponent } from './pages/history.component';
 import { SavedComponent } from './pages/saved.component';
+import { SettingsComponent } from './pages/settings.component';
 import { ShareComponent } from './pages/share.component';
 import { SignInComponent } from './pages/signin.component';
 
@@ -26,6 +27,9 @@ function pageNameForRoute(route: string | null): string | null {
   }
   if (route === '/saved') {
     return 'Saved';
+  }
+  if (route === '/settings') {
+    return 'Settings';
   }
   return null;
 }
@@ -73,6 +77,7 @@ export const appRoutes: Routes = [
   { path: 'history', component: HistoryComponent, canActivate: [requireSignedIn], title: 'Recent · Yank' },
   { path: 'saved', component: SavedComponent, canActivate: [requireSignedIn], title: 'Saved · Yank' },
   { path: 'libraries', pathMatch: 'full', redirectTo: 'saved' },
+  { path: 'settings', component: SettingsComponent, canActivate: [requireSignedIn], title: 'Settings · Yank' },
   { path: 'devices', component: DevicesComponent, canActivate: [requireSignedIn], title: 'Devices · Yank' },
   { path: 's', children: [{ path: '**', component: ShareComponent, title: 'Shared clip · Yank' }] },
   { path: 's-legacy', children: [{ path: '**', component: ShareComponent, title: 'Shared clip · Yank' }] },

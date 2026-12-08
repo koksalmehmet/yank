@@ -18,6 +18,7 @@ import {
 } from '@angular/core';
 import { Router } from '@angular/router';
 import { ModalDialogDirective } from '../components/modal-dialog.directive';
+import { DigestCardComponent } from '../components/digest-card.component';
 import { IconComponent, IconName } from '../components/icon.component';
 import { TabsComponent } from '../components/tabs.component';
 import { TopbarComponent } from '../components/topbar.component';
@@ -32,6 +33,7 @@ import { AuthService } from '../services/auth.service';
 import { ClipStoreService, LoadedImageFile, SavedFormError } from '../services/clip-store.service';
 import { ClipboardService } from '../services/clipboard.service';
 import { ApiError } from '../services/sync-api.service';
+import { writeFailureMessage } from '../services/sync-http';
 
 const inboxIdPrefixChars = 8;
 const SHARE_TOAST_MS = 4000;
@@ -68,7 +70,7 @@ interface SavedClipNotice {
 @Component({
   selector: 'yank-history',
   standalone: true,
-  imports: [IconComponent, ModalDialogDirective, TabsComponent, TopbarComponent],
+  imports: [DigestCardComponent, IconComponent, ModalDialogDirective, TabsComponent, TopbarComponent],
   encapsulation: ViewEncapsulation.None,
   template: `
     <div class="app-screen">
@@ -105,6 +107,7 @@ interface SavedClipNotice {
       <h1 class="sr-only">Recent</h1>
       <div class="split" [class.mobile-preview-open]="mobilePreviewOpen()">
         <aside class="list-pane" aria-label="Clips">
+          <yank-digest-card />
           @if (store.syncStatus() === 'error' && (store.liveClips().length > 0 || store.initialSyncDone())) {
             <div class="sync-banner" role="status">
               <span class="sync-banner-text">{{ reconnectingLabel() }}</span>
@@ -1048,7 +1051,7 @@ export class HistoryComponent implements OnInit, OnDestroy {
         this.saveClipError.set(err.message);
       } else {
         console.warn('Could not save the clip.', err);
-        this.saveClipError.set('Could not save this clip. Try again.');
+        this.saveClipError.set(writeFailureMessage(err, 'Could not save this clip. Try again.'));
       }
     } finally {
       this.saveClipBusy.set(false);
@@ -1175,7 +1178,7 @@ export class HistoryComponent implements OnInit, OnDestroy {
       this.newClipText.set('');
       this.showSavedClipNotice({ id: created.id, hiddenBySearch: !visibleInSearch });
     } catch (err) {
-      this.newClipError.set(err instanceof Error ? err.message : 'Unable to save clip.');
+      this.newClipError.set(writeFailureMessage(err, err instanceof Error ? err.message : 'Unable to save clip.'));
     } finally {
       this.newClipBusy.set(false);
     }

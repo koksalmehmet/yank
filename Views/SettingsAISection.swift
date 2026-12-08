@@ -32,15 +32,8 @@ struct SettingsAISection: View {
             if showsService {
                 YankSettingsToggle(.aiHideSecrets, isOn: $settings.hideSecrets)
                 serviceFields
-                YankSettingsRow(.aiRemoveKeys) {
-                    Button("Remove…", role: .destructive) { confirmKeyRemoval = true }
-                        .accessibilityLabel("Remove saved API keys")
-                        .alert("Remove Saved API Keys?", isPresented: $confirmKeyRemoval) {
-                            Button("Cancel", role: .cancel) {}
-                            Button("Remove Keys", role: .destructive, action: removeSavedKeys)
-                        } message: {
-                            Text("This removes saved Launcher AI keys for all service addresses on this Mac.")
-                        }
+                if settings.serviceKind == .endpoint {
+                    removeKeysRow
                 }
             }
             if let keyRemovalMessage {
@@ -52,12 +45,65 @@ struct SettingsAISection: View {
         }
     }
 
+    private var removeKeysRow: some View {
+        YankSettingsRow(.aiRemoveKeys) {
+            Button("Remove…", role: .destructive) { confirmKeyRemoval = true }
+                .accessibilityLabel("Remove saved API keys")
+                .alert("Remove Saved API Keys?", isPresented: $confirmKeyRemoval) {
+                    Button("Cancel", role: .cancel) {}
+                    Button("Remove Keys", role: .destructive, action: removeSavedKeys)
+                } message: {
+                    Text("This removes saved Launcher AI keys for all service addresses on this Mac.")
+                }
+        }
+    }
+
     private var showsService: Bool {
         settings.provider == .ownService ||
             [LauncherSetting.aiAddress, .aiModel, .aiKey].contains { $0.rawValue == setting }
     }
 
+    @ViewBuilder
     private var serviceFields: some View {
+        YankSettingsRow(.aiServiceKind) {
+            Picker("Talks to", selection: $settings.serviceKind) {
+                ForEach(LauncherAISettings.ServiceKind.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            .labelsHidden()
+            .fixedSize()
+        }
+        if settings.serviceKind == .agent {
+            agentFields
+        } else {
+            endpointFields
+        }
+    }
+
+    private var agentFields: some View {
+        let found = AgentCLI.allCases.filter { settings.agentLocation?.executables[$0] != nil }
+        return Group {
+            if found.isEmpty {
+                note("No Claude Code or Codex was found on this Mac.")
+            } else {
+                YankSettingsRow(.aiAgent) {
+                    Picker("Agent", selection: $settings.agent) {
+                        ForEach(found, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                }
+            }
+            YankSettingsRow(.aiFindAgents) {
+                Button("Find") { Task { await settings.findAgents() } }
+            }
+            if settings.provider == .ownService {
+                note("When you ask the agent, its text goes to the service that agent uses. Yank keeps no key for it.")
+            }
+        }
+        .task { if settings.agentLocation == nil { await settings.findAgents() } }
+    }
+
+    private var endpointFields: some View {
         let endpoint = settings.endpoint
         return Group {
             YankSettingsRow(.aiAddress) {

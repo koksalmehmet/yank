@@ -26,6 +26,7 @@ final class ClipboardWatcher {
     private var eligibleText: (generation: Int, text: String)?
     @ObservationIgnored private let captureQueue = SerialCaptureQueue<PreparedClipboardChange>()
     private var changeSuppression = PasteboardChangeSuppression()
+    @ObservationIgnored private var autoClearTask: Task<Void, Never>?
 
     /// Apps that were in front since the previous poll. The excluded-app check reads this window
     /// instead of only the app in front when the poll notices a change, so switching away from an
@@ -173,6 +174,7 @@ final class ClipboardWatcher {
         guard currentChangeCount != lastChangeCount else { return }
         lastChangeCount = currentChangeCount
         eligibleText = nil
+        scheduleAutoClear(for: currentChangeCount)
 
         // App-owned writes tag the exact generation they create, so suppression can't swallow a
         // newer user copy the watcher missed polling for.
@@ -253,32 +255,11 @@ final class ClipboardWatcher {
 }
 
 extension ClipboardWatcher {
-    /// The dropped files that can become clips: file URLs with a path short enough to keep. None when the drop
+    /// The dropped files that can become file clips: file URLs with a path short enough to keep. None when the drop
     /// holds too many.
     nonisolated static func droppableFiles(_ urls: [URL]) -> [URL] {
         guard urls.count <= CapturePolicy.maxFileListEntries else { return [] }
         return urls.filter { $0.isFileURL && $0.standardizedFileURL.path.utf8.count <= CapturePolicy.maxFilePathLength }
-    }
-
-    /// Saves one clip per file dropped on the menu bar icon: an image file becomes an image clip, any other
-    /// file a text clip of its path. Returns whether anything was saved.
-    func captureDroppedFiles(_ urls: [URL]) async -> Bool {
-        guard !isPaused else { return false }
-        var savedAny = false
-        for url in Self.droppableFiles(urls) {
-            let path = url.standardizedFileURL.path
-            let saved: Bool
-            if Self.isImageFile(path),
-               let capture = await Task.detached(priority: .userInitiated, operation: { Self.imageFileCapture(path) }).value {
-                saved = await store.addCaptured(
-                    ClipboardItem(type: .image), primaryBlob: .image(capture.pngData), richArchive: nil
-                )
-            } else {
-                saved = store.add(ClipboardItem.text(path))
-            }
-            savedAny = savedAny || saved
-        }
-        return savedAny
     }
 }
 
@@ -469,6 +450,9 @@ private extension ClipboardWatcher {
                 observedAt: observedAt,
                 resetRevision: resetRevision
             )
+            if saved, archive == nil, case .inline(let content) = plan.storage {
+                replaceWithCleanLink(content, receipt: change.receipt)
+            }
 
         case .image(let pngData, let fingerprint, let archive, let sourceApp, let observedAt):
             guard !isRepeat(
@@ -540,6 +524,33 @@ private extension ClipboardWatcher {
             resetRevision: resetRevision,
             usesWindow: usesWindow
         )
+    }
+
+    /// Clears the system clipboard once the chosen time has passed, unless something else was copied since.
+    private func scheduleAutoClear(for generation: Int) {
+        autoClearTask?.cancel()
+        autoClearTask = nil
+        let seconds = captureSettings.autoClearSeconds
+        guard seconds > 0 else { return }
+        autoClearTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+            self?.clearClipboard(ifStill: generation)
+        }
+    }
+
+    private func clearClipboard(ifStill generation: Int) {
+        let board = pasteboard
+        guard board.changeCount == generation else { return }
+        board.clearContents()
+        changeSuppression.register(board.changeCount)
+    }
+
+    /// Puts the link without tracking on the clipboard. The clip in history keeps the address as it was copied.
+    private func replaceWithCleanLink(_ text: String, receipt: PasteboardWriteReceipt) {
+        guard captureSettings.cleanLinks, let clean = LinkCleaner.cleaned(text),
+              receipt.isCurrent(on: pasteboard) else { return }
+        guard let written = PasteController.copyTextToClipboard(clean, pasteboard: pasteboard) else { return }
+        scheduleAutoClear(for: written.generation)
     }
 
     /// A capture that was not saved leaves nothing to suppress, so a retry is never dropped.

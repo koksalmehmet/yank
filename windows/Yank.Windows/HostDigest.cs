@@ -1,0 +1,96 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
+using System.Globalization;
+using Microsoft.UI.Xaml;
+
+namespace Yank.Windows;
+
+/// <summary>
+/// The morning digest: at the time the person picked, a card built on this computer from what has synced. Each device builds its own,
+/// so nothing about it leaves the computer.
+/// </summary>
+internal sealed partial class Host
+{
+    private const string KeyDigestShownDay = "digestShownDay";
+    private const int DigestCheckSeconds = 60;
+    private const int DigestLateMinutes = 240;
+    private const string DigestDayFormat = "yyyy-MM-dd";
+
+    private DispatcherTimer? _digestTimer;
+
+    public bool DigestEnabled => Synced.Digest.Enabled;
+
+    public int DigestMinutes => Synced.Digest.Minutes;
+
+    public void SetDigestEnabled(bool enabled)
+    {
+        Synced.SetDigest(Synced.Digest with { Enabled = enabled }, NowMillis());
+        AfterLocalChange();
+    }
+
+    public void SetDigestMinutes(int minutes)
+    {
+        Synced.SetDigest(Synced.Digest with { Minutes = Math.Clamp(minutes, 0, SyncedSettings.MaxDigestMinutes) }, NowMillis());
+        AfterLocalChange();
+    }
+
+    private void StartDigestWatch()
+    {
+        _digestTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(DigestCheckSeconds) };
+        _digestTimer.Tick += (_, _) => ShowDigestWhenDue();
+        _digestTimer.Start();
+    }
+
+    /// <summary>Shows the digest once a day, from the chosen time until a few hours after it. A computer that was asleep at that time shows it when it wakes.</summary>
+    private void ShowDigestWhenDue()
+    {
+        var setting = Synced.Digest;
+        var now = DateTime.Now;
+        var today = now.ToString(DigestDayFormat, CultureInfo.InvariantCulture);
+        var minutesIntoDay = (int)now.TimeOfDay.TotalMinutes;
+        if (!setting.Enabled || minutesIntoDay < setting.Minutes || minutesIntoDay >= setting.Minutes + DigestLateMinutes
+            || Database.GetSetting(KeyDigestShownDay) == today || Lock.IsLocked)
+        {
+            return;
+        }
+
+        Database.SetSetting(KeyDigestShownDay, today);
+        var card = BuildDigest();
+        if (!card.IsEmpty)
+        {
+            ShowDigestCard(card);
+        }
+    }
+
+    /// <summary>The "digest" command: shows the digest now.</summary>
+    private void ShowDigestNow()
+    {
+        if (!RequireUnlocked("Unlock Yank to see your digest."))
+        {
+            return;
+        }
+
+        var card = BuildDigest();
+        if (card.IsEmpty)
+        {
+            ShowHud("Nothing new since yesterday.", undo: false);
+            return;
+        }
+
+        ShowDigestCard(card);
+    }
+
+    private DigestCard BuildDigest()
+    {
+        var now = NowMillis();
+        var notices = _engine?.LiveNotices(now) ?? Array.Empty<Notice>();
+        return DigestBuilder.Build(notices, SavedItems.All(), now);
+    }
+
+    private void ShowDigestCard(DigestCard card)
+    {
+        HidePanels();
+        _agentCard.ShowDigest(card);
+    }
+}

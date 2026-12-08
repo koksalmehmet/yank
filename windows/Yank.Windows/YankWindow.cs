@@ -10,7 +10,7 @@ using Windows.System;
 
 namespace Yank.Windows;
 
-internal sealed class YankWindow
+internal sealed partial class YankWindow
 {
     private const string PasteLinkName = "Link the other device shows";
     private const string ConnectFieldName = "Invite link";
@@ -29,6 +29,7 @@ internal sealed class YankWindow
     private const double TryItHeight = 64;
     private const double WelcomeInset = 48;
     private const int RecoveryGroupsPerLine = 3;
+    private const int DigestMinuteStep = 5;
     private const string ThisDeviceLabel = "This PC";
     private const string MoreGlyph = "\uE712";
     private const double RowMenuSize = 32;
@@ -44,6 +45,9 @@ internal sealed class YankWindow
         History,
         Devices,
         Commands,
+        Awake,
+        Voice,
+        Ai,
     }
 
     private const string UpToDate = "Up to date";
@@ -57,6 +61,9 @@ internal sealed class YankWindow
         (Place.History, "History", ""),
         (Place.Devices, "Devices", ""),
         (Place.Commands, "Commands", ""),
+        (Place.Awake, "Keep awake", "\uE706"),
+        (Place.Voice, "Voice", "\uE720"),
+        (Place.Ai, "AI", "\uE8BD"),
     ];
 
     private readonly Host _host;
@@ -160,6 +167,11 @@ internal sealed class YankWindow
         if (_host.EmailKeysToShow is { } emailKeys && !_dialogOpen)
         {
             _ = ShowEmailKeysAsync(emailKeys);
+        }
+
+        if (_host.BrowserKeyToShow is { } browserKey && !_dialogOpen)
+        {
+            _ = ShowBrowserKeyAsync(browserKey);
         }
 
         var nextKey = SettingsStructureKey();
@@ -320,6 +332,9 @@ internal sealed class YankWindow
             Place.History => HistoryPage(),
             Place.Devices => DevicesPage(),
             Place.Commands => CommandsPage(),
+            Place.Awake => AwakePage(),
+            Place.Voice => VoicePage(),
+            Place.Ai => AiPage(),
             _ => GeneralPage(),
         };
         page.Margin = new Thickness(PagePadding, Space.Xl, 0, PagePadding);
@@ -409,7 +424,26 @@ internal sealed class YankWindow
         _host.ShowInTray ? "1" : "0",
         _host.Paused ? "1" : "0",
         _host.ForgetSecrets ? "1" : "0",
+        _host.AutoClearSeconds.ToString(CultureInfo.InvariantCulture),
+        _host.CleanLinks ? "1" : "0",
+        _host.AwakeStatus,
+        _host.SpeechDownloadId,
+        _host.SpeechDownloadPercent.ToString(CultureInfo.InvariantCulture),
+        _host.SpeechError,
+        _host.SpeechModel?.Id ?? "",
+        _host.SpeechReady ? "1" : "0",
+        _host.SpeechLanguage,
+        _host.PhonesMayType ? "1" : "0",
+        _host.OfferCalls ? "1" : "0",
+        _host.DigestEnabled ? "1" : "0",
+        _host.DigestMinutes.ToString(CultureInfo.InvariantCulture),
+        _host.HandOffFolder,
+        _host.ChosenAgent?.Id ?? "",
+        string.Join(',', AgentTool.All.Select(tool => _host.AgentFound(tool) ? tool.Id : "")),
+        _host.LidClosedWorks ? "1" : "0",
+        _host.TellPhoneWhenAwakeEnds ? "1" : "0",
         _host.EmailOn ? "1" : "0",
+        _host.BrowserOn ? "1" : "0",
         _host.EmailBusy ? "1" : "0",
         string.Join(',', _host.OtherTokens.Select(static token => token.Id)),
         _host.RetentionDays.ToString(CultureInfo.InvariantCulture),
@@ -688,9 +722,23 @@ internal sealed class YankWindow
                     _ = _host.SetAppLockEnabledAsync(value, Chrome.Handle(_window));
                 }
             }),
+            ToggleRow("Morning digest", _host.DigestEnabled, _host.SetDigestEnabled),
         };
+        if (_host.DigestEnabled)
+        {
+            rows.Add(DigestTimeRow());
+        }
+
         page.Children.Add(Form(rows));
         return page;
+    }
+
+    private UIElement DigestTimeRow()
+    {
+        var picker = new TimePicker { Time = TimeSpan.FromMinutes(_host.DigestMinutes), MinuteIncrement = DigestMinuteStep };
+        AutomationProperties.SetName(picker, "Digest time");
+        picker.TimeChanged += (_, args) => _host.SetDigestMinutes((int)args.NewTime.TotalMinutes);
+        return Row("Digest time", picker);
     }
 
     private UIElement KeyRow()
@@ -720,6 +768,8 @@ internal sealed class YankWindow
         {
             RetentionRow(),
             ToggleRow("Forget passwords and one-time codes", _host.ForgetSecrets, _host.SetForgetSecrets),
+            AutoClearRow(),
+            ToggleRow("Clean links when copied", _host.CleanLinks, _host.SetCleanLinks),
             NeverKeepRow(),
             ToggleRow("Pause", _host.Paused, value =>
             {
@@ -744,6 +794,40 @@ internal sealed class YankWindow
         };
         page.Children.Add(clear);
         return page;
+    }
+
+    private static string AutoClearLabel(int seconds) => seconds switch
+    {
+        0 => "Never",
+        < 60 => seconds.ToString(CultureInfo.InvariantCulture) + " seconds",
+        60 => "1 minute",
+        _ when seconds % 60 == 0 => (seconds / 60).ToString(CultureInfo.InvariantCulture) + " minutes",
+        _ => seconds.ToString(CultureInfo.InvariantCulture) + " seconds",
+    };
+
+    private UIElement AutoClearRow()
+    {
+        var options = Host.AutoClearChoices.ToList();
+        if (!options.Contains(_host.AutoClearSeconds))
+        {
+            options.Add(_host.AutoClearSeconds);
+        }
+
+        var box = new ComboBox { Width = ControlWidth, SelectedIndex = options.IndexOf(_host.AutoClearSeconds) };
+        AutomationProperties.SetName(box, "Clear the clipboard after");
+        foreach (var seconds in options)
+        {
+            box.Items.Add(AutoClearLabel(seconds));
+        }
+
+        box.SelectionChanged += (_, _) =>
+        {
+            if (box.SelectedIndex >= 0 && box.SelectedIndex < options.Count && options[box.SelectedIndex] != _host.AutoClearSeconds)
+            {
+                _host.SetAutoClearSeconds(options[box.SelectedIndex]);
+            }
+        };
+        return Row("Clear the clipboard after", box);
     }
 
     private static string RetentionLabel(int days) => days switch
@@ -1012,6 +1096,7 @@ internal sealed class YankWindow
             Row("Server", Widgets.Text(_host.Server, TypeScale.Input, secondary: true)),
             Row("Recovery key", RecoveryControls(newRecovery)),
             EmailRow(),
+            BrowserRow(),
         }));
         if (_host.OtherTokens.Count > 0)
         {
@@ -1583,6 +1668,67 @@ internal sealed class YankWindow
             }
         };
         return Row(title, toggle);
+    }
+
+    private UIElement BrowserRow()
+    {
+        const string title = "Save from the browser";
+        var toggle = new ToggleSwitch { IsOn = _host.BrowserOn, IsEnabled = !_host.EmailBusy, OnContent = "", OffContent = "", MinWidth = 0 };
+        AutomationProperties.SetName(toggle, title);
+        toggle.Toggled += async (_, _) =>
+        {
+            if (toggle.IsOn == _host.BrowserOn)
+            {
+                return;
+            }
+
+            if (toggle.IsOn)
+            {
+                _host.TurnOnBrowser();
+            }
+            else if (await ConfirmDestructiveAsync("Turn off saving from the browser?", "The browser extension stops working straight away.", "Turn off"))
+            {
+                _host.TurnOffBrowser();
+            }
+
+            if (!_host.EmailBusy)
+            {
+                RefreshSettingsContent(activate: false);
+            }
+        };
+        return Row(title, toggle);
+    }
+
+    /// <summary>Shows the key of the browser switch once. It is not stored anywhere on this PC.</summary>
+    private async Task ShowBrowserKeyAsync(string key)
+    {
+        if (_dialogOpen || _window.Content?.XamlRoot is not XamlRoot root)
+        {
+            return;
+        }
+
+        _dialogOpen = true;
+        try
+        {
+            var body = new StackPanel { Spacing = Space.Lg };
+            body.Children.Add(Widgets.Text("Shown once. Save this before closing.", TypeScale.Input, secondary: true));
+            body.Children.Add(CopyField("Browser extension key", key));
+            var dialog = new ContentDialog
+            {
+                Title = "Save from the browser",
+                Content = body,
+                PrimaryButtonText = "Done",
+                DefaultButton = ContentDialogButton.Primary,
+                RequestedTheme = Theme.Dark ? ElementTheme.Dark : ElementTheme.Light,
+                XamlRoot = root,
+            };
+            await dialog.ShowAsync();
+        }
+        finally
+        {
+            _dialogOpen = false;
+            _host.BrowserKeySeen();
+        }
     }
 
     /// <summary>Shows the keys of the email switch once. They are not stored anywhere on this PC.</summary>

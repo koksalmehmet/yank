@@ -22,4 +22,10 @@ final class SettingsSyncBridge: SyncedSettingsStore {
         // and does nothing.
         store.captureSettings = self.settings.captureSettings
     }
+
+    var syncedFields: SyncedSettingFields { settings.syncedFields }
+
+    func applySyncedFields(_ fields: SyncedSettingFields) {
+        settings.adoptSyncedFields(fields)
+    }
 }

@@ -52,11 +52,14 @@ enum YankCommandID: String, Sendable {
     case readQR
     case restoreWindow
     case keepAwakeForAgents
+    case keepAwakeUntilCommandEnds
     case handOffToAgent
     case pasteSeveral
     case cleanLink
     case meeting
     case digest
+    case pastePlainText
+    case emptyClipboardLater
 }
 
 struct YankCommand: Sendable, Identifiable {
@@ -779,6 +782,14 @@ enum YankCommandCatalog {
             launcher: YankCommand.Row(provider: yankProvider, name: "keepAwakeForAgents", kind: .yank)
         ),
         .init(
+            .keepAwakeUntilCommandEnds,
+            "Keep awake until a command ends…",
+            "terminal",
+            keywords: ["awake", "command", "process", "build", "sleep", "caffeinate", "until", "ends"],
+            tool: .launcher,
+            launcher: YankCommand.Row(provider: yankProvider, name: "keepAwakeUntilCommandEnds", kind: .yank)
+        ),
+        .init(
             .handOffToAgent,
             "Hand off to agent",
             "arrow.up.forward.app",
@@ -796,8 +807,8 @@ enum YankCommandCatalog {
         ),
         .init(
             .cleanLink,
-            "Clean link",
-            "link.badge.plus",
+            "Clean link on clipboard",
+            "link",
             keywords: ["link", "clean", "tracking", "utm", "url"],
             tool: .launcher,
             launcher: YankCommand.Row(provider: yankProvider, name: "cleanLink", kind: .yank)
@@ -809,6 +820,23 @@ enum YankCommandCatalog {
             keywords: ["meeting", "transcribe", "notes", "record", "call", "summary"],
             tool: .launcher,
             launcher: YankCommand.Row(provider: yankProvider, name: "meeting", kind: .yank)
+        ),
+        .init(
+            .pastePlainText,
+            "Paste as plain text",
+            "text.alignleft",
+            keywords: ["paste", "plain", "text", "format", "unformatted", "clean"],
+            tool: .launcher,
+            shortcut: .fixed("⌥⇧⌘V"),
+            launcher: YankCommand.Row(provider: yankProvider, name: "pastePlainText", kind: .yank)
+        ),
+        .init(
+            .emptyClipboardLater,
+            "Empty the clipboard in 1 minute",
+            "clock",
+            keywords: ["clear", "clipboard", "empty", "wipe", "erase", "timer", "password"],
+            tool: .launcher,
+            launcher: YankCommand.Row(provider: yankProvider, name: "emptyClipboardLater", kind: .yank)
         ),
         .init(
             .digest,

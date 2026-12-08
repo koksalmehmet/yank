@@ -20,7 +20,21 @@ final class LauncherAISettings {
         }
     }
 
+    /// What "Your own provider" talks to: a service by address and key, or an agent already on this Mac.
+    enum ServiceKind: String, CaseIterable {
+        case endpoint, agent
+
+        var title: String {
+            switch self {
+            case .endpoint: "Address and key"
+            case .agent: "Claude Code or Codex"
+            }
+        }
+    }
+
     private static let providerKey = "launcherAIProvider"
+    private static let serviceKindKey = "launcherAIServiceKind"
+    private static let agentKey = "launcherAIAgent"
     private static let addressKey = "launcherAIAddress"
     private static let modelKey = "launcherAIModel"
     private static let hideSecretsKey = "launcherAIHideSecrets"
@@ -32,6 +46,17 @@ final class LauncherAISettings {
     var provider: Provider {
         didSet { defaults.set(provider.rawValue, forKey: Self.providerKey) }
     }
+
+    var serviceKind: ServiceKind {
+        didSet { defaults.set(serviceKind.rawValue, forKey: Self.serviceKindKey) }
+    }
+
+    var agent: AgentCLI {
+        didSet { defaults.set(agent.rawValue, forKey: Self.agentKey) }
+    }
+
+    /// Where the agents were found, or `nil` before the first search or when none is installed.
+    var agentLocation: AgentCLILocation?
 
     var address: String {
         didSet { defaults.set(address, forKey: Self.addressKey) }
@@ -47,6 +72,9 @@ final class LauncherAISettings {
 
     init() {
         provider = defaults.string(forKey: Self.providerKey).flatMap(Provider.init(rawValue:)) ?? .off
+        serviceKind = defaults.string(forKey: Self.serviceKindKey).flatMap(ServiceKind.init(rawValue:)) ?? .endpoint
+        agent = defaults.string(forKey: Self.agentKey).flatMap(AgentCLI.init(rawValue:)) ?? .claudeCode
+        agentLocation = AgentCLILocator.remembered(in: defaults)
         address = defaults.string(forKey: Self.addressKey) ?? ""
         model = defaults.string(forKey: Self.modelKey) ?? ""
         hideSecrets = defaults.object(forKey: Self.hideSecretsKey) == nil ? true : defaults.bool(forKey: Self.hideSecretsKey)
@@ -110,7 +138,32 @@ final class LauncherAISettings {
 
     var hasCloudProvider: Bool { (try? makeCloudProvider()) != nil }
 
-    func makeCloudProvider() throws -> ChatCompletionsLauncherAI {
+    /// Whether questions go to an agent that can answer with cards.
+    var answersAsCards: Bool { provider == .ownService && serviceKind == .agent }
+
+    /// Looks for the agents again and keeps what it finds.
+    func findAgents() async {
+        agentLocation = await AgentCLILocator.locate(in: defaults)
+        if let found = agentLocation, found.executables[agent] == nil, let first = AgentCLI.allCases.first(where: { found.executables[$0] != nil }) {
+            agent = first
+        }
+    }
+
+    func makeCloudProvider() throws -> any LauncherAIProvider {
+        switch serviceKind {
+        case .endpoint: try makeEndpointProvider()
+        case .agent: try makeAgentProvider()
+        }
+    }
+
+    private func makeAgentProvider() throws -> AgentCLIProvider {
+        guard let location = agentLocation, let executable = location.executables[agent] else {
+            throw LauncherAIError("\(agent.title) was not found. Open Settings to look again.")
+        }
+        return AgentCLIProvider(agent: agent, executable: executable, searchPath: location.searchPath)
+    }
+
+    private func makeEndpointProvider() throws -> ChatCompletionsLauncherAI {
         guard let endpoint else { throw LauncherAIError("Enter a valid base address in Settings.") }
         let model = model.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !model.isEmpty else { throw LauncherAIError("Enter a model name in Settings.") }

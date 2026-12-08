@@ -49,6 +49,8 @@ internal sealed class HotkeyGesture
 
     public static HotkeyGesture PanelDefault { get; } = Parse("Win+Shift+V");
     public static HotkeyGesture SettingsDefault { get; } = Parse("Ctrl+,");
+    public static HotkeyGesture PastePlainDefault { get; } = Parse("Ctrl+Alt+Shift+V");
+    public static HotkeyGesture SaveDefault { get; } = Parse("Ctrl+Alt+S");
     public static HotkeyGesture AlternatePanel { get; } = Parse("Ctrl+Alt+Space");
 
     public static HotkeyGesture Parse(string text)

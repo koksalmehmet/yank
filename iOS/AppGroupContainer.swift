@@ -35,5 +35,13 @@ struct AppGroupContainer: Sendable {
         url.appendingPathComponent("LauncherLibrary", isDirectory: true)
     }
 
+    var savedDirectory: URL {
+        url.appendingPathComponent("Saved", isDirectory: true)
+    }
+
+    var noticesDirectory: URL {
+        url.appendingPathComponent("Notices", isDirectory: true)
+    }
+
     var shareInbox: ShareCaptureInbox { ShareCaptureInbox(rootURL: url) }
 }

@@ -48,6 +48,12 @@ internal static class Native
     public const int VkSpace = 0x20;
     public const int VkReturn = 0x0D;
     public const int VkV = 0x56;
+    public const int VkC = 0x43;
+    private const uint KeyEventUnicode = 0x0004;
+    private const int TypeBatch = 512;
+    public const int VkLeftWin = 0x5B;
+    public const int VkRightWin = 0x5C;
+    private const int KeyDownBit = 0x8000;
     public const int VkOemComma = 0xBC;
     public const uint KeyEventKeyUp = 0x0002;
     public const uint InputKeyboard = 1;
@@ -100,6 +106,25 @@ internal static class Native
 
     [DllImport("user32.dll")]
     public static extern nint GetForegroundWindow();
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "GetWindowTextW")]
+    private static extern int GetWindowText(nint hwnd, [Out] char[] text, int maxCount);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowTextLengthW")]
+    private static extern int GetWindowTextLength(nint hwnd);
+
+    /// <summary>The title of a window, or empty when it has none.</summary>
+    public static string WindowTitle(nint hwnd)
+    {
+        var length = GetWindowTextLength(hwnd);
+        if (length <= 0)
+        {
+            return "";
+        }
+
+        var buffer = new char[length + 1];
+        return new string(buffer, 0, Math.Max(0, GetWindowText(hwnd, buffer, buffer.Length)));
+    }
 
     [DllImport("user32.dll")]
     public static extern uint GetWindowThreadProcessId(nint hwnd, out uint processId);
@@ -284,9 +309,11 @@ internal static class Native
         }
     }
 
-    public static string ForegroundExecutable()
+    public static string ForegroundExecutable() => ExecutableOf(GetForegroundWindow());
+
+    /// <summary>The path of the program that owns a window, or empty when it cannot be named.</summary>
+    public static string ExecutableOf(nint hwnd)
     {
-        var hwnd = GetForegroundWindow();
         if (hwnd == 0)
         {
             return "";
@@ -348,7 +375,12 @@ internal static class Native
         return new WorkArea(info.rcWork.Left, info.rcWork.Top, info.rcWork.Right, info.rcWork.Bottom, dpi);
     }
 
-    public static bool PasteKeystroke(nint target)
+    public static bool PasteKeystroke(nint target) => ControlKeystroke(target, VkV);
+
+    /// <summary>Copies what is selected in the window, by pressing Ctrl+C there.</summary>
+    public static bool CopyKeystroke(nint target) => ControlKeystroke(target, VkC);
+
+    private static bool ControlKeystroke(nint target, int key)
     {
         if (target == 0 || !IsWindow(target))
         {
@@ -369,14 +401,14 @@ internal static class Native
             var inputs = new[]
             {
                 Key(VkControl, false),
-                Key(VkV, false),
-                Key(VkV, true),
+                Key(key, false),
+                Key(key, true),
                 Key(VkControl, true),
             };
             var sent = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
             if (sent != inputs.Length)
             {
-                throw new InvalidOperationException("The paste keystroke did not land (" + Marshal.GetLastWin32Error() + ").");
+                throw new InvalidOperationException("The keystroke did not land (" + Marshal.GetLastWin32Error() + ").");
             }
 
             return true;
@@ -390,7 +422,73 @@ internal static class Native
         }
     }
 
+    /// <summary>Types text into the window that has the focus, a character at a time, without touching the clipboard.</summary>
+    public static void TypeText(string text)
+    {
+        var inputs = new List<INPUT>(text.Length * 2);
+        foreach (var character in text)
+        {
+            if (character == '\r')
+            {
+                continue;
+            }
+
+            if (character == '\n')
+            {
+                inputs.Add(Key(VkReturn, false));
+                inputs.Add(Key(VkReturn, true));
+                continue;
+            }
+
+            inputs.Add(Character(character, false));
+            inputs.Add(Character(character, true));
+        }
+
+        for (var offset = 0; offset < inputs.Count; offset += TypeBatch)
+        {
+            var batch = inputs.GetRange(offset, Math.Min(TypeBatch, inputs.Count - offset)).ToArray();
+            if (SendInput((uint)batch.Length, batch, Marshal.SizeOf<INPUT>()) != batch.Length)
+            {
+                throw new InvalidOperationException("The text did not land (" + Marshal.GetLastWin32Error() + ").");
+            }
+        }
+    }
+
+    private static INPUT Character(char character, bool up) => new()
+    {
+        type = InputKeyboard,
+        U = new InputUnion
+        {
+            ki = new KEYBDINPUT
+            {
+                wScan = character,
+                dwFlags = KeyEventUnicode | (up ? KeyEventKeyUp : 0),
+            },
+        },
+    };
+
+    /// <summary>Lets go of Shift, Alt and Windows if they are held, so a shortcut that used them does not change the keystroke sent next.</summary>
+    public static void ReleaseModifiers()
+    {
+        var released = new List<INPUT>();
+        foreach (var key in new[] { VkShift, VkMenu, VkLeftWin, VkRightWin })
+        {
+            if ((GetAsyncKeyState(key) & KeyDownBit) != 0)
+            {
+                released.Add(Key(key, true));
+            }
+        }
+
+        if (released.Count > 0 && SendInput((uint)released.Count, released.ToArray(), Marshal.SizeOf<INPUT>()) != released.Count)
+        {
+            throw new InvalidOperationException("The held keys could not be released (" + Marshal.GetLastWin32Error() + ").");
+        }
+    }
+
     public static uint ClipboardSequence() => GetClipboardSequenceNumber();
+
+    /// <summary>Empties the clipboard.</summary>
+    public static void ClearClipboard(nint owner) => WriteClipboard(owner, []);
 
     public static bool ClipboardExcluded(nint owner)
     {

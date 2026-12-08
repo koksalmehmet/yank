@@ -6,7 +6,9 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Windows.ApplicationModel.DataTransfer;
 using Windows.Foundation;
+using Windows.Storage;
 using Windows.System;
 
 namespace Yank.Windows;
@@ -15,7 +17,7 @@ internal sealed class PanelWindow
 {
     private const double OpenScale = 0.98;
     private const double SheetWidth = 360;
-    private const double SheetHeight = 300;
+    private const double SheetHeight = 360;
     private const double EmptyBodyHeight = 96;
     private const string SearchGlyph = "";
     private const string PauseGlyph = "";
@@ -32,11 +34,15 @@ internal sealed class PanelWindow
     private readonly Grid _sheet;
     private readonly TextBox _sheetName = new();
     private readonly TextBox _sheetKeyword = new();
+    private readonly TextBox _sheetGroup = new();
+    private readonly TextBlock _sheetTitle = Widgets.Text("Save clip", TypeScale.Title, semibold: true);
+    private readonly PanelReader _reader;
     private readonly TextBlock _sheetHelp;
     private readonly TextBlock _sheetError;
     private readonly Border _preview;
     private readonly TextBlock _previewTitle;
     private readonly TextBlock _previewText;
+    private readonly TextBlock _previewVerb = Widgets.Text("Paste", TypeScale.Caption, semibold: true);
     private readonly ScaleTransform _scale = new() { ScaleX = 1, ScaleY = 1 };
     private readonly Spring _height;
     private DispatcherTimer? _fade;
@@ -115,11 +121,43 @@ internal sealed class PanelWindow
         _previewText.VerticalAlignment = VerticalAlignment.Top;
         _preview = BuildPreview();
         _preview.Visibility = Visibility.Collapsed;
+        _reader = new PanelReader(content => _host.SummariseSaved(content.Id), _host.OpenAddress, _host.ToggleReadAloud);
+        _host.ReadingChanged += () => _reader.SetReading(_reader.Content is { } shown && _host.IsReadingAloud(shown.Id));
+        _host.ReadRequested += entry =>
+        {
+            if (_open)
+            {
+                _ = ReadAsync(entry);
+            }
+        };
 
-        var body = new Grid();
+        var body = new Grid { AllowDrop = true };
+        body.DragOver += (_, args) =>
+        {
+            if (args.DataView.Contains(StandardDataFormats.StorageItems))
+            {
+                args.AcceptedOperation = DataPackageOperation.Copy;
+                args.DragUIOverride.Caption = "Add to Yank";
+            }
+        };
+        body.Drop += async (_, args) =>
+        {
+            if (!args.DataView.Contains(StandardDataFormats.StorageItems))
+            {
+                return;
+            }
+
+            var items = await args.DataView.GetStorageItemsAsync();
+            var paths = items.OfType<StorageFile>().Select(static file => file.Path).Where(static path => path.Length > 0).ToArray();
+            if (paths.Length > 0)
+            {
+                await _host.DropFilesAsync(paths);
+            }
+        };
         body.Children.Add(_resultsScroll);
         body.Children.Add(_emptyText);
         body.Children.Add(_preview);
+        body.Children.Add(_reader.Element);
         body.Children.Add(_sheet);
         body.Children.Add(_actions.Popup);
 
@@ -180,6 +218,7 @@ internal sealed class PanelWindow
     {
         CloseSheet();
         ClosePreview();
+        CloseReader();
         _query.Text = "";
         _actions.Hide();
         UpdateBanner();
@@ -203,6 +242,7 @@ internal sealed class PanelWindow
             return;
         }
 
+        CloseReader();
         _open = false;
         _saving = null;
         _results.Clear();
@@ -213,7 +253,7 @@ internal sealed class PanelWindow
 
     public void Refresh()
     {
-        if (!_open || _sheet.Visibility == Visibility.Visible)
+        if (!_open || _sheet.Visibility == Visibility.Visible || _reader.IsOpen)
         {
             return;
         }
@@ -230,8 +270,12 @@ internal sealed class PanelWindow
     public void BeginSave(Entry entry)
     {
         _saving = entry;
+        var saved = entry.Kind == EntryKind.Saved;
+        _sheetTitle.Text = saved ? "Rename" : "Save clip";
         _sheetName.Text = entry.Title;
-        _sheetKeyword.Text = "";
+        _sheetKeyword.Text = saved ? entry.Keyword.TrimStart(';') : "";
+        _sheetGroup.Text = saved ? _host.GroupOf(entry) : "";
+        _sheetGroup.Visibility = saved ? Visibility.Visible : Visibility.Collapsed;
         _sheetError.Visibility = Visibility.Collapsed;
         UpdateSheetHelp();
         _actions.Hide();
@@ -256,7 +300,7 @@ internal sealed class PanelWindow
 
     private void Fit()
     {
-        if (_sheet.Visibility == Visibility.Visible)
+        if (_sheet.Visibility == Visibility.Visible || _reader.IsOpen)
         {
             return;
         }
@@ -286,6 +330,21 @@ internal sealed class PanelWindow
         }
 
         var key = args.Key;
+        if (_reader.IsOpen)
+        {
+            args.Handled = true;
+            if (key == VirtualKey.Escape)
+            {
+                CloseReader();
+            }
+            else
+            {
+                _reader.Scroll(key);
+            }
+
+            return;
+        }
+
         if (_preview.Visibility == Visibility.Visible)
         {
             OnPreviewKey(args);
@@ -404,10 +463,57 @@ internal sealed class PanelWindow
 
     private void Invoke(bool reveal, bool plain)
     {
-        if (_results.Current is Entry entry)
+        if (_results.Current is not Entry entry)
         {
-            _host.Activate(entry, reveal, plain);
+            return;
         }
+
+        if (entry.Kind == EntryKind.Saved && !reveal)
+        {
+            _ = ReadAsync(entry);
+            return;
+        }
+
+        _host.Activate(entry, reveal, plain);
+    }
+
+    /// <summary>Opens a saved page or meeting in the reader, and anything else the way Enter opens it.</summary>
+    private async Task ReadAsync(Entry entry)
+    {
+        var content = await _host.ReaderFor(entry);
+        if (content is null)
+        {
+            _host.Activate(entry, false, false);
+            return;
+        }
+
+        if (!_open)
+        {
+            return;
+        }
+
+        ClosePreview();
+        _actions.Hide();
+        _resultsScroll.Visibility = Visibility.Collapsed;
+        _reader.Open(content);
+        _height.MoveTo(Metrics.MaxPanelHeight);
+    }
+
+    private void CloseReader()
+    {
+        if (_reader.Close() is not { } position)
+        {
+            return;
+        }
+
+        if (!_host.StopReadAloud(position.Id))
+        {
+            _host.SetReadIndex(position.Id, position.Index);
+        }
+
+        _resultsScroll.Visibility = _results.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        Fit();
+        _query.Focus(FocusState.Programmatic);
     }
 
     private void CopyPath(Entry entry)
@@ -429,6 +535,7 @@ internal sealed class PanelWindow
         }
 
         _previewTitle.Text = entry.Title;
+        _previewVerb.Text = entry.Kind == EntryKind.Saved ? "Open" : "Paste";
         _previewText.Text = text;
         _resultsScroll.Visibility = Visibility.Collapsed;
         _preview.Visibility = Visibility.Visible;
@@ -468,7 +575,9 @@ internal sealed class PanelWindow
             return;
         }
 
-        var error = _host.SaveClip(_saving, _sheetName.Text, _sheetKeyword.Text);
+        var error = _saving.Kind == EntryKind.Saved
+            ? _host.EditSaved(_saving, _sheetName.Text, _sheetKeyword.Text, _sheetGroup.Text)
+            : _host.SaveClip(_saving, _sheetName.Text, _sheetKeyword.Text);
         if (error is not null)
         {
             _sheetError.Text = error;
@@ -498,6 +607,11 @@ internal sealed class PanelWindow
         _sheetKeyword.FontFamily = Theme.Mono;
         _sheetKeyword.FontSize = TypeScale.Body;
         AutomationProperties.SetName(_sheetKeyword, "Keyword");
+        _sheetGroup.Header = "Group";
+        _sheetGroup.FontFamily = Theme.Sans;
+        _sheetGroup.FontSize = TypeScale.Body;
+        _sheetGroup.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetName(_sheetGroup, "Group");
         _sheetKeyword.TextChanged += (_, _) =>
         {
             _sheetError.Visibility = Visibility.Collapsed;
@@ -515,9 +629,10 @@ internal sealed class PanelWindow
         buttons.Children.Add(save);
 
         var form = new StackPanel { Width = SheetWidth, Spacing = Space.Lg, VerticalAlignment = VerticalAlignment.Center };
-        form.Children.Add(Widgets.Text("Save clip", TypeScale.Title, semibold: true));
+        form.Children.Add(_sheetTitle);
         form.Children.Add(_sheetName);
         form.Children.Add(_sheetKeyword);
+        form.Children.Add(_sheetGroup);
         form.Children.Add(_sheetHelp);
         form.Children.Add(_sheetError);
         form.Children.Add(buttons);
@@ -542,7 +657,7 @@ internal sealed class PanelWindow
     private Border BuildPreview()
     {
         var hint = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Space.Xs, HorizontalAlignment = HorizontalAlignment.Right };
-        hint.Children.Add(Widgets.Text("Paste", TypeScale.Caption, semibold: true));
+        hint.Children.Add(_previewVerb);
         hint.Children.Add(Widgets.Cap("↵"));
         var scroll = new ScrollViewer { Content = _previewText, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         var layout = new Grid { Padding = new Thickness(Space.Xl) };

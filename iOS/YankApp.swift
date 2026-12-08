@@ -1025,6 +1025,7 @@ private struct YankMainView: View {
     @State private var libraryRequest = 0
     @State private var libraryMakesSnippet = false
     @State private var queuedSnippetWhileLocked = false
+    @State private var showDictationReady = false
     @State private var queuedClipIDWhileLocked: UUID?
     /// Remember the background visit because SwiftUI passes through `.inactive` before `.active`.
     @State private var wasInBackground = false
@@ -1091,6 +1092,9 @@ private struct YankMainView: View {
                         closeFirstRunScreen()
                     }
                 )
+            }
+            .sheet(isPresented: $showDictationReady) {
+                IOSDictationReadyView(session: runtime.dictation)
             }
             .tint(settings.theme.foreground)
             .task {
@@ -1231,6 +1235,13 @@ private struct YankMainView: View {
             let rawID = url.pathComponents.dropFirst().first ?? ""
             if let clipID = UUID(uuidString: rawID) {
                 routeRequestedClip(clipID)
+            }
+        case "dictate":
+            guard !appLock.isLocked else { return }
+            showDictationReady = true
+            Task {
+                runtime.publishDictationDestinations()
+                await runtime.dictation.warmUp()
             }
         case "snippet":
             guard url.pathComponents.dropFirst().first?.lowercased() == "new" else { return }

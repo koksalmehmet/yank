@@ -153,7 +153,7 @@ extension SyncEngine {
             clips = try maker.makeClips(SyncInboxText(
                 id: id, text: opened.text, title: opened.title, sender: opened.sender,
                 source: opened.source, kind: opened.kind, receivedAt: opened.receivedAt,
-                attachments: opened.attachments
+                attachments: opened.attachments, save: opened.save
             ))
         } catch {
             return .failed(fallbackID, .adapter(error))
@@ -167,7 +167,7 @@ extension SyncEngine {
         for clip in clips {
             let clipID = clip.id ?? id
             let recordID: SyncRecordID
-            do { recordID = try SyncRecordID(collection: .clips, id: clipID) }
+            do { recordID = try SyncRecordID(collection: clip.collection, id: clipID) }
             catch { return .failed(fallbackID, .record(error)) }
             if let text = clip.textFile {
                 guard !text.isEmpty else { return .failed(recordID, .record(.invalidPayload)) }
@@ -221,7 +221,7 @@ extension SyncEngine {
             }
 
             let sealed: SealedSyncRecord
-            do { sealed = try sealInboxRecord(clip.item, files: files, id: clipID) }
+            do { sealed = try sealInboxRecord(clip.item, files: files, id: clipID, collection: clip.collection) }
             catch {
                 for fileID in uploaded { await removeUploadedFile(fileID) }
                 return .failed(recordID, .record(error))
@@ -313,10 +313,11 @@ extension SyncEngine {
         }
     }
 
-    fileprivate func sealInboxRecord(_ item: Data, files: [String: SyncFileDescriptor], id: Data) throws(SyncError) -> SealedSyncRecord {
+    fileprivate func sealInboxRecord(_ item: Data, files: [String: SyncFileDescriptor], id: Data,
+                                     collection: RecordCollection) throws(SyncError) -> SealedSyncRecord {
         let envelope = try SyncRecordEnvelope(item: item, files: files).encoded()
         return try sync.sealRecord(envelope, accountID: keys.accountID, dataKey: keys.dataKey,
-                                   collection: .clips, recordID: id)
+                                   collection: collection, recordID: id)
     }
 
     fileprivate func sealedInboxBytes(_ length: UInt64) -> UInt64? {

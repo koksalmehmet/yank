@@ -290,6 +290,9 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
 
     func hideForColourSample() { dismiss() }
 
+    /// Whether the panel is on screen and taking input.
+    var isShowing: Bool { isPresented && !hidesForAction }
+
     func handleGlobalShortcut(at time: TimeInterval) {
         guard !isExecutingDoPlan else { return }
         switch selectionShortcut.press(at: time, isOpen: isPresented && !hidesForAction, isEmpty: model.canOpenSourceSelection) {
@@ -1338,6 +1341,8 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
                 hud.show(.init(message: "Screen Recording permission needed", action: .init(
                     title: "Open System Settings", run: Self.openScreenRecordingSettings
                 )), on: screen)
+            case .picture, .noCode:
+                break
             case .noText:
                 hud.show(.init(message: "No text found"), on: screen)
             case .failed:

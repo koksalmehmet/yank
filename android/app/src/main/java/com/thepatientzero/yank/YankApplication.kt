@@ -9,11 +9,19 @@ import com.thepatientzero.yank.data.PendingDeleteController
 import com.thepatientzero.yank.data.SettingsStore
 import com.thepatientzero.yank.data.SyncSeedVault
 import com.thepatientzero.yank.data.YankDatabase
+import com.thepatientzero.yank.digest.DigestBuilder
+import com.thepatientzero.yank.digest.DigestDismissal
+import com.thepatientzero.yank.digest.DigestScheduler
+import com.thepatientzero.yank.meeting.MeetingRecorder
 import com.thepatientzero.yank.security.AppLockManager
+import com.thepatientzero.yank.speech.SpeechModelStore
+import com.thepatientzero.yank.speech.SpeechRuntime
 import com.thepatientzero.yank.sync.SyncEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 class YankApplication : Application() {
@@ -33,6 +41,14 @@ class YankApplication : Application() {
         private set
     lateinit var pendingDeleteController: PendingDeleteController
         private set
+    lateinit var speech: SpeechRuntime
+        private set
+    lateinit var meetings: MeetingRecorder
+        private set
+    lateinit var digest: DigestBuilder
+        private set
+    lateinit var digestDismissal: DigestDismissal
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -43,6 +59,13 @@ class YankApplication : Application() {
         appLockManager = AppLockManager(this, settingsStore, applicationScope)
         syncEngine = SyncEngine(this, database, clipRepository, settingsStore, syncVault)
         pendingDeleteController = PendingDeleteController(clipRepository, syncEngine, applicationScope)
+        speech = SpeechRuntime(this, settingsStore, SpeechModelStore(this), applicationScope)
+        meetings = MeetingRecorder(this, speech, clipRepository.saved, applicationScope)
+        digest = DigestBuilder(database, syncVault)
+        digestDismissal = DigestDismissal(this)
+        applicationScope.launch {
+            settingsStore.settings.map { it.digest }.distinctUntilChanged().collect { DigestScheduler.schedule(this@YankApplication, it) }
+        }
         applicationScope.launch {
             syncEngine.loadPersistedDevices()
             pendingDeleteController.commitOrphanedDeletesOnStartup()

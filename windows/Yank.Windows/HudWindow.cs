@@ -111,6 +111,14 @@ internal sealed class HudWindow
         Present(label, showUndo: _undoAction is not null);
     }
 
+    /// <summary>Shows a line that stays until the next <see cref="Show"/> or <see cref="Hide"/>, for something that is going on.</summary>
+    public void ShowStatus(string label)
+    {
+        _noticeTimer.Stop();
+        _noticeText = null;
+        Present(label, showUndo: _undoAction is not null);
+    }
+
     public void ShowUndoError(string label)
     {
         _noticeText = label;

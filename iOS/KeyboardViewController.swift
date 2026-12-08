@@ -73,6 +73,10 @@ final class KeyboardViewController: UIInputViewController {
     private var libraryReadable = false
     private var isAppLocked = false
     private var selectedTab: KeyboardTab = .recent
+    private var isShowingList = false
+    private let dictation = KeyboardDictationClient()
+    private lazy var typingEngine = KeyboardTypingEngine { [unowned self] in self.textDocumentProxy }
+    private var typingView: KeyboardTypingView?
 
     private let rootStack = UIStackView()
     private let tabControl = UISegmentedControl(items: KeyboardTab.allCases.map(\.title))
@@ -109,6 +113,7 @@ final class KeyboardViewController: UIInputViewController {
             view.backgroundColor = KeyboardPalette.backdrop
         }
         configureLayout()
+        configureTyping()
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (controller: KeyboardViewController, _) in
             controller.handleContentSizeChange()
         }
@@ -118,6 +123,9 @@ final class KeyboardViewController: UIInputViewController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         AppGroupContainer.keyboardSeen = true
+        dictation.reportFullAccess()
+        dictation.resume()
+        typingView?.fieldChanged()
         updateInputModeSwitchVisibility()
         startLockMonitoring()
         render()
@@ -126,10 +134,13 @@ final class KeyboardViewController: UIInputViewController {
     override func textDidChange(_ textInput: (any UITextInput)?) {
         super.textDidChange(textInput)
         updateInputModeSwitchVisibility()
+        typingView?.fieldChanged()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        dictation.pause()
+        typingView?.stopDeleteRepeat()
         stopDeleteRepeat()
         clearOpenNotice()
         stopLockMonitoring()
@@ -269,9 +280,67 @@ final class KeyboardViewController: UIInputViewController {
             libraryReadable = reloadLibrary()
             listableItems = KeyboardClipSearch.listableItems(from: items)
         }
-        tabControl.isHidden = isAppLocked
         tabControl.selectedSegmentIndex = selectedTab.rawValue
+        applyMode()
         showSelectedList()
+    }
+
+    // MARK: - Typing
+
+    private func configureTyping() {
+        let view = KeyboardTypingView(
+            controller: self, engine: typingEngine,
+            actions: KeyboardTypingView.Actions(
+                showRecent: { [weak self] in self?.showList(.recent) },
+                showSaved: { [weak self] in self?.showList(.saved) },
+                toggleDictation: { [weak self] in self?.dictation.toggle() },
+                stopDictation: { [weak self] in self?.dictation.stop() },
+                chooseDestination: { [weak self] id in
+                    self?.dictation.destinationID = id
+                    self?.showDictationStatus()
+                }
+            )
+        )
+        typingView = view
+        rootStack.insertArrangedSubview(view, at: 0)
+        dictation.hasFullAccess = { [weak self] in self?.hasFullAccess ?? false }
+        dictation.insert = { [weak self] text in
+            self?.typingEngine.insertPhrase(text)
+            self?.typingView?.reload()
+        }
+        dictation.openApp = { [weak self] url in self?.openYank(urlString: url.absoluteString) }
+        dictation.onChange = { [weak self] _ in self?.showDictationStatus() }
+        applyMode()
+    }
+
+    private func showDictationStatus() {
+        let destinations = dictation.destinations
+        let chosen = dictation.destinationID
+        typingView?.showDictation(
+            dictation.status, destinations: destinations, destinationID: chosen,
+            destinationName: destinations.first { $0.id == chosen }?.name
+        )
+    }
+
+    private func showList(_ tab: KeyboardTab) {
+        selectedTab = tab
+        isShowingList = true
+        tabControl.selectedSegmentIndex = tab.rawValue
+        render()
+    }
+
+    private func showTyping() {
+        isShowingList = false
+        clearOpenNotice()
+        applyMode()
+        typingView?.fieldChanged()
+    }
+
+    private func applyMode() {
+        typingView?.isHidden = isShowingList
+        tabControl.isHidden = !isShowingList || isAppLocked
+        listContainer.isHidden = !isShowingList
+        bottomBar.isHidden = !isShowingList
     }
 
     private func loadLockState() -> AppLockSharedState {
@@ -678,7 +747,7 @@ final class KeyboardViewController: UIInputViewController {
             minWidth: KeyboardMetrics.keyMinWidth
         )
         button.accessibilityLabel = "Letter keys"
-        button.addAction(UIAction { [weak self] _ in self?.advanceToNextInputMode() }, for: .touchUpInside)
+        button.addAction(UIAction { [weak self] _ in self?.showTyping() }, for: .touchUpInside)
         return button
     }
 

@@ -8,6 +8,49 @@ and passes that section to `gh release create --notes-file`.
 
 ## [Unreleased]
 
+### Redesign
+
+- Yank looks and reads the same on the Mac, iPhone, Windows, Linux, Android and the web: one panel, Recent and Saved lists, four pages of settings and a first-run screen drawn from the same boards. The website follows it.
+- The Mac launcher and clipboard panel are one panel on one key. The clip actions menu is amber, and the first Ask AI action offers a choice of model.
+- Delete a clip from the panel with an Undo notice that names it. Keep clips for is one setting on every platform, and the history holds up to 10,000 clips.
+- Preview shows the clip name and a Paste button. Clip rows show the device a clip came from and how old it is.
+
+### Saved
+
+- Saved is a library for notes, readable pages, meetings and files, next to saved clips, with groups. Save the selection with the Save key, a new note with the New note command, or a page or note from the browser extension on Chrome and Firefox.
+- Share a link, text, an image or a file from a phone into Saved. Large files sync in pieces and carry on after a stop; the account says when the server is full.
+- Open a saved page in a clean reader on every platform, and keep the place you stopped. Pages never read come back a day and a week later. The Mac also says once when something you copy is close in meaning to a saved page or note.
+- Ask about, summarise and group saved pages with the model you chose.
+- Save a clip with a name and a keyword, and type the keyword in any app to paste it.
+
+### Speech
+
+- Dictate on the Mac, iPhone, Windows and Android by holding the Yank key or using the keyboard. Speech is turned into text on the device with a model you download, and nothing is sent anywhere. Pick the model and the language, add words to spell right with how they sound, swap words, and set how text reads in each app.
+- Dictate on a phone and have it typed on your computer, when you allow it under Settings.
+- Record a call on the Mac, iPhone, Windows or Android and get a live transcript, speaker labels and notes in Saved. The audio stays on the device.
+- Have saved pages, notes and the selection read aloud, with the same sentences and the same place on every device.
+- The iPhone keyboard is a full typing keyboard with swipe typing, held accents and dictation. Android adds swipe typing and six more languages.
+
+### Agents and keep awake
+
+- Ask your own Claude Code or Codex in place of a model service. Answers appear as a table, list or chart card when the agent sends one.
+- Send what you copied to Claude Code or Codex in a terminal session, on the Mac, Windows and Linux.
+- Keep the computer awake while an agent runs, until a program you pick ends, or with the lid closed on power, and get an alert on your phone when it finishes or stalls.
+- A morning digest at the top of the panel lists what finished overnight, to-dos from meetings and pages to read.
+
+### Clipboard
+
+- Empty the clipboard after a set time, clean tracking from copied links (on by default), paste as plain text, and select several clips to paste them in order. Available on the Mac, Windows and Linux; Android cleans links and empties the clipboard too.
+- On the desktops, capture a screen area as a picture, grab text from an area, read QR codes, and move the front window into halves, thirds and corners.
+- On the Mac, drop files on the menu bar icon to make a clip for each file.
+
+### Devices and sync
+
+- Add a device by showing a code and checking that six digits match, or from an invite link. Remove one device from a row menu. Removing a device changes the account key, so the removed device is locked out.
+- Make a separate recovery key and replace it later. Devices show when they were last seen, and the ones that must pair again are named before you remove one.
+- Turn on Send to Yank by email from Devices, and revoke other inbox tokens.
+- Saved items, alerts and the new settings sync between devices.
+
 ## [2.0.0-preview.1] - 2026-12-03
 
 ### Licence
