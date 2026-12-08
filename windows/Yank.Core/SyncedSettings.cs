@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
+using System.Text;
 using System.Text.Json.Nodes;
 
 namespace Yank.Core;
@@ -188,8 +189,8 @@ public sealed class SyncedSettings
 
     /// <summary>
     /// Writes the local fields into a settings record that already holds what the server has. A local field
-    /// replaces the one on the record when it wins the merge, or when the record has no usable one; a field the
-    /// record holds and this device has no value for stays as it is.
+    /// replaces the one on the record when it wins the merge, or when the record has none; a field the record holds
+    /// that this device cannot read, or has no value for, stays as it is.
     /// </summary>
     public void ApplyTo(JsonObject item)
     {
@@ -201,7 +202,8 @@ public sealed class SyncedSettings
                 continue;
             }
 
-            if (item[key] is JsonObject remoteField && IsValidField(key, remoteField) && !Wins(localField, remoteField))
+            // A field on the record that this device cannot read stays as it came: it may be newer, and it is not this device's to replace.
+            if (item[key] is { } remoteNode && (remoteNode is not JsonObject remoteField || !IsValidField(key, remoteField) || !Wins(localField, remoteField)))
             {
                 continue;
             }
@@ -260,7 +262,7 @@ public sealed class SyncedSettings
                 : line[(colon + 1)..].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
             if (Length(term) is < 1 or > MaxTermLength || sounds.Count > MaxSoundsLike || sounds.Any(static spelling => Length(spelling) is < MinSoundsLikeLength or > MaxTermLength))
             {
-                error = "“" + line + "” is not a term Yank can use. A term has up to " + MaxTermLength + " characters, and up to " + MaxSoundsLike + " spellings of at least " + MinSoundsLikeLength + ".";
+                error = "“" + line + "” is not a term Yank can use. A term has up to " + MaxTermLength + " bytes, and up to " + MaxSoundsLike + " spellings of at least " + MinSoundsLikeLength + ".";
                 return false;
             }
 
@@ -401,7 +403,8 @@ public sealed class SyncedSettings
     private static bool IsValidField(string key, JsonObject field) =>
         field[ChangedAtKey] is JsonValue changedAt && changedAt.TryGetValue<long>(out _) && field.ContainsKey(ValueKey) && IsValid(key, field[ValueKey]);
 
-    private static int Length(string text) => text.EnumerateRunes().Count();
+    /// <summary>The size a cap counts: the bytes of the text as UTF-8, the same on every platform.</summary>
+    private static int Length(string text) => Encoding.UTF8.GetByteCount(text);
 
     private static bool IsText(JsonNode? node, int minimum, int maximum, out string text)
     {
