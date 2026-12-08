@@ -237,8 +237,16 @@ internal sealed partial class Host
         + "\nTitle: " + title + "\n" + Fenced(text);
 
     /// <summary>Saved text between the content markers. The end marker is taken out of the text, so a saved page cannot close the block and add instructions.</summary>
-    private static string Fenced(string text) =>
-        ContentStart + "\n" + text.Replace(ContentEnd, "", StringComparison.Ordinal) + "\n" + ContentEnd;
+    private static string Fenced(string text)
+    {
+        // Taking one marker out can join its neighbours into a new one, so this goes on until none is left.
+        while (text.Contains(ContentEnd, StringComparison.Ordinal))
+        {
+            text = text.Replace(ContentEnd, "", StringComparison.Ordinal);
+        }
+
+        return ContentStart + "\n" + text + "\n" + ContentEnd;
+    }
 
     private static string GroupRequest(string title, string? address, string excerpt, IReadOnlyList<string> groups)
     {
