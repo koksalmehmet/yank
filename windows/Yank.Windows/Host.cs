@@ -1472,6 +1472,7 @@ internal sealed partial class Host
                     if (ex is AccountUnknownException)
                     {
                         _serverEndedAccount = true;
+                        WipeKeyChain();
                     }
 
                     if (!Quitting)
@@ -1482,6 +1483,15 @@ internal sealed partial class Host
                 });
             }
         });
+    }
+
+    /// <summary>The account no longer lists this PC, so the keys it held are of no use: they are deleted now, not when the person disconnects.</summary>
+    private void WipeKeyChain()
+    {
+        Database.DeleteSetting(KeyProtected);
+        Database.DeleteSetting(KeyPendingChain);
+        Database.DeleteSetting(KeyWrapSecret);
+        ClearPendingRecovery();
     }
 
     public void RecoverySaved()

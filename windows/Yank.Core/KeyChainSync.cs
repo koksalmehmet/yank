@@ -67,6 +67,9 @@ public sealed class KeyChainSync
 {
     private const int ExistsStatus = 409;
     private const string ExistsCode = "exists";
+    private const int EpochMismatchStatus = 409;
+    private const string EpochMismatchCode = "epoch-mismatch";
+    private const int NewRecoveryAttempts = 2;
 
     private readonly SyncClient _client;
     private readonly IKeyChainStore _store;
@@ -94,64 +97,155 @@ public sealed class KeyChainSync
     }
 
     /// <summary>
-    /// Removes one device by moving the account to a new key. Every remaining device with a verified wrap key gets
-    /// the new chain; the others are dropped and must pair again. Nothing is uploaded until every step has checked.
-    /// An account without recovery data first gets a recovery key, which goes to <paramref name="keepRecovery"/> before it is sent.
-    /// When another device stored recovery data first, that key is useless: <paramref name="discardRecovery"/> drops it
-    /// and the removal goes on with the recovery data the server holds.
+    /// Collects any newer key chain and checks that the chain held here is the newest one, by this device's own entry on the server.
+    /// A device that approves another with a stale chain sends it a chain the account no longer accepts. Throws
+    /// <see cref="KeyChainFailure.EpochMismatch"/> when the chain is not the newest.
     /// </summary>
-    public async Task<RotationResult> RemoveDeviceAsync(string removedId, Action<byte[]> keepRecovery, Action discardRecovery, CancellationToken cancellationToken)
+    public async Task<AccountKeys> EnsureCurrentAsync(CancellationToken cancellationToken)
+    {
+        await MaintainAsync(cancellationToken).ConfigureAwait(false);
+        var registered = await RegisterWrapKeyAsync(cancellationToken).ConfigureAwait(false);
+        EnsureHoldsNewestKey(registered.List, registered.Pair);
+        return Keys;
+    }
+
+    /// <summary>
+    /// Removes one device by moving the account to a new key and a new recovery key. Every remaining device with a verified wrap
+    /// key gets the new chain; the others are dropped and must pair again. Nothing is uploaded until every step has checked.
+    /// The new recovery key goes to <paramref name="keepRecovery"/> before the rotation is sent, because a removed device may hold the
+    /// old one. After the rotation the one that matches the server stays kept and the others are dropped by <paramref name="discardRecovery"/>.
+    /// An account without recovery data first gets a first recovery key, which the rotation needs and then replaces.
+    /// </summary>
+    public async Task<RotationResult> RemoveDeviceAsync(string removedId, byte[]? earlierRecovery, Action<byte[]> keepRecovery, Action discardRecovery, CancellationToken cancellationToken)
     {
         await MaintainAsync(cancellationToken).ConfigureAwait(false);
         var registered = await RegisterWrapKeyAsync(cancellationToken).ConfigureAwait(false);
         var list = registered.List;
         EnsureHoldsNewestKey(list, registered.Pair);
-        if (list.RecoveryData is null)
+        var candidates = new List<byte[]>();
+        if (earlierRecovery is not null)
         {
-            var recovery = SyncCrypto.Random(SyncCrypto.SeedSize);
-            keepRecovery(recovery);
-            try
-            {
-                await UploadRecoveryAsync(recovery, false, cancellationToken).ConfigureAwait(false);
-            }
-            catch (SyncException ex) when (ex.Status == ExistsStatus && ex.Code == ExistsCode)
-            {
-                discardRecovery();
-            }
+            candidates.Add(earlierRecovery);
+        }
 
-            list = await _client.ListDevices(cancellationToken).ConfigureAwait(false);
+        try
+        {
             if (list.RecoveryData is null)
             {
-                throw new KeyChainException(KeyChainFailure.RecoveryUnavailable, "The server did not keep the new recovery key.");
+                var first = SyncCrypto.Random(SyncCrypto.SeedSize);
+                candidates.Add(first);
+                keepRecovery(first);
+                try
+                {
+                    await _client.PutRecovery(MakeRecoveryUpload(first, Keys), cancellationToken).ConfigureAwait(false);
+                }
+                catch (SyncException ex) when (ex.Status == ExistsStatus && ex.Code == ExistsCode)
+                {
+                    // Another device stored recovery data first: the removal goes on with what the server holds.
+                }
+
+                list = await _client.ListDevices(cancellationToken).ConfigureAwait(false);
+                if (list.RecoveryData is null)
+                {
+                    throw new KeyChainException(KeyChainFailure.RecoveryUnavailable, "The server did not keep the new recovery key.");
+                }
             }
-        }
 
-        var own = list.Devices.FirstOrDefault(static device => device.Current) ?? throw new KeyChainException(KeyChainFailure.DeviceMissing, "This device is not in the account's device list.");
-        if (own.Id == removedId)
+            var own = list.Devices.FirstOrDefault(static device => device.Current) ?? throw new KeyChainException(KeyChainFailure.DeviceMissing, "This device is not in the account's device list.");
+            if (own.Id == removedId)
+            {
+                throw new KeyChainException(KeyChainFailure.CurrentDevice, "A device cannot remove itself.");
+            }
+
+            if (!list.Devices.Any(device => device.Id == removedId))
+            {
+                throw new KeyChainException(KeyChainFailure.DeviceMissing, "That device is no longer in the account's device list.");
+            }
+
+            var recovery = SyncCrypto.Random(SyncCrypto.SeedSize);
+            candidates.Add(recovery);
+            return await SendRotationAsync(removedId, registered.Pair, list, own, list.RecoveryData, recovery, keepRecovery, cancellationToken).ConfigureAwait(false);
+        }
+        catch
         {
-            throw new KeyChainException(KeyChainFailure.CurrentDevice, "A device cannot remove itself.");
+            await SettleRecoveryKeyAsync(candidates, keepRecovery, discardRecovery, cancellationToken).ConfigureAwait(false);
+            throw;
         }
-
-        if (!list.Devices.Any(device => device.Id == removedId))
-        {
-            throw new KeyChainException(KeyChainFailure.DeviceMissing, "That device is no longer in the account's device list.");
-        }
-
-        return await SendRotationAsync(removedId, registered.Pair, list, own, list.RecoveryData, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
     /// Makes a new recovery key and puts its data on the server without changing the account key. The key goes to
-    /// <paramref name="keep"/> before anything is sent, so a crash cannot lose a key the server already trusts.
+    /// <paramref name="keep"/> before anything is sent, so a crash cannot lose a key the server already trusts. The upload names
+    /// the epoch of the chain it seals; when another device moved the account on meanwhile, the new key is collected and the upload is tried once more.
     /// </summary>
-    public async Task NewRecoveryKeyAsync(Action<byte[]> keep, CancellationToken cancellationToken)
+    public async Task NewRecoveryKeyAsync(byte[]? earlierRecovery, Action<byte[]> keep, Action discard, CancellationToken cancellationToken)
     {
-        await MaintainAsync(cancellationToken).ConfigureAwait(false);
-        var registered = await RegisterWrapKeyAsync(cancellationToken).ConfigureAwait(false);
-        EnsureHoldsNewestKey(registered.List, registered.Pair);
-        var recovery = SyncCrypto.Random(SyncCrypto.SeedSize);
-        keep(recovery);
-        await UploadRecoveryAsync(recovery, registered.List.Recovery, cancellationToken).ConfigureAwait(false);
+        var candidates = new List<byte[]>();
+        if (earlierRecovery is not null)
+        {
+            candidates.Add(earlierRecovery);
+        }
+
+        try
+        {
+            for (var attempt = 0; attempt < NewRecoveryAttempts; attempt++)
+            {
+                await MaintainAsync(cancellationToken).ConfigureAwait(false);
+                var registered = await RegisterWrapKeyAsync(cancellationToken).ConfigureAwait(false);
+                EnsureHoldsNewestKey(registered.List, registered.Pair);
+                var recovery = SyncCrypto.Random(SyncCrypto.SeedSize);
+                candidates.Add(recovery);
+                keep(recovery);
+                try
+                {
+                    var upload = MakeRecoveryUpload(recovery, Keys);
+                    if (registered.List.Recovery)
+                    {
+                        await _client.ReplaceRecovery(upload, registered.List.Epoch, cancellationToken).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await _client.PutRecovery(upload, cancellationToken).ConfigureAwait(false);
+                    }
+
+                    return;
+                }
+                catch (SyncException ex) when (ex.Status == EpochMismatchStatus && ex.Code == EpochMismatchCode && attempt + 1 < NewRecoveryAttempts)
+                {
+                    _onError?.Invoke("Recovery", ex);
+                }
+            }
+        }
+        catch
+        {
+            await SettleRecoveryKeyAsync(candidates, keep, discard, cancellationToken).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// After a rotation or a replacement that failed or whose result is not known: keeps the unconfirmed recovery key whose handle is the
+    /// server's current one, and deletes the others. Does nothing when the server cannot be asked; the next sync settles it the same way.
+    /// </summary>
+    private async Task SettleRecoveryKeyAsync(IReadOnlyList<byte[]> candidates, Action<byte[]> keep, Action discard, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var list = await _client.ListDevices(cancellationToken).ConfigureAwait(false);
+            var match = candidates.LastOrDefault(candidate => list.RecoveryData is { } data && data.Handle == SyncCrypto.Base64Url(KeyChain.RecoveryOf(candidate).Handle));
+            if (match is null)
+            {
+                discard();
+            }
+            else
+            {
+                keep(match);
+            }
+        }
+        catch (Exception ex) when (ex is SyncException or HttpRequestException)
+        {
+            _onError?.Invoke("Recovery", ex);
+        }
     }
 
     /// <summary>
@@ -174,7 +268,7 @@ public sealed class KeyChainSync
 
         try
         {
-            await UploadRecoveryAsync(recovery, false, cancellationToken).ConfigureAwait(false);
+            await _client.PutRecovery(MakeRecoveryUpload(recovery, Keys), cancellationToken).ConfigureAwait(false);
         }
         catch (SyncException ex) when (ex.Status == ExistsStatus && ex.Code == ExistsCode)
         {
@@ -190,19 +284,18 @@ public sealed class KeyChainSync
     private static bool HoldsOtherRecovery(ServerDeviceList list, byte[] recovery) =>
         list.RecoveryData is { } data && data.Handle != SyncCrypto.Base64Url(KeyChain.RecoveryOf(recovery).Handle);
 
-    /// <summary>Puts the recovery data of a recovery key on the server: the first data of an account, or a replacement.</summary>
-    public async Task UploadRecoveryAsync(byte[] recovery, bool replace, CancellationToken cancellationToken)
+    /// <summary>The recovery data of a recovery key: its seal public key holds the whole chain of <paramref name="keys"/>, and the mac is made under their newest data key.</summary>
+    private static RecoveryUpload MakeRecoveryUpload(byte[] recovery, AccountKeys keys)
     {
-        var keys = KeyChain.RecoveryOf(recovery);
-        var mac = KeyChain.RecoveryMac(Keys.DataKey, Keys.AccountId, keys.Handle, keys.AuthorityPublic, keys.SealPublic);
-        var blob = KeyChain.SealRecoveryBlob(Keys.Chain, keys.Handle, keys.SealPublic);
-        var upload = new RecoveryUpload(
-            SyncCrypto.Base64Url(keys.Handle),
-            SyncCrypto.Base64Url(keys.AuthorityPublic),
-            SyncCrypto.Base64Url(keys.SealPublic),
+        var recoveryKeys = KeyChain.RecoveryOf(recovery);
+        var mac = KeyChain.RecoveryMac(keys.DataKey, keys.AccountId, recoveryKeys.Handle, recoveryKeys.AuthorityPublic, recoveryKeys.SealPublic);
+        var blob = KeyChain.SealRecoveryBlob(keys.Chain, recoveryKeys.Handle, recoveryKeys.SealPublic);
+        return new RecoveryUpload(
+            SyncCrypto.Base64Url(recoveryKeys.Handle),
+            SyncCrypto.Base64Url(recoveryKeys.AuthorityPublic),
+            SyncCrypto.Base64Url(recoveryKeys.SealPublic),
             SyncCrypto.Base64Url(mac),
             SyncCrypto.Base64Url(blob));
-        await _client.PutRecovery(upload, replace, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>The key chain that a recovery key opens on the server, with the key that signs a device in with it. Null when no account has this recovery key.</summary>
@@ -435,7 +528,7 @@ public sealed class KeyChainSync
         _store.ClearPendingChain();
     }
 
-    private async Task<RotationResult> SendRotationAsync(string removedId, DeviceWrapKeys pair, ServerDeviceList list, ServerDevice own, ServerRecoveryData recoveryData, CancellationToken cancellationToken)
+    private async Task<RotationResult> SendRotationAsync(string removedId, DeviceWrapKeys pair, ServerDeviceList list, ServerDevice own, ServerRecoveryData recoveryData, byte[] newRecovery, Action<byte[]> keepRecovery, CancellationToken cancellationToken)
     {
         var epoch = list.Epoch + 1;
         var chain = AccountKeys.ChainAfter(Keys.Chain, SyncCrypto.Random(SyncCrypto.SeedSize));
@@ -451,7 +544,8 @@ public sealed class KeyChainSync
         }
 
         var newKeys = AccountKeys.FromChain(chain);
-        var (recoveryMac, recoveryBlob) = RotatedRecovery(recoveryData, chain, newKeys);
+        VerifyStoredRecovery(recoveryData);
+        var recoveryUpload = MakeRecoveryUpload(newRecovery, newKeys);
         var thumbprint = _client.DeviceThumbprint();
         var senderMacs = new List<string>(newKeys.KeyCount - 1);
         for (var position = 0; position < newKeys.KeyCount - 1; position++)
@@ -488,8 +582,7 @@ public sealed class KeyChainSync
             epoch,
             removedId,
             SyncCrypto.Base64Url(newKeys.AuthorityPublic),
-            recoveryMac,
-            recoveryBlob,
+            recoveryUpload,
             sender,
             wraps,
             dropped.Select(static device => device.Id).ToList());
@@ -499,6 +592,7 @@ public sealed class KeyChainSync
             await RecordReseal.RunAsync(_client, Keys, cancellationToken).ConfigureAwait(false);
         }
 
+        keepRecovery(newRecovery);
         _store.SavePendingChain(chain);
         await _client.Rotate(request, cancellationToken).ConfigureAwait(false);
         _store.SaveChain(chain);
@@ -508,10 +602,10 @@ public sealed class KeyChainSync
     }
 
     /// <summary>
-    /// The recovery data after a rotation: the new chain sealed to the same recovery seal key and the mac under the
-    /// new data key. The seal key is checked against its mac first, because the server could otherwise swap in a key of its own.
+    /// The recovery data on the server must carry this account's mac under the data key held here: another device that holds an older
+    /// chain may have replaced it, and a rotation made on top of that would leave the recovery data unreadable to every later rotation.
     /// </summary>
-    private (string Mac, string Blob) RotatedRecovery(ServerRecoveryData data, byte[] chain, AccountKeys newKeys)
+    private void VerifyStoredRecovery(ServerRecoveryData data)
     {
         var handle = DecodeFixed(data.Handle, KeyChain.RecoveryHandleSize);
         var authorityPublic = DecodeFixed(data.Key, SyncCrypto.KeySize);
@@ -522,9 +616,6 @@ public sealed class KeyChainSync
         {
             throw new KeyChainException(KeyChainFailure.Unverified, "The recovery data on the server does not carry this account's mac.");
         }
-
-        var next = KeyChain.RecoveryMac(newKeys.DataKey, newKeys.AccountId, handle, authorityPublic, sealPublic);
-        return (SyncCrypto.Base64Url(next), SyncCrypto.Base64Url(KeyChain.SealRecoveryBlob(chain, handle, sealPublic)));
     }
 
     /// <summary>The device's thumbprint and wrap key, when its mac is valid under the account's current data key. Null for a device that cannot be trusted to receive a new key.</summary>
