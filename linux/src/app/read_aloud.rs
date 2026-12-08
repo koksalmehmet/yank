@@ -74,7 +74,8 @@ impl AppContext {
             return;
         }
         // A place past the end means the page was read to its end: start again.
-        let from = if from >= sentences.len() { 0 } else { from };
+        let count = sentences.len();
+        let from = if from >= count { 0 } else { from };
         let place = Rc::new(Cell::new(from));
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let task = self.runtime.spawn(async move {
@@ -100,8 +101,8 @@ impl AppContext {
                 match event {
                     ReadEvent::Sentence(index) => place.set(index),
                     ReadEvent::Done if current => {
-                        // Read to the end: the next reading starts at the top.
-                        place.set(0);
+                        // Read to the end: the place is the sentence count, and the next reading starts at the top.
+                        place.set(count);
                         ctx.end_reading();
                     }
                     ReadEvent::Failed(message) if current => {

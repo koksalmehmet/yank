@@ -21,12 +21,14 @@ const BLOCK_TAGS: [&str; 20] = [
 /// Where the page's own text is, best first. Without one, the whole body is read.
 const CONTENT_TAGS: [&str; 2] = ["article", "main"];
 const SENTENCE_ENDS: [char; 4] = ['.', '!', '?', '…'];
-const SENTENCE_CLOSERS: [char; 6] = ['"', '\'', ')', ']', '”', '’'];
+/// Marks that end a sentence with or without whitespace after them.
+const FULL_WIDTH_ENDS: [char; 3] = ['。', '！', '？'];
+const SENTENCE_CLOSERS: [char; 7] = ['"', '\'', ')', ']', '”', '’', '»'];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Readable {
     pub title: String,
-    /// One paragraph to a line.
+    /// The paragraphs, a blank line between each.
     pub text: String,
 }
 
@@ -48,31 +50,81 @@ pub fn reading_minutes(text: &str) -> usize {
     (text.split_whitespace().count() / WORDS_PER_MINUTE).max(1)
 }
 
-/// The byte ranges of the sentences of `text`. A line break ends a sentence too.
+/// The byte ranges of the sentences of `text`, by the one rule every platform follows (feature contract "Page
+/// text and reading position"). A blank line splits paragraphs and a single line break inside one is a space.
 pub fn sentences(text: &str) -> Vec<Range<usize>> {
     let mut found = Vec::new();
-    let mut start = 0;
-    let mut chars = text.char_indices().peekable();
-    while let Some((_, c)) = chars.next() {
-        let ends_line = c == '\n';
-        let ends_sentence = SENTENCE_ENDS.contains(&c) && {
-            while let Some(&(_, next)) = chars.peek() {
-                if SENTENCE_ENDS.contains(&next) || SENTENCE_CLOSERS.contains(&next) {
-                    chars.next();
-                } else {
-                    break;
-                }
+    for paragraph in paragraphs(text) {
+        paragraph_sentences(&mut found, text, paragraph);
+    }
+    found
+}
+
+/// The byte ranges of the paragraphs: runs of lines that hold more than spaces and tabs. A line ends at "\n",
+/// "\r\n" or "\r".
+fn paragraphs(text: &str) -> Vec<Range<usize>> {
+    let bytes = text.as_bytes();
+    let mut lines = Vec::new();
+    let mut line_start = 0;
+    let mut at = 0;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'\n' => {
+                lines.push(line_start..at);
+                at += 1;
+                line_start = at;
             }
-            chars.peek().is_none_or(|&(_, next)| next.is_whitespace())
-        };
-        if ends_line || ends_sentence {
-            let end = chars.peek().map_or(text.len(), |&(next, _)| next);
-            push_trimmed(&mut found, text, start..end);
+            b'\r' => {
+                lines.push(line_start..at);
+                at += if bytes.get(at + 1) == Some(&b'\n') { 2 } else { 1 };
+                line_start = at;
+            }
+            _ => at += 1,
+        }
+    }
+    lines.push(line_start..bytes.len());
+    let mut found: Vec<Range<usize>> = Vec::new();
+    let mut open: Option<Range<usize>> = None;
+    for line in lines {
+        if text[line.clone()].chars().all(|c| c == ' ' || c == '\t') {
+            found.extend(open.take());
+        } else {
+            open = Some(open.map_or(line.clone(), |paragraph| paragraph.start..line.end));
+        }
+    }
+    found.extend(open);
+    found
+}
+
+/// Adds the sentences of one paragraph. One ends after a run of . ! ? … and the closing marks that follow it,
+/// when whitespace or the paragraph's end comes next, and right after a run that holds 。！？ whatever follows.
+fn paragraph_sentences(found: &mut Vec<Range<usize>>, text: &str, paragraph: Range<usize>) {
+    let body = &text[paragraph.clone()];
+    let mut start = 0;
+    let mut chars = body.char_indices().peekable();
+    while let Some((_, c)) = chars.next() {
+        if !is_sentence_end(c) {
+            continue;
+        }
+        let mut full_width = FULL_WIDTH_ENDS.contains(&c);
+        while let Some(&(_, next)) = chars.peek().filter(|&&(_, next)| is_sentence_end(next)) {
+            full_width |= FULL_WIDTH_ENDS.contains(&next);
+            chars.next();
+        }
+        while chars.peek().is_some_and(|&(_, next)| SENTENCE_CLOSERS.contains(&next)) {
+            chars.next();
+        }
+        if full_width || chars.peek().is_none_or(|&(_, next)| next.is_whitespace()) {
+            let end = chars.peek().map_or(body.len(), |&(next, _)| next);
+            push_trimmed(found, text, paragraph.start + start..paragraph.start + end);
             start = end;
         }
     }
-    push_trimmed(&mut found, text, start..text.len());
-    found
+    push_trimmed(found, text, paragraph.start + start..paragraph.end);
+}
+
+fn is_sentence_end(c: char) -> bool {
+    SENTENCE_ENDS.contains(&c) || FULL_WIDTH_ENDS.contains(&c)
 }
 
 fn push_trimmed(found: &mut Vec<Range<usize>>, text: &str, range: Range<usize>) {
@@ -200,7 +252,7 @@ fn text_of(html: &str) -> String {
         }
     }
     push_paragraph(&mut paragraphs, &mut current);
-    paragraphs.join("\n")
+    paragraphs.join("\n\n")
 }
 
 fn push_paragraph(paragraphs: &mut Vec<String>, current: &mut String) {
