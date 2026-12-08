@@ -491,7 +491,7 @@ class SyncHttpClient(
         keys: AccountKeys,
         fileIdHex: String,
         sourceFile: File,
-    ) = withAccountAttempt(serverAddress, "PUT", "/v1/files/$fileIdHex", keys) { headers ->
+    ) = withAccountAttempt(serverAddress, "PUT", "/v1/files/$fileIdHex", keys) { headers, _ ->
         withContext(Dispatchers.IO) {
             val length = sourceFile.length()
             val connection = openConnection(
@@ -538,8 +538,9 @@ class SyncHttpClient(
         fileIdHex: String,
         destFile: File,
         maxBytes: Long,
-    ) = withAccountAttempt(serverAddress, "GET", "/v1/files/$fileIdHex", keys) { headers ->
+    ) = withAccountAttempt(serverAddress, "GET", "/v1/files/$fileIdHex", keys) { firstHeaders, newProof ->
         withContext(Dispatchers.IO) {
+            var headers = firstHeaders
             var restarted = false
             while (true) {
                 val have = destFile.takeIf { it.isFile }?.length() ?: 0L
@@ -556,11 +557,12 @@ class SyncHttpClient(
                     if (status == STATUS_RANGE_NOT_SATISFIABLE && resumeFrom > 0L && !restarted) {
                         destFile.delete()
                         restarted = true
+                        headers = newProof()
                         continue
                     }
                     if (status != 200 && status != STATUS_PARTIAL_CONTENT) {
-                        if (status == STATUS_NOT_FOUND) destFile.delete()
                         val errorBody = connection.errorStream?.use { readBounded(it, MAX_ERROR_BODY_BYTES) } ?: ByteArray(0)
+                        if (status == STATUS_NOT_FOUND && yankErrorCode(errorBody) != null) destFile.delete()
                         throw parseError(status, errorBody)
                     }
                     if (isHtmlContentType(connection.contentType)) throw IOException(UNREACHABLE)
@@ -977,19 +979,19 @@ class SyncHttpClient(
         method: String,
         path: String,
         keys: AccountKeys,
-        block: suspend (Map<String, String>) -> T,
+        block: suspend (headers: Map<String, String>, newProof: suspend () -> Map<String, String>) -> T,
     ): T {
         requirePath(path)
         val token = tokenFor(serverAddress, keys, rejected = null)
         try {
-            return block(proofHeaders(serverAddress, method, path, token))
+            return block(proofHeaders(serverAddress, method, path, token)) { proofHeaders(serverAddress, method, path, token) }
         } catch (error: SyncHttpException) {
             if (error.statusCode != 401 || error.errorCode == "oidc-required" || error.errorCode == "invalid_dpop_proof") {
                 throw error
             }
             val next = tokenFor(serverAddress, keys, rejected = token)
             if (next == token) throw error
-            return block(proofHeaders(serverAddress, method, path, next))
+            return block(proofHeaders(serverAddress, method, path, next)) { proofHeaders(serverAddress, method, path, next) }
         }
     }
 
