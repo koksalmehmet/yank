@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { Component, HostListener, ViewEncapsulation, computed, inject, input, output, signal } from '@angular/core';
+import { Component, ElementRef, HostListener, ViewEncapsulation, computed, inject, input, output, signal, viewChild } from '@angular/core';
 import { GROUP_NAME_MAX_CHARS, SavedRecordEntry } from '../models/saved.models';
 import { ClipStoreService } from '../services/clip-store.service';
 import { SavedFormError, SavedRecordsService } from '../services/saved-records.service';
@@ -20,6 +20,7 @@ type Dialog = 'rename' | 'group' | 'delete';
   template: `
     <div class="menu-wrap">
       <button
+        #moreButton
         type="button"
         class="btn"
         aria-label="More"
@@ -128,6 +129,8 @@ export class SavedMoreComponent {
   readonly entry = input.required<SavedRecordEntry>();
   readonly removed = output<void>();
 
+  private readonly moreButton = viewChild.required<ElementRef<HTMLButtonElement>>('moreButton');
+
   readonly groupMax = GROUP_NAME_MAX_CHARS;
   readonly menuOpen = signal(false);
   readonly dialog = signal<Dialog | null>(null);
@@ -167,6 +170,8 @@ export class SavedMoreComponent {
   }
 
   openDialog(dialog: Dialog): void {
+    // The clicked menu item goes away with the menu. Moving focus to the button first lets the dialog hand focus back to it.
+    this.moreButton().nativeElement.focus();
     this.menuOpen.set(false);
     this.error.set(null);
     this.draft.set(dialog === 'rename' ? this.entry().name : dialog === 'group' ? (this.entry().group ?? '') : '');

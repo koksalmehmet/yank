@@ -63,8 +63,8 @@ import { ModalDialogDirective } from './modal-dialog.directive';
             <h2 id="saved-ai-title">Send to {{ provider.host() }}?</h2>
             <p class="sheet-note">“{{ name() }}” leaves this browser and goes to {{ provider.host() }}.</p>
             <div class="sheet-actions">
-              <button type="button" class="btn" (click)="closeConfirm()">Cancel</button>
-              <button type="button" class="btn primary" autofocus (click)="approve()">Send</button>
+              <button type="button" class="btn" autofocus (click)="closeConfirm()">Cancel</button>
+              <button type="button" class="btn primary" (click)="approve()">Send</button>
             </div>
           </section>
         </dialog>
