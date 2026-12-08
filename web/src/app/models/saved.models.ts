@@ -376,15 +376,55 @@ export interface Sentence {
   readonly endsParagraph: boolean;
 }
 
+const SENTENCE_END_MARKS = new Set(['.', '!', '?', '\u2026']);
+const CJK_END_MARKS = new Set(['\u3002', '\uff01', '\uff1f']);
+const CLOSING_MARKS = new Set(['\u201d', '\u2019', '"', "'", ')', ']', '\u00bb']);
+const PARAGRAPH_BREAK = /\n[ \t]*\n\s*/;
+const LINE_BREAK = /[ \t]*\n[ \t]*/g;
+const WHITESPACE = /\s/;
+
+/** One paragraph's sentences, by the shared rule every platform follows (feature contract "Page text and reading position"). */
+function paragraphSentences(paragraph: string): string[] {
+  const sentences: string[] = [];
+  let start = 0;
+  let index = 0;
+  while (index < paragraph.length) {
+    const mark = paragraph[index];
+    if (!SENTENCE_END_MARKS.has(mark) && !CJK_END_MARKS.has(mark)) {
+      index += 1;
+      continue;
+    }
+    let end = index;
+    let cjk = false;
+    while (end < paragraph.length && (SENTENCE_END_MARKS.has(paragraph[end]) || CJK_END_MARKS.has(paragraph[end]))) {
+      cjk ||= CJK_END_MARKS.has(paragraph[end]);
+      end += 1;
+    }
+    while (end < paragraph.length && CLOSING_MARKS.has(paragraph[end])) {
+      end += 1;
+    }
+    if (cjk || end === paragraph.length || WHITESPACE.test(paragraph[end])) {
+      const sentence = paragraph.slice(start, end).trim();
+      if (sentence.length > 0) {
+        sentences.push(sentence);
+      }
+      start = end;
+    }
+    index = end;
+  }
+  const rest = paragraph.slice(start).trim();
+  if (rest.length > 0) {
+    sentences.push(rest);
+  }
+  return sentences;
+}
+
 /** Splits text into the sentences `readIndex` counts. */
 export function splitSentences(text: string): readonly Sentence[] {
-  const segmenter = new Intl.Segmenter('en', { granularity: 'sentence' });
   const sentences: Sentence[] = [];
-  for (const part of segmenter.segment(text)) {
-    const trimmed = part.segment.trim();
-    if (trimmed.length > 0) {
-      sentences.push({ text: trimmed, endsParagraph: /\n\s*\n/.test(part.segment) });
-    }
+  for (const block of text.replace(/\r\n?/g, '\n').split(PARAGRAPH_BREAK)) {
+    const parts = paragraphSentences(block.replace(LINE_BREAK, ' ').trim());
+    parts.forEach((part, position) => sentences.push({ text: part, endsParagraph: position === parts.length - 1 }));
   }
   return sentences;
 }
