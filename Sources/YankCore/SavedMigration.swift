@@ -71,7 +71,7 @@ public enum SavedMigration {
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .first { !$0.isEmpty } ?? ""
         let name = title.isEmpty ? firstLine : title
-        return name.count > maximumNameLength ? String(name.prefix(maximumNameLength - 1)) + "…" : name
+        return name.scalarCount > maximumNameLength ? name.prefix(scalars: maximumNameLength - 1) + "…" : name
     }
 
     private static func release(_ clip: ClipboardItem, now: Date) -> ClipboardItem {
