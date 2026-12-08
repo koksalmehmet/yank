@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.util.Log
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -31,7 +32,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -43,6 +48,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -112,6 +118,14 @@ private data class PendingRetentionConfirmation(
     val deletingCount: Int,
 )
 
+/** The four pages Settings opens from its top rows, in the order every client shows them. */
+private enum class SettingsPage(val title: String) {
+    GENERAL("General"),
+    HISTORY("History"),
+    DEVICES("Devices"),
+    COMMANDS("Commands"),
+}
+
 private data class AppLockProblem(val message: String, val offersSecuritySettings: Boolean)
 
 @Composable
@@ -136,6 +150,11 @@ fun SettingsScreen(
     val view = LocalView.current
     val scope = rememberCoroutineScope()
     val colors = LocalYankColors.current
+
+    var page by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
+    val scrollState = rememberScrollState()
+    BackHandler(enabled = page != null) { page = null }
+    LaunchedEffect(page) { scrollState.scrollTo(0) }
 
     var showRetentionDialog by remember { mutableStateOf(false) }
     var showClearDialog by remember { mutableStateOf(false) }
@@ -268,9 +287,15 @@ fun SettingsScreen(
                     .padding(horizontal = YankSpace.s2),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Spacer(modifier = Modifier.width(TOP_BAR_SIDE))
+                Box(modifier = Modifier.width(TOP_BAR_SIDE)) {
+                    if (page != null) {
+                        IconButton(onClick = { page = null }) {
+                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back to Settings")
+                        }
+                    }
+                }
                 Text(
-                    text = "Settings",
+                    text = page?.title ?: "Settings",
                     fontSize = YankType.body,
                     fontWeight = FontWeight.SemiBold,
                     textAlign = TextAlign.Center,
@@ -290,192 +315,213 @@ fun SettingsScreen(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scrollState)
                     .navigationBarsPadding(),
             ) {
-                GroupTitle("General")
-                GroupCard {
-                    GroupRow(
-                        title = "Yank keyboard",
-                        value = if (isYankKeyboardEnabled(context)) "On" else "Off",
-                        showChevron = true,
-                        onClick = { context.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) },
-                    )
-                    GroupRow(
-                        title = "Dictation",
-                        value = if (hasMicrophonePermission(context)) "On" else "Needs the microphone",
-                        showChevron = true,
-                        onClick = onOpenSpeech,
-                    )
-                    GroupRow(
-                        title = "Type on a computer",
-                        subtitle = "Speak into this phone. A paired computer types it.",
-                        showChevron = true,
-                        onClick = onOpenTypeOn,
-                    )
-                    GroupRow(
-                        title = "Meetings",
-                        subtitle = "Record, write down and save a meeting. The audio stays on this phone.",
-                        showChevron = true,
-                        onClick = onOpenMeetings,
-                    )
-                    GroupRow(
-                        title = "Daily digest",
-                        value = if (settings.digest.enabled) "On" else "Off",
-                        showChevron = true,
-                        onClick = onOpenDigest,
-                    )
-                    GroupRow(
-                        title = "Notices from your devices",
-                        value = if (noticesOn) "On" else "Off",
-                        showChevron = true,
-                        onClick = {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !noticesOn) {
-                                noticePermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            } else {
-                                openNoticeSettings()
+                Spacer(modifier = Modifier.height(YankSpace.s3))
+                when (page) {
+                    null -> {
+                        GroupCard {
+                            SettingsPage.entries.forEachIndexed { index, entry ->
+                                GroupRow(
+                                    title = entry.title,
+                                    showChevron = true,
+                                    divider = index < SettingsPage.entries.lastIndex,
+                                    onClick = { page = entry },
+                                )
                             }
-                        },
-                    )
-                    GroupRow(
-                        title = "Require screen lock",
-                        trailing = {
-                            YankSwitch(checked = settings.appLockEnabled, onCheckedChange = { setAppLock(it) })
-                        },
-                    )
-                    GroupRow(
-                        title = "Quick Settings tile",
-                        value = tileHint ?: if (settings.tileAdded) "Added" else null,
-                        showChevron = !settings.tileAdded,
-                        divider = false,
-                        onClick = {
-                            tileHint = null
-                            requestAddSaveClipboardTile(context) { outcome ->
-                                when (outcome) {
-                                    TileAddOutcome.ADDED,
-                                    TileAddOutcome.ALREADY_ADDED,
-                                    -> {
-                                        settingsStore.setTileAdded(true)
-                                        performYankHaptic(view, YankHaptic.CONFIRM)
-                                    }
-                                    TileAddOutcome.NOT_ADDED -> Unit
-                                    TileAddOutcome.MANUAL_HINT -> {
-                                        tileHint = "Edit Quick Settings and drag Save clipboard into your tiles."
-                                    }
-                                }
-                            }
-                        },
-                    )
-                }
-                appLockProblem?.let { problem ->
-                    Text(
-                        text = problem.message,
-                        fontSize = YankType.meta,
-                        color = colors.bad,
-                        modifier = Modifier.padding(horizontal = YankSpace.s5, vertical = YankSpace.s2),
-                    )
-                    if (problem.offersSecuritySettings) {
-                        TextButton(
-                            onClick = { context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) },
-                            modifier = Modifier.padding(horizontal = YankSpace.s4),
-                        ) {
-                            Text(text = "Open Android Settings", color = colors.accentText)
+                        }
+                        Spacer(modifier = Modifier.height(YankSpace.s3))
+                        GroupCard {
+                            GroupRow(
+                                title = "About Yank",
+                                showChevron = true,
+                                divider = false,
+                                onClick = { showAbout = true },
+                            )
                         }
                     }
-                }
 
-                GroupTitle("History")
-                GroupCard {
-                    GroupRow(
-                        title = "Keep clips for",
-                        value = settings.retention.label,
-                        showChevron = true,
-                        onClick = { showRetentionDialog = true },
-                    )
-                    GroupRow(
-                        title = "Forget passwords and one-time codes",
-                        trailing = {
-                            YankSwitch(
-                                checked = settings.forgetSensitive,
-                                onCheckedChange = { settingsStore.setForgetSensitive(it) },
+                    SettingsPage.GENERAL -> {
+                        GroupCard {
+                            GroupRow(
+                                title = "Yank keyboard",
+                                value = if (isYankKeyboardEnabled(context)) "On" else "Off",
+                                showChevron = true,
+                                onClick = { context.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) },
                             )
-                        },
-                    )
-                    GroupRow(
-                        title = "Pause",
-                        trailing = {
-                            YankSwitch(
-                                checked = settings.capturePaused,
-                                onCheckedChange = { settingsStore.setCapturePaused(it) },
-                            )
-                        },
-                    )
-                    GroupRow(
-                        title = "Clear history…",
-                        titleColor = colors.bad,
-                        divider = false,
-                        onClick = { showClearDialog = true },
-                    )
-                }
-
-                GroupTitle("AI")
-                GroupCard {
-                    GroupRow(
-                        title = "Your provider",
-                        value = providerConfig.endpoint?.host?.takeIf { providerConfig.isReady } ?: "Off",
-                        showChevron = true,
-                        divider = false,
-                        onClick = { showProviderDialog = true },
-                    )
-                }
-
-                GroupTitle("Clipboard")
-                GroupCard {
-                    GroupRow(
-                        title = "Clean links when copied",
-                        trailing = {
-                            YankSwitch(
-                                checked = settings.cleanLinks,
-                                onCheckedChange = {
-                                    settingsStore.setCleanLinks(it)
-                                    syncEngine.requestBackgroundSync()
+                            GroupRow(
+                                title = "Notices from your devices",
+                                value = if (noticesOn) "On" else "Off",
+                                showChevron = true,
+                                onClick = {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !noticesOn) {
+                                        noticePermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    } else {
+                                        openNoticeSettings()
+                                    }
                                 },
                             )
-                        },
-                    )
-                    GroupRow(
-                        title = "Empty the clipboard in",
-                        value = autoClearLabel(settings.autoClearSeconds),
-                        showChevron = true,
-                        divider = false,
-                        onClick = { showAutoClearDialog = true },
-                    )
-                }
+                            GroupRow(
+                                title = "Require screen lock",
+                                trailing = {
+                                    YankSwitch(checked = settings.appLockEnabled, onCheckedChange = { setAppLock(it) })
+                                },
+                            )
+                            GroupRow(
+                                title = "Quick Settings tile",
+                                value = tileHint ?: if (settings.tileAdded) "Added" else null,
+                                showChevron = !settings.tileAdded,
+                                divider = false,
+                                onClick = {
+                                    tileHint = null
+                                    requestAddSaveClipboardTile(context) { outcome ->
+                                        when (outcome) {
+                                            TileAddOutcome.ADDED,
+                                            TileAddOutcome.ALREADY_ADDED,
+                                            -> {
+                                                settingsStore.setTileAdded(true)
+                                                performYankHaptic(view, YankHaptic.CONFIRM)
+                                            }
+                                            TileAddOutcome.NOT_ADDED -> Unit
+                                            TileAddOutcome.MANUAL_HINT -> {
+                                                tileHint = "Edit Quick Settings and drag Save clipboard into your tiles."
+                                            }
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                        appLockProblem?.let { problem ->
+                            Text(
+                                text = problem.message,
+                                fontSize = YankType.meta,
+                                color = colors.bad,
+                                modifier = Modifier.padding(horizontal = YankSpace.s5, vertical = YankSpace.s2),
+                            )
+                            if (problem.offersSecuritySettings) {
+                                TextButton(
+                                    onClick = { context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) },
+                                    modifier = Modifier.padding(horizontal = YankSpace.s4),
+                                ) {
+                                    Text(text = "Open Android Settings", color = colors.accentText)
+                                }
+                            }
+                        }
 
-                GroupTitle("Devices")
-                GroupCard {
-                    GroupRow(
-                        title = "Your devices",
-                        value = if (syncState.connected) syncState.devices.size.toString() else null,
-                        showChevron = true,
-                        onClick = onOpenDevices,
-                    )
-                    GroupRow(
-                        title = "Add device",
-                        showChevron = true,
-                        divider = false,
-                        onClick = onAddDevice,
-                    )
-                }
+                        GroupTitle("Voice")
+                        GroupCard {
+                            GroupRow(
+                                title = "Dictation",
+                                value = if (hasMicrophonePermission(context)) "On" else "Needs the microphone",
+                                showChevron = true,
+                                onClick = onOpenSpeech,
+                            )
+                            GroupRow(
+                                title = "Type on a computer",
+                                subtitle = "Speak into this phone. A paired computer types it.",
+                                showChevron = true,
+                                onClick = onOpenTypeOn,
+                            )
+                            GroupRow(
+                                title = "Meetings",
+                                subtitle = "Record, write down and save a meeting. The audio stays on this phone.",
+                                showChevron = true,
+                                divider = false,
+                                onClick = onOpenMeetings,
+                            )
+                        }
+                    }
 
-                Spacer(modifier = Modifier.height(YankSpace.s3))
-                GroupCard {
-                    GroupRow(
-                        title = "About Yank",
-                        showChevron = true,
-                        divider = false,
-                        onClick = { showAbout = true },
-                    )
+                    SettingsPage.HISTORY -> GroupCard {
+                        GroupRow(
+                            title = "Keep clips for",
+                            value = settings.retention.label,
+                            showChevron = true,
+                            onClick = { showRetentionDialog = true },
+                        )
+                        GroupRow(
+                            title = "Forget passwords and one-time codes",
+                            trailing = {
+                                YankSwitch(
+                                    checked = settings.forgetSensitive,
+                                    onCheckedChange = { settingsStore.setForgetSensitive(it) },
+                                )
+                            },
+                        )
+                        GroupRow(
+                            title = "Clean links when copied",
+                            trailing = {
+                                YankSwitch(
+                                    checked = settings.cleanLinks,
+                                    onCheckedChange = {
+                                        settingsStore.setCleanLinks(it)
+                                        syncEngine.requestBackgroundSync()
+                                    },
+                                )
+                            },
+                        )
+                        GroupRow(
+                            title = "Empty the clipboard in",
+                            value = autoClearLabel(settings.autoClearSeconds),
+                            showChevron = true,
+                            onClick = { showAutoClearDialog = true },
+                        )
+                        GroupRow(
+                            title = "Pause",
+                            trailing = {
+                                YankSwitch(
+                                    checked = settings.capturePaused,
+                                    onCheckedChange = { settingsStore.setCapturePaused(it) },
+                                )
+                            },
+                        )
+                        GroupRow(
+                            title = "Clear history…",
+                            titleColor = colors.bad,
+                            divider = false,
+                            onClick = { showClearDialog = true },
+                        )
+                    }
+
+                    SettingsPage.DEVICES -> GroupCard {
+                        GroupRow(
+                            title = "Your devices",
+                            value = if (syncState.connected) syncState.devices.size.toString() else null,
+                            showChevron = true,
+                            onClick = onOpenDevices,
+                        )
+                        GroupRow(
+                            title = "Add device",
+                            showChevron = true,
+                            divider = false,
+                            onClick = onAddDevice,
+                        )
+                    }
+
+                    SettingsPage.COMMANDS -> {
+                        GroupTitle("AI")
+                        GroupCard {
+                            GroupRow(
+                                title = "Your provider",
+                                value = providerConfig.endpoint?.host?.takeIf { providerConfig.isReady } ?: "Off",
+                                showChevron = true,
+                                divider = false,
+                                onClick = { showProviderDialog = true },
+                            )
+                        }
+
+                        GroupTitle("This morning")
+                        GroupCard {
+                            GroupRow(
+                                title = "Daily digest",
+                                value = if (settings.digest.enabled) "On" else "Off",
+                                showChevron = true,
+                                divider = false,
+                                onClick = onOpenDigest,
+                            )
+                        }
+                    }
                 }
                 Spacer(modifier = Modifier.height(YankSpace.s6))
             }
