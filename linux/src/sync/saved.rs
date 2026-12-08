@@ -59,7 +59,7 @@ pub const MAX_TRANSCRIPT_BYTES: u64 = 8 * 1024 * 1024;
 pub const MAX_NAME_CHARS: usize = 80;
 const MAX_DEVICE_NAME_BYTES: usize = 64;
 const MAX_FILE_NAME_CHARS: usize = 255;
-const MAX_ADDRESS_BYTES: usize = 2048;
+const MAX_ADDRESS_CHARS: usize = 2048;
 const DEFAULT_NOTE_NAME: &str = "Note";
 const DEFAULT_MIME_TYPE: &str = "application/octet-stream";
 
@@ -674,7 +674,7 @@ pub fn floor_char_boundary(text: &str, limit: usize) -> usize {
 
 /// An http or https address of the length a page record allows.
 pub fn is_web_address(address: &str) -> bool {
-    address.len() <= MAX_ADDRESS_BYTES
+    address.chars().count() <= MAX_ADDRESS_CHARS
         && (address.starts_with("https://") || address.starts_with("http://"))
         && !address.contains(char::is_whitespace)
 }

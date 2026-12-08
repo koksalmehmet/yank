@@ -67,7 +67,7 @@ const SAVED_COLLECTION: &str = "saved";
 const IOS_PLATFORM: &str = "iOS";
 /// The attachment of a saved page that holds its readable text.
 const PAGE_TEXT_ATTACHMENT_NAME: &str = "page.txt";
-const MAX_PAGE_TITLE_BYTES: usize = 256;
+const MAX_PAGE_TITLE_CHARS: usize = 256;
 const SETTINGS_KNOWN_KEYS: [&str; 4] = ["historyLimit", "retentionMinutes", "retentionDays", "updatedAt"];
 const DEVICE_NAME_MAX_BYTES: usize = 64;
 const SECONDS_PER_DAY: i64 = 24 * 60 * 60;
@@ -1609,7 +1609,7 @@ impl SyncSession {
                     return Ok(Some(InboxClipPutResult::AlreadyExists));
                 }
                 let title = opened.title.as_deref().unwrap_or_default();
-                let title = &title[..floor_char_boundary(title, MAX_PAGE_TITLE_BYTES)];
+                let title: String = title.chars().take(MAX_PAGE_TITLE_CHARS).collect();
                 let page_text = opened
                     .attachments
                     .iter()
@@ -1627,7 +1627,7 @@ impl SyncSession {
                 SavedRecord::page(
                     id_hex,
                     address,
-                    title,
+                    &title,
                     !files.is_empty(),
                     created_at,
                     Some(&device),

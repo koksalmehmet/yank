@@ -33,19 +33,19 @@ pub const FIELD_KEYS: [&str; 8] = [
     DIGEST,
 ];
 
-// Every length below is counted in UTF-8 bytes, on every client.
+// Every length below is counted in characters, meaning Unicode code points, on every client.
 const MAX_VOCABULARY: usize = 500;
 const MAX_REPLACEMENTS: usize = 500;
 const MAX_APP_STYLES: usize = 200;
 const MAX_SOUNDS_LIKE: usize = 8;
-const TERM_BYTES: std::ops::RangeInclusive<usize> = 1..=64;
-const SOUNDS_LIKE_BYTES: std::ops::RangeInclusive<usize> = 2..=64;
-const FROM_BYTES: std::ops::RangeInclusive<usize> = 1..=128;
-const MAX_TO_BYTES: usize = 256;
-const APP_BYTES: std::ops::RangeInclusive<usize> = 1..=256;
-const MAX_STYLE_NAME_BYTES: usize = 64;
-const MODEL_BYTES: std::ops::RangeInclusive<usize> = 1..=64;
-const MAX_LANGUAGE_BYTES: usize = 35;
+const TERM_CHARS: std::ops::RangeInclusive<usize> = 1..=64;
+const SOUNDS_LIKE_CHARS: std::ops::RangeInclusive<usize> = 2..=64;
+const FROM_CHARS: std::ops::RangeInclusive<usize> = 1..=128;
+const MAX_TO_CHARS: usize = 256;
+const APP_CHARS: std::ops::RangeInclusive<usize> = 1..=256;
+const MAX_STYLE_NAME_CHARS: usize = 64;
+const MODEL_CHARS: std::ops::RangeInclusive<usize> = 1..=64;
+const MAX_LANGUAGE_CHARS: usize = 35;
 pub const MAX_AUTO_CLEAR_SECONDS: i64 = 3_600;
 const MINUTES_PER_DAY: i64 = 1_440;
 const DEFAULT_DIGEST_MINUTES: i64 = 480;
@@ -275,25 +275,30 @@ fn decoded_app_styles(value: &Value) -> Option<Vec<AppStyle>> {
     )
 }
 
+/// The length of a text in characters, as the contract counts it: Unicode code points.
+fn length(text: &str) -> usize {
+    text.chars().count()
+}
+
 /// Whether a value is allowed for a key, by docs/SYNC-ITEMS.md.
 pub fn is_valid(key: &str, value: &Value) -> bool {
     match key {
         VOCABULARY => serde_json::from_value::<Vec<VocabularyEntry>>(value.clone()).is_ok_and(|entries| {
             entries.len() <= MAX_VOCABULARY
                 && entries.iter().all(|entry| {
-                    TERM_BYTES.contains(&entry.term.len())
+                    TERM_CHARS.contains(&length(&entry.term))
                         && entry.sounds_like.as_ref().is_none_or(|spellings| {
                             spellings.len() <= MAX_SOUNDS_LIKE
                                 && spellings
                                     .iter()
-                                    .all(|spelling| SOUNDS_LIKE_BYTES.contains(&spelling.len()))
+                                    .all(|spelling| SOUNDS_LIKE_CHARS.contains(&length(spelling)))
                         })
                 })
         }),
         REPLACEMENTS => serde_json::from_value::<Vec<WordReplacement>>(value.clone()).is_ok_and(|entries| {
             entries.len() <= MAX_REPLACEMENTS
                 && entries.iter().all(|entry| {
-                    FROM_BYTES.contains(&entry.from.len()) && entry.to.len() <= MAX_TO_BYTES
+                    FROM_CHARS.contains(&length(&entry.from)) && length(&entry.to) <= MAX_TO_CHARS
                 })
         }),
         APP_STYLES => {
@@ -301,8 +306,8 @@ pub fn is_valid(key: &str, value: &Value) -> bool {
                 && decoded_app_styles(value).is_some_and(|entries| {
                     entries.iter().all(|entry| {
                         !entry.platform.is_empty()
-                            && APP_BYTES.contains(&entry.app.len())
-                            && entry.name.len() <= MAX_STYLE_NAME_BYTES
+                            && APP_CHARS.contains(&length(&entry.app))
+                            && length(&entry.name) <= MAX_STYLE_NAME_CHARS
                     })
                 })
         }
@@ -311,14 +316,14 @@ pub fn is_valid(key: &str, value: &Value) -> bool {
             .is_some_and(|seconds| (0..=MAX_AUTO_CLEAR_SECONDS).contains(&seconds)),
         CLEAN_LINKS => value.is_boolean(),
         SPEECH_MODEL => value.as_str().is_some_and(|model| {
-            MODEL_BYTES.contains(&model.len())
+            MODEL_CHARS.contains(&length(model))
                 && model
                     .chars()
                     .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'))
         }),
         SPEECH_LANGUAGE => value
             .as_str()
-            .is_some_and(|tag| !tag.is_empty() && tag.len() <= MAX_LANGUAGE_BYTES),
+            .is_some_and(|tag| !tag.is_empty() && length(tag) <= MAX_LANGUAGE_CHARS),
         DIGEST => serde_json::from_value::<DigestSetting>(value.clone())
             .is_ok_and(|digest| (0..MINUTES_PER_DAY).contains(&digest.minutes)),
         _ => false,
