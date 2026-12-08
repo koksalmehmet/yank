@@ -64,16 +64,24 @@ form.addEventListener('submit', async (event) => {
 
 removeButton.addEventListener('click', async () => {
   errorLine.textContent = '';
+  let previous;
   try {
-    const previous = await storedKey();
+    previous = await storedKey();
     await api.storage.local.remove(STORAGE_KEY);
     showConnected(null);
-    if (previous !== null) {
-      await api.permissions.remove({ origins: [originPattern(previous)] });
-    }
   } catch (err) {
     console.warn('Could not remove the send key.', err);
     errorLine.textContent = 'Could not remove the send key. Try again.';
+    return;
+  }
+  if (previous === null) {
+    return;
+  }
+  try {
+    await api.permissions.remove({ origins: [originPattern(previous)] });
+  } catch (err) {
+    console.warn('Could not remove the permission for the server.', err);
+    errorLine.textContent = 'The send key was removed, but the permission for the server could not be.';
   }
 });
 
