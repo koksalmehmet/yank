@@ -80,7 +80,8 @@ internal sealed partial class YankWindow
     private string _lastStructureKey = "";
     private TextBlock? _speechPercentBlock;
     private bool _editingWords;
-    private readonly List<Action> _pendingEdits = [];
+    private readonly List<Func<bool>> _pendingEdits = [];
+    private StackPanel? _voiceGroup;
     private string _scrollKey = "";
     private UIElement? _scrollTarget;
     private string _tryText = "";
@@ -96,11 +97,20 @@ internal sealed partial class YankWindow
         _countdownTimer.Tick += (_, _) => UpdateCountdown();
         _window.AppWindow.Closing += (_, args) =>
         {
-            SaveOpenEdits();
-            if (!_host.Quitting)
+            var saved = SaveOpenEdits();
+            if (_host.Quitting)
             {
-                args.Cancel = true;
+                return;
+            }
+
+            args.Cancel = true;
+            if (saved)
+            {
                 Hide();
+            }
+            else
+            {
+                _voiceGroup?.StartBringIntoView();
             }
         };
         _host.Changed += OnHostChanged;
@@ -220,13 +230,16 @@ internal sealed partial class YankWindow
         RefreshSettingsContent(activate: false);
     }
 
-    /// <summary>Saves the word lists the person has typed into, so closing the window or leaving the page loses nothing.</summary>
-    private void SaveOpenEdits()
+    /// <summary>Saves the word lists the person has typed into, so closing the window or leaving the page loses nothing. Returns false when a list cannot be saved; its error shows under its box.</summary>
+    private bool SaveOpenEdits()
     {
+        var allSaved = true;
         foreach (var save in _pendingEdits.ToArray())
         {
-            save();
+            allSaved &= save();
         }
+
+        return allSaved;
     }
 
     private void ShowWelcomePage()
@@ -290,7 +303,12 @@ internal sealed partial class YankWindow
                 AutomationProperties.SetName(button, label);
                 button.Click += (_, _) =>
                 {
-                    SaveOpenEdits();
+                    if (!SaveOpenEdits())
+                    {
+                        _voiceGroup?.StartBringIntoView();
+                        return;
+                    }
+
                     _place = target;
                     _connecting = false;
                     _arming = false;
@@ -330,6 +348,7 @@ internal sealed partial class YankWindow
         _offerStatusBlock = null;
         _countdownBlock = null;
         _speechPercentBlock = null;
+        _voiceGroup = null;
         _programControl = null;
         _editingWords = false;
         _deviceList = null;

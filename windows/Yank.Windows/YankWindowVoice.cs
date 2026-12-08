@@ -25,6 +25,7 @@ internal sealed partial class YankWindow
     private StackPanel VoiceGroup()
     {
         var group = Anchored(VoiceAnchor, Group("Voice"));
+        _voiceGroup = group;
         var rows = new List<UIElement>();
         if (!_host.SpeechEngineFound)
         {
@@ -196,11 +197,11 @@ internal sealed partial class YankWindow
         problem.TextWrapping = TextWrapping.Wrap;
         problem.Visibility = Visibility.Collapsed;
         var saved = text;
-        void SaveEdit()
+        bool SaveEdit()
         {
             if (box.Text.Trim() == saved.Trim())
             {
-                return;
+                return true;
             }
 
             var attempt = box.Text;
@@ -214,6 +215,7 @@ internal sealed partial class YankWindow
 
             problem.Text = error ?? "";
             problem.Visibility = error is null ? Visibility.Collapsed : Visibility.Visible;
+            return error is null;
         }
 
         _pendingEdits.Add(SaveEdit);
