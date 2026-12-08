@@ -16,8 +16,12 @@ final class AgentKeepAwake {
     }
 
     struct Session {
-        let agents: [String]
+        var agents: [String]
         let startedAt: Date
+        /// What the agent was asked to do, shortened, when its command line says so.
+        let task: String?
+        /// The name of the folder the agent works in.
+        let folder: String?
     }
 
     enum Event {
@@ -44,6 +48,8 @@ final class AgentKeepAwake {
         running.filter { entry in agents.contains { ProcessList.isProgram(entry, named: $0.program) } }.count
     }
 
+    private static let nameFlag = "--name"
+    private static let maxTaskCharacters = 40
     private static let pollInterval = Duration.seconds(5)
     /// How long to wait for an agent to start before giving up.
     private static let startGrace: TimeInterval = 120
@@ -124,13 +130,33 @@ final class AgentKeepAwake {
                 onEvent(.noAgent)
                 return false
             }
-            session = Session(agents: titles, startedAt: now)
-            resetWindow(found.map(\.entry), at: now)
+            let entries = found.map(\.entry)
+            session = Session(agents: titles, startedAt: now, task: task(among: entries),
+                              folder: entries.lazy.compactMap { ProcessList.workingFolder(of: $0.pid) }.first)
+            resetWindow(entries, at: now)
         } else {
-            session = Session(agents: titles, startedAt: session?.startedAt ?? now)
+            session?.agents = titles
             if case .agents = target { watchForQuiet(found.map(\.entry), at: now) }
         }
         return true
+    }
+
+    /// What the first agent that says what it works on was asked to do. A picked command has no task.
+    private func task(among entries: [ProcessList.Entry]) -> String? {
+        guard case .agents = target else { return nil }
+        return entries.lazy.compactMap(Self.taskName).first
+    }
+
+    /// The name an agent was given with `--name`, or else the first line of its prompt, which is the last word of
+    /// its command line that holds a space. Cut to fit a notice.
+    private static func taskName(of entry: ProcessList.Entry) -> String? {
+        let words = entry.arguments
+        let given = words.firstIndex(of: nameFlag).flatMap { words.indices.contains($0 + 1) ? words[$0 + 1] : nil }
+        let prompt = words.dropFirst().last { $0.contains(" ") && !$0.hasPrefix("-") }
+        guard let text = given ?? prompt,
+              let line = text.split(whereSeparator: \.isNewline).first?.trimmingCharacters(in: .whitespaces),
+              !line.isEmpty else { return nil }
+        return String(line.prefix(maxTaskCharacters))
     }
 
     /// The running programs being watched, each with the name to show for it.
