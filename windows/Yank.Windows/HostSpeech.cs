@@ -134,7 +134,7 @@ internal sealed partial class Host
                 SpeechModels.Remove(entry);
             });
         }
-        catch (IOException ex)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             Log.Write("Speech", ex);
             SpeechError = "Yank couldn’t remove the model.";

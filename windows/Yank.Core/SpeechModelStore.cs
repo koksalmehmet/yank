@@ -61,7 +61,7 @@ public sealed class SpeechModelStore
 
     public void Remove(SpeechModelEntry entry)
     {
-        foreach (var path in new[] { PathFor(entry), PartialPath(entry) })
+        foreach (var path in PartialFilesOf(entry).Prepend(PathFor(entry)).ToArray())
         {
             if (File.Exists(path))
             {
@@ -88,6 +88,7 @@ public sealed class SpeechModelStore
     private async Task DownloadFileAsync(SpeechModelEntry entry, IProgress<long> progress, CancellationToken cancellationToken)
     {
         Directory.CreateDirectory(_directory);
+        DeleteStalePartials(entry);
         var partial = PartialPath(entry);
         var held = PartialBytes(entry);
         if (held > entry.Bytes)
@@ -194,5 +195,19 @@ public sealed class SpeechModelStore
 
     private string PathFor(SpeechModelEntry entry) => Path.Combine(_directory, entry.FileName);
 
-    private string PartialPath(SpeechModelEntry entry) => PathFor(entry) + PartialSuffix;
+    /// <summary>The model's SHA-256 is part of the name, so a list that changes a file never carries on from bytes of the old one.</summary>
+    private string PartialPath(SpeechModelEntry entry) => PathFor(entry) + "." + entry.Sha256.ToLowerInvariant() + PartialSuffix;
+
+    /// <summary>The partial files of this model, including the ones an earlier list left, which can never be carried on.</summary>
+    private IEnumerable<string> PartialFilesOf(SpeechModelEntry entry) =>
+        Directory.Exists(_directory) ? Directory.EnumerateFiles(_directory, entry.FileName + "*" + PartialSuffix) : [];
+
+    private void DeleteStalePartials(SpeechModelEntry entry)
+    {
+        var current = PartialPath(entry);
+        foreach (var path in PartialFilesOf(entry).Where(path => !string.Equals(path, current, StringComparison.OrdinalIgnoreCase)))
+        {
+            File.Delete(path);
+        }
+    }
 }
