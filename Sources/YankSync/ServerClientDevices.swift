@@ -76,21 +76,17 @@ struct SyncRecoveryUpload: Encodable, Sendable {
     let sealKey: String
     let mac: String
     let blob: String
+    /// The account epoch of the chain the blob seals. Only a replacement and a rotation carry it.
+    let epoch: Int?
 
-    init(keys: RecoveryKeys, mac: Data, blob: Data) {
+    init(keys: RecoveryKeys, mac: Data, blob: Data, epoch: Int? = nil) {
+        self.epoch = epoch
         handle = Wire.base64URL(keys.handle)
         key = Wire.base64URL(keys.authorityPublicKey)
         sealKey = Wire.base64URL(keys.sealPublicKey)
         self.mac = Wire.base64URL(mac)
         self.blob = Wire.base64URL(blob)
     }
-}
-
-/// What a rotation changes of the recovery data: the new chain sealed to the same seal key, and the mac of the
-/// recovery data under the new data key.
-struct SyncRotationRecovery: Encodable, Sendable {
-    let mac: String
-    let blob: String
 }
 
 /// The entry of the device that made a rotation's wraps. `macs` holds its mac under the data key of each epoch,
@@ -117,7 +113,8 @@ struct SyncRotation: Encodable, Sendable {
     let to: Int
     let remove: String
     let authority: String
-    let recovery: SyncRotationRecovery
+    /// The whole new recovery data: removing a device also gives the account a new recovery key.
+    let recovery: SyncRecoveryUpload
     let sender: SyncWrapSender
     let wraps: [SyncRotationWrap]
     let drop: [String]

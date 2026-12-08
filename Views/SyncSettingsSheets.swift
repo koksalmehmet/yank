@@ -402,8 +402,6 @@ struct SyncRemoveDeviceSheet: View {
     let name: String
     /// Devices that cannot get the new key and need to pair again afterwards.
     let pairAgain: [String]
-    /// True on an account that has no separate recovery key yet: the removal makes one.
-    let makesRecoveryKey: Bool
     let busy: Bool
     let cancel: () -> Void
     let confirm: () -> Void
@@ -413,10 +411,6 @@ struct SyncRemoveDeviceSheet: View {
             Text("It stops syncing. Your other devices keep working.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            if makesRecoveryKey {
-                Text("Yank also makes your recovery key. Save it when it appears.")
-                    .fixedSize(horizontal: false, vertical: true)
-            }
             if !pairAgain.isEmpty {
                 Text("\(ListFormatter.localizedString(byJoining: pairAgain)) will need to pair again.")
                     .fixedSize(horizontal: false, vertical: true)

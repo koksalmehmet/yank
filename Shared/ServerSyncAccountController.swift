@@ -962,13 +962,9 @@ extension ServerSyncController {
         return await coordinator.incomingPairing != nil
     }
 
-    /// True on an account whose recovery key is still its account key: removing a device then also makes a separate
-    /// recovery key, which lands in `recoveryKey` for the person to save.
-    var removalMakesRecoveryKey: Bool { serverDevices?.recovery == false }
-
-    /// Removes one device and changes the account key; the recovery key stays the same. Returns the names of devices
-    /// that must pair again, or nil when it failed. On an account whose recovery key is still its account key it
-    /// first makes a separate recovery key; that key is then in `recoveryKey` until the person confirms it.
+    /// Removes one device and changes the account key and the recovery key; the old recovery key stops working. Returns
+    /// the names of devices that must pair again, or nil when it failed. The new recovery key is then in `recoveryKey`
+    /// until the person confirms it.
     @discardableResult
     func removeDevice(_ id: String) async -> [String]? {
         guard let coordinator = account?.coordinator, case .active = accountStatus else { return nil }
@@ -977,7 +973,9 @@ extension ServerSyncController {
             await stopEngine()?.value
             var mustPairAgain: [String]?
             do throws(SyncAccountError) {
-                mustPairAgain = try await coordinator.removeDevice(id: id)
+                let removal = try await coordinator.removeDevice(id: id)
+                recoveryKey = removal.recoveryKey
+                mustPairAgain = removal.mustPairAgain
             } catch {
                 if lifecycle.canRun, !Task.isCancelled { actionError = Self.deviceFailureMessage(error, whenRemoving: true) }
             }
@@ -1371,6 +1369,8 @@ extension ServerSyncController {
             applyRetirement(retirement)
         case .newDeviceNeedsUpdate:
             actionError = "Update Yank on the new device, then try again."
+        case .syncCatchingUp:
+            actionError = "Sync is catching up. Try again in a moment."
         case .http(.network), .http(.unreachable):
             actionError = "Can’t reach this server. Check the connection."
         case .http(.rateLimited):
@@ -1386,8 +1386,8 @@ extension ServerSyncController {
 
     private static func isRetryable(_ error: SyncAccountError) -> Bool {
         switch error {
-        case .busy, .http(.network), .http(.unreachable), .http(.rateLimited), .http(.internalServer), .http(.badGateway),
-             .engine(.http(.network)), .engine(.http(.unreachable)), .engine(.http(.rateLimited)), .engine(.http(.internalServer)),
+        case .busy, .syncCatchingUp, .http(.network), .http(.unreachable), .http(.rateLimited), .http(.internalServer),
+             .http(.badGateway), .engine(.http(.network)), .engine(.http(.unreachable)), .engine(.http(.rateLimited)), .engine(.http(.internalServer)),
              .engine(.http(.badGateway)):
             true
         default:
