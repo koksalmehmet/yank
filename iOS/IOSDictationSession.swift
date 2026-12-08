@@ -25,6 +25,8 @@ final class IOSDictationSession {
     private static let maxRecordingSeconds: TimeInterval = 5 * 60
     private static let pollInterval: TimeInterval = 0.2
     private static let heartbeatInterval: TimeInterval = 1
+    /// A keyboard command older than this was sent for a moment that has passed, so it is not run.
+    private static let commandMaxAge: TimeInterval = 5
     private static let tapBufferFrames: AVAudioFrameCount = 4_096
 
     private(set) var phase: Phase = .off
@@ -38,6 +40,8 @@ final class IOSDictationSession {
     @ObservationIgnored private let activity = IOSMicrophoneActivityController()
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var lastCommandID: UUID?
+    /// The last finished job's result, published again with each heartbeat until the keyboard takes it.
+    @ObservationIgnored private var finishedJob: (snapshot: DictationSnapshot, until: Date)?
     @ObservationIgnored private var jobID: UUID?
     @ObservationIgnored private var recordingStartedAt: Date?
     @ObservationIgnored private var warmUntil = Date.distantPast
@@ -88,7 +92,14 @@ final class IOSDictationSession {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.shutDown() }
         }
-        await MicrophoneCommandBus.shared.register { [weak self] _ in self?.stopFromActivity() }
+        await MicrophoneCommandBus.shared.register(owner: ObjectIdentifier(self)) { [weak self] _ in
+            self?.stopFromActivity()
+        }
+        do {
+            lastCommandID = try bridge.latestCommand()?.id
+        } catch {
+            clipStoreLog.error("Could not read the last dictation command before turning dictation on.")
+        }
         phase = .warm
         extendWarmth()
         timer = Timer.scheduledTimer(withTimeInterval: Self.pollInterval, repeats: true) { [weak self] _ in
@@ -110,12 +121,14 @@ final class IOSDictationSession {
         teardownAudio()
         phase = .off
         jobID = nil
+        finishedJob = nil
         publish()
         activity.end()
         let engine = engine
+        let owner = ObjectIdentifier(self)
         Task {
             await engine.unload()
-            await MicrophoneCommandBus.shared.register(nil)
+            await MicrophoneCommandBus.shared.clear(owner: owner)
         }
     }
 
@@ -134,6 +147,7 @@ final class IOSDictationSession {
     func start(job: UUID) {
         guard phase == .warm else { return }
         jobID = job
+        finishedJob = nil
         recordingStartedAt = Date()
         capture.begin()
         phase = .recording
@@ -155,6 +169,7 @@ final class IOSDictationSession {
         guard phase == .recording || phase == .writing else { return }
         capture.discard()
         jobID = nil
+        finishedJob = nil
         phase = .warm
         extendWarmth()
         publish()
@@ -190,6 +205,7 @@ final class IOSDictationSession {
         phase = .warm
         extendWarmth()
         message = result.message
+        finishedJob = (result, Date().addingTimeInterval(DictationSnapshot.resultLifetime))
         publish(result)
         showActivity()
     }
@@ -215,7 +231,7 @@ final class IOSDictationSession {
         do {
             if let command = try bridge.latestCommand(), command.id != lastCommandID {
                 lastCommandID = command.id
-                handle(command)
+                if now.timeIntervalSince1970 - command.sentAt <= Self.commandMaxAge { handle(command) }
             }
         } catch {
             clipStoreLog.error("Could not read a dictation command from the keyboard.")
@@ -228,7 +244,8 @@ final class IOSDictationSession {
             shutDown()
             return
         }
-        if now.timeIntervalSince1970 - lastHeartbeat >= Self.heartbeatInterval { publish() }
+        let sinceLast = now.timeIntervalSince1970 - lastHeartbeat
+        if phase == .recording || sinceLast >= Self.heartbeatInterval { publish() }
     }
 
     private func handle(_ command: DictationCommand) {
@@ -257,15 +274,31 @@ final class IOSDictationSession {
     private func publish(_ snapshot: DictationSnapshot? = nil) {
         let now = Date().timeIntervalSince1970
         lastHeartbeat = now
-        let next = snapshot ?? DictationSnapshot(
+        let next = snapshot ?? heldResult(at: now) ?? DictationSnapshot(
             state: currentState, jobID: jobID, resultID: nil, text: nil, message: nil,
-            startedAt: recordingStartedAt?.timeIntervalSince1970, updatedAt: now
+            startedAt: recordingStartedAt?.timeIntervalSince1970, updatedAt: now,
+            level: phase == .recording ? capture.level : nil
         )
         do {
             try bridge.publish(next)
         } catch {
             clipStoreLog.error("Could not publish the dictation state to the keyboard.")
         }
+    }
+
+    /// The finished job's result, until the keyboard has taken it or its lifetime has passed.
+    private func heldResult(at now: TimeInterval) -> DictationSnapshot? {
+        guard phase == .warm, let held = finishedJob, Date(timeIntervalSince1970: now) < held.until else {
+            finishedJob = nil
+            return nil
+        }
+        if let resultID = held.snapshot.resultID, resultID == bridge.consumedResultID {
+            finishedJob = nil
+            return nil
+        }
+        var again = held.snapshot
+        again.updatedAt = now
+        return again
     }
 
     private func showActivity() {

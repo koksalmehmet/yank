@@ -358,6 +358,12 @@ private final class SpeechDownload: NSObject, URLSessionDataDelegate, @unchecked
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard received + Int64(data.count) <= expectedBytes else {
+            speechLog.error("A speech model download ran past its expected size.")
+            failure = .downloadFailed
+            dataTask.cancel()
+            return
+        }
         do {
             try handle?.write(contentsOf: data)
         } catch {

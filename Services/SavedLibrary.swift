@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import CoreServices
 import Foundation
 import UniformTypeIdentifiers
 
@@ -14,6 +15,11 @@ final class SavedLibrary {
 
     /// The server takes files up to this size, so a bigger file is not taken in.
     static let maxFileBytes: UInt64 = 256 * 1_024 * 1_024
+
+    /// File types that run code when they are opened. Yank shows these in Finder and does not open them.
+    private static let runnableExtensions: Set<String> = [
+        "command", "terminal", "tool", "app", "workflow", "scpt", "sh", "pkg"
+    ]
 
     /// What saving did: the item that now holds it, and whether it was added or already there.
     struct Result {
@@ -116,10 +122,26 @@ final class SavedLibrary {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("yank-open-\(record.id.uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
-        let target = folder.appendingPathComponent(name)
+        let target = folder.appendingPathComponent(Self.safeFileName(name))
         if FileManager.default.fileExists(atPath: target.path) { try FileManager.default.removeItem(at: target) }
         try FileManager.default.copyItem(at: store.fileURL(id: record.id, name: .content), to: target)
+        var marked = URLResourceValues()
+        marked.quarantineProperties = [kLSQuarantineTypeKey as String: kLSQuarantineTypeOtherDownload as String]
+        var quarantined = target
+        try quarantined.setResourceValues(marked)
         return target
+    }
+
+    /// Whether opening this file would run it, as a script or an app does.
+    static func runsWhenOpened(_ file: URL) -> Bool {
+        runnableExtensions.contains(file.pathExtension.lowercased())
+    }
+
+    /// A file name that stays in its folder: the last part of the synced name, without leading dots.
+    private static func safeFileName(_ name: String) -> String {
+        let last = name.split(separator: "/").last.map(String.init) ?? ""
+        let trimmed = last.drop { $0 == "." }
+        return trimmed.isEmpty ? "File" : String(trimmed)
     }
 
     /// The names of the groups in use, for choosing where an item goes.

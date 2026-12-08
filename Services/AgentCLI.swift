@@ -136,8 +136,8 @@ struct AgentCLIProvider: LauncherAIProvider {
         switch agent {
         case .claudeCode:
             process.arguments = [
-                "-p", "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence",
-                "--output-format", "text", "--append-system-prompt", request.instructions
+                "-p", "--tools", "", "--disallowedTools", "mcp__*", "--strict-mcp-config", "--disable-slash-commands",
+                "--no-session-persistence", "--output-format", "json", "--append-system-prompt", request.instructions
             ]
             input = request.text
         case .codex:
@@ -151,13 +151,36 @@ struct AgentCLIProvider: LauncherAIProvider {
         let text: String
         switch agent {
         case .claudeCode:
-            text = answer
+            text = try claudeResult(in: answer)
         case .codex:
             let file = folder.appendingPathComponent(Self.outputFileName)
             text = (try? String(contentsOf: file, encoding: .utf8)) ?? answer
         }
         guard !text.allSatisfy(\.isWhitespace) else { throw LauncherAIError("\(agent.title) returned no answer.") }
         await update(text)
+    }
+
+    /// Claude Code's JSON output holds the answer in `result`.
+    private func claudeResult(in output: String) throws -> String {
+        struct Output: Decodable {
+            let result: String
+            let isError: Bool?
+
+            private enum CodingKeys: String, CodingKey {
+                case result
+                case isError = "is_error"
+            }
+        }
+        let decoded: Output
+        do {
+            decoded = try JSONDecoder().decode(Output.self, from: Data(output.utf8))
+        } catch {
+            throw LauncherAIError("Claude Code gave an answer Yank could not read.")
+        }
+        guard decoded.isError != true else {
+            throw LauncherAIError("\(agent.title) could not answer. Check that it is signed in.")
+        }
+        return decoded.result
     }
 
     private func run(_ process: Process, input: Data) async throws -> String {

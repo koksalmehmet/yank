@@ -239,11 +239,21 @@ struct LauncherItem: Identifiable {
 
     var groupTitle: String {
         if let sharedLibraryName { return sharedLibraryName }
+        if case let .setting(setting) = content { return setting.groupTitle }
+        if isKeepAwakeCommand { return "Keep awake" }
         return switch kind {
         case "Clip": "Recent"
         case "Saved", "Bookmark": "Saved"
         case "Application", "File": "Apps and files"
         default: "Commands"
+        }
+    }
+
+    private var isKeepAwakeCommand: Bool {
+        switch content {
+        case let .builtIn(command, _): command.isKeepAwake
+        case .command: id.provider == YankCommandCatalog.yankProvider && YankCommandID(rawValue: id.name)?.isKeepAwake == true
+        default: false
         }
     }
 
@@ -518,6 +528,12 @@ final class LauncherModel {
     @ObservationIgnored private var aiExcludedClips: LauncherClipExclusions?
     @ObservationIgnored private var oneTimeCodeSourceNames: Set<String>?
     private var aiResult: (title: String, source: LauncherCommand.ID, value: LauncherAIResult)?
+    /// The agent's answer as a card, shown in place of the results with the question above it.
+    private(set) var agentAnswer: AgentAnswer?
+    @ObservationIgnored private var askAgainAction: (@MainActor () -> Void)?
+    /// How many coding agents are running, for the Keep awake row.
+    private var agentSessions = 0
+    @ObservationIgnored private var agentSessionsTask: Task<Void, Never>?
     private(set) var doPlan: YankPlanPresentation?
     private(set) var doPlanUndoing = false
     @ObservationIgnored private var doPlanningTask: Task<Void, Never>?
@@ -587,8 +603,8 @@ final class LauncherModel {
     }
     /// Opens a Saved item in the reader, or in its own app for a file.
     var openSavedItem: (@MainActor (SavedRecord) -> Void)?
-    /// Shows an agent's answer as a card.
-    var presentAgentCard: (@MainActor (AgentCard) -> Void)?
+    /// Whether Keep awake for agents is on, so its row offers to stop.
+    var keepsAgentsAwake: @MainActor () -> Bool = { false }
     var hideForColourSample: (@MainActor () -> Void)?
     var onToolRunInvalidated: (@MainActor () -> Void)?
     private let settings: SettingsManager
@@ -924,7 +940,7 @@ final class LauncherModel {
             refresh(resetSelection: true)
         case .askAI:
             rememberWorkedOn(input.text, origin: .selectionAction, sourceApp: input.appName, sourceBundleID: input.bundleID)
-            startAI(for: item, title: command.title) {
+            startAI(for: item, title: command.title, question: LauncherSelectionText.preview(input.text)) {
                 .init(instructions: "Answer the selected text as a question or request.", text: input.text)
             }
         }
@@ -1144,7 +1160,7 @@ final class LauncherModel {
             guard !question.isEmpty, aiEnabled else { return true }
             let instructions = settings.launcherAI.answersAsCards
                 ? AgentCLIProvider.cardInstructions : "Answer the question directly."
-            startAI(for: item, title: action.title) {
+            startAI(for: item, title: action.title, question: question) {
                 .init(instructions: instructions, text: question)
             }
             return true
@@ -1175,8 +1191,9 @@ final class LauncherModel {
         return true
     }
 
+    /// `question` is what the answer card shows above the answer; it is the action's title when there is none.
     private func startAI(
-        for source: LauncherItem, title: String,
+        for source: LauncherItem, title: String, question: String? = nil,
         request: @escaping @MainActor () async throws -> LauncherAIRequest
     ) {
         cancelAI()
@@ -1188,6 +1205,7 @@ final class LauncherModel {
         let provider = Result { try settings.launcherAI.makeProvider() }
         aiHiddenCount = 0
         aiMeter = nil
+        let started = ContinuousClock.now
         aiTask = Task { [weak self] in
             guard let self else { return }
             defer { if !Task.isCancelled { aiTask = nil } }
@@ -1216,8 +1234,16 @@ final class LauncherModel {
                 }
                 if provider.answersAsCards {
                     let card = AgentCard.parse(text)
-                    if case .text = card.body {} else { presentAgentCard?(card) }
                     updateAI(.ready(card.plainText))
+                    if case .text = card.body {} else if let agent = (provider as? AgentCLIProvider)?.agent {
+                        agentAnswer = AgentAnswer(
+                            card: card, question: question ?? title, agent: agent.title,
+                            seconds: Int((started.duration(to: .now) / .seconds(1)).rounded())
+                        )
+                        askAgainAction = { [weak self] in
+                            self?.startAI(for: source, title: title, question: question, request: request)
+                        }
+                    }
                 } else {
                     updateAI(.ready(text))
                 }
@@ -1238,6 +1264,11 @@ final class LauncherModel {
         refresh(resetSelection: false)
     }
 
+    /// Asks the agent the same thing again, replacing the answer on screen.
+    func askAgain() {
+        askAgainAction?()
+    }
+
     func dismissAIResult() -> Bool {
         guard let source = aiResult?.source else { return false }
         cancelAI()
@@ -1250,6 +1281,8 @@ final class LauncherModel {
         aiTask?.cancel()
         aiTask = nil
         aiResult = nil
+        agentAnswer = nil
+        askAgainAction = nil
         aiHiddenCount = 0
         aiMeter = nil
     }
@@ -1560,6 +1593,7 @@ final class LauncherModel {
         isScrollingResults = false
         lastResultsScroll = -.infinity
         replaceCommands(of: YankCommandCatalog.yankProvider, with: yankCommands, refreshResults: false)
+        refreshAgentSessions()
         clearTextCommands()
         textCommandsActive = true
         let frontmost = NSWorkspace.shared.frontmostApplication
@@ -2618,9 +2652,26 @@ final class LauncherModel {
         }
     }
 
+    /// Counts the running coding agents off the main thread, and updates the Keep awake row when the count changed.
+    private func refreshAgentSessions() {
+        agentSessionsTask?.cancel()
+        agentSessionsTask = Task { [weak self] in
+            let running = await Task.detached(priority: .utility) { ProcessList.running() }.value
+            guard !Task.isCancelled, let self else { return }
+            let count = AgentKeepAwake.sessionCount(in: running)
+            guard count != agentSessions else { return }
+            agentSessions = count
+            replaceCommands(of: YankCommandCatalog.yankProvider, with: yankCommands, refreshResults: isOpen)
+        }
+    }
+
     private func refreshSavedItems(refreshResults: Bool = true) {
         let records = savedLibrary?.store.records ?? []
-        let items = SavedLauncherItems.items(records, filesStayHere: settings.syncRoute != .yourServer)
+        let savedStore = savedLibrary?.store
+        let items = SavedLauncherItems.items(
+            records, filesStayHere: settings.syncRoute != .yourServer,
+            fileIsHere: { savedStore?.hasFile(id: $0.id, name: .content) ?? false }
+        )
         replaceCommands(of: SavedLauncherItems.provider, with: items, refreshResults: refreshResults && isOpen)
     }
 
@@ -2922,7 +2973,7 @@ final class LauncherModel {
 
     private var yankCommands: [LauncherItem] {
         guard isToolEnabled(.launcher) else { return [] }
-        return YankCommandCatalog.yankItems()
+        return YankCommandCatalog.yankItems(agentSessions: agentSessions, keepingAgentsAwake: keepsAgentsAwake())
     }
 
     private func calculation(for text: String) -> LauncherItem? {

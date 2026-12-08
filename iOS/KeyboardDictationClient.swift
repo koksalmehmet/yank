@@ -22,6 +22,8 @@ final class KeyboardDictationClient {
     private static let pollInterval: TimeInterval = 0.15
     private static let startTimeout: TimeInterval = 4
     private static let messageSeconds: TimeInterval = 4
+    /// How long the keyboard waits for the app to come up before it stops saying it is opening.
+    private static let openingTimeout: TimeInterval = 10
     private static let appURL = URL(string: "yank://dictate")
 
     private let bridge = KeyboardDictationBridge()
@@ -29,6 +31,7 @@ final class KeyboardDictationClient {
     private var job: UUID?
     private var jobStartedAt: TimeInterval = 0
     private var messageUntil: TimeInterval = 0
+    private var openingUntil: TimeInterval = 0
 
     private(set) var status: Status = .idle {
         didSet { if status != oldValue { onChange(status) } }
@@ -36,6 +39,8 @@ final class KeyboardDictationClient {
 
     var hasFullAccess: () -> Bool = { false }
     var onChange: (Status) -> Void = { _ in }
+    /// Called with the microphone's level, 0 to 1, as the app's session reports it while recording.
+    var onLevel: (Float) -> Void = { _ in }
     var insert: (String) -> Void = { _ in }
     var openApp: (URL) -> Void = { _ in }
 
@@ -80,7 +85,9 @@ final class KeyboardDictationClient {
             let snapshot = currentSnapshot()
             guard snapshot.isAlive(at: now), snapshot.state == .ready else {
                 if let url = Self.appURL { openApp(url) }
+                openingUntil = now + Self.openingTimeout
                 status = .openingApp
+                startPolling()
                 return
             }
             let next = UUID()
@@ -115,7 +122,7 @@ final class KeyboardDictationClient {
     }
 
     func resume() {
-        if isActive { startPolling() }
+        if isActive || status == .openingApp { startPolling() }
     }
 
     private func currentSnapshot() -> DictationSnapshot {
@@ -151,8 +158,17 @@ final class KeyboardDictationClient {
         if case .message = status, now >= messageUntil {
             status = .idle
         }
+        if status == .openingApp {
+            let snapshot = currentSnapshot()
+            if snapshot.isAlive(at: now), snapshot.state == .ready {
+                status = .idle
+            } else if now >= openingUntil {
+                finish(with: "Yank didn’t open. Open Yank, then try again.")
+                return
+            }
+        }
         guard isActive, let job else {
-            if !isActive { stopPolling() }
+            if !isActive, status != .openingApp { stopPolling() }
             return
         }
         let snapshot = currentSnapshot()
@@ -162,7 +178,9 @@ final class KeyboardDictationClient {
         }
         if snapshot.jobID == job {
             switch snapshot.state {
-            case .recording: if status == .starting { status = .listening }
+            case .recording:
+                if status == .starting { status = .listening }
+                onLevel(snapshot.level ?? 0)
             case .transcribing: status = .writing
             default: break
             }
@@ -176,7 +194,10 @@ final class KeyboardDictationClient {
             } else {
                 finish(with: snapshot.message ?? "Nothing was said.")
             }
+        } else if status == .writing, snapshot.state == .ready {
+            finish(with: "Yank lost that one. Try again.")
         } else if status == .starting, now - jobStartedAt > Self.startTimeout {
+            send(.cancel, job: job)
             finish(with: "Yank didn’t answer. Open Yank and try again.")
         }
     }

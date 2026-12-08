@@ -139,17 +139,7 @@ final class SavedReaderModel {
     }
 
     /// The notes as plain text, for copying.
-    var notesText: String {
-        var parts: [String] = []
-        if !record.summary.isEmpty { parts.append("Summary\n\(record.summary)") }
-        if !record.decisions.isEmpty { parts.append("Decisions\n" + record.decisions.map { "- \($0)" }.joined(separator: "\n")) }
-        if !record.todos.isEmpty {
-            parts.append("To-dos\n" + record.todos.map { todo in
-                "- \(todo.text)" + (todo.owner.map { " (\($0))" } ?? "")
-            }.joined(separator: "\n"))
-        }
-        return parts.joined(separator: "\n\n")
-    }
+    var notesText: String { record.notesText }
 
     func copyNotes() {
         message = PasteController.copyTextToClipboard(notesText) == nil ? "Could not copy the notes." : nil
@@ -209,7 +199,7 @@ struct SavedReaderView: View {
 
     private static let width: CGFloat = 640
     private static let height: CGFloat = 520
-    private static let speakerWidth: CGFloat = 44
+    private static let speakerWidth: CGFloat = 72
 
     var body: some View {
         VStack(spacing: 0) {
@@ -274,9 +264,8 @@ struct SavedReaderView: View {
                     if let summary = model.summary {
                         Text(summary)
                             .font(.system(size: TypeScale.body))
-                            .padding(Space.md)
-                            .background(Color.yankSubtleFill, in: RoundedRectangle(cornerRadius: Radius.md))
                             .textSelection(.enabled)
+                        Divider()
                     }
                     if model.page.paragraphs.isEmpty {
                         Text("This page has no text to show. Open the original to read it.")
@@ -295,7 +284,7 @@ struct SavedReaderView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .onAppear {
-                let place = model.record.readIndex
+                let place = model.page.resumeSentence(model.record.readIndex)
                 if place > 0, let paragraph = model.page.paragraph(containing: place) {
                     proxy.scrollTo(paragraph.id, anchor: .top)
                 }
@@ -309,8 +298,9 @@ struct SavedReaderView: View {
 
     private var pageSubtitle: String {
         let host = model.record.address.flatMap { URL(string: $0)?.host } ?? ""
+        let reading = model.page.paragraphs.isEmpty ? "" : "\(model.page.minutesToRead) min read"
         let saved = model.record.createdAt.formatted(.dateTime.day().month(.abbreviated))
-        return [host, "saved \(saved)"].filter { !$0.isEmpty }.joined(separator: " · ")
+        return [host, reading, "saved \(saved)"].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     @ViewBuilder
@@ -364,7 +354,7 @@ struct SavedReaderView: View {
                             HStack {
                                 Label(todo.text, systemImage: todo.done ? "checkmark.square" : "square")
                                 Spacer(minLength: Space.md)
-                                if let owner = todo.owner { Text(owner).foregroundStyle(.secondary) }
+                                if let detail = SavedRowWords.detail(for: todo) { Text(detail).foregroundStyle(.secondary) }
                             }
                         }
                     }

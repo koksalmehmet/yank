@@ -150,7 +150,7 @@ extension SyncEngine {
         }
         let clips: [SyncInboxClip]
         do {
-            clips = try maker.makeClips(SyncInboxText(
+            clips = try await maker.makeClips(SyncInboxText(
                 id: id, text: opened.text, title: opened.title, sender: opened.sender,
                 source: opened.source, kind: opened.kind, receivedAt: opened.receivedAt,
                 attachments: opened.attachments, save: opened.save
@@ -158,7 +158,7 @@ extension SyncEngine {
         } catch {
             return .failed(fallbackID, .adapter(error))
         }
-        guard !clips.isEmpty else { return .failed(fallbackID, .record(.invalidPayload)) }
+        guard !clips.isEmpty else { return .already }
 
         // Validate every clip's ID and sealed file bounds before writing any clip to the server,
         // so an oversized attachment never causes a partial import that stays stuck in the inbox.

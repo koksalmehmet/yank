@@ -111,8 +111,9 @@ public struct SyncedSettingFields: Equatable, Sendable {
         decoded(.replacements, as: [WordReplacement].self).flatMap { Self.valid(replacements: $0) ? $0 : nil }
     }
 
+    /// A style this build cannot read, such as one a newer version added, is skipped; the rest stay.
     public var appStyles: [AppStyle]? {
-        decoded(.appStyles, as: [AppStyle].self).flatMap { Self.valid(appStyles: $0) ? $0 : nil }
+        decodedEntries(.appStyles, as: AppStyle.self).flatMap { Self.valid(appStyles: $0) ? $0 : nil }
     }
 
     public var autoClearSeconds: Int? {
@@ -220,6 +221,14 @@ public struct SyncedSettingFields: Equatable, Sendable {
     private func decoded<T: Decodable>(_ key: Key, as type: T.Type) -> T? {
         guard let value = fields[key.rawValue]?.value, let data = try? JSONEncoder().encode(value) else { return nil }
         return try? JSONDecoder().decode(type, from: data)
+    }
+
+    private func decodedEntries<T: Decodable>(_ key: Key, as type: T.Type) -> [T]? {
+        guard case .array(let entries)? = fields[key.rawValue]?.value else { return nil }
+        return entries.compactMap { entry in
+            guard let data = try? JSONEncoder().encode(entry) else { return nil }
+            return try? JSONDecoder().decode(type, from: data)
+        }
     }
 
     private mutating func put<T: Encodable>(_ key: Key, _ value: T, _ now: Date) throws(SyncedSettingFieldsError) {

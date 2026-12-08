@@ -40,7 +40,10 @@ extension IOSAppRuntime {
               send(text, to: computer) else { return nil }
         if !isForeground {
             do {
-                _ = try await serverSync.syncForPush()
+                guard try await serverSync.syncForPush() != nil else {
+                    clipStoreLog.error("The sync was not available to send a typed-text notice from the background.")
+                    return nil
+                }
             } catch {
                 clipStoreLog.error("Could not sync a typed-text notice from the background.")
                 return nil
@@ -49,10 +52,15 @@ extension IOSAppRuntime {
         return computer.name.value
     }
 
+    private static func symbol(for platform: SyncDevicePlatform) -> String {
+        platform == .macOS ? "laptopcomputer" : "desktopcomputer"
+    }
+
     /// Tells the keyboard which computers it can offer to type on.
     func publishDictationDestinations() {
         let offered = (serverSync?.computers ?? []).map {
-            DictationDestination(id: Wire.hex($0.id), name: $0.name.value, reachable: $0.pushHandle.value != nil)
+            DictationDestination(id: Wire.hex($0.id), name: $0.name.value, reachable: $0.pushHandle.value != nil,
+                                 symbol: Self.symbol(for: $0.platform.value))
         }
         do {
             try KeyboardDictationBridge().setDestinations(offered)

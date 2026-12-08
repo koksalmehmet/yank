@@ -50,6 +50,18 @@ nonisolated enum ProcessList {
         return stem == name || stem.hasPrefix(name + "-")
     }
 
+    /// The name of the folder a program was started in, such as `yank-web`.
+    static func workingFolder(of pid: pid_t) -> String? {
+        var info = proc_vnodepathinfo()
+        let size = Int32(MemoryLayout<proc_vnodepathinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, size) == size else { return nil }
+        let path = withUnsafePointer(to: &info.pvi_cdir.vip_path) {
+            $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) }
+        }
+        let name = URL(fileURLWithPath: path).lastPathComponent
+        return name.isEmpty || name == "/" ? nil : name
+    }
+
     private static func executableName(of pid: pid_t) -> String? {
         var buffer = [CChar](repeating: 0, count: Int(PROC_PIDPATHINFO_MAXSIZE))
         guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return nil }

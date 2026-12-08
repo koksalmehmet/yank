@@ -19,6 +19,13 @@ public struct SavedSpeaker: Codable, Equatable, Sendable {
 
 /// One action item of a meeting.
 public struct SavedTodo: Codable, Equatable, Sendable, Identifiable {
+    /// A to-do id is 8 to 32 characters. This one is 12 random hex digits.
+    public static func newID() -> String {
+        String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(idLength))
+    }
+
+    private static let idLength = 12
+
     public let id: String
     public var text: String
     public var done: Bool
@@ -82,6 +89,12 @@ public struct SavedRecord: Equatable, Sendable, Identifiable {
 
     // Page
     public var address: String? { string(.address) }
+    /// The address as a link another app may open: only a web address, never `file:`, `smb:`, `ssh:` or an app's scheme.
+    public var webAddress: URL? {
+        guard let address, let url = URL(string: address), let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https", url.host?.isEmpty == false else { return nil }
+        return url
+    }
     public var title: String { string(.title) ?? "" }
     public var readIndex: Int { integer(.readIndex).flatMap { Int(exactly: $0) } ?? 0 }
     public var hasText: Bool { bool(.hasText) ?? false }
@@ -400,4 +413,18 @@ public protocol SavedSyncStore: AnyObject {
     func receiveSavedFile(at file: URL, id: UUID, name: SavedRecord.FileName) throws
     /// The unsealed file to upload. Throws when the store does not have it.
     func savedFileForUpload(id: UUID, name: SavedRecord.FileName) throws -> URL
+}
+
+extension String {
+    /// The start of the string that fits in `limit` UTF-8 bytes, cut between two characters.
+    public func prefix(utf8Bytes limit: Int) -> String {
+        var used = 0
+        var kept = String.UnicodeScalarView()
+        for scalar in unicodeScalars {
+            used += UTF8.width(scalar)
+            if used > limit { break }
+            kept.append(scalar)
+        }
+        return String(kept)
+    }
 }

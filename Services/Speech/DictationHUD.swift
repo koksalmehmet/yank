@@ -10,7 +10,8 @@ import SwiftUI
 @Observable
 final class DictationHUDModel {
     enum Phase: Equatable {
-        case listening
+        /// `holding` is true while the Yank key is held down, false when dictation was started from the Dictate command.
+        case listening(holding: Bool)
         case writing
         case message(String)
     }
@@ -39,12 +40,13 @@ struct DictationHUDView: View {
     var body: some View {
         HStack(spacing: Space.md) {
             switch model.phase {
-            case .listening:
+            case let .listening(holding):
                 Circle().fill(Color.yankDanger).frame(width: Self.dotSize, height: Self.dotSize)
                     .accessibilityHidden(true)
                 bars
                 Text("Listening")
-                Text("Release to insert · esc cancels").opacity(Self.hintOpacity)
+                Text(holding ? "Release to insert · esc cancels" : "Run Dictate again to insert · esc cancels")
+                    .opacity(Self.hintOpacity)
             case .writing:
                 ProgressView().controlSize(.small).accessibilityHidden(true)
                 Text("Writing…")
@@ -74,7 +76,8 @@ struct DictationHUDView: View {
 
     private var accessibilityText: String {
         switch model.phase {
-        case .listening: "Listening. Release to insert. Escape cancels."
+        case .listening(holding: true): "Listening. Release to insert. Escape cancels."
+        case .listening(holding: false): "Listening. Run Dictate again to insert. Escape cancels."
         case .writing: "Writing"
         case let .message(text): text
         }
@@ -94,7 +97,7 @@ final class DictationHUD {
     func show(_ phase: DictationHUDModel.Phase) {
         hideTask?.cancel()
         model.phase = phase
-        if phase == .listening { model.levels = [Float](repeating: 0, count: DictationHUDModel.barCount) }
+        if case .listening = phase { model.levels = [Float](repeating: 0, count: DictationHUDModel.barCount) }
         if panel == nil { makePanel() }
         place()
         panel?.orderFrontRegardless()

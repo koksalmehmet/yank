@@ -47,7 +47,6 @@ final class ClipboardController {
     private var typedTextReceiver: TypedTextReceiver?
     private var meetingPanel: MeetingPanelPresenter?
     private var commandKeys: CommandKeys?
-    private let agentCards = AgentCardPresenter()
     private var cloudSync: CloudKitSyncService?
     private(set) weak var launcherModel: LauncherModel?
     private var serverSync: ServerSyncController? { dependencies.appStatus.serverSync }
@@ -229,8 +228,8 @@ final class ClipboardController {
             showHistoryClip: { [weak self] id in self?.openPanel(focusing: id) }
         )
         launcherModel = launcher
-        launcher.presentAgentCard = { [agentCards] card in agentCards.show(card) }
         launcher.noticeStore = noticeStore
+        launcher.keepsAgentsAwake = { [weak agentAwake] in agentAwake?.isOn == true }
         if let savedLibrary {
             let panel = SavedPanelPresenter(library: savedLibrary, settings: dependencies.settings.launcherAI,
                                             speech: readAloud)
@@ -339,7 +338,6 @@ final class ClipboardController {
         commandKeys?.unregister()
         commandKeys = nil
         featureCommands?.keepAwakeForAgents.stop()
-        agentCards.close()
         savedPanel?.close()
         savedPanel = nil
         featureCommands = nil
@@ -457,6 +455,12 @@ final class ClipboardController {
             Log.store.error("Could not read Saved items or notices from this Mac.")
             return
         }
+        deleteExpiredNotices()
+        observerTokens.append(
+            NotificationCenter.default.addObserver(forName: .yankNoticesReplaced, object: noticeStore, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.deleteExpiredNotices() }
+            }
+        )
         guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
             return
         }
@@ -467,6 +471,12 @@ final class ClipboardController {
             await files.migrateShelf()
             files.removeExpired(keepingMinutes: keepingMinutes)
         }
+    }
+
+    /// Every device deletes the notices that have expired, at launch and after each notices sync.
+    private func deleteExpiredNotices() {
+        do { try noticeStore?.deleteExpired(now: Date()) }
+        catch { Log.store.error("Could not delete expired notices.") }
     }
 
     private func configureSyncServices(launcher: LauncherModel) {

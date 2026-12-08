@@ -136,6 +136,7 @@ targets:
       - Shared/AppNotifications.swift
       - Shared/ClipShareCore.swift
       - Shared/ReaderText.swift
+      - Shared/SavedRowWords.swift
       - Shared/SpeechAudio.swift
       - Shared/SpeechEngine.swift
       - Shared/SpeechModels.swift

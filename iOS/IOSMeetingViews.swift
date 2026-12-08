@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import SwiftUI
+import UIKit
 
 private func clockText(milliseconds: Int64) -> String {
     let seconds = max(0, Int(milliseconds / 1_000))
@@ -72,30 +73,46 @@ struct IOSMeetingStartView: View {
     }
 }
 
-/// The meeting in progress: the time, the live transcript with who is speaking, and the button that ends it.
+/// The meeting in progress: its name, who is speaking and when, and the button that ends it.
 struct IOSMeetingRecordingView: View {
+    private static let recordingDotSize: CGFloat = 8
+
     let recorder: IOSMeetingRecorder
     @State private var confirmingDiscard = false
 
     var body: some View {
         VStack(spacing: 0) {
             header
+            if let problem = recorder.listeningProblem {
+                Text(problem)
+                    .font(.yank(.footnote))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, Space.xl)
+                    .padding(.vertical, Space.md)
+            }
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: Space.xl) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(recorder.lines) { line in
                             VStack(alignment: .leading, spacing: Space.xs) {
-                                Text(label(for: line))
-                                    .font(.yank(.footnote, weight: .semibold))
-                                    .foregroundStyle(.secondary)
+                                HStack {
+                                    Text(speakerName(of: line)).fontWeight(.semibold)
+                                    Spacer()
+                                    Text(clockText(milliseconds: line.startMs)).monospacedDigit()
+                                }
+                                .font(.yank(.footnote))
+                                .foregroundStyle(.secondary)
                                 Text(line.text).font(.yank(.body))
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, Space.xl)
+                            .padding(.vertical, Space.lg)
                             .id(line.id)
                             .accessibilityElement(children: .combine)
+                            Divider()
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(Space.xl)
                 }
                 .onChange(of: recorder.lines.count) {
                     if let last = recorder.lines.last { withAnimation { proxy.scrollTo(last.id, anchor: .bottom) } }
@@ -110,22 +127,22 @@ struct IOSMeetingRecordingView: View {
     }
 
     private var header: some View {
-        VStack(spacing: Space.xs) {
-            if let started = recorder.startedAt {
-                TimelineView(.periodic(from: started, by: 1)) { context in
-                    Text(clockText(milliseconds: Int64(context.date.timeIntervalSince(started) * 1_000)))
-                        .font(.yank(.title, weight: .semibold))
-                        .monospacedDigit()
+        HStack {
+            Text(recorder.title).font(.yank(.headline)).lineLimit(1)
+            Spacer()
+            if recorder.phase == .writing {
+                Text("Writing notes…").font(.yank(.footnote)).foregroundStyle(.secondary)
+            } else {
+                HStack(spacing: Space.sm) {
+                    Circle().fill(Color.red).frame(width: Self.recordingDotSize, height: Self.recordingDotSize)
+                    Text("Recording").font(.yank(.footnote)).foregroundStyle(.secondary)
                 }
+                .accessibilityElement(children: .combine)
             }
-            Text(recorder.title).font(.yank(.headline))
-            Label(recorder.phase == .writing ? "Writing notes…" : "Recording", systemImage: "mic.fill")
-                .font(.yank(.footnote))
-                .foregroundStyle(.secondary)
         }
-        .padding(.top, Space.xxxl)
-        .frame(maxWidth: .infinity)
-        .accessibilityElement(children: .combine)
+        .padding(.horizontal, Space.xl)
+        .padding(.vertical, Space.lg)
+        .overlay(alignment: .bottom) { Divider() }
     }
 
     private var footer: some View {
@@ -133,7 +150,7 @@ struct IOSMeetingRecordingView: View {
             Button {
                 Task { await recorder.stop() }
             } label: {
-                Text("Stop and write notes").frame(maxWidth: .infinity)
+                Label("Stop and write notes", systemImage: "stop.fill").frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
@@ -144,10 +161,8 @@ struct IOSMeetingRecordingView: View {
         .padding(Space.xl)
     }
 
-    private func label(for line: IOSMeetingRecorder.Line) -> String {
-        let time = clockText(milliseconds: line.startMs)
-        guard let speaker = line.speaker else { return time }
-        return "Speaker \(speaker) · \(time)"
+    private func speakerName(of line: IOSMeetingRecorder.Line) -> String {
+        line.speaker.map { "Speaker \($0)" } ?? ""
     }
 }
 
@@ -159,6 +174,7 @@ struct IOSMeetingView: View {
     @State private var renaming: SavedSpeaker?
     @State private var newName = ""
     @State private var audioExists = false
+    @State private var showsTranscript = false
     @State private var problem: String?
 
     struct Segment: Identifiable, Decodable {
@@ -180,59 +196,17 @@ struct IOSMeetingView: View {
     var body: some View {
         List {
             if let record {
-                if !record.summary.isEmpty {
-                    Section("Summary") { Text(record.summary) }
+                if showsTranscript {
+                    speakersAndTranscript(of: record)
+                } else {
+                    notes(of: record)
                 }
-                if !record.decisions.isEmpty {
-                    Section("Decisions") {
-                        ForEach(record.decisions, id: \.self) { Text($0) }
+                Section {
+                    if record.hasTranscript {
+                        Button(showsTranscript ? "Show notes" : "Show transcript") { showsTranscript.toggle() }
                     }
-                }
-                if !record.todos.isEmpty {
-                    Section("To-dos") {
-                        ForEach(record.todos) { todo in
-                            Button { toggle(todo) } label: {
-                                Label {
-                                    VStack(alignment: .leading) {
-                                        Text(todo.text)
-                                        if let owner = todo.owner {
-                                            Text(owner).font(.footnote).foregroundStyle(.secondary)
-                                        }
-                                    }
-                                } icon: {
-                                    Image(systemName: todo.done ? "checkmark.circle.fill" : "circle")
-                                }
-                            }
-                            .foregroundStyle(.primary)
-                            .accessibilityAddTraits(todo.done ? .isSelected : [])
-                        }
-                    }
-                }
-                if !record.speakers.isEmpty {
-                    Section("Speakers") {
-                        ForEach(record.speakers, id: \.id) { speaker in
-                            Button {
-                                newName = speaker.name
-                                renaming = speaker
-                            } label: {
-                                LabeledContent(speaker.name) { Image(systemName: "pencil").accessibilityHidden(true) }
-                            }
-                            .foregroundStyle(.primary)
-                        }
-                    }
-                }
-                if !segments.isEmpty {
-                    Section("Transcript") {
-                        ForEach(segments) { segment in
-                            VStack(alignment: .leading, spacing: Space.xs) {
-                                Text("\(name(of: segment.speaker, in: record)) · \(clockText(milliseconds: segment.start))")
-                                    .font(.footnote.weight(.semibold))
-                                    .foregroundStyle(.secondary)
-                                Text(segment.text)
-                            }
-                            .accessibilityElement(children: .combine)
-                        }
-                    }
+                    Button("Copy notes") { UIPasteboard.general.string = record.notesText }
+                        .disabled(record.notesText.isEmpty)
                 }
                 if audioExists {
                     Section {
@@ -255,6 +229,75 @@ struct IOSMeetingView: View {
             Button("Save", action: saveName)
             Button("Cancel", role: .cancel) {}
         }
+    }
+
+    @ViewBuilder
+    private func notes(of record: SavedRecord) -> some View {
+        if !record.summary.isEmpty {
+            Section("Summary") { Text(record.summary) }
+        }
+        if !record.decisions.isEmpty {
+            Section("Decisions") {
+                ForEach(record.decisions, id: \.self) { Text($0) }
+            }
+        }
+        if !record.todos.isEmpty {
+            Section("To-dos") {
+                ForEach(record.todos) { todo in
+                    Button { toggle(todo) } label: {
+                        Label {
+                            VStack(alignment: .leading) {
+                                Text(todo.text)
+                                if let detail = SavedRowWords.detail(for: todo) {
+                                    Text(detail).font(.footnote).foregroundStyle(.secondary)
+                                }
+                            }
+                        } icon: {
+                            Image(systemName: todo.done ? "checkmark.circle.fill" : "circle")
+                        }
+                    }
+                    .foregroundStyle(.primary)
+                    .accessibilityAddTraits(todo.done ? .isSelected : [])
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func speakersAndTranscript(of record: SavedRecord) -> some View {
+        if !record.speakers.isEmpty {
+            Section("Speakers") {
+                ForEach(record.speakers, id: \.id) { speaker in
+                    Button {
+                        newName = speaker.name
+                        renaming = speaker
+                    } label: {
+                        LabeledContent(speaker.name) { Image(systemName: "pencil").accessibilityHidden(true) }
+                    }
+                    .foregroundStyle(.primary)
+                }
+            }
+        }
+        if !segments.isEmpty {
+            Section("Transcript") {
+                ForEach(segments) { segment in
+                    VStack(alignment: .leading, spacing: Space.xs) {
+                        Text(label(for: segment, in: record))
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Text(segment.text)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        }
+    }
+
+    /// "Speaker 2 · 03:12", or only the time when the meeting has no speaker names.
+    private func label(for segment: Segment, in record: SavedRecord) -> String {
+        let time = clockText(milliseconds: segment.start)
+        let speaker = name(of: segment.speaker, in: record)
+        return speaker.isEmpty ? time : "\(speaker) · \(time)"
     }
 
     private func name(of id: String, in record: SavedRecord) -> String {

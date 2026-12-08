@@ -59,7 +59,7 @@ struct IOSDigestCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Space.md) {
             HStack {
-                Text("Today").font(.yank(.headline, weight: .semibold))
+                Text("This morning").font(.yank(.headline, weight: .semibold))
                 Spacer()
                 Button("Hide for today", action: hide)
                     .font(.yank(.footnote))

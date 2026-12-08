@@ -1025,6 +1025,7 @@ private struct YankMainView: View {
     @State private var libraryRequest = 0
     @State private var libraryMakesSnippet = false
     @State private var queuedSnippetWhileLocked = false
+    @State private var queuedDictationWhileLocked = false
     @State private var showDictationReady = false
     @State private var queuedClipIDWhileLocked: UUID?
     /// Remember the background visit because SwiftUI passes through `.inactive` before `.active`.
@@ -1174,6 +1175,10 @@ private struct YankMainView: View {
                         libraryMakesSnippet = true
                         libraryRequest &+= 1
                     }
+                    if queuedDictationWhileLocked {
+                        queuedDictationWhileLocked = false
+                        readyDictation()
+                    }
                     Task { await refreshForeground() }
                 }
             }
@@ -1237,11 +1242,10 @@ private struct YankMainView: View {
                 routeRequestedClip(clipID)
             }
         case "dictate":
-            guard !appLock.isLocked else { return }
-            showDictationReady = true
-            Task {
-                runtime.publishDictationDestinations()
-                await runtime.dictation.warmUp()
+            if appLock.isLocked {
+                queuedDictationWhileLocked = true
+            } else {
+                readyDictation()
             }
         case "snippet":
             guard url.pathComponents.dropFirst().first?.lowercased() == "new" else { return }
@@ -1254,6 +1258,15 @@ private struct YankMainView: View {
             }
         default:
             break
+        }
+    }
+
+    /// Shows the dictation sheet and turns the microphone on, so the keyboard can start listening.
+    private func readyDictation() {
+        showDictationReady = true
+        Task {
+            runtime.publishDictationDestinations()
+            await runtime.dictation.warmUp()
         }
     }
 

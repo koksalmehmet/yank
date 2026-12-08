@@ -39,7 +39,7 @@ struct IOSSavedReader: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
-            if let url = record?.address.flatMap { URL(string: $0) } {
+            if let url = record?.webAddress {
                 ToolbarItem(placement: .secondaryAction) {
                     Button { openURL(url) } label: { Label("Open original", systemImage: "arrow.up.right") }
                 }
@@ -84,7 +84,8 @@ struct IOSSavedReader: View {
                     withAnimation { proxy.scrollTo(paragraph.id, anchor: .center) }
                 }
                 .onAppear {
-                    if record.readIndex > 0, let paragraph = text.paragraph(containing: record.readIndex) {
+                    let place = text.resumeSentence(record.readIndex)
+                    if place > 0, let paragraph = text.paragraph(containing: place) {
                         proxy.scrollTo(paragraph.id, anchor: .top)
                     }
                 }
@@ -238,7 +239,7 @@ struct IOSSavedReader: View {
             Text(details(for: record, text: text))
                 .font(.yank(.subheadline))
                 .foregroundStyle(.secondary)
-            if text != nil, record.readIndex > 0 {
+            if let text, text.resumeSentence(record.readIndex) > 0 {
                 Text("Opens where you left off")
                     .font(.yank(.footnote))
                     .foregroundStyle(.secondary)

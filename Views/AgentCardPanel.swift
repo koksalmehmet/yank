@@ -1,66 +1,118 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import AppKit
 import Charts
 import SwiftUI
 
-/// An agent's answer, drawn as a table, a list or a chart, with the buttons the agent offered.
-struct AgentCardView: View {
+/// An agent's answer as the launcher shows it: the question, the card, and who answered and how long it took.
+struct AgentAnswer: Equatable {
     let card: AgentCard
-    let copy: (String) -> Void
-    let close: () -> Void
+    let question: String
+    let agent: String
+    /// How long the agent took, measured by Yank.
+    let seconds: Int
+
+    var footer: String { "\(agent) on this Mac · \(seconds) s" }
+
+    /// What the copy button is called: a table copies as tab-separated text, any other card as plain text.
+    var copyTitle: String {
+        if case .table = card.body { "Copy as table" } else { "Copy" }
+    }
+}
+
+/// An agent's answer drawn in the launcher panel in place of the results: the question where the search field
+/// is, the card under it, and the buttons the card offers. Esc goes back.
+struct LauncherAgentCardView: View {
+    let answer: AgentAnswer
+    let maxHeight: CGFloat
+    let onCopy: (String) -> Void
+    let onAskAgain: () -> Void
 
     private static let chartHeight: CGFloat = 180
-    private static let maxHeight: CGFloat = 420
+    private static let footerHeight: CGFloat = 48
+
+    private var card: AgentCard { answer.card }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Space.md) {
-            if let title = card.title {
-                Text(title)
-                    .font(.system(size: TypeScale.body, weight: .semibold))
-                    .accessibilityAddTraits(.isHeader)
+        VStack(spacing: 0) {
+            question
+            LauncherRule()
+            ScrollView {
+                content
+                    .padding(.horizontal, Space.lg)
+                    .padding(.vertical, Space.xs)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            ScrollView { content.frame(maxWidth: .infinity, alignment: .leading) }
-                .frame(maxHeight: Self.maxHeight)
-            HStack(spacing: Space.sm) {
-                if let footer = card.footer {
-                    Text(footer).font(.system(size: TypeScale.control)).foregroundStyle(.secondary).lineLimit(1)
-                }
-                Spacer(minLength: Space.md)
-                ForEach(card.actions, id: \.title) { action in
-                    Button(action.title) { copy(action.copy) }
-                }
-                Button("Copy") { copy(card.plainText) }
-                Button("Close", action: close).keyboardShortcut(.cancelAction)
-            }
+            .frame(maxHeight: max(0, maxHeight - LauncherLayout.searchHeight - Self.footerHeight))
+            LauncherRule()
+            footer
         }
-        .padding(Space.xl)
-        .frame(width: 560)
-        .background(Color.yankSurface)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(card.title ?? "Answer")
+    }
+
+    private var question: some View {
+        HStack(spacing: Space.lg) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: LauncherLayout.fieldType))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Text(answer.question)
+                .font(.system(size: LauncherLayout.fieldType))
+                .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, Space.xl)
+        .frame(height: LauncherLayout.searchHeight)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Question")
+        .accessibilityValue(answer.question)
+    }
+
+    private var footer: some View {
+        HStack(spacing: Space.md) {
+            Text(answer.footer)
+                .font(.system(size: TypeScale.caption))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Spacer(minLength: Space.md)
+            ForEach(card.actions, id: \.title) { action in
+                Button(action.title) { onCopy(action.copy) }
+            }
+            Button(answer.copyTitle) { onCopy(card.plainText) }
+            Button("Ask again", action: onAskAgain)
+        }
+        .padding(.leading, Space.xl)
+        .padding(.trailing, Space.lg)
+        .frame(height: Self.footerHeight)
     }
 
     @ViewBuilder
     private var content: some View {
         switch card.body {
         case let .table(columns, rows):
-            Grid(alignment: .leading, horizontalSpacing: Space.lg, verticalSpacing: Space.sm) {
+            Grid(alignment: .leading, horizontalSpacing: Space.xl, verticalSpacing: 0) {
                 GridRow {
                     ForEach(Array(columns.enumerated()), id: \.offset) { _, column in
-                        Text(column).font(.system(size: TypeScale.control, weight: .semibold)).foregroundStyle(.secondary)
+                        Text(column)
+                            .font(.system(size: TypeScale.caption, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.vertical, Space.sm)
                     }
                 }
                 Divider()
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                     GridRow {
                         ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
-                            Text(cell).font(.system(size: TypeScale.body))
+                            Text(cell)
+                                .font(.system(size: TypeScale.body))
+                                .frame(height: LauncherLayout.rowHeight)
                         }
                     }
+                    Divider()
                 }
             }
+            .padding(.horizontal, Space.md)
         case let .list(items):
             VStack(alignment: .leading, spacing: Space.sm) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
@@ -72,6 +124,7 @@ struct AgentCardView: View {
                     }
                 }
             }
+            .padding(.horizontal, Space.md)
         case let .chart(isLine, points):
             Chart(Array(points.enumerated()), id: \.offset) { _, point in
                 if isLine {
@@ -81,49 +134,13 @@ struct AgentCardView: View {
                 }
             }
             .frame(height: Self.chartHeight)
+            .padding(.horizontal, Space.md)
             .accessibilityLabel(card.plainText)
         case let .text(text):
-            Text(text).font(.system(size: TypeScale.body)).textSelection(.enabled)
+            Text(text)
+                .font(.system(size: TypeScale.body))
+                .textSelection(.enabled)
+                .padding(.horizontal, Space.md)
         }
-    }
-}
-
-/// Shows one card in a panel in the upper middle of the screen the pointer is on. A new card replaces the old.
-@MainActor
-final class AgentCardPresenter {
-    private static let topShare: CGFloat = 0.62
-    private var panel: LauncherPanel?
-    private let hud = YankActionHUD()
-
-    func show(_ card: AgentCard) {
-        close()
-        let view = NSHostingView(rootView: AgentCardView(
-            card: card,
-            copy: { [weak self] text in self?.copy(text) },
-            close: { [weak self] in self?.close() }
-        ))
-        let size = view.fittingSize
-        let pointer = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first { $0.frame.contains(pointer) } ?? NSScreen.main
-        guard let frame = screen?.visibleFrame else { return }
-        let origin = NSPoint(x: frame.midX - size.width / 2, y: frame.minY + frame.height * Self.topShare - size.height)
-        let panel = LauncherPanel(contentRect: NSRect(origin: origin, size: size),
-                                  styleMask: [.borderless, .nonactivatingPanel], accessibilityTitle: "Answer")
-        panel.installContent(view)
-        panel.makeKeyAndOrderFront(nil)
-        self.panel = panel
-    }
-
-    func close() {
-        panel?.orderOut(nil)
-        panel = nil
-    }
-
-    private func copy(_ text: String) {
-        guard PasteController.copyTextToClipboard(text) != nil else {
-            hud.show(.init(message: "Could not copy"), on: panel?.screen)
-            return
-        }
-        hud.show(.init(message: "Copied"), on: panel?.screen)
     }
 }

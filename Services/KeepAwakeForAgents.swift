@@ -72,10 +72,10 @@ final class KeepAwakeForAgents {
             lid.end()
             watcher = nil
             let minutes = max(1, Int((endedAt.timeIntervalSince(session.startedAt) / 60).rounded()))
-            alert(title: "\(Self.names(session)) finished", body: "Ran for \(minutes) min. This Mac can sleep again.",
+            alert(title: "\(Self.names(session)) finished\(session.task.map { ": \($0)" } ?? "")", body: "Ran for \(minutes) min. This Mac can sleep again.",
                   state: "finished", session: session, endedAt: endedAt)
         case let .stalled(session):
-            alert(title: "\(Self.names(session)) stopped answering",
+            alert(title: "\(Self.names(session)) stopped answering\(session.folder.map { " in \($0)" } ?? "")",
                   body: "No activity for 10 minutes. This Mac is still awake.",
                   state: "stalled", session: session, endedAt: Date())
         case .noAgent:
