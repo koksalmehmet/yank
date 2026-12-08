@@ -20,9 +20,12 @@ struct ClipboardDependencies {
 final class ClipboardController {
     static let cloudContainerID = "iCloud.com.thepatientzero.yank"
     /// Where the speech models live: large downloads that are not backed up.
-    private static var speechDirectory: URL {
+    private static var speechDirectory: URL { yankSupportDirectory.appendingPathComponent("Speech", isDirectory: true) }
+    /// Where the recordings of meetings are kept: on this Mac only, and not backed up.
+    private static var meetingAudioDirectory: URL { yankSupportDirectory.appendingPathComponent("Meetings", isDirectory: true) }
+    private static var yankSupportDirectory: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Yank", isDirectory: true).appendingPathComponent("Speech", isDirectory: true)
+            .appendingPathComponent("Yank", isDirectory: true)
     }
     private static let applePlatform = "macOS"
 
@@ -39,6 +42,7 @@ final class ClipboardController {
     private var featureCommands: FeatureCommands?
     private var holdToDictate: HoldToDictate?
     private var typedTextReceiver: TypedTextReceiver?
+    private var meetingPanel: MeetingPanelPresenter?
     private var commandKeys: CommandKeys?
     private let agentCards = AgentCardPresenter()
     private var cloudSync: CloudKitSyncService?
@@ -211,6 +215,7 @@ final class ClipboardController {
                 switch command {
                 case .settings: self?.openYankWindow()
                 case .note: self?.savedPanel?.newNote()
+                case .meeting: self?.meetingPanel?.toggle()
                 default: self?.featureCommands?.run(command)
                 }
             },
@@ -222,6 +227,9 @@ final class ClipboardController {
         if let savedLibrary {
             let panel = SavedPanelPresenter(library: savedLibrary, settings: dependencies.settings.launcherAI)
             savedPanel = panel
+            let recorder = MeetingRecorder(settings: dependencies.settings, models: models, library: savedLibrary,
+                                           audioRoot: Self.meetingAudioDirectory)
+            meetingPanel = MeetingPanelPresenter(recorder: recorder, saved: panel)
             launcher.openSavedItem = { [weak panel] record in panel?.open(record) }
             launcher.savedLibrary = savedLibrary
         }

@@ -81,15 +81,20 @@ final class AudioCapture {
         }
     }
 
-    /// Stops listening and returns everything heard.
+    /// Everything heard since the last call, while listening goes on.
+    func drain() -> [Float] {
+        samples.withLock { taken in
+            let heard = taken
+            taken.removeAll(keepingCapacity: true)
+            return heard
+        }
+    }
+
+    /// Stops listening and returns everything heard since the last drain.
     func stop() -> [Float] {
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
-        return samples.withLock { taken in
-            let heard = taken
-            taken.removeAll()
-            return heard
-        }
+        return drain()
     }
 
     static func requestAccess() async -> Bool {

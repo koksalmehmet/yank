@@ -18,6 +18,9 @@ final class SavedReaderModel {
     private(set) var working = false
     private(set) var message: String?
     let paragraphs: [String]
+    let transcript: MeetingTranscript?
+    var showsTranscript = false
+    private(set) var notesRoute = LibraryAI.Route.onDevice
     private let library: SavedLibrary
     private let settings: LauncherAISettings
     @ObservationIgnored private var saveTask: Task<Void, Never>?
@@ -31,6 +34,7 @@ final class SavedReaderModel {
         self.settings = settings
         draft = record.text
         paragraphs = (library.pageText(of: record) ?? "").components(separatedBy: "\n\n").filter { !$0.isEmpty }
+        transcript = record.kind == .meeting ? library.transcript(of: record) : nil
     }
 
     var title: String { record.name.isEmpty ? (record.kind?.fallbackTitle ?? "") : record.name }
@@ -102,6 +106,37 @@ final class SavedReaderModel {
         }
     }
 
+    /// How long the meeting ran, as "38 min".
+    var duration: String? {
+        guard record.kind == .meeting, let started = record.startedAt, let ended = record.endedAt else { return nil }
+        let minutes = max(1, Int((ended.timeIntervalSince(started) / 60).rounded()))
+        return "\(minutes) min"
+    }
+
+    /// The notes as plain text, for copying.
+    var notesText: String {
+        var parts: [String] = []
+        if !record.summary.isEmpty { parts.append("Summary\n\(record.summary)") }
+        if !record.decisions.isEmpty { parts.append("Decisions\n" + record.decisions.map { "- \($0)" }.joined(separator: "\n")) }
+        if !record.todos.isEmpty {
+            parts.append("To-dos\n" + record.todos.map { todo in
+                "- \(todo.text)" + (todo.owner.map { " (\($0))" } ?? "")
+            }.joined(separator: "\n"))
+        }
+        return parts.joined(separator: "\n\n")
+    }
+
+    func copyNotes() {
+        message = PasteController.copyTextToClipboard(notesText) == nil ? "Could not copy the notes." : nil
+    }
+
+    func writeNotes(via route: LibraryAI.Route) {
+        run { [self] ai in
+            record = try await library.writeNotes(for: record.id, using: ai, via: route)
+            notesRoute = route
+        }
+    }
+
     func summarise(via route: LibraryAI.Route) {
         run { [self] ai in summary = try await ai.summarise(readableText, via: route) }
     }
@@ -149,6 +184,7 @@ struct SavedReaderView: View {
 
     private static let width: CGFloat = 640
     private static let height: CGFloat = 520
+    private static let speakerWidth: CGFloat = 44
 
     var body: some View {
         VStack(spacing: 0) {
@@ -171,9 +207,16 @@ struct SavedReaderView: View {
                 .accessibilityLabel("Back")
                 .keyboardShortcut(.cancelAction)
             Text(model.title).font(.system(size: TypeScale.input, weight: .semibold)).lineLimit(1)
+            if model.record.kind == .meeting, let started = model.record.startedAt {
+                Text("· " + started.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)))
+                    .font(.system(size: TypeScale.input)).foregroundStyle(.secondary).lineLimit(1)
+            }
             Spacer(minLength: Space.md)
             if let group = model.record.group {
                 Text(group).font(.system(size: TypeScale.control)).foregroundStyle(.secondary)
+            }
+            if let duration = model.duration {
+                Text(duration).font(.system(size: TypeScale.control)).foregroundStyle(.secondary)
             }
         }
         .padding(Space.lg)
@@ -239,7 +282,45 @@ struct SavedReaderView: View {
         return [host, "saved \(saved)"].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
+    @ViewBuilder
     private var meeting: some View {
+        if model.showsTranscript, let transcript = model.transcript {
+            transcriptList(transcript)
+        } else {
+            notes
+        }
+    }
+
+    private func transcriptList(_ transcript: MeetingTranscript) -> some View {
+        let names = Dictionary(model.record.speakers.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(transcript.segments) { segment in
+                    HStack(alignment: .firstTextBaseline, spacing: Space.lg) {
+                        Text(names[segment.speaker] ?? segment.speaker)
+                            .font(.system(size: TypeScale.caption, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: Self.speakerWidth, alignment: .leading)
+                        Text(segment.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                        Text(Self.clock(milliseconds: segment.start))
+                            .font(.system(size: TypeScale.caption).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, Space.sm)
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            .font(.system(size: TypeScale.body))
+            .padding(Space.xl)
+        }
+    }
+
+    private static func clock(milliseconds: Int64) -> String {
+        let seconds = Int(milliseconds / 1_000)
+        return String(format: "%d:%02d", seconds / 60, seconds % 60)
+    }
+
+    private var notes: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.lg) {
                 if !model.record.summary.isEmpty { section("Summary") { Text(model.record.summary) } }
@@ -267,22 +348,40 @@ struct SavedReaderView: View {
         }
     }
 
+    private var idleNote: String {
+        guard model.record.kind == .meeting else { return "Opens where you left off" }
+        return model.notesRoute == .ownProvider ? "Written with your provider" : "Written on this Mac"
+    }
+
     private var footer: some View {
         HStack(spacing: Space.md) {
-            Text(model.message ?? (model.working ? "Working…" : "Opens where you left off"))
+            Text(model.message ?? (model.working ? "Working…" : idleNote))
                 .font(.system(size: TypeScale.caption))
                 .foregroundStyle(model.message == nil ? Color.secondary : Color.yankDanger)
                 .lineLimit(1)
             Spacer(minLength: Space.md)
-            if let readAloud, model.record.kind != .note || !model.draft.isEmpty {
-                Button { readAloud(model.readableText) } label: { Label("Read aloud", systemImage: "play.fill") }
+            if model.record.kind == .meeting {
+                if model.transcript != nil {
+                    Button(model.showsTranscript ? "Show notes" : "Show transcript") { model.showsTranscript.toggle() }
+                }
+                Button("Copy notes") { model.copyNotes() }.disabled(model.notesText.isEmpty)
+                Button(model.record.summary.isEmpty ? "Write notes" : "Write again") { model.writeNotes(via: .onDevice) }
+                    .disabled(model.working || model.transcript == nil)
+            } else {
+                if let readAloud, model.record.kind != .note || !model.draft.isEmpty {
+                    Button { readAloud(model.readableText) } label: { Label("Read aloud", systemImage: "play.fill") }
+                }
+                Button("Summarise") { model.summarise(via: .onDevice) }.disabled(model.working)
             }
-            Button("Summarise") { model.summarise(via: .onDevice) }.disabled(model.working)
             Menu {
-                if model.canUseOwnProvider {
+                if model.canUseOwnProvider, model.record.kind == .meeting {
+                    Button("Write notes with your provider") { model.writeNotes(via: .ownProvider) }
+                } else if model.canUseOwnProvider {
                     Button("Summarise with your provider") { model.summarise(via: .ownProvider) }
                 }
-                Button("Suggest a group") { model.suggestGroup(via: .onDevice) }
+                if model.record.kind != .meeting {
+                    Button("Suggest a group") { model.suggestGroup(via: .onDevice) }
+                }
                 Menu("Move to group") {
                     ForEach(groups, id: \.self) { group in Button(group) { model.move(toGroup: group) } }
                     if model.record.group != nil { Button("No group") { model.move(toGroup: nil) } }
