@@ -6,7 +6,8 @@ import SwiftUI
 /// A Saved note: plain text, kept as you type. A new note is only kept once it has something in it.
 struct IOSSavedNoteEditor: View {
     let store: IOSSavedStore
-    private let noteID: UUID
+    /// Made once for a new note, so every save writes the same record even when the parent rebuilds this view.
+    @State private var noteID: UUID
     @State private var text: String
     @State private var saveError: String?
     @State private var autosave: Task<Void, Never>?
@@ -18,7 +19,7 @@ struct IOSSavedNoteEditor: View {
     /// Pass nil for a new note.
     init(store: IOSSavedStore, noteID: UUID?) {
         self.store = store
-        self.noteID = noteID ?? UUID()
+        _noteID = State(initialValue: noteID ?? UUID())
         _text = State(initialValue: noteID.flatMap { store.record(id: $0)?.text } ?? "")
     }
 
