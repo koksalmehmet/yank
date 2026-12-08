@@ -4,6 +4,7 @@
 import { Component, OnInit, ViewEncapsulation, computed, inject, signal } from '@angular/core';
 import { Router } from '@angular/router';
 import { AddDeviceComponent } from '../components/add-device.component';
+import { BrowserSaveSwitchComponent } from '../components/browser-save-switch.component';
 import { InboxSwitchComponent } from '../components/inbox-switch.component';
 import { ModalDialogDirective } from '../components/modal-dialog.directive';
 import { IconComponent, IconName } from '../components/icon.component';
@@ -39,7 +40,7 @@ function removalMessage(name: string, result: RotationResult): string {
 @Component({
   selector: 'yank-devices',
   standalone: true,
-  imports: [AddDeviceComponent, IconComponent, InboxSwitchComponent, ModalDialogDirective, TopbarComponent],
+  imports: [AddDeviceComponent, BrowserSaveSwitchComponent, IconComponent, InboxSwitchComponent, ModalDialogDirective, TopbarComponent],
   encapsulation: ViewEncapsulation.None,
   template: `
     <div class="app-screen">
@@ -113,6 +114,7 @@ function removalMessage(name: string, result: RotationResult): string {
                 </div>
               }
               <yank-inbox-switch />
+              <yank-browser-save-switch />
               <div class="fr">
                 <span class="l">Server</span>
                 <span class="fr-value">{{ serverHost() }}</span>

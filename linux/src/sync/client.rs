@@ -32,6 +32,10 @@ const MAX_EXPIRES_IN_SECONDS: i64 = 86_400;
 const FORM_CONTENT_TYPE: &str = "application/x-www-form-urlencoded";
 const DEVICE_NOT_APPROVED_CODE: &str = "device-not-approved";
 const CONFLICT_STATUS: u16 = 409;
+const PAYLOAD_TOO_LARGE_STATUS: u16 = 413;
+const QUOTA_EXCEEDED_CODE: &str = "quota-exceeded";
+/// What the person is told when the account is full on their server.
+pub const OUT_OF_SPACE_MESSAGE: &str = "Your server is out of space.";
 const RECOVERY_FLAG: &str = "1";
 const AUTHORITY_GRANT: &str = "urn:yank:params:oauth:grant-type:authority";
 
@@ -123,6 +127,17 @@ impl SyncApiError {
         }
     }
 
+    /// The account is full: the server refused a write with `quota-exceeded`, not one item that is too large.
+    pub fn is_out_of_space(&self) -> bool {
+        match self {
+            Self::Status { status, code, .. } => {
+                *status == PAYLOAD_TOO_LARGE_STATUS && code == QUOTA_EXCEEDED_CODE
+            }
+            Self::Accepted(err) => err.is_out_of_space(),
+            _ => false,
+        }
+    }
+
     pub fn is_invalid_grant(&self) -> bool {
         match self {
             Self::Status { status: 400, code, .. } if code == "invalid_grant" => true,
@@ -139,6 +154,11 @@ impl fmt::Display for SyncApiError {
             Self::Http(err) => write!(f, "network error: {}", err.as_ref()),
             Self::Status { status: 403, code, .. } if code == DEVICE_NOT_APPROVED_CODE => {
                 f.write_str("This computer isn't approved yet. Approve it on a device you already use.")
+            }
+            Self::Status { status, code, .. }
+                if *status == PAYLOAD_TOO_LARGE_STATUS && code == QUOTA_EXCEEDED_CODE =>
+            {
+                f.write_str(OUT_OF_SPACE_MESSAGE)
             }
             Self::Status { status, code, .. } => match key_change_message(*status, code) {
                 Some(message) => f.write_str(message),
@@ -728,6 +748,27 @@ impl SyncClient {
             return Err(SyncApiError::Decode("The new token was missing a field.".to_string()));
         }
         Ok(issued)
+    }
+
+    /// Asks the relay, through the server, to show a sealed alert on one phone.
+    pub async fn push_notice(&self, keys: &AccountKeys, handle: &str, payload: &[u8]) -> Result<(), SyncApiError> {
+        let body = serde_json::to_vec(&serde_json::json!({
+            "handle": handle,
+            "kind": "notice",
+            "payload": URL_SAFE_NO_PAD.encode(payload),
+        }))
+        .map_err(|err| SyncApiError::Decode(err.to_string()))?;
+        let raw = self
+            .account_request(
+                Method::POST,
+                keys,
+                "/v1/push",
+                None,
+                vec![("Content-Type", "application/json".to_string())],
+                Some(body),
+            )
+            .await?;
+        ensure_success(&raw)
     }
 
     pub async fn delete_inbox_token(&self, keys: &AccountKeys, id: &str) -> Result<(), SyncApiError> {

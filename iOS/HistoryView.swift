@@ -45,6 +45,7 @@ struct HistoryView: View {
     @State private var searchDebounceTask: Task<Void, Never>?
     @State private var showSettings = false
     @State private var addition: IOSAddition?
+    @State private var readAloud = IOSReadAloud()
     @State private var syncSettingsRequest = 0
 
     @State private var editor: SavedDraft?
@@ -222,7 +223,7 @@ struct HistoryView: View {
             showCapsule(outcome.bannerMessage, symbol: outcome.bannerSymbol, isError: outcome.isError)
         }
         .modifier(IOSAdditionsModifier(
-            addition: $addition, history: store, saved: syncRuntime?.saved,
+            addition: $addition, history: store, saved: syncRuntime?.saved, meeting: syncRuntime?.meeting,
             announce: { showCapsule($0, symbol: $1 ? "exclamationmark.triangle" : "checkmark", isError: $1) }
         ))
         .sheet(isPresented: $showSettings) {
@@ -417,6 +418,22 @@ struct HistoryView: View {
                 Label("Share link", systemImage: "square.and.arrow.up")
             }
         }
+        if let text = item.snippetClipboardText {
+            Button {
+                toggleReadAloud(text)
+            } label: {
+                Label(readAloud.state == .idle ? "Read aloud" : "Stop reading", systemImage: "speaker.wave.2")
+            }
+        }
+        if let text = item.snippetClipboardText, text.count <= Notice.maxTypedTextCharacters, let runtime = syncRuntime {
+            ForEach(runtime.serverSync?.computers ?? [], id: \.id) { computer in
+                Button {
+                    sendClip(text, to: computer, using: runtime)
+                } label: {
+                    Label("Send to \(computer.name.value)", systemImage: "arrow.up.forward.app")
+                }
+            }
+        }
         Divider()
         Button(role: .destructive) {
             stageDelete([item])
@@ -450,6 +467,24 @@ struct HistoryView: View {
             if pressedItemID == item.id {
                 withAnimation(IOSMotion.quick(reduceMotion)) { pressedItemID = nil }
             }
+        }
+    }
+
+    private func toggleReadAloud(_ text: String) {
+        if readAloud.state == .idle {
+            readAloud.play(ReaderText(text).paragraphs.flatMap(\.sentences), from: 0) { _ in }
+        } else {
+            readAloud.stop()
+        }
+    }
+
+    private func sendClip(_ text: String, to computer: SyncDeviceRecord, using runtime: IOSAppRuntime) {
+        if runtime.send(text, to: computer) {
+            IOSMotion.lightImpact(enabled: settings.hapticsEnabled)
+            showCapsule("Sent to \(computer.name.value)", symbol: "arrow.up.forward.app")
+        } else {
+            IOSMotion.warningFeedback(enabled: settings.hapticsEnabled)
+            showCapsule("Yank couldn’t send this.", symbol: "exclamationmark.triangle", isError: true)
         }
     }
 

@@ -8,6 +8,7 @@ import {
   OnInit,
   ViewChild,
   ViewEncapsulation,
+  DestroyRef,
   computed,
   effect,
   inject,
@@ -15,24 +16,58 @@ import {
   untracked,
   viewChild,
 } from '@angular/core';
-import { IconComponent } from '../components/icon.component';
+import { ActivatedRoute } from '@angular/router';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { IconComponent, IconName } from '../components/icon.component';
+import { MeetingLiveComponent } from '../components/meeting-live.component';
+import { ModalDialogDirective } from '../components/modal-dialog.directive';
+import { SavedFileComponent } from '../components/saved-file.component';
+import { SavedMeetingComponent } from '../components/saved-meeting.component';
+import { SavedNoteComponent } from '../components/saved-note.component';
+import { SavedReaderComponent } from '../components/saved-reader.component';
 import { TabsComponent } from '../components/tabs.component';
 import { TopbarComponent } from '../components/topbar.component';
-import { SavedKind } from '../models/sync.models';
+import { SavedFile, SavedMeeting, SavedNote, SavedPage, SavedRecordEntry, isWebAddress } from '../models/saved.models';
+import { SavedKind, formatByteSize } from '../models/sync.models';
 import { AuthService } from '../services/auth.service';
 import { ClipStoreService } from '../services/clip-store.service';
 import { ClipboardService } from '../services/clipboard.service';
+import { DigestService } from '../services/digest.service';
 import { LibraryStoreService } from '../services/library-store.service';
+import { MeetingRecorderService } from '../services/meeting-recorder.service';
+import { PageFetchService } from '../services/page-fetch.service';
+import { ProviderService } from '../services/provider.service';
+import { SavedFormError, SavedRecordsService } from '../services/saved-records.service';
+import { writeFailureMessage } from '../services/sync-http';
 
 const UNGROUPED_NAME = 'Saved';
+const BACK_TODAY_NAME = 'Back today';
+const LIVE_KEY = 'live';
+const NARROW_VIEWPORT_PX = 768;
+
+type RowKind = SavedKind | SavedRecordEntry['kind'];
+
+const ROW_ICONS: Readonly<Record<RowKind, IconName>> = {
+  text: 'text',
+  link: 'link',
+  note: 'text',
+  page: 'link',
+  meeting: 'people',
+  file: 'file',
+};
 
 interface SavedRow {
   readonly key: string;
-  readonly kind: SavedKind;
+  readonly kind: RowKind;
   readonly name: string;
-  readonly keyword: string | null;
+  /** The keyword of a text or link item, or what tells a row apart from the next, such as a page's site. */
+  readonly meta: string | null;
+  readonly mono: boolean;
+  /** What a search looks in, and what Copy copies for a text or link item. */
   readonly text: string;
   readonly sectionName: string;
+  /** The item itself when it is one of the newer kinds. */
+  readonly entry: SavedRecordEntry | null;
 }
 
 interface SavedSection {
@@ -45,7 +80,17 @@ interface SavedSection {
 @Component({
   selector: 'yank-saved',
   standalone: true,
-  imports: [IconComponent, TabsComponent, TopbarComponent],
+  imports: [
+    IconComponent,
+    MeetingLiveComponent,
+    ModalDialogDirective,
+    SavedFileComponent,
+    SavedMeetingComponent,
+    SavedNoteComponent,
+    SavedReaderComponent,
+    TabsComponent,
+    TopbarComponent,
+  ],
   encapsulation: ViewEncapsulation.None,
   template: `
     <div class="app-screen">
@@ -72,6 +117,41 @@ interface SavedSection {
       <h1 class="sr-only">Saved</h1>
       <div class="split" [class.mobile-preview-open]="mobilePreviewOpen()">
         <aside class="list-pane" aria-label="Saved">
+          <div class="list-tools">
+            <button type="button" class="btn primary compact" (click)="openDraft()">New note</button>
+            <div class="menu-wrap">
+              <button
+                type="button"
+                class="btn compact"
+                aria-label="More"
+                aria-haspopup="menu"
+                [attr.aria-expanded]="addMenuOpen()"
+                (click)="toggleAddMenu($event)">
+                <yank-icon name="more" />
+              </button>
+              @if (addMenuOpen()) {
+                <div class="menu-pop" role="menu" aria-label="Add" (click)="$event.stopPropagation()">
+                  <button type="button" class="menu-item" role="menuitem" (click)="openLinkDialog()">Save a link</button>
+                  <button type="button" class="menu-item" role="menuitem" (click)="pickFile()">Add a file</button>
+                  @if (meetings.available() && meetings.phase() === 'idle') {
+                    <button type="button" class="menu-item" role="menuitem" (click)="openMeetingDialog()">Record a meeting</button>
+                  }
+                </div>
+              }
+            </div>
+            <input #filePicker type="file" class="sr-only" tabindex="-1" aria-hidden="true" (change)="onFilePicked($event)" />
+          </div>
+          @if (statusLine(); as status) {
+            <div class="sync-banner" role="status">
+              <span class="sync-banner-text">{{ status }}</span>
+            </div>
+          }
+          @if (actionError(); as message) {
+            <div class="sync-banner" role="alert">
+              <span class="error-text">{{ message }}</span>
+              <button type="button" class="link-btn" aria-label="Dismiss error" (click)="actionError.set(null)">Dismiss</button>
+            </div>
+          }
           <div
             #snippetList
             class="clip-scroll"
@@ -89,7 +169,7 @@ interface SavedSection {
                 <p class="error-text">{{ err }}</p>
               </div>
             }
-            @if (sections().length === 0) {
+            @if (sections().length === 0 && !liveRowShown()) {
               @if (!store.error() && !clips.syncError()) {
                 @if (!clips.initialSyncDone() || store.loading()) {
                   <div class="list-state" role="status">
@@ -106,6 +186,21 @@ interface SavedSection {
                   </div>
                 }
               }
+            }
+            @if (liveRowShown()) {
+              <p class="section-label">Recording</p>
+              <div class="clip-line" role="presentation" [class.selected]="selectedKey() === liveKey">
+                <button
+                  type="button"
+                  class="clip-row"
+                  role="option"
+                  [attr.data-snippet-key]="liveKey"
+                  [attr.aria-selected]="selectedKey() === liveKey"
+                  (click)="selectLive()">
+                  <span class="clip-glyph" aria-hidden="true"><yank-icon name="mic" /></span>
+                  <span class="clip-title">Meeting</span>
+                </button>
+              </div>
             }
             @for (section of sections(); track section.key) {
               <p class="section-label">{{ section.name }}</p>
@@ -126,11 +221,11 @@ interface SavedSection {
                       [attr.aria-selected]="selectedKey() === row.key"
                       (click)="selectRow(row, true)">
                       <span class="clip-glyph" aria-hidden="true">
-                        <yank-icon [name]="row.kind === 'link' ? 'link' : 'text'" />
+                        <yank-icon [name]="rowIcon(row.kind)" />
                       </span>
                       <span class="clip-title">{{ row.name }}</span>
-                      @if (row.keyword) {
-                        <span class="clip-meta mono">{{ row.keyword }}</span>
+                      @if (row.meta) {
+                        <span class="clip-meta" [class.mono]="row.mono">{{ row.meta }}</span>
                       }
                     </button>
                   </div>
@@ -141,10 +236,22 @@ interface SavedSection {
         </aside>
 
         <main class="preview-pane" aria-label="Saved preview">
-          @if (selectedRow(); as row) {
+          @if (showLive()) {
+            <yank-meeting-live />
+          } @else if (draftOpen()) {
+            <yank-saved-note [note]="null" [group]="null" (created)="onNoteCreated($event)" />
+          } @else if (selectedNote(); as note) {
+            <yank-saved-note [note]="note" (removed)="onRemoved()" />
+          } @else if (selectedPage(); as page) {
+            <yank-saved-reader [page]="page" (removed)="onRemoved()" />
+          } @else if (selectedMeeting(); as meeting) {
+            <yank-saved-meeting [meeting]="meeting" (removed)="onRemoved()" />
+          } @else if (selectedFile(); as file) {
+            <yank-saved-file [file]="file" (removed)="onRemoved()" />
+          } @else if (selectedRow(); as row) {
             <div class="preview-head">
               <p class="preview-source">
-                {{ row.sectionName }}@if (row.keyword) { · {{ row.keyword }} }
+                {{ row.sectionName }}@if (row.meta) { · {{ row.meta }} }
               </p>
               <h2 #previewHeading tabindex="-1">{{ row.name }}</h2>
               <div class="actions">
@@ -172,6 +279,58 @@ interface SavedSection {
         </main>
       </div>
 
+      @if (linkDialogOpen()) {
+        <dialog class="scrim" yankDialog="save-link-title" (click)="!linkBusy() && closeLinkDialog()" (cancel)="onDialogCancel($event, linkBusy(), 'link')">
+          <section class="sheet" (click)="$event.stopPropagation()">
+            <h2 id="save-link-title">Save a link</h2>
+            <form (submit)="submitLink($event)">
+              <div class="field-group">
+                <label class="field-label" for="save-link-address">Address</label>
+                <input
+                  id="save-link-address"
+                  class="text-input"
+                  type="url"
+                  autofocus
+                  autocomplete="off"
+                  placeholder="https://"
+                  [disabled]="linkBusy()"
+                  [value]="linkAddress()"
+                  (input)="onLinkInput($event)" />
+              </div>
+              @if (linkError(); as message) {
+                <p class="error-text sheet-error" role="alert">{{ message }}</p>
+              }
+              <div class="sheet-actions">
+                <button type="button" class="btn" [disabled]="linkBusy()" (click)="closeLinkDialog()">Cancel</button>
+                <button type="submit" class="btn primary" [disabled]="linkBusy()">{{ linkBusy() ? 'Saving…' : 'Save' }}</button>
+              </div>
+            </form>
+          </section>
+        </dialog>
+      }
+
+      @if (meetingDialogOpen()) {
+        <dialog class="scrim" yankDialog="record-meeting-title" (click)="closeMeetingDialog()" (cancel)="onDialogCancel($event, false, 'meeting')">
+          <section class="sheet" (click)="$event.stopPropagation()">
+            <h2 id="record-meeting-title">Record a meeting</h2>
+            <form (submit)="submitMeeting($event)">
+              <label class="check-row">
+                <input type="checkbox" [checked]="includeCall()" (change)="onIncludeCall($event)" />
+                <span>Include the sound of a tab</span>
+              </label>
+              <p class="sheet-note">The audio goes to {{ provider.host() }}. It is not kept.</p>
+              @if (meetings.error(); as message) {
+                <p class="error-text sheet-error" role="alert">{{ message }}</p>
+              }
+              <div class="sheet-actions">
+                <button type="button" class="btn" (click)="closeMeetingDialog()">Cancel</button>
+                <button type="submit" class="btn primary" autofocus>Start</button>
+              </div>
+            </form>
+          </section>
+        </dialog>
+      }
+
       <span class="sr-only" role="status" aria-live="polite">{{ announcement() }}</span>
     </div>
   `,
@@ -179,10 +338,17 @@ interface SavedSection {
 export class SavedComponent implements OnInit {
   private readonly auth = inject(AuthService);
   private readonly clipboard = inject(ClipboardService);
+  private readonly route = inject(ActivatedRoute);
+  private readonly pages = inject(PageFetchService);
+  private readonly digest = inject(DigestService);
   readonly clips = inject(ClipStoreService);
   readonly store = inject(LibraryStoreService);
+  readonly records = inject(SavedRecordsService);
+  readonly meetings = inject(MeetingRecorderService);
+  readonly provider = inject(ProviderService);
 
   @ViewChild('searchInput') private searchInput?: ElementRef<HTMLInputElement>;
+  private readonly filePicker = viewChild<ElementRef<HTMLInputElement>>('filePicker');
   private readonly snippetList = viewChild<ElementRef<HTMLDivElement>>('snippetList');
   private readonly previewHeading = viewChild<ElementRef<HTMLHeadingElement>>('previewHeading');
 
@@ -192,19 +358,57 @@ export class SavedComponent implements OnInit {
   readonly copiedKey = signal<string | null>(null);
   readonly copyError = signal<string | null>(null);
   readonly announcement = signal('');
+  readonly liveKey = LIVE_KEY;
+  readonly addMenuOpen = signal(false);
+  readonly draftOpen = signal(false);
+  readonly statusLine = signal<string | null>(null);
+  readonly actionError = signal<string | null>(null);
+  readonly linkDialogOpen = signal(false);
+  readonly linkAddress = signal('');
+  readonly linkBusy = signal(false);
+  readonly linkError = signal<string | null>(null);
+  readonly meetingDialogOpen = signal(false);
+  readonly includeCall = signal(false);
+  private readonly pendingOpen = signal<string | null>(null);
 
+  private readonly destroyRef = inject(DestroyRef);
   private pushedMobileHistory = false;
   private mobileOriginKey: string | null = null;
 
-  private readonly ownRows = computed<readonly SavedRow[]>(() =>
-    this.clips.savedItems().map((item) => ({
+  private readonly ownRows = computed<readonly SavedRow[]>(() => [
+    ...this.clips.savedItems().map<SavedRow>((item) => ({
       key: `own:${item.id}`,
       kind: item.kind,
       name: item.name,
-      keyword: item.keyword,
+      meta: item.keyword,
+      mono: true,
       text: item.content,
       sectionName: item.group ?? UNGROUPED_NAME,
-    }))
+      entry: null,
+    })),
+    ...this.records.items().map<SavedRow>((entry) => ({
+      key: `saved:${entry.id}`,
+      kind: entry.kind,
+      name: entry.name,
+      meta: this.metaOf(entry),
+      mono: false,
+      text: this.searchTextOf(entry),
+      sectionName: entry.group ?? UNGROUPED_NAME,
+      entry,
+    })),
+  ]);
+
+  /** Saved things the morning card brings back today; they sit under their own heading. */
+  private readonly backIds = computed<ReadonlySet<string>>(
+    () => {
+      const ids = new Set<string>();
+      for (const row of this.digest.rows()) {
+        if (row.kind === 'back' && row.savedId !== null) {
+          ids.add(row.savedId);
+        }
+      }
+      return ids;
+    }
   );
 
   readonly sections = computed<readonly SavedSection[]>(() => {
@@ -212,12 +416,18 @@ export class SavedComponent implements OnInit {
     const matches = (row: SavedRow): boolean =>
       !q ||
       row.name.toLowerCase().includes(q) ||
-      (row.keyword?.toLowerCase().includes(q) ?? false) ||
+      (row.meta?.toLowerCase().includes(q) ?? false) ||
       row.text.toLowerCase().includes(q);
     const result: SavedSection[] = [];
+    const back = this.backIds();
     const byGroup = new Map<string, SavedRow[]>();
+    const backRows: SavedRow[] = [];
     for (const row of this.ownRows()) {
       if (!matches(row)) {
+        continue;
+      }
+      if (row.entry !== null && back.has(row.entry.id)) {
+        backRows.push(row);
         continue;
       }
       const rows = byGroup.get(row.sectionName);
@@ -226,6 +436,9 @@ export class SavedComponent implements OnInit {
       } else {
         byGroup.set(row.sectionName, [row]);
       }
+    }
+    if (backRows.length > 0) {
+      result.push({ key: 'back', name: BACK_TODAY_NAME, unverified: false, rows: backRows });
     }
     for (const [name, rows] of byGroup) {
       result.push({ key: `own:${name}`, name, unverified: false, rows });
@@ -237,9 +450,11 @@ export class SavedComponent implements OnInit {
           key: `${sn.libraryId}:${sn.id}`,
           kind: 'text',
           name: sn.name,
-          keyword: sn.keyword,
+          meta: sn.keyword,
+          mono: true,
           text: sn.text,
           sectionName: lib.name,
+          entry: null,
         }))
         .filter((row) => libMatch || matches(row));
       if (rows.length > 0 || (libMatch && lib.updatesUnverified) || !q) {
@@ -256,6 +471,9 @@ export class SavedComponent implements OnInit {
 
   readonly flatRows = computed<readonly SavedRow[]>(() => this.sections().flatMap((section) => section.rows));
 
+  readonly liveRowShown = computed(() => this.meetings.phase() !== 'idle');
+  readonly showLive = computed(() => this.liveRowShown() && this.selectedKey() === LIVE_KEY);
+
   readonly selectedRow = computed<SavedRow | null>(() => {
     const list = this.flatRows();
     if (list.length === 0) {
@@ -263,6 +481,26 @@ export class SavedComponent implements OnInit {
     }
     const key = this.selectedKey();
     return list.find((item) => item.key === key) ?? list[0];
+  });
+
+  private readonly selectedEntry = computed<SavedRecordEntry | null>(() =>
+    this.draftOpen() || this.showLive() ? null : (this.selectedRow()?.entry ?? null)
+  );
+  readonly selectedNote = computed<SavedNote | null>(() => {
+    const entry = this.selectedEntry();
+    return entry?.kind === 'note' ? entry : null;
+  });
+  readonly selectedPage = computed<SavedPage | null>(() => {
+    const entry = this.selectedEntry();
+    return entry?.kind === 'page' ? entry : null;
+  });
+  readonly selectedMeeting = computed<SavedMeeting | null>(() => {
+    const entry = this.selectedEntry();
+    return entry?.kind === 'meeting' ? entry : null;
+  });
+  readonly selectedFile = computed<SavedFile | null>(() => {
+    const entry = this.selectedEntry();
+    return entry?.kind === 'file' ? entry : null;
   });
 
   constructor() {
@@ -274,6 +512,7 @@ export class SavedComponent implements OnInit {
         this.mobilePreviewOpen.set(false);
         this.copiedKey.set(null);
         this.copyError.set(null);
+        this.draftOpen.set(false);
         if (!session) {
           this.store.clear();
         }
@@ -282,12 +521,36 @@ export class SavedComponent implements OnInit {
 
     effect(() => {
       const list = this.flatRows();
+      const live = this.liveRowShown();
       const current = untracked(() => this.selectedKey());
+      if (current === LIVE_KEY && live) {
+        return;
+      }
+      if (untracked(() => this.draftOpen())) {
+        return;
+      }
       if (list.length === 0) {
         this.selectedKey.set(null);
         this.mobilePreviewOpen.set(false);
       } else if (!current || !list.some((item) => item.key === current)) {
         this.selectedKey.set(list[0].key);
+      }
+    });
+
+    effect(() => {
+      const id = this.pendingOpen();
+      const row = id === null ? undefined : this.flatRows().find((item) => item.key === `saved:${id}`);
+      if (row) {
+        untracked(() => {
+          this.pendingOpen.set(null);
+          this.selectRow(row, true);
+        });
+      }
+    });
+
+    effect(() => {
+      if (this.meetings.phase() === 'recording') {
+        untracked(() => this.selectLive());
       }
     });
 
@@ -301,6 +564,9 @@ export class SavedComponent implements OnInit {
 
   ngOnInit(): void {
     void this.store.refresh();
+    this.route.queryParamMap.pipe(takeUntilDestroyed(this.destroyRef)).subscribe((params) => {
+      this.pendingOpen.set(params.get('open'));
+    });
   }
 
   @HostListener('window:popstate')
@@ -318,8 +584,9 @@ export class SavedComponent implements OnInit {
 
   selectRow(row: SavedRow, openMobile = false): void {
     const key = row.key;
+    this.draftOpen.set(false);
     this.selectedKey.set(key);
-    if (openMobile && window.innerWidth < 768) {
+    if (openMobile && window.innerWidth < NARROW_VIEWPORT_PX) {
       this.mobileOriginKey = key;
       if (!this.mobilePreviewOpen()) {
         window.history.pushState({ yankMobilePreview: true }, '');
@@ -414,10 +681,194 @@ export class SavedComponent implements OnInit {
       !target?.closest('button, a, [role="button"], [role="menuitem"], summary')
     ) {
       const row = this.selectedRow();
-      if (row) {
+      if (row && row.entry === null && !this.showLive() && !this.draftOpen()) {
         event.preventDefault();
         void this.copyRow(row);
       }
+    }
+  }
+
+  rowIcon(kind: RowKind): IconName {
+    return ROW_ICONS[kind];
+  }
+
+  openDraft(): void {
+    this.draftOpen.set(true);
+    this.selectedKey.set(null);
+    this.addMenuOpen.set(false);
+    this.openPreviewOnNarrow();
+  }
+
+  selectLive(): void {
+    this.draftOpen.set(false);
+    this.selectedKey.set(LIVE_KEY);
+    this.openPreviewOnNarrow();
+  }
+
+  onNoteCreated(note: SavedNote): void {
+    this.draftOpen.set(false);
+    this.selectedKey.set(`saved:${note.id}`);
+  }
+
+  /** The open item was deleted: the list moves on to the next one, or back to the list on a narrow screen. */
+  onRemoved(): void {
+    this.selectedKey.set(null);
+    this.closeMobilePreview();
+  }
+
+  @HostListener('document:click')
+  closeAddMenu(): void {
+    this.addMenuOpen.set(false);
+  }
+
+  toggleAddMenu(event: Event): void {
+    event.stopPropagation();
+    this.addMenuOpen.update((open) => !open);
+  }
+
+  pickFile(): void {
+    this.addMenuOpen.set(false);
+    this.filePicker()?.nativeElement.click();
+  }
+
+  async onFilePicked(event: Event): Promise<void> {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) {
+      return;
+    }
+    this.actionError.set(null);
+    this.statusLine.set(`Adding ${file.name}…`);
+    try {
+      const added = await this.records.saveFile(file, null, (done, total) =>
+        this.statusLine.set(`Adding ${file.name} · ${total === 0 ? 100 : Math.floor((done / total) * 100)}%`)
+      );
+      this.selectedKey.set(`saved:${added.id}`);
+      this.draftOpen.set(false);
+    } catch (err) {
+      if (err instanceof SavedFormError) {
+        this.actionError.set(err.message);
+      } else {
+        console.warn('Could not add the file.', err);
+        this.actionError.set(writeFailureMessage(err, `Could not add ${file.name}. Try again.`));
+      }
+    } finally {
+      this.statusLine.set(null);
+    }
+  }
+
+  openLinkDialog(): void {
+    this.addMenuOpen.set(false);
+    this.linkAddress.set('');
+    this.linkError.set(null);
+    this.linkDialogOpen.set(true);
+  }
+
+  closeLinkDialog(): void {
+    this.linkDialogOpen.set(false);
+  }
+
+  onLinkInput(event: Event): void {
+    this.linkAddress.set((event.target as HTMLInputElement).value);
+  }
+
+  async submitLink(event: Event): Promise<void> {
+    event.preventDefault();
+    if (this.linkBusy()) {
+      return;
+    }
+    const address = this.linkAddress().trim();
+    if (!isWebAddress(address)) {
+      this.linkError.set('Enter an address that starts with http:// or https://.');
+      return;
+    }
+    this.linkBusy.set(true);
+    this.linkError.set(null);
+    try {
+      const content = await this.pages.read(address);
+      const page = await this.records.savePage(address, content.title, content.text, null);
+      this.selectedKey.set(`saved:${page.id}`);
+      this.draftOpen.set(false);
+      this.linkDialogOpen.set(false);
+      this.announcement.set('Saved');
+    } catch (err) {
+      if (err instanceof SavedFormError) {
+        this.linkError.set(err.message);
+      } else {
+        console.warn('Could not save the link.', err);
+        this.linkError.set(writeFailureMessage(err, 'Could not save this link. Try again.'));
+      }
+    } finally {
+      this.linkBusy.set(false);
+    }
+  }
+
+  openMeetingDialog(): void {
+    this.addMenuOpen.set(false);
+    this.includeCall.set(false);
+    this.meetingDialogOpen.set(true);
+  }
+
+  closeMeetingDialog(): void {
+    this.meetingDialogOpen.set(false);
+  }
+
+  onIncludeCall(event: Event): void {
+    this.includeCall.set((event.target as HTMLInputElement).checked);
+  }
+
+  async submitMeeting(event: Event): Promise<void> {
+    event.preventDefault();
+    await this.meetings.start(this.includeCall());
+    if (this.meetings.phase() === 'recording') {
+      this.meetingDialogOpen.set(false);
+    }
+  }
+
+  onDialogCancel(event: Event, busy: boolean, dialog: 'link' | 'meeting'): void {
+    event.preventDefault();
+    if (busy) {
+      return;
+    }
+    if (dialog === 'link') {
+      this.closeLinkDialog();
+    } else {
+      this.closeMeetingDialog();
+    }
+  }
+
+  private openPreviewOnNarrow(): void {
+    if (window.innerWidth < NARROW_VIEWPORT_PX && !this.mobilePreviewOpen()) {
+      window.history.pushState({ yankMobilePreview: true }, '');
+      this.pushedMobileHistory = true;
+      this.mobilePreviewOpen.set(true);
+    }
+  }
+
+  private metaOf(entry: SavedRecordEntry): string | null {
+    switch (entry.kind) {
+      case 'page':
+        return new URL(entry.address).hostname.replace(/^www\./, '');
+      case 'file':
+        return formatByteSize(entry.size);
+      case 'meeting':
+        return new Date(entry.startedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+      case 'note':
+        return null;
+    }
+  }
+
+  private searchTextOf(entry: SavedRecordEntry): string {
+    switch (entry.kind) {
+      case 'note':
+        return entry.text;
+      case 'page':
+        return `${entry.title} ${entry.address}`;
+      case 'meeting':
+        return `${entry.summary} ${entry.decisions.join(' ')}`;
+      case 'file':
+        return entry.fileName;
     }
   }
 

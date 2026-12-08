@@ -173,6 +173,30 @@ class SavedRepository(
 
     // Meetings
 
+    /**
+     * Saves a recorded meeting: its name, when it ran, who spoke and the transcript. Null when the transcript is larger than a
+     * record may carry. The audio is not part of it and stays on this phone.
+     */
+    suspend fun createMeeting(
+        name: String,
+        startedAtMs: Long,
+        endedAtMs: Long,
+        speakers: List<SavedSpeaker>,
+        transcript: ByteArray,
+    ): SavedItemEntity? = withContext(Dispatchers.IO) {
+        if (transcript.size > SavedRecord.MAX_TRANSCRIPT_BYTES) return@withContext null
+        database.withTransaction {
+            val now = System.currentTimeMillis()
+            val record = SavedRecord.meeting(newId(), name, startedAtMs, now, deviceOrigin = null, deviceName = deviceName)
+                .with(SavedRecord.ENDED_AT, JsonPrimitive(endedAtMs), now)
+                .with(SavedRecord.SPEAKERS, SavedRecord.speakersJson(speakers), now)
+                .with(SavedRecord.HAS_TRANSCRIPT, JsonPrimitive(true), now)
+            val saved = insert(record)
+            files.write(saved.id, SavedRecord.FILE_TRANSCRIPT, transcript)
+            saved
+        }
+    }
+
     /** Ticks or unticks a to-do of a meeting. */
     suspend fun setTodoDone(id: String, todoId: String, done: Boolean): SavedItemEntity? = change(id) { record, now ->
         record.with(

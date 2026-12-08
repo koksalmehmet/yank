@@ -9,8 +9,6 @@ import UniformTypeIdentifiers
 /// it, "Keep clips for" deletes it like any other clip.
 @MainActor
 final class FileClips {
-    /// The server takes files up to this size, so a bigger file is not taken in.
-    static let maxBytes: UInt64 = 256 * 1_024 * 1_024
     private static let dropOrigin = "shelf"
     private static let minutesToSeconds: TimeInterval = 60
 
@@ -20,18 +18,12 @@ final class FileClips {
         let isOwned: Bool
     }
 
-    private struct Copied: Sendable {
-        let size: UInt64
-        let sha256: String
-        let temporary: URL
-    }
-
-    private let saved: SavedStore
+    private let library: SavedLibrary
     private let clips: ClipboardStore
     private let shelfDirectory: URL
 
-    init(saved: SavedStore, clips: ClipboardStore, applicationSupport: URL) {
-        self.saved = saved
+    init(library: SavedLibrary, clips: ClipboardStore, applicationSupport: URL) {
+        self.library = library
         self.clips = clips
         shelfDirectory = applicationSupport.appendingPathComponent("Yank/Shelf", isDirectory: true)
     }
@@ -41,7 +33,7 @@ final class FileClips {
         var added = false
         for url in ClipboardWatcher.droppableFiles(urls) {
             do {
-                added = try await add(url, id: UUID(), kept: false) || added
+                added = try await library.takeFile(url, kept: false, origin: Self.dropOrigin) != nil || added
             } catch {
                 Log.store.warning("Could not take a dropped file into history.")
             }
@@ -67,7 +59,7 @@ final class FileClips {
             do {
                 if item.isOwned {
                     guard FileManager.default.fileExists(atPath: item.url.path) else { continue }
-                    guard try await add(item.url, id: item.id, kept: true) else {
+                    guard try await library.takeFile(item.url, id: item.id, kept: true, origin: Self.dropOrigin) != nil else {
                         complete = false
                         continue
                     }
@@ -91,60 +83,12 @@ final class FileClips {
     func removeExpired(keepingMinutes: Int, now: Date = Date()) {
         guard keepingMinutes > 0 else { return }
         let cutoff = now.addingTimeInterval(-TimeInterval(keepingMinutes) * Self.minutesToSeconds)
-        for record in saved.records where record.kind == .file && !record.isKept && record.createdAt < cutoff {
+        for record in library.store.records where record.kind == .file && !record.isKept && record.createdAt < cutoff {
             do {
-                _ = try saved.delete(id: record.id)
+                _ = try library.store.delete(id: record.id)
             } catch {
                 Log.store.warning("Could not delete an old file clip.")
             }
-        }
-    }
-
-    /// Returns `false` when the file was skipped: it is not a regular file, or it is too big. An id that is
-    /// already a record is left alone, so a move that was cut short can run again.
-    private func add(_ url: URL, id: UUID, kept: Bool) async throws -> Bool {
-        if saved.record(id: id) != nil { return true }
-        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentTypeKey])
-        guard values.isRegularFile == true, let size = values.fileSize, UInt64(size) <= Self.maxBytes else {
-            return false
-        }
-        let copy = try await Task.detached(priority: .utility) { try Self.copy(url) }.value
-        do {
-            try saved.receiveSavedFile(at: copy.temporary, id: id, name: .content)
-        } catch {
-            Self.discard(copy.temporary)
-            throw error
-        }
-        let type = values.contentType?.preferredMIMEType ?? "application/octet-stream"
-        let record = SavedRecord.file(
-            id: id, fileName: url.lastPathComponent, mimeType: type, size: copy.size, sha256: copy.sha256,
-            origin: Self.dropOrigin, kept: kept, now: Date(), deviceOrigin: nil, deviceName: ThisMac.name
-        )
-        try saved.save(record)
-        return true
-    }
-
-    /// Copies the file to a temporary place and reads its size and SHA-256 from the copy.
-    private nonisolated static func copy(_ source: URL) throws -> Copied {
-        let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("yank-file-\(UUID().uuidString)")
-        try FileManager.default.copyItem(at: source, to: temporary)
-        do {
-            let hash = try SavedStore.hexDigest(of: temporary)
-            let size = try FileManager.default.attributesOfItem(atPath: temporary.path)[.size] as? UInt64 ?? 0
-            let original = try SavedStore.hexDigest(of: source)
-            guard hash == original else { throw CocoaError(.fileReadCorruptFile) }
-            return Copied(size: size, sha256: hash, temporary: temporary)
-        } catch {
-            discard(temporary)
-            throw error
-        }
-    }
-
-    private nonisolated static func discard(_ file: URL) {
-        do {
-            try FileManager.default.removeItem(at: file)
-        } catch {
-            Log.store.warning("Could not remove a temporary file copy.")
         }
     }
 }

@@ -10,6 +10,7 @@ enum IOSAddition: Hashable, Identifiable {
     case page
     case file
     case qrCode
+    case meeting
 
     var id: Self { self }
 }
@@ -23,6 +24,7 @@ struct IOSAddMenu: View {
             Button { addition = .note } label: { Label("New note", systemImage: "note.text") }
             Button { addition = .page } label: { Label("Save page", systemImage: "doc.text") }
             Button { addition = .file } label: { Label("Add file", systemImage: "doc") }
+            Button { addition = .meeting } label: { Label("Record a meeting", systemImage: "mic") }
             Button { addition = .qrCode } label: { Label("Read QR code", systemImage: "qrcode.viewfinder") }
         } label: {
             Image(systemName: "plus")
@@ -37,6 +39,7 @@ struct IOSAdditionsModifier: ViewModifier {
     @Binding var addition: IOSAddition?
     let history: ClipStore
     let saved: IOSSavedStore?
+    let meeting: IOSMeetingRecorder?
     let announce: (_ message: String, _ isError: Bool) -> Void
 
     func body(content: Content) -> some View {
@@ -58,6 +61,19 @@ struct IOSAdditionsModifier: ViewModifier {
             }
             .fullScreenCover(isPresented: presenting(.qrCode)) {
                 IOSQRCodeReader(read: saveQRCode, close: { addition = nil })
+            }
+            .sheet(isPresented: presenting(.meeting)) {
+                if let meeting {
+                    NavigationStack { IOSMeetingStartView(recorder: meeting, started: { addition = nil }) }
+                        .presentationDetents([.medium, .large])
+                }
+            }
+            .fullScreenCover(isPresented: Binding(get: { meeting?.phase ?? .idle != .idle }, set: { _ in })) {
+                if let meeting { IOSMeetingRecordingView(recorder: meeting) }
+            }
+            .onChange(of: meeting?.finishedID) { _, finished in
+                guard finished != nil else { return }
+                announce(meeting?.message ?? "Meeting saved", meeting?.message != nil)
             }
     }
 

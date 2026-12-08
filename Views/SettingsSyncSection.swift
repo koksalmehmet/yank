@@ -135,6 +135,13 @@ extension YankSyncSettings {
                 .focused($syncFocus, equals: .inboxTokens)
                 .disabled(busy || state.emailSwitching || controller.inboxTokensLoading)
             }
+            syncRow {
+                Toggle("Save from the browser", isOn: Binding(
+                    get: { controller.browserSaveSwitchIsOn },
+                    set: { setBrowserSaveSwitch(controller, on: $0) }
+                ))
+                .disabled(busy || state.browserSaveSwitching || controller.inboxTokensLoading)
+            }
             syncRow(.server) {
                 LabeledContent("Server") {
                     Text(displayAddress(controller.serverAddress))
@@ -366,6 +373,29 @@ extension YankSyncSettings {
         }
     }
 
+    private func setBrowserSaveSwitch(_ controller: ServerSyncController, on: Bool) {
+        guard !state.browserSaveSwitching else { return }
+        guard on else {
+            state.showTurnOffBrowserSave = true
+            return
+        }
+        state.browserSaveSwitching = true
+        Task {
+            state.browserSaveKey = await controller.turnOnBrowserSaveSwitch()
+            state.browserSaveSwitching = false
+        }
+    }
+
+    func turnOffBrowserSave(_ controller: ServerSyncController) {
+        guard !state.browserSaveSwitching else { return }
+        state.browserSaveSwitching = true
+        Task {
+            _ = await controller.turnOffBrowserSaveSwitch()
+            state.browserSaveSwitching = false
+            state.showTurnOffBrowserSave = false
+        }
+    }
+
     func displayAddress(_ address: String) -> String {
         guard let port = address.lastIndex(of: ":") else { return address }
         let suffix = address[port...]
@@ -380,7 +410,7 @@ extension YankSyncSettings {
     /// Tokens made before the email switch stay listed so they can be revoked. Nothing shows when there are none.
     @ViewBuilder
     private func otherTokensSection(controller: ServerSyncController, busy: Bool) -> some View {
-        let tokens = controller.inboxTokens.filter { !EmailSwitch.owns($0) }
+        let tokens = controller.inboxTokens.filter { !EmailSwitch.owns($0) && !BrowserSaveSwitch.owns($0) }
         if !tokens.isEmpty {
             Section {
                 ForEach(tokens) { token in

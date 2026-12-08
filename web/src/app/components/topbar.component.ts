@@ -4,6 +4,7 @@
 import { Component, ElementRef, EventEmitter, HostListener, Output, ViewEncapsulation, afterRenderEffect, inject, input, signal, viewChild } from '@angular/core';
 import { Router, RouterLink } from '@angular/router';
 import { BrandMarkComponent } from './brand-mark.component';
+import { RecordingBannerComponent } from './recording-banner.component';
 import { AuthService } from '../services/auth.service';
 import { ClipStoreService } from '../services/clip-store.service';
 import { LibraryStoreService } from '../services/library-store.service';
@@ -12,7 +13,7 @@ import { ServerConfigService } from '../services/server-config.service';
 @Component({
   selector: 'yank-topbar',
   standalone: true,
-  imports: [BrandMarkComponent, RouterLink],
+  imports: [BrandMarkComponent, RecordingBannerComponent, RouterLink],
   encapsulation: ViewEncapsulation.None,
   template: `
     <header class="topbar">
@@ -59,10 +60,13 @@ import { ServerConfigService } from '../services/server-config.service';
             <div class="menu-sep" role="separator"></div>
           }
           <a #devicesItem class="menu-item" role="menuitem" tabindex="-1" routerLink="/devices" (click)="menuOpen.set(false)">Devices</a>
+          <a class="menu-item" role="menuitem" tabindex="-1" routerLink="/settings" (click)="menuOpen.set(false)">Settings</a>
           <button type="button" class="menu-item" role="menuitem" tabindex="-1" (click)="signOut()">Sign out</button>
         </div>
       }
     </header>
+
+    <yank-recording-banner />
 
     @if (!isHistoryRoute() && clips.deleteError(); as delErr) {
       <div class="inline-banner" role="alert">

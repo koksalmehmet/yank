@@ -61,6 +61,7 @@ struct IOSSavedReader: View {
     /// The groups in use, which the model may suggest from.
     let groups: [String]
     @State private var text: ReaderText?
+    @State private var speech = IOSReadAloud()
     @State private var result: AIResult?
     @State private var working = false
     @State private var asking = false
@@ -108,6 +109,7 @@ struct IOSSavedReader: View {
             Button("Cancel", role: .cancel) { question = "" }
         }
         .task(id: recordID) { load() }
+        .onDisappear { speech.stop() }
     }
 
     @ViewBuilder private func content(for record: SavedRecord) -> some View {
@@ -118,7 +120,7 @@ struct IOSSavedReader: View {
                         header(for: record, text: text)
                         if let result { resultCard(result) }
                         ForEach(text.paragraphs) { paragraph in
-                            Text(paragraph.text)
+                            Text(spoken(paragraph))
                                 .font(.system(.body, design: .serif))
                                 .lineSpacing(Space.xs)
                                 .textSelection(.enabled)
@@ -127,6 +129,10 @@ struct IOSSavedReader: View {
                     }
                     .padding(Space.xl)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .onChange(of: speech.sentence) { _, sentence in
+                    guard speech.state == .speaking, let paragraph = text.paragraph(containing: sentence) else { return }
+                    withAnimation { proxy.scrollTo(paragraph.id, anchor: .center) }
                 }
                 .onAppear {
                     if record.readIndex > 0, let paragraph = text.paragraph(containing: record.readIndex) {
@@ -147,14 +153,16 @@ struct IOSSavedReader: View {
     }
 
     @ViewBuilder private var actions: some View {
-        if text != nil, IOSLibraryAI.isAvailable {
+        if text != nil {
             HStack(spacing: Space.lg) {
-                Button("Summarise", action: summarise)
-                Button("Ask") { asking = true }
+                Button(readAloudTitle, action: toggleReading)
+                if IOSLibraryAI.isAvailable {
+                    Button("Summarise", action: summarise).disabled(working)
+                    Button("Ask") { asking = true }.disabled(working)
+                }
                 if working { ProgressView() }
                 Spacer()
             }
-            .disabled(working)
             .padding(.horizontal, Space.xl)
             .padding(.vertical, Space.md)
             .background(.bar)
@@ -174,6 +182,47 @@ struct IOSSavedReader: View {
         .padding(Space.lg)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.yankQuietFill, in: RoundedRectangle(cornerRadius: IOSMetric.controlRadius, style: .continuous))
+    }
+
+    private var readAloudTitle: String {
+        switch speech.state {
+        case .idle: "Read aloud"
+        case .speaking: "Pause"
+        case .paused: "Resume"
+        }
+    }
+
+    private func toggleReading() {
+        guard let text else { return }
+        switch speech.state {
+        case .speaking:
+            speech.pause()
+        case .paused:
+            speech.resume()
+        case .idle:
+            let id = recordID
+            let sentences = text.paragraphs.flatMap(\.sentences)
+            speech.play(sentences, from: record?.readIndex ?? 0) { reached in
+                do {
+                    try store.update(id: id) { $0.setReadIndex(reached, now: $1) }
+                } catch {
+                    clipStoreLog.error("Could not keep the place in a saved page.")
+                }
+            }
+        }
+    }
+
+    /// The paragraph, with the sentence being read marked.
+    private func spoken(_ paragraph: ReaderText.Paragraph) -> AttributedString {
+        var attributed = AttributedString(paragraph.text)
+        let position = speech.sentence - paragraph.firstSentence
+        guard speech.state != .idle, paragraph.sentences.indices.contains(position) else { return attributed }
+        let before = paragraph.sentences.prefix(position).reduce(0) { $0 + $1.count + 1 }
+        let length = paragraph.sentences[position].count
+        let start = attributed.index(attributed.startIndex, offsetByCharacters: before)
+        let end = attributed.index(start, offsetByCharacters: length)
+        attributed[start..<end].backgroundColor = .yankMultiSelect
+        return attributed
     }
 
     private var fullText: String {

@@ -742,6 +742,14 @@ occur across devices. It then deletes the inbox item. An item it could not open 
 A webhook or agent clip is marked as arriving
 from the server, with the token's name, and not as coming from a device.
 
+A `webhook` item may carry `save`, which is `"page"` or `"note"`, inside the sealed JSON. The device then
+imports it into the `saved` collection instead of the clips, with the same id and the same condition that the
+record must not already exist. A `page` item has the web address as its text, the page title as its title, and
+at most one attachment named `page.txt` that holds the readable text. The device keeps that text as the page's
+`text` file when it is at most 2 MiB, and otherwise keeps the address alone. A `note` item has the selected text
+as its text, cut to 64 KiB. Any other `save` value, a `save` on an `agent` or `email` item, and an attachment on
+a `note` are refused as invalid. A device that does not know `save` imports the text as a clip, as before.
+
 ## 11. An agent
 
 The agent tool runs on the person's own machine, not on the server. `yank-send mcp` is a local MCP
