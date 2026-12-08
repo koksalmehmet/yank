@@ -188,6 +188,7 @@ final class ClipboardController {
             account: { [weak self] in self?.dependencies.appStatus.serverSync }
         )
         Task { await lid.cleanUp() }
+        let speech = ReadAloud()
         let models = SpeechModelStore(directory: Self.speechDirectory)
         dependencies.appStatus.speechModels = models
         let dictation = Dictation(settings: dependencies.settings, models: models, clips: store,
@@ -200,7 +201,7 @@ final class ClipboardController {
         )
         let commands = FeatureCommands(store: store, axPermission: dependencies.axPermission, keepAwakeForAgents: agentAwake,
             handOff: HandOffToAgent(directory: store.blobStore.storageDirectory.appendingPathComponent("HandOff", isDirectory: true)),
-            save: savedLibrary.map(SaveCommand.init), dictation: dictation)
+            save: savedLibrary.map(SaveCommand.init), dictation: dictation, speech: speech)
         featureCommands = commands
         let keys = CommandKeys { [weak commands] name in commands?.run(key: name) }
         keys.register()
@@ -225,7 +226,8 @@ final class ClipboardController {
         launcherModel = launcher
         launcher.presentAgentCard = { [agentCards] card in agentCards.show(card) }
         if let savedLibrary {
-            let panel = SavedPanelPresenter(library: savedLibrary, settings: dependencies.settings.launcherAI)
+            let panel = SavedPanelPresenter(library: savedLibrary, settings: dependencies.settings.launcherAI,
+                                            speech: speech)
             savedPanel = panel
             let recorder = MeetingRecorder(settings: dependencies.settings, models: models, library: savedLibrary,
                                            audioRoot: Self.meetingAudioDirectory)
