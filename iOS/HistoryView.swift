@@ -223,7 +223,7 @@ struct HistoryView: View {
             showCapsule(outcome.bannerMessage, symbol: outcome.bannerSymbol, isError: outcome.isError)
         }
         .modifier(IOSAdditionsModifier(
-            addition: $addition, history: store, saved: syncRuntime?.saved, meeting: syncRuntime?.meeting,
+            addition: $addition, history: store, saved: syncRuntime?.saved, meeting: syncRuntime?.meeting, calls: syncRuntime?.calls,
             announce: { showCapsule($0, symbol: $1 ? "exclamationmark.triangle" : "checkmark", isError: $1) }
         ))
         .sheet(isPresented: $showSettings) {
