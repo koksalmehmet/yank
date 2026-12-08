@@ -18,6 +18,7 @@ const WAITING_FOR_SPEECH: &str = "Words appear here as they are said.";
 const NO_TRANSCRIPT: &str = "No words were picked up.";
 const NOTES_WORKING: &str = "Writing the notes";
 const NOTES_DONE: &str = "Notes written";
+/// Shown once notes were written here, since notes that arrived from another device were not.
 const NOTES_NOTE: &str = "Written on this computer";
 const SHOW_TRANSCRIPT: &str = "Show transcript";
 const SHOW_NOTES: &str = "Show notes";
@@ -258,7 +259,7 @@ pub fn meeting_view(ctx: &AppContext, id: &str, actions: &DetailActions) -> Opti
 
     let footer = gtk4::Box::new(gtk4::Orientation::Horizontal, DETAIL_SPACING);
     footer.add_css_class("yank-footer");
-    let note = gtk4::Label::new(Some(NOTES_NOTE));
+    let note = gtk4::Label::new(None);
     note.add_css_class("yank-reader-meta");
     note.set_hexpand(true);
     note.set_xalign(0.0);
@@ -300,6 +301,7 @@ pub fn meeting_view(ctx: &AppContext, id: &str, actions: &DetailActions) -> Opti
         let ctx = ctx.clone();
         let notes = notes.clone();
         let copy = copy.clone();
+        let note = note.clone();
         let id = id.to_string();
         write.connect_clicked(move |button| {
             button.set_sensitive(false);
@@ -308,6 +310,7 @@ pub fn meeting_view(ctx: &AppContext, id: &str, actions: &DetailActions) -> Opti
             let ctx_done = ctx.clone();
             let notes = notes.clone();
             let copy = copy.clone();
+            let note = note.clone();
             let id_done = id.clone();
             ctx.write_meeting_notes(&id, move |outcome| {
                 button.set_sensitive(true);
@@ -315,6 +318,7 @@ pub fn meeting_view(ctx: &AppContext, id: &str, actions: &DetailActions) -> Opti
                     Ok(()) => {
                         button.set_label(NOTES_DONE);
                         copy.set_sensitive(fill_notes(&ctx_done, &notes, &id_done));
+                        note.set_label(NOTES_NOTE);
                     }
                     Err(message) => {
                         button.set_label("Write the notes again");
