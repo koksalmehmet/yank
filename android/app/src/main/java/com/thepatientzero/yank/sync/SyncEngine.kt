@@ -32,6 +32,8 @@ import com.thepatientzero.yank.data.StoredSyncConfig
 import com.thepatientzero.yank.data.SyncDeviceEntity
 import com.thepatientzero.yank.data.SyncSeedVault
 import com.thepatientzero.yank.data.YankDatabase
+import com.thepatientzero.yank.data.characterCount
+import com.thepatientzero.yank.data.takeCharacters
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -1080,7 +1082,7 @@ class SyncEngine(
                 expiresAtMs = now + NoticeEntity.TYPED_TEXT_LIFETIME_MS,
                 title = null,
                 body = null,
-                text = text.take(NoticeEntity.MAX_TEXT),
+                text = text.takeCharacters(NoticeEntity.MAX_TEXT),
                 detailJson = null,
                 syncPosition = 0L,
                 dirty = true,
@@ -2658,7 +2660,7 @@ class SyncEngine(
         if (invalid) return null
         if (save == "note") return InboxSaveRequest(isNote = true, text = text, title = "", pageText = null)
         val address = text.trim()
-        if (address.codePointCount(0, address.length) > SavedRecord.MAX_ADDRESS_CHARACTERS || !SavedRecord.isWebAddress(address)) return null
+        if (address.characterCount() > SavedRecord.MAX_ADDRESS_CHARACTERS || !SavedRecord.isWebAddress(address)) return null
         val pageText = attachments.firstOrNull()?.let { attachment ->
             val fields = attachment as? JsonObject ?: return null
             if (jsonStringOrNull(fields, "name") != PAGE_TEXT_ATTACHMENT) return null

@@ -8,6 +8,7 @@ import androidx.room.withTransaction
 import com.thepatientzero.yank.data.NoticeEntity
 import com.thepatientzero.yank.data.StoredSyncConfig
 import com.thepatientzero.yank.data.YankDatabase
+import com.thepatientzero.yank.data.takeCharacters
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -217,9 +218,9 @@ internal class NoticesCollectionSync(
             toDevice = notice.string("to"),
             createdAtMs = createdAt,
             expiresAtMs = expires,
-            title = notice.string("title")?.take(NoticeEntity.MAX_TITLE),
-            body = notice.string("body")?.take(NoticeEntity.MAX_BODY),
-            text = notice.string("text")?.take(NoticeEntity.MAX_TEXT),
+            title = notice.string("title")?.takeCharacters(NoticeEntity.MAX_TITLE),
+            body = notice.string("body")?.takeCharacters(NoticeEntity.MAX_BODY),
+            text = notice.string("text")?.takeCharacters(NoticeEntity.MAX_TEXT),
             detailJson = (notice["detail"] as? JsonObject)?.let { SyncEngine.canonicalJson(it) },
             syncPosition = position,
             dirty = false,
