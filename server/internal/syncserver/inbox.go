@@ -868,7 +868,16 @@ func (a *account) expireInbox(now time.Time) error {
 		}
 	}
 	for _, id := range expired {
-		if err := a.removeInbox(id); err != nil {
+		err := a.removeInbox(id)
+		if errors.Is(err, fs.ErrNotExist) {
+			// The file is already gone, so only the entry is left to drop.
+			if index, found := slices.BinarySearchFunc(a.inbox, inboxEntry{id: id}, compareInbox); found {
+				a.used -= a.inbox[index].size
+				a.inbox = slices.Delete(a.inbox, index, index+1)
+			}
+			continue
+		}
+		if err != nil {
 			return err
 		}
 	}

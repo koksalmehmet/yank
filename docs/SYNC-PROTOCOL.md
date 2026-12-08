@@ -360,8 +360,8 @@ come from it, and the newest 15 others (see "The chain slides" below). Until the
   chain, so that a receiver can check the one for the newest key it holds. The server checks that the epoch is the
   account's next one, that `macs` has one entry fewer than the new chain has keys, and that
   the request names every approved device exactly once. Then, in one step, it switches the account's authority key,
-  stores the new recovery blob, the recovery mac and the wraps (a wrap not yet collected is replaced by the newer
-  one), deletes the
+  stores the new recovery data (a new recovery key's handle, public keys, blob and mac) and the wraps (a wrap not yet
+  collected is replaced by the newer one), deletes the
   removed and the dropped devices (tokens, passkeys, approvals) and refuses the old authority key. Other devices keep
   their tokens.
 - A remaining device fetches its wrap with `GET /v1/devices/self/wrap` and opens it. It checks that the chain has
@@ -744,7 +744,8 @@ that the record must not already exist, so only one device imports it. For an `e
 is labelled `From email · <sender>` (or `From email` when the sender is absent), includes the
 subject when present, and imports image or text attachments as additional clip records using
 deterministic ids derived from the inbox item id and attachment index so duplicate imports cannot
-occur across devices. It then deletes the inbox item. An item it could not open stays queued.
+occur across devices. It then deletes the inbox item. An item it can never import (one that does not open or parse, or
+whose `save` is refused) is deleted too; an item that waits for another device or a network stays queued.
 A webhook or agent clip is marked as arriving
 from the server, with the token's name, and not as coming from a device.
 
@@ -1506,7 +1507,7 @@ the nonce limit carries `Retry-After` and no `DPoP-Nonce`; every other answer ca
   "createdAt","lastUsedAt","lastSeenAt","current","requestHash","thumbprint","wrapKey","mac","wrapPending"}]}`: the approved devices,
   and every signed-in client that is not approved, such as a browser with a passkey. `epoch` counts rotations;
   `recovery` is true once the account has a recovery key of its own, and `recoveryData` (present then) is its public
-  data, which a rotating device checks against the recovery mac; every time in this answer is seconds since 1970; `recoverySetAt` (seconds) is when it was
+  data; every time in this answer is seconds since 1970; `recoverySetAt` (seconds) is when it was
   last set, and is absent for an account without one. `lastSeenAt` (seconds) is the device's last authenticated
   request, which the server writes at most once an hour, so a client can say "Up to date" while it is recent and
   "Can't reach it since <date>" once it is more than a day old. `requestHash`, `thumbprint`, `wrapKey`, `mac`
@@ -1528,7 +1529,7 @@ the nonce limit carries `Retry-After` and no `DPoP-Nonce`; every other answer ca
   "drop":[ids]}` answers 204 (`e` is the account's epoch, the number of rotations so far, as `GET /v1/devices` returns
   it; there is no upper limit), 409 `epoch-mismatch`,
   409 `devices-mismatch` when the request does not name every approved device once, 409 `recovery-required` when the
-  account has no recovery data, 409 `current-device` when
+  account has no recovery data, 409 `exists` when the new recovery handle belongs to another account, 409 `current-device` when
   `remove` is the caller, or 400 `bad-request`. The caller's own entry in `wraps` has an empty `wrapped`; it carries
   the caller's new mac. `wrapped` is at most 512 bytes. The server gates the account.
 - `GET /v1/devices/self/wrap` answers `{"epoch","sender":{"thumbprint","wrapKey","macs","name","kind"},"wrapped"}` for the caller, or 404 `not-found`;
@@ -2060,7 +2061,7 @@ blob           = sender public ‖ seal(chain, to = seal public, from = (fresh s
 ```
 
 The server stores `handle`, `authority public`, `seal public`, `recovery mac` and `blob`. At a rotation the rotating
-device first checks the stored `recovery mac` under its own data key, then makes a new `R` and sends the whole new
+device makes a new `R` and sends the whole new
 recovery data: its `handle`, `authority public`, `seal public`, a `blob` of `chain1` sealed to the new `seal public`, and
 a `recovery mac` under the newest data key of `chain1`. The server refuses a rotation whose handle or either public key
 equals the current one. The person's device opens a blob with `seal private`

@@ -254,7 +254,7 @@ func (s *Server) setRecovery(w http.ResponseWriter, r *http.Request, a *account)
 		storeError(w, err)
 		return
 	}
-	if a.state.Recovery != nil {
+	if a.state.Recovery != nil || !s.recoveryHandleFree(record.Handle, a.id) {
 		fail(w, http.StatusConflict, "exists")
 		return
 	}
