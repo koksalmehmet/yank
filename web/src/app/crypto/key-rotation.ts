@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { base64UrlDecode, concatBytes, equalBytes, frame, readU32be, u32be, unframe, utf8Encode } from './bytes';
-import { hmacSha256, x25519GenerateKeyPair } from './primitives';
+import { hkdfExpand, hkdfExtract, hmacSha256, x25519GenerateKeyPair, x25519PublicFromPrivate } from './primitives';
 import {
   AccountKeys,
   HpkeSender,
@@ -15,11 +15,43 @@ import {
 } from './protocol';
 
 const EPOCH_FIELD_SIZE = 4;
+const RECOVERY_HANDLE_SIZE = 16;
+const RECOVERY_KEY_PAIR_SIZE = 32;
 
 /** A device's long-term key pair for receiving a new account key. */
 export interface WrapKeys {
   readonly privateKey: CryptoKey;
   readonly publicKeyBytes: Uint8Array;
+}
+
+/** What a recovery key stands for on the server: the handle that names the recovery data and the two public keys. */
+export interface RecoveryKeys {
+  readonly handle: Uint8Array<ArrayBuffer>;
+  /** The key that checks the proof of a device that signs in with the recovery key. */
+  readonly authorityPublic: Uint8Array<ArrayBuffer>;
+  /** The key that the key chain is sealed to. */
+  readonly sealPublic: Uint8Array<ArrayBuffer>;
+}
+
+export async function deriveRecoveryKeys(recovery: Uint8Array): Promise<RecoveryKeys> {
+  const prk = await hkdfExtract(utf8Encode('yank-sync/1/recovery'), recovery);
+  const sealPrivate = await hkdfExpand(prk, frame(utf8Encode('yank-sync/1/recovery-seal-key')), RECOVERY_KEY_PAIR_SIZE);
+  const authorityPrivate = await hkdfExpand(
+    prk,
+    frame(utf8Encode('yank-sync/1/recovery-authority-key')),
+    RECOVERY_KEY_PAIR_SIZE
+  );
+  try {
+    return {
+      handle: await hkdfExpand(prk, frame(utf8Encode('yank-sync/1/recovery-handle')), RECOVERY_HANDLE_SIZE),
+      authorityPublic: await x25519PublicFromPrivate(authorityPrivate),
+      sealPublic: await x25519PublicFromPrivate(sealPrivate),
+    };
+  } finally {
+    prk.fill(0);
+    sealPrivate.fill(0);
+    authorityPrivate.fill(0);
+  }
 }
 
 /** Vouches for the recovery data under the account's data key, so the server cannot swap in a key of its own. */

@@ -171,9 +171,9 @@ export interface DeviceWrapSender {
   readonly kind: 'app' | 'browser';
 }
 
-export interface RotationRecovery {
-  /** The recovery data's mac under the data key of the new epoch. */
-  readonly mac: string;
+/** The whole recovery data a rotation brings: a new recovery key's handle and public keys, with the new chain sealed to it. */
+export interface RotationRecovery extends RecoveryData {
+  /** The new chain sealed to the new recovery seal key. */
   readonly blob: string;
 }
 

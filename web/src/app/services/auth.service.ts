@@ -39,7 +39,7 @@ import {
 } from '../crypto/protocol';
 import { GrantScope, PasskeySummary, canonicalJsonString, detectBrowserName } from '../models/sync.models';
 import { GrantService, type EstablishedGrant } from './grant.service';
-import type { StoredGrant } from '../crypto/device-store';
+import { deleteNextChain, deleteUnconfirmedRecovery, type StoredGrant } from '../crypto/device-store';
 import { KeyChainCollector } from './key-chain-collector.service';
 import { OidcService } from './oidc.service';
 import { WrapKeyService } from './wrap-key.service';
@@ -1051,7 +1051,17 @@ export class AuthService {
     if (!active || normalizeServerAddress(active.serverOrigin) !== address || active.keys.accountHeader !== accountId) {
       return;
     }
+    void this.discardRotationLeftovers(address, accountId);
     void this.signOut(false, true, false, true, 'This browser was signed out. Sign in again to continue.');
+  }
+
+  /** A browser the account no longer accepts must not keep the key chain or the recovery key of a rotation it began. */
+  private async discardRotationLeftovers(address: string, accountId: string): Promise<void> {
+    try {
+      await Promise.all([deleteNextChain(address, accountId), deleteUnconfirmedRecovery(address, accountId)]);
+    } catch (err) {
+      console.warn('Could not clear the saved keys of this signed-out browser.', err);
+    }
   }
 
   private onRemoteSignOut(data: unknown): void {

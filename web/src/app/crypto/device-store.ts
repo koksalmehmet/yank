@@ -9,8 +9,8 @@ const dbVersion = 2;
 const keyStore = 'keys';
 const grantStore = 'grants';
 const libraryCheckpointStore = 'library-checkpoints';
-const nextChainKeyBits = 256;
-const nextChainNonceBytes = 12;
+const sealedKeyBits = 256;
+const sealedNonceBytes = 12;
 
 export interface StoredDeviceKey {
   readonly privateKey: CryptoKey;
@@ -35,8 +35,8 @@ export interface StoredHeldChain {
   readonly length: number;
 }
 
-/** The chain of a rotation that was sent and not yet seen to finish, sealed under a key that cannot be read out. */
-interface StoredNextChain {
+/** Secret bytes kept in the store, sealed under a key that cannot be read out. */
+interface StoredSealed {
   readonly key: CryptoKey;
   readonly nonce: Uint8Array<ArrayBuffer>;
   readonly sealed: Uint8Array<ArrayBuffer>;
@@ -125,38 +125,13 @@ function heldChainName(address: string, accountId: string): string {
 }
 
 /** Keeps the chain of a rotation that is about to be sent, so a closed tab can settle it at the next start. */
-export async function saveNextChain(address: string, accountId: string, chain: Uint8Array): Promise<void> {
-  const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: nextChainKeyBits }, false, ['encrypt', 'decrypt']);
-  const nonce = crypto.getRandomValues(new Uint8Array(nextChainNonceBytes));
-  const sealed = await crypto.subtle.encrypt(
-    { name: 'AES-GCM', iv: nonce, additionalData: nextChainAad(accountId) },
-    key,
-    toBuffer(chain)
-  );
-  await putRecord(keyStore, nextChainName(address, accountId), { key, nonce, sealed: new Uint8Array(sealed) });
+export function saveNextChain(address: string, accountId: string, chain: Uint8Array): Promise<void> {
+  return saveSealed(nextChainName(address, accountId), nextChainAad(accountId), chain);
 }
 
 /** The chain saved by `saveNextChain`, or null when none waits or it cannot be opened. */
-export async function loadNextChain(address: string, accountId: string): Promise<Uint8Array<ArrayBuffer> | null> {
-  const name = nextChainName(address, accountId);
-  const stored = await getRecord(keyStore, name);
-  if (!isNextChain(stored)) {
-    if (stored !== undefined) {
-      await deleteRecord(keyStore, name);
-    }
-    return null;
-  }
-  try {
-    const plain = await crypto.subtle.decrypt(
-      { name: 'AES-GCM', iv: stored.nonce, additionalData: nextChainAad(accountId) },
-      stored.key,
-      toBuffer(stored.sealed)
-    );
-    return new Uint8Array(plain);
-  } catch {
-    await deleteRecord(keyStore, name);
-    return null;
-  }
+export function loadNextChain(address: string, accountId: string): Promise<Uint8Array<ArrayBuffer> | null> {
+  return loadSealed(nextChainName(address, accountId), nextChainAad(accountId));
 }
 
 export async function deleteNextChain(address: string, accountId: string): Promise<void> {
@@ -169,6 +144,59 @@ function nextChainName(address: string, accountId: string): string {
 
 function nextChainAad(accountId: string): Uint8Array<ArrayBuffer> {
   return utf8Encode(`yank-web/1/next-chain:${accountId}`);
+}
+
+/**
+ * Keeps a new recovery key that the person has not confirmed saving, so the screen that shows it can come back after
+ * a closed tab. It is the only place this browser holds a recovery key.
+ */
+export function saveUnconfirmedRecovery(address: string, accountId: string, recovery: Uint8Array): Promise<void> {
+  return saveSealed(unconfirmedRecoveryName(address, accountId), unconfirmedRecoveryAad(accountId), recovery);
+}
+
+/** The recovery key saved by `saveUnconfirmedRecovery`, or null when none waits or it cannot be opened. */
+export function loadUnconfirmedRecovery(address: string, accountId: string): Promise<Uint8Array<ArrayBuffer> | null> {
+  return loadSealed(unconfirmedRecoveryName(address, accountId), unconfirmedRecoveryAad(accountId));
+}
+
+export async function deleteUnconfirmedRecovery(address: string, accountId: string): Promise<void> {
+  await deleteRecord(keyStore, unconfirmedRecoveryName(address, accountId));
+}
+
+function unconfirmedRecoveryName(address: string, accountId: string): string {
+  return `unconfirmed-recovery:${address}:${accountId}`;
+}
+
+function unconfirmedRecoveryAad(accountId: string): Uint8Array<ArrayBuffer> {
+  return utf8Encode(`yank-web/1/unconfirmed-recovery:${accountId}`);
+}
+
+async function saveSealed(name: string, aad: Uint8Array<ArrayBuffer>, plain: Uint8Array): Promise<void> {
+  const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: sealedKeyBits }, false, ['encrypt', 'decrypt']);
+  const nonce = crypto.getRandomValues(new Uint8Array(sealedNonceBytes));
+  const sealed = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce, additionalData: aad }, key, toBuffer(plain));
+  await putRecord(keyStore, name, { key, nonce, sealed: new Uint8Array(sealed) });
+}
+
+async function loadSealed(name: string, aad: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer> | null> {
+  const stored = await getRecord(keyStore, name);
+  if (!isSealed(stored)) {
+    if (stored !== undefined) {
+      await deleteRecord(keyStore, name);
+    }
+    return null;
+  }
+  try {
+    const plain = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: stored.nonce, additionalData: aad },
+      stored.key,
+      toBuffer(stored.sealed)
+    );
+    return new Uint8Array(plain);
+  } catch {
+    await deleteRecord(keyStore, name);
+    return null;
+  }
 }
 
 export async function loadGrant(address: string): Promise<StoredGrant | null> {
@@ -292,7 +320,7 @@ async function getRecord(storeName: string, key: string): Promise<unknown> {
 async function putRecord(
   storeName: string,
   key: string,
-  value: StoredDeviceKey | StoredGrant | StoredHeldChain | StoredNextChain
+  value: StoredDeviceKey | StoredGrant | StoredHeldChain | StoredSealed
 ): Promise<void> {
   const db = await database();
   const tx = db.transaction(storeName, 'readwrite');
@@ -339,7 +367,7 @@ function isHeldChain(value: unknown): value is StoredHeldChain {
   );
 }
 
-function isNextChain(value: unknown): value is StoredNextChain {
+function isSealed(value: unknown): value is StoredSealed {
   return (
     isRecord(value) &&
     value['key'] instanceof CryptoKey &&

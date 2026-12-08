@@ -72,3 +72,16 @@ export async function encodePairingCode(commitment: Uint8Array, capability: numb
   );
   return group4(body + ALPHABET[capability] + bitsToChars(checkHash, PAIRING_CHECK_DIGITS));
 }
+
+export const RECOVERY_KEY_SIZE = 20;
+const RECOVERY_BODY_DIGITS = 32;
+const RECOVERY_CHECK_DIGITS = 4;
+
+/** The recovery key as the person sees it: 32 characters of the key, then 4 check characters, in groups of four. */
+export async function encodeRecoveryKey(recovery: Uint8Array): Promise<string> {
+  if (recovery.byteLength !== RECOVERY_KEY_SIZE) {
+    throw new Error('Invalid recovery key length');
+  }
+  const checkHash = await sha256(frame(utf8Encode('yank-sync/1/recovery-check'), recovery));
+  return group4(bitsToChars(recovery, RECOVERY_BODY_DIGITS) + bitsToChars(checkHash, RECOVERY_CHECK_DIGITS));
+}

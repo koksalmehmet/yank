@@ -697,6 +697,22 @@ textarea.clip-textarea::placeholder {
   color: var(--text-2);
 }
 
+.recovery-code {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px var(--s4);
+  margin-top: var(--s4);
+  padding: var(--s4);
+  border-radius: var(--r-row);
+  background: var(--surface);
+  text-align: center;
+  font-family: var(--mono);
+  font-size: 17px;
+  letter-spacing: 0.06em;
+  color: var(--text);
+  user-select: all;
+}
+
 .waiting-row {
   display: flex;
   align-items: center;
