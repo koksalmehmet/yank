@@ -67,10 +67,10 @@ removeButton.addEventListener('click', async () => {
   try {
     const previous = await storedKey();
     await api.storage.local.remove(STORAGE_KEY);
+    showConnected(null);
     if (previous !== null) {
       await api.permissions.remove({ origins: [originPattern(previous)] });
     }
-    showConnected(null);
   } catch (err) {
     console.warn('Could not remove the send key.', err);
     errorLine.textContent = 'Could not remove the send key. Try again.';

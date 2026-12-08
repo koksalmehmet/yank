@@ -3,7 +3,7 @@
 
 import { Injectable, computed, effect, inject, signal } from '@angular/core';
 import { randomBytes, hexEncode } from '../crypto/bytes';
-import { SPEECH_LANGUAGE_AUTO, SavedMeeting, SavedSpeaker, TranscriptSegment } from '../models/saved.models';
+import { SPEECH_LANGUAGE_AUTO, SavedMeeting, SavedSpeaker, TranscriptSegment, YOUR_SPEAKER_ID } from '../models/saved.models';
 import { AuthService } from './auth.service';
 import { SegmentRecorder, canRecordAudio, microphoneErrorMessage, stopStream } from './audio-capture';
 import { LibraryAiService } from './library-ai.service';
@@ -16,7 +16,7 @@ import { applyReplacements } from './speech-input.service';
 const SEGMENT_MS = 20_000;
 const CLOCK_TICK_MS = 1_000;
 const TODO_ID_BYTES = 8;
-const YOU: SavedSpeaker = { id: 'S1', name: 'You' };
+const YOU: SavedSpeaker = { id: YOUR_SPEAKER_ID, name: 'You' };
 const THEM: SavedSpeaker = { id: 'S2', name: 'Them' };
 
 /** `unsaved`: the recording has ended but could not be saved yet; its transcript is kept for another try. */

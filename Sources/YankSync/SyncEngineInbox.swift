@@ -159,9 +159,10 @@ extension SyncEngine {
                 attachments: opened.attachments, save: opened.save
             ))
         } catch {
-            // Stopping or a disk fault can pass; the item stays queued for the next pass.
+            // Stopping, a disk fault or anything else that can pass keeps the item queued for the next pass; only
+            // an item that can never become a clip is reported and deleted.
             if error == .cancelled { throw .cancelled }
-            if error == .inputOutput { throw .adapter(error) }
+            guard isPermanentClipFailure(error) else { throw .adapter(error) }
             return .failed(fallbackID, .adapter(error))
         }
         guard !clips.isEmpty else { return .already }
@@ -375,6 +376,16 @@ extension SyncEngine {
              .unauthorized, .invalidGrant, .invalidDPoP, .dpopNonce,
              .oidcRequired, .accountUnknown,
              .notFound, .forbidden:
+            true
+        default:
+            false
+        }
+    }
+
+    /// The errors of making clips that say the item itself is wrong, so trying again cannot help.
+    fileprivate func isPermanentClipFailure(_ error: SyncError) -> Bool {
+        switch error {
+        case .invalidPayload, .payloadTooLarge, .invalidRecord, .invalidVersion, .invalidFraming, .invalidLength:
             true
         default:
             false

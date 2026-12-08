@@ -182,10 +182,7 @@ public actor SyncAccountCoordinator {
         if journal.joining != nil { return .joining }
         guard let account = journal.active else { return .empty }
         let state = try state(for: account.id)
-        if let retired = await state.retirement {
-            try await wipeRetiredChain(of: account)
-            return .needsPairingAgain(retired)
-        }
+        if let retired = await state.retirement { return .needsPairingAgain(retired) }
         return .active(accountID: account.id, recoveryKeyUnconfirmed: journal.recoveryUnconfirmed)
     }
 
@@ -488,11 +485,7 @@ public actor SyncAccountCoordinator {
             let stored: Data?
             if let supplied { stored = supplied }
             else { stored = try await vault.load(for: account.id) }
-            guard let seed = stored else {
-                // A retired device has no key chain on purpose: it only has to pair again.
-                if let retired = try await self.state(for: account.id).retirement { throw SyncAccountError.needsPairingAgain(retired) }
-                throw SyncAccountError.missingSeed
-            }
+            guard let seed = stored else { throw SyncAccountError.missingSeed }
             let keys = try sync.accountKeys(seed: seed)
             guard keys.accountID == account.id else { throw SyncAccountError.missingSeed }
             let state = try state(for: account.id)
@@ -560,20 +553,6 @@ public actor SyncAccountCoordinator {
                 throw SyncAccountError.recoveryKeyUnavailable
             }
             return try SyncRecoveryPresentation(accountID: access.keys.accountID, text: sync.recoveryKey(seed: secret))
-        } catch { throw .wrap(error) }
-    }
-
-    /// A device that learned it was removed has no use for the account's key chain, so the chain leaves the vault at
-    /// once, and with it the key that could still read what the account sends. The recovery key it never saved and
-    /// the secret of its wrap key are dead after the rotation, so they leave too.
-    func wipeRetiredChain(of account: SyncLocalAccount) async throws(SyncAccountError) {
-        do {
-            try await vault.delete(for: account.id)
-            try await vault.delete(for: slotID(.pendingRecovery, owner: account.id))
-            try await vault.delete(for: slotID(.nextRecovery, owner: account.id))
-            let thumbprint = try await client(at: SyncServerAddress(account.address)).deviceThumbprint()
-            try await vault.delete(for: slotID(.wrapSecret, owner: thumbprint))
-            if journal.recoveryUnconfirmed { try save { $0.recoveryUnconfirmed = false } }
         } catch { throw .wrap(error) }
     }
 
