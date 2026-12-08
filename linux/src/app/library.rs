@@ -34,18 +34,18 @@ struct FetchedPage {
 }
 
 impl AppContext {
-    fn new_saved_id() -> String {
+    pub(super) fn new_saved_id() -> String {
         hex::encode(random_bytes::<ID_SIZE>())
     }
 
     /// The device this computer is, as Saved records name the device that made them.
-    fn saved_device(&self) -> (String, String) {
+    pub(super) fn saved_device(&self) -> (String, String) {
         let settings = self.settings.borrow();
         (settings.device_id_hex.clone(), settings.device_name.clone())
     }
 
     /// Tells the sync there is something to send and the panel there is something to show.
-    fn saved_changed(&self) {
+    pub(super) fn saved_changed(&self) {
         self.wake_sync();
         self.refresh_clip_history();
     }
@@ -150,7 +150,7 @@ impl AppContext {
         self.keep_saved_record(&stored.record);
     }
 
-    fn keep_saved_record(&self, record: &SavedRecord) {
+    pub(super) fn keep_saved_record(&self, record: &SavedRecord) {
         if let Err(err) = self.storage.borrow().save_record(record) {
             eprintln!("yank: could not keep a Saved item: {err}");
             self.tell("Could not keep the change");

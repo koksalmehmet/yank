@@ -46,6 +46,7 @@ pub(super) struct SpeechState {
     focus: Vec<String>,
     last_text: Option<String>,
     typist: Option<Arc<Typist>>,
+    pub(super) meeting: Option<super::meetings::ActiveMeeting>,
 }
 
 impl AppContext {

@@ -6,20 +6,20 @@
 use crate::app::AppContext;
 use crate::library_ai::Request;
 use crate::readable;
-use crate::sync::saved::{MAX_NOTE_BYTES, SavedRecord, derived_name};
+use crate::sync::saved::{KIND_MEETING, MAX_NOTE_BYTES, SavedRecord, derived_name};
 use gtk4::glib;
 use gtk4::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-const VIEW_HEIGHT: i32 = 340;
-const TEXT_MARGIN: i32 = 20;
+pub(super) const VIEW_HEIGHT: i32 = 340;
+pub(super) const TEXT_MARGIN: i32 = 20;
 const PARAGRAPH_GAP: i32 = 10;
 const SAVE_DELAY_MS: u64 = 700;
 const GROUP_CHOOSER_WIDTH: i32 = 240;
 const GROUPS_SHOWN: usize = 8;
-const DETAIL_SPACING: i32 = 8;
+pub(super) const DETAIL_SPACING: i32 = 8;
 const NEW_NOTE_TITLE: &str = "New note";
 const NOTE_TOO_LONG: &str = "A note holds up to 64 KiB of text";
 const NO_PAGE_TEXT: &str = "The text of this page is not on this computer.";
@@ -308,7 +308,7 @@ pub fn group_chooser(ctx: &AppContext, id: &str, done: Rc<dyn Fn()>) -> gtk4::Bo
     chooser
 }
 
-fn title_entry(name: &str) -> gtk4::Entry {
+pub(super) fn title_entry(name: &str) -> gtk4::Entry {
     let entry = gtk4::Entry::builder().text(name).hexpand(true).has_frame(false).build();
     entry.add_css_class("yank-detail-title");
     entry.update_property(&[gtk4::accessible::Property::Label("Name")]);
@@ -316,7 +316,7 @@ fn title_entry(name: &str) -> gtk4::Entry {
 }
 
 /// Keeps the name the person types in the title.
-fn wire_rename(ctx: &AppContext, id: &Rc<RefCell<Option<String>>>, title: &gtk4::Entry) {
+pub(super) fn wire_rename(ctx: &AppContext, id: &Rc<RefCell<Option<String>>>, title: &gtk4::Entry) {
     let rename = {
         let ctx = ctx.clone();
         let id = id.clone();
@@ -344,7 +344,7 @@ fn wire_rename(ctx: &AppContext, id: &Rc<RefCell<Option<String>>>, title: &gtk4:
 }
 
 /// Back, the name, the group and delete.
-fn header(
+pub(super) fn header(
     ctx: &AppContext,
     id: &Rc<RefCell<Option<String>>>,
     title: &gtk4::Entry,
@@ -447,6 +447,14 @@ impl AskChoice {
 /// The questions the person may put to the agent they chose about this item. The item is sent only when one is
 /// picked, and the menu names the agent. Not there when no agent is chosen.
 fn ask_menu(ctx: &AppContext, id: &Rc<RefCell<Option<String>>>) -> Option<gtk4::MenuButton> {
+    let is_meeting = id
+        .borrow()
+        .as_deref()
+        .and_then(|id| ctx.saved_record(id))
+        .is_some_and(|stored| stored.record.kind == KIND_MEETING);
+    if is_meeting {
+        return None;
+    }
     let agent = ctx.chosen_agent_title()?;
     let menu = gtk4::MenuButton::builder()
         .icon_name("starred-symbolic")

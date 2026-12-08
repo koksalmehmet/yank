@@ -161,3 +161,13 @@ impl WavWriter {
         self.file.flush()
     }
 }
+
+/// Reads a WAV file this module wrote back into samples.
+pub fn read_wav(path: &Path) -> std::io::Result<Vec<f32>> {
+    let bytes = std::fs::read(path)?;
+    let data = bytes.get(WAV_HEADER_BYTES as usize..).unwrap_or_default();
+    Ok(data
+        .chunks_exact(2)
+        .map(|pair| f32::from(i16::from_le_bytes([pair[0], pair[1]])) / f32::from(i16::MAX))
+        .collect())
+}

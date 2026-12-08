@@ -8,8 +8,9 @@ use crate::launcher_engine::{
     query_panel,
 };
 use crate::storage::{ClipItem, ClipKind, now_millis};
-use crate::sync::saved::{FileOrigin, KIND_FILE, KIND_NOTE, KIND_PAGE, SavedRecord};
+use crate::sync::saved::{FileOrigin, KIND_FILE, KIND_MEETING, KIND_NOTE, KIND_PAGE, SavedRecord};
 use crate::ui::library::{self, DetailActions, DetailView};
+use crate::ui::meeting;
 use crate::ui::{clamped_window_width, color_swatch_widget, focused_widget_is_button, key_cap_group};
 use gtk4::gdk;
 use gtk4::glib;
@@ -731,12 +732,22 @@ impl PanelWindow {
                     Err(err) => self.show_toast(&format!("Could not open the browser: {err}")),
                 }
             }
+            KIND_MEETING => match meeting::meeting_view(&self.ctx, id, &self.detail_actions()) {
+                Some(view) => self.show_detail(view),
+                None => self.show_toast(ITEM_GONE_MESSAGE),
+            },
             KIND_FILE => {
                 self.ctx.open_saved_file(id);
                 self.window.set_visible(false);
             }
             _ => {}
         }
+    }
+
+    /// The panel opens on the meeting being recorded.
+    pub fn open_live_meeting(&self) {
+        self.show();
+        self.show_detail(meeting::live_view(&self.ctx, &self.detail_actions()));
     }
 
     /// The panel opens on an empty note.
@@ -953,6 +964,7 @@ impl PanelWindow {
         match record.kind.as_str() {
             KIND_NOTE => record.text(),
             KIND_PAGE => record.address().unwrap_or_default(),
+            KIND_MEETING => ctx.meeting_transcript(&record.id),
             _ => ctx
                 .exported_saved_file(&record.id)
                 .map(|path| path.display().to_string())

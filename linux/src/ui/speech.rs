@@ -36,6 +36,7 @@ pub fn build_speech_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> a
         .build();
     page.add(&model_group(ctx, dialog));
     page.add(&words_group(ctx, dialog));
+    page.add(&meetings_group(ctx, dialog));
     page.add(&phones_group(ctx));
     page
 }
@@ -180,6 +181,17 @@ pub fn download_row(
         });
     }
     (row, refresh)
+}
+
+fn meetings_group(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder()
+        .title("Meetings")
+        .description("Without this file every voice on the other side is labelled Them.")
+        .build();
+    let (row, _) = download_row(ctx, dialog, "Download", Rc::new(Cell::new(speech::DIARIZER)));
+    row.set_title("Tell speakers apart");
+    group.add(&row);
+    group
 }
 
 fn words_group(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::PreferencesGroup {

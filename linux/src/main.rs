@@ -12,6 +12,7 @@ mod config;
 mod keep_awake;
 mod launcher_engine;
 mod library_ai;
+mod meeting;
 mod link_clean;
 mod portal;
 mod read_aloud;

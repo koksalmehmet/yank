@@ -49,6 +49,7 @@ mod ask;
 mod hand_off;
 mod library;
 mod library_ai;
+mod meetings;
 mod read_aloud;
 mod voice;
 
@@ -452,6 +453,7 @@ impl AppContext {
             CommandId::Save => self.save_selection(),
             CommandId::PasteLastDictation => self.paste_last_dictation(),
             CommandId::ReadAloud => self.toggle_read_selection(),
+            CommandId::RecordMeeting => self.toggle_meeting(),
             CommandId::CleanLink => self.clean_link_on_clipboard(),
             CommandId::PasteSeveral => {
                 self.show_panel();
@@ -3226,6 +3228,8 @@ pub fn run_application() -> glib::ExitCode {
             });
         }
 
+        ctx.install_meeting_actions();
+        ctx.start_meeting_services();
         ctx.finalize_clip_deletions();
         ctx.prune_expired_clips();
         *ctx_startup.borrow_mut() = Some(ctx);
