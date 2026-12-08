@@ -1861,6 +1861,12 @@ public sealed partial class SyncEngine
                         issues.Add(InboxNeedsAnotherDeviceException.Notice);
                     }
                 }
+                catch (UnimportableInboxItemException ex)
+                {
+                    // An item this build can never import is no use to anyone, so it is removed from the server; waiting would only repeat the failure.
+                    _onError?.Invoke("Inbox", ex);
+                    await SafeDeleteInboxAsync(item.Id, cancellationToken).ConfigureAwait(false);
+                }
                 catch (Exception ex) when (IsItemLevelFailure(ex))
                 {
                     issues.Add("Inbox " + item.Id[..Math.Min(8, item.Id.Length)] + ": " + ex.Message);
@@ -1931,15 +1937,28 @@ public sealed partial class SyncEngine
 
     private enum InboxOutcome { Created, Already, Skipped }
 
+    /// <summary>An inbox item that cannot be opened, read or accepted by any version of this client, whatever else changes.</summary>
+    private sealed class UnimportableInboxItemException(string message, Exception inner) : Exception(message, inner);
+
     private async Task<InboxOutcome> ImportSingleInboxItemAsync(InboxItem item, ServerInfo info, CancellationToken cancellationToken)
     {
-        var itemIdBytes = SyncCrypto.FromHex(item.Id);
-        if (itemIdBytes.Length != SyncCrypto.IdSize)
+        byte[] itemIdBytes;
+        InboxPlain plain;
+        try
         {
-            throw new FormatException("Inbox item ID is invalid.");
+            itemIdBytes = SyncCrypto.FromHex(item.Id);
+            if (itemIdBytes.Length != SyncCrypto.IdSize)
+            {
+                throw new FormatException("Inbox item ID is invalid.");
+            }
+
+            plain = _client.ReadInbox(item);
+        }
+        catch (Exception ex) when (ex is FormatException or CryptographicException or JsonException)
+        {
+            throw new UnimportableInboxItemException("Inbox " + item.Id[..Math.Min(8, item.Id.Length)] + " cannot be imported and was deleted: " + ex.Message, ex);
         }
 
-        var plain = _client.ReadInbox(item);
         if (plain.Save is not null)
         {
             return ImportSavedFromInbox(itemIdBytes, plain);

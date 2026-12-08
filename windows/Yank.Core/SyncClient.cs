@@ -324,6 +324,10 @@ public sealed partial class SyncClient : IDisposable
 
         // A marker this build does not know is no marker: the item is kept as an ordinary inbox item.
         var save = plain.Save is InboxSavePage or InboxSaveNote ? plain.Save : null;
+        if (save is not null && kind != "webhook")
+        {
+            throw new FormatException("Only a webhook inbox item can ask to be saved.");
+        }
 
         var attachments = new List<InboxAttachment>();
         if (plain.Attachments is not null)
@@ -535,11 +539,18 @@ public sealed partial class SyncClient : IDisposable
 
     /// <summary>
     /// Downloads a sealed file into a part file, continuing from what is already there with a Range request. Returns false when
-    /// the server has no such file.
+    /// the server has no such file. The part file never grows past <paramref name="sealedLength"/>, the size the file's record names:
+    /// a server that sends more is refused and the part file is removed.
     /// </summary>
-    public async Task<bool> DownloadFile(string idHex, string partPath, CancellationToken cancellationToken)
+    public async Task<bool> DownloadFile(string idHex, string partPath, long sealedLength, CancellationToken cancellationToken)
     {
         var have = File.Exists(partPath) ? new FileInfo(partPath).Length : 0;
+        if (have > sealedLength)
+        {
+            File.Delete(partPath);
+            have = 0;
+        }
+
         for (var attempt = 0; attempt < 2; attempt++)
         {
             using var response = await Send(HttpMethod.Get, "/v1/files/" + idHex, null, true, cancellationToken, request =>
@@ -567,12 +578,49 @@ public sealed partial class SyncClient : IDisposable
             }
 
             var resumed = response.StatusCode == HttpStatusCode.PartialContent;
-            await using var destination = new FileStream(partPath, resumed ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.None);
-            await response.Content.CopyToAsync(destination, cancellationToken).ConfigureAwait(false);
+            var allowed = sealedLength - (resumed ? have : 0);
+            bool withinSize;
+            await using var body = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+            await using (var destination = new FileStream(partPath, resumed ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                withinSize = await CopyBoundedAsync(body, destination, allowed, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (!withinSize)
+            {
+                File.Delete(partPath);
+                throw new InvalidOperationException("The server sent more than the size this file is recorded with.");
+            }
+
             return true;
         }
 
         throw new SyncException(416, "bad-request", "The server could not continue the download.");
+    }
+
+    private const int DownloadBufferBytes = 81920;
+
+    /// <summary>Copies at most <paramref name="limit"/> bytes. False when the source held more than that.</summary>
+    private static async Task<bool> CopyBoundedAsync(Stream source, Stream destination, long limit, CancellationToken cancellationToken)
+    {
+        var buffer = new byte[DownloadBufferBytes];
+        var remaining = limit;
+        while (true)
+        {
+            var read = await source.ReadAsync(buffer.AsMemory(0, (int)Math.Min(buffer.Length, remaining + 1)), cancellationToken).ConfigureAwait(false);
+            if (read == 0)
+            {
+                return true;
+            }
+
+            if (read > remaining)
+            {
+                return false;
+            }
+
+            await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+            remaining -= read;
+        }
     }
 
     public async Task<byte[]?> GetFile(string idHex, CancellationToken cancellationToken)

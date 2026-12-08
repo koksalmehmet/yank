@@ -71,10 +71,13 @@ internal sealed partial class Host
         }, token);
     }
 
-    /// <summary>Types each text a phone sent to this computer, oldest first. A notice is deleted before its text is typed, so it is typed once at most.</summary>
+    /// <summary>
+    /// Types each text a phone sent to this computer, oldest first. A notice is deleted before its text is typed, so it is typed once at most.
+    /// With "Let my phones type here" off, the notice is deleted at once and nothing is typed or kept.
+    /// </summary>
     private void TypePhoneText()
     {
-        if (PhonesMayType && _engine is { } engine)
+        if (_engine is { } engine)
         {
             _ = TypePhoneTextAsync(engine);
         }
@@ -96,11 +99,15 @@ internal sealed partial class Host
                 catch (SqliteException ex)
                 {
                     Log.Write("PhoneType", ex);
-                    ShowHud("Yank couldn’t clear what your phone sent, so it did not type it.", undo: false);
+                    if (PhonesMayType)
+                    {
+                        ShowHud("Yank couldn’t clear what your phone sent, so it did not type it.", undo: false);
+                    }
+
                     continue;
                 }
 
-                if (!notice.IsFreshTypedText(now) || notice.Text is not { Length: > 0 } text)
+                if (!PhonesMayType || !notice.IsFreshTypedText(now) || notice.Text is not { Length: > 0 } text)
                 {
                     continue;
                 }
