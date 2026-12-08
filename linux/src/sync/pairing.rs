@@ -138,6 +138,7 @@ impl SyncSession {
         hello: &PairingHello,
         db_path: &Path,
     ) -> Result<(), SyncError> {
+        self.require_current_chain().await?;
         let response = self.claim_pairing_response(
             offer,
             &hello.public_key,

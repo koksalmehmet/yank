@@ -14,6 +14,7 @@ use crate::sync::secret_store::{self, SecretStoreError};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 
 const WRAP_REFUSED: &str = "A new account key arrived that this device could not check. Pair this device again.";
+pub(super) const CHAIN_BEHIND: &str = "Sync is catching up. Try again in a moment.";
 const OWN_DEVICE_UNLISTED: &str = "This device is not in the account's device list.";
 
 impl SyncSession {
@@ -39,6 +40,34 @@ impl SyncSession {
             eprintln!("yank: could not register this device's wrap key: {err}");
         }
         Ok(settled || collected)
+    }
+
+    /// The device list, checked: this device's own entry must carry the mac that the newest data key it holds
+    /// makes, or another device has changed the account key since and what this device holds is behind.
+    pub(super) async fn current_device_list(&self, wrap_keys: &DeviceWrapKeys) -> Result<ServerDeviceList, SyncError> {
+        let list = self.client.list_devices(&self.keys).await?;
+        if self.own_entry_has_new_mac(&list, &self.keys, wrap_keys).await? {
+            Ok(list)
+        } else {
+            Err(SyncError::KeyChain(CHAIN_BEHIND))
+        }
+    }
+
+    /// Refuses to go on while this device is behind the account key: a device approved with a stale chain could
+    /// not sign in, because the account's authority key has changed.
+    pub(super) async fn require_current_chain(&self) -> Result<(), SyncError> {
+        if !self.server_info.rotates_keys() {
+            return Ok(());
+        }
+        let secret = secret_store::load_or_create_wrap_secret(self.client.base_url()).await?;
+        let wrap_keys = device_wrap_keys(&secret)?;
+        self.current_device_list(&wrap_keys).await.map(|_| ())
+    }
+
+    /// Collects any newer account key that another device sealed for this one, then returns the checked device list.
+    pub(super) async fn collect_current_list(&mut self, wrap_keys: &DeviceWrapKeys) -> Result<ServerDeviceList, SyncError> {
+        self.maintain_key_chain().await?;
+        self.current_device_list(wrap_keys).await
     }
 
     /// Finishes a rotation that this device sent and did not see end. The chain it kept is adopted when the server
