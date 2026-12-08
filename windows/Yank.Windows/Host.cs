@@ -176,6 +176,8 @@ internal sealed partial class Host
         _notifier = new Notifier(this, _queue);
         RestoreLeftoverLid();
         CleanSavedLeftovers();
+        CleanMeetingAudio();
+        StartCallWatch();
         _panel = new PanelWindow(this);
         _menu = new MenuWindow(this);
         _yank = new YankWindow(this);
@@ -430,6 +432,10 @@ internal sealed partial class Host
         else if (id == "sleep")
         {
             AllowSleep();
+        }
+        else if (id == MeetingToast && _meeting is null)
+        {
+            ToggleMeeting();
         }
     }
 
@@ -766,6 +772,9 @@ internal sealed partial class Host
                 break;
             case "readAloud":
                 ReadSelectionAloud();
+                break;
+            case "meeting":
+                ToggleMeeting();
                 break;
             case "dictate":
                 ToggleDictation();

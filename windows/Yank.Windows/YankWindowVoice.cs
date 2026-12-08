@@ -51,6 +51,8 @@ internal sealed partial class YankWindow
             rows.Add(ToggleRow("Let my phones type here", _host.PhonesMayType, _host.SetPhonesMayType));
         }
 
+        rows.Add(ToggleRow("Offer to record calls", _host.OfferCalls, _host.SetOfferCalls));
+
         page.Children.Add(Form(rows));
         page.Children.Add(WordsEditor("Vocabulary", "A term per line. Add the ways it gets misspelled after a colon: Yank: yank, yanc", _host.VocabularyText, _host.SaveVocabulary));
         page.Children.Add(WordsEditor("Replacements", "What was heard, then an arrow, then what to write: dee dee -> DD", _host.ReplacementsText, _host.SaveReplacements));

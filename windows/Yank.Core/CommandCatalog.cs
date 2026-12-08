@@ -26,6 +26,7 @@ public static class CommandCatalog
         new("note", "New note", ["note", "write", "saved", "jot"], ""),
         new("save", "Save to Yank", ["save", "selection", "file", "library", "keep"], ""),
         new("readAloud", "Read aloud", ["read", "aloud", "speak", "voice", "listen", "selection"], ""),
+        new("meeting", "Record meeting", ["meeting", "record", "call", "transcript", "minutes", "notes"], ""),
         new("dictate", "Dictate", ["dictate", "voice", "speak", "talk", "microphone", "type"], ""),
         new("pasteLastDictation", "Paste last dictation", ["paste", "dictate", "dictation", "voice", "again"], ""),
         new("translate", "Translate", ["translate", "language"], ""),

@@ -128,7 +128,10 @@ internal sealed partial class Host
                 }
 
                 case SavedRecord.KindMeeting:
-                    return new ReaderContent(record.Id, record.DisplayName, MeetingMeta(record), MeetingParagraphs(record), 0, null, CanAskAgent, CanReadAloud: false);
+                {
+                    var notes = MeetingParagraphs(record).Concat(await TranscriptLinesAsync(record).ConfigureAwait(true)).ToArray();
+                    return new ReaderContent(record.Id, record.DisplayName, MeetingMeta(record), notes, 0, null, CanAskAgent, CanReadAloud: false);
+                }
                 default:
                     return null;
             }

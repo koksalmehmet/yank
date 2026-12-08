@@ -95,6 +95,8 @@ internal sealed partial class Host
         _dictation?.Dispose();
         _dictation = null;
         _downloadCancel?.Cancel();
+        _meeting?.Dispose();
+        _meeting = null;
         _speechEngine?.Dispose();
     }
 

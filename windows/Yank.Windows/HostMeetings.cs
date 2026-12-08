@@ -1,0 +1,331 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
+using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Microsoft.UI.Xaml;
+using Yank.Core;
+
+namespace Yank.Windows;
+
+/// <summary>
+/// Meetings: Yank listens to the microphone and the speakers, writes the speech down on this computer, tells speakers apart, and keeps
+/// the transcript as a saved meeting. The audio stays here until the person deletes the meeting.
+/// </summary>
+internal sealed partial class Host
+{
+    private const string KeyOfferCalls = "offerCalls";
+    private const int CallCheckSeconds = 15;
+    private const int CalendarLeadMinutes = 15;
+    private const int CalendarLookAheadMinutes = 5;
+    private const string MeetingsFolder = "meetings";
+    private const string AudioExtension = ".wav";
+    private const string SpeakerPrefix = "S";
+    private const string MeetingToast = "meeting";
+
+    private MeetingSession? _meeting;
+    private string _meetingId = "";
+    private string _meetingTitle = "";
+    private long _meetingStartedAt;
+    private string? _offeredCall;
+    private bool? _offerCalls;
+
+    /// <summary>Whether Yank offers to record when a call starts. A setting of this computer.</summary>
+    public bool OfferCalls => _offerCalls ??= Database.GetSetting(KeyOfferCalls) != "0";
+
+    public bool MeetingRunning => _meeting is not null;
+
+    public void SetOfferCalls(bool offer)
+    {
+        Database.SetSetting(KeyOfferCalls, offer ? "1" : "0");
+        _offerCalls = offer;
+        _offeredCall = null;
+        Changed?.Invoke();
+    }
+
+    private void StartCallWatch()
+    {
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(CallCheckSeconds) };
+        timer.Tick += (_, _) => OfferToRecordCall();
+        timer.Start();
+    }
+
+    /// <summary>When a calling app starts using the microphone, offers once to record the call.</summary>
+    private void OfferToRecordCall()
+    {
+        if (!OfferCalls || _meeting is not null || !SpeechReady)
+        {
+            return;
+        }
+
+        var call = CallWatch.Active();
+        if (call is null)
+        {
+            _offeredCall = null;
+            return;
+        }
+
+        if (call != _offeredCall)
+        {
+            _offeredCall = call;
+            _notifier.Show(call + " is using your microphone", [new ToastAction { Title = "Record meeting", Id = MeetingToast }]);
+        }
+    }
+
+    /// <summary>The "meeting" command: starts recording a meeting, or stops and keeps it.</summary>
+    private void ToggleMeeting()
+    {
+        if (_meeting is not null)
+        {
+            _ = FinishMeetingAsync();
+            return;
+        }
+
+        if (!SpeechReady)
+        {
+            ShowSettingsOnVoice();
+            return;
+        }
+
+        HidePanels();
+        _ = StartMeetingAsync();
+    }
+
+    private async Task StartMeetingAsync()
+    {
+        try
+        {
+            var model = SpeechModel ?? throw new SpeechException("Add a speech model in Settings to record a meeting.");
+            var path = SpeechModels.PathOf(model.Id) ?? throw new SpeechException("Add a speech model in Settings to record a meeting.");
+            var speaker = SpeakerModel;
+            var speakerPath = speaker is null ? null : SpeechModels.PathOf(speaker.Id);
+            var started = NowMillis();
+            _meetingTitle = await MeetingTitleAsync(started);
+            _meetingId = SavedLibrary.NewId();
+            var language = Synced.SpeechLanguage;
+            var session = new MeetingSession(
+                Engine,
+                model.Id,
+                path,
+                language == SyncedSettings.AutoLanguage ? null : language,
+                Synced.Vocabulary,
+                MeetingAudioPath(_meetingId));
+            try
+            {
+                session.Start(speakerPath is null ? null : speaker!.Id, speakerPath);
+            }
+            catch (SpeechException)
+            {
+                session.Dispose();
+                throw;
+            }
+
+            _meeting = session;
+            _meetingStartedAt = started;
+            _hud.ShowStatus("Recording the meeting · run Meeting again to stop");
+            Changed?.Invoke();
+        }
+        catch (SpeechException ex)
+        {
+            Log.Write("Meeting", ex);
+            ShowHud(ex.Message, undo: false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DllNotFoundException or BadImageFormatException)
+        {
+            Log.Write("Meeting", ex);
+            ShowHud("Yank couldn’t start the meeting.", undo: false);
+        }
+    }
+
+    private async Task FinishMeetingAsync()
+    {
+        if (_meeting is not { } session)
+        {
+            return;
+        }
+
+        _meeting = null;
+        _hud.ShowStatus("Writing up the meeting…");
+        var id = _meetingId;
+        var title = _meetingTitle;
+        var startedAt = _meetingStartedAt;
+        try
+        {
+            var result = await session.StopAsync();
+            var endedAt = NowMillis();
+            if (result.Segments.Count == 0)
+            {
+                DeleteMeetingAudio(id);
+                ShowHud("Nothing was said in the meeting.", undo: false);
+                return;
+            }
+
+            var speakers = result.Segments.Where(static segment => segment.Speaker is not null).Select(static segment => SpeakerPrefix + segment.Speaker!.Value.ToString(CultureInfo.InvariantCulture))
+                .Distinct(StringComparer.Ordinal).Select(static label => new SavedSpeaker(label, "Speaker " + label[SpeakerPrefix.Length..])).ToArray();
+            var record = SavedItems.SaveMeeting(id, title, startedAt, endedAt, speakers, TranscriptJson(result.Segments));
+            ArmUndo("Saved the meeting", UndoScope.Snippet, () =>
+            {
+                SavedItems.Delete(record.Id);
+                AfterLocalChange();
+            });
+            AfterLocalChange();
+        }
+        catch (Exception ex) when (ex is SpeechException or IOException or InvalidOperationException)
+        {
+            Log.Write("Meeting", ex);
+            ShowHud("Yank couldn’t finish writing up the meeting.", undo: false);
+        }
+        finally
+        {
+            session.Dispose();
+            Changed?.Invoke();
+        }
+    }
+
+    /// <summary>The name of the calendar event on now or about to start, or a name made from the time.</summary>
+    private static async Task<string> MeetingTitleAsync(long nowMs)
+    {
+        var events = await Calendars.AroundAsync(TimeSpan.FromMinutes(CalendarLeadMinutes), TimeSpan.FromMinutes(CalendarLookAheadMinutes));
+        if (events.Count > 0)
+        {
+            return events[0].Title;
+        }
+
+        return "Meeting " + DateTimeOffset.FromUnixTimeMilliseconds(nowMs).LocalDateTime.ToString("d MMM, HH:mm", CultureInfo.CurrentCulture);
+    }
+
+    private static string TranscriptJson(IReadOnlyList<SpokenSegment> segments)
+    {
+        var rows = new JsonArray();
+        foreach (var segment in segments)
+        {
+            rows.Add(new JsonObject
+            {
+                ["speaker"] = segment.Speaker is { } speaker ? SpeakerPrefix + speaker.ToString(CultureInfo.InvariantCulture) : "",
+                ["start"] = segment.StartMs,
+                ["end"] = segment.EndMs,
+                ["text"] = segment.Text,
+            });
+        }
+
+        return new JsonObject { ["segments"] = rows }.ToJsonString();
+    }
+
+    private string MeetingAudioPath(string id) => Path.Combine(Database.SpeechDirectory, MeetingsFolder, id + AudioExtension);
+
+    private void DeleteMeetingAudio(string id)
+    {
+        var path = MeetingAudioPath(id);
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch (IOException ex)
+        {
+            Log.Write("Meeting", ex);
+        }
+    }
+
+    /// <summary>Removes the audio of meetings that are gone, at start, once the chance to undo a delete has passed.</summary>
+    private void CleanMeetingAudio()
+    {
+        var folder = Path.Combine(Database.SpeechDirectory, MeetingsFolder);
+        if (!Directory.Exists(folder))
+        {
+            return;
+        }
+
+        var live = SavedItems.All().Where(static record => record.Kind == SavedRecord.KindMeeting).Select(static record => record.Id).ToHashSet(StringComparer.Ordinal);
+        foreach (var file in Directory.EnumerateFiles(folder, "*" + AudioExtension))
+        {
+            if (!live.Contains(Path.GetFileNameWithoutExtension(file)))
+            {
+                DeleteMeetingAudio(Path.GetFileNameWithoutExtension(file));
+            }
+        }
+    }
+
+    /// <summary>A meeting's transcript as lines to read: the time, the speaker's name when there is one, and what was said.</summary>
+    private async Task<IReadOnlyList<string>> TranscriptLinesAsync(SavedRecord record)
+    {
+        if (!record.HasTranscript)
+        {
+            return [];
+        }
+
+        var json = await ReadSavedTextAsync(record, SavedRecord.FileTranscript).ConfigureAwait(true);
+        try
+        {
+            return TranscriptLines(json, record.Speakers);
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException)
+        {
+            Log.Write("Transcript", ex);
+            return [];
+        }
+    }
+
+    private static IReadOnlyList<string> TranscriptLines(string json, IReadOnlyList<SavedSpeaker> speakers)
+    {
+        if (JsonNode.Parse(json)?["segments"] is not JsonArray segments)
+        {
+            return [];
+        }
+
+        var names = speakers.ToDictionary(static speaker => speaker.Id, static speaker => speaker.Name, StringComparer.Ordinal);
+        var lines = new List<string>(segments.Count);
+        foreach (var segment in segments)
+        {
+            if (segment?["text"]?.GetValue<string>() is not { Length: > 0 } text)
+            {
+                continue;
+            }
+
+            var id = segment["speaker"]?.GetValue<string>() ?? "";
+            var start = TimeSpan.FromMilliseconds(segment["start"]?.GetValue<long>() ?? 0);
+            var who = id.Length == 0 ? "" : (names.TryGetValue(id, out var name) ? name : id) + ": ";
+            lines.Add("[" + ClockOf(start) + "] " + who + text);
+        }
+
+        return lines;
+    }
+
+    private static string ClockOf(TimeSpan time) =>
+        time.TotalHours >= 1
+            ? time.ToString(@"h\:mm\:ss", CultureInfo.InvariantCulture)
+            : time.ToString(@"m\:ss", CultureInfo.InvariantCulture);
+
+    /// <summary>Asks the agent for the summary of a meeting's transcript and keeps the answer as the meeting's summary, with Undo.</summary>
+    private void SummariseMeeting(string id, string title, string transcript) =>
+        StartAgent("Summarise “" + ShortTitle(title) + "”", async (tool, command, token) =>
+        {
+            var chunks = Chunks(transcript);
+            var parts = new List<string>(chunks.Count);
+            foreach (var chunk in chunks)
+            {
+                var answer = await AgentProvider.AskAsync(tool, command, SummaryRequest(title, chunk, whole: chunks.Count == 1), token).ConfigureAwait(false);
+                parts.Add(AgentCard.Parse(answer).PlainText);
+            }
+
+            var summary = chunks.Count == 1
+                ? parts[0]
+                : AgentCard.Parse(await AgentProvider.AskAsync(tool, command, SummaryRequest(title, string.Join("\n\n", parts), whole: true), token).ConfigureAwait(false)).PlainText;
+            _queue.TryEnqueue(() => KeepMeetingSummary(id, summary));
+            return summary;
+        });
+
+    private void KeepMeetingSummary(string id, string summary)
+    {
+        if (SavedItems.Find(id) is not { IsDeleted: false, Kind: SavedRecord.KindMeeting } record)
+        {
+            return;
+        }
+
+        SavedItems.SetMeetingNotes(id, summary, record.Decisions, record.Todos);
+        AfterLocalChange();
+    }
+}
