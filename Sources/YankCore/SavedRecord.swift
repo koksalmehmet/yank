@@ -105,7 +105,11 @@ public struct SavedRecord: Equatable, Sendable, Identifiable {
     public var speakers: [SavedSpeaker] { decoded(.speakers) ?? [] }
     public var summary: String { string(.summary) ?? "" }
     public var decisions: [String] { decoded(.decisions) ?? [] }
-    public var todos: [SavedTodo] { decoded(.todos) ?? [] }
+    /// The to-dos that can be read. An element that cannot be read is left out; the others stay.
+    public var todos: [SavedTodo] {
+        guard case .array(let elements)? = field(.todos) else { return [] }
+        return elements.compactMap { decode($0) }
+    }
     public var hasTranscript: Bool { bool(.hasTranscript) ?? false }
 
     // File
@@ -346,7 +350,11 @@ public struct SavedRecord: Equatable, Sendable, Identifiable {
     }
 
     private func decoded<T: Decodable>(_ key: SavedField) -> T? {
-        guard let value = field(key), let data = try? JSONEncoder().encode(value) else { return nil }
+        field(key).flatMap { decode($0) }
+    }
+
+    private func decode<T: Decodable>(_ value: ItemJSON) -> T? {
+        guard let data = try? JSONEncoder().encode(value) else { return nil }
         return try? JSONDecoder().decode(T.self, from: data)
     }
 
