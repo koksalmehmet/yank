@@ -158,7 +158,7 @@ internal sealed partial class Host
                     var notes = new MeetingNotes(
                         record.Summary,
                         record.Decisions,
-                        record.Todos.Select(static todo => new ReaderTodo(todo.Text, todo.Done, SavedWords.Detail(todo))).ToArray(),
+                        record.Todos.Select(todo => new ReaderTodo(todo.Text, todo.Done, SavedWords.Detail(todo, record))).ToArray(),
                         SavedWords.NotesText(record),
                         await TranscriptLinesAsync(record).ConfigureAwait(true));
                     var trailing = string.Join(" · ", new[] { record.Group, SavedWords.MeetingMinutes(record) is int minutes ? minutes.ToString(CultureInfo.InvariantCulture) + " min" : null }.OfType<string>());
