@@ -94,12 +94,15 @@ public sealed record InboxPage(IReadOnlyList<InboxItem> Items, string Next, bool
 
 public sealed record InboxAttachment(string Name, string Mime, byte[] Data);
 
-public sealed record InboxPlain(int Version, string Text, string? Title, string? Sender, string Source, string Kind, long ReceivedAt, IReadOnlyList<InboxAttachment> Attachments);
+public sealed record InboxPlain(int Version, string Text, string? Title, string? Sender, string Source, string Kind, long ReceivedAt, IReadOnlyList<InboxAttachment> Attachments, string? Save = null);
 
 public sealed record ChangePage(IReadOnlyList<StoredRecord> Records, ulong Next, bool More, int Inbox);
 
 public sealed partial class SyncClient : IDisposable
 {
+    public const string InboxSavePage = "page";
+    public const string InboxSaveNote = "note";
+
     private const int InboxTextLimit = 1 << 20;
     private const int InboxTitleLimit = 1024;
     private const int InboxNameLimit = 64;
@@ -319,10 +322,15 @@ public sealed partial class SyncClient : IDisposable
             throw new FormatException("The inbox item has an invalid shape.");
         }
 
+        if (plain.Save is not (null or InboxSavePage or InboxSaveNote))
+        {
+            throw new FormatException("The inbox item has an unknown save marker.");
+        }
+
         var attachments = new List<InboxAttachment>();
         if (plain.Attachments is not null)
         {
-            if (!isEmail || plain.Attachments.Count > InboxAttachmentLimit)
+            if ((!isEmail && plain.Save != InboxSavePage) || plain.Attachments.Count > InboxAttachmentLimit)
             {
                 throw new FormatException("The inbox item has invalid attachments.");
             }
@@ -356,7 +364,7 @@ public sealed partial class SyncClient : IDisposable
             throw new FormatException("The email inbox item had no content.");
         }
 
-        return new InboxPlain(plain.V, text, plain.Title, isEmail ? plain.Sender : null, source, kind, plain.ReceivedAt, attachments);
+        return new InboxPlain(plain.V, text, plain.Title, isEmail ? plain.Sender : null, source, kind, plain.ReceivedAt, attachments, plain.Save);
     }
 
     public async Task DeleteInbox(string id, CancellationToken cancellationToken)
@@ -1646,6 +1654,7 @@ public sealed partial class SyncClient : IDisposable
         public string? Kind { get; set; }
         public long ReceivedAt { get; set; }
         public List<InboxAttachmentDto>? Attachments { get; set; }
+        public string? Save { get; set; }
     }
 
     private sealed class PairingPageDto

@@ -66,6 +66,45 @@ public sealed class SavedLibrary
         return record;
     }
 
+    /// <summary>Adds a note that came through the inbox, under the id of the inbox item. False when the item is already here.</summary>
+    public bool ImportNote(string id, string text, long whenMs)
+    {
+        var body = TextLimits.CutToBytes(text, SavedRecord.MaxNoteBytes);
+        if (body.Trim().Length == 0 || Find(id) is not null
+            || All().Any(record => record.Kind == SavedRecord.KindNote && string.Equals(record.NoteText, body, StringComparison.Ordinal)))
+        {
+            return false;
+        }
+
+        Put(SavedRecord.Note(id, body, whenMs, deviceOrigin: _deviceOrigin, deviceName: DeviceName));
+        return true;
+    }
+
+    /// <summary>
+    /// Adds a page that came through the inbox, under the id of the inbox item, with its readable text when it sent some.
+    /// False when the item is already here, or the page was saved before, or the address is not a web address.
+    /// </summary>
+    public bool ImportPage(string id, string address, string title, string? text, long whenMs)
+    {
+        var trimmed = address.Trim();
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https") || trimmed.Length > SavedRecord.MaxAddressCharacters
+            || Find(id) is not null
+            || All().Any(record => record.Kind == SavedRecord.KindPage && string.Equals(record.Address, trimmed, StringComparison.Ordinal)))
+        {
+            return false;
+        }
+
+        var body = text is null ? "" : TextLimits.CutToBytes(text, SavedRecord.MaxPageTextBytes);
+        var hasText = body.Trim().Length > 0;
+        if (hasText)
+        {
+            Files.AddText(id, SavedRecord.FileText, body);
+        }
+
+        Put(SavedRecord.Page(id, trimmed, title, hasText, whenMs, deviceOrigin: _deviceOrigin, deviceName: DeviceName));
+        return true;
+    }
+
     public SavedRecord? ChangeNote(string id, string text)
     {
         if (Find(id) is not { IsDeleted: false, Kind: SavedRecord.KindNote } record)

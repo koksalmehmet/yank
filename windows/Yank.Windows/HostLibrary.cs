@@ -124,7 +124,7 @@ internal sealed partial class Host
                         paragraphs = [record.Address ?? record.DisplayName];
                     }
 
-                    return new ReaderContent(record.Id, record.DisplayName, PageMeta(record, text), paragraphs, Math.Min(record.ReadIndex, paragraphs.Count - 1), record.Address, CanAskAgent);
+                    return new ReaderContent(record.Id, record.DisplayName, PageMeta(record, text), paragraphs, record.ReadIndex, record.Address, CanAskAgent);
                 }
 
                 case SavedRecord.KindMeeting:

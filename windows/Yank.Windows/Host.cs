@@ -388,7 +388,7 @@ internal sealed partial class Host
         }
         else if (id == HotkeySaveToLibrary)
         {
-            Run("saveToLibrary");
+            Run("save");
         }
     }
 
@@ -757,10 +757,10 @@ internal sealed partial class Host
             case "pickColour":
                 PickColour();
                 break;
-            case "newNote":
+            case "note":
                 NewNote();
                 break;
-            case "saveToLibrary":
+            case "save":
                 SaveToLibrary();
                 break;
             case "translate":
