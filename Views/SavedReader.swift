@@ -209,7 +209,7 @@ struct SavedReaderView: View {
 
     private static let width: CGFloat = 640
     private static let height: CGFloat = 520
-    private static let speakerWidth: CGFloat = 44
+    private static let speakerWidth: CGFloat = 72
 
     var body: some View {
         VStack(spacing: 0) {

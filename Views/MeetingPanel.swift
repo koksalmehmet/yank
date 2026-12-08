@@ -11,7 +11,7 @@ struct MeetingLiveView: View {
 
     private static let width: CGFloat = 640
     private static let height: CGFloat = 420
-    private static let speakerWidth: CGFloat = 44
+    private static let speakerWidth: CGFloat = 72
     private static let timeWidth: CGFloat = 48
     private static let dotSize: CGFloat = 8
     private static let secondsPerMinute = 60
