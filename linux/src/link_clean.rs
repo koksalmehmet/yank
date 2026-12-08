@@ -109,16 +109,14 @@ fn without_tracking(rules: &Rules, address: &str) -> Option<String> {
         Some((head, fragment)) => (head, Some(fragment)),
         None => (address, None),
     };
-    let (base, query) = match without_fragment.split_once('?') {
-        Some((base, query)) => (base, Some(query)),
-        None => (without_fragment, None),
+    let Some((base, query)) = without_fragment.split_once('?') else {
+        return Some(address.to_string());
     };
     let kept: Vec<&str> = query
-        .unwrap_or("")
         .split('&')
         .filter(|piece| {
             let name = piece.split('=').next().unwrap_or("");
-            !is_tracking(rules, &host, name)
+            !piece.is_empty() && !is_tracking(rules, &host, name)
         })
         .collect();
     let mut cleaned = base.to_string();
