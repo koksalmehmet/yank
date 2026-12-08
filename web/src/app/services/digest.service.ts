@@ -190,7 +190,7 @@ export class DigestService {
   private backRows(now: number): DigestRow[] {
     const today = dayKey(now);
     const due: { readonly item: SavedRecordEntry; readonly age: number }[] = [];
-    for (const item of this.saved.items()) {
+    for (const item of this.saved.library()) {
       const readable = (item.kind === 'page' && item.readIndex === 0) || item.kind === 'file';
       if (!readable) {
         continue;

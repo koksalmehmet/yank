@@ -962,7 +962,7 @@ The server takes a configured list of allowed web client origins (`webOrigins` /
 apps, inbox and the share-link API keep working. When allowed origins are configured, the
 server answers CORS (`Access-Control-Allow-Origin` set to the exact matched origin, with
 credentials off, so tokens travel only in headers) exclusively for origins in that list and
-refuses requests from any other `Origin` with 403 `forbidden`. A browser is allowed to send
+refuses requests from any other `Origin` with 403 `forbidden`, except account creation and inbox posts, which carry their own credentials (the browser extension posts from its own extension origin). A browser is allowed to send
 `Authorization`, `DPoP` and `Yank-OIDC`. On success and on error, a CORS answer exposes
 `DPoP-Nonce` and `WWW-Authenticate` through `Access-Control-Expose-Headers`.
 

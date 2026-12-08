@@ -4,7 +4,7 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { base64UrlDecode, hexEncode, randomBytes, utf8Decode, utf8Encode } from '../crypto/bytes';
 import { openFileBlob, sealFileBlob } from '../crypto/file-stream';
-import { FileDescriptor, openFile, sealFile } from '../crypto/protocol';
+import { FileDescriptor, GCM_TAG_SIZE, fileChunkCount, openFile, sealFile } from '../crypto/protocol';
 import {
   FILE_CONTENT_FILE,
   FILE_NAME_MAX_CHARS,
@@ -84,6 +84,11 @@ export class SavedRecordsService implements CollectionSink {
   /** Live items, newest first. */
   readonly items = computed<readonly SavedRecordEntry[]>(() =>
     [...this.entries().values()].sort((a, b) => b.createdAt - a.createdAt)
+  );
+
+  /** What Saved shows: every item except file clips, which "Keep clips for" deletes. */
+  readonly library = computed<readonly SavedRecordEntry[]>(() =>
+    this.items().filter((item) => item.kind !== 'file' || item.kept)
   );
 
   wantsRecord(id: string, position: number): boolean {
@@ -184,7 +189,13 @@ export class SavedRecordsService implements CollectionSink {
         const replaced = existing.files[PAGE_TEXT_FILE];
         const updated = (await this.edit(
           existing,
-          (wire, now) => withFields(wire, { title: pageTitle, hasText: textFile !== null || existing.hasText }, now),
+          (wire, now) =>
+            withFields(
+              wire,
+              // A save that could not read the page keeps the title saved before.
+              pageTitle ? { title: pageTitle, hasText: textFile !== null || existing.hasText } : { hasText: textFile !== null || existing.hasText },
+              now
+            ),
           textFile ? (current) => ({ ...current, ...files }) : undefined
         )) as SavedPage;
         if (textFile && replaced) {
@@ -246,14 +257,19 @@ export class SavedRecordsService implements CollectionSink {
   async saveFile(file: File, group: string | null, onProgress?: (done: number, total: number) => void): Promise<SavedFile> {
     const fileName = Array.from(file.name).slice(0, FILE_NAME_MAX_CHARS).join('') || 'File';
     const info = await this.api.getInfo();
-    if (file.size > info.maxFileBytes) {
+    // The server's limit applies to the sealed file: a version byte plus a tag per chunk.
+    if (file.size + 1 + GCM_TAG_SIZE * fileChunkCount(file.size) > info.maxFileBytes) {
       throw new SavedFormError(`Your server takes files up to ${Math.floor(info.maxFileBytes / (1024 * 1024))} MB.`);
     }
     const sealed = await sealFileBlob(file, onProgress);
     const sha256 = hexEncode(base64UrlDecode(sealed.descriptor.sha256));
     const duplicate = this.items().find((item): item is SavedFile => item.kind === 'file' && item.sha256 === sha256);
-    if (duplicate) {
+    if (duplicate?.kept) {
       return duplicate;
+    }
+    if (duplicate) {
+      // The same file is already a file clip: keeping it moves it into Saved instead of uploading it again.
+      return (await this.edit(duplicate, (wire, now) => withField(wire, 'kept', true, now))) as SavedFile;
     }
     await this.uploadBlob(sealed.descriptor, sealed.blob);
     try {

@@ -143,7 +143,7 @@ export class SavedMoreComponent {
         names.add(item.group);
       }
     }
-    for (const item of this.saved.items()) {
+    for (const item of this.saved.library()) {
       if (item.group) {
         names.add(item.group);
       }

@@ -20,7 +20,7 @@
   "browser_specific_settings": {
     "gecko": {
       "id": "save-from-the-browser@koksalmehmet",
-      "strict_min_version": "129.0",
+      "strict_min_version": "130.0",
       "data_collection_permissions": {
         "required": ["none"]
       }

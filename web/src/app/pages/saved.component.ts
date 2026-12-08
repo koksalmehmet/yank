@@ -386,7 +386,7 @@ export class SavedComponent implements OnInit {
       sectionName: item.group ?? UNGROUPED_NAME,
       entry: null,
     })),
-    ...this.records.items().map<SavedRow>((entry) => ({
+    ...this.records.library().map<SavedRow>((entry) => ({
       key: `saved:${entry.id}`,
       kind: entry.kind,
       name: entry.name,

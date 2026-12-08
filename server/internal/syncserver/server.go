@@ -389,7 +389,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, route route) {
 		}
 		w.Header().Add("Vary", "Origin")
 		policy, allowed := s.allowedOrigin(r)
-		if route.name != "create-account" && !allowed {
+		// An inbox post carries its own bearer token, never a browser grant, and the browser extension
+		// sends its own chrome-extension:// or moz-extension:// origin, which differs per install.
+		if route.name != "create-account" && route.name != "post-inbox" && !allowed {
 			fail(w, http.StatusForbidden, "forbidden")
 			return
 		}

@@ -152,7 +152,7 @@ export class SavedAiComponent {
   async suggestGroup(): Promise<void> {
     await this.run('group', async () => {
       const groups = new Set<string>();
-      for (const item of [...this.clips.savedItems(), ...this.saved.items()]) {
+      for (const item of [...this.clips.savedItems(), ...this.saved.library()]) {
         if (item.group) {
           groups.add(item.group);
         }

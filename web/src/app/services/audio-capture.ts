@@ -44,6 +44,8 @@ export class SegmentRecorder {
   private segmentStart = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private stopping = false;
+  /** True between a segment's `stop()` call and its `onstop`, while its last audio is still on the way. */
+  private segmentEnding = false;
   private stopped: (() => void) | null = null;
 
   constructor(
@@ -66,12 +68,16 @@ export class SegmentRecorder {
       this.timer = null;
     }
     const recorder = this.recorder;
-    if (recorder === null || recorder.state === 'inactive') {
+    if (recorder === null || (recorder.state === 'inactive' && !this.segmentEnding)) {
       return Promise.resolve();
     }
     return new Promise((resolve) => {
       this.stopped = resolve;
-      recorder.stop();
+      // A segment that has just ended on its timer still hands on its audio in `onstop`, which resolves this.
+      if (recorder.state !== 'inactive') {
+        this.segmentEnding = true;
+        recorder.stop();
+      }
     });
   }
 
@@ -87,6 +93,7 @@ export class SegmentRecorder {
       }
     };
     recorder.onstop = () => {
+      this.segmentEnding = false;
       if (this.chunks.length > 0) {
         this.onSegment(new Blob(this.chunks, { type: recorder.mimeType }), this.segmentStart);
       }
@@ -101,6 +108,7 @@ export class SegmentRecorder {
     if (this.segmentMs !== null) {
       this.timer = setTimeout(() => {
         if (recorder.state === 'recording') {
+          this.segmentEnding = true;
           recorder.stop();
         }
       }, this.segmentMs);

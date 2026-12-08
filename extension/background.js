@@ -32,7 +32,10 @@ function truncateUtf8(text, maxBytes) {
   while (end > 0 && encoder.encode(text.slice(0, end)).byteLength > maxBytes) {
     end = Math.floor(end * 0.9);
   }
-  return text.slice(0, end);
+  const cut = text.slice(0, end);
+  const last = cut.charCodeAt(cut.length - 1);
+  // A cut between the two halves of a surrogate pair would leave a lone half that strict decoders refuse.
+  return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut;
 }
 
 function isWebAddress(address) {
@@ -56,8 +59,11 @@ function failureMessage(status, code) {
   if (status === 409 && code === 'inbox-key-changed') {
     return 'Your account keys changed. Make a new send key in Devices.';
   }
-  if (status === 413) {
+  if (status === 413 && code === 'quota-exceeded') {
     return 'Your server is out of space.';
+  }
+  if (status === 413) {
+    return 'This page is too big to save.';
   }
   if (status === 429) {
     return 'Too fast. Try again in a moment.';
