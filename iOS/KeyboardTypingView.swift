@@ -63,6 +63,7 @@ final class KeyboardTypingView: UIView {
             layer.shadowRadius = 0
             layer.shadowOffset = CGSize(width: 0, height: 1)
             heightAnchor.constraint(equalToConstant: Metric.keyHeight).isActive = true
+            addAction(UIAction { _ in KeyboardKeyHaptics.shared.tick() }, for: .touchDown)
         }
 
         @available(*, unavailable)
@@ -98,6 +99,7 @@ final class KeyboardTypingView: UIView {
     private let destinationButton = UIButton(type: .system)
     private let stopButton = UIButton(type: .system)
     private let planeStack = UIStackView()
+    private let surface = KeyboardLetterSurface()
 
     init(controller: UIInputViewController, engine: KeyboardTypingEngine, actions: Actions) {
         self.controller = controller
@@ -117,7 +119,9 @@ final class KeyboardTypingView: UIView {
             root.topAnchor.constraint(equalTo: topAnchor),
             root.bottomAnchor.constraint(equalTo: bottomAnchor)
         ])
+        buildSurface()
         showDictation(.idle, destinationName: nil)
+        configureHaptics()
         reload()
     }
 
@@ -126,6 +130,11 @@ final class KeyboardTypingView: UIView {
 
     isolated deinit {
         stopDeleteRepeat()
+    }
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+        super.willMove(toWindow: newWindow)
+        if newWindow == nil { KeyboardKeyHaptics.shared.tearDown() } else { configureHaptics() }
     }
 
     // MARK: Strip
@@ -272,6 +281,73 @@ final class KeyboardTypingView: UIView {
             activeLayer = wanted
             buildPlane()
         }
+        configureHaptics()
+        reload()
+    }
+
+    // MARK: Haptics
+
+    /// Key taps tick only when the keyboard has Full Access, which the system requires, and the person has
+    /// not turned key haptics off in the app.
+    private func configureHaptics() {
+        let defaults = UserDefaults(suiteName: AppGroupContainer.identifier)
+        let wanted = defaults?.object(forKey: SettingsKeys.hapticsEnabled) as? Bool ?? true
+        KeyboardKeyHaptics.shared.isEnabled = controller.hasFullAccess && wanted
+        KeyboardKeyHaptics.shared.prepare()
+    }
+
+    // MARK: Letters, holds and swipes
+
+    private func buildSurface() {
+        surface.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(surface)
+        NSLayoutConstraint.activate([
+            surface.leadingAnchor.constraint(equalTo: planeStack.leadingAnchor),
+            surface.trailingAnchor.constraint(equalTo: planeStack.trailingAnchor),
+            surface.topAnchor.constraint(equalTo: planeStack.topAnchor),
+            surface.bottomAnchor.constraint(equalTo: planeStack.bottomAnchor)
+        ])
+        surface.slop = CGSize(width: Metric.keySpacing / 2, height: Metric.rowSpacing / 2)
+        surface.letters = { [weak self] in self?.letterFrames() ?? [] }
+        surface.tap = { [weak self] letter in
+            self?.engine.type(letter.title, now: Date().timeIntervalSince1970)
+            self?.reload()
+        }
+        surface.accents = { [weak self] letter in
+            guard let self else { return [] }
+            return KeyboardAccents.options(
+                for: letter.output, uppercase: self.engine.shift.isUppercase,
+                language: self.controller.textInputMode?.primaryLanguage
+            )
+        }
+        surface.chooseAccent = { [weak self] accent in
+            self?.engine.type(accent, now: Date().timeIntervalSince1970)
+            self?.reload()
+        }
+        surface.canSwipe = { [weak self] in self?.engine.allowsSwipe ?? false }
+        surface.swipe = { [weak self] points in self?.typeSwipe(points) }
+    }
+
+    private func letterFrames() -> [KeyboardLetterSurface.Letter] {
+        letterKeys.map {
+            KeyboardLetterSurface.Letter(
+                output: $0.output, title: $0.configuration?.title ?? $0.output,
+                frame: $0.convert($0.bounds, to: surface)
+            )
+        }
+    }
+
+    private func typeSwipe(_ points: [CGPoint]) {
+        let letters = letterFrames()
+        guard let sample = letters.first else { return }
+        let keys = letters.compactMap { letter in
+            letter.output.first.map {
+                KeyboardSwipeDecoder.Key(letter: $0, center: CGPoint(x: letter.frame.midX, y: letter.frame.midY))
+            }
+        }
+        let pitch = CGSize(width: sample.frame.width + Metric.keySpacing, height: sample.frame.height + Metric.rowSpacing)
+        let words = KeyboardSwipeDecoder(keys: keys, pitch: pitch).decode(path: points) { engine.completions(for: $0) }
+        engine.insertSwiped(words)
         reload()
     }
 
@@ -311,7 +387,11 @@ final class KeyboardTypingView: UIView {
             self.reload()
         }
         key.addAction(UIAction { [weak key] _ in key?.press?() }, for: .touchDown)
-        if activeLayer == .letters, character.isLetter { letterKeys.append(key) }
+        if activeLayer == .letters, character.isLetter {
+            letterKeys.append(key)
+            // The letter surface reads the touches on these keys; the keys only draw.
+            key.isUserInteractionEnabled = false
+        }
         return key
     }
 

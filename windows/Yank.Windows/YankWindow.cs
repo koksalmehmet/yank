@@ -166,6 +166,11 @@ internal sealed partial class YankWindow
             _ = ShowEmailKeysAsync(emailKeys);
         }
 
+        if (_host.BrowserKeyToShow is { } browserKey && !_dialogOpen)
+        {
+            _ = ShowBrowserKeyAsync(browserKey);
+        }
+
         var nextKey = SettingsStructureKey();
         if (string.Equals(nextKey, _lastStructureKey, StringComparison.Ordinal))
         {
@@ -424,6 +429,7 @@ internal sealed partial class YankWindow
         _host.LidClosedWorks ? "1" : "0",
         _host.TellPhoneWhenAwakeEnds ? "1" : "0",
         _host.EmailOn ? "1" : "0",
+        _host.BrowserOn ? "1" : "0",
         _host.EmailBusy ? "1" : "0",
         string.Join(',', _host.OtherTokens.Select(static token => token.Id)),
         _host.RetentionDays.ToString(CultureInfo.InvariantCulture),
@@ -1062,6 +1068,7 @@ internal sealed partial class YankWindow
             Row("Server", Widgets.Text(_host.Server, TypeScale.Input, secondary: true)),
             Row("Recovery key", RecoveryControls(newRecovery)),
             EmailRow(),
+            BrowserRow(),
         }));
         if (_host.OtherTokens.Count > 0)
         {
@@ -1633,6 +1640,67 @@ internal sealed partial class YankWindow
             }
         };
         return Row(title, toggle);
+    }
+
+    private UIElement BrowserRow()
+    {
+        const string title = "Save from the browser";
+        var toggle = new ToggleSwitch { IsOn = _host.BrowserOn, IsEnabled = !_host.EmailBusy, OnContent = "", OffContent = "", MinWidth = 0 };
+        AutomationProperties.SetName(toggle, title);
+        toggle.Toggled += async (_, _) =>
+        {
+            if (toggle.IsOn == _host.BrowserOn)
+            {
+                return;
+            }
+
+            if (toggle.IsOn)
+            {
+                _host.TurnOnBrowser();
+            }
+            else if (await ConfirmDestructiveAsync("Turn off saving from the browser?", "The browser extension stops working straight away.", "Turn off"))
+            {
+                _host.TurnOffBrowser();
+            }
+
+            if (!_host.EmailBusy)
+            {
+                RefreshSettingsContent(activate: false);
+            }
+        };
+        return Row(title, toggle);
+    }
+
+    /// <summary>Shows the key of the browser switch once. It is not stored anywhere on this PC.</summary>
+    private async Task ShowBrowserKeyAsync(string key)
+    {
+        if (_dialogOpen || _window.Content?.XamlRoot is not XamlRoot root)
+        {
+            return;
+        }
+
+        _dialogOpen = true;
+        try
+        {
+            var body = new StackPanel { Spacing = Space.Lg };
+            body.Children.Add(Widgets.Text("Shown once. Save this before closing.", TypeScale.Input, secondary: true));
+            body.Children.Add(CopyField("Browser extension key", key));
+            var dialog = new ContentDialog
+            {
+                Title = "Save from the browser",
+                Content = body,
+                PrimaryButtonText = "Done",
+                DefaultButton = ContentDialogButton.Primary,
+                RequestedTheme = Theme.Dark ? ElementTheme.Dark : ElementTheme.Light,
+                XamlRoot = root,
+            };
+            await dialog.ShowAsync();
+        }
+        finally
+        {
+            _dialogOpen = false;
+            _host.BrowserKeySeen();
+        }
     }
 
     /// <summary>Shows the keys of the email switch once. They are not stored anywhere on this PC.</summary>

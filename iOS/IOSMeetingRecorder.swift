@@ -54,7 +54,7 @@ final class IOSMeetingAudioSink: @unchecked Sendable {
     }
 
     private static let int16Scale: Float = 32_767
-    private static let minimumTailSamples = IOSSpeechEngine.sampleRate / 2
+    private static let minimumTailSamples = SpeechEngine.sampleRate / 2
 
     private let lock = NSLock()
     private let handle: FileHandle
@@ -66,7 +66,7 @@ final class IOSMeetingAudioSink: @unchecked Sendable {
 
     init(handle: FileHandle, chunkSeconds: Int, continuation: AsyncStream<Chunk>.Continuation) {
         self.handle = handle
-        chunkSamples = chunkSeconds * IOSSpeechEngine.sampleRate
+        chunkSamples = chunkSeconds * SpeechEngine.sampleRate
         self.continuation = continuation
     }
 
@@ -108,7 +108,7 @@ final class IOSMeetingAudioSink: @unchecked Sendable {
     }
 
     private func emit(_ samples: [Float]) {
-        let start = Int64(emitted) * 1_000 / Int64(IOSSpeechEngine.sampleRate)
+        let start = Int64(emitted) * 1_000 / Int64(SpeechEngine.sampleRate)
         emitted += samples.count
         continuation.yield(Chunk(startMs: start, samples: samples))
     }
@@ -147,7 +147,7 @@ final class IOSMeetingRecorder {
     @ObservationIgnored private let saved: IOSSavedStore
     @ObservationIgnored private let settings: IOSSettings
     @ObservationIgnored private let dictation: IOSDictationSession
-    @ObservationIgnored private let engine = IOSSpeechEngine()
+    @ObservationIgnored private let engine = SpeechEngine(store: IOSSpeechModels.store)
     @ObservationIgnored private let capture = IOSPCMCapture()
     @ObservationIgnored private let audio = AVAudioEngine()
     @ObservationIgnored private let activity = IOSMicrophoneActivityController()
@@ -173,11 +173,11 @@ final class IOSMeetingRecorder {
             message = "Allow the microphone in Settings to record."
             return false
         }
-        let models = IOSSpeechModels.installed()
+        let models = IOSSpeechModels.store.installed()
         let fields = settings.syncedFields
         guard let transcriber = fields.speechModel.flatMap({ id in models.first { $0.id == id && $0.transcribes } })
             ?? models.first(where: \.transcribes) else {
-            message = IOSSpeechError.noModel.message
+            message = SpeechError.noModel.message
             return false
         }
         let speakerModel = models.first(where: \.separatesSpeakers)?.id
@@ -196,7 +196,7 @@ final class IOSMeetingRecorder {
             try beginRecording(record, transcriber: transcriber.id, fields: fields)
         } catch {
             clipStoreLog.error("Could not start recording a meeting.")
-            message = (error as? IOSSpeechError)?.message ?? "Yank couldn’t start recording."
+            message = (error as? SpeechError)?.message ?? "Yank couldn’t start recording."
             await engine.unload()
             if let created {
                 IOSMeetingAudio.delete(created)
@@ -233,11 +233,11 @@ final class IOSMeetingRecorder {
         phase = .recording
         let engine = engine
         let language = IOSSpeechSettings.languageHint(fields.speechLanguage)
-        let vocabulary = (fields.vocabulary ?? []).map(\.term)
+        let vocabulary = fields.vocabulary ?? []
         consumer = Task { [weak self] in
             var segments: [SpokenSegment] = []
             for await chunk in stream {
-                do throws(IOSSpeechError) {
+                do throws(SpeechError) {
                     let heard = try await engine.transcribeChunk(
                         chunk.samples, startMs: chunk.startMs, model: transcriber, language: language,
                         vocabulary: vocabulary

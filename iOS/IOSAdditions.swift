@@ -40,6 +40,7 @@ struct IOSAdditionsModifier: ViewModifier {
     let history: ClipStore
     let saved: IOSSavedStore?
     let meeting: IOSMeetingRecorder?
+    let calls: IOSCallWatcher?
     let announce: (_ message: String, _ isError: Bool) -> Void
 
     func body(content: Content) -> some View {
@@ -70,6 +71,15 @@ struct IOSAdditionsModifier: ViewModifier {
             }
             .fullScreenCover(isPresented: Binding(get: { meeting?.phase ?? .idle != .idle }, set: { _ in })) {
                 if let meeting { IOSMeetingRecordingView(recorder: meeting) }
+            }
+            .alert("Record this call?", isPresented: Binding(
+                get: { calls?.offer == true && meeting?.phase == .idle },
+                set: { if !$0 { calls?.dismissOffer() } }
+            )) {
+                Button("Record") { addition = .meeting }
+                Button("Not now", role: .cancel) {}
+            } message: {
+                Text("Yank can write the call down as a meeting.")
             }
             .onChange(of: meeting?.finishedID) { _, finished in
                 guard finished != nil else { return }

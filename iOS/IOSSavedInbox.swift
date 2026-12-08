@@ -3,17 +3,19 @@
 
 import Foundation
 
-/// What the share sheet hands to the app for Saved: a web address to fetch, or a file to keep. The extension
+/// What the share sheet hands to the app for Saved: a web address to fetch, a file to keep, or text to keep as a note. The extension
 /// writes here and the app imports it the next time it opens, so the extension never touches the Saved records.
 struct IOSSavedInbox: Sendable {
     enum Error: Swift.Error, Equatable {
         case full
         case fileTooLarge
         case invalidAddress
+        case emptyNote
+        case noteTooLarge
     }
 
     struct Entry: Codable, Equatable, Sendable, Identifiable {
-        enum Kind: String, Codable, Sendable { case page, file }
+        enum Kind: String, Codable, Sendable { case page, file, note }
 
         let id: UUID
         let createdAt: Date
@@ -39,6 +41,24 @@ struct IOSSavedInbox: Sendable {
         guard address.count <= 2_048, URL(string: address)?.host != nil else { throw Error.invalidAddress }
         let entry = Entry(id: UUID(), createdAt: Date(), kind: .page, address: address, fileName: nil, mimeType: nil)
         try write(entry)
+        return entry
+    }
+
+    /// Queues text to become a note. The text waits in a file next to the entry.
+    func enqueue(note text: String) throws -> Entry {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw Error.emptyNote }
+        let data = Data(text.utf8)
+        guard data.count <= SyncBlobKind.text.maximumBytes else { throw Error.noteTooLarge }
+        let entry = Entry(id: UUID(), createdAt: Date(), kind: .note, address: nil, fileName: nil, mimeType: nil)
+        try checkRoom()
+        let payload = payloadURL(for: entry)
+        do {
+            try data.write(to: payload, options: .atomic)
+            try write(entry)
+        } catch {
+            try? FileManager.default.removeItem(at: payload)
+            throw error
+        }
         return entry
     }
 

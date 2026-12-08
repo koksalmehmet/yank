@@ -1,0 +1,404 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
+using System.Globalization;
+using Yank.Core;
+
+namespace Yank.Windows;
+
+/// <summary>What the panel's reader shows: a saved page, or the notes of a meeting.</summary>
+internal sealed record ReaderContent(string Id, string Title, string Meta, IReadOnlyList<string> Paragraphs, int StartIndex, string? Address, bool CanSummarise);
+
+/// <summary>The saved library as the panel uses it: notes, pages, meetings and files.</summary>
+internal sealed partial class Host
+{
+    private const int WordsPerMinute = 220;
+    private const int MaxPreviewCharacters = 4000;
+    private const string NewNoteTitle = "New note";
+
+    /// <summary>Files that start a program when opened. They are shown in File Explorer, never started from Yank.</summary>
+    private static readonly HashSet<string> CodeExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".exe", ".msi", ".bat", ".cmd", ".com", ".scr", ".ps1", ".psm1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".hta",
+        ".lnk", ".url", ".reg", ".cpl", ".jar", ".appx", ".msix", ".application", ".gadget", ".msc", ".pif",
+    };
+
+    private SavedLibrary? _savedItems;
+
+    /// <summary>A page or a meeting was asked to be read. The panel shows it in its reader.</summary>
+    public event Action<Entry>? ReadRequested;
+
+    private NoteWindow? _note;
+
+    public SavedLibrary SavedItems => _savedItems ??= new SavedLibrary(Database, DeviceNames.Normalize(null));
+
+    private IReadOnlyList<SavedRecord> SavedSnapshot() => Lock.IsLocked ? [] : SavedItems.All();
+
+    /// <summary>Removes what an earlier run left behind: the content of deleted items and the copies made to open files.</summary>
+    private void CleanSavedLeftovers()
+    {
+        try
+        {
+            SavedItems.PurgeDeleted();
+            if (Directory.Exists(Paths.OpenedDirectory))
+            {
+                Directory.Delete(Paths.OpenedDirectory, recursive: true);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log.Write("Saved", ex);
+        }
+    }
+
+    public void NewNote()
+    {
+        HidePanels();
+        (_note ??= new NoteWindow(this)).Show(null, "", NewNoteTitle);
+    }
+
+    /// <summary>Saves the text of a note, making the note when it has no id yet.</summary>
+    public SavedRecord? SaveNote(string? id, string text)
+    {
+        var plain = text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
+        var saved = id is null ? SavedItems.SaveNote(plain) : SavedItems.ChangeNote(id, plain);
+        if (saved is not null)
+        {
+            AfterLocalChange();
+        }
+
+        return saved;
+    }
+
+    public string GroupOf(Entry entry) => SavedItems.Find(entry.Payload)?.Group ?? "";
+
+    /// <summary>Opens a web address from a saved page, and nothing else.</summary>
+    public void OpenAddress(string address)
+    {
+        if (IsWebAddress(address))
+        {
+            Open(address);
+            HidePanels();
+        }
+    }
+
+    public void FlushNote() => _note?.Flush();
+
+    /// <summary>What the preview shows for a saved item: a note's text, a page's first lines, a meeting's summary.</summary>
+    private string SavedPreview(string id)
+    {
+        if (SavedItems.Find(id) is not { IsDeleted: false } record)
+        {
+            return "";
+        }
+
+        return record.Kind switch
+        {
+            SavedRecord.KindNote => record.NoteText,
+            SavedRecord.KindPage => record.HasText && SavedItems.Files.ReadText(id, SavedRecord.FileText) is { } text ? TextLimits.Cut(text, MaxPreviewCharacters) : "",
+            SavedRecord.KindMeeting => record.Summary,
+            _ => "",
+        };
+    }
+
+    /// <summary>The content for the reader when the entry is a page or a meeting, fetched from the account when it is not here yet.</summary>
+    public async Task<ReaderContent?> ReaderFor(Entry entry)
+    {
+        if (Lock.IsLocked || entry.Kind != EntryKind.Saved || SavedItems.Find(entry.Payload) is not { IsDeleted: false } record)
+        {
+            return null;
+        }
+
+        Lock.RecordActivity();
+        Database.NoteUse(entry.Id, NowSeconds());
+        try
+        {
+            switch (record.Kind)
+            {
+                case SavedRecord.KindPage:
+                {
+                    var text = record.HasText ? await ReadSavedTextAsync(record, SavedRecord.FileText).ConfigureAwait(true) : "";
+                    var paragraphs = ReaderText.Paragraphs(text);
+                    if (paragraphs.Count == 0)
+                    {
+                        paragraphs = [record.Address ?? record.DisplayName];
+                    }
+
+                    return new ReaderContent(record.Id, record.DisplayName, PageMeta(record, text), paragraphs, Math.Min(record.ReadIndex, paragraphs.Count - 1), record.Address, CanAskAgent);
+                }
+
+                case SavedRecord.KindMeeting:
+                    return new ReaderContent(record.Id, record.DisplayName, MeetingMeta(record), MeetingParagraphs(record), 0, null, CanAskAgent);
+                default:
+                    return null;
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Write("Reader", ex);
+            ShowHud(ex.Message, undo: false);
+            return null;
+        }
+    }
+
+    private static string PageMeta(SavedRecord record, string text)
+    {
+        var parts = new List<string>();
+        if (Uri.TryCreate(record.Address, UriKind.Absolute, out var uri) && uri.Host.Length > 0)
+        {
+            parts.Add(uri.Host.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ? uri.Host[4..] : uri.Host);
+        }
+
+        var words = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length;
+        if (words > 0)
+        {
+            parts.Add(Math.Max(1, (int)Math.Round(words / (double)WordsPerMinute)).ToString(CultureInfo.InvariantCulture) + " min read");
+        }
+
+        parts.Add("saved " + DateTimeOffset.FromUnixTimeMilliseconds(record.CreatedAt).LocalDateTime.ToString("d MMM", CultureInfo.CurrentCulture));
+        return string.Join(" · ", parts);
+    }
+
+    private static string MeetingMeta(SavedRecord record) =>
+        record.StartedAt is long started
+            ? DateTimeOffset.FromUnixTimeMilliseconds(started).LocalDateTime.ToString("ddd d MMM", CultureInfo.CurrentCulture)
+            : "";
+
+    private static IReadOnlyList<string> MeetingParagraphs(SavedRecord record)
+    {
+        var paragraphs = new List<string>();
+        if (record.Summary.Length > 0)
+        {
+            paragraphs.Add(record.Summary);
+        }
+
+        paragraphs.AddRange(record.Decisions.Select(static decision => "Decision: " + decision));
+        paragraphs.AddRange(record.Todos.Select(static todo => (todo.Done ? "Done: " : "To do: ") + todo.Text + (todo.Owner is { Length: > 0 } owner ? " (" + owner + ")" : "")));
+        return paragraphs;
+    }
+
+    private async Task<string> ReadSavedTextAsync(SavedRecord record, string name)
+    {
+        var file = await SavedContentAsync(record, name).ConfigureAwait(true);
+        return file is null ? "" : await File.ReadAllTextAsync(file.Path).ConfigureAwait(true);
+    }
+
+    /// <summary>The content of a saved item on this PC. It comes from the account when this PC does not have it yet.</summary>
+    private async Task<SavedFile?> SavedContentAsync(SavedRecord record, string name) =>
+        _engine is { } engine
+            ? await engine.EnsureSavedFileAsync(record.Id, name, CancellationToken.None).ConfigureAwait(true)
+            : SavedItems.Files.Find(record.Id, name);
+
+    public void SetReadIndex(string id, int index)
+    {
+        if (SavedItems.SetReadIndex(id, index) is not null)
+        {
+            ScheduleSync();
+        }
+    }
+
+    public void OpenSaved(string id, bool reveal)
+    {
+        if (SavedItems.Find(id) is not { IsDeleted: false } record)
+        {
+            return;
+        }
+
+        switch (record.Kind)
+        {
+            case SavedRecord.KindNote:
+                HidePanels();
+                (_note ??= new NoteWindow(this)).Show(record.Id, record.NoteText, record.DisplayName);
+                break;
+            case SavedRecord.KindPage when IsWebAddress(record.Address):
+                Open(record.Address!);
+                HidePanels();
+                break;
+            case SavedRecord.KindFile:
+                HidePanels();
+                _ = OpenSavedFileAsync(record, reveal);
+                break;
+        }
+    }
+
+    private static bool IsWebAddress(string? address) => address is not null && SavedText.IsWebAddress(address);
+
+    private async Task OpenSavedFileAsync(SavedRecord record, bool reveal)
+    {
+        try
+        {
+            var name = SafeFileName(record.FileName ?? record.DisplayName);
+            if (SavedItems.Files.Find(record.Id, SavedRecord.FileContent) is null)
+            {
+                ShowHud("Getting " + ShortTitle(name) + "…", undo: false);
+            }
+
+            var content = await SavedContentAsync(record, SavedRecord.FileContent).ConfigureAwait(true);
+            if (content is null)
+            {
+                ShowHud("This file is not on this PC yet.", undo: false);
+                return;
+            }
+
+            var folder = Path.Combine(Paths.OpenedDirectory, record.Id);
+            Directory.CreateDirectory(folder);
+            var copy = Path.Combine(folder, name);
+            if (!File.Exists(copy) || new FileInfo(copy).Length != content.Length)
+            {
+                File.Copy(content.Path, copy, overwrite: true);
+            }
+
+            if (reveal || CodeExtensions.Contains(Path.GetExtension(name)))
+            {
+                Reveal(copy);
+            }
+            else
+            {
+                Open(copy);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Write("Saved file", ex);
+            ShowHud(ex.Message, undo: false);
+        }
+    }
+
+    private static string SafeFileName(string name)
+    {
+        var clean = string.Concat(Path.GetFileName(name).Select(static c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c)).Trim().TrimEnd('.');
+        return clean.Length > 0 ? clean : "File";
+    }
+
+    /// <summary>Renames a saved item and sets its keyword and group. Returns what is wrong, or null when it was saved.</summary>
+    public string? EditSaved(Entry entry, string name, string keyword, string group)
+    {
+        if (SavedItems.Find(entry.Payload) is not { IsDeleted: false } record)
+        {
+            return "That item is gone.";
+        }
+
+        var title = name.Trim();
+        if (title.Length == 0)
+        {
+            return "Give it a name.";
+        }
+
+        var key = keyword.Trim().TrimStart(';');
+        if (key.Any(char.IsWhiteSpace))
+        {
+            return "A keyword has no spaces.";
+        }
+
+        if (key.Length > 0 && (Database.ListSnippets().Any(item => string.Equals(item.Keyword, key, StringComparison.OrdinalIgnoreCase))
+            || SavedItems.All().Any(item => item.Id != record.Id && string.Equals(item.Keyword, key, StringComparison.OrdinalIgnoreCase))))
+        {
+            return $"Another Saved item already uses ;{key}.";
+        }
+
+        if (!string.Equals(title, record.DisplayName, StringComparison.Ordinal))
+        {
+            SavedItems.Rename(record.Id, title);
+        }
+
+        SavedItems.SetKeyword(record.Id, key);
+        SavedItems.SetGroup(record.Id, group);
+        AfterLocalChange();
+        return null;
+    }
+
+    /// <summary>Turns a file clip into a Saved file, so it stays.</summary>
+    private void KeepFile(string id)
+    {
+        if (SavedItems.Keep(id) is not null)
+        {
+            ShowHud("Saved", undo: false);
+            AfterLocalChange();
+        }
+    }
+
+    /// <summary>Files dropped on the panel become file clips. They are exempt from "Keep clips for" until the person saves them.</summary>
+    public async Task DropFilesAsync(IReadOnlyList<string> paths)
+    {
+        try
+        {
+            var added = await Task.Run(() => paths.Select(path => SavedItems.SaveFile(path, FileTypes.MimeOf(path), SavedRecord.OriginShelf, kept: false)).ToArray());
+            ShowHud(added.Length == 1 ? "Added “" + ShortTitle(added[0].DisplayName) + "”" : "Added " + added.Length.ToString(CultureInfo.InvariantCulture) + " files", undo: false);
+            AfterLocalChange();
+        }
+        catch (Exception ex)
+        {
+            Log.Write("Drop", ex);
+            ShowHud(ex.Message, undo: false);
+        }
+    }
+
+    public void DeleteSaved(Entry entry)
+    {
+        if (SavedItems.Delete(entry.Payload) is not { } original)
+        {
+            return;
+        }
+
+        ArmUndo("Deleted “" + ShortTitle(entry.Title) + "”", UndoScope.Snippet, () =>
+        {
+            SavedItems.Restore(original);
+            AfterLocalChange();
+        });
+        AfterLocalChange();
+    }
+
+    /// <summary>The actions of a saved item's row.</summary>
+    private void AddSavedActions(List<RowAction> actions, Entry entry, Action rename)
+    {
+        if (SavedItems.Find(entry.Payload) is not { IsDeleted: false } record)
+        {
+            return;
+        }
+
+        switch (record.Kind)
+        {
+            case SavedRecord.KindNote:
+                actions.Add(new RowAction { Title = "Open", Accelerator = "Enter", Run = () => OpenSaved(record.Id, reveal: false) });
+                actions.Add(new RowAction { Title = "Copy", Run = () => CopyAndSay(record.NoteText) });
+                break;
+            case SavedRecord.KindPage:
+                actions.Add(new RowAction { Title = "Read", Accelerator = "Enter", Run = () => ReadRequested?.Invoke(entry) });
+                if (IsWebAddress(record.Address))
+                {
+                    actions.Add(new RowAction { Title = "Open in browser", Run = () => OpenSaved(record.Id, reveal: false) });
+                    actions.Add(new RowAction { Title = "Copy link", Run = () => CopyAndSay(record.Address!) });
+                }
+
+                break;
+            case SavedRecord.KindMeeting:
+                actions.Add(new RowAction { Title = "Read", Accelerator = "Enter", Run = () => ReadRequested?.Invoke(entry) });
+                break;
+            case SavedRecord.KindFile:
+                actions.Add(new RowAction { Title = "Open", Accelerator = "Enter", Run = () => OpenSaved(record.Id, reveal: false) });
+                if (record.IsFileClip)
+                {
+                    actions.Add(new RowAction { Title = "Save", Run = () => KeepFile(record.Id) });
+                }
+
+                actions.Add(new RowAction { Title = "Show in File Explorer", Accelerator = "Ctrl+Enter", Run = () => OpenSaved(record.Id, reveal: true) });
+                break;
+        }
+
+        if (CanAskAgent)
+        {
+            if (record.Kind is SavedRecord.KindNote or SavedRecord.KindPage or SavedRecord.KindMeeting)
+            {
+                actions.Add(new RowAction { Title = "Summarise", Run = () => SummariseSaved(record.Id) });
+            }
+
+            if (record.Kind != SavedRecord.KindMeeting)
+            {
+                actions.Add(new RowAction { Title = "Suggest a group", Run = () => SuggestGroup(record.Id) });
+            }
+        }
+
+        actions.Add(new RowAction { Title = "Rename…", Run = rename });
+        actions.Add(new RowAction { Title = "Delete", Accelerator = "Shift+Del", Danger = true, Run = () => DeleteSaved(entry) });
+    }
+}

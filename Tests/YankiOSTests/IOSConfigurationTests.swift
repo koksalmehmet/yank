@@ -24,13 +24,13 @@ struct IOSConfigurationTests {
         #expect(Set(try #require(plist["UISupportedInterfaceOrientations~ipad"] as? [String])) == expected)
     }
 
-    @Test("Keyboard does not request Full Access")
-    func keyboardDoesNotRequestOpenAccess() throws {
+    @Test("Keyboard requests Full Access")
+    func keyboardRequestsOpenAccess() throws {
         let plist = try propertyList(at: repositoryURL.appendingPathComponent("iOS/Keyboard-Info.plist"))
         let extensionDictionary = try #require(plist["NSExtension"] as? [String: Any])
         let attributes = try #require(extensionDictionary["NSExtensionAttributes"] as? [String: Any])
 
-        #expect(attributes["RequestsOpenAccess"] as? Bool == false)
+        #expect(attributes["RequestsOpenAccess"] as? Bool == true)
     }
 
     @Test("Privacy manifests declare target-accurate required-reason codes")

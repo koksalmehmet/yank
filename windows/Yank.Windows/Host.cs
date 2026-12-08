@@ -175,6 +175,7 @@ internal sealed partial class Host
         _hud.Expired += DropUndo;
         _notifier = new Notifier(this, _queue);
         RestoreLeftoverLid();
+        CleanSavedLeftovers();
         _panel = new PanelWindow(this);
         _menu = new MenuWindow(this);
         _yank = new YankWindow(this);
@@ -385,6 +386,10 @@ internal sealed partial class Host
         {
             Run("pastePlain");
         }
+        else if (id == HotkeySaveToLibrary)
+        {
+            Run("saveToLibrary");
+        }
     }
 
     public void OnTray(int message)
@@ -469,7 +474,8 @@ internal sealed partial class Host
         _debounce.Stop();
         Lock.Stop();
         EndAwake();
-        foreach (var id in new[] { HotkeyPanel, HotkeySettings, HotkeyPastePlain })
+        FlushNote();
+        foreach (var id in new[] { HotkeyPanel, HotkeySettings, HotkeyPastePlain, HotkeySaveToLibrary })
         {
             Native.UnregisterHotKey(_hook.Handle, id);
         }
@@ -522,6 +528,11 @@ internal sealed partial class Host
             return Database.FindSnippet(entry.Payload) is { Deleted: false } snippet ? snippet.Body : "";
         }
 
+        if (entry.Kind == EntryKind.Saved)
+        {
+            return SavedPreview(entry.Payload);
+        }
+
         if (entry.Kind != EntryKind.Clip || Database.FindClip(entry.Payload) is not { Deleted: false } clip)
         {
             return "";
@@ -545,7 +556,7 @@ internal sealed partial class Host
                 return;
             }
 
-            if (Lock.IsLocked && entry.Kind is EntryKind.Clip or EntryKind.Snippet)
+            if (Lock.IsLocked && entry.Kind is EntryKind.Clip or EntryKind.Snippet or EntryKind.Saved)
             {
                 _ = Lock.UnlockAsync(ActiveUnlockWindowHandle(), "Unlock Yank to view your clips");
                 return;
@@ -580,6 +591,9 @@ internal sealed partial class Host
                         PasteSaved(snippet, entry.Argument);
                     }
 
+                    return;
+                case EntryKind.Saved:
+                    OpenSaved(entry.Payload, reveal);
                     return;
                 case EntryKind.Calculation:
                     PasteText(entry.Payload);
@@ -648,7 +662,7 @@ internal sealed partial class Host
             actions.Add(new RowAction { Title = "Paste", Accelerator = "Enter", Run = () => Activate(entry, false, false) });
             actions.Add(new RowAction { Title = "Paste as plain text", Accelerator = "Shift+Enter", Run = () => Activate(entry, false, true) });
         }
-        else
+        else if (entry.Kind != EntryKind.Saved)
         {
             actions.Add(new RowAction { Title = "Open", Accelerator = "Enter", Run = () => Activate(entry, false, false) });
         }
@@ -697,6 +711,11 @@ internal sealed partial class Host
             actions.Add(new RowAction { Title = "Delete", Accelerator = "Shift+Del", Danger = true, Run = () => DeleteEntry(entry) });
         }
 
+        if (entry.Kind == EntryKind.Saved)
+        {
+            AddSavedActions(actions, entry, save);
+        }
+
         return actions;
     }
 
@@ -737,6 +756,12 @@ internal sealed partial class Host
                 break;
             case "pickColour":
                 PickColour();
+                break;
+            case "newNote":
+                NewNote();
+                break;
+            case "saveToLibrary":
+                SaveToLibrary();
                 break;
             case "translate":
                 TranslateText(query.Trim());
@@ -786,6 +811,11 @@ internal sealed partial class Host
             _pendingDeletedClips.Add(snapshot);
             _lastDeletedTitle = ShortTitle(entry.Title);
             ArmPendingDeletionUndo();
+        }
+        else if (entry.Kind == EntryKind.Saved)
+        {
+            DeleteSaved(entry);
+            return;
         }
         else if (entry.Kind == EntryKind.Snippet)
         {
@@ -1101,7 +1131,8 @@ internal sealed partial class Host
             return;
         }
 
-        var pruned = Database.PruneOlderThan(NowMillis() - RetentionDays * 86_400_000L, ActiveScope);
+        var cutoff = NowMillis() - RetentionDays * 86_400_000L;
+        var pruned = Database.PruneOlderThan(cutoff, ActiveScope) + SavedItems.DeleteExpiredFileClips(cutoff);
         if (pruned > 0)
         {
             ScheduleSync();
@@ -3047,6 +3078,11 @@ internal sealed partial class Host
         {
             Log.Write("Hotkey", new InvalidOperationException(HotkeyGesture.PastePlainDefault.Text + " is already in use."));
         }
+
+        if (!TryRegister(HotkeySaveToLibrary, HotkeyGesture.SaveDefault))
+        {
+            Log.Write("Hotkey", new InvalidOperationException(HotkeyGesture.SaveDefault.Text + " is already in use."));
+        }
     }
 
     private bool TryRegister(int id, HotkeyGesture gesture)
@@ -3206,6 +3242,7 @@ internal sealed partial class Host
         {
             Clips = Lock.IsLocked ? [] : Database.ListLiveClips(),
             Snippets = Lock.IsLocked ? [] : Database.ListSnippets(),
+            Items = SavedSnapshot(),
             Apps = _apps,
             Files = _files,
             Usage = usage,
@@ -3247,7 +3284,7 @@ internal sealed partial class Host
         return false;
     }
 
-    private bool IsOurs(nint hwnd) => hwnd == Chrome.Handle(_anchor) || hwnd == Chrome.Handle(_panel.Window) || hwnd == Chrome.Handle(_menu.Window) || hwnd == Chrome.Handle(_yank.Window) || hwnd == Chrome.Handle(_picker.Window) || hwnd == Chrome.Handle(_agentCard.Window);
+    private bool IsOurs(nint hwnd) => hwnd == Chrome.Handle(_anchor) || hwnd == Chrome.Handle(_panel.Window) || hwnd == Chrome.Handle(_menu.Window) || hwnd == Chrome.Handle(_yank.Window) || hwnd == Chrome.Handle(_picker.Window) || hwnd == Chrome.Handle(_agentCard.Window) || (_note is not null && hwnd == Chrome.Handle(_note.Window));
 
     private void Suppress() => _suppressUntil = Environment.TickCount64 + Metrics.ClipboardSuppressMilliseconds;
 
