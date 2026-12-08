@@ -35,10 +35,20 @@ final class KeepAwakeForAgents {
             say("Keep awake for agents is off")
             return
         }
-        let watcher = AgentKeepAwake(onEvent: { [weak self] event in self?.handle(event) })
+        begin(.agents, announcing: "Keeping this Mac awake while an agent runs")
+    }
+
+    /// Keeps the Mac awake until the command with this process number ends, in place of any run in progress.
+    func keepAwake(untilEnds pid: pid_t, named name: String) {
+        if isOn { stop() }
+        begin(.command(pid: pid), announcing: "Keeping this Mac awake until \(name) ends")
+    }
+
+    private func begin(_ target: AgentKeepAwake.Target, announcing message: String) {
+        let watcher = AgentKeepAwake(target: target, onEvent: { [weak self] event in self?.handle(event) })
         self.watcher = watcher
         watcher.start()
-        say("Keeping this Mac awake while an agent runs")
+        say(message)
         if settings.awakeLidClosed {
             Task { [weak self] in
                 guard let self, await lid.begin() else {
@@ -71,7 +81,7 @@ final class KeepAwakeForAgents {
         case .noAgent:
             lid.end()
             watcher = nil
-            say("No agent started, so nothing is kept awake")
+            say("Nothing to wait for, so nothing is kept awake")
         }
     }
 

@@ -4,8 +4,9 @@
 import Foundation
 import IOKit.pwr_mgt
 
-/// Keeps the Mac awake while a coding agent runs, and says when the run ends or goes quiet. Watching starts
-/// when the person asks; the Mac is held awake from the first agent that shows up until the last one is gone.
+/// Keeps the Mac awake while a coding agent runs, or while one command the person picked runs, and says when
+/// the run ends or goes quiet. Watching starts when the person asks; the Mac is held awake from the first
+/// program that shows up until the last one is gone.
 @MainActor
 final class AgentKeepAwake {
     struct Agent {
@@ -22,8 +23,14 @@ final class AgentKeepAwake {
     enum Event {
         case finished(Session, endedAt: Date)
         case stalled(Session)
-        /// No agent started in time, so nothing was held awake.
+        /// Nothing to watch started in time, so nothing was held awake.
         case noAgent
+    }
+
+    /// What to watch: the coding agents, or one running command.
+    enum Target {
+        case agents
+        case command(pid: pid_t)
     }
 
     static let agents = [
@@ -40,6 +47,7 @@ final class AgentKeepAwake {
     private static let stallWindow: TimeInterval = 600
     private static let nanosecondsPerSecond = 1_000_000_000.0
 
+    private let target: Target
     private let onEvent: @MainActor (Event) -> Void
     private var task: Task<Void, Never>?
     private var assertion: IOPMAssertionID?
@@ -49,7 +57,8 @@ final class AgentKeepAwake {
     private var windowPIDs: Set<pid_t> = []
     private var reportedStall = false
 
-    init(onEvent: @escaping @MainActor (Event) -> Void) {
+    init(target: Target = .agents, onEvent: @escaping @MainActor (Event) -> Void) {
+        self.target = target
         self.onEvent = onEvent
     }
 
@@ -83,15 +92,19 @@ final class AgentKeepAwake {
     }
 
     /// Returns `false` when watching is over.
+    /// A picked command is already running, so a missing one has ended; agents are given time to start.
+    private var isCommand: Bool {
+        if case .command = target { return true }
+        return false
+    }
+
     private func poll(_ running: [ProcessList.Entry], watchingSince begun: Date) -> Bool {
-        let found = running.compactMap { entry -> (ProcessList.Entry, Agent)? in
-            Self.agents.first { ProcessList.isProgram(entry, named: $0.program) }.map { (entry, $0) }
-        }
+        let found = watched(in: running)
         let now = Date()
         guard !found.isEmpty else {
             if let session {
                 finish(session, endedAt: now)
-            } else if now.timeIntervalSince(begun) >= Self.startGrace {
+            } else if isCommand || now.timeIntervalSince(begun) >= Self.startGrace {
                 stop()
                 onEvent(.noAgent)
             } else {
@@ -99,7 +112,7 @@ final class AgentKeepAwake {
             }
             return false
         }
-        let titles = Array(Set(found.map(\.1.title))).sorted()
+        let titles = Array(Set(found.map(\.title))).sorted()
         if session == nil {
             guard holdAwake() else {
                 stop()
@@ -107,12 +120,24 @@ final class AgentKeepAwake {
                 return false
             }
             session = Session(agents: titles, startedAt: now)
-            resetWindow(found.map(\.0), at: now)
+            resetWindow(found.map(\.entry), at: now)
         } else {
             session = Session(agents: titles, startedAt: session?.startedAt ?? now)
-            watchForQuiet(found.map(\.0), at: now)
+            if case .agents = target { watchForQuiet(found.map(\.entry), at: now) }
         }
         return true
+    }
+
+    /// The running programs being watched, each with the name to show for it.
+    private func watched(in running: [ProcessList.Entry]) -> [(entry: ProcessList.Entry, title: String)] {
+        switch target {
+        case .agents:
+            return running.compactMap { entry in
+                Self.agents.first { ProcessList.isProgram(entry, named: $0.program) }.map { (entry, $0.title) }
+            }
+        case let .command(pid):
+            return running.filter { $0.pid == pid }.map { ($0, $0.name) }
+        }
     }
 
     private func watchForQuiet(_ entries: [ProcessList.Entry], at now: Date) {
@@ -151,10 +176,10 @@ final class AgentKeepAwake {
         var created = IOPMAssertionID()
         let status = IOPMAssertionCreateWithName(
             kIOPMAssertionTypePreventUserIdleSystemSleep as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn),
-            "Yank: Keep awake while an agent runs" as CFString, &created
+            "Yank: Keep awake while work runs" as CFString, &created
         )
         guard status == kIOReturnSuccess else {
-            Log.app.warning("Could not keep the Mac awake for an agent.")
+            Log.app.warning("Could not keep the Mac awake for a run.")
             return false
         }
         assertion = created

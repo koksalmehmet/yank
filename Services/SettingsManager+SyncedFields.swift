@@ -11,7 +11,7 @@ extension SettingsManager {
     var autoClearSeconds: Int { syncedFields.autoClearSeconds ?? 0 }
 
     /// Copy links without tracking parameters.
-    var cleanLinks: Bool { syncedFields.cleanLinks ?? false }
+    var cleanLinks: Bool { syncedFields.cleanLinks ?? true }
 
     var speechVocabulary: [SpeechVocabularyEntry] { syncedFields.vocabulary ?? [] }
 

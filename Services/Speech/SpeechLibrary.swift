@@ -74,7 +74,7 @@ final class SpeechLibrary {
         case let .only(list): codes = list
         case .multilingual, nil: codes = Self.commonLanguages
         }
-        return codes.map { ($0, Locale.current.localizedString(forLanguageCode: $0) ?? $0) }
+        return codes.map { (code: $0, name: Locale.current.localizedString(forLanguageCode: $0) ?? $0) }
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 

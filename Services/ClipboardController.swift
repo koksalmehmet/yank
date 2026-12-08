@@ -36,6 +36,7 @@ final class ClipboardController {
     private var launcherWindowController: LauncherWindowController?
     private var caretLauncherWatcher: CaretLauncherWatcher?
     private var historyMemory: HistoryMemory?
+    private var savedRelated: SavedRelated?
     private(set) var savedStore: SavedStore?
     private(set) var noticeStore: NoticeStore?
     private var fileClips: FileClips?
@@ -203,7 +204,8 @@ final class ClipboardController {
         )
         let commands = FeatureCommands(store: store, axPermission: dependencies.axPermission, keepAwakeForAgents: agentAwake,
             handOff: HandOffToAgent(directory: store.blobStore.storageDirectory.appendingPathComponent("HandOff", isDirectory: true)),
-            save: savedLibrary.map(SaveCommand.init), dictation: dictation, speech: readAloud)
+            save: savedLibrary.map(SaveCommand.init), dictation: dictation, speech: readAloud,
+            showLauncher: { [weak self] in self?.launcherWindowController?.showWindow(nil) })
         featureCommands = commands
         let keys = CommandKeys { [weak commands] name in commands?.run(key: name) }
         keys.register()
@@ -236,6 +238,8 @@ final class ClipboardController {
             let recorder = MeetingRecorder(settings: dependencies.settings, speech: speech, library: savedLibrary,
                                            audioRoot: Self.meetingAudioDirectory)
             meetingPanel = MeetingPanelPresenter(recorder: recorder, saved: panel)
+            savedRelated = SavedRelated(store: store, library: savedLibrary, memory: historyMemory,
+                                        settings: dependencies.settings, open: { [weak panel] in panel?.open($0) })
             launcher.openSavedItem = { [weak panel] record in panel?.open(record) }
             launcher.savedLibrary = savedLibrary
         }
