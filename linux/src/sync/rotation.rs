@@ -70,12 +70,16 @@ impl SyncSession {
     }
 
     /// Makes a new recovery key for an account that has one, so the old one stops working. The account key stays.
+    /// A recovery key that the person has not confirmed saving yet stops it.
     /// Any newer account key is collected first, and the key is refused as stale by the server if another device
     /// changes the account key in between, in which case it is collected and tried once more.
     pub async fn replace_recovery(&mut self) -> Result<[u8; SEED_SIZE], SyncError> {
         let secret = secret_store::load_or_create_wrap_secret(self.client.base_url()).await?;
         let wrap_keys = device_wrap_keys(&secret)?;
         let list = self.collect_current_list(&wrap_keys).await?;
+        if self.holds_unsaved_recovery(&list).await? {
+            return Err(SyncError::KeyChain(RECOVERY_NOT_SAVED));
+        }
         match self.put_new_recovery(Some(list.epoch)).await {
             Err(SyncError::Api(SyncApiError::Status { status: 409, code, .. })) if code == EPOCH_MISMATCH_CODE => {
                 let list = self.collect_current_list(&wrap_keys).await?;
