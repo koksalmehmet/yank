@@ -89,7 +89,6 @@ import com.thepatientzero.yank.data.ClipTimeGroup
 import com.thepatientzero.yank.data.PendingDeleteController
 import com.thepatientzero.yank.data.QuicklinkEntity
 import com.thepatientzero.yank.data.SavedContent
-import com.thepatientzero.yank.data.SavedFileStore
 import com.thepatientzero.yank.data.SavedItemEntity
 import com.thepatientzero.yank.data.SavedRecord
 import com.thepatientzero.yank.data.SavedRowWords
@@ -181,10 +180,6 @@ private fun libraryIcon(item: SavedItemEntity) = when (item.kind) {
     SavedRecord.KIND_FILE -> Icons.AutoMirrored.Outlined.InsertDriveFile
     else -> Icons.Outlined.Description
 }
-
-/** What the library row shows at its right edge: the words every client uses for a Saved item, such as "note" or "saved 7 Nov". */
-private fun libraryTrailing(context: Context, item: SavedItemEntity, files: SavedFileStore): String =
-    item.record()?.let { SavedRowWords.detail(context, it, files) }.orEmpty()
 
 private fun libraryMatches(item: SavedItemEntity, needle: String): Boolean =
     item.name.lowercase().contains(needle) ||
@@ -729,7 +724,8 @@ fun ClipsScreen(
                                         leading = { ClipGlyph(libraryIcon(row.item)) },
                                         title = row.title,
                                         titleMono = false,
-                                        trailing = remember(row.item) { libraryTrailing(context, row.item, repository.saved.files) },
+                                        // The words are not cached: "Not downloaded" depends on a file that can arrive without the record changing.
+                                        trailing = remember(row.item) { row.item.record() }?.let { SavedRowWords.detail(context, it, repository.saved.files) }.orEmpty(),
                                         trailingMono = false,
                                         showDivider = showDivider,
                                         onClick = { onOpenSaved(row.item.id) },

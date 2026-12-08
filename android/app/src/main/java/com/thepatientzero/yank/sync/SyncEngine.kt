@@ -1252,6 +1252,7 @@ class SyncEngine(
             vault.updateLastSyncedAt(syncedAt)
             val listing = loadDeviceEntries(config)
             serverEndedAccount = false
+            vault.clearRetired()
             val notices = ArrayList<String>(2)
             if (reportedUnopenable) notices.add(InboxNeedsAnotherDeviceException.MESSAGE)
             if (serverOutOfSpace) notices.add(OUT_OF_SPACE_MESSAGE)
@@ -2582,12 +2583,14 @@ class SyncEngine(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: SyncHttpException) {
-                if (!writeSent) {
+                val tooLarge = error.statusCode == TOO_LARGE_STATUS && error.errorCode == TOO_LARGE_CODE
+                if (!writeSent || tooLarge) {
                     cleanupUploadedInboxFiles(config, uploadedFileIds)
                 }
                 if (isFatalSyncHttpError(error)) throw error
                 Log.w(TAG, "Inbox clip ${prepared.idHex} failed: ${error.message}", error)
-                return InboxImportOutcome.SKIPPED
+                // A full account (quota-exceeded) clears when space is freed, so only an item the server calls too large is given up.
+                return if (tooLarge) InboxImportOutcome.NEVER_IMPORTABLE else InboxImportOutcome.SKIPPED
             } catch (error: Exception) {
                 if (!writeSent) {
                     cleanupUploadedInboxFiles(config, uploadedFileIds)
@@ -4139,6 +4142,10 @@ class SyncEngine(
         private const val SERVER_KIND_APP = "app"
         private const val PLATFORM_WEB = "web"
         private const val SETTINGS_PUSH_ATTEMPTS = 3
+
+        /** The server's answer to a write that is bigger than it takes. Nothing is stored. */
+        const val TOO_LARGE_STATUS = 413
+        const val TOO_LARGE_CODE = "too-large"
 
         /** The server's answer to a write when the account is full. */
         const val QUOTA_EXCEEDED_CODE = "quota-exceeded"
