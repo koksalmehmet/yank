@@ -134,12 +134,14 @@ targets:
       - Shared/HeldClipsNotice.swift
       - Shared/AppNotifications.swift
       - Shared/ClipShareCore.swift
+      - Shared/SpeechAudio.swift
+      - Shared/SpeechEngine.swift
+      - Shared/SpeechModels.swift
       - Sources/YankCore
       - Sources/YankCloudKitSync
       - Sources/YankSync
       - Sources/YankServerSync
       - Services/ClipSourceFile.swift
-      - Services/Log.swift
       - Services/DebugSyncSettings.swift
       - iOS/AppGroupContainer.swift
       - iOS/AppGroupContext.swift
@@ -182,9 +184,42 @@ targets:
       - iOS/IOSLauncherLibraryEditor.swift
       - iOS/IOSServerPush.swift
       - iOS/PushKeychain.swift
+      - iOS/IOSAdditions.swift
+      - iOS/IOSCallWatcher.swift
+      - iOS/IOSDailyDigest.swift
+      - iOS/IOSDictationCleanup.swift
+      - iOS/IOSDictationReadyView.swift
+      - iOS/IOSDictationSession.swift
+      - iOS/IOSDigestSettings.swift
+      - iOS/IOSLibraryAI.swift
+      - iOS/IOSMeetingCalendar.swift
+      - iOS/IOSMeetingRecorder.swift
+      - iOS/IOSMeetingViews.swift
+      - iOS/IOSMicrophoneActivity.swift
+      - iOS/IOSMicrophoneActivityController.swift
+      - iOS/IOSNoticeStore.swift
+      - iOS/IOSPCMCapture.swift
+      - iOS/IOSPageSaver.swift
+      - iOS/IOSQRCodeReader.swift
+      - iOS/IOSReadAloud.swift
+      - iOS/IOSReadableText.swift
+      - iOS/IOSSavedEntry.swift
+      - iOS/IOSSavedFilePreview.swift
+      - iOS/IOSSavedInbox.swift
+      - iOS/IOSSavedNoteEditor.swift
+      - iOS/IOSSavedReader.swift
+      - iOS/IOSSavedStore.swift
+      - iOS/IOSSpeechModels.swift
+      - iOS/IOSSpeechSettingsPage.swift
+      - iOS/IOSTypeOnComputer.swift
+      - iOS/KeyboardDictationBridge.swift
+      - iOS/KeyboardDictationClient.swift
+      - iOS/Widgets/YankMicrophoneLiveActivity.swift
       - path: Privacy/YankiOS/PrivacyInfo.xcprivacy
       - path: iOS/Assets.xcassets
+      - path: docs/speech-models.json
     dependencies:
+      - package: TranscribeCpp
       - sdk: AppIntents.framework
       - target: YankKeyboard
         embed: true
@@ -251,6 +286,7 @@ targets:
       - Sources/YankCore/LauncherSearchText.swift
       - Sources/YankCore/LauncherSnippet.swift
       - Sources/YankCore/LauncherSnippetTemplate.swift
+      - Sources/YankCore/SettingsKeys.swift
       - Sources/YankCore/ShareCaptureInbox.swift
       - Sources/YankCore/SyncBlobPolicy.swift
       - Shared/DesignScale.swift
@@ -261,7 +297,15 @@ targets:
       - Shared/Theme.swift
       - iOS/YankIOSDesignSystem.swift
       - iOS/AppGroupContainer.swift
+      - iOS/KeyboardAccents.swift
+      - iOS/KeyboardDictationBridge.swift
+      - iOS/KeyboardDictationClient.swift
+      - iOS/KeyboardKeyHaptics.swift
+      - iOS/KeyboardLetterSurface.swift
       - iOS/KeyboardStatusView.swift
+      - iOS/KeyboardSwipeDecoder.swift
+      - iOS/KeyboardTypingLogic.swift
+      - iOS/KeyboardTypingView.swift
       - iOS/KeyboardViewController.swift
       - iOS/IOSLauncherLibraryReader.swift
       - path: Privacy/Extensions/PrivacyInfo.xcprivacy
@@ -298,6 +342,7 @@ targets:
       - Shared/Theme.swift
       - iOS/YankIOSDesignSystem.swift
       - iOS/AppGroupContainer.swift
+      - iOS/IOSSavedInbox.swift
       - iOS/ShareConfirmationView.swift
       - iOS/ShareViewController.swift
       - path: Privacy/Extensions/PrivacyInfo.xcprivacy
@@ -312,14 +357,16 @@ targets:
         CODE_SIGN_ENTITLEMENTS: iOS/Yank-iOS-Extension.entitlements
         TARGETED_DEVICE_FAMILY: "1,2"
 
-  # The Control Center controls; they open Yank and read nothing from the App Group.
+  # The Control Center controls and the microphone Live Activity; they read nothing from the App Group.
   YankWidgets:
     type: app-extension
     platform: iOS
     deploymentTarget: "17.0"
     sources:
+      - iOS/IOSMicrophoneActivity.swift
       - iOS/Widgets/YankControlIntents.swift
       - iOS/Widgets/YankControls.swift
+      - iOS/Widgets/YankMicrophoneLiveActivity.swift
       - iOS/Widgets/YankWidgetBundle.swift
       - path: Privacy/Extensions/PrivacyInfo.xcprivacy
     dependencies:
