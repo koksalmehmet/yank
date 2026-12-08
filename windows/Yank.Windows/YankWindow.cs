@@ -810,7 +810,7 @@ internal sealed partial class YankWindow
                     _ = _host.SetAppLockEnabledAsync(value, Chrome.Handle(_window));
                 }
             }),
-            ToggleRow("Morning digest", _host.DigestEnabled, _host.SetDigestEnabled),
+            ToggleRow("Daily digest", _host.DigestEnabled, _host.SetDigestEnabled),
         };
         if (_host.DigestEnabled)
         {

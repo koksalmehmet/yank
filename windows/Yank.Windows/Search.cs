@@ -240,18 +240,26 @@ internal static class PanelSearch
         Payload = query,
     };
 
-    /// <summary>The digest as rows: each agent run that ended overnight, and the open to-dos of each meeting.</summary>
+    /// <summary>The digest as rows, worded as on the Mac: each agent run that ended in the last day with its time, then the meetings with open to-dos with their day.</summary>
     private static List<Entry> DigestEntries(DigestCard digest)
     {
-        var rows = digest.Overnight.Select((line, index) => DigestRow("overnight:" + index.ToString(CultureInfo.InvariantCulture), line, "Finished overnight")).ToList();
-        foreach (var meeting in digest.Todos.GroupBy(static todo => todo.MeetingName))
+        var rows = digest.Runs.Select((run, index) => DigestRow("overnight:" + index.ToString(CultureInfo.InvariantCulture), run.Title, DigestTime(run.At))).ToList();
+        foreach (var meeting in digest.Meetings)
         {
-            var count = meeting.Count();
-            rows.Add(DigestRow("todos:" + meeting.Key, count.ToString(CultureInfo.InvariantCulture) + (count == 1 ? " open to-do" : " open to-dos"), meeting.Key));
+            var count = meeting.Todos.Count;
+            var noun = count == 1 ? "open to-do" : "open to-dos";
+            var name = meeting.Name.Length > 0 ? meeting.Name : "a meeting";
+            rows.Add(DigestRow("todos:" + meeting.Name + ":" + meeting.When.ToString(CultureInfo.InvariantCulture), count.ToString(CultureInfo.InvariantCulture) + " " + noun + " for you from " + name, DigestDay(meeting.When)));
         }
 
         return rows;
     }
+
+    internal static string DigestTime(long milliseconds) =>
+        DateTimeOffset.FromUnixTimeMilliseconds(milliseconds).LocalDateTime.ToString("t", CultureInfo.CurrentCulture);
+
+    private static string DigestDay(long milliseconds) =>
+        DateTimeOffset.FromUnixTimeMilliseconds(milliseconds).LocalDateTime.ToString("ddd", CultureInfo.CurrentCulture);
 
     private static Entry DigestRow(string id, string title, string detail) => new()
     {

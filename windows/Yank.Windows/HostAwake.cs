@@ -188,7 +188,7 @@ internal sealed partial class Host
     private void AnnounceWatch(AwakeWatch watch, string state)
     {
         var finished = state == AwakeFinished;
-        var title = watch.Label + (finished ? " finished" : " looks stuck");
+        var title = watch.Label + (finished ? " finished" : " stopped answering");
         var ranFor = DateTime.UtcNow - watch.StartedAt;
         var body = finished
             ? "Ran for " + FormatDuration(ranFor) + ". Your computer can sleep now."
