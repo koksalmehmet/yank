@@ -60,7 +60,7 @@ pub struct SpeechModel {
     pub file: ModelFile,
 }
 
-pub const MODELS: [SpeechModel; 4] = [
+pub static MODELS: [SpeechModel; 4] = [
     SpeechModel {
         id: "parakeet-tdt-0.6b-v3",
         title: "Accurate",
@@ -116,7 +116,7 @@ pub const MODELS: [SpeechModel; 4] = [
 ];
 
 /// The model a computer uses until the person chooses one.
-pub const DEFAULT_MODEL: &SpeechModel = &MODELS[0];
+pub static DEFAULT_MODEL: &SpeechModel = &MODELS[0];
 
 /// Tells who spoke when in a meeting. Meetings use it when it is on this computer.
 pub const DIARIZER: ModelFile = ModelFile {
