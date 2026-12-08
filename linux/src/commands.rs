@@ -22,6 +22,8 @@ pub enum CommandId {
     ReadAloud,
     /// Records a meeting, or ends the one being recorded.
     RecordMeeting,
+    /// Opens today's digest card.
+    Digest,
     CleanLink,
     PasteSeveral,
     CaptureArea,
@@ -54,7 +56,7 @@ impl CommandId {
 
     /// Commands that show a window of their own over the panel, which stays open until they are done.
     pub fn keeps_panel_open(self) -> bool {
-        matches!(self, Self::PasteSeveral | Self::Ask | Self::HandOffToAgent | Self::NewNote | Self::RecordMeeting)
+        matches!(self, Self::PasteSeveral | Self::Ask | Self::HandOffToAgent | Self::NewNote | Self::RecordMeeting | Self::Digest)
     }
 
     /// Commands that act on the window behind Yank's own, so they belong in the panel only.
@@ -161,6 +163,12 @@ pub const COMMAND_CATALOGUE: &[CommandSpec] = &[
         title: "Record a meeting",
         icon_name: "media-record-symbolic",
         keywords: &["meeting", "record", "call", "transcript", "notes", "minutes"],
+    },
+    CommandSpec {
+        id: CommandId::Digest,
+        title: "Today's digest",
+        icon_name: "x-office-calendar-symbolic",
+        keywords: &["digest", "today", "morning", "summary", "to-do", "agent"],
     },
     CommandSpec {
         id: CommandId::PasteSeveral,

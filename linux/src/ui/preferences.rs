@@ -212,6 +212,7 @@ fn build_general_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
     startup_group.add(&tray_row);
     page.add(&startup_group);
     page.add(&build_keep_awake_group(ctx));
+    page.add(&crate::ui::digest::digest_group(ctx, dialog));
     page.add(&build_agent_group(ctx, dialog));
 
     page

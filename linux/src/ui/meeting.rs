@@ -18,7 +18,7 @@ const NO_TRANSCRIPT: &str = "No words were picked up.";
 const NOTES_WORKING: &str = "Writing the notes";
 const NOTES_DONE: &str = "Notes written";
 
-fn label(text: &str, css: &str) -> gtk4::Label {
+pub(super) fn label(text: &str, css: &str) -> gtk4::Label {
     let label = gtk4::Label::new(Some(text));
     label.add_css_class(css);
     label.set_xalign(0.0);

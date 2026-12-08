@@ -10,7 +10,7 @@ use crate::launcher_engine::{
 use crate::storage::{ClipItem, ClipKind, now_millis};
 use crate::sync::saved::{FileOrigin, KIND_FILE, KIND_MEETING, KIND_NOTE, KIND_PAGE, SavedRecord};
 use crate::ui::library::{self, DetailActions, DetailView};
-use crate::ui::meeting;
+use crate::ui::{digest, meeting};
 use crate::ui::{clamped_window_width, color_swatch_widget, focused_widget_is_button, key_cap_group};
 use gtk4::gdk;
 use gtk4::glib;
@@ -742,6 +742,14 @@ impl PanelWindow {
             }
             _ => {}
         }
+    }
+
+    /// The panel opens on today's digest. Its items open in place.
+    pub fn open_digest(&self) {
+        self.show();
+        let panel = self.clone();
+        let open: Rc<dyn Fn(&str)> = Rc::new(move |id| panel.open_saved(id));
+        self.show_detail(digest::digest_view(&self.ctx, &self.detail_actions(), open));
     }
 
     /// The panel opens on the meeting being recorded.

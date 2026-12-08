@@ -164,6 +164,8 @@ pub struct Settings {
     pub phones_may_type: bool,
     /// What the RemoteDesktop portal gave for typing, so that it does not ask again.
     pub typing_restore_token: String,
+    /// The day, as year-month-day, the digest last came, so that it comes once a day. Never synced.
+    pub last_digest_day: String,
     /// Set when an existing settings file cannot be read. A later save must not replace it.
     #[serde(skip, default)]
     persist_blocked: bool,
@@ -217,6 +219,7 @@ impl Default for Settings {
             hand_off_folder: String::new(),
             phones_may_type: false,
             typing_restore_token: String::new(),
+            last_digest_day: String::new(),
             persist_blocked: false,
         }
     }

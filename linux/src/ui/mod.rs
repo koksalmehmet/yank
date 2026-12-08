@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 pub mod card_view;
+pub mod digest;
 pub mod first_run;
 pub mod library;
 pub mod meeting;
