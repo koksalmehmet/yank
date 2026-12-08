@@ -556,7 +556,6 @@ class ClipRepository(
             }
             syncedDelete to collectUnreferencedFiles(candidateImages, candidateTexts)
         }
-        saved.deleteAllFileClips()
         deleteFiles(filesToDelete)
         anySyncedDelete
     }
@@ -594,6 +593,7 @@ class ClipRepository(
             }
             syncedDelete to collectUnreferencedFiles(candidateImages, candidateTexts)
         }
+        saved.deleteAllFileClips()
         deleteFiles(filesToDelete)
         anySyncedDelete
     }

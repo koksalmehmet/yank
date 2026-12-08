@@ -106,12 +106,16 @@ import com.thepatientzero.yank.data.SnippetTemplate
 import com.thepatientzero.yank.data.snippetKeywordLabel
 import com.thepatientzero.yank.ime.typing.LearnedWords
 import com.thepatientzero.yank.ime.typing.TypingController
+import com.thepatientzero.yank.ime.typing.CLIP_TAB_LABELS
 import com.thepatientzero.yank.ime.typing.TypingKeyboardPanel
 import com.thepatientzero.yank.ime.typing.TypingLanguage
 import com.thepatientzero.yank.ime.typing.TypingLanguages
 import com.thepatientzero.yank.ime.typing.TypingLexicon
 import com.thepatientzero.yank.speech.DictationSession
+import com.thepatientzero.yank.sync.SyncDeviceEntry
+import com.thepatientzero.yank.sync.SyncUiState
 import com.thepatientzero.yank.ui.components.YankSegmented
+import com.thepatientzero.yank.ui.speech.typeOnComputers
 import com.thepatientzero.yank.ui.theme.LocalReduceMotion
 import com.thepatientzero.yank.ui.theme.LocalYankColors
 import com.thepatientzero.yank.ui.theme.YankHairline
@@ -135,6 +139,10 @@ import kotlinx.coroutines.withContext
 import java.io.IOException
 
 private const val IME_TAG = "YankIme"
+
+/** The computers dictated words can be sent to: none while sync is off. */
+private fun pairedComputers(state: SyncUiState): List<SyncDeviceEntry> =
+    if (state.connected) typeOnComputers(state.devices) else emptyList()
 private const val DELETE_REPEAT_INITIAL_DELAY_MS = 400L
 private const val DELETE_REPEAT_INTERVAL_MS = 55L
 private const val ROW_FLASH_DURATION_MS = 220L
@@ -168,8 +176,11 @@ class YankInputMethodService :
     private var editorSessionGeneration = 0L
     private var pendingInsertJob: Job? = null
     private var typingVisible by mutableStateOf(true)
+    private var clipsTab by mutableIntStateOf(RECENT_TAB)
 
-    @Volatile
+    /** The computer dictated words go to, by device id; null types on this phone. */
+    private var dictationDestinationId by mutableStateOf<String?>(null)
+
     @Volatile
     private var lexicon: TypingLexicon? = null
     private var lexiconJob: Job? = null
@@ -193,7 +204,7 @@ class YankInputMethodService :
             scope = serviceScope,
             packageName = { currentInputEditorInfo?.packageName },
             editorGeneration = { editorSessionGeneration },
-            deliver = { text -> insertDictation(text) },
+            deliver = { text -> deliverDictation(text) },
         )
     }
 
@@ -252,6 +263,8 @@ class YankInputMethodService :
                 val clips by app.clipRepository.observeLiveClips().collectAsState(initial = emptyList())
                 val snippets by app.clipRepository.observeLiveSnippets().collectAsState(initial = emptyList())
                 val quicklinks by app.clipRepository.observeLiveQuicklinks().collectAsState(initial = emptyList())
+                val syncState by app.syncEngine.state.collectAsState()
+                val computers = remember(syncState.connected, syncState.devices) { pairedComputers(syncState) }
                 val lockFlow by app.appLockManager.isLocked.collectAsState()
                 val pasteAuthorized by app.appLockManager.keyboardPasteAuthorized.collectAsState()
                 val keyboardLocked = settings.appLockEnabled &&
@@ -269,8 +282,12 @@ class YankInputMethodService :
                             TypingKeyboardPanel(
                                 typing = typing,
                                 dictation = dictation,
-                                onShowClips = {
+                                computers = computers,
+                                destinationId = dictationDestinationId,
+                                onChooseDestination = { dictationDestinationId = it },
+                                onShowClips = { tab ->
                                     dictation.cancel()
+                                    clipsTab = tab
                                     typingVisible = false
                                 },
                                 onSwitchKeyboard = { switchKeyboard() },
@@ -279,6 +296,7 @@ class YankInputMethodService :
                         }
                     } else YankKeyboardContent(
                         isLocked = keyboardLocked,
+                        initialTab = clipsTab,
                         clips = if (keyboardLocked) emptyList() else clips,
                         snippets = if (keyboardLocked) emptyList() else snippets,
                         quicklinks = if (keyboardLocked) emptyList() else quicklinks,
@@ -522,6 +540,13 @@ class YankInputMethodService :
         return committed
     }
 
+    /** Sends dictated words to the chosen computer, or types them here when none is chosen or it is no longer paired. */
+    private suspend fun deliverDictation(text: String): Boolean {
+        val computer = pairedComputers(app.syncEngine.state.value).firstOrNull { it.idHex == dictationDestinationId }
+            ?: return insertDictation(text)
+        return app.syncEngine.sendTypedText(computer.idHex, text)
+    }
+
     private fun insertDictation(text: String): Boolean {
         val connection = currentInputConnection ?: return false
         typing.finishForInsert()
@@ -606,7 +631,6 @@ class YankInputMethodService :
 
 private const val RECENT_TAB = 0
 private const val SAVED_TAB = 1
-private val TAB_LABELS = listOf("Recent", "Saved")
 private val KEYBOARD_TOP = 6.dp
 private val KEYBOARD_LIST_HEIGHT = 226.dp
 private val KEYBOARD_ROW_HEIGHT = 44.dp
@@ -641,6 +665,7 @@ private sealed interface KeyboardItem {
 @Composable
 private fun YankKeyboardContent(
     isLocked: Boolean,
+    initialTab: Int,
     clips: List<ClipEntity>,
     snippets: List<SnippetEntity>,
     quicklinks: List<QuicklinkEntity>,
@@ -657,7 +682,7 @@ private fun YankKeyboardContent(
     val view = LocalView.current
     val colors = LocalYankColors.current
 
-    var tab by remember { mutableIntStateOf(RECENT_TAB) }
+    var tab by remember { mutableIntStateOf(initialTab) }
     var flashedKey by remember { mutableStateOf<String?>(null) }
     var flashNonce by remember { mutableIntStateOf(0) }
     var statusError by remember { mutableStateOf<String?>(null) }
@@ -748,7 +773,7 @@ private fun YankKeyboardContent(
             }
         } else {
             YankSegmented(
-                options = TAB_LABELS,
+                options = CLIP_TAB_LABELS,
                 selectedIndex = tab,
                 onSelect = {
                     tab = it

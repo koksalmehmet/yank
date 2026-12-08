@@ -100,7 +100,7 @@ fun SpeechScreen(
     var showLanguage by remember { mutableStateOf(false) }
     var editingTerm by remember { mutableStateOf<TermEdit?>(null) }
     var editingReplacement by remember { mutableStateOf<ReplacementEdit?>(null) }
-    val chosen = SpeechModel.byId(settings.speechModel)
+    val chosen = models.catalog.byId(settings.speechModel)
 
     Column(modifier = Modifier.fillMaxSize().background(colors.group).statusBarsPadding()) {
         Row(
@@ -141,7 +141,7 @@ fun SpeechScreen(
             }
             GroupTitle("Speech model")
             GroupCard {
-                val speechModels = SpeechModel.speechModels
+                val speechModels = models.catalog.speechModels
                 speechModels.forEachIndexed { index, model ->
                     ModelRow(
                         model = model,
@@ -169,14 +169,14 @@ fun SpeechScreen(
             GroupTitle("Meetings")
             GroupCard {
                 ModelRow(
-                    model = SpeechModel.SPEAKERS,
+                    model = models.catalog.speaker,
                     models = models,
                     selected = false,
                     showRadio = false,
                     divider = false,
                     onSelect = {},
-                    onDownload = { scope.launch { models.download(SpeechModel.SPEAKERS) } },
-                    onDelete = { models.delete(SpeechModel.SPEAKERS) },
+                    onDownload = { scope.launch { models.download(models.catalog.speaker) } },
+                    onDelete = { models.delete(models.catalog.speaker) },
                 )
             }
             GroupTitle("Words the engine should know")

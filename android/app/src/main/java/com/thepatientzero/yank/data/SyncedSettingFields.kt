@@ -85,7 +85,7 @@ class SyncedSettingFields(private val prefs: SharedPreferences) {
         val remoteWins = when {
             localClock == null -> true
             remoteClock != localClock -> remoteClock > localClock
-            else -> SyncEngine.utf8Greater(canonical(remote[VALUE]), canonical(local[VALUE]))
+            else -> SyncEngine.utf8Greater(canonical(remote[VALUE]), canonical(local?.get(VALUE)))
         }
         if (!remoteWins || remote == local) return false
         store(key, remote)
@@ -99,7 +99,7 @@ class SyncedSettingFields(private val prefs: SharedPreferences) {
         val localClock = clockOf(local) ?: return false
         return when {
             localClock != remoteClock -> localClock > remoteClock
-            else -> SyncEngine.utf8Greater(canonical(local[VALUE]), canonical(remote[VALUE]))
+            else -> SyncEngine.utf8Greater(canonical(local[VALUE]), canonical(remote?.get(VALUE)))
         }
     }
 

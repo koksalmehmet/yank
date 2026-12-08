@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -33,8 +34,11 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -65,10 +69,13 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.thepatientzero.yank.YankApplication
+import com.thepatientzero.yank.data.AiProviderException
+import com.thepatientzero.yank.data.LibraryAi
 import com.thepatientzero.yank.data.PageFetcher
 import com.thepatientzero.yank.data.SavedItemEntity
 import com.thepatientzero.yank.data.SavedRecord
 import com.thepatientzero.yank.data.SavedRepository
+import com.thepatientzero.yank.data.SavedTodo
 import com.thepatientzero.yank.speech.MeetingTranscript
 import com.thepatientzero.yank.speech.ReadAloud
 import com.thepatientzero.yank.speech.ReadAloudState
@@ -80,7 +87,9 @@ import com.thepatientzero.yank.ui.theme.YankType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
 import java.util.Date
+import java.util.Locale
 
 /** The route argument that means "a note that does not exist yet". */
 const val NEW_NOTE_ID = "new"
@@ -90,6 +99,7 @@ private const val NOTE_SAVE_DELAY_MS = 600L
 private const val NOTE_SIZE_WARNING_BYTES = SavedRecord.MAX_NOTE_BYTES - 1024
 private val TOP_BAR_HEIGHT = 56.dp
 private val TOP_BAR_SIDE = 48.dp
+private val FOOTER_ICON = 18.dp
 private val TEXT_MIN_HEIGHT = 240.dp
 private const val MIME_TEXT = "text/plain"
 private const val MIME_ANY = "*/*"
@@ -349,7 +359,7 @@ private fun NoteScreen(item: SavedItemEntity?, saved: SavedRepository, onBack: (
     BackHandler { leave() }
 
     val context = LocalContext.current
-    val reader = remember { ReadAloud(context) { } }
+    val reader = remember { ReadAloud(context) { _, _ -> } }
     DisposableEffect(Unit) { onDispose { reader.shutdown() } }
     val readState by reader.state.collectAsState()
     val reading = readState is ReadAloudState.Speaking || readState == ReadAloudState.Starting
@@ -410,14 +420,24 @@ private fun PageScreen(item: SavedItemEntity, saved: SavedRepository, syncEngine
     val address = record?.address
     var spoken by remember(item.id) { mutableIntStateOf(record?.readIndex ?: 0) }
     val reader = remember(item.id) {
-        ReadAloud(context) { index ->
+        ReadAloud(context) { index, total ->
             spoken = index
-            if (index == 0) scope.launch { saved.setReadIndex(item.id, 0) }
+            if (index >= total) scope.launch { saved.setReadIndex(item.id, index) }
         }
     }
     DisposableEffect(item.id) { onDispose { reader.shutdown() } }
     val readState by reader.state.collectAsState()
     val reading = readState is ReadAloudState.Speaking || readState == ReadAloudState.Starting
+    val sentenceCount = remember(body) { body?.let { ReadAloud.split(it).size } ?: 0 }
+    val provider = (context.applicationContext as YankApplication).aiProvider
+    val providerConfig by provider.config.collectAsState()
+    val ai = remember(provider) { LibraryAi(provider) }
+    var working by remember(item.id) { mutableStateOf<AiAction?>(null) }
+    var asking by remember(item.id) { mutableStateOf(false) }
+    var question by remember(item.id) { mutableStateOf("") }
+    var summary by remember(item.id) { mutableStateOf<String?>(null) }
+    var answer by remember(item.id) { mutableStateOf<String?>(null) }
+    var aiProblem by remember(item.id) { mutableStateOf<String?>(null) }
 
     fun leave() {
         reader.stop()
@@ -429,6 +449,28 @@ private fun PageScreen(item: SavedItemEntity, saved: SavedRepository, syncEngine
     BackHandler { leave() }
 
     LaunchedEffect(item.id, item.updatedAtMs) { body = saved.pageText(item.id) }
+
+    fun runAi(action: AiAction, text: String) {
+        working = action
+        aiProblem = null
+        scope.launch {
+            try {
+                when (action) {
+                    AiAction.SUMMARISE -> summary = ai.summarise(text)
+                    AiAction.ASK -> answer = ai.answer(text, question.trim())
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: AiProviderException) {
+                aiProblem = error.message
+            } catch (error: Exception) {
+                Log.w(TAG, "The provider could not do that: ${error.message}")
+                aiProblem = "The provider could not do that."
+            } finally {
+                working = null
+            }
+        }
+    }
 
     fun fetchFromServer() {
         scope.launch {
@@ -465,60 +507,133 @@ private fun PageScreen(item: SavedItemEntity, saved: SavedRepository, syncEngine
 
     val menu = rememberCommonItemMenu(item, saved, "this page", onBack) { dismiss ->
         DropdownMenuItem(text = { Text("Fetch the page again") }, onClick = { dismiss(); refresh() })
-        body?.let { text -> DropdownMenuItem(text = { Text("Copy the text") }, onClick = { dismiss(); copyText(context, text) }) }
+        body?.let { text ->
+            if (spoken in 1 until sentenceCount) DropdownMenuItem(text = { Text("Read from the start") }, onClick = { dismiss(); spoken = 0; reader.play(text, 0) })
+            DropdownMenuItem(text = { Text("Copy the text") }, onClick = { dismiss(); copyText(context, text) })
+        }
         address?.let { url -> DropdownMenuItem(text = { Text("Share the link") }, onClick = { dismiss(); shareText(context, url) }) }
     }
 
+    val text = body
+    val canUseAi = providerConfig.isReady && !text.isNullOrBlank()
     ScreenFrame(title = item.name, onBack = ::leave, menu = menu) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
-                .padding(horizontal = YankSpace.s4),
-        ) {
-            record?.title?.takeIf { it.isNotBlank() }?.let {
-                Text(it, fontSize = YankType.title, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = YankSpace.s3))
-            }
-            address?.let { url ->
-                Text(
-                    text = url,
-                    fontSize = YankType.meta,
-                    color = LocalYankColors.current.accentText,
-                    textDecoration = TextDecoration.Underline,
-                    modifier = Modifier.padding(vertical = YankSpace.s2).clickable { openAddress(context, url) },
-                )
-            }
-            val text = body
-            if (!text.isNullOrBlank()) {
-                val actions = buildList<Pair<String, () -> Unit>> {
-                    if (reading) {
-                        add("Stop" to { reader.stop() })
-                    } else {
-                        add((if (spoken > 0) "Continue reading" else "Read aloud") to { reader.play(text, spoken) })
-                        if (spoken > 0) add("Read from the start" to { spoken = 0; reader.play(text, 0) })
+        Column(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = YankSpace.s4),
+            ) {
+                record?.title?.takeIf { it.isNotBlank() }?.let {
+                    Text(it, fontSize = YankType.title, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = YankSpace.s3))
+                }
+                address?.let { url ->
+                    Text(
+                        text = url,
+                        fontSize = YankType.meta,
+                        color = LocalYankColors.current.accentText,
+                        textDecoration = TextDecoration.Underline,
+                        modifier = Modifier.padding(vertical = YankSpace.s2).clickable { openAddress(context, url) },
+                    )
+                }
+                summary?.let {
+                    SectionLabel("Summary")
+                    SelectionContainer { Text(it, fontSize = YankType.body) }
+                }
+                answer?.let {
+                    SectionLabel("Answer")
+                    SelectionContainer { Text(it, fontSize = YankType.body) }
+                }
+                aiProblem?.let { Text(it, fontSize = YankType.meta, color = LocalYankColors.current.bad, modifier = Modifier.padding(top = YankSpace.s2)) }
+                when {
+                    text != null -> SelectionContainer {
+                        Text(text = text, fontSize = YankType.body, lineHeight = YankType.body * LINE_HEIGHT_FACTOR)
+                    }
+                    record?.hasText == true -> {
+                        Text("The text of this page is on your server, not on this phone yet.", color = LocalYankColors.current.text2)
+                        ActionRow((if (busy) "Getting it…" else "Get the text") to { if (!busy) fetchFromServer() })
+                    }
+                    else -> {
+                        Text("Only the link is saved.", color = LocalYankColors.current.text2)
+                        ActionRow((if (busy) "Reading…" else "Read the page now") to { if (!busy) refresh() })
                     }
                 }
-                ActionRow(*actions.toTypedArray())
-                (readState as? ReadAloudState.Failed)?.let {
-                    Text(it.message, fontSize = YankType.meta, color = LocalYankColors.current.bad, modifier = Modifier.padding(top = YankSpace.s2))
+                message?.let { Text(it, fontSize = YankType.meta, color = LocalYankColors.current.bad, modifier = Modifier.padding(top = YankSpace.s3)) }
+                Spacer(modifier = Modifier.height(YankSpace.s6))
+            }
+            if (!text.isNullOrBlank()) {
+                ReaderFooter(
+                    resumes = spoken in 1 until sentenceCount && !reading,
+                    reading = reading,
+                    failure = (readState as? ReadAloudState.Failed)?.message,
+                    canUseAi = canUseAi,
+                    working = working,
+                    onReadAloud = { if (reading) reader.stop() else reader.play(text, spoken) },
+                    onSummarise = { runAi(AiAction.SUMMARISE, text) },
+                    onAsk = { asking = true },
+                )
+            }
+        }
+    }
+    if (asking) {
+        AlertDialog(
+            onDismissRequest = { asking = false },
+            title = { Text("Ask about this") },
+            text = { YankField(label = "Question", value = question, onValueChange = { question = it }) },
+            confirmButton = {
+                TextButton(
+                    enabled = question.isNotBlank() && !text.isNullOrBlank(),
+                    onClick = {
+                        asking = false
+                        text?.let { runAi(AiAction.ASK, it) }
+                    },
+                ) { Text("Ask") }
+            },
+            dismissButton = { TextButton(onClick = { asking = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+private enum class AiAction { SUMMARISE, ASK }
+
+/** The reader's footer: Read aloud as the main button, and Summarise and Ask when the person has a provider. */
+@Composable
+private fun ReaderFooter(
+    resumes: Boolean,
+    reading: Boolean,
+    failure: String?,
+    canUseAi: Boolean,
+    working: AiAction?,
+    onReadAloud: () -> Unit,
+    onSummarise: () -> Unit,
+    onAsk: () -> Unit,
+) {
+    val colors = LocalYankColors.current
+    Column(
+        modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = YankSpace.s4, vertical = YankSpace.s3),
+        verticalArrangement = Arrangement.spacedBy(YankSpace.s2),
+    ) {
+        failure?.let { Text(it, fontSize = YankType.meta, color = colors.bad) }
+        if (resumes) Text("Opens where you left off", fontSize = YankType.meta, color = colors.text2)
+        Row(horizontalArrangement = Arrangement.spacedBy(YankSpace.s2), verticalAlignment = Alignment.CenterVertically) {
+            Button(onClick = onReadAloud) {
+                Icon(
+                    imageVector = if (reading) Icons.Outlined.Stop else Icons.AutoMirrored.Outlined.VolumeUp,
+                    contentDescription = null,
+                    modifier = Modifier.size(FOOTER_ICON),
+                )
+                Spacer(modifier = Modifier.width(YankSpace.s2))
+                Text(if (reading) "Stop" else "Read aloud")
+            }
+            if (canUseAi) {
+                TextButton(onClick = onSummarise, enabled = working == null) {
+                    Text(if (working == AiAction.SUMMARISE) "Summarising…" else "Summarise", color = colors.accentText)
+                }
+                TextButton(onClick = onAsk, enabled = working == null) {
+                    Text(if (working == AiAction.ASK) "Asking…" else "Ask", color = colors.accentText)
                 }
             }
-            when {
-                text != null -> SelectionContainer {
-                    Text(text = text, fontSize = YankType.body, lineHeight = YankType.body * LINE_HEIGHT_FACTOR)
-                }
-                record?.hasText == true -> {
-                    Text("The text of this page is on your server, not on this phone yet.", color = LocalYankColors.current.text2)
-                    ActionRow((if (busy) "Getting it…" else "Get the text") to { if (!busy) fetchFromServer() })
-                }
-                else -> {
-                    Text("Only the link is saved.", color = LocalYankColors.current.text2)
-                    ActionRow((if (busy) "Reading…" else "Read the page now") to { if (!busy) refresh() })
-                }
-            }
-            message?.let { Text(it, fontSize = YankType.meta, color = LocalYankColors.current.bad, modifier = Modifier.padding(top = YankSpace.s3)) }
-            Spacer(modifier = Modifier.height(YankSpace.s6))
         }
     }
 }
@@ -526,6 +641,10 @@ private fun PageScreen(item: SavedItemEntity, saved: SavedRepository, syncEngine
 private const val LINE_HEIGHT_FACTOR = 1.45f
 
 private fun openAddress(context: Context, address: String) {
+    if (!SavedRecord.isWebAddress(address)) {
+        Log.w(TAG, "A saved address that is not a web page was not opened")
+        return
+    }
     runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(address)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
         .onFailure { Log.w(TAG, "No app opens $address: ${it.message}") }
 }
@@ -678,7 +797,7 @@ private fun MeetingScreen(item: SavedItemEntity, saved: SavedRepository, syncEng
                 for (decision in record.decisions) Text("• $decision", fontSize = YankType.body, modifier = Modifier.padding(vertical = 2.dp))
             }
             if (record != null && record.todos.isNotEmpty()) {
-                SectionLabel("To do")
+                SectionLabel("To-dos")
                 for (todo in record.todos) {
                     Row(
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
@@ -689,6 +808,9 @@ private fun MeetingScreen(item: SavedItemEntity, saved: SavedRepository, syncEng
                             onCheckedChange = { done -> scope.launch { saved.setTodoDone(item.id, todo.id, done) } },
                         )
                         Text(todo.text, fontSize = YankType.body, modifier = Modifier.weight(1f))
+                        todoMeta(todo)?.let { meta ->
+                            Text(meta, fontSize = YankType.meta, color = colors.text2, modifier = Modifier.padding(start = YankSpace.s2))
+                        }
                     }
                 }
             }
@@ -697,7 +819,7 @@ private fun MeetingScreen(item: SavedItemEntity, saved: SavedRepository, syncEng
                     SectionLabel("Transcript")
                     SelectionContainer { Text(transcript.orEmpty(), fontSize = YankType.body) }
                 } else {
-                    ActionRow((if (busy) "Getting it…" else "Show the transcript") to { if (!busy) loadTranscript() })
+                    ActionRow((if (busy) "Getting it…" else "Show transcript") to { if (!busy) loadTranscript() })
                 }
             }
             if (audioOnPhone) {
@@ -726,6 +848,14 @@ private fun MeetingScreen(item: SavedItemEntity, saved: SavedRepository, syncEng
     }
 }
 
+/** Who a to-do belongs to and the weekday it is due, as "You · Fri"; null when it has neither. */
+private fun todoMeta(todo: SavedTodo): String? {
+    val day = todo.due?.let { SimpleDateFormat(WEEKDAY_PATTERN, Locale.getDefault()).format(Date(it)) }
+    return listOfNotNull(todo.owner?.takeIf { it.isNotBlank() }, day).joinToString(" · ").ifEmpty { null }
+}
+
+private const val WEEKDAY_PATTERN = "EEE"
+
 private fun meetingText(record: SavedRecord?): String = buildString {
     if (record == null) return@buildString
     append(record.name)
@@ -735,7 +865,7 @@ private fun meetingText(record: SavedRecord?): String = buildString {
         record.decisions.forEach { append("\n- ").append(it) }
     }
     if (record.todos.isNotEmpty()) {
-        append("\n\nTo do")
+        append("\n\nTo-dos")
         record.todos.forEach { append("\n- [").append(if (it.done) "x" else " ").append("] ").append(it.text) }
     }
 }

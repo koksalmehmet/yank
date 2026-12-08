@@ -33,7 +33,7 @@ class DictationSession(
     private val scope: CoroutineScope,
     private val packageName: () -> String?,
     private val editorGeneration: () -> Long = { 0L },
-    private val deliver: (String) -> Boolean,
+    private val deliver: suspend (String) -> Boolean,
 ) {
     var state by mutableStateOf<DictationState>(DictationState.Idle)
         private set

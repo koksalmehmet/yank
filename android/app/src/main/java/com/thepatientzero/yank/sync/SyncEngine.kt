@@ -2596,7 +2596,7 @@ class SyncEngine(
                 saved.createNote(cutToBytes(text, SavedRecord.MAX_NOTE_BYTES), id = wire.id)
             } else {
                 val address = text.trim()
-                if (address.length > SavedRecord.MAX_ADDRESS_CHARACTERS) return InboxImportOutcome.SKIPPED
+                if (address.length > SavedRecord.MAX_ADDRESS_CHARACTERS || !SavedRecord.isWebAddress(address)) return InboxImportOutcome.SKIPPED
                 if (saved.existingPage(address) != null) return InboxImportOutcome.ALREADY_PRESENT
                 val pageText = attachments.firstOrNull()?.let { attachment ->
                     val fields = attachment as? JsonObject ?: return InboxImportOutcome.SKIPPED
@@ -4065,6 +4065,7 @@ class SyncEngine(
         private const val REMOVAL_NEEDS_NEWER_SERVER = "This server cannot change the account key. Update it to remove a device."
         private const val DEVICE_CLOCK_SECONDS_LIMIT = 100_000_000_000L
         private const val MILLIS_PER_SECOND = 1000L
+        private const val BYTE_MASK = 0xFF
         private const val PLATFORM_ANDROID = "android"
         private const val PAIRING_2_RESPONSES = 2
         private const val SCANNED_CODE_ON_NEW_DEVICE = "Scan this code with Yank on a device that is already set up."
@@ -4133,8 +4134,15 @@ class SyncEngine(
         }
 
         /** Whether [left] sorts after [right] by its UTF-8 bytes, the tie-break of every record merge. */
-        fun utf8Greater(left: String, right: String): Boolean =
-            java.util.Arrays.compareUnsigned(left.toByteArray(Charsets.UTF_8), right.toByteArray(Charsets.UTF_8)) > 0
+        fun utf8Greater(left: String, right: String): Boolean {
+            val a = left.toByteArray(Charsets.UTF_8)
+            val b = right.toByteArray(Charsets.UTF_8)
+            for (i in 0 until minOf(a.size, b.size)) {
+                val difference = (a[i].toInt() and BYTE_MASK) - (b[i].toInt() and BYTE_MASK)
+                if (difference != 0) return difference > 0
+            }
+            return a.size > b.size
+        }
 
         fun canonicalJson(element: JsonElement): String {
             return when (element) {

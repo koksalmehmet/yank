@@ -180,7 +180,7 @@ class SavedRepository(
     // Meetings
 
     /**
-     * Saves a recorded meeting: its name, when it ran, who spoke and the transcript. Null when the transcript is larger than a
+     * Saves a recorded meeting: its name, when it ran, who spoke, the transcript and, when a provider wrote them, the notes. Null when the transcript is larger than a
      * record may carry. The audio is not part of it and stays on this phone.
      */
     suspend fun createMeeting(
@@ -189,6 +189,9 @@ class SavedRepository(
         endedAtMs: Long,
         speakers: List<SavedSpeaker>,
         transcript: ByteArray,
+        summary: String = "",
+        decisions: List<String> = emptyList(),
+        todos: List<SavedTodo> = emptyList(),
     ): SavedItemEntity? = withContext(Dispatchers.IO) {
         if (transcript.size > SavedRecord.MAX_TRANSCRIPT_BYTES) return@withContext null
         database.withTransaction {
@@ -197,6 +200,9 @@ class SavedRepository(
                 .with(SavedRecord.ENDED_AT, JsonPrimitive(endedAtMs), now)
                 .with(SavedRecord.SPEAKERS, SavedRecord.speakersJson(speakers), now)
                 .with(SavedRecord.HAS_TRANSCRIPT, JsonPrimitive(true), now)
+                .with(SavedRecord.SUMMARY, JsonPrimitive(summary), now)
+                .with(SavedRecord.DECISIONS, SavedRecord.decisionsJson(decisions), now)
+                .with(SavedRecord.TODOS, SavedRecord.todosJson(todos), now)
             val saved = insert(record)
             files.write(saved.id, SavedRecord.FILE_TRANSCRIPT, transcript)
             saved

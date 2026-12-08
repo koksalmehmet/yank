@@ -12,6 +12,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -20,10 +28,10 @@ import java.net.URL
 import java.security.MessageDigest
 
 /**
- * A speech model Yank can download. Each is pinned by repository revision, size and SHA-256, so the file that is opened is
- * exactly the one that was checked. Sizes and hashes are those the model host lists for the pinned revision.
+ * A speech model Yank can download, as docs/speech-models.json lists it. Each is pinned by repository revision, size and
+ * SHA-256, so the file that is opened is exactly the one that was checked.
  */
-enum class SpeechModel(
+data class SpeechModel(
     val id: String,
     val label: String,
     val note: String,
@@ -34,56 +42,68 @@ enum class SpeechModel(
     private val fileName: String,
     val sizeBytes: Long,
     val sha256: String,
+    /** True for the model that tells speakers apart, false for one that turns speech into text. */
+    val diarizes: Boolean,
 ) {
-    MULTILINGUAL(
-        id = "whisper_small",
-        label = "Whisper small",
-        note = "Hears about a hundred languages, or finds the language itself.",
-        languages = WHISPER_LANGUAGES,
-        repository = "handy-computer/whisper-small-gguf",
-        revision = "4afdc7942ecf1997f359deae48a63506b062eac4",
-        fileName = "whisper-small-Q5_K_M.gguf",
-        sizeBytes = 193_749_056L,
-        sha256 = "326cd00c3e7217c751667c7c1600eaf7e0de174e186ca2c16b4bf590251c3c3b",
-    ),
-    ENGLISH(
-        id = "parakeet-tdt_ctc-110m",
-        label = "English, faster",
-        note = "Smaller and quicker. English only.",
-        languages = emptyList(),
-        repository = "handy-computer/parakeet-tdt_ctc-110m-gguf",
-        revision = "1c3f0d5378fdd358905cc410a93ed9e64f52d170",
-        fileName = "parakeet-tdt_ctc-110m-Q8_0.gguf",
-        sizeBytes = 135_373_280L,
-        sha256 = "7dd44c74a331d788a4e5f8b16913b3feb29ced22cf5613aad0e0f6cd30516296",
-    ),
-    SPEAKERS(
-        id = "sortformer-4spk-v2.1",
-        label = "Speaker labels",
-        note = "Tells up to four voices apart in meetings.",
-        languages = emptyList(),
-        repository = "handy-computer/diar_streaming_sortformer_4spk-v2.1-gguf",
-        revision = "60ebab3ef7cae9869be0abcde13360347e96ba03",
-        fileName = "diar_streaming_sortformer_4spk-v2.1-Q8_0.gguf",
-        sizeBytes = 139_310_336L,
-        sha256 = "a5dacdc650790266c7a362e54e6bf51952015487edaa606c4e11632bc32442a9",
-    ),
-    ;
-
     val url: String get() = "https://huggingface.co/$repository/resolve/$revision/$fileName"
     val installedName: String get() = "$id-$sha256.gguf"
     val megabytes: Int get() = ((sizeBytes + 500_000L) / 1_000_000L).toInt()
+}
 
-    /** Whether this is a model that turns speech into text, as opposed to the speaker-labelling one. */
-    val hearsSpeech: Boolean get() = this != SPEAKERS
+/** The models this phone can use: the ones that hear speech, the one that labels speakers, and the default. */
+class SpeechCatalog private constructor(
+    val speechModels: List<SpeechModel>,
+    val speaker: SpeechModel,
+    private val default: SpeechModel,
+) {
+    val all: List<SpeechModel> get() = speechModels + speaker
+
+    /** The model the settings name, or the default when the name is not one this phone knows. */
+    fun byId(id: String?): SpeechModel = speechModels.firstOrNull { it.id == id } ?: default
 
     companion object {
-        val DEFAULT: SpeechModel = MULTILINGUAL
+        private const val ASSET = "speech-models.json"
+        private const val MULTILINGUAL = "multilingual"
+        private const val ROLE_DIARIZE = "diarize"
+        private const val DIARIZE_NOTE = "Tells voices apart in meetings."
+        private const val MULTILINGUAL_NOTE = "Hears many languages, or finds the language itself."
+        private const val ENGLISH_NOTE = "English only."
 
-        /** The model the settings name, or the default when the name is not one this phone knows. */
-        fun byId(id: String?): SpeechModel = entries.firstOrNull { it.id == id && it.hearsSpeech } ?: DEFAULT
+        /** Reads the catalogue bundled in the app's assets. A file that does not have the expected shape stops the app. */
+        fun load(context: Context): SpeechCatalog {
+            val root = context.assets.open(ASSET).use { Json.parseToJsonElement(it.readBytes().decodeToString()).jsonObject }
+            val phone = root.getValue("models").jsonArray.map { it.jsonObject }
+                .filter { it.getValue("phone").jsonPrimitive.boolean }
+                .map(::modelOf)
+            val defaults = root.getValue("defaults").jsonObject
+            val speaker = phone.first { it.id == defaults.getValue("diarize").jsonPrimitive.content && it.diarizes }
+            val speech = phone.filter { !it.diarizes }
+            return SpeechCatalog(speech, speaker, speech.first { it.id == defaults.getValue("phone").jsonPrimitive.content })
+        }
 
-        val speechModels: List<SpeechModel> get() = entries.filter { it.hearsSpeech }
+        private fun modelOf(entry: JsonObject): SpeechModel {
+            val diarizes = entry["role"]?.jsonPrimitive?.content == ROLE_DIARIZE
+            val languages = when (val listed = entry.getValue("languages")) {
+                is JsonArray -> listed.map { it.jsonPrimitive.content }.takeIf { it.size > 1 }.orEmpty()
+                else -> if (listed.jsonPrimitive.content == MULTILINGUAL) WHISPER_LANGUAGES else emptyList()
+            }
+            return SpeechModel(
+                id = entry.getValue("id").jsonPrimitive.content,
+                label = entry.getValue("name").jsonPrimitive.content,
+                note = when {
+                    diarizes -> DIARIZE_NOTE
+                    languages.isNotEmpty() -> MULTILINGUAL_NOTE
+                    else -> ENGLISH_NOTE
+                },
+                languages = languages,
+                repository = entry.getValue("repository").jsonPrimitive.content,
+                revision = entry.getValue("revision").jsonPrimitive.content,
+                fileName = entry.getValue("file").jsonPrimitive.content,
+                sizeBytes = entry.getValue("bytes").jsonPrimitive.long,
+                sha256 = entry.getValue("sha256").jsonPrimitive.content,
+                diarizes = diarizes,
+            )
+        }
     }
 }
 
@@ -112,7 +132,8 @@ sealed interface ModelState {
 class SpeechModelStore(context: Context) {
     private val appContext = context.applicationContext
     private val directory: File get() = appContext.noBackupFilesDir
-    private val states = SpeechModel.entries.associateWith { MutableStateFlow<ModelState>(initialState(it)) }
+    val catalog: SpeechCatalog = SpeechCatalog.load(appContext)
+    private val states = catalog.all.associateWith { MutableStateFlow<ModelState>(initialState(it)) }
 
     fun state(model: SpeechModel): StateFlow<ModelState> = requireNotNull(states[model]).asStateFlow()
 
@@ -193,6 +214,8 @@ class SpeechModelStore(context: Context) {
                             if (read < 0) break
                             output.write(buffer, 0, read)
                             received += read
+                            // A host sending more than the model's size is wrong; the size check below throws the file away.
+                            if (received > model.sizeBytes) break
                             flow.value = ModelState.Loading((received * PERCENT / model.sizeBytes).toInt().coerceIn(0, PERCENT_MAX))
                         }
                         output.fd.sync()

@@ -256,6 +256,7 @@ class MainActivity : FragmentActivity() {
                                         pendingDeleteController = app.pendingDeleteController,
                                         syncEngine = app.syncEngine,
                                         syncState = syncState,
+                                        aiProvider = app.aiProvider,
                                         onBack = { navController.popBackStack() },
                                         onOpenDevices = { navController.navigate(ROUTE_DEVICES) },
                                         onOpenSpeech = { navController.navigate(ROUTE_SPEECH) },

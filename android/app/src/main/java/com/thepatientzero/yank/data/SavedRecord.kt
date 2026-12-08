@@ -222,6 +222,12 @@ class SavedRecord private constructor(val id: String, val item: JsonObject) {
         const val MAX_PAGE_TEXT_BYTES = 2 * 1024 * 1024
         const val MAX_TRANSCRIPT_BYTES = 8 * 1024 * 1024
         const val MAX_ADDRESS_CHARACTERS = 2048
+
+        /** True for an address that opens a web page: http or https, and nothing else. */
+        fun isWebAddress(address: String): Boolean {
+            val scheme = runCatching { java.net.URI(address.trim()).scheme }.getOrNull()?.lowercase()
+            return scheme == "http" || scheme == "https"
+        }
         const val MAX_TITLE_CHARACTERS = 256
         const val MAX_NAME_CHARACTERS = 80
         const val MAX_FILE_NAME_CHARACTERS = 255

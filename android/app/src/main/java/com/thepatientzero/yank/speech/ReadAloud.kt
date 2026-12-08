@@ -21,10 +21,11 @@ sealed interface ReadAloudState {
 }
 
 /**
- * Reads a text aloud with the phone's own voice, one sentence at a time. [onSentence] is told each sentence as it starts, and
- * with 0 when the text has been read to the end, so the place can be kept and picked up again later.
+ * Reads a text aloud with the phone's own voice, one sentence at a time, split by the one rule every platform shares (see
+ * [split]). [onSentence] is told each sentence's index as it starts and the number of sentences, and with the number of
+ * sentences as the index when the text has been read to the end, so the place can be kept and picked up again later.
  */
-class ReadAloud(context: Context, private val onSentence: (Int) -> Unit) {
+class ReadAloud(context: Context, private val onSentence: (index: Int, total: Int) -> Unit) {
     private val mutableState = MutableStateFlow<ReadAloudState>(ReadAloudState.Idle)
     val state: StateFlow<ReadAloudState> = mutableState.asStateFlow()
 
@@ -38,12 +39,12 @@ class ReadAloud(context: Context, private val onSentence: (Int) -> Unit) {
         engine = TextToSpeech(context.applicationContext) { status -> onEngineReady(status) }
     }
 
-    /** Starts at sentence [from] of [text]. */
+    /** Starts at sentence [from] of [text]; a place at or past the last sentence starts again from the top. */
     @Synchronized
     fun play(text: String, from: Int) {
         val parts = split(text)
         if (parts.isEmpty()) return
-        val start = from.coerceIn(0, parts.lastIndex)
+        val start = if (from >= parts.size) 0 else from.coerceAtLeast(0)
         failed?.let {
             mutableState.value = ReadAloudState.Failed(it)
             return
@@ -74,11 +75,11 @@ class ReadAloud(context: Context, private val onSentence: (Int) -> Unit) {
 
     @Synchronized
     private fun onEngineReady(status: Int) {
-        val tts = engine ?: return
         if (status != TextToSpeech.SUCCESS) {
             fail("This phone has no speech engine to read with.")
             return
         }
+        val tts = engine ?: return
         val language = tts.setLanguage(Locale.getDefault())
         if (language == TextToSpeech.LANG_MISSING_DATA || language == TextToSpeech.LANG_NOT_SUPPORTED) {
             fail("No voice for your language is installed. Add one in the phone's text-to-speech settings.")
@@ -108,20 +109,24 @@ class ReadAloud(context: Context, private val onSentence: (Int) -> Unit) {
         sentences = parts
         tts.stop()
         for (index in start until parts.size) {
-            tts.speak(parts[index], TextToSpeech.QUEUE_ADD, null, utteranceId(index))
+            val pieces = speakable(parts[index])
+            pieces.forEachIndexed { piece, text ->
+                tts.speak(text, TextToSpeech.QUEUE_ADD, null, utteranceId(index, piece, pieces.size))
+            }
         }
         mutableState.value = ReadAloudState.Speaking(start, parts.size)
     }
 
     private fun progress(utteranceId: String?, finished: Boolean) {
-        val index = utteranceId?.removePrefix(UTTERANCE_PREFIX)?.toIntOrNull() ?: return
+        val (index, piece, pieces) = utteranceId?.removePrefix(UTTERANCE_PREFIX)?.split('-')?.map { it.toIntOrNull() ?: return }
+            ?.takeIf { it.size == UTTERANCE_FIELDS } ?: return
         val total = sentences.size
-        if (finished && index == total - 1) {
+        if (finished && index == total - 1 && piece == pieces - 1) {
             mutableState.value = ReadAloudState.Idle
-            onSentence(0)
-        } else if (!finished) {
+            onSentence(total, total)
+        } else if (!finished && piece == 0) {
             mutableState.value = ReadAloudState.Speaking(index, total)
-            onSentence(index)
+            onSentence(index, total)
         }
     }
 
@@ -132,35 +137,68 @@ class ReadAloud(context: Context, private val onSentence: (Int) -> Unit) {
         mutableState.value = ReadAloudState.Failed(message)
     }
 
-    private fun utteranceId(index: Int) = "$UTTERANCE_PREFIX$index"
+    private fun utteranceId(index: Int, piece: Int, pieces: Int) = "$UTTERANCE_PREFIX$index-$piece-$pieces"
 
     companion object {
         private const val TAG = "YankReadAloud"
         private const val UTTERANCE_PREFIX = "yank-"
-        private const val MAX_PART_CHARACTERS = 3500
-        private val SENTENCE_END = Regex("(?<=[.!?…])\\s+|\\n+")
+        private const val UTTERANCE_FIELDS = 3
+        private const val ENDS = ".!?…"
+        private const val CLOSERS = "”’\"')]»"
+        private const val CJK_ENDS = "。！？"
+        private val BLANK_LINE = Regex("\n[ \t]*\n")
 
-        /** The sentences of [text], long ones cut at a space so the voice can take each. The same text always splits the same way. */
+        /**
+         * The sentences of [text], by the rule every platform shares so a reading position means the same sentence
+         * everywhere: paragraphs are cut at blank lines and a single line break is a space; a sentence ends after one or more of
+         * . ! ? … and any closing marks when whitespace or the paragraph's end follows, or right after 。！？. Nothing else cuts.
+         */
         fun split(text: String): List<String> =
-            text.split(SENTENCE_END).map { it.trim() }.filter { it.isNotEmpty() }.flatMap { sentence ->
-                if (sentence.length <= MAX_PART_CHARACTERS) {
-                    listOf(sentence)
+            text.replace("\r\n", "\n").replace('\r', '\n').split(BLANK_LINE)
+                .map { it.replace('\n', ' ').trim() }
+                .filter { it.isNotEmpty() }
+                .flatMap(::sentencesOf)
+
+        private fun sentencesOf(paragraph: String): List<String> {
+            val sentences = ArrayList<String>()
+            var start = 0
+            var at = 0
+            fun end(stop: Int) {
+                paragraph.substring(start, stop).trim().takeIf { it.isNotEmpty() }?.let { sentences += it }
+                start = stop
+            }
+            while (at < paragraph.length) {
+                val mark = paragraph[at]
+                if (mark in CJK_ENDS) {
+                    end(at + 1)
+                    at += 1
+                } else if (mark in ENDS) {
+                    var after = at + 1
+                    while (after < paragraph.length && paragraph[after] in ENDS) after++
+                    while (after < paragraph.length && paragraph[after] in CLOSERS) after++
+                    if (after == paragraph.length || paragraph[after].isWhitespace()) end(after)
+                    at = after
                 } else {
-                    cut(sentence)
+                    at += 1
                 }
             }
+            end(paragraph.length)
+            return sentences
+        }
 
-        private fun cut(sentence: String): List<String> {
-            val parts = ArrayList<String>()
+        /** [sentence] in pieces the voice can take, cut at spaces; most sentences are one piece. Only for speaking. */
+        private fun speakable(sentence: String): List<String> {
+            val limit = TextToSpeech.getMaxSpeechInputLength()
+            val pieces = ArrayList<String>()
             var rest = sentence
-            while (rest.length > MAX_PART_CHARACTERS) {
-                val space = rest.lastIndexOf(' ', MAX_PART_CHARACTERS)
-                val at = if (space > 0) space else MAX_PART_CHARACTERS
-                parts += rest.substring(0, at).trim()
-                rest = rest.substring(at).trim()
+            while (rest.length > limit) {
+                val space = rest.lastIndexOf(' ', limit)
+                val cut = if (space > 0) space else limit
+                pieces += rest.substring(0, cut).trim()
+                rest = rest.substring(cut).trim()
             }
-            if (rest.isNotEmpty()) parts += rest
-            return parts
+            if (rest.isNotEmpty()) pieces += rest
+            return pieces
         }
     }
 }

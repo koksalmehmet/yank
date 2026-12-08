@@ -4,6 +4,7 @@
 package com.thepatientzero.yank.ime.typing
 
 import android.os.SystemClock
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -12,31 +13,37 @@ import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Backspace
 import androidx.compose.material.icons.automirrored.outlined.KeyboardReturn
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.KeyboardCapslock
 import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -47,8 +54,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -76,10 +85,15 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.thepatientzero.yank.speech.DictationSession
 import com.thepatientzero.yank.speech.DictationState
+import com.thepatientzero.yank.sync.SyncDeviceEntry
+import com.thepatientzero.yank.ui.components.YankSegmented
+import com.thepatientzero.yank.ui.speech.TYPE_ON_THIS_PHONE
+import com.thepatientzero.yank.ui.speech.TypeOnChooser
 import com.thepatientzero.yank.ui.theme.LocalReduceMotion
 import com.thepatientzero.yank.ui.theme.LocalYankColors
 import com.thepatientzero.yank.ui.theme.YankHaptic
 import com.thepatientzero.yank.ui.theme.YankRadius
+import com.thepatientzero.yank.ui.theme.YankControlTarget
 import com.thepatientzero.yank.ui.theme.YankSpace
 import com.thepatientzero.yank.ui.theme.YankType
 import com.thepatientzero.yank.ui.theme.performYankHaptic
@@ -96,37 +110,143 @@ private val KEY_GAP = 5.dp
 private val EDGE = 4.dp
 private val STRIP_HEIGHT = 44.dp
 private val KEY_ICON = 20.dp
+private val SEGMENT_WIDTH = 150.dp
+private val MIC_PILL_WIDTH = 40.dp
+private val MIC_PILL_HEIGHT = 34.dp
+private val STOP_HEIGHT = 50.dp
+private val STOP_SIDE_PADDING = 32.dp
+private val WAVE_WIDTH = 112.dp
+private val WAVE_HEIGHT = 40.dp
+private val WAVE_BAR_WIDTH = 2.dp
+private val WAVE_BAR_PITCH = 4.dp
+private val WAVE_MIN_BAR = 4.dp
+private const val WAVE_BARS = 28
+private const val KEY_ROWS = 4
+private const val MIC_PILL_ALPHA = 0.7f
+private const val NO_SEGMENT_SELECTED = -1
 private const val REPEAT_DELAY_MS = 400L
 private const val REPEAT_INTERVAL_MS = 55L
 private const val PRESSED_ALPHA = 0.6f
+
+/** The strip, the key rows and the gaps around them: what the dictating panel stands in for. */
+private val KEYBOARD_BODY_HEIGHT = STRIP_HEIGHT + KEY_GAP + KEY_ROW_HEIGHT * KEY_ROWS + KEY_GAP * (KEY_ROWS - 1) + EDGE
+
+/** The labels of the two clip lists; the strip's segments and the lists' tabs share them. */
+internal val CLIP_TAB_LABELS = listOf("Recent", "Saved")
 
 private val NUMBER_ROWS = listOf("1234567890", "-/:;()$&@\"", ".,?!'")
 private val SYMBOL_ROWS = listOf("[]{}#%^*+=", "_\\|~<>€£¥•", ".,?!'")
 private val PUNCTUATION = setOf('.', ',', '?', '!', ';', ':')
 
 /**
- * The typing keyboard: letters, numbers and symbols, a strip of suggestions, and a mic key for dictation. [onShowClips] goes
- * to the clip lists the keyboard had before it could type.
+ * The typing keyboard: letters, numbers and symbols, and a strip with the clip lists, suggestions and the mic for dictation.
+ * [onShowClips] opens the clip lists on the tab at the index it is given (see [CLIP_TAB_LABELS]). While dictating, the keys are
+ * replaced by the waveform; [destinationId] is the computer the words go to, or null for this phone, and [onChooseDestination]
+ * changes it.
  */
 @Composable
 internal fun TypingKeyboardPanel(
     typing: TypingController,
     dictation: DictationSession,
-    onShowClips: () -> Unit,
+    computers: List<SyncDeviceEntry>,
+    destinationId: String?,
+    onChooseDestination: (String?) -> Unit,
+    onShowClips: (Int) -> Unit,
     onSwitchKeyboard: () -> Unit,
     onOpenSetup: () -> Unit,
 ) {
     val view = LocalView.current
     val tap = { performYankHaptic(view, YankHaptic.TAP) }
+    val listening = dictation.state as? DictationState.Listening
+    var choosing by remember(listening != null) { mutableStateOf(false) }
     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = EDGE)) {
-        Strip(typing, dictation, onShowClips, onOpenSetup, tap)
-        Column(verticalArrangement = Arrangement.spacedBy(KEY_GAP), modifier = Modifier.padding(top = KEY_GAP, bottom = EDGE)) {
-            when (typing.plane) {
-                KeyPlane.LETTERS -> LetterBlock(typing, tap)
-                KeyPlane.NUMBERS -> SymbolRows(NUMBER_ROWS, "#+=", KeyPlane.SYMBOLS, typing, tap)
-                KeyPlane.SYMBOLS -> SymbolRows(SYMBOL_ROWS, "123", KeyPlane.NUMBERS, typing, tap)
+        if (listening != null) {
+            Box(modifier = Modifier.fillMaxWidth().height(KEYBOARD_BODY_HEIGHT)) {
+                if (choosing) {
+                    TypeOnChooser(
+                        computers = computers,
+                        selectedId = destinationId,
+                        offerPhone = true,
+                        onChoose = { id ->
+                            tap()
+                            onChooseDestination(id)
+                            choosing = false
+                        },
+                    )
+                } else {
+                    DictatingPanel(
+                        level = listening.level,
+                        destinationName = computers.firstOrNull { it.idHex == destinationId }?.name ?: TYPE_ON_THIS_PHONE,
+                        onChooseDestination = { tap(); choosing = true },
+                        onStop = { tap(); dictation.end() },
+                    )
+                }
             }
-            BottomRow(typing, dictation, onSwitchKeyboard, tap)
+        } else {
+            Strip(typing, dictation, onShowClips, onOpenSetup, tap)
+            Column(verticalArrangement = Arrangement.spacedBy(KEY_GAP), modifier = Modifier.padding(top = KEY_GAP, bottom = EDGE)) {
+                when (typing.plane) {
+                    KeyPlane.LETTERS -> LetterBlock(typing, tap)
+                    KeyPlane.NUMBERS -> SymbolRows(NUMBER_ROWS, "#+=", KeyPlane.SYMBOLS, typing, tap)
+                    KeyPlane.SYMBOLS -> SymbolRows(SYMBOL_ROWS, "123", KeyPlane.NUMBERS, typing, tap)
+                }
+                BottomRow(typing, onSwitchKeyboard, tap)
+            }
+        }
+    }
+}
+
+/** What dictating shows in place of the keys: where the words go, the live level, and Stop. */
+@Composable
+private fun DictatingPanel(level: Float, destinationName: String, onChooseDestination: () -> Unit, onStop: () -> Unit) {
+    val colors = LocalYankColors.current
+    Column(
+        modifier = Modifier.fillMaxSize().padding(YankSpace.s4),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(YankSpace.s4),
+    ) {
+        Row(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .heightIn(min = YankControlTarget.touch)
+                    .clickable(role = Role.Button, onClick = onChooseDestination),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Typing on ", fontSize = YankType.body, color = colors.text2)
+                Text("$destinationName ›", fontSize = YankType.body, fontWeight = FontWeight.SemiBold)
+            }
+        }
+        Waveform(level = level, color = MaterialTheme.colorScheme.onSurface)
+        Text("Listening", fontSize = YankType.body, color = colors.text2)
+        Button(
+            onClick = onStop,
+            shape = CircleShape,
+            colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.accentInk),
+            contentPadding = PaddingValues(horizontal = STOP_SIDE_PADDING),
+            modifier = Modifier.height(STOP_HEIGHT),
+        ) {
+            Text("Stop", fontSize = YankType.body, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+/** Bars that follow the loudness of the voice: the newest on the right, older ones moving left. */
+@Composable
+private fun Waveform(level: Float, color: Color) {
+    var levels by remember { mutableStateOf(List(WAVE_BARS) { 0f }) }
+    LaunchedEffect(level) { levels = levels.drop(1) + level.coerceIn(0f, 1f) }
+    Canvas(modifier = Modifier.size(WAVE_WIDTH, WAVE_HEIGHT)) {
+        val barWidth = WAVE_BAR_WIDTH.toPx()
+        val pitch = WAVE_BAR_PITCH.toPx()
+        val minBar = WAVE_MIN_BAR.toPx()
+        levels.forEachIndexed { index, value ->
+            val barHeight = minBar + (size.height - minBar) * value
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(index * pitch, (size.height - barHeight) / 2f),
+                size = Size(barWidth, barHeight),
+                cornerRadius = CornerRadius(barWidth / 2f),
+            )
         }
     }
 }
@@ -135,7 +255,7 @@ internal fun TypingKeyboardPanel(
 private fun Strip(
     typing: TypingController,
     dictation: DictationSession,
-    onShowClips: () -> Unit,
+    onShowClips: (Int) -> Unit,
     onOpenSetup: () -> Unit,
     tap: () -> Unit,
 ) {
@@ -145,18 +265,6 @@ private fun Strip(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         when (val state = dictation.state) {
-            is DictationState.Listening -> {
-                Box(modifier = Modifier.weight(1f).fillMaxHeight().padding(horizontal = YankSpace.s3), contentAlignment = Alignment.CenterStart) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(state.level.coerceIn(0.04f, 1f))
-                            .height(KEY_GAP)
-                            .background(colors.accent, RoundedCornerShape(KEY_GAP)),
-                    )
-                    Text("Listening. Tap the mic to finish.", fontSize = YankType.meta, color = colors.text2, modifier = Modifier.padding(top = YankSpace.s4))
-                }
-                StripIcon(Icons.Outlined.Close, "Cancel dictation") { tap(); dictation.cancel() }
-            }
             DictationState.Working -> Text(
                 text = "Writing it down…",
                 fontSize = YankType.meta,
@@ -180,8 +288,14 @@ private fun Strip(
                     StripIcon(Icons.Outlined.Close, "Dismiss") { dictation.dismissNotice() }
                 }
             }
-            DictationState.Idle -> {
-                StripIcon(Icons.Outlined.ContentPaste, "Clips and saved items") { tap(); onShowClips() }
+            // The dictating panel stands in for the whole keyboard while listening, so Listening does not reach the strip.
+            DictationState.Idle, is DictationState.Listening -> {
+                YankSegmented(
+                    options = CLIP_TAB_LABELS,
+                    selectedIndex = NO_SEGMENT_SELECTED,
+                    onSelect = { tap(); onShowClips(it) },
+                    modifier = Modifier.width(SEGMENT_WIDTH),
+                )
                 val words = typing.suggestions
                 for (index in 0 until SUGGESTION_SLOTS) {
                     val word = words.getOrNull(index)
@@ -198,17 +312,39 @@ private fun Strip(
                                 fontSize = YankType.body,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = YankSpace.s2),
+                                modifier = Modifier.padding(horizontal = YankSpace.s1),
                             )
                         }
                     }
                 }
+                MicKey { tap(); dictation.toggle() }
             }
         }
     }
 }
 
 private const val SUGGESTION_SLOTS = 3
+
+/** The mic at the right end of the strip: a light pill inside a full-size touch target. */
+@Composable
+private fun MicKey(onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .size(YankControlTarget.touch, STRIP_HEIGHT)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = "Dictate" },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(MIC_PILL_WIDTH, MIC_PILL_HEIGHT)
+                .background(MaterialTheme.colorScheme.surface.copy(alpha = MIC_PILL_ALPHA), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Outlined.Mic, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(KEY_ICON))
+        }
+    }
+}
 
 @Composable
 private fun StripIcon(icon: ImageVector, description: String, onClick: () -> Unit) {
@@ -445,7 +581,7 @@ private fun SymbolRows(rows: List<String>, switchLabel: String, switchTo: KeyPla
 }
 
 @Composable
-private fun BottomRow(typing: TypingController, dictation: DictationSession, onSwitchKeyboard: () -> Unit, tap: () -> Unit) {
+private fun BottomRow(typing: TypingController, onSwitchKeyboard: () -> Unit, tap: () -> Unit) {
     Row(horizontalArrangement = Arrangement.spacedBy(KEY_GAP), modifier = Modifier.fillMaxWidth()) {
         if (typing.plane == KeyPlane.LETTERS) {
             TextKey("123", weight = 1.3f) { tap(); typing.showPlane(KeyPlane.NUMBERS) }
@@ -456,12 +592,6 @@ private fun BottomRow(typing: TypingController, dictation: DictationSession, onS
             TextKey(typing.language.code.uppercase(), weight = 1f) { tap(); typing.cycleLanguage() }
         }
         IconKey(Icons.Outlined.Keyboard, "Switch keyboard", weight = 1f) { tap(); onSwitchKeyboard() }
-        IconKey(
-            icon = Icons.Outlined.Mic,
-            description = if (dictation.state is DictationState.Listening) "Finish dictation" else "Dictate",
-            weight = 1f,
-            highlighted = dictation.state is DictationState.Listening,
-        ) { tap(); dictation.toggle() }
         CharKey(",", false) { tap(); typing.punctuation(",") }
         TextKey("space", weight = 2.6f, light = true) { tap(); typing.space() }
         if (!typing.language.hasApostropheKey || typing.plane != KeyPlane.LETTERS) {

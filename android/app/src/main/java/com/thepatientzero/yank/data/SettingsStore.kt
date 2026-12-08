@@ -86,8 +86,8 @@ data class YankSettings(
     val appLockTimeout: AppLockTimeout = AppLockTimeout.DEFAULT,
     /** Clear the system clipboard this long after a copy. Zero is off. Synced. */
     val autoClearSeconds: Int = 0,
-    /** Copy links without tracking parameters. Synced. */
-    val cleanLinks: Boolean = false,
+    /** Copy links without tracking parameters. Synced; on when no device has chosen. */
+    val cleanLinks: Boolean = true,
     val vocabulary: List<VocabularyEntry> = emptyList(),
     val replacements: List<WordReplacement> = emptyList(),
     /** Every style entry, of every platform: a write keeps the entries of the others. */
@@ -131,7 +131,7 @@ class SettingsStore(context: Context) {
 
     private fun YankSettings.withSyncedFields(): YankSettings = copy(
         autoClearSeconds = (syncedFields.value(SyncedSettingFields.AUTO_CLEAR_SECONDS) as? JsonPrimitive)?.intOrNull ?: 0,
-        cleanLinks = (syncedFields.value(SyncedSettingFields.CLEAN_LINKS) as? JsonPrimitive)?.booleanOrNull ?: false,
+        cleanLinks = (syncedFields.value(SyncedSettingFields.CLEAN_LINKS) as? JsonPrimitive)?.booleanOrNull ?: true,
         vocabulary = SyncedSettingFields.vocabularyOf(syncedFields.value(SyncedSettingFields.VOCABULARY)),
         replacements = SyncedSettingFields.replacementsOf(syncedFields.value(SyncedSettingFields.REPLACEMENTS)),
         appStyles = SyncedSettingFields.appStylesOf(syncedFields.value(SyncedSettingFields.APP_STYLES)),
