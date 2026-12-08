@@ -48,3 +48,48 @@ https://wortschatz-leipzig.de/en/download
 Creative Commons Attribution 4.0 International: https://creativecommons.org/licenses/by/4.0/
 Full licence: cc-by-4.0.txt. Changes: counted each word, the sites using it and its spellings, and
 kept the words the books and SCOWL lack that at least 100 sites use.
+
+The other keyboard languages (Spanish, German, French, Italian, Norwegian Bokmål and Portuguese) use the same Google Books
+data and Hex's blocked-word lists, plus these sources, as Hex's credits give them:
+
+Spanish spellings: RLA-ES Hunspell dictionaries (es_ES and es_MX), coordinated by Santiago Bosio,
+used under Mozilla Public License 1.1. The frequency model filters by these spellings;
+the original dictionaries are unmodified. See mpl-1.1.txt, rla-LICENSE.md and rla-README_hunspell_es.txt.
+Source files: https://github.com/LibreOffice/dictionaries/tree/762abe74008b94b2ff06db6f4024b59a8254c467/es
+
+Norwegian Bokmål keyboard language model: N-grammer fra Nasjonalbiblioteket 2026,
+National Library of Norway (Nasjonalbiblioteket). Book unigrams and bigrams ("digibok"),
+language nob, 1980–2019. CC0 1.0 Universal: https://creativecommons.org/publicdomain/zero/1.0/
+https://data.norge.no/nb/datasets/f2eebe8b-bd83-34e4-bcf3-c0c5e37a77f8/n-grammer-fra-nasjonalbiblioteket-2026
+Spelling filter: Norsk ordbank – bokmål 2005, 1 February 2022, University of Bergen
+(Universitetet i Bergen) and the Language Council of Norway (Språkrådet), distributed by
+Nasjonalbiblioteket. CC BY 4.0: https://creativecommons.org/licenses/by/4.0/
+https://data.norge.no/en/datasets/f0db926d-a154-3a12-82b8-6573b57f6dbb/norsk-ordbank-norwegian-bokmal-2005
+Changes: normalized and lowercased word forms, filtered the book counts to attested
+Bokmål spellings, selected informative pairs and quantized probabilities into HXTM v3.
+The Bokmål validity list (nb.valid) is the Norsk ordbank standard full forms outside the model
+that the same book counts use at least 1,000 times, with each word's count quantized to a cost.
+
+Portuguese (Brazil) keyboard language model (pt.hextm), capitalization list (pt.capitals) and
+validity list (pt.valid): word and word-pair counts from the Leipzig Corpora Collection's
+downloadable Portuguese corpora (por-br_newscrawl_2011, por_news_2019 to 2024, por_newscrawl_2011
+to 2020, por-pt_newscrawl_2011 and por-pt_web_2014 and 2015, 1M sentences each), Leipzig University
+and the Saxon Academy of Sciences and Humanities in Leipzig: D. Goldhahn, T. Eckart and
+U. Quasthoff, Building Large Monolingual Dictionaries at the Leipzig Corpora Collection: From 100
+to 200 Languages, LREC 2012. https://wortschatz-leipzig.de/en/download
+And from ParlaIbero-BR: Parliamentary Speeches from Brazil (2003-2025) and ParlaIbero-PT:
+Parliamentary Speeches from Portugal (1976-2025), version 2, by Rodrigo Rodrigues-Silveira,
+University of Salamanca, Harvard Dataverse. https://doi.org/10.7910/DVN/VTXNW3 and
+https://doi.org/10.7910/DVN/VRPUFU
+Both under Creative Commons Attribution 4.0 International: https://creativecommons.org/licenses/by/4.0/
+Full licence: cc-by-4.0.txt.
+Changes: gave each news sentence to Brazil or Portugal by the site it came from, lowercased and
+counted words (Brazil's speeches from 2009, Portugal's from 1995, each news use counted ten times a
+speech's) and word pairs (news only), left out spellings the 1990 spelling agreement retired and
+plain spellings of a much commoner accented word, selected informative pairs and quantized
+probabilities into HXTM v3. The capitalization list is the share of
+each word the Brazilian counts write with a capital first letter. The validity list holds Brazil's
+spellings outside the model and Portugal's own spellings from the Portuguese counts, each word's
+count quantized to a cost. Hex's own chat words (such as vc, pra and tá) were written for Hex.
+
+Licences shipped with the app: cc-by-4.0.txt, cc0-1.0.txt, google-books-cc-by-3.0.txt, scowl.txt, mpl-1.1.txt, rla-LICENSE.md, rla-README_hunspell_es.txt.

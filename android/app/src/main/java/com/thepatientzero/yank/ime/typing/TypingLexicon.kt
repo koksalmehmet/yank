@@ -4,13 +4,14 @@
 package com.thepatientzero.yank.ime.typing
 
 import android.content.res.AssetManager
+import java.io.FileNotFoundException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
 
 /**
- * The English word model of the keyboard: Hex's HXTM v3 file (MIT, github.com/anomalyco/hex; word counts from the Google
- * Books Ngram corpus and Leipzig news corpora, see assets/licenses/typing-credits.txt). Words are stored sorted by their letter
+ * One language's word model for the keyboard: Hex's HXTM v3 file (MIT, github.com/anomalyco/hex; word counts from the Google
+ * Books Ngram corpus and other corpora, see assets/licenses/typing-credits.txt). Words are stored sorted by their letter
  * codes with a quantized unigram cost, and word pairs as sorted rows, so the file is searched in place.
  *
  * Layout (little endian): magic "HXTM", version 3, word count, pair count, blob size, alphabet size, language, the
@@ -19,8 +20,9 @@ import java.util.Locale
  */
 internal class TypingLexicon private constructor(
     private val data: ByteBuffer,
-    private val valid: Set<String>,
-    private val names: Map<String, String>,
+    private val valid: SortedWordList,
+    private val capitals: SortedWordList?,
+    private val spellings: SortedWordList?,
     private val blocked: Set<String>,
 ) {
     private val words = int(WORDS_AT)
@@ -91,7 +93,7 @@ internal class TypingLexicon private constructor(
     }
 
     /** Whether [spelling] (lower case) is a word: in the model, the spelling list, or a name the person's keyboard learned. */
-    fun isWord(spelling: String): Boolean = index(spelling) >= 0 || spelling in valid
+    fun isWord(spelling: String): Boolean = index(spelling) >= 0 || valid.contains(spelling)
 
     /** The range of word indexes that start with [prefix] (lower case), or null when none do. */
     private fun range(prefix: String): IntRange? {
@@ -174,8 +176,50 @@ internal class TypingLexicon private constructor(
         return best.map { text(it.second) }
     }
 
-    /** The spelling the model prefers for a lower-case [word]: a name's capital, else null. */
-    fun properName(word: String): String? = names[word]
+    /**
+     * The spelling the language gives a lower-case [word] when it has one of its own ("chatgpt" is "ChatGPT") or when books
+     * nearly always write it with a capital (German nouns, names), else null.
+     */
+    fun properName(word: String): String? {
+        spellings?.valueOf(word)?.takeIf { it.isNotEmpty() }?.let { return it }
+        val share = capitals?.valueOf(word)?.toIntOrNull() ?: return null
+        return if (share >= ALWAYS_CAPITAL_SHARE) word.replaceFirstChar { it.uppercase(Locale.ROOT) } else null
+    }
+
+    /** A word the swipe decoder weighs: its text and how unlikely the language finds it after [previousWord], in nats. */
+    data class SwipeWord(val text: String, val cost: Float)
+
+    /**
+     * The words whose first letter sits on one of the keys [firsts] and last letter on one of [lasts] ([keyOf] says which key a
+     * letter is typed on), between [minLength] and [maxLength] letters, for the swipe decoder to compare with the path.
+     * [previousWord] makes a word that often follows it cost less.
+     */
+    fun swipeWords(
+        keyOf: (Char) -> Char?,
+        firsts: Set<Char>,
+        lasts: Set<Char>,
+        minLength: Int,
+        maxLength: Int,
+        previousWord: String?,
+    ): List<SwipeWord> {
+        val previous = previousWord?.let { index(it.lowercase(Locale.ROOT)) } ?: -1
+        val found = ArrayList<SwipeWord>()
+        for (first in alphabetChars()) {
+            if (keyOf(first) !in firsts) continue
+            val range = range(first.toString()) ?: continue
+            for (word in range) {
+                val size = length(word)
+                if (size < minLength || size > maxLength) continue
+                if (keyOf(chars[code(word, size - 1)]) !in lasts) continue
+                val text = text(word)
+                if (text in blocked) continue
+                val plain = unigram(word) + BACKOFF_COST
+                val pair = pairCost(previous, word)
+                found += SwipeWord(text, (if (pair in 0 until plain) pair else plain) / COST_UNITS_PER_NAT)
+            }
+        }
+        return found
+    }
 
     /**
      * The one-edit fix for [typed] when it is not a word: the likeliest word that is a deletion, a swap of neighbours, a
@@ -237,26 +281,29 @@ internal class TypingLexicon private constructor(
         private const val MIN_CORRECTED_LENGTH = 2
         private const val MAX_CORRECTION_COST = 110
         private const val ASSET_DIRECTORY = "typing"
+        private const val ALWAYS_CAPITAL_SHARE = 90
+        private const val COST_UNITS_PER_NAT = 8f
 
-        /** Reads the English model, spelling list, names and blocked words from the app's assets. */
-        fun load(assets: AssetManager): TypingLexicon {
-            val model = assets.open("$ASSET_DIRECTORY/en.hextm").use { it.readBytes() }
-            val valid = assets.open("$ASSET_DIRECTORY/en.valid").bufferedReader().useLines { lines ->
-                lines.map { it.trim() }.filter { it.isNotEmpty() }.toHashSet()
+        /** Reads a language's model, spelling lists and blocked words from the app's assets. */
+        fun load(assets: AssetManager, language: TypingLanguage): TypingLexicon {
+            fun bytes(name: String): ByteArray = assets.open("$ASSET_DIRECTORY/${language.code}.$name").use { it.readBytes() }
+            fun list(name: String): SortedWordList? = try {
+                SortedWordList(ByteBuffer.wrap(bytes(name)))
+            } catch (_: FileNotFoundException) {
+                null
             }
-            val names = assets.open("$ASSET_DIRECTORY/en.spellings").bufferedReader().useLines { lines ->
-                lines.mapNotNull { line ->
-                    val parts = line.split('\t')
-                    if (parts.size == 2 && !line.startsWith("#")) parts[0] to parts[1] else null
-                }.toMap()
-            }
+            val model = ByteBuffer.wrap(bytes("hextm")).order(ByteOrder.LITTLE_ENDIAN)
             val blocked = assets.open("$ASSET_DIRECTORY/never-suggest.tsv").bufferedReader().useLines { lines ->
                 lines.filter { !it.startsWith("#") }.mapNotNull { line ->
                     val parts = line.split('\t')
-                    if (parts.size == 3 && (parts[0] == "*" || parts[0] == "en") && ' ' !in parts[2]) parts[2].lowercase(Locale.ROOT) else null
+                    if (parts.size == 3 && (parts[0] == "*" || parts[0] == language.code) && ' ' !in parts[2]) {
+                        parts[2].lowercase(Locale.ROOT)
+                    } else {
+                        null
+                    }
                 }.toHashSet()
             }
-            return TypingLexicon(ByteBuffer.wrap(model).order(ByteOrder.LITTLE_ENDIAN), valid, names, blocked)
+            return TypingLexicon(model, list("valid") ?: SortedWordList(ByteBuffer.allocate(0)), list("capitals"), list("spellings"), blocked)
         }
     }
 }
