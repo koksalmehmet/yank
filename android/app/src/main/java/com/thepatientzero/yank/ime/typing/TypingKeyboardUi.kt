@@ -3,8 +3,10 @@
 
 package com.thepatientzero.yank.ime.typing
 
+import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
@@ -13,8 +15,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -34,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -41,10 +46,23 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -54,6 +72,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.thepatientzero.yank.speech.DictationSession
 import com.thepatientzero.yank.speech.DictationState
@@ -64,10 +83,13 @@ import com.thepatientzero.yank.ui.theme.YankRadius
 import com.thepatientzero.yank.ui.theme.YankSpace
 import com.thepatientzero.yank.ui.theme.YankType
 import com.thepatientzero.yank.ui.theme.performYankHaptic
+import java.util.Locale
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.util.Locale
 
 private val KEY_ROW_HEIGHT = 44.dp
 private val KEY_GAP = 5.dp
@@ -78,7 +100,6 @@ private const val REPEAT_DELAY_MS = 400L
 private const val REPEAT_INTERVAL_MS = 55L
 private const val PRESSED_ALPHA = 0.6f
 
-private val LETTER_ROWS = listOf("qwertyuiop", "asdfghjkl", "zxcvbnm")
 private val NUMBER_ROWS = listOf("1234567890", "-/:;()$&@\"", ".,?!'")
 private val SYMBOL_ROWS = listOf("[]{}#%^*+=", "_\\|~<>€£¥•", ".,?!'")
 private val PUNCTUATION = setOf('.', ',', '?', '!', ';', ':')
@@ -101,7 +122,7 @@ internal fun TypingKeyboardPanel(
         Strip(typing, dictation, onShowClips, onOpenSetup, tap)
         Column(verticalArrangement = Arrangement.spacedBy(KEY_GAP), modifier = Modifier.padding(top = KEY_GAP, bottom = EDGE)) {
             when (typing.plane) {
-                KeyPlane.LETTERS -> LetterRows(typing, tap)
+                KeyPlane.LETTERS -> LetterBlock(typing, tap)
                 KeyPlane.NUMBERS -> SymbolRows(NUMBER_ROWS, "#+=", KeyPlane.SYMBOLS, typing, tap)
                 KeyPlane.SYMBOLS -> SymbolRows(SYMBOL_ROWS, "123", KeyPlane.NUMBERS, typing, tap)
             }
@@ -199,28 +220,212 @@ private fun StripIcon(icon: ImageVector, description: String, onClick: () -> Uni
     }
 }
 
+/** A letter key held down: the characters it offers and the one the finger is over. */
+private data class Held(val key: Char, val options: List<String>, val selected: Int)
+
+/**
+ * The three letter rows. One gesture covers all the keys so a touch can become a tap (typed when the finger lifts), a hold (the
+ * accents the key carries) or a swipe (a word drawn across the keys).
+ */
 @Composable
-private fun LetterRows(typing: TypingController, tap: () -> Unit) {
+private fun LetterBlock(typing: TypingController, tap: () -> Unit) {
+    val language = typing.language
+    val rows = language.rows
     val capital = typing.shift != ShiftState.OFF
-    Row(horizontalArrangement = Arrangement.spacedBy(KEY_GAP), modifier = Modifier.fillMaxWidth()) {
-        for (letter in LETTER_ROWS[0]) CharKey(letter.toString(), capital) { tap(); typing.type(letter.toString()) }
-    }
-    Row(horizontalArrangement = Arrangement.spacedBy(KEY_GAP), modifier = Modifier.fillMaxWidth()) {
-        Spacer(0.5f)
-        for (letter in LETTER_ROWS[1]) CharKey(letter.toString(), capital) { tap(); typing.type(letter.toString()) }
-        Spacer(0.5f)
-    }
-    Row(horizontalArrangement = Arrangement.spacedBy(KEY_GAP), modifier = Modifier.fillMaxWidth()) {
-        IconKey(
-            icon = if (typing.shift == ShiftState.LOCKED) Icons.Outlined.KeyboardCapslock else Icons.Outlined.ArrowUpward,
-            description = "Shift",
-            weight = 1.5f,
-            highlighted = typing.shift != ShiftState.OFF,
-        ) { tap(); typing.toggleShift() }
-        for (letter in LETTER_ROWS[2]) CharKey(letter.toString(), capital) { tap(); typing.type(letter.toString()) }
-        BackspaceKey(typing)
+    val colors = LocalYankColors.current
+    val density = LocalDensity.current
+    val bounds = remember(language) { HashMap<Char, Rect>() }
+    var origin by remember { mutableStateOf(Offset.Zero) }
+    var blockWidth by remember { mutableFloatStateOf(0f) }
+    var pressed by remember(language) { mutableStateOf<Char?>(null) }
+    var trail by remember(language) { mutableStateOf<List<Offset>>(emptyList()) }
+    var held by remember(language) { mutableStateOf<Held?>(null) }
+    val optionCell = with(density) { OPTION_CELL.toPx() }
+    val units = maxOf(rows[0].length, rows[1].length)
+    val sideOfSecond = (units - rows[1].length) / 2f
+    val sideOfThird = (units - rows[2].length) / 2f
+    val currentTap by rememberUpdatedState(tap)
+    val capitalNow by rememberUpdatedState(capital)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .onGloballyPositioned {
+                origin = it.positionInRoot()
+                blockWidth = it.size.width.toFloat()
+            }
+            .pointerInput(language) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val start = down.position + origin
+                    val key = keyAt(bounds, start) ?: return@awaitEachGesture
+                    val keyRect = bounds.getValue(key)
+                    val holdAt = down.uptimeMillis + HOLD_MS
+                    val path = arrayListOf(start)
+                    var swiping = false
+                    var alternates: List<String>? = null
+                    var selected = 0
+                    pressed = key
+                    while (true) {
+                        val wait = holdAt - SystemClock.uptimeMillis()
+                        val event = if (!swiping && alternates == null && wait > 0) {
+                            withTimeoutOrNull(wait) { awaitPointerEvent() }
+                        } else {
+                            awaitPointerEvent()
+                        }
+                        if (event == null) {
+                            alternates = language.holds(if (capitalNow) key.uppercaseChar() else key)
+                            if (alternates.size > 1) held = Held(key, alternates, 0)
+                            continue
+                        }
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (change.changedToUpIgnoreConsumed()) {
+                            val choice = alternates?.takeIf { it.size > 1 }
+                            when {
+                                swiping -> typing.swiped(path, bounds.mapValues { it.value.center }, keyRect.width)
+                                choice != null -> {
+                                    currentTap()
+                                    typing.type(choice[selected])
+                                }
+                                else -> {
+                                    currentTap()
+                                    typing.type(key.toString())
+                                }
+                            }
+                            break
+                        }
+                        if (!change.pressed) break
+                        val point = change.position + origin
+                        path += point
+                        val choices = alternates
+                        if (choices != null && choices.size > 1) {
+                            val left = optionsLeft(keyRect, choices.size, optionCell, origin.x, blockWidth)
+                            selected = ((point.x - left) / optionCell).toInt().coerceIn(0, choices.size - 1)
+                            held = Held(key, choices, selected)
+                            change.consume()
+                        } else if (!swiping && hypot(point.x - start.x, point.y - start.y) > keyRect.width * SWIPE_START) {
+                            swiping = true
+                            pressed = null
+                        }
+                        if (swiping) {
+                            trail = path.toList()
+                            change.consume()
+                        }
+                    }
+                    pressed = null
+                    trail = emptyList()
+                    held = null
+                }
+            }
+            .drawWithContent {
+                drawContent()
+                if (trail.size > 1) {
+                    val line = Path()
+                    trail.forEachIndexed { index, point ->
+                        val local = point - origin
+                        if (index == 0) line.moveTo(local.x, local.y) else line.lineTo(local.x, local.y)
+                    }
+                    drawPath(
+                        path = line,
+                        color = colors.accent,
+                        alpha = TRAIL_ALPHA,
+                        style = Stroke(width = TRAIL_WIDTH.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    )
+                }
+            },
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(KEY_GAP)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(KEY_GAP), modifier = Modifier.fillMaxWidth()) {
+                for (letter in rows[0]) LetterKey(letter, capital, pressed == letter, bounds)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(KEY_GAP), modifier = Modifier.fillMaxWidth()) {
+                if (sideOfSecond > 0f) Spacer(sideOfSecond)
+                for (letter in rows[1]) LetterKey(letter, capital, pressed == letter, bounds)
+                if (sideOfSecond > 0f) Spacer(sideOfSecond)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(KEY_GAP), modifier = Modifier.fillMaxWidth()) {
+                IconKey(
+                    icon = if (typing.shift == ShiftState.LOCKED) Icons.Outlined.KeyboardCapslock else Icons.Outlined.ArrowUpward,
+                    description = "Shift",
+                    weight = sideOfThird,
+                    highlighted = typing.shift != ShiftState.OFF,
+                ) { tap(); typing.toggleShift() }
+                for (letter in rows[2]) LetterKey(letter, capital, pressed == letter, bounds)
+                BackspaceKey(typing, sideOfThird)
+            }
+        }
+        held?.let { current ->
+            val keyRect = bounds[current.key] ?: return@let
+            val left = optionsLeft(keyRect, current.options.size, optionCell, origin.x, blockWidth)
+            Row(
+                modifier = Modifier
+                    .offset { IntOffset((left - origin.x).roundToInt(), (keyRect.top - origin.y - optionCell * OPTION_HEIGHT_RATIO).roundToInt()) }
+                    .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(YankRadius.keyboardKey)),
+            ) {
+                current.options.forEachIndexed { index, option ->
+                    Box(
+                        modifier = Modifier
+                            .size(OPTION_CELL, OPTION_CELL * OPTION_HEIGHT_RATIO)
+                            .background(
+                                if (index == current.selected) colors.accent else Color.Transparent,
+                                RoundedCornerShape(YankRadius.keyboardKey),
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = option,
+                            fontSize = YankType.title,
+                            color = if (index == current.selected) colors.accentInk else MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
+
+/** A letter key's look. The gesture on the block does the touching; the key only reports where it is. */
+@Composable
+private fun RowScope.LetterKey(letter: Char, capital: Boolean, pressed: Boolean, bounds: MutableMap<Char, Rect>) {
+    val colors = LocalYankColors.current
+    val reduceMotion = LocalReduceMotion.current
+    val shown = if (capital) letter.uppercase() else letter.toString()
+    Surface(
+        shape = RoundedCornerShape(YankRadius.keyboardKey),
+        color = colors.keyboardKey.copy(alpha = LIGHT_KEY_ALPHA),
+        modifier = Modifier
+            .weight(1f)
+            .height(KEY_ROW_HEIGHT)
+            .onGloballyPositioned { bounds[letter] = it.boundsInRoot() }
+            .graphicsLayer { alpha = if (pressed && !reduceMotion) PRESSED_ALPHA else 1f }
+            .semantics { contentDescription = shown },
+    ) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+            Text(shown, fontSize = YankType.title, color = MaterialTheme.colorScheme.onSurface)
+        }
+    }
+}
+
+/** Where the held key's choices start, in root coordinates: centred over the key and kept inside the keyboard. */
+private fun optionsLeft(key: Rect, count: Int, cell: Float, blockLeft: Float, blockWidth: Float): Float =
+    (key.center.x - count * cell / 2f).coerceIn(blockLeft, max(blockLeft, blockLeft + blockWidth - count * cell))
+
+/** The letter key under [point], or the nearest one when the finger is in a gap, as long as it is close. */
+private fun keyAt(bounds: Map<Char, Rect>, point: Offset): Char? {
+    bounds.entries.firstOrNull { point.x >= it.value.left && point.x <= it.value.right && point.y >= it.value.top && point.y <= it.value.bottom }
+        ?.let { return it.key }
+    val nearest = bounds.minByOrNull { hypot(it.value.center.x - point.x, it.value.center.y - point.y) } ?: return null
+    val reach = nearest.value.width * NEAR_KEY
+    return nearest.key.takeIf { hypot(nearest.value.center.x - point.x, nearest.value.center.y - point.y) <= reach }
+}
+
+private val OPTION_CELL = 40.dp
+private const val OPTION_HEIGHT_RATIO = 1.2f
+private const val HOLD_MS = 300L
+private const val SWIPE_START = 0.9f
+private const val NEAR_KEY = 0.9f
+private const val TRAIL_ALPHA = 0.7f
+private val TRAIL_WIDTH = 4.dp
 
 @Composable
 private fun SymbolRows(rows: List<String>, switchLabel: String, switchTo: KeyPlane, typing: TypingController, tap: () -> Unit) {
@@ -243,9 +448,12 @@ private fun SymbolRows(rows: List<String>, switchLabel: String, switchTo: KeyPla
 private fun BottomRow(typing: TypingController, dictation: DictationSession, onSwitchKeyboard: () -> Unit, tap: () -> Unit) {
     Row(horizontalArrangement = Arrangement.spacedBy(KEY_GAP), modifier = Modifier.fillMaxWidth()) {
         if (typing.plane == KeyPlane.LETTERS) {
-            TextKey("123", weight = 1.4f) { tap(); typing.showPlane(KeyPlane.NUMBERS) }
+            TextKey("123", weight = 1.3f) { tap(); typing.showPlane(KeyPlane.NUMBERS) }
         } else {
-            TextKey("ABC", weight = 1.4f) { tap(); typing.showPlane(KeyPlane.LETTERS) }
+            TextKey("ABC", weight = 1.3f) { tap(); typing.showPlane(KeyPlane.LETTERS) }
+        }
+        if (typing.languageCount > 1) {
+            TextKey(typing.language.code.uppercase(), weight = 1f) { tap(); typing.cycleLanguage() }
         }
         IconKey(Icons.Outlined.Keyboard, "Switch keyboard", weight = 1f) { tap(); onSwitchKeyboard() }
         IconKey(
@@ -255,9 +463,12 @@ private fun BottomRow(typing: TypingController, dictation: DictationSession, onS
             highlighted = dictation.state is DictationState.Listening,
         ) { tap(); dictation.toggle() }
         CharKey(",", false) { tap(); typing.punctuation(",") }
-        TextKey("space", weight = 3.4f, light = true) { tap(); typing.space() }
+        TextKey("space", weight = 2.6f, light = true) { tap(); typing.space() }
+        if (!typing.language.hasApostropheKey || typing.plane != KeyPlane.LETTERS) {
+            CharKey("'", false) { tap(); typing.type("'") }
+        }
         CharKey(".", false) { tap(); typing.punctuation(".") }
-        IconKey(Icons.AutoMirrored.Outlined.KeyboardReturn, "Enter", weight = 1.4f) { tap(); typing.enter() }
+        IconKey(Icons.AutoMirrored.Outlined.KeyboardReturn, "Enter", weight = 1.3f) { tap(); typing.enter() }
     }
 }
 
@@ -289,9 +500,9 @@ private fun RowScope.IconKey(icon: ImageVector, description: String, weight: Flo
 }
 
 @Composable
-private fun RowScope.BackspaceKey(typing: TypingController) {
+private fun RowScope.BackspaceKey(typing: TypingController, weight: Float = BACKSPACE_WEIGHT) {
     val view = LocalView.current
-    KeyBase(weight = 1.5f, description = "Delete", repeat = true, onPress = { performYankHaptic(view, YankHaptic.TAP); typing.backspace() }) {
+    KeyBase(weight = weight, description = "Delete", repeat = true, onPress = { performYankHaptic(view, YankHaptic.TAP); typing.backspace() }) {
         Icon(Icons.AutoMirrored.Outlined.Backspace, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(KEY_ICON))
     }
 }
@@ -361,3 +572,4 @@ private fun RowScope.KeyBase(
 }
 
 private const val LIGHT_KEY_ALPHA = 0.55f
+private const val BACKSPACE_WEIGHT = 1.5f

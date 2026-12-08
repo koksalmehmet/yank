@@ -26,6 +26,7 @@ static std::atomic<int> failure{TRANSCRIBE_OK};
 namespace {
 
 constexpr int kMaxThreads = 4;
+constexpr size_t kDiarizeFeedSamples = 16000 * 60;  // a minute of 16 kHz audio
 
 struct Diarizer {
     transcribe_model *model = nullptr;
@@ -149,18 +150,20 @@ Java_com_thepatientzero_yank_speech_SpeechEngine_decode(JNIEnv *env, jobject, jl
         vocabularyExt.sounds_like_term = spellingTerm.empty() ? nullptr : spellingTerm.data();
         vocabularyExt.n_sounds_like = static_cast<int32_t>(spelled.size());
 
+        auto model = transcribe_get_model(session);
         transcribe_run_params params;
         transcribe_run_params_init(&params);
-        params.vocabulary = words.empty() ? nullptr : words.data();
-        params.n_vocabulary = static_cast<int32_t>(words.size());
-        if (!words.empty() && !spelled.empty() && transcribe_model_accepts_ext_kind(transcribe_get_model(session),
-                                                                                  TRANSCRIBE_EXT_SLOT_RUN,
-                                                                                  TRANSCRIBE_EXT_KIND_PARAKEET_VOCABULARY)) {
-            params.family = &vocabularyExt.ext;
+        // The custom words only go to a model that takes them.
+        if (!words.empty() && transcribe_model_supports(model, TRANSCRIBE_FEATURE_VOCABULARY)) {
+            params.vocabulary = words.data();
+            params.n_vocabulary = static_cast<int32_t>(words.size());
+            if (!spelled.empty() &&
+                transcribe_model_accepts_ext_kind(model, TRANSCRIBE_EXT_SLOT_RUN, TRANSCRIBE_EXT_KIND_PARAKEET_VOCABULARY)) {
+                params.family = &vocabularyExt.ext;
+            }
         }
         if (!languageHint.empty()) params.language = languageHint.c_str();
-        // Each word's start and end: the text is the same with or without them, and they cost no measurable time.
-        params.timestamps = TRANSCRIBE_TIMESTAMPS_WORD;
+        // The default asks for the finest timestamps the model can give: each word for Parakeet, each sentence for Whisper.
 
         struct AbortGuard {
             transcribe_session *s;
@@ -179,6 +182,18 @@ Java_com_thepatientzero_yank_speech_SpeechEngine_decode(JNIEnv *env, jobject, jl
             transcribe_word_init(&word);
             if (transcribe_get_word(session, i, &word) != TRANSCRIBE_OK || !word.text) continue;
             bytes += '\n' + std::to_string(word.t0_ms) + '\t' + std::to_string(word.t1_ms) + '\t' + word.text;
+        }
+        if (nWords == 0) {
+            // A model that gives no word times (Whisper) gives each sentence's times instead.
+            const int nSegments = transcribe_n_segments(session);
+            for (int i = 0; i < nSegments; ++i) {
+                transcribe_segment segment;
+                transcribe_segment_init(&segment);
+                if (transcribe_get_segment(session, i, &segment) != TRANSCRIBE_OK || !segment.text) continue;
+                std::string line(segment.text);
+                for (char &ch : line) if (ch == '\n' || ch == '\t') ch = ' ';
+                bytes += '\n' + std::to_string(segment.t0_ms) + '\t' + std::to_string(segment.t1_ms) + '\t' + line;
+            }
         }
         // JNI's modified UTF-8 is not standard UTF-8, so the text goes out as bytes.
         auto result = env->NewByteArray(static_cast<jsize>(bytes.size()));
@@ -230,20 +245,6 @@ Java_com_thepatientzero_yank_speech_SpeechEngine_freeDiarizer(JNIEnv *, jobject,
     } catch (...) {}
 }
 
-// Reads a file of 16 kHz mono signed 16-bit little-endian samples, so a long recording never has to fit the Java heap.
-static bool readPcmFile(const char *path, std::vector<float> &pcm) {
-    FILE *file = fopen(path, "rb");
-    if (!file) return false;
-    std::vector<int16_t> page(4096);
-    size_t got;
-    while ((got = fread(page.data(), sizeof(int16_t), page.size(), file)) > 0) {
-        for (size_t i = 0; i < got; ++i) pcm.push_back(page[i] / 32768.0f);
-    }
-    const bool ok = !ferror(file);
-    fclose(file);
-    return ok && !pcm.empty();
-}
-
 // Returns who spoke when in a recording file as flat triples: start ms, end ms, speaker number (1-based). Null when the
 // file cannot be read or the run failed or was abandoned.
 extern "C" JNIEXPORT jlongArray JNICALL
@@ -251,20 +252,39 @@ Java_com_thepatientzero_yank_speech_SpeechEngine_diarizeFile(JNIEnv *env, jobjec
     try {
         auto *diarizer = reinterpret_cast<Diarizer *>(handle);
         if (!diarizer || !diarizer->session || !file) return nullptr;
-        std::vector<float> pcm;
         const char *path = env->GetStringUTFChars(file, nullptr);
         if (!path) return nullptr;
-        const bool read = readPcmFile(path, pcm);
+        FILE *input = fopen(path, "rb");
         env->ReleaseStringUTFChars(file, path);
-        if (!read) return nullptr;
+        if (!input) return nullptr;
+        struct CloseFile {
+            FILE *f;
+            ~CloseFile() { fclose(f); }
+        } closeInput{input};
         struct AbortGuard {
             transcribe_diarize_session *s;
-            ~AbortGuard() { transcribe_diarize_set_abort_callback(s, nullptr, nullptr); }
+            ~AbortGuard() {
+                transcribe_diarize_set_abort_callback(s, nullptr, nullptr);
+                transcribe_diarize_stream_reset(s);
+            }
         } clearAbort{diarizer->session};
         transcribe_diarize_set_abort_callback(diarizer->session, [](void *mine) { return abandoned.load() == *static_cast<const jlong *>(mine); }, &job);
         transcribe_diarize_params params;
         transcribe_diarize_params_init(&params);
-        if (transcribe_diarize_run(diarizer->session, pcm.data(), static_cast<int>(pcm.size()), &params) != TRANSCRIBE_OK) return nullptr;
+        if (transcribe_diarize_stream_begin(diarizer->session, &params) != TRANSCRIBE_OK) return nullptr;
+        // The recording goes in a minute at a time, so a long meeting never has to fit in memory and the speakers keep their
+        // numbers from start to end.
+        std::vector<int16_t> raw(kDiarizeFeedSamples);
+        std::vector<float> pcm(kDiarizeFeedSamples);
+        size_t total = 0;
+        size_t got;
+        while ((got = fread(raw.data(), sizeof(int16_t), raw.size(), input)) > 0) {
+            for (size_t i = 0; i < got; ++i) pcm[i] = raw[i] / 32768.0f;
+            if (transcribe_diarize_stream_feed(diarizer->session, pcm.data(), static_cast<int>(got)) != TRANSCRIBE_OK) return nullptr;
+            total += got;
+        }
+        if (ferror(input) || total == 0) return nullptr;
+        if (transcribe_diarize_stream_flush(diarizer->session) != TRANSCRIBE_OK) return nullptr;
         const int n = transcribe_diarize_n_segments(diarizer->session);
         std::vector<jlong> flat;
         for (int i = 0; i < n; ++i) {

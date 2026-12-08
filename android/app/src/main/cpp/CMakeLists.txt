@@ -15,7 +15,7 @@ set(YANK_ENGINE_FLAGS "-fvisibility=hidden -ffunction-sections -fdata-sections")
 # The tarball is fetched at the pinned commit and checked against its SHA-256 (computed from the codeload URL below on
 # 2026-12-07; the same URL gave the same hash twice). A changed hash fails the build.
 #   ggml-no-debugger.patch  ggml_abort prints its backtrace in process instead of forking gdb or lldb (from Hex, MIT).
-#   transcribe-archs.patch  leaves only Parakeet, Sortformer and Silero VAD in the model registry, so the linker drops
+#   transcribe-archs.patch  leaves only Parakeet, Whisper, Sortformer and Silero VAD in the model registry, so the linker drops
 #                           every other family. Either patch failing to apply fails the build.
 ExternalProject_Add(transcribe_cpp
     URL https://codeload.github.com/anomalyco/transcribe.cpp/tar.gz/5c01a045f55ba0068b61f1a82a2628aa7bf8919f

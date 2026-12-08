@@ -9,6 +9,7 @@ import android.view.inputmethod.InputConnection
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import java.util.Locale
 
 /** Which set of keys shows. */
@@ -24,6 +25,8 @@ enum class ShiftState { OFF, ONCE, LOCKED }
  */
 internal class TypingController(
     private val lexicon: () -> TypingLexicon?,
+    private val languages: TypingLanguages,
+    private val onLanguageChanged: (TypingLanguage) -> Unit,
     private val learned: LearnedWords,
     private val connection: () -> InputConnection?,
     private val editor: () -> EditorInfo?,
@@ -36,18 +39,29 @@ internal class TypingController(
         private set
     var suggestions by mutableStateOf<List<String>>(emptyList())
         private set
+    var language by mutableStateOf(languages.current())
+        private set
+    var languageCount by mutableStateOf(languages.enabled().size)
+        private set
 
     private val composing = StringBuilder()
     private var previousWord: String? = null
     private var plain = false
     private var autoShift = false
     private var lastSpaceAt = -1L
+    private var swipe: SwipedWord? = null
+    private var decoder = SwipeDecoder(language)
+
+    /** What the last swipe typed and the other words it could have been. */
+    private class SwipedWord(val typed: String, val alternatives: List<String>)
 
     /** Called when the keyboard opens on a field. */
     fun start(info: EditorInfo?) {
         composing.setLength(0)
         previousWord = null
+        swipe = null
         suggestions = emptyList()
+        refreshLanguages()
         val type = info?.inputType ?: 0
         val typeClass = type and InputType.TYPE_MASK_CLASS
         val variation = type and InputType.TYPE_MASK_VARIATION
@@ -70,8 +84,31 @@ internal class TypingController(
         refreshCapitals()
     }
 
+    /** Picks up a change the person made in settings to which languages are on. */
+    private fun refreshLanguages() {
+        languageCount = languages.enabled().size
+        val current = languages.current()
+        if (current != language) {
+            language = current
+            decoder = SwipeDecoder(current)
+            onLanguageChanged(current)
+        }
+    }
+
+    /** The language key: the next language that is on. */
+    fun cycleLanguage() {
+        finishWord(autocorrect = true)
+        val next = languages.next()
+        languages.setCurrent(next)
+        language = next
+        decoder = SwipeDecoder(next)
+        suggestions = emptyList()
+        onLanguageChanged(next)
+    }
+
     /** Called when the keyboard closes or the field changes. */
     fun finish() {
+        swipe = null
         composing.setLength(0)
         suggestions = emptyList()
     }
@@ -109,7 +146,10 @@ internal class TypingController(
     /** A character key. */
     fun type(character: String) {
         val input = connection() ?: return
-        if (plain || plane != KeyPlane.LETTERS || !character.first().isLetter() && character != "'") {
+        swipe = null
+        val letter = character.first().isLetter()
+        val insideWord = character == "'" && composing.isNotEmpty() && composing.last().isLetter()
+        if (plain || plane != KeyPlane.LETTERS || !(letter || insideWord)) {
             if (plane == KeyPlane.LETTERS && !plain) finishWord(autocorrect = true)
             val text = if (plane == KeyPlane.LETTERS && shift != ShiftState.OFF) character.uppercase(Locale.ROOT) else character
             input.commitText(text, 1)
@@ -124,10 +164,43 @@ internal class TypingController(
         refreshSuggestions()
     }
 
+    /**
+     * A swipe across the letter keys: [path] is the finger's line and [centres] each letter key's centre, in the same units.
+     * The likeliest word is typed with a space after it and the other words it could be show in the strip.
+     */
+    fun swiped(path: List<Offset>, centres: Map<Char, Offset>, keyWidth: Float) {
+        val input = connection() ?: return
+        val model = lexicon()
+        if (plain || plane != KeyPlane.LETTERS || model == null) return
+        finishWord(autocorrect = true)
+        val words = decoder.decode(path, centres, keyWidth, model, previousWord, SUGGESTION_COUNT)
+        if (words.isEmpty()) return
+        val capital = shift != ShiftState.OFF
+        val typed = if (capital) words.first().replaceFirstChar { it.uppercase(Locale.ROOT) } else words.first()
+        if (needsSpaceBefore(input)) input.commitText(" ", 1)
+        input.commitText("$typed ", 1)
+        learnFrom(typed)
+        previousWord = typed
+        afterCharacter()
+        swipe = SwipedWord(typed, words.map { if (capital) it.replaceFirstChar { c -> c.uppercase(Locale.ROOT) } else it })
+        suggestions = swipe?.alternatives.orEmpty()
+        refreshCapitals()
+    }
+
+    private fun needsSpaceBefore(input: InputConnection): Boolean {
+        val before = input.getTextBeforeCursor(1, 0)?.firstOrNull() ?: return false
+        return before.isLetterOrDigit() || before in ".,;:!?"
+    }
+
     /** Punctuation ends the word and may attach to it with no space, as a full stop does. */
     fun punctuation(mark: String) {
         val input = connection() ?: return
+        val afterSwipe = swipe != null
+        swipe = null
         finishWord(autocorrect = true)
+        if (afterSwipe && mark in SWIPE_TAIL_MARKS && input.getTextBeforeCursor(1, 0)?.toString() == " ") {
+            input.deleteSurroundingText(1, 0)
+        }
         input.commitText(mark, 1)
         if (mark in SENTENCE_ENDS) shift = if (shift == ShiftState.LOCKED) shift else ShiftState.OFF
         previousWord = if (mark in SENTENCE_ENDS) null else previousWord
@@ -137,6 +210,7 @@ internal class TypingController(
 
     fun space() {
         val input = connection() ?: return
+        swipe = null
         val now = System.currentTimeMillis()
         if (!plain && composing.isEmpty() && now - lastSpaceAt < DOUBLE_SPACE_MS && endsWithWordAndSpace(input)) {
             input.deleteSurroundingText(1, 0)
@@ -156,6 +230,7 @@ internal class TypingController(
 
     fun backspace() {
         val input = connection() ?: return
+        swipe = null
         if (composing.isNotEmpty()) {
             composing.setLength(composing.length - 1)
             if (composing.isEmpty()) input.commitText("", 1) else input.setComposingText(composing, 1)
@@ -169,6 +244,7 @@ internal class TypingController(
     }
 
     fun enter() {
+        swipe = null
         finishWord(autocorrect = true)
         previousWord = null
         pressEnter()
@@ -179,6 +255,10 @@ internal class TypingController(
     /** The person tapped a suggestion: it replaces the word in progress and a space follows. */
     fun choose(word: String) {
         val input = connection() ?: return
+        swipe?.let { last ->
+            if (word != last.typed) replaceSwiped(input, last, word)
+            return
+        }
         val replaced = when {
             composing.isNotEmpty() -> matchCase(word, composing.toString())
             shift != ShiftState.OFF -> word.replaceFirstChar { it.uppercase(Locale.ROOT) }
@@ -200,9 +280,22 @@ internal class TypingController(
 
     /** Called after text was inserted by something other than a key. */
     fun inserted() {
+        swipe = null
         previousWord = null
         refreshCapitals()
         refreshSuggestions()
+    }
+
+    /** A different word chosen for the last swipe takes the place of the one that was typed. */
+    private fun replaceSwiped(input: InputConnection, last: SwipedWord, word: String) {
+        val tail = last.typed + " "
+        if (input.getTextBeforeCursor(tail.length, 0)?.toString() != tail) return
+        input.deleteSurroundingText(tail.length, 0)
+        input.commitText("$word ", 1)
+        learnFrom(word)
+        previousWord = word
+        swipe = SwipedWord(word, last.alternatives)
+        suggestions = last.alternatives
     }
 
     private fun afterCharacter() {
@@ -224,6 +317,7 @@ internal class TypingController(
     }
 
     private fun fix(model: TypingLexicon, typed: String): String {
+        if (typed.endsWith("'")) return typed
         model.correction(typed, previousWord, learned.learned())?.let { return it }
         val lower = typed.lowercase(Locale.ROOT)
         if (typed == lower) model.properName(lower)?.let { return it }
@@ -285,5 +379,6 @@ internal class TypingController(
         const val SUGGESTION_COUNT = 3
         const val DOUBLE_SPACE_MS = 600L
         val SENTENCE_ENDS = setOf(".", "!", "?")
+        val SWIPE_TAIL_MARKS = setOf(".", ",", "!", "?", ";", ":")
     }
 }

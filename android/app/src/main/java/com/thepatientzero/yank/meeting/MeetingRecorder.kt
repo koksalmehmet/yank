@@ -14,7 +14,6 @@ import com.thepatientzero.yank.speech.MicRecorder
 import com.thepatientzero.yank.speech.PcmFile
 import com.thepatientzero.yank.speech.SPEECH_SAMPLE_RATE
 import com.thepatientzero.yank.speech.SpeechFailure
-import com.thepatientzero.yank.speech.SpeechModel
 import com.thepatientzero.yank.speech.SpeechRuntime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -172,11 +171,7 @@ class MeetingRecorder(
                 return
             }
             mutableState.value = MeetingState.Processing(title, TRANSCRIBE_SHARE)
-            val turns = if (recording.durationMs <= MAX_SPEAKER_MS && speech.models.verified(SpeechModel.SPEAKERS) != null) {
-                speech.speakerTurns(recording, jobNumber)
-            } else {
-                null
-            }
+            val turns = speech.speakerTurns(recording, jobNumber)
             val segments = MeetingTranscript.segments(words, turns)
             val entity = saved.createMeeting(
                 name = title,
@@ -225,7 +220,6 @@ class MeetingRecorder(
         private const val MAX_HOURS = 3L
         private const val MAX_SAMPLES = MAX_HOURS * 60L * 60L * SPEECH_SAMPLE_RATE
         private const val MIN_MEETING_MS = 5_000L
-        private const val MAX_SPEAKER_MS = 40L * 60L * 1000L
         private const val TRANSCRIBE_SHARE = 0.85f
     }
 }

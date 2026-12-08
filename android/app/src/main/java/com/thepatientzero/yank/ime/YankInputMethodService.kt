@@ -107,6 +107,8 @@ import com.thepatientzero.yank.data.snippetKeywordLabel
 import com.thepatientzero.yank.ime.typing.LearnedWords
 import com.thepatientzero.yank.ime.typing.TypingController
 import com.thepatientzero.yank.ime.typing.TypingKeyboardPanel
+import com.thepatientzero.yank.ime.typing.TypingLanguage
+import com.thepatientzero.yank.ime.typing.TypingLanguages
 import com.thepatientzero.yank.ime.typing.TypingLexicon
 import com.thepatientzero.yank.speech.DictationSession
 import com.thepatientzero.yank.ui.components.YankSegmented
@@ -168,10 +170,15 @@ class YankInputMethodService :
     private var typingVisible by mutableStateOf(true)
 
     @Volatile
+    @Volatile
     private var lexicon: TypingLexicon? = null
+    private var lexiconJob: Job? = null
+    private val typingLanguages: TypingLanguages by lazy { TypingLanguages(this) }
     private val typing: TypingController by lazy {
         TypingController(
             lexicon = { lexicon },
+            languages = typingLanguages,
+            onLanguageChanged = { language -> loadLexicon(language) },
             learned = LearnedWords(this),
             connection = { currentInputConnection },
             editor = { currentInputEditorInfo },
@@ -190,6 +197,24 @@ class YankInputMethodService :
         )
     }
 
+    /** Reads the word data of [language] in the background; until it is there the keyboard suggests nothing. */
+    private fun loadLexicon(language: TypingLanguage) {
+        lexiconJob?.cancel()
+        lexicon = null
+        lexiconJob = serviceScope.launch(Dispatchers.IO) {
+            val loaded = try {
+                TypingLexicon.load(assets, language)
+            } catch (error: IOException) {
+                Log.w(IME_TAG, "The ${language.label} word model could not be read: ${error.message}")
+                null
+            } catch (error: IllegalArgumentException) {
+                Log.w(IME_TAG, "The ${language.label} word model is not one this build reads: ${error.message}")
+                null
+            }
+            if (isActive) lexicon = loaded
+        }
+    }
+
     private val app: YankApplication get() = requireNotNull(application as? YankApplication)
 
     private val clipChangedListener = ClipboardManager.OnPrimaryClipChangedListener {
@@ -201,17 +226,7 @@ class YankInputMethodService :
         savedStateController.performRestore(null)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
         registerClipboardListener()
-        serviceScope.launch(Dispatchers.IO) {
-            lexicon = try {
-                TypingLexicon.load(assets)
-            } catch (error: IOException) {
-                Log.w(IME_TAG, "The word model could not be read: ${error.message}")
-                null
-            } catch (error: IllegalArgumentException) {
-                Log.w(IME_TAG, "The word model is not one this build reads: ${error.message}")
-                null
-            }
-        }
+        loadLexicon(typingLanguages.current())
         serviceScope.launch {
             app.appLockManager.isLocked.collect { locked ->
                 if (locked) {

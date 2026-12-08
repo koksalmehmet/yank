@@ -35,30 +35,27 @@ enum class SpeechModel(
     val sizeBytes: Long,
     val sha256: String,
 ) {
+    MULTILINGUAL(
+        id = "whisper_small",
+        label = "Whisper small",
+        note = "Hears about a hundred languages, or finds the language itself.",
+        languages = WHISPER_LANGUAGES,
+        repository = "handy-computer/whisper-small-gguf",
+        revision = "4afdc7942ecf1997f359deae48a63506b062eac4",
+        fileName = "whisper-small-Q5_K_M.gguf",
+        sizeBytes = 193_749_056L,
+        sha256 = "326cd00c3e7217c751667c7c1600eaf7e0de174e186ca2c16b4bf590251c3c3b",
+    ),
     ENGLISH(
         id = "parakeet-tdt_ctc-110m",
-        label = "English",
-        note = "Fast and small. English only.",
+        label = "English, faster",
+        note = "Smaller and quicker. English only.",
         languages = emptyList(),
         repository = "handy-computer/parakeet-tdt_ctc-110m-gguf",
         revision = "1c3f0d5378fdd358905cc410a93ed9e64f52d170",
         fileName = "parakeet-tdt_ctc-110m-Q8_0.gguf",
         sizeBytes = 135_373_280L,
         sha256 = "7dd44c74a331d788a4e5f8b16913b3feb29ced22cf5613aad0e0f6cd30516296",
-    ),
-    EUROPEAN(
-        id = "parakeet-tdt-0.6b-v3",
-        label = "25 European languages",
-        note = "Larger and slower. Hears English and 24 other European languages.",
-        languages = listOf(
-            "bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt", "mt", "pl", "pt", "ro",
-            "sk", "sl", "es", "sv", "ru", "uk",
-        ),
-        repository = "handy-computer/parakeet-tdt-0.6b-v3-gguf",
-        revision = "d8d8c32cb2017c57e5307767343e97870f8a7f53",
-        fileName = "parakeet-tdt-0.6b-v3-Q4_K_M.gguf",
-        sizeBytes = 485_425_504L,
-        sha256 = "b68557be1e3c40207fd7c4bd9d63f1d3316b963f15325bfb0cc16a8bb0ffd181",
     ),
     SPEAKERS(
         id = "sortformer-4spk-v2.1",
@@ -81,7 +78,7 @@ enum class SpeechModel(
     val hearsSpeech: Boolean get() = this != SPEAKERS
 
     companion object {
-        val DEFAULT: SpeechModel = ENGLISH
+        val DEFAULT: SpeechModel = MULTILINGUAL
 
         /** The model the settings name, or the default when the name is not one this phone knows. */
         fun byId(id: String?): SpeechModel = entries.firstOrNull { it.id == id && it.hearsSpeech } ?: DEFAULT
@@ -89,6 +86,15 @@ enum class SpeechModel(
         val speechModels: List<SpeechModel> get() = entries.filter { it.hearsSpeech }
     }
 }
+
+/** The languages Whisper hears, as its own short codes. */
+private val WHISPER_LANGUAGES = listOf(
+    "en", "zh", "de", "es", "ru", "ko", "fr", "ja", "pt", "tr", "pl", "ca", "nl", "ar", "sv", "it", "id", "hi", "fi", "vi", "he",
+    "uk", "el", "ms", "cs", "ro", "da", "hu", "ta", "no", "th", "ur", "hr", "bg", "lt", "la", "mi", "ml", "cy", "sk", "te", "fa",
+    "lv", "bn", "sr", "az", "sl", "kn", "et", "mk", "br", "eu", "is", "hy", "ne", "mn", "bs", "kk", "sq", "sw", "gl", "mr", "pa",
+    "si", "km", "sn", "yo", "so", "af", "oc", "ka", "be", "tg", "sd", "gu", "am", "yi", "lo", "uz", "fo", "ht", "ps", "tk", "nn",
+    "mt", "sa", "lb", "my", "bo", "tl", "mg", "as", "tt", "haw", "ln", "ha", "ba", "jw", "su",
+)
 
 /** Where a model download stands. */
 sealed interface ModelState {

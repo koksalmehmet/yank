@@ -73,10 +73,10 @@ class SavedRepository(
     // Notes
 
     /** Starts a note. Its name is its first line until the person names it. */
-    suspend fun createNote(text: String, group: String? = null): SavedItemEntity? = withContext(Dispatchers.IO) {
+    suspend fun createNote(text: String, group: String? = null, id: String = newId()): SavedItemEntity? = withContext(Dispatchers.IO) {
         if (text.toByteArray(Charsets.UTF_8).size > SavedRecord.MAX_NOTE_BYTES) return@withContext null
         val now = System.currentTimeMillis()
-        val record = SavedRecord.note(newId(), text, now, group = group, deviceOrigin = null, deviceName = deviceName)
+        val record = SavedRecord.note(id, text, now, group = group, deviceOrigin = null, deviceName = deviceName)
         database.withTransaction { insert(record) }
     }
 
@@ -133,7 +133,13 @@ class SavedRepository(
      * Saves a page: its address, title and readable text. A page of the same address that is already saved is updated
      * instead of added again. Text over 2 MiB is not kept; the page keeps its address only.
      */
-    suspend fun savePage(address: String, title: String, readableText: String?, group: String? = null): SavedItemEntity? =
+    suspend fun savePage(
+        address: String,
+        title: String,
+        readableText: String?,
+        group: String? = null,
+        id: String = newId(),
+    ): SavedItemEntity? =
         withContext(Dispatchers.IO) {
             if (address.length > SavedRecord.MAX_ADDRESS_CHARACTERS) return@withContext null
             val textBytes = readableText?.takeIf { it.isNotBlank() }?.toByteArray(Charsets.UTF_8)
@@ -142,7 +148,7 @@ class SavedRepository(
                 val existing = dao.findLivePage(address)
                 val saved = if (existing == null) {
                     val record = SavedRecord.page(
-                        id = newId(),
+                        id = id,
                         address = address,
                         title = title,
                         hasText = textBytes != null,

@@ -53,6 +53,8 @@ import com.thepatientzero.yank.data.VocabularyEntry
 import com.thepatientzero.yank.data.WordReplacement
 import com.thepatientzero.yank.data.YankSettings
 import com.thepatientzero.yank.ime.typing.LearnedWords
+import com.thepatientzero.yank.ime.typing.TypingLanguage
+import com.thepatientzero.yank.ime.typing.TypingLanguages
 import com.thepatientzero.yank.speech.ModelState
 import com.thepatientzero.yank.speech.SpeechEngine
 import com.thepatientzero.yank.speech.SpeechModel
@@ -61,6 +63,7 @@ import com.thepatientzero.yank.speech.hasMicrophonePermission
 import com.thepatientzero.yank.ui.components.GroupCard
 import com.thepatientzero.yank.ui.components.GroupRow
 import com.thepatientzero.yank.ui.components.GroupTitle
+import com.thepatientzero.yank.ui.components.YankSwitch
 import com.thepatientzero.yank.ui.components.YankField
 import com.thepatientzero.yank.ui.theme.LocalYankColors
 import com.thepatientzero.yank.ui.theme.YankSpace
@@ -84,6 +87,8 @@ fun SpeechScreen(
 ) {
     val context = LocalContext.current
     val learned = remember { LearnedWords(context) }
+    val typingLanguages = remember { TypingLanguages(context) }
+    var enabledLanguages by remember { mutableStateOf(typingLanguages.enabled()) }
     val scope = rememberCoroutineScope()
     val colors = LocalYankColors.current
     var micAllowed by remember { mutableStateOf(hasMicrophonePermission(context)) }
@@ -197,6 +202,27 @@ fun SpeechScreen(
                     )
                 }
                 GroupRow(title = "Add a swap", showChevron = true, divider = false, onClick = { editingReplacement = ReplacementEdit(null) })
+            }
+            GroupTitle("Typing keyboard languages")
+            GroupCard {
+                for ((index, language) in TypingLanguage.entries.withIndex()) {
+                    val on = language in enabledLanguages
+                    GroupRow(
+                        title = language.label,
+                        subtitle = if (on && enabledLanguages.size == 1) "At least one language stays on." else null,
+                        divider = index < TypingLanguage.entries.lastIndex,
+                        onClick = {
+                            typingLanguages.setEnabled(language, !on)
+                            enabledLanguages = typingLanguages.enabled()
+                        },
+                        trailing = {
+                            YankSwitch(checked = on, onCheckedChange = {
+                                typingLanguages.setEnabled(language, it)
+                                enabledLanguages = typingLanguages.enabled()
+                            })
+                        },
+                    )
+                }
             }
             GroupTitle("Typing keyboard")
             GroupCard {
