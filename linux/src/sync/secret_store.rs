@@ -382,10 +382,13 @@ pub async fn delete_pending_chain(server_address: &str) -> Result<(), SecretStor
 }
 
 /// Deletes this device's key chain for an account it no longer belongs to, with the copies that go with it: a chain
-/// waiting to be adopted and a recovery key not yet confirmed saved. Nothing else of the sign-in is touched.
+/// waiting to be adopted, a recovery key not yet confirmed saved and the wrap secret. Nothing else of the sign-in
+/// is touched.
 pub async fn delete_chain(server_address: &str, account_id_hex: &str) -> Result<(), SecretStoreError> {
     let _gate = seed_gate().lock().await;
     forget_session_seed(&seed_key(server_address, account_id_hex));
+    let _wrap_gate = wrap_gate().lock().await;
+    session_lock().wrap_secrets.remove(server_address);
     let keyring = oo7::Keyring::new()
         .await
         .map_err(|err| SecretStoreError::Backend(err.to_string()))?;
@@ -394,6 +397,7 @@ pub async fn delete_chain(server_address: &str, account_id_hex: &str) -> Result<
         scoped_seed_attributes(server_address, account_id_hex),
         pending_chain_attributes(server_address),
         unsaved_recovery_attributes(server_address),
+        wrap_secret_attributes(server_address),
     ] {
         if let Err(err) = keyring.delete(&attributes).await
             && failure.is_none()

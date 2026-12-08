@@ -42,7 +42,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 mod ask;
@@ -230,6 +230,8 @@ enum PassOutcome {
 struct SyncWorkerHandle {
     handle: tokio::task::JoinHandle<()>,
     wake: Arc<tokio::sync::Notify>,
+    /// Set to make the worker look for a newer account key at its next pass, instead of at its next check.
+    recheck_keys: Arc<AtomicBool>,
 }
 
 /// A device as the server lists it, with when it was last seen and what can be done to it.
@@ -1891,6 +1893,9 @@ impl AppContext {
                         if matches!(progress, AddDeviceProgress::Paired(_)) {
                             this.wake_sync();
                         }
+                        if matches!(progress, AddDeviceProgress::Failed(_)) {
+                            this.check_key_chain_now();
+                        }
                         on_progress(progress);
                         if done {
                             return glib::ControlFlow::Break;
@@ -1924,6 +1929,14 @@ impl AppContext {
                 eprintln!("yank: could not save the {key} setting: {err}");
                 false
             }
+        }
+    }
+
+    /// Makes the sync worker look for a newer account key now, such as after this device was found to be behind.
+    fn check_key_chain_now(&self) {
+        if let Some(worker) = self.sync_worker.borrow().as_ref() {
+            worker.recheck_keys.store(true, Ordering::SeqCst);
+            worker.wake.notify_one();
         }
     }
 
@@ -2047,14 +2060,16 @@ impl AppContext {
         let tx = self.sync_ui_tx.clone();
         let wake = Arc::new(tokio::sync::Notify::new());
         let wake_worker = wake.clone();
+        let recheck_keys = Arc::new(AtomicBool::new(false));
+        let recheck_keys_worker = recheck_keys.clone();
         let active_gen = self.sync_generation.clone();
         let recovery = self.recovery_requests.clone();
 
         let handle = self.runtime.spawn(async move {
-            run_sync_worker(session, db_path, tx, wake_worker, active_gen, recovery, generation).await;
+            run_sync_worker(session, db_path, tx, wake_worker, recheck_keys_worker, active_gen, recovery, generation).await;
         });
 
-        *self.sync_worker.borrow_mut() = Some(SyncWorkerHandle { handle, wake });
+        *self.sync_worker.borrow_mut() = Some(SyncWorkerHandle { handle, wake, recheck_keys });
     }
 
     /// Saves text under a name and an optional keyword. Without a prefill the dialog asks for the text too.
@@ -2510,6 +2525,7 @@ async fn run_sync_worker(
     db_path: PathBuf,
     tx: tokio::sync::mpsc::UnboundedSender<SyncUiMessage>,
     wake: Arc<tokio::sync::Notify>,
+    recheck_keys: Arc<AtomicBool>,
     active_gen: Arc<AtomicU64>,
     recovery: Arc<RecoveryActivity>,
     my_gen: u64,
@@ -2571,7 +2587,7 @@ async fn run_sync_worker(
             }
         }
 
-        if key_chain_check_at.is_none_or(|at| Instant::now() >= at) {
+        if recheck_keys.swap(false, Ordering::SeqCst) || key_chain_check_at.is_none_or(|at| Instant::now() >= at) {
             key_chain_check_at = Some(Instant::now() + Duration::from_secs(KEY_CHAIN_CHECK_SECONDS));
             match session.maintain_key_chain().await {
                 Ok(true) => {
