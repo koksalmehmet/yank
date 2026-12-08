@@ -386,6 +386,10 @@ internal sealed partial class Host
         {
             Run("pastePlain");
         }
+        else if (id == HotkeySaveToLibrary)
+        {
+            Run("saveToLibrary");
+        }
     }
 
     public void OnTray(int message)
@@ -471,7 +475,7 @@ internal sealed partial class Host
         Lock.Stop();
         EndAwake();
         FlushNote();
-        foreach (var id in new[] { HotkeyPanel, HotkeySettings, HotkeyPastePlain })
+        foreach (var id in new[] { HotkeyPanel, HotkeySettings, HotkeyPastePlain, HotkeySaveToLibrary })
         {
             Native.UnregisterHotKey(_hook.Handle, id);
         }
@@ -755,6 +759,9 @@ internal sealed partial class Host
                 break;
             case "newNote":
                 NewNote();
+                break;
+            case "saveToLibrary":
+                SaveToLibrary();
                 break;
             case "translate":
                 TranslateText(query.Trim());
@@ -1124,7 +1131,8 @@ internal sealed partial class Host
             return;
         }
 
-        var pruned = Database.PruneOlderThan(NowMillis() - RetentionDays * 86_400_000L, ActiveScope);
+        var cutoff = NowMillis() - RetentionDays * 86_400_000L;
+        var pruned = Database.PruneOlderThan(cutoff, ActiveScope) + SavedItems.DeleteExpiredFileClips(cutoff);
         if (pruned > 0)
         {
             ScheduleSync();
@@ -3069,6 +3077,11 @@ internal sealed partial class Host
         if (!TryRegister(HotkeyPastePlain, HotkeyGesture.PastePlainDefault))
         {
             Log.Write("Hotkey", new InvalidOperationException(HotkeyGesture.PastePlainDefault.Text + " is already in use."));
+        }
+
+        if (!TryRegister(HotkeySaveToLibrary, HotkeyGesture.SaveDefault))
+        {
+            Log.Write("Hotkey", new InvalidOperationException(HotkeyGesture.SaveDefault.Text + " is already in use."));
         }
     }
 

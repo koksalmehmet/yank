@@ -165,6 +165,9 @@ public sealed class SavedRecord
     /// <summary>A Saved file stays. A file clip is deleted by "Keep clips for".</summary>
     public bool IsKept => Bool(KeptKey) ?? false;
 
+    /// <summary>A file that is a clip, not a Saved item: it shows with the recent clips until it is kept.</summary>
+    public bool IsFileClip => Kind == KindFile && !IsKept;
+
     /// <summary>The files this record carries now, by the name the envelope gives them. A deleted record names none.</summary>
     public IReadOnlySet<string> FileNames
     {

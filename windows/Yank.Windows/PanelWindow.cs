@@ -6,7 +6,9 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Windows.ApplicationModel.DataTransfer;
 using Windows.Foundation;
+using Windows.Storage;
 using Windows.System;
 
 namespace Yank.Windows;
@@ -128,7 +130,29 @@ internal sealed class PanelWindow
             }
         };
 
-        var body = new Grid();
+        var body = new Grid { AllowDrop = true };
+        body.DragOver += (_, args) =>
+        {
+            if (args.DataView.Contains(StandardDataFormats.StorageItems))
+            {
+                args.AcceptedOperation = DataPackageOperation.Copy;
+                args.DragUIOverride.Caption = "Add to Yank";
+            }
+        };
+        body.Drop += async (_, args) =>
+        {
+            if (!args.DataView.Contains(StandardDataFormats.StorageItems))
+            {
+                return;
+            }
+
+            var items = await args.DataView.GetStorageItemsAsync();
+            var paths = items.OfType<StorageFile>().Select(static file => file.Path).Where(static path => path.Length > 0).ToArray();
+            if (paths.Length > 0)
+            {
+                await _host.DropFilesAsync(paths);
+            }
+        };
         body.Children.Add(_resultsScroll);
         body.Children.Add(_emptyText);
         body.Children.Add(_preview);

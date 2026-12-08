@@ -24,6 +24,7 @@ public static class CommandCatalog
         new("grabText", "Grab text", ["ocr", "text", "screen", "capture"], ""),
         new("pickColour", "Pick colour", ["color", "colour", "eyedropper", "hex"], ""),
         new("newNote", "New note", ["note", "write", "saved", "jot"], ""),
+        new("saveToLibrary", "Save to Yank", ["save", "selection", "file", "library", "keep"], ""),
         new("translate", "Translate", ["translate", "language"], ""),
         new("awakeOneHour", "Keep awake for 1 hour", ["awake", "sleep", "caffeinate"], ""),
         new("awakeThreeHours", "Keep awake for 3 hours", ["awake", "sleep", "caffeinate"], ""),

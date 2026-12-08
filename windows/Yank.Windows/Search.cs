@@ -120,9 +120,11 @@ internal static class PanelSearch
         var result = new List<Entry>();
         var recent = library.Clips
             .Where(clip => !clip.Pinned)
-            .OrderByDescending(clip => clip.Changed)
+            .Select(clip => (When: clip.Changed, Entry: FromClip(library, clip)))
+            .Concat(library.Items.Where(item => item.IsFileClip).Select(item => (When: item.CreatedAt, Entry: FromSaved(library, item))))
+            .OrderByDescending(static pair => pair.When)
             .Take(Metrics.EmptyRecent)
-            .Select(clip => FromClip(library, clip))
+            .Select(static pair => pair.Entry)
             .ToList();
         Stamp(result, recent, SectionRecent);
         var saved = library.Clips
@@ -131,7 +133,7 @@ internal static class PanelSearch
             .Select(clip => FromClip(library, clip))
             .Concat(library.Snippets
                 .Select(snippet => FromSnippet(library, snippet, ""))
-                .Concat(library.Items.Select(item => FromSaved(library, item)))
+                .Concat(library.Items.Where(item => !item.IsFileClip).Select(item => FromSaved(library, item)))
                 .OrderBy(entry => entry.Title, StringComparer.CurrentCultureIgnoreCase))
             .Take(Metrics.EmptySaved)
             .ToList();
@@ -352,7 +354,7 @@ internal static class PanelSearch
         {
             Id = "saved:" + item.Id,
             Kind = EntryKind.Saved,
-            Group = ResultGroup.Snippets,
+            Group = item.IsFileClip ? ResultGroup.Clips : ResultGroup.Snippets,
             Title = item.DisplayName,
             Detail = SavedMeta(item),
             Icon = item.Kind switch
@@ -385,6 +387,11 @@ internal static class PanelSearch
         if (item.Group is { } group)
         {
             parts.Add(group);
+        }
+
+        if (item.IsFileClip)
+        {
+            parts.Add(Ago(item.CreatedAt));
         }
 
         switch (item.Kind)

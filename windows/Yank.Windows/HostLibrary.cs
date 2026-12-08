@@ -307,6 +307,32 @@ internal sealed partial class Host
         return null;
     }
 
+    /// <summary>Turns a file clip into a Saved file, so it stays.</summary>
+    private void KeepFile(string id)
+    {
+        if (SavedItems.Keep(id) is not null)
+        {
+            ShowHud("Saved", undo: false);
+            AfterLocalChange();
+        }
+    }
+
+    /// <summary>Files dropped on the panel become file clips. They are exempt from "Keep clips for" until the person saves them.</summary>
+    public async Task DropFilesAsync(IReadOnlyList<string> paths)
+    {
+        try
+        {
+            var added = await Task.Run(() => paths.Select(path => SavedItems.SaveFile(path, FileTypes.MimeOf(path), SavedRecord.OriginShelf, kept: false)).ToArray());
+            ShowHud(added.Length == 1 ? "Added “" + ShortTitle(added[0].DisplayName) + "”" : "Added " + added.Length.ToString(CultureInfo.InvariantCulture) + " files", undo: false);
+            AfterLocalChange();
+        }
+        catch (Exception ex)
+        {
+            Log.Write("Drop", ex);
+            ShowHud(ex.Message, undo: false);
+        }
+    }
+
     public void DeleteSaved(Entry entry)
     {
         if (SavedItems.Delete(entry.Payload) is not { } original)
@@ -350,6 +376,11 @@ internal sealed partial class Host
                 break;
             case SavedRecord.KindFile:
                 actions.Add(new RowAction { Title = "Open", Accelerator = "Enter", Run = () => OpenSaved(record.Id, reveal: false) });
+                if (record.IsFileClip)
+                {
+                    actions.Add(new RowAction { Title = "Save", Run = () => KeepFile(record.Id) });
+                }
+
                 actions.Add(new RowAction { Title = "Show in File Explorer", Accelerator = "Ctrl+Enter", Run = () => OpenSaved(record.Id, reveal: true) });
                 break;
         }

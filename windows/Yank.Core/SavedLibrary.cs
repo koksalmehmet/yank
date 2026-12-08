@@ -150,6 +150,21 @@ public sealed class SavedLibrary
         return record;
     }
 
+    /// <summary>
+    /// Deletes the file clips older than the cutoff. A kept file stays, and so does one dropped on Yank, which "Keep clips for" never
+    /// removes. Returns how many were deleted.
+    /// </summary>
+    public int DeleteExpiredFileClips(long cutoffMillis)
+    {
+        var expired = All().Where(record => record.IsFileClip && record.Origin != SavedRecord.OriginShelf && record.CreatedAt < cutoffMillis).ToArray();
+        foreach (var record in expired)
+        {
+            Delete(record.Id);
+        }
+
+        return expired.Length;
+    }
+
     /// <summary>Removes the content of every deleted item. Run at start, when Undo is no longer possible.</summary>
     public void PurgeDeleted()
     {
