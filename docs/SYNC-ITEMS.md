@@ -6,7 +6,8 @@ This describes the application collections carried inside the encrypted record e
 Date values are signed JSON integers in milliseconds since 1970 UTC. Writers round to the nearest
 millisecond, with ties away from zero. A reader treats an integer below 100000000000 as a time in seconds, so
 that a writer that stored seconds is read correctly. All field names are case sensitive. Optional keys may be
-omitted or null. An empty string, false and zero are values.
+omitted or null. An empty string, false and zero are values. A length given in characters counts Unicode scalar
+values (code points), not bytes, UTF-16 units or grapheme clusters; a length given in UTF-8 bytes says so.
 
 Clips, snippets and quicklinks use their existing UUID as the record ID. Use the 16 bytes in
 canonical UUID text order, for example `00112233-4455-6677-8899-aabbccddeeff` becomes

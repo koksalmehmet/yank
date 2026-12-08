@@ -45,12 +45,46 @@ export interface SavedTodo {
   readonly due: number | null;
 }
 
-/** The words beside a to-do: who owns it and the weekday it is due, such as "You · Fri". */
-export function todoDetail(todo: SavedTodo): string | null {
-  const due = todo.due === null ? null : new Date(todo.due).toLocaleDateString(undefined, { weekday: 'short' });
-  const parts = [todo.owner, due].filter((part): part is string => part !== null);
+/** A due value below this many is in seconds; the sync formats store milliseconds. */
+const DUE_SECONDS_BELOW = 1e11;
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+/** A due day this many days after the meeting or sooner is shown as a weekday, later ones as a date. */
+const DUE_WEEKDAY_MAX_DAYS = 6;
+/** The owner a to-do carries when this person is the speaker. */
+const YOU_LABEL = 'You';
+
+function startOfDay(ms: number): number {
+  const date = new Date(ms);
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+}
+
+/**
+ * The words beside a to-do: who owns it and when it is due, such as "You · Fri", or "You · 19 Dec" when the day is more
+ * than six days after the meeting. The owner reads "You" when it is one of this person's own speaker names. Days follow
+ * the Gregorian calendar whatever the device's calendar setting.
+ */
+export function todoDetail(todo: SavedTodo, meetingStartedAt: number, youNames: readonly string[]): string | null {
+  let owner = todo.owner;
+  if (owner !== null) {
+    const lowered = owner.trim().toLowerCase();
+    if (lowered === YOU_LABEL.toLowerCase() || youNames.some((name) => name.trim().toLowerCase() === lowered)) {
+      owner = YOU_LABEL;
+    }
+  }
+  let due: string | null = null;
+  if (todo.due !== null) {
+    const dueMs = todo.due < DUE_SECONDS_BELOW ? todo.due * 1000 : todo.due;
+    const days = Math.round((startOfDay(dueMs) - startOfDay(meetingStartedAt)) / MS_PER_DAY);
+    const style: Intl.DateTimeFormatOptions =
+      days >= 0 && days <= DUE_WEEKDAY_MAX_DAYS ? { weekday: 'short' } : { day: 'numeric', month: 'short' };
+    due = new Intl.DateTimeFormat(undefined, { ...style, calendar: 'gregory' }).format(new Date(dueMs));
+  }
+  const parts = [owner, due].filter((part): part is string => part !== null);
   return parts.length === 0 ? null : parts.join(' · ');
 }
+
+/** The speaker id of this person's own lane in a meeting. */
+export const YOUR_SPEAKER_ID = 'S1';
 
 export interface SavedSpeaker {
   readonly id: string;

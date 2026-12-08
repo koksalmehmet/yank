@@ -10,6 +10,8 @@ import { SavedAiComponent } from './saved-ai.component';
 import { SavedMoreComponent } from './saved-more.component';
 
 const WORDS_PER_MINUTE = 230;
+/** How long reading waits for the language guess before it starts with the browser's default voice. */
+const LANGUAGE_WAIT_MS = 300;
 
 interface Paragraph {
   readonly sentences: readonly { readonly index: number; readonly text: string }[];
@@ -54,7 +56,7 @@ function paragraphsOf(sentences: readonly Sentence[]): readonly Paragraph[] {
               Resume
             </button>
           } @else {
-            <button type="button" class="btn primary" (click)="startReading()">
+            <button type="button" class="btn primary" [disabled]="starting()" (click)="startReading()">
               <yank-icon name="play" />
               {{ page().readIndex > 0 && page().readIndex < sentences().length ? 'Continue reading' : 'Read aloud' }}
             </button>
@@ -118,6 +120,7 @@ export class SavedReaderComponent {
   private readonly loadKey = computed(() => `${this.page().id}:${this.page().files['text']?.id ?? ''}`);
   readonly sentences = computed(() => splitSentences(this.text()));
   readonly paragraphs = computed(() => paragraphsOf(this.sentences()));
+  readonly starting = signal(false);
   readonly isReading = computed(() => this.readAloud.itemId() === this.page().id);
   readonly loadText = (): Promise<string> => this.saved.loadPageText(this.page());
 
@@ -148,7 +151,19 @@ export class SavedReaderComponent {
   async startReading(): Promise<void> {
     const page = this.page();
     const sentences = this.sentences();
-    const language = await languageOfText(this.text());
+    if (this.starting()) {
+      return;
+    }
+    this.starting.set(true);
+    let language: string | null;
+    try {
+      language = await Promise.race([languageOfText(this.text()), new Promise<null>((resolve) => setTimeout(() => resolve(null), LANGUAGE_WAIT_MS))]);
+    } finally {
+      this.starting.set(false);
+    }
+    if (this.page().id !== page.id) {
+      return;
+    }
     this.readAloud.start({
       itemId: page.id,
       sentences,
