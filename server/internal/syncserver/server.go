@@ -13,6 +13,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -391,7 +392,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, route route) {
 		policy, allowed := s.allowedOrigin(r)
 		// An inbox post carries its own bearer token, never a browser grant, and the browser extension
 		// sends its own chrome-extension:// or moz-extension:// origin, which differs per install.
-		if route.name != "create-account" && route.name != "post-inbox" && !allowed {
+		inboxFromExtension := route.name == "post-inbox" && isExtensionOrigin(r)
+		if route.name != "create-account" && !inboxFromExtension && !allowed {
 			fail(w, http.StatusForbidden, "forbidden")
 			return
 		}
@@ -577,6 +579,19 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, route route) {
 	case "put-library-snippet":
 		s.putLibrarySnippet(w, r, a, route.key.Collection, route.key.ID)
 	}
+}
+
+// extensionOriginPrefixes are the origin schemes Chrome and Firefox give a browser extension.
+var extensionOriginPrefixes = []string{"chrome-extension://", "moz-extension://"}
+
+func isExtensionOrigin(r *http.Request) bool {
+	origins := r.Header.Values("Origin")
+	if len(origins) != 1 {
+		return false
+	}
+	return slices.ContainsFunc(extensionOriginPrefixes, func(prefix string) bool {
+		return strings.HasPrefix(origins[0], prefix)
+	})
 }
 
 func (s *Server) allowedOrigin(r *http.Request) (webOriginPolicy, bool) {

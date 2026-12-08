@@ -246,6 +246,10 @@ func (s *Server) push(w http.ResponseWriter, r *http.Request) {
 		slowDown(w, relayRetryDelay(response.Header.Get("Retry-After"), s.now()))
 	case http.StatusNotFound:
 		fail(w, http.StatusNotFound, "not-found")
+	case http.StatusBadRequest:
+		fail(w, http.StatusBadRequest, "bad-request")
+	case http.StatusRequestEntityTooLarge:
+		fail(w, http.StatusRequestEntityTooLarge, "too-large")
 	default:
 		fail(w, http.StatusBadGateway, "bad-gateway")
 	}
