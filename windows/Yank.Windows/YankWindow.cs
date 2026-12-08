@@ -1098,10 +1098,10 @@ internal sealed partial class YankWindow
 
         section.Children.Add(Form(new List<UIElement>
         {
-            Row("Server", Widgets.Text(_host.Server, TypeScale.Input, secondary: true)),
             Row("Recovery key", RecoveryControls(newRecovery)),
             EmailRow(),
             BrowserRow(),
+            Row("Server", Widgets.Text(_host.Server, TypeScale.Input, secondary: true)),
         }));
         if (_host.OtherTokens.Count > 0)
         {

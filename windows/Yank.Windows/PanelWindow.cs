@@ -194,7 +194,7 @@ internal sealed class PanelWindow
                 && !_host.Lock.IsAuthenticating
                 && Environment.TickCount64 - _shownAt >= Metrics.DeactivateGraceMilliseconds)
             {
-                Hide();
+                Hide(keepReading: _reader.Content is { } shown && _host.IsReadingAloud(shown.Id));
             }
         };
         _window.AppWindow.Closing += (_, args) =>
@@ -235,14 +235,19 @@ internal sealed class PanelWindow
         Fade(true, null);
     }
 
-    public void Hide()
+    /// <summary>Hides the panel. With <paramref name="keepReading"/>, an item being read aloud keeps being read; the reader closes when the panel next opens.</summary>
+    public void Hide(bool keepReading = false)
     {
         if (!_open)
         {
             return;
         }
 
-        CloseReader();
+        if (!keepReading)
+        {
+            CloseReader();
+        }
+
         _open = false;
         _saving = null;
         _results.Clear();
@@ -289,10 +294,10 @@ internal sealed class PanelWindow
     private void ShowResults(bool scrollToSelection)
     {
         var entries = _host.Search(_query.Text);
-        _results.Set(entries, scrollToSelection);
-        var nothing = entries.Count == 0;
         var typed = _query.Text.Trim();
-        _emptyText.Text = typed.Length == 0 ? EmptyMessage : $"No clips match “{typed}”.";
+        var noClips = typed.Length > 0 && !entries.Any(static entry => entry.Kind is EntryKind.Clip or EntryKind.Calculation || entry.Section == PanelSearch.SectionRecent);
+        _results.Set(entries, scrollToSelection, noClips ? $"No clips match “{typed}”." : "");
+        var nothing = entries.Count == 0;
         _emptyText.Visibility = nothing ? Visibility.Visible : Visibility.Collapsed;
         _resultsScroll.Visibility = nothing ? Visibility.Collapsed : Visibility.Visible;
         Fit();
@@ -481,14 +486,14 @@ internal sealed class PanelWindow
     private async Task ReadAsync(Entry entry)
     {
         var content = await _host.ReaderFor(entry);
-        if (content is null)
+        if (!_open || _sheet.Visibility == Visibility.Visible)
         {
-            _host.Activate(entry, false, false);
             return;
         }
 
-        if (!_open)
+        if (content is null)
         {
+            _host.Activate(entry, false, false);
             return;
         }
 

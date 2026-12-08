@@ -28,7 +28,7 @@ internal sealed class ResultList : Grid
     private readonly List<Entry> _entries = [];
     private readonly List<Item> _items = [];
 
-    private sealed record Item(double Top, double Height, Entry? Entry, string Heading, int Row);
+    private sealed record Item(double Top, double Height, Entry? Entry, string Heading, int Row, string Note = "");
     private readonly List<int> _rowItems = [];
     private readonly Dictionary<int, FrameworkElement> _realized = [];
     private readonly List<(int Row, FrameworkElement Element)> _waiting = [];
@@ -107,9 +107,10 @@ internal sealed class ResultList : Grid
         _bar.Visibility = Visibility.Collapsed;
     }
 
-    public void Set(IReadOnlyList<Entry> entries, bool scrollToSelection = false)
+    /// <summary>Shows the entries under their section headings. A non-empty <paramref name="note"/> is a muted line under a leading "Recent" heading, above the entries.</summary>
+    public void Set(IReadOnlyList<Entry> entries, bool scrollToSelection = false, string note = "")
     {
-        var identity = string.Join('\n', entries.Select(entry => entry.Id));
+        var identity = note + '\n' + string.Join('\n', entries.Select(entry => entry.Id));
         var animate = Motion.Effects && identity != _identity;
         _identity = identity;
         _entries.Clear();
@@ -117,6 +118,14 @@ internal sealed class ResultList : Grid
         Reset();
         double y = 0;
         var section = "";
+        if (note.Length > 0)
+        {
+            _items.Add(new Item(y, Metrics.PanelSectionHeight, null, PanelSearch.SectionRecent, -1));
+            y += Metrics.PanelSectionHeight;
+            _items.Add(new Item(y, Metrics.PanelNoteHeight, null, "", -1, note));
+            y += Metrics.PanelNoteHeight;
+        }
+
         foreach (var entry in entries)
         {
             if (entry.Section.Length > 0 && entry.Section != section)
@@ -289,9 +298,17 @@ internal sealed class ResultList : Grid
             AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level2);
             element = heading;
         }
+        else if (item.Note.Length > 0)
+        {
+            var note = Widgets.Text(item.Note, TypeScale.Body, secondary: true);
+            note.Height = Metrics.PanelNoteHeight;
+            note.Padding = new Thickness(0, Space.Md, 0, 0);
+            note.Margin = new Thickness(HeadingIndent, item.Top, Space.Lg, 0);
+            element = note;
+        }
         else
         {
-            throw new InvalidOperationException("A result item is neither a row nor a heading.");
+            throw new InvalidOperationException("A result item is neither a row, a heading nor a note.");
         }
 
         element.VerticalAlignment = VerticalAlignment.Top;
