@@ -279,7 +279,6 @@ class MainActivity : FragmentActivity() {
                                         setting = settings.digest,
                                         settingsStore = app.settingsStore,
                                         builder = app.digest,
-                                        saved = app.clipRepository.saved,
                                         onOpenSaved = { id -> navController.navigate("$ROUTE_SAVED/$id") },
                                         onBack = { navController.popBackStack() },
                                     )
