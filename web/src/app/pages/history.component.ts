@@ -35,7 +35,6 @@ import { ClipboardService } from '../services/clipboard.service';
 import { ApiError } from '../services/sync-api.service';
 import { writeFailureMessage } from '../services/sync-http';
 
-const inboxIdPrefixChars = 8;
 const SHARE_TOAST_MS = 4000;
 const SHARE_COPY_FAILED = 'Could not copy the link';
 const NARROW_VIEWPORT_PX = 768;
@@ -136,27 +135,9 @@ interface SavedClipNotice {
             </div>
           }
 
-          @if (store.unreadableInbox().length > 0 || store.inboxWaitingOnAnotherDevice()) {
+          @if (store.inboxWaitingOnAnotherDevice()) {
             <div class="inbox-failures" role="status">
-              @if (store.inboxWaitingOnAnotherDevice()) {
-                <p class="inbox-waiting-note">Another device can import some inbox items. Yank left them waiting.</p>
-              }
-              @for (item of store.unreadableInbox(); track item.id) {
-                <div class="inbox-failure-row">
-                  <span class="inbox-failure-label">{{ unreadableInboxLabel(item.id) }}</span>
-                  <button
-                    type="button"
-                    class="btn"
-                    [attr.aria-label]="'Discard ' + unreadableInboxLabel(item.id)"
-                    [disabled]="discardingInboxId() === item.id"
-                    (click)="discardInboxItem(item.id)">
-                    {{ discardingInboxId() === item.id ? 'Discarding…' : 'Discard' }}
-                  </button>
-                </div>
-              }
-              @if (inboxDiscardError()) {
-                <p class="error-text" role="alert">{{ inboxDiscardError() }}</p>
-              }
+              <p class="inbox-waiting-note">Another device can import some inbox items. Yank left them waiting.</p>
             </div>
           }
 
@@ -500,8 +481,6 @@ export class HistoryComponent implements OnInit, OnDestroy {
   readonly copyError = signal<string | null>(null);
   readonly savedClipIds = signal<ReadonlySet<string>>(new Set());
   readonly fileError = signal<FileErrorState | null>(null);
-  readonly discardingInboxId = signal<string | null>(null);
-  readonly inboxDiscardError = signal<string | null>(null);
   readonly passkeySupported = signal(false);
   readonly savedClipNotice = signal<SavedClipNotice | null>(null);
   readonly announcement = signal('');
@@ -909,13 +888,6 @@ export class HistoryComponent implements OnInit, OnDestroy {
     return null;
   }
 
-  unreadableInboxLabel(id: string): string {
-    if (this.store.unreadableInbox().length < 2) {
-      return 'Could not save inbox item';
-    }
-    return `Could not save inbox item ${id.slice(0, inboxIdPrefixChars)}`;
-  }
-
   onDialogCancel(event: Event, busy: boolean, which: 'share' | 'new-clip' | 'save-clip'): void {
     event.preventDefault();
     if (busy) {
@@ -936,24 +908,6 @@ export class HistoryComponent implements OnInit, OnDestroy {
       return null;
     }
     return `${session.serverOrigin}:${session.keys.accountHeader}`;
-  }
-
-  async discardInboxItem(id: string): Promise<void> {
-    if (this.discardingInboxId() === id) {
-      return;
-    }
-    this.discardingInboxId.set(id);
-    this.inboxDiscardError.set(null);
-    try {
-      await this.store.discardUnreadableInboxItem(id);
-    } catch (err) {
-      console.warn('Could not discard an inbox item.', err);
-      this.inboxDiscardError.set(err instanceof Error ? err.message : 'Could not discard the inbox item.');
-    } finally {
-      if (this.discardingInboxId() === id) {
-        this.discardingInboxId.set(null);
-      }
-    }
   }
 
   async copySelected(): Promise<void> {
