@@ -457,6 +457,12 @@ final class ClipboardController {
             Log.store.error("Could not read Saved items or notices from this Mac.")
             return
         }
+        deleteExpiredNotices()
+        observerTokens.append(
+            NotificationCenter.default.addObserver(forName: .yankNoticesReplaced, object: noticeStore, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.deleteExpiredNotices() }
+            }
+        )
         guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
             return
         }
@@ -467,6 +473,12 @@ final class ClipboardController {
             await files.migrateShelf()
             files.removeExpired(keepingMinutes: keepingMinutes)
         }
+    }
+
+    /// Every device deletes the notices that have expired, at launch and after each notices sync.
+    private func deleteExpiredNotices() {
+        do { try noticeStore?.deleteExpired(now: Date()) }
+        catch { Log.store.error("Could not delete expired notices.") }
     }
 
     private func configureSyncServices(launcher: LauncherModel) {
