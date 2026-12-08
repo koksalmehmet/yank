@@ -241,9 +241,9 @@ class SavedRepository(
         withContext(Dispatchers.IO) {
             val resolver = context.contentResolver
             val name = displayNameOf(source) ?: DEFAULT_FILE_NAME
-            val mime = resolver.getType(source).orEmpty()
             val staged = File(stagingDirectory(), "saved_${newId()}.tmp")
             try {
+                val mime = resolver.getType(source).orEmpty()
                 val digest = MessageDigest.getInstance("SHA-256")
                 var size = 0L
                 val input = resolver.openInputStream(source) ?: return@withContext SaveFileResult.Failed("Could not read the file.")
@@ -280,6 +280,9 @@ class SavedRepository(
                     SaveFileResult.Saved(saved)
                 }
             } catch (error: IOException) {
+                SaveFileResult.Failed("Could not read the file.")
+            } catch (error: SecurityException) {
+                // The app no longer holds the grant for this file.
                 SaveFileResult.Failed("Could not read the file.")
             } finally {
                 staged.delete()

@@ -21,7 +21,8 @@ enum class ShiftState { OFF, ONCE, LOCKED }
 /**
  * What the typing keyboard does with each key. It keeps the word being typed as composing text in the field, so the field
  * and the suggestion strip agree, and finishes it on space, punctuation, enter, a chosen suggestion or when the cursor
- * moves away. Fields that must not be second-guessed (passwords, addresses, numbers) get plain characters and no learning.
+ * moves away. Fields that must not be second-guessed (passwords, addresses, numbers) and fields that ask for no personalised
+ * learning (private browser tabs) get plain characters and no learning.
  */
 internal class TypingController(
     private val lexicon: () -> TypingLexicon?,
@@ -71,7 +72,8 @@ internal class TypingController(
             variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD ||
             variation == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS ||
             variation == InputType.TYPE_TEXT_VARIATION_URI ||
-            (type and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) != 0
+            (type and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) != 0 ||
+            ((info?.imeOptions ?: 0) and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
         plane = if (typeClass == InputType.TYPE_CLASS_NUMBER || typeClass == InputType.TYPE_CLASS_PHONE ||
             typeClass == InputType.TYPE_CLASS_DATETIME
         ) {
