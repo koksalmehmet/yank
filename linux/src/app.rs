@@ -48,6 +48,7 @@ use std::time::{Duration, Instant};
 mod ask;
 mod hand_off;
 mod library;
+mod library_ai;
 
 const SYNC_POLL_WAIT_SECONDS: u64 = 20;
 const SYNC_RECONNECT_BACKOFF_SECONDS: u64 = 5;

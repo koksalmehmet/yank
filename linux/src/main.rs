@@ -10,6 +10,7 @@ mod commands;
 mod config;
 mod keep_awake;
 mod launcher_engine;
+mod library_ai;
 mod link_clean;
 mod portal;
 mod readable;

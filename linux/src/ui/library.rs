@@ -4,6 +4,7 @@
 //! The note editor and the reader. Both open inside the panel, in place of the list.
 
 use crate::app::AppContext;
+use crate::library_ai::Request;
 use crate::readable;
 use crate::sync::saved::{MAX_NOTE_BYTES, SavedRecord, derived_name};
 use gtk4::glib;
@@ -374,6 +375,9 @@ fn header(
     }
     group.set_popover(Some(&popover));
     header.append(&group);
+    if let Some(ask) = ask_menu(ctx, id) {
+        header.append(&ask);
+    }
 
     let delete = gtk4::Button::from_icon_name("user-trash-symbolic");
     delete.add_css_class("flat");
@@ -397,6 +401,65 @@ fn header(
     }
     header.append(&delete);
     header
+}
+
+#[derive(Clone, Copy)]
+enum AskChoice {
+    Summarise,
+    Group,
+    Question,
+}
+
+impl AskChoice {
+    const ALL: [AskChoice; 3] = [Self::Summarise, Self::Group, Self::Question];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Summarise => "Summarise",
+            Self::Group => "Suggest a group",
+            Self::Question => "Ask a question",
+        }
+    }
+}
+
+/// The questions the person may put to the agent they chose about this item. The item is sent only when one is
+/// picked, and the menu names the agent. Not there when no agent is chosen.
+fn ask_menu(ctx: &AppContext, id: &Rc<RefCell<Option<String>>>) -> Option<gtk4::MenuButton> {
+    let agent = ctx.chosen_agent_title()?;
+    let menu = gtk4::MenuButton::builder()
+        .icon_name("starred-symbolic")
+        .tooltip_text(format!("Ask {agent}"))
+        .build();
+    menu.add_css_class("flat");
+    menu.update_property(&[gtk4::accessible::Property::Label(&format!("Ask {agent}"))]);
+
+    let list = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    let popover = gtk4::Popover::new();
+    popover.set_child(Some(&list));
+    for choice in AskChoice::ALL {
+        let button = gtk4::Button::with_label(&format!("{} with {agent}", choice.label()));
+        button.add_css_class("flat");
+        let ctx = ctx.clone();
+        let id = id.clone();
+        let popover = popover.clone();
+        let menu = menu.clone();
+        button.connect_clicked(move |_| {
+            popover.popdown();
+            let Some(id) = id.borrow().clone() else {
+                ctx.tell("Write something first.");
+                return;
+            };
+            let parent = menu.upcast_ref::<gtk4::Widget>();
+            match choice {
+                AskChoice::Summarise => ctx.ask_about_item(&id, Request::Summarise, parent),
+                AskChoice::Group => ctx.ask_about_item(&id, Request::SuggestGroup(ctx.saved_groups()), parent),
+                AskChoice::Question => ctx.ask_question_about_item(&id, parent),
+            }
+        });
+        list.append(&button);
+    }
+    menu.set_popover(Some(&popover));
+    Some(menu)
 }
 
 /// "studio.blog · 8 min read · saved 7 Nov"
