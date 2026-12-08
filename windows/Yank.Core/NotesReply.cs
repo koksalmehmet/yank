@@ -23,6 +23,9 @@ public static class NotesReply
     private const char FieldSeparator = '|';
     private const int TodoFields = 3;
 
+    /// <summary>What an agent writes in the owner or due part when there is none, besides leaving it empty.</summary>
+    private static readonly string[] NotSet = ["nothing", "none", "no one", "-"];
+
     /// <summary>What to ask the agent, for the meeting held on the day <paramref name="meetingMs"/> falls on, in local time.</summary>
     public static string Instructions(long meetingMs) =>
         "Write notes for this meeting transcript in the original language. "
@@ -123,12 +126,17 @@ public static class NotesReply
             return null;
         }
 
-        var owner = parts.Length > 1 && parts[1].Length > 0 ? parts[1] : null;
-        var due = parts.Length > 2 ? DueOf(parts[2], meetingDay) : null;
+        var owner = parts.Length > 1 && !IsNotSet(parts[1]) ? parts[1] : null;
+        var due = parts.Length > 2 && !IsNotSet(parts[2]) ? DueOf(parts[2], meetingDay) : null;
         return new SavedTodo(SavedTodo.NewId(), parts[0], false, owner, due);
     }
 
-    /// <summary>12:00 local time on the day the text names, in milliseconds, or null when it is not a real date within a year of the meeting.</summary>
+    private static bool IsNotSet(string part) => part.Length == 0 || NotSet.Contains(part, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 12:00 local time on the day the text names, in milliseconds, or null when it is not a real date within a year of the meeting. The day is
+    /// read and the distance counted in the Gregorian calendar, whatever calendar the computer is set to.
+    /// </summary>
     private static long? DueOf(string text, DateOnly meetingDay)
     {
         if (!DateOnly.TryParseExact(text, DueFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out var day)

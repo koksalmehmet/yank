@@ -1130,6 +1130,7 @@ public sealed partial class SyncEngine
     private const long InventoryIntervalSeconds = 7 * 24 * 60 * 60;
     private const int MaxConflictAttempts = 3;
     private const int InboxFileIdAttempts = 2;
+    private const int TooLargeStatus = 413;
     private const string RichFileName = "rich";
 
     private readonly YankDatabase _database;
@@ -1861,10 +1862,11 @@ public sealed partial class SyncEngine
                         issues.Add(InboxNeedsAnotherDeviceException.Notice);
                     }
                 }
-                catch (UnimportableInboxItemException ex)
+                catch (Exception ex) when (ex is UnimportableInboxItemException or SyncException { Status: TooLargeStatus })
                 {
                     // An item this build can never import is no use to anyone, so it is removed from the server; waiting would only repeat the failure.
-                    _onError?.Invoke("Inbox", ex);
+                    // Every other failure keeps the item queued, because it may pass.
+                    _onError?.Invoke("Inbox", new InvalidOperationException("Inbox " + item.Id[..Math.Min(8, item.Id.Length)] + " cannot be imported and was deleted: " + ex.Message, ex));
                     await SafeDeleteInboxAsync(item.Id, cancellationToken).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (IsItemLevelFailure(ex))
@@ -1937,8 +1939,8 @@ public sealed partial class SyncEngine
 
     private enum InboxOutcome { Created, Already, Skipped }
 
-    /// <summary>An inbox item that cannot be opened, read or accepted by any version of this client, whatever else changes.</summary>
-    private sealed class UnimportableInboxItemException(string message, Exception inner) : Exception(message, inner);
+    /// <summary>An inbox item that cannot be opened, read, fitted into the server's limits or accepted by any version of this client, whatever else changes.</summary>
+    private sealed class UnimportableInboxItemException(string message, Exception? inner = null) : Exception(message, inner);
 
     private async Task<InboxOutcome> ImportSingleInboxItemAsync(InboxItem item, ServerInfo info, CancellationToken cancellationToken)
     {
@@ -1956,7 +1958,7 @@ public sealed partial class SyncEngine
         }
         catch (Exception ex) when (ex is FormatException or CryptographicException or JsonException)
         {
-            throw new UnimportableInboxItemException("Inbox " + item.Id[..Math.Min(8, item.Id.Length)] + " cannot be imported and was deleted: " + ex.Message, ex);
+            throw new UnimportableInboxItemException(ex.Message, ex);
         }
 
         if (plain.Save is not null)
@@ -2035,7 +2037,7 @@ public sealed partial class SyncEngine
             {
                 await CleanupUploadedFilesAsync(uploaded.ToList(), cancellationToken).ConfigureAwait(false);
                 ClearClipPending(clipId);
-                throw new InvalidOperationException("Inbox clip exceeds server record size limit.");
+                throw new UnimportableInboxItemException("It is bigger than the server's record limit.");
             }
 
             pending = new PendingUpload(digest, SyncCrypto.Base64Url(salt), SyncCrypto.Base64Url(ciphertext), files, uploaded.ToList());
@@ -2088,7 +2090,7 @@ public sealed partial class SyncEngine
     {
         if (SyncCrypto.FileSealedSize(bytes.Length) > info.MaxFileBytes || bytes.Length > info.MaxFileBytes)
         {
-            throw new InvalidOperationException("Inbox attachment exceeds server file size limit.");
+            throw new UnimportableInboxItemException("An attachment is bigger than the server's file limit.");
         }
 
         var sha = SyncCrypto.Sha256(bytes);
