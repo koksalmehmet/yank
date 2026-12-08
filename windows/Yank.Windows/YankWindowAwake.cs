@@ -66,7 +66,7 @@ internal sealed partial class YankWindow
         rows.Add(AgentsRow());
         rows.Add(ProgramRow());
         rows.Add(StartRow("For 1 hour", "awakeOneHour"));
-        rows.Add(StartRow("Until turned off", "awakeUntilOff"));
+        rows.Add(StartRow("Until turned off", "awakeIndefinitely"));
         page.Children.Add(Form(rows));
 
         var whileAwake = new StackPanel { Spacing = Space.Lg };

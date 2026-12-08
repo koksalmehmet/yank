@@ -387,7 +387,7 @@ internal sealed partial class Host
         }
         else if (id == HotkeyPastePlain)
         {
-            Run("pastePlain");
+            Run("pastePlainText");
         }
         else if (id == HotkeySaveToLibrary)
         {
@@ -759,13 +759,13 @@ internal sealed partial class Host
             case CommandCatalog.SequenceId:
                 PasteSequence();
                 break;
-            case "pastePlain":
+            case "pastePlainText":
                 PastePlainText();
                 break;
             case "cleanLink":
                 CleanLinkOnClipboard();
                 break;
-            case "emptyClipboardSoon":
+            case "emptyClipboardLater":
                 EmptyClipboardSoon();
                 break;
             case "captureArea":
@@ -807,7 +807,7 @@ internal sealed partial class Host
             case "awakeThreeHours":
                 KeepAwake(TimeSpan.FromHours(3));
                 break;
-            case "awakeUntilOff":
+            case "awakeIndefinitely":
                 KeepAwake(null);
                 break;
             case "allowSleep":
@@ -816,7 +816,7 @@ internal sealed partial class Host
             case "keepAwakeForAgents":
                 KeepAwakeForAgents();
                 break;
-            case "keepAwakeUntilCommand":
+            case "keepAwakeUntilCommandEnds":
                 ShowAwakeSettings();
                 break;
             default:
