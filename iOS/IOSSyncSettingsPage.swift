@@ -102,7 +102,7 @@ struct IOSSyncSettingsPage: View {
                 }
             }
         }
-        .navigationTitle("Devices")
+        .navigationTitle("Your devices")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if !isRemoved {

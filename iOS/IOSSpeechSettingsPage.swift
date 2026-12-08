@@ -132,7 +132,7 @@ struct IOSSpeechSettingsPage: View {
                 Section { Text(problem).foregroundStyle(Color.yankDanger) }
             }
         }
-        .navigationTitle("Speech")
+        .navigationTitle("Voice")
         .navigationBarTitleDisplayMode(.inline)
         .task { models = IOSSpeechModels.store.installed() }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.data]) { result in
