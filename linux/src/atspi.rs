@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Reads the address of the page in the browser window in front, through AT-SPI, the accessibility bus every
-//! Linux desktop offers. Firefox and Chromium show their address bar there once accessibility is on. Nothing is
-//! written and accessibility is not switched on from here: when it is off, there is no address.
+//! Reads the address of the page in the browser window in front, and whether the keyboard is in a password field,
+//! through AT-SPI, the accessibility bus every Linux desktop offers. Firefox and Chromium show their address bar
+//! there once accessibility is on. Nothing is written and accessibility is not switched on from here: when it is
+//! off, there is no address and no field is known.
 
 use crate::sync::saved::is_web_address;
 use std::collections::VecDeque;
@@ -22,8 +23,10 @@ const ROLE_EDITBAR: u32 = 77;
 const ROLE_ENTRY: u32 = 79;
 const ROLE_DOCUMENT_FRAME: u32 = 82;
 const ROLE_DOCUMENT_WEB: u32 = 95;
-/// The bit of the first state word that says a window is the active one.
+const ROLE_PASSWORD_TEXT: u32 = 40;
+/// The bits of the first state word that say a window is the active one, and that an element has the keyboard.
 const STATE_ACTIVE_BIT: u32 = 1 << 1;
+const STATE_FOCUSED_BIT: u32 = 1 << 12;
 const BROWSERS: [&str; 10] = [
     "firefox", "chrom", "brave", "edge", "vivaldi", "opera", "librewolf", "zen", "waterfox", "epiphany",
 ];
@@ -46,6 +49,21 @@ pub async fn focused_browser_address() -> Option<String> {
         Err(_) => {
             eprintln!("yank: reading the browser's address took too long");
             None
+        }
+    }
+}
+
+/// Whether the keyboard is in a password field. `false` when it is not, and when accessibility does not say.
+pub async fn focus_is_password() -> bool {
+    match tokio::time::timeout(LOOKUP_TIMEOUT, find_focused_role()).await {
+        Ok(Ok(role)) => role == Some(ROLE_PASSWORD_TEXT),
+        Ok(Err(err)) => {
+            eprintln!("yank: could not read the focused field through accessibility: {err}");
+            false
+        }
+        Err(_) => {
+            eprintln!("yank: reading the focused field took too long");
+            false
         }
     }
 }
@@ -85,6 +103,52 @@ async fn find_address() -> zbus::Result<Option<String>> {
                 && let Some(address) = search_window(&bus, &window_service, window_path.as_str()).await?
             {
                 return Ok(Some(address));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The role of the element that has the keyboard, in the window in front.
+async fn find_focused_role() -> zbus::Result<Option<u32>> {
+    let session = Connection::session().await?;
+    let locator = node(&session, BUS_SERVICE, BUS_PATH, BUS_SERVICE).await?;
+    let address: String = locator.call("GetAddress", &()).await?;
+    let bus = zbus::connection::Builder::address(address.as_str())?.build().await?;
+
+    let root = node(&bus, REGISTRY_SERVICE, ROOT_PATH, ACCESSIBLE).await?;
+    for (service, path) in children(&root).await? {
+        let application = node(&bus, &service, path.as_str(), ACCESSIBLE).await?;
+        for (window_service, window_path) in children(&application).await? {
+            let window = node(&bus, &window_service, window_path.as_str(), ACCESSIBLE).await?;
+            let states: Vec<u32> = window.call("GetState", &()).await?;
+            if states.first().is_some_and(|word| word & STATE_ACTIVE_BIT != 0)
+                && let Some(role) = focused_role_in(&bus, &window_service, window_path.as_str()).await?
+            {
+                return Ok(Some(role));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Looks through a window, level by level, for the element that has the keyboard, and returns its role.
+async fn focused_role_in(bus: &Connection, service: &str, path: &str) -> zbus::Result<Option<u32>> {
+    let mut queue = VecDeque::from([(service.to_string(), path.to_string(), 0_usize)]);
+    let mut visited = 0_usize;
+    while let Some((service, path, depth)) = queue.pop_front() {
+        visited += 1;
+        if visited > NODE_BUDGET {
+            break;
+        }
+        let accessible = node(bus, &service, &path, ACCESSIBLE).await?;
+        let states: Vec<u32> = accessible.call("GetState", &()).await?;
+        if states.first().is_some_and(|word| word & STATE_FOCUSED_BIT != 0) {
+            return Ok(Some(accessible.call("GetRole", &()).await?));
+        }
+        if depth < MAX_DEPTH {
+            for (child_service, child_path) in children(&accessible).await? {
+                queue.push_back((child_service, child_path.to_string(), depth + 1));
             }
         }
     }
