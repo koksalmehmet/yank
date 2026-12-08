@@ -120,7 +120,7 @@ fn title_of(event: &str) -> Option<String> {
         let title = value
             .replace("\\n", " ")
             .replace("\\,", ",")
-            .replace("\;", ";")
+            .replace("\\;", ";")
             .replace("\\\\", "\\")
             .trim()
             .to_string();

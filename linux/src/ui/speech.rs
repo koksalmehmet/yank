@@ -330,7 +330,7 @@ fn editor_row(
         sheet.set_child(Some(&wrapper));
 
         let ctx = ctx.clone();
-        let dialog = dialog.clone();
+        let toast_target = dialog.clone();
         let row = row_inner.clone();
         let sheet_inner = sheet.clone();
         save.connect_clicked(move |_| {
@@ -338,7 +338,7 @@ fn editor_row(
             let (start, end) = buffer.bounds();
             let text = buffer.text(&start, &end, false).to_string();
             if !ctx.set_synced_field(key, parse(&text)) {
-                dialog.add_toast(adw::Toast::new(LIST_REJECTED));
+                toast_target.add_toast(adw::Toast::new(LIST_REJECTED));
                 return;
             }
             row.set_subtitle(&count_label(text.lines().filter(|line| !line.trim().is_empty()).count()));

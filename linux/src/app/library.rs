@@ -402,7 +402,7 @@ impl AppContext {
             }
             return;
         }
-        let mime = gtk4::gio::content_type_guess(Some(file_name), &[]).0.to_string();
+        let mime = gtk4::gio::content_type_guess(Some(file_name), None).0.to_string();
         let mime = gtk4::gio::content_type_get_mime_type(&mime).map_or_else(String::new, |mime| mime.to_string());
         let record = SavedRecord::file(
             Self::new_saved_id(),

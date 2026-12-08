@@ -8,6 +8,7 @@ use crate::app::{
 };
 use crate::commands::{COMMAND_CATALOGUE, CommandId, PreferencesPageId};
 use crate::config::{PANEL_COMMAND, RetentionDays};
+use crate::portal::SHORTCUT_ID_SAVE;
 use crate::storage::now_millis;
 use crate::sync::crypto::{PairingHello, PairingOffer};
 use crate::sync::fields::{AUTO_CLEAR_SECONDS, CLEAN_LINKS};
