@@ -9,15 +9,16 @@ enum SavedLauncherItems {
     private static let searchableCharacters = 400
 
     /// One row for each item. The same page or note that arrived by two routes shows once, as the oldest copy.
-    /// `filesStayHere` is true when files do not sync, which Saved says plainly on each file.
-    static func items(_ records: [SavedRecord], filesStayHere: Bool) -> [LauncherItem] {
+    /// `filesStayHere` is true when files do not sync, which Saved says plainly on each file. `fileIsHere` says
+    /// whether a file record's content is on this Mac.
+    static func items(_ records: [SavedRecord], filesStayHere: Bool, fileIsHere: (SavedRecord) -> Bool) -> [LauncherItem] {
         var seen: Set<String> = []
         return records.sorted { $0.createdAt < $1.createdAt }.compactMap { record in
             guard let kind = record.kind, seen.insert(sameness(of: record, kind: kind)).inserted else { return nil }
             let command = LauncherCommand(
                 id: .init(provider: provider, name: record.id.uuidString),
                 title: record.name.isEmpty ? kind.fallbackTitle : record.name,
-                subtitle: subtitle(for: record, kind: kind, filesStayHere: filesStayHere),
+                subtitle: SavedRowWords.detail(for: record, filesStayLocal: filesStayHere, fileIsHere: fileIsHere(record)),
                 keywords: keywords(for: record, kind: kind),
                 defaultAction: .open
             )
@@ -35,17 +36,6 @@ enum SavedLauncherItems {
         case .note: "note \(record.text)"
         case .file: "file \(record.sha256 ?? record.id.uuidString)"
         case .meeting: record.id.uuidString
-        }
-    }
-
-    private static func subtitle(for record: SavedRecord, kind: SavedRecord.Kind, filesStayHere: Bool) -> String {
-        let when = record.newestChange.formatted(.dateTime.day().month(.abbreviated))
-        switch kind {
-        case .note: return "Note · \(when)"
-        case .page: return [record.address.flatMap { URL(string: $0)?.host }, when].compactMap { $0 }.joined(separator: " · ")
-        case .meeting: return "Meeting · \(when)"
-        case .file: return [record.isKept ? (filesStayHere ? "Kept on this device" : nil) : "File clip", record.size.map { ByteCountFormatter.string(fromByteCount: Int64(clamping: $0), countStyle: .file) }, when]
-                .compactMap { $0 }.joined(separator: " · ")
         }
     }
 

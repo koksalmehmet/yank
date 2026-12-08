@@ -75,38 +75,7 @@ struct SavedSection: Identifiable {
     }
 }
 
-/// The words under a Saved row's name.
-enum SavedRowWords {
-    private static let abbreviatedDay = Date.FormatStyle().day().month(.abbreviated)
-
-    static func detail(for record: SavedRecord, filesStayLocal: Bool, fileIsHere: Bool) -> String? {
-        switch record.kind {
-        case .note:
-            return "note"
-        case .page:
-            let host = record.address.flatMap { URL(string: $0)?.host() }
-            return [host, "saved \(record.createdAt.formatted(abbreviatedDay))"].compactMap { $0 }.joined(separator: " · ")
-        case .meeting:
-            guard let started = record.startedAt else { return "meeting" }
-            guard let ended = record.endedAt else { return "meeting · \(started.formatted(abbreviatedDay))" }
-            let minutes = max(1, Int(ended.timeIntervalSince(started) / 60))
-            return "meeting · \(minutes) min"
-        case .file:
-            var parts: [String] = []
-            if let size = record.size {
-                parts.append(ByteCountFormatter.string(fromByteCount: Int64(clamping: size), countStyle: .file))
-            }
-            if filesStayLocal {
-                parts.append("Kept on this device")
-            } else if !fileIsHere {
-                parts.append("Not downloaded")
-            }
-            return parts.joined(separator: " · ")
-        case nil:
-            return nil
-        }
-    }
-
+extension SavedRowWords {
     static func symbol(for record: SavedRecord) -> String {
         switch record.kind {
         case .note: "note.text"

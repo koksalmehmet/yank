@@ -345,7 +345,7 @@ enum YankCommandCatalog {
             .pickColour,
             "Pick colour",
             "eyedropper",
-            keywords: ["color", "colour", "eyedropper", "hex", "picker"],
+            keywords: ["color", "colour", "eyedropper", "hex", "picker", "screen"],
             tool: .colourPicker,
             launcher: YankCommand.Row(
                 provider: YankTool.ID.colourPicker.rawValue,
@@ -761,7 +761,7 @@ enum YankCommandCatalog {
             .readQR,
             "Read QR code",
             "qrcode.viewfinder",
-            keywords: ["qr", "code", "scan", "barcode"],
+            keywords: ["qr", "code", "scan", "barcode", "screen"],
             tool: .launcher,
             launcher: YankCommand.Row(provider: yankProvider, name: "readQR", kind: .yank)
         ),

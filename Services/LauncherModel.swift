@@ -2638,7 +2638,11 @@ final class LauncherModel {
 
     private func refreshSavedItems(refreshResults: Bool = true) {
         let records = savedLibrary?.store.records ?? []
-        let items = SavedLauncherItems.items(records, filesStayHere: settings.syncRoute != .yourServer)
+        let savedStore = savedLibrary?.store
+        let items = SavedLauncherItems.items(
+            records, filesStayHere: settings.syncRoute != .yourServer,
+            fileIsHere: { savedStore?.hasFile(id: $0.id, name: .content) ?? false }
+        )
         replaceCommands(of: SavedLauncherItems.provider, with: items, refreshResults: refreshResults && isOpen)
     }
 
