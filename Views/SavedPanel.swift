@@ -45,7 +45,7 @@ final class SavedPanelPresenter {
     private func openFile(_ record: SavedRecord) {
         do {
             let copy = try library.openableCopy(of: record)
-            if SavedLibrary.runsWhenOpened(copy) {
+            if !SavedLibrary.opensDirectly(copy) {
                 NSWorkspace.shared.activateFileViewerSelecting([copy])
                 return
             }
