@@ -174,8 +174,14 @@ final class LauncherScreenText: NSObject, NSWindowDelegate {
         let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
         try Task.checkCancellation()
         if mode == .picture {
-            guard let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
-                throw CaptureError.pictureUnavailable
+            let encoding = Task.detached(priority: .userInitiated) { () throws -> Data in
+                try Task.checkCancellation()
+                return try pngData(of: image)
+            }
+            let png = try await withTaskCancellationHandler {
+                try await encoding.value
+            } onCancel: {
+                encoding.cancel()
             }
             return .picture(png, selectedFrame)
         }
@@ -190,6 +196,13 @@ final class LauncherScreenText: NSObject, NSWindowDelegate {
         }
         guard !text.isEmpty else { return mode == .qrCode ? .noCode : .noText }
         return .copied(text, selectedFrame)
+    }
+
+    private nonisolated static func pngData(of image: CGImage) throws -> Data {
+        guard let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
+            throw CaptureError.pictureUnavailable
+        }
+        return png
     }
 
     private nonisolated static func readCode(in image: CGImage) throws -> String {

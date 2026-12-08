@@ -6,7 +6,8 @@ import ScreenCaptureKit
 import os
 
 /// Records the sound this Mac plays, such as the other people on a call, as 16 kHz mono float samples.
-/// It needs the Screen Recording permission. Yank's own sound is left out.
+/// It needs the Screen Recording permission. Yank's own sound is left out. The samples follow the clock: when the
+/// system sends no sound for a while, that time is filled with silence, so they line up with the microphone.
 final class SystemAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     enum Failure: Error {
         case noDisplay
@@ -15,9 +16,19 @@ final class SystemAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unc
 
     private static let videoSide = 2
     private static let videoInterval = CMTime(value: 1, timescale: 1)
+    /// A pause shorter than this in the delivery of sound is jitter, not silence.
+    private static let silenceSeconds = 0.25
+
+    private struct Heard {
+        var samples: [Float] = []
+        /// Every sample kept since the start, including the silence that was filled in.
+        var count = 0
+        /// The moment listening began, on the clock that stamps the sound.
+        var origin = CMTime.invalid
+    }
 
     private let queue = DispatchQueue(label: "com.thepatientzero.yank.system-audio")
-    private let samples = OSAllocatedUnfairLock(initialState: [Float]())
+    private let heard = OSAllocatedUnfairLock(initialState: Heard())
     private var stream: SCStream?
 
     func start() async throws(Failure) {
@@ -41,6 +52,7 @@ final class SystemAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unc
         configuration.minimumFrameInterval = Self.videoInterval
         let stream = SCStream(filter: SCContentFilter(display: display, excludingWindows: []),
                               configuration: configuration, delegate: self)
+        heard.withLock { $0 = Heard(origin: CMClockGetTime(CMClockGetHostTimeClock())) }
         do {
             try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: queue)
             try await stream.startCapture()
@@ -52,10 +64,10 @@ final class SystemAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unc
 
     /// Everything heard since the last call, while listening goes on.
     func drain() -> [Float] {
-        samples.withLock { taken in
-            let heard = taken
-            taken.removeAll(keepingCapacity: true)
-            return heard
+        heard.withLock { state in
+            let taken = state.samples
+            state.samples.removeAll(keepingCapacity: true)
+            return taken
         }
     }
 
@@ -79,11 +91,26 @@ final class SystemAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unc
                 guard let first = list.first, let data = first.mData else { return }
                 let count = Int(first.mDataByteSize) / MemoryLayout<Float>.size
                 let chunk = Array(UnsafeBufferPointer(start: data.assumingMemoryBound(to: Float.self), count: count))
-                samples.withLock { $0.append(contentsOf: chunk) }
+                let stamp = sampleBuffer.presentationTimeStamp
+                heard.withLock { Self.append(chunk, stampedAt: stamp, to: &$0) }
             }
         } catch {
             Log.app.warning("Could not read a piece of the call's sound.")
         }
+    }
+
+    /// Adds `chunk`, first filling with silence the time during which the system sent nothing.
+    private static func append(_ chunk: [Float], stampedAt stamp: CMTime, to state: inout Heard) {
+        if stamp.isValid, state.origin.isValid {
+            let expected = Int(((stamp - state.origin).seconds * AudioCapture.sampleRate).rounded())
+            let missing = expected - state.count
+            if Double(missing) > silenceSeconds * AudioCapture.sampleRate {
+                state.samples.append(contentsOf: repeatElement(0, count: missing))
+                state.count += missing
+            }
+        }
+        state.samples.append(contentsOf: chunk)
+        state.count += chunk.count
     }
 
     func stream(_ stream: SCStream, didStopWithError error: any Error) {
