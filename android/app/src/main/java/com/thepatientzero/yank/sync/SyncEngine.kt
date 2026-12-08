@@ -23,8 +23,8 @@ import com.thepatientzero.yank.data.PendingFileRemovalEntity
 import com.thepatientzero.yank.data.QuicklinkEntity
 import com.thepatientzero.yank.data.RetentionPeriod
 import com.thepatientzero.yank.data.SavedFields
-import com.thepatientzero.yank.data.SavedRecord
 import com.thepatientzero.yank.data.SavedFileStore
+import com.thepatientzero.yank.data.SavedRecord
 import com.thepatientzero.yank.data.SettingsStore
 import com.thepatientzero.yank.data.SnippetEntity
 import com.thepatientzero.yank.data.StagedUploadEntity
