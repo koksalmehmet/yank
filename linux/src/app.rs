@@ -70,6 +70,8 @@ const PRUNE_MIN_DELAY_MS: u64 = 1_000;
 const CLIP_DELETE_RETRY_DELAY: Duration = Duration::from_secs(1);
 const PRUNE_MAX_DELAY_MS: u64 = 3_600_000;
 const KEEP_AWAKE_NOTIFICATION_ID: &str = "keep-awake";
+/// The desktop notification that says what a command did. A newer one replaces it.
+const RESULT_NOTIFICATION_ID: &str = "result";
 const MILLISECONDS_PER_MINUTE: f64 = 60_000.0;
 const SECONDS_PER_MINUTE: u64 = 60;
 /// A little under the day the protocol allows, so a phone with a slow clock still accepts the alert.
@@ -2170,7 +2172,7 @@ impl AppContext {
         }
         let note = gio::Notification::new("Yank");
         note.set_body(Some(message));
-        self.app.send_notification(Some("result"), &note);
+        self.app.send_notification(Some(RESULT_NOTIFICATION_ID), &note);
     }
 
     fn toast_active_window(&self, msg: &str) {
