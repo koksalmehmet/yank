@@ -63,6 +63,11 @@ impl ModelFile {
         data_dir().join(MODELS_DIRECTORY).join(format!("{}.{}.{PARTIAL_EXTENSION}", self.local_name, self.sha256))
     }
 
+    /// Where an earlier version kept an unfinished download, without the hash in the name.
+    fn legacy_partial_path(&self) -> PathBuf {
+        data_dir().join(MODELS_DIRECTORY).join(format!("{}.{PARTIAL_EXTENSION}", self.local_name))
+    }
+
     pub fn is_downloaded(&self) -> bool {
         self.path().is_file()
     }
@@ -272,6 +277,7 @@ pub async fn download(file: ModelFile, progress: Arc<AtomicU64>) -> Result<(), S
         eprintln!("yank: could not prepare the models folder: {err}");
         "Could not prepare the folder for the model".to_string()
     })?;
+    remove_partial(&file.legacy_partial_path()).await;
     let partial = file.partial_path();
     match fetch(file, &partial, &progress).await {
         Ok(()) => tokio::fs::rename(&partial, &destination).await.map_err(|err| {
@@ -279,14 +285,20 @@ pub async fn download(file: ModelFile, progress: Arc<AtomicU64>) -> Result<(), S
             "Could not keep the model".to_string()
         }),
         Err(failure) => {
-            if !failure.keep_partial
-                && let Err(err) = tokio::fs::remove_file(&partial).await
-                && err.kind() != std::io::ErrorKind::NotFound
-            {
-                eprintln!("yank: could not remove a partial model: {err}");
+            if !failure.keep_partial {
+                remove_partial(&partial).await;
             }
             Err(failure.message)
         }
+    }
+}
+
+/// Deletes an unfinished download, when there is one.
+async fn remove_partial(partial: &std::path::Path) {
+    if let Err(err) = tokio::fs::remove_file(partial).await
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        eprintln!("yank: could not remove a partial model: {err}");
     }
 }
 
