@@ -160,15 +160,26 @@ class SavedRepository(
                     )
                     insert(record)
                 } else {
-                    changeInTransaction(existing.id) { record, now ->
+                    val textChanged = textBytes != null && !files.fileFor(existing.id, SavedRecord.FILE_TEXT).hasBytes(textBytes)
+                    val changed = changeInTransaction(existing.id) { record, now ->
                         val titled = if (title.isBlank()) record else record.with(SavedRecord.TITLE, JsonPrimitive(title.take(SavedRecord.MAX_TITLE_CHARACTERS)), now)
-                        if (textBytes == null) titled else titled.with(SavedRecord.HAS_TEXT, JsonPrimitive(true), now)
+                        if (textBytes == null) {
+                            titled
+                        } else {
+                            val withText = titled.with(SavedRecord.HAS_TEXT, JsonPrimitive(true), now)
+                            // The sentence where read aloud stopped points into the old text.
+                            if (textChanged) withText.withReadIndex(0, now) else withText
+                        }
                     } ?: return@withTransaction null
+                    // The record itself may read the same; the new text file still has to go out, so the record is marked for upload.
+                    if (textChanged) changed.copy(dirty = true).also { dao.upsert(it) } else changed
                 }
                 if (textBytes != null) files.write(saved.id, SavedRecord.FILE_TEXT, textBytes)
                 saved
             }
         }
+
+    private fun File.hasBytes(bytes: ByteArray): Boolean = isFile && length() == bytes.size.toLong() && readBytes().contentEquals(bytes)
 
     /** The readable text of a page, or null when this phone does not hold it. */
     suspend fun pageText(id: String): String? = withContext(Dispatchers.IO) {
