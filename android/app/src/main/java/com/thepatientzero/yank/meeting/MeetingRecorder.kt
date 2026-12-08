@@ -1,0 +1,231 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package com.thepatientzero.yank.meeting
+
+import android.content.Context
+import android.content.Intent
+import android.text.format.DateFormat
+import android.util.Log
+import androidx.core.content.ContextCompat
+import com.thepatientzero.yank.data.SavedRepository
+import com.thepatientzero.yank.speech.MeetingTranscript
+import com.thepatientzero.yank.speech.MicRecorder
+import com.thepatientzero.yank.speech.PcmFile
+import com.thepatientzero.yank.speech.SPEECH_SAMPLE_RATE
+import com.thepatientzero.yank.speech.SpeechFailure
+import com.thepatientzero.yank.speech.SpeechModel
+import com.thepatientzero.yank.speech.SpeechRuntime
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import java.io.File
+import java.util.Date
+
+/** What the meeting recorder is doing. */
+sealed interface MeetingState {
+    data object Idle : MeetingState
+    data class Recording(val name: String, val startedAtMs: Long, val level: Float) : MeetingState
+    data class Processing(val name: String, val progress: Float) : MeetingState
+    data class Saved(val itemId: String) : MeetingState
+    data class Failed(val message: String) : MeetingState
+}
+
+/** A recording that was cut short, for instance when the phone shut the app down, and is still on this phone. */
+data class UnfinishedRecording(val file: File, val startedAtMs: Long, val durationMs: Long)
+
+/**
+ * Records a meeting with the microphone, writes it to a file on this phone, then turns it into a Saved meeting: transcript,
+ * speakers when the speaker model is installed, and a name from the calendar. The audio stays on this phone until the person
+ * deletes it; only the transcript syncs. A foreground service keeps the phone from stopping the app while it listens.
+ */
+class MeetingRecorder(
+    private val context: Context,
+    private val speech: SpeechRuntime,
+    private val saved: SavedRepository,
+    private val scope: CoroutineScope,
+) {
+    private val mutableState = MutableStateFlow<MeetingState>(MeetingState.Idle)
+    val state: StateFlow<MeetingState> = mutableState.asStateFlow()
+
+    private var job: Job? = null
+
+    @Volatile
+    private var activeFile: File? = null
+    @Volatile
+    private var stopRequested = false
+
+    private val directory: File get() = File(context.filesDir, DIRECTORY).also { it.mkdirs() }
+
+    /** The audio of a saved meeting, or null when this phone does not hold it. */
+    fun audioOf(itemId: String): File? = File(directory, "$itemId.$EXTENSION").takeIf { it.isFile }
+
+    fun deleteAudio(itemId: String) {
+        audioOf(itemId)?.delete()
+    }
+
+    /** Recordings that never became meetings. */
+    fun unfinished(): List<UnfinishedRecording> =
+        directory.listFiles { file -> file.name.startsWith(PREFIX) && file.name.endsWith(".$EXTENSION") }.orEmpty()
+            .filter { it != activeFile }
+            .mapNotNull { file ->
+                val started = file.name.removePrefix(PREFIX).removeSuffix(".$EXTENSION").toLongOrNull() ?: return@mapNotNull null
+                UnfinishedRecording(file, started, PcmFile(file).durationMs)
+            }
+            .sortedByDescending { it.startedAtMs }
+
+    fun discard(recording: UnfinishedRecording) {
+        recording.file.delete()
+    }
+
+    /** Starts recording. [name] is what the person typed, or blank to take the calendar's or the time's. */
+    fun start(name: String) {
+        if (job?.isActive == true) return
+        if (!speech.isReady()) {
+            mutableState.value = MeetingState.Failed(NOT_READY_MESSAGE)
+            return
+        }
+        val startedAt = System.currentTimeMillis()
+        val file = File(directory, "$PREFIX$startedAt.$EXTENSION")
+        val mic = MicRecorder()
+        if (!mic.start(context)) {
+            mutableState.value = MeetingState.Failed("The microphone is in use by another app.")
+            return
+        }
+        stopRequested = false
+        activeFile = file
+        job = scope.launch {
+            val title = name.trim().ifEmpty { CalendarNames.eventTitleAt(context, startedAt) ?: defaultName(startedAt) }
+            mutableState.value = MeetingState.Recording(title, startedAt, 0f)
+            ContextCompat.startForegroundService(context, Intent(context, MeetingService::class.java))
+            try {
+                PcmFile.Writer(file).use { writer ->
+                    var samples = 0L
+                    while (!stopRequested && samples < MAX_SAMPLES) {
+                        val chunk = mic.read() ?: break
+                        writer.append(chunk)
+                        samples += chunk.size
+                        mutableState.value = MeetingState.Recording(title, startedAt, MicRecorder.level(chunk))
+                    }
+                }
+            } catch (error: java.io.IOException) {
+                Log.w(TAG, "Writing the recording failed: ${error.message}")
+                mutableState.value = MeetingState.Failed("The recording could not be written. Is the phone full?")
+                return@launch
+            } finally {
+                mic.stop()
+            }
+            process(file, startedAt, title)
+        }
+    }
+
+    /** Ends the recording and starts turning it into a meeting. */
+    fun stop() {
+        stopRequested = true
+    }
+
+    /** Turns a recording that was cut short into a meeting. */
+    fun finish(recording: UnfinishedRecording) {
+        if (job?.isActive == true) return
+        activeFile = recording.file
+        job = scope.launch {
+            ContextCompat.startForegroundService(context, Intent(context, MeetingService::class.java))
+            process(recording.file, recording.startedAtMs, defaultName(recording.startedAtMs))
+        }
+    }
+
+    /** Clears a result or failure the screen has shown. */
+    fun acknowledge() {
+        if (mutableState.value is MeetingState.Saved || mutableState.value is MeetingState.Failed) {
+            mutableState.value = MeetingState.Idle
+        }
+    }
+
+    private suspend fun process(file: File, startedAtMs: Long, title: String) {
+        val recording = PcmFile(file)
+        if (recording.durationMs < MIN_MEETING_MS) {
+            file.delete()
+            activeFile = null
+            mutableState.value = MeetingState.Failed("That was too short to keep.")
+            return
+        }
+        mutableState.value = MeetingState.Processing(title, 0f)
+        val jobNumber = speech.newJob()
+        try {
+            val words = when (
+                val result = speech.transcribeRecording(recording, jobNumber) { done ->
+                    mutableState.value = MeetingState.Processing(title, done * TRANSCRIBE_SHARE)
+                }
+            ) {
+                is SpeechRuntime.LongResult.Done -> result.words
+                is SpeechRuntime.LongResult.Failed -> {
+                    mutableState.value = MeetingState.Failed(messageFor(result.reason))
+                    return
+                }
+            }
+            if (words.isEmpty()) {
+                mutableState.value = MeetingState.Failed("Nothing was heard in that recording. It is still on this phone.")
+                return
+            }
+            mutableState.value = MeetingState.Processing(title, TRANSCRIBE_SHARE)
+            val turns = if (recording.durationMs <= MAX_SPEAKER_MS && speech.models.verified(SpeechModel.SPEAKERS) != null) {
+                speech.speakerTurns(recording, jobNumber)
+            } else {
+                null
+            }
+            val segments = MeetingTranscript.segments(words, turns)
+            val entity = saved.createMeeting(
+                name = title,
+                startedAtMs = startedAtMs,
+                endedAtMs = startedAtMs + recording.durationMs,
+                speakers = MeetingTranscript.speakers(segments),
+                transcript = MeetingTranscript.toJson(segments),
+            )
+            if (entity == null) {
+                mutableState.value = MeetingState.Failed("The transcript is too long to save. The recording is still on this phone.")
+                return
+            }
+            if (!file.renameTo(File(directory, "${entity.id}.$EXTENSION"))) {
+                Log.w(TAG, "The recording could not be filed under the meeting; it stays as it is")
+            }
+            mutableState.value = MeetingState.Saved(entity.id)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w(TAG, "Turning the recording into a meeting failed: ${error.message}", error)
+            mutableState.value = MeetingState.Failed("The meeting could not be written down. The recording is still on this phone.")
+        } finally {
+            activeFile = null
+        }
+    }
+
+    private fun messageFor(reason: SpeechFailure): String = when (reason) {
+        SpeechFailure.NoModel -> NOT_READY_MESSAGE
+        SpeechFailure.NotOnThisDevice -> "Dictation does not run on this phone."
+        SpeechFailure.OutOfMemory -> "This phone ran out of memory. Try the English model. The recording is still on this phone."
+        SpeechFailure.Unusable -> "The speech model could not be used. Fetch it again under Dictation. The recording is still on this phone."
+        SpeechFailure.NothingHeard -> "Nothing was heard in that recording. It is still on this phone."
+    }
+
+    private fun defaultName(startedAtMs: Long): String {
+        val date = Date(startedAtMs)
+        return "Meeting " + DateFormat.getMediumDateFormat(context).format(date) + " " + DateFormat.getTimeFormat(context).format(date)
+    }
+
+    companion object {
+        private const val TAG = "YankMeeting"
+        private const val DIRECTORY = "meetings"
+        private const val PREFIX = "recording-"
+        private const val EXTENSION = "pcm"
+        private const val NOT_READY_MESSAGE = "Allow the microphone and get a speech model first, under Dictation."
+        private const val MAX_HOURS = 3L
+        private const val MAX_SAMPLES = MAX_HOURS * 60L * 60L * SPEECH_SAMPLE_RATE
+        private const val MIN_MEETING_MS = 5_000L
+        private const val MAX_SPEAKER_MS = 40L * 60L * 1000L
+        private const val TRANSCRIBE_SHARE = 0.85f
+    }
+}

@@ -62,6 +62,7 @@ import com.thepatientzero.yank.data.SettingsStore
 import com.thepatientzero.yank.data.YankSettings
 import com.thepatientzero.yank.security.AppLockAvailability
 import com.thepatientzero.yank.security.AppLockManager
+import com.thepatientzero.yank.speech.hasMicrophonePermission
 import com.thepatientzero.yank.sync.NoticeNotifier
 import com.thepatientzero.yank.sync.SyncEngine
 import com.thepatientzero.yank.sync.SyncUiState
@@ -122,6 +123,9 @@ fun SettingsScreen(
     syncState: SyncUiState,
     onBack: () -> Unit,
     onOpenDevices: () -> Unit,
+    onOpenSpeech: () -> Unit,
+    onOpenTypeOn: () -> Unit,
+    onOpenMeetings: () -> Unit,
     onAddDevice: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -290,6 +294,24 @@ fun SettingsScreen(
                         value = if (isYankKeyboardEnabled(context)) "On" else "Off",
                         showChevron = true,
                         onClick = { context.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) },
+                    )
+                    GroupRow(
+                        title = "Dictation",
+                        value = if (hasMicrophonePermission(context)) "On" else "Needs the microphone",
+                        showChevron = true,
+                        onClick = onOpenSpeech,
+                    )
+                    GroupRow(
+                        title = "Type on a computer",
+                        subtitle = "Speak into this phone. A paired computer types it.",
+                        showChevron = true,
+                        onClick = onOpenTypeOn,
+                    )
+                    GroupRow(
+                        title = "Meetings",
+                        subtitle = "Record, write down and save a meeting. The audio stays on this phone.",
+                        showChevron = true,
+                        onClick = onOpenMeetings,
                     )
                     GroupRow(
                         title = "Notices from your devices",

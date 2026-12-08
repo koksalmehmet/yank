@@ -46,9 +46,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -62,10 +64,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import com.thepatientzero.yank.YankApplication
 import com.thepatientzero.yank.data.PageFetcher
 import com.thepatientzero.yank.data.SavedItemEntity
 import com.thepatientzero.yank.data.SavedRecord
 import com.thepatientzero.yank.data.SavedRepository
+import com.thepatientzero.yank.speech.MeetingTranscript
+import com.thepatientzero.yank.speech.ReadAloud
+import com.thepatientzero.yank.speech.ReadAloudState
 import com.thepatientzero.yank.sync.SyncEngine
 import com.thepatientzero.yank.ui.components.YankField
 import com.thepatientzero.yank.ui.theme.LocalYankColors
@@ -342,9 +348,24 @@ private fun NoteScreen(item: SavedItemEntity?, saved: SavedRepository, onBack: (
     }
     BackHandler { leave() }
 
+    val context = LocalContext.current
+    val reader = remember { ReadAloud(context) { } }
+    DisposableEffect(Unit) { onDispose { reader.shutdown() } }
+    val readState by reader.state.collectAsState()
+    val reading = readState is ReadAloudState.Speaking || readState == ReadAloudState.Starting
+
     val current = item
-    val menu: (@Composable (dismiss: () -> Unit) -> Unit)? =
-        if (current != null) rememberCommonItemMenu(current, saved, "this note", onBack) else null
+    val menu: (@Composable (dismiss: () -> Unit) -> Unit)? = if (current != null) {
+        rememberCommonItemMenu(current, saved, "this note", onBack) { dismiss ->
+            if (reading) {
+                DropdownMenuItem(text = { Text("Stop reading") }, onClick = { dismiss(); reader.stop() })
+            } else if (text.isNotBlank()) {
+                DropdownMenuItem(text = { Text("Read aloud") }, onClick = { dismiss(); reader.play(text, 0) })
+            }
+        }
+    } else {
+        null
+    }
     val bytes = text.toByteArray(Charsets.UTF_8).size
 
     ScreenFrame(title = current?.name ?: "New note", onBack = ::leave, menu = menu) {
@@ -361,6 +382,9 @@ private fun NoteScreen(item: SavedItemEntity?, saved: SavedRepository, onBack: (
                 ),
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
+            (readState as? ReadAloudState.Failed)?.let {
+                Text(it.message, fontSize = YankType.meta, color = LocalYankColors.current.bad, modifier = Modifier.padding(horizontal = YankSpace.s4, vertical = YankSpace.s2))
+            }
             if (tooLong || bytes > NOTE_SIZE_WARNING_BYTES) {
                 Text(
                     text = if (tooLong) "This note is too long to save. Shorten it." else "This note is nearly at its size limit.",
@@ -384,6 +408,25 @@ private fun PageScreen(item: SavedItemEntity, saved: SavedRepository, syncEngine
     var message by remember(item.id) { mutableStateOf<String?>(null) }
     var busy by remember(item.id) { mutableStateOf(false) }
     val address = record?.address
+    var spoken by remember(item.id) { mutableIntStateOf(record?.readIndex ?: 0) }
+    val reader = remember(item.id) {
+        ReadAloud(context) { index ->
+            spoken = index
+            if (index == 0) scope.launch { saved.setReadIndex(item.id, 0) }
+        }
+    }
+    DisposableEffect(item.id) { onDispose { reader.shutdown() } }
+    val readState by reader.state.collectAsState()
+    val reading = readState is ReadAloudState.Speaking || readState == ReadAloudState.Starting
+
+    fun leave() {
+        reader.stop()
+        scope.launch {
+            if (spoken != (record?.readIndex ?: 0)) saved.setReadIndex(item.id, spoken)
+            onBack()
+        }
+    }
+    BackHandler { leave() }
 
     LaunchedEffect(item.id, item.updatedAtMs) { body = saved.pageText(item.id) }
 
@@ -426,7 +469,7 @@ private fun PageScreen(item: SavedItemEntity, saved: SavedRepository, syncEngine
         address?.let { url -> DropdownMenuItem(text = { Text("Share the link") }, onClick = { dismiss(); shareText(context, url) }) }
     }
 
-    ScreenFrame(title = item.name, onBack = onBack, menu = menu) {
+    ScreenFrame(title = item.name, onBack = ::leave, menu = menu) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -447,6 +490,20 @@ private fun PageScreen(item: SavedItemEntity, saved: SavedRepository, syncEngine
                 )
             }
             val text = body
+            if (!text.isNullOrBlank()) {
+                val actions = buildList<Pair<String, () -> Unit>> {
+                    if (reading) {
+                        add("Stop" to { reader.stop() })
+                    } else {
+                        add((if (spoken > 0) "Continue reading" else "Read aloud") to { reader.play(text, spoken) })
+                        if (spoken > 0) add("Read from the start" to { spoken = 0; reader.play(text, 0) })
+                    }
+                }
+                ActionRow(*actions.toTypedArray())
+                (readState as? ReadAloudState.Failed)?.let {
+                    Text(it.message, fontSize = YankType.meta, color = LocalYankColors.current.bad, modifier = Modifier.padding(top = YankSpace.s2))
+                }
+            }
             when {
                 text != null -> SelectionContainer {
                     Text(text = text, fontSize = YankType.body, lineHeight = YankType.body * LINE_HEIGHT_FACTOR)
@@ -569,6 +626,9 @@ private fun MeetingScreen(item: SavedItemEntity, saved: SavedRepository, syncEng
     var showTranscript by remember(item.id) { mutableStateOf(false) }
     var busy by remember(item.id) { mutableStateOf(false) }
     var message by remember(item.id) { mutableStateOf<String?>(null) }
+    val meetings = (context.applicationContext as YankApplication).meetings
+    var audioOnPhone by remember(item.id) { mutableStateOf(meetings.audioOf(item.id) != null) }
+    var confirmAudioDelete by remember(item.id) { mutableStateOf(false) }
 
     fun loadTranscript() {
         scope.launch {
@@ -580,6 +640,7 @@ private fun MeetingScreen(item: SavedItemEntity, saved: SavedRepository, syncEng
                 }
                 val file = saved.files.fileFor(item.id, SavedRecord.FILE_TRANSCRIPT)
                 transcript = file.takeIf { it.isFile }?.readText(Charsets.UTF_8)
+                    ?.let { MeetingTranscript.readable(it, record?.speakers.orEmpty()) }
                 showTranscript = transcript != null
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -639,9 +700,29 @@ private fun MeetingScreen(item: SavedItemEntity, saved: SavedRepository, syncEng
                     ActionRow((if (busy) "Getting it…" else "Show the transcript") to { if (!busy) loadTranscript() })
                 }
             }
+            if (audioOnPhone) {
+                SectionLabel("Recording")
+                Text("The audio is on this phone only.", fontSize = YankType.meta, color = colors.text2)
+                ActionRow("Delete the audio" to { confirmAudioDelete = true })
+            }
             message?.let { Text(it, fontSize = YankType.meta, color = colors.bad, modifier = Modifier.padding(top = YankSpace.s3)) }
             Spacer(modifier = Modifier.height(YankSpace.s6))
         }
+    }
+    if (confirmAudioDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmAudioDelete = false },
+            title = { Text("Delete the audio?") },
+            text = { Text("The transcript stays. The recording cannot be brought back.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmAudioDelete = false
+                    meetings.deleteAudio(item.id)
+                    audioOnPhone = false
+                }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { confirmAudioDelete = false }) { Text("Cancel") } },
+        )
     }
 }
 

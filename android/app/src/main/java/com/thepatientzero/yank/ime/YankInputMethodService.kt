@@ -42,6 +42,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Backspace
 import androidx.compose.material.icons.automirrored.outlined.KeyboardReturn
 import androidx.compose.material.icons.outlined.Keyboard
+import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
@@ -103,6 +104,11 @@ import com.thepatientzero.yank.data.SnippetEntity
 import com.thepatientzero.yank.data.SnippetExpansion
 import com.thepatientzero.yank.data.SnippetTemplate
 import com.thepatientzero.yank.data.snippetKeywordLabel
+import com.thepatientzero.yank.ime.typing.LearnedWords
+import com.thepatientzero.yank.ime.typing.TypingController
+import com.thepatientzero.yank.ime.typing.TypingKeyboardPanel
+import com.thepatientzero.yank.ime.typing.TypingLexicon
+import com.thepatientzero.yank.speech.DictationSession
 import com.thepatientzero.yank.ui.components.YankSegmented
 import com.thepatientzero.yank.ui.theme.LocalReduceMotion
 import com.thepatientzero.yank.ui.theme.LocalYankColors
@@ -124,6 +130,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.IOException
 
 private const val IME_TAG = "YankIme"
 private const val DELETE_REPEAT_INITIAL_DELAY_MS = 400L
@@ -158,6 +165,30 @@ class YankInputMethodService :
     private var clipboardListenerRegistered = false
     private var editorSessionGeneration = 0L
     private var pendingInsertJob: Job? = null
+    private var typingVisible by mutableStateOf(true)
+
+    @Volatile
+    private var lexicon: TypingLexicon? = null
+    private val typing: TypingController by lazy {
+        TypingController(
+            lexicon = { lexicon },
+            learned = LearnedWords(this),
+            connection = { currentInputConnection },
+            editor = { currentInputEditorInfo },
+            pressEnter = { pressEnter() },
+            deleteOne = { deleteBackward() },
+        )
+    }
+    private val dictation: DictationSession by lazy {
+        DictationSession(
+            context = this,
+            speech = app.speech,
+            scope = serviceScope,
+            packageName = { currentInputEditorInfo?.packageName },
+            editorGeneration = { editorSessionGeneration },
+            deliver = { text -> insertDictation(text) },
+        )
+    }
 
     private val app: YankApplication get() = requireNotNull(application as? YankApplication)
 
@@ -170,6 +201,17 @@ class YankInputMethodService :
         savedStateController.performRestore(null)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
         registerClipboardListener()
+        serviceScope.launch(Dispatchers.IO) {
+            lexicon = try {
+                TypingLexicon.load(assets)
+            } catch (error: IOException) {
+                Log.w(IME_TAG, "The word model could not be read: ${error.message}")
+                null
+            } catch (error: IllegalArgumentException) {
+                Log.w(IME_TAG, "The word model is not one this build reads: ${error.message}")
+                null
+            }
+        }
         serviceScope.launch {
             app.appLockManager.isLocked.collect { locked ->
                 if (locked) {
@@ -202,7 +244,25 @@ class YankInputMethodService :
                     (lockFlow || app.appLockManager.isKeyboardLocked())
 
                 YankTheme {
-                    YankKeyboardContent(
+                    if (typingVisible) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(LocalYankColors.current.keyboardBackground)
+                                .navigationBarsPadding(),
+                        ) {
+                            TypingKeyboardPanel(
+                                typing = typing,
+                                dictation = dictation,
+                                onShowClips = {
+                                    dictation.cancel()
+                                    typingVisible = false
+                                },
+                                onSwitchKeyboard = { switchKeyboard() },
+                                onOpenSetup = { openYankToDictate() },
+                            )
+                        }
+                    } else YankKeyboardContent(
                         isLocked = keyboardLocked,
                         clips = if (keyboardLocked) emptyList() else clips,
                         snippets = if (keyboardLocked) emptyList() else snippets,
@@ -273,12 +333,21 @@ class YankInputMethodService :
                             }
                         },
                         onSwitchKeyboard = { switchKeyboard() },
+                        onShowTyping = { typingVisible = true },
                         onDelete = { deleteBackward() },
                         onEnter = { pressEnter() },
                     )
                 }
             }
         }
+    }
+
+    private fun openYankToDictate() {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            putExtra(MainActivity.EXTRA_OPEN_DICTATION, true)
+        }
+        startActivity(intent)
     }
 
     private fun CoroutineScope.isInsertSessionValid(
@@ -336,6 +405,8 @@ class YankInputMethodService :
         super.onStartInputView(editorInfo, restarting)
         editorSessionGeneration += 1
         cancelPendingInsert()
+        typing.start(editorInfo)
+        typingVisible = true
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
         app.appLockManager.lockKeyboardIfNeeded()
@@ -348,9 +419,23 @@ class YankInputMethodService :
         captureClipboardFromIme()
     }
 
+    override fun onUpdateSelection(
+        oldSelStart: Int,
+        oldSelEnd: Int,
+        newSelStart: Int,
+        newSelEnd: Int,
+        candidatesStart: Int,
+        candidatesEnd: Int,
+    ) {
+        super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        typing.selectionChanged(candidatesStart, candidatesEnd, newSelStart, newSelEnd)
+    }
+
     override fun onFinishInputView(finishingInput: Boolean) {
         editorSessionGeneration += 1
         cancelPendingInsert()
+        dictation.cancel()
+        typing.finish()
         app.appLockManager.onKeyboardHidden()
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
@@ -419,6 +504,14 @@ class YankInputMethodService :
         if (committed) {
             app.appLockManager.revokeKeyboardPaste()
         }
+        return committed
+    }
+
+    private fun insertDictation(text: String): Boolean {
+        val connection = currentInputConnection ?: return false
+        typing.finishForInsert()
+        val committed = connection.commitText("$text ", 1)
+        if (committed) typing.inserted()
         return committed
     }
 
@@ -542,6 +635,7 @@ private fun YankKeyboardContent(
     onInsertClip: (ClipEntity, (Boolean, String?) -> Unit) -> Unit,
     onInsertSaved: (SnippetTemplate, (Boolean, String?) -> Unit) -> Unit,
     onSwitchKeyboard: () -> Unit,
+    onShowTyping: () -> Unit,
     onDelete: () -> Unit,
     onEnter: () -> Unit,
 ) {
@@ -740,6 +834,14 @@ private fun YankKeyboardContent(
                 onClick = {
                     performYankHaptic(view, YankHaptic.TAP)
                     onSwitchKeyboard()
+                },
+            )
+            KeyCapButton(
+                icon = Icons.Outlined.TextFields,
+                contentDescription = "Typing keys",
+                onClick = {
+                    performYankHaptic(view, YankHaptic.TAP)
+                    onShowTyping()
                 },
             )
             Spacer(modifier = Modifier.weight(1f))

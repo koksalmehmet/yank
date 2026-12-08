@@ -1,0 +1,277 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package com.thepatientzero.yank.ui.meetings
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import android.text.format.DateFormat
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import com.thepatientzero.yank.meeting.CalendarNames
+import com.thepatientzero.yank.meeting.MeetingRecorder
+import com.thepatientzero.yank.meeting.MeetingState
+import com.thepatientzero.yank.meeting.UnfinishedRecording
+import com.thepatientzero.yank.speech.SpeechRuntime
+import com.thepatientzero.yank.ui.components.GroupCard
+import com.thepatientzero.yank.ui.components.GroupRow
+import com.thepatientzero.yank.ui.components.GroupTitle
+import com.thepatientzero.yank.ui.components.YankField
+import com.thepatientzero.yank.ui.theme.LocalYankColors
+import com.thepatientzero.yank.ui.theme.YankSpace
+import com.thepatientzero.yank.ui.theme.YankType
+import kotlinx.coroutines.delay
+import java.util.Date
+import java.util.Locale
+
+private val TOP_BAR_HEIGHT = 56.dp
+private val TOP_BAR_SIDE = 48.dp
+private const val TICK_MS = 1_000L
+private const val SECONDS_PER_MINUTE = 60L
+private const val MINUTES_PER_HOUR = 60L
+private const val MS_PER_SECOND = 1_000L
+
+/** Meetings: record one, see it being written down, and handle recordings that were cut short. */
+@Composable
+fun MeetingsScreen(
+    recorder: MeetingRecorder,
+    speech: SpeechRuntime,
+    onOpenSaved: (String) -> Unit,
+    onOpenDictation: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val colors = LocalYankColors.current
+    val state by recorder.state.collectAsState()
+    var name by remember { mutableStateOf("") }
+    var ready by remember { mutableStateOf(speech.isReady()) }
+    var calendarAllowed by remember { mutableStateOf(CalendarNames.hasPermission(context)) }
+    var unfinished by remember { mutableStateOf(recorder.unfinished()) }
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        ready = speech.isReady()
+        calendarAllowed = CalendarNames.hasPermission(context)
+        unfinished = recorder.unfinished()
+    }
+    LaunchedEffect(state) {
+        unfinished = recorder.unfinished()
+        while (state is MeetingState.Recording) {
+            now = System.currentTimeMillis()
+            delay(TICK_MS)
+        }
+    }
+    val calendarLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { calendarAllowed = it }
+    val notificationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        recorder.start(name)
+    }
+
+    fun startRecording() {
+        val needsNotificationPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        if (needsNotificationPermission) notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) else recorder.start(name)
+    }
+
+    Column(modifier = Modifier.fillMaxSize().background(colors.group).statusBarsPadding()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().height(TOP_BAR_HEIGHT).padding(horizontal = YankSpace.s2),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(modifier = Modifier.width(TOP_BAR_SIDE)) {
+                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back") }
+            }
+            Text(
+                text = "Meetings",
+                fontSize = YankType.body,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(modifier = Modifier.width(TOP_BAR_SIDE))
+        }
+        Column(modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding()) {
+            when (val current = state) {
+                MeetingState.Idle -> {
+                    if (!ready) {
+                        Hint("To record, allow the microphone and get a speech model under Dictation.")
+                        TextButton(
+                            onClick = onOpenDictation,
+                            modifier = Modifier.padding(horizontal = YankSpace.s3),
+                        ) { Text("Open Dictation", color = colors.accentText) }
+                    }
+                    Column(modifier = Modifier.padding(horizontal = YankSpace.s4, vertical = YankSpace.s2)) {
+                        YankField(
+                            label = "Name",
+                            value = name,
+                            onValueChange = { name = it },
+                            placeholder = if (calendarAllowed) "From your calendar, or the time" else "The time",
+                        )
+                    }
+                    if (!calendarAllowed) {
+                        GroupCard {
+                            GroupRow(
+                                title = "Name meetings from your calendar",
+                                subtitle = "Yank only reads which event is on now.",
+                                showChevron = true,
+                                divider = false,
+                                onClick = { calendarLauncher.launch(Manifest.permission.READ_CALENDAR) },
+                            )
+                        }
+                    }
+                    Row(modifier = Modifier.fillMaxWidth().padding(YankSpace.s4)) {
+                        Button(onClick = ::startRecording, enabled = ready, modifier = Modifier.fillMaxWidth()) { Text("Record a meeting") }
+                    }
+                    Hint(
+                        "The audio stays on this phone until you delete it. Only the written transcript is saved and synced. " +
+                            "Install the speaker model under Dictation to tell speakers apart.",
+                    )
+                }
+                is MeetingState.Recording -> {
+                    Text(
+                        text = current.name,
+                        fontSize = YankType.title,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = YankSpace.s4, vertical = YankSpace.s3),
+                    )
+                    Text(
+                        text = elapsed(now - current.startedAtMs),
+                        fontSize = YankType.display,
+                        modifier = Modifier.padding(horizontal = YankSpace.s4),
+                    )
+                    LinearProgressIndicator(
+                        progress = { current.level },
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = YankSpace.s4, vertical = YankSpace.s3),
+                    )
+                    Row(modifier = Modifier.fillMaxWidth().padding(YankSpace.s4)) {
+                        Button(onClick = recorder::stop, modifier = Modifier.fillMaxWidth()) { Text("Stop and write it down") }
+                    }
+                }
+                is MeetingState.Processing -> {
+                    Text(
+                        text = "Writing down ${current.name}",
+                        fontSize = YankType.body,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = YankSpace.s4, vertical = YankSpace.s3),
+                    )
+                    LinearProgressIndicator(
+                        progress = { current.progress },
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = YankSpace.s4),
+                    )
+                    Hint("This runs on your phone and can take a while for a long meeting. You can leave this screen.")
+                }
+                is MeetingState.Saved -> {
+                    Hint("Saved. You find it under Saved, with its transcript.")
+                    Row(modifier = Modifier.fillMaxWidth().padding(horizontal = YankSpace.s4)) {
+                        Button(onClick = { recorder.acknowledge(); onOpenSaved(current.itemId) }) { Text("Open it") }
+                        Spacer(modifier = Modifier.width(YankSpace.s2))
+                        TextButton(onClick = recorder::acknowledge) { Text("Done") }
+                    }
+                }
+                is MeetingState.Failed -> {
+                    Text(
+                        text = current.message,
+                        fontSize = YankType.body,
+                        color = colors.bad,
+                        modifier = Modifier.padding(YankSpace.s4),
+                    )
+                    TextButton(onClick = recorder::acknowledge, modifier = Modifier.padding(horizontal = YankSpace.s3)) { Text("OK") }
+                }
+            }
+            if (unfinished.isNotEmpty() && state !is MeetingState.Recording && state !is MeetingState.Processing) {
+                GroupTitle("Recordings that were cut short")
+                GroupCard {
+                    unfinished.forEachIndexed { index, recording ->
+                        UnfinishedRow(
+                            recording = recording,
+                            divider = index < unfinished.lastIndex,
+                            onFinish = { recorder.finish(recording) },
+                            onDiscard = {
+                                recorder.discard(recording)
+                                unfinished = recorder.unfinished()
+                            },
+                            ready = ready,
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(YankSpace.s6))
+        }
+    }
+}
+
+@Composable
+private fun UnfinishedRow(recording: UnfinishedRecording, divider: Boolean, ready: Boolean, onFinish: () -> Unit, onDiscard: () -> Unit) {
+    val context = LocalContext.current
+    GroupRow(
+        title = DateFormat.getMediumDateFormat(context).format(Date(recording.startedAtMs)) + " " +
+            DateFormat.getTimeFormat(context).format(Date(recording.startedAtMs)),
+        value = elapsed(recording.durationMs),
+        divider = divider,
+        trailing = {
+            Row {
+                TextButton(onClick = onFinish, enabled = ready) { Text("Write it down") }
+                TextButton(onClick = onDiscard) { Text("Delete") }
+            }
+        },
+    )
+}
+
+@Composable
+private fun Hint(text: String) {
+    Text(
+        text = text,
+        fontSize = YankType.meta,
+        color = LocalYankColors.current.text2,
+        modifier = Modifier.padding(horizontal = YankSpace.s4, vertical = YankSpace.s2),
+    )
+}
+
+private fun elapsed(ms: Long): String {
+    val totalSeconds = (ms / MS_PER_SECOND).coerceAtLeast(0L)
+    val hours = totalSeconds / (SECONDS_PER_MINUTE * MINUTES_PER_HOUR)
+    val minutes = totalSeconds / SECONDS_PER_MINUTE % MINUTES_PER_HOUR
+    val seconds = totalSeconds % SECONDS_PER_MINUTE
+    return if (hours > 0) {
+        String.format(Locale.ROOT, "%d:%02d:%02d", hours, minutes, seconds)
+    } else {
+        String.format(Locale.ROOT, "%d:%02d", minutes, seconds)
+    }
+}
