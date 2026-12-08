@@ -180,7 +180,10 @@ final class KeyboardDictationClient {
             } else {
                 finish(with: snapshot.message ?? "Nothing was said.")
             }
+        } else if status == .writing, snapshot.state == .ready {
+            finish(with: "Yank lost that one. Try again.")
         } else if status == .starting, now - jobStartedAt > Self.startTimeout {
+            send(.cancel, job: job)
             finish(with: "Yank didn’t answer. Open Yank and try again.")
         }
     }
