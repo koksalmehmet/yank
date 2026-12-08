@@ -223,7 +223,7 @@ class SyncEngine(
     private val pairingJoinGeneration = AtomicLong(0L)
     private val reportedUnopenableInboxIds = HashSet<String>()
     @Volatile
-    private var serverEndedAccount = false
+    private var serverEndedAccount = vault.isRetired()
 
     /** True when the server turned a write away because the account is full, during the sync that is running. */
     @Volatile
@@ -241,6 +241,7 @@ class SyncEngine(
             lastSyncedAtMs = config.lastSyncedAtMs,
             statusText = if (config.lastSyncedAtMs > 0L) "Synced" else "Connected",
             pendingRecoveryKey = pendingRecoveryText(config),
+            accountRemoved = vault.isRetired(),
         )
     }
 
@@ -264,7 +265,7 @@ class SyncEngine(
     /**
      * Removes one device and changes the account key, so the removed device cannot sign in again. The other
      * devices keep working and collect the new key at their next sync. Returns the names of devices that could
-     * not take the new key and must pair again. An account without a recovery key gets one, which waits for the person in the state.
+     * not take the new key and must pair again. The recovery key is replaced too, and the new one waits for the person in the state.
      */
     suspend fun removeDevice(deviceId: String): List<String> = syncMutex.withLock {
         val started = vault.beginAccountWork() ?: throw IllegalStateException("Sync is not connected.")
@@ -311,6 +312,7 @@ class SyncEngine(
 
     private fun removalFailureMessage(error: SyncHttpException): String = when (error.errorCode) {
         "epoch-mismatch" -> "Another device changed the account key at the same time. Try again."
+        "recovery-required" -> "This account has no recovery key yet. Make one first, then try again."
         "devices-mismatch" -> "The device list changed while Yank was working. Try again."
         "current-device" -> "This device cannot remove itself."
         else -> syncFailureMessage(error)
@@ -675,7 +677,6 @@ class SyncEngine(
     suspend fun approvePairingCandidate(offer: PairingOffer, candidateId: String): PairingApprovalResult =
         pairingMutex.withLock {
             val started = vault.beginAccountWork() ?: throw IllegalStateException("Sync is not connected.")
-            val config = started.first
             val active = requireActivePairing(offer)
             if (active.ackedHelloId != candidateId) throw IllegalStateException("Check the number on both devices first.")
             val hello = active.hellos.first { SyncCrypto.hexEncode(it.requestHash) == candidateId }
@@ -688,6 +689,12 @@ class SyncEngine(
                     activeOutgoingPairing = active.copy(responseSent = true)
                 }
                 return PairingApprovalResult.WaitingForDevice
+            }
+            // The new device gets this device's chain and a mac under its data key, so both must be the newest.
+            val config = syncMutex.withLock {
+                withContext(AccountGenerationElement(started.second)) {
+                    if (http.getInfo(started.first.serverAddress).rotatesKeys) keyChain.ensureCurrent(started.first) else started.first
+                }
             }
             claimPairingCode(offer)
             val kind = if (hello.platform == PLATFORM_WEB) SERVER_KIND_BROWSER else SERVER_KIND_APP
@@ -1162,8 +1169,9 @@ class SyncEngine(
                 throw IllegalStateException("This version of Yank cannot sync with your server.")
             }
 
-            if (info.rotatesKeys && keyChain.maintain(config)) {
-                config = vault.loadConfig() ?: return@withContext
+            if (info.rotatesKeys) {
+                if (keyChain.maintain(config)) config = vault.loadConfig() ?: return@withContext
+                _state.value = _state.value.copy(pendingRecoveryKey = pendingRecoveryText(config))
             }
 
             if (config.pendingMarkerWrite) {
@@ -1259,6 +1267,7 @@ class SyncEngine(
         } catch (error: Exception) {
             if (error is SyncHttpException && error.accountGone) {
                 serverEndedAccount = true
+                vault.retire()
             }
             Log.w(TAG, "Sync failed: ${error.message}", error)
             vault.markNeedsInventory(true)
