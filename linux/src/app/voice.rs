@@ -292,7 +292,7 @@ impl AppContext {
         progress: Arc<AtomicU64>,
         on_done: F,
     ) {
-        self.run_background(speech::download(file, progress), on_done);
+        self.run_background(speech::download_model(file, progress), on_done);
     }
 }
 

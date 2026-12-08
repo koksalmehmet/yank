@@ -6,7 +6,7 @@
 
 use crate::audio::{self, Recording, SAMPLE_RATE, Source, WavWriter};
 use crate::config::{data_dir, ensure_private_dir};
-use crate::speech::{self, DIARIZER};
+use crate::speech;
 use crate::sync::fields::VocabularyEntry;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -337,14 +337,14 @@ struct Turn {
 }
 
 fn turns(dir: &Path) -> Result<Vec<Turn>, String> {
-    if !DIARIZER.is_downloaded() {
+    if !speech::diarizer().is_downloaded() {
         return Ok(Vec::new());
     }
     let pcm = audio::read_wav(&dir.join(THEM_FILE)).map_err(|err| err.to_string())?;
     if pcm.len() > SAMPLES_PER_SECOND * 60 * MAX_DIARIZE_MINUTES {
         return Ok(Vec::new());
     }
-    let model = Model::load(DIARIZER.path()).map_err(|err| err.to_string())?;
+    let model = Model::load(speech::diarizer().path()).map_err(|err| err.to_string())?;
     let mut session = model.diarize_session().map_err(|err| err.to_string())?;
     let found = session.run(&pcm, &DiarizeOptions::default()).map_err(|err| err.to_string())?;
     Ok(found

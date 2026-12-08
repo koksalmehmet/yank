@@ -7,7 +7,7 @@
 use crate::app::AppContext;
 use crate::audio;
 use crate::commands::PreferencesPageId;
-use crate::speech::{self, LANGUAGES, MODELS, ModelFile};
+use crate::speech::{self, LANGUAGES, ModelFile};
 use crate::sync::fields::{AUTO_LANGUAGE, REPLACEMENTS, SPEECH_LANGUAGE, SPEECH_MODEL, VOCABULARY, VocabularyEntry, WordReplacement};
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -49,12 +49,12 @@ fn model_group(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::Prefer
 
     let fields = ctx.storage.borrow().synced_fields();
     let current = speech::model_by_id(fields.speech_model().as_deref());
-    let labels: Vec<String> = MODELS
+    let labels: Vec<String> = speech::models()
         .iter()
         .map(|model| format!("{}: {}, {}", model.title, model.detail, speech::size_label(model.file.bytes)))
         .collect();
     let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-    let selected = MODELS.iter().position(|model| model.id == current.id).unwrap_or(0);
+    let selected = speech::models().iter().position(|model| model.id == current.id).unwrap_or(0);
     let model_row = adw::ComboRow::builder()
         .title("Model")
         .model(&gtk4::StringList::new(&label_refs))
@@ -69,7 +69,7 @@ fn model_group(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::Prefer
         let ctx = ctx.clone();
         let dialog = dialog.clone();
         model_row.connect_selected_notify(move |row| {
-            let Some(model) = MODELS.get(row.selected() as usize) else {
+            let Some(model) = speech::models().get(row.selected() as usize) else {
                 return;
             };
             if !ctx.set_synced_field(SPEECH_MODEL, serde_json::Value::from(model.id)) {
@@ -188,7 +188,7 @@ fn meetings_group(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::Pre
         .title("Meetings")
         .description("Without this file every voice on the other side is labelled Them.")
         .build();
-    let (row, _) = download_row(ctx, dialog, "Download", Rc::new(Cell::new(speech::DIARIZER)));
+    let (row, _) = download_row(ctx, dialog, "Download", Rc::new(Cell::new(speech::diarizer())));
     row.set_title("Tell speakers apart");
     group.add(&row);
     group
