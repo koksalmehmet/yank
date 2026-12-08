@@ -286,7 +286,6 @@ fun DevicesScreen(
             text = {
                 val lines = listOfNotNull(
                     "It stops syncing. Your other devices keep working.",
-                    "Yank also makes your recovery key. Save it when it appears.".takeIf { syncState.recovery?.separate == false },
                     pairAgain.takeIf { it.isNotEmpty() }?.let { "${joinNames(it)} will need to pair again." },
                 )
                 Text(lines.joinToString(" "))

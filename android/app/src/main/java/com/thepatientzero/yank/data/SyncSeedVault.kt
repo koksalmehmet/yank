@@ -182,6 +182,7 @@ class SyncSeedVault(context: Context) {
                 .putBoolean(KEY_RECOVERY_CONFIRMED, false)
                 .remove(KEY_SEALED_PENDING_RECOVERY)
                 .remove(KEY_SEALED_NEXT_CHAIN)
+                .remove(KEY_RETIRED)
                 .putBoolean(KEY_INBOX_RECORD_REGISTERED, false)
                 .putBoolean(KEY_INBOX_XWING_REGISTERED, false)
                 .remove(KEY_INBOX_KEY_REGISTERED)
@@ -223,6 +224,7 @@ class SyncSeedVault(context: Context) {
                 .putBoolean(KEY_RECOVERY_CONFIRMED, recoveryKeyConfirmed)
                 .remove(KEY_SEALED_PENDING_RECOVERY)
                 .remove(KEY_SEALED_NEXT_CHAIN)
+                .remove(KEY_RETIRED)
                 .putBoolean(KEY_INBOX_RECORD_REGISTERED, false)
                 .putBoolean(KEY_INBOX_XWING_REGISTERED, false)
                 .remove(KEY_INBOX_KEY_REGISTERED)
@@ -310,6 +312,34 @@ class SyncSeedVault(context: Context) {
             edit.putString(KEY_SEALED_PENDING_RECOVERY, SyncCrypto.base64UrlEncode(sealBytes(recovery)))
         }
         edit.putBoolean(KEY_RECOVERY_CONFIRMED, confirmed).commit()
+    }
+
+    /** True once the server has said this device is no longer in the account. */
+    fun isRetired(): Boolean = prefs.getBoolean(KEY_RETIRED, false)
+
+    /**
+     * Called when the server says this device is no longer in the account. The device keeps only the first key of its
+     * chain, which names the account, and deletes the rest of the chain, the recovery key that waits for the person, the
+     * chain of an unfinished rotation and its wrap secret, so a removed device holds nothing that opens the account's
+     * newer data or signs back in.
+     */
+    fun retire() {
+        synchronized(grantLock) {
+            val chain = loadSealedChain(KEY_SEALED_SEED)
+            val editor = prefs.edit()
+                .putBoolean(KEY_RETIRED, true)
+                .putBoolean(KEY_RECOVERY_CONFIRMED, true)
+                .remove(KEY_SEALED_PENDING_RECOVERY)
+                .remove(KEY_SEALED_NEXT_CHAIN)
+                .remove(KEY_SEALED_WRAP_SECRET)
+            if (chain != null) {
+                val first = chain.copyOfRange(0, SyncCrypto.SEED_LENGTH)
+                editor.putString(KEY_SEALED_SEED, SyncCrypto.base64UrlEncode(sealBytes(first)))
+                first.fill(0)
+                chain.fill(0)
+            }
+            editor.commit()
+        }
     }
 
     /** The recovery key kept until the person confirms saving it, or null. Unlike the config, it never falls back to the account key. */
@@ -509,6 +539,7 @@ class SyncSeedVault(context: Context) {
                 .remove(KEY_RECOVERY_CONFIRMED)
                 .remove(KEY_SEALED_PENDING_RECOVERY)
                 .remove(KEY_SEALED_NEXT_CHAIN)
+                .remove(KEY_RETIRED)
                 .remove(KEY_INBOX_KEY_REGISTERED)
                 .remove(KEY_INBOX_RECORD_REGISTERED)
                 .remove(KEY_INBOX_XWING_REGISTERED)
@@ -598,6 +629,7 @@ class SyncSeedVault(context: Context) {
         private const val KEY_SEALED_PENDING_RECOVERY = "sealed_pending_recovery"
         private const val KEY_SEALED_NEXT_CHAIN = "sealed_next_chain"
         private const val KEY_SEALED_WRAP_SECRET = "sealed_wrap_secret"
+        private const val KEY_RETIRED = "retired"
         private const val KEY_BOOKMARK = "bookmark"
         private const val KEY_RECOVERY_CONFIRMED = "recovery_confirmed"
         private const val KEY_INBOX_KEY_REGISTERED = "inbox_key_registered"
