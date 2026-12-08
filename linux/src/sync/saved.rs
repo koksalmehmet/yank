@@ -37,6 +37,7 @@ const TODO_TEXT: &str = "text";
 const TODO_DONE: &str = "done";
 const TODO_OWNER: &str = "owner";
 const TODO_DUE: &str = "due";
+const MILLISECONDS_PER_SECOND: i64 = 1000;
 pub const HAS_TRANSCRIPT: &str = "hasTranscript";
 pub const KEPT: &str = "kept";
 
@@ -101,6 +102,7 @@ pub struct Todo {
     pub done: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
+    /// The day it is due, in seconds since 1970 at 12:00 local time of the device that wrote it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due: Option<i64>,
 }
@@ -115,7 +117,7 @@ impl Todo {
             text: object.get(TODO_TEXT)?.as_str()?.to_string(),
             done: object.get(TODO_DONE).and_then(Value::as_bool).unwrap_or(false),
             owner: object.get(TODO_OWNER).and_then(Value::as_str).map(str::to_string),
-            due: object.get(TODO_DUE).and_then(Value::as_i64).map(to_millis),
+            due: object.get(TODO_DUE).and_then(Value::as_i64).map(|due| to_millis(due) / MILLISECONDS_PER_SECOND),
         })
     }
 }
@@ -294,6 +296,11 @@ impl SavedRecord {
 
     pub fn started_at_ms(&self) -> Option<i64> {
         self.integer_field(STARTED_AT).map(to_millis)
+    }
+
+    /// When a meeting began: its start time, or when its record was made for one that has none.
+    pub fn meeting_began_ms(&self) -> i64 {
+        self.started_at_ms().unwrap_or(self.created_at_ms)
     }
 
     pub fn ended_at_ms(&self) -> Option<i64> {

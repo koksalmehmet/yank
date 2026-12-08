@@ -25,6 +25,9 @@ const MILLIS_PER_SECOND: i64 = 1000;
 const SECONDS_PER_MINUTE: i64 = 60;
 const SPEAKER_WIDTH_CHARS: i32 = 7;
 const WEEKDAY: &str = "%a";
+const DAY_AND_MONTH: &str = "%-d %b";
+/// A due day this many days after the meeting or sooner shows as a weekday.
+const MAX_WEEKDAY_DAYS_AFTER: i64 = 6;
 const OWNER_AND_DUE_SEPARATOR: &str = " · ";
 
 pub(super) fn label(text: &str, css: &str) -> gtk4::Label {
@@ -182,15 +185,26 @@ pub fn live_view(ctx: &AppContext, actions: &DetailActions) -> DetailView {
     }
 }
 
-/// A to-do's owner and the weekday it is due, as "You · Fri". `None` when it has neither.
-fn todo_detail(todo: &Todo) -> Option<String> {
+/// A to-do's owner and the day it is due, as "You · Fri", or "You · 19 Dec" when the day is more than a week
+/// after the meeting. The person's own name shows as "You". `None` when it has neither.
+fn todo_detail(todo: &Todo, record: &SavedRecord) -> Option<String> {
+    let you = record
+        .speakers()
+        .into_iter()
+        .find(|speaker| speaker.id == meeting::YOU)
+        .map_or_else(|| meeting::default_label(meeting::YOU), |speaker| speaker.name);
+    let owner = todo.owner.as_ref().map(|owner| {
+        if *owner == you { meeting::default_label(meeting::YOU) } else { owner.clone() }
+    });
     let due = todo.due.and_then(|due| {
-        glib::DateTime::from_unix_local(due / MILLIS_PER_SECOND)
+        let days = meeting::days_after_meeting(record.meeting_began_ms(), due)?;
+        let format = if (0..=MAX_WEEKDAY_DAYS_AFTER).contains(&days) { WEEKDAY } else { DAY_AND_MONTH };
+        glib::DateTime::from_unix_local(due)
             .ok()
-            .and_then(|day| day.format(WEEKDAY).ok())
+            .and_then(|day| day.format(format).ok())
             .map(|day| day.to_string())
     });
-    let parts: Vec<String> = todo.owner.iter().cloned().chain(due).collect();
+    let parts: Vec<String> = owner.into_iter().chain(due).collect();
     (!parts.is_empty()).then(|| parts.join(OWNER_AND_DUE_SEPARATOR))
 }
 
@@ -210,7 +224,7 @@ fn notes_text(record: &SavedRecord) -> String {
     if !todos.is_empty() {
         let lines: Vec<String> = todos
             .iter()
-            .map(|todo| match todo_detail(todo) {
+            .map(|todo| match todo_detail(todo, record) {
                 Some(detail) => format!("- {} ({detail})", todo.text),
                 None => format!("- {}", todo.text),
             })
@@ -369,7 +383,7 @@ fn fill_notes(ctx: &AppContext, notes: &gtk4::Box, id: &str) -> bool {
                 check.connect_toggled(move |check| ctx.set_todo_done(&id, &todo_id, check.is_active()));
             }
             row.append(&check);
-            if let Some(detail) = todo_detail(&todo) {
+            if let Some(detail) = todo_detail(&todo, record) {
                 let owner = gtk4::Label::new(Some(&detail));
                 owner.add_css_class("yank-reader-meta");
                 row.append(&owner);

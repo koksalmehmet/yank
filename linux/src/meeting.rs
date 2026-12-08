@@ -8,6 +8,7 @@ use crate::audio::{self, Recording, SAMPLE_RATE, Source, WavWriter};
 use crate::config::{data_dir, ensure_private_dir};
 use crate::speech;
 use crate::sync::fields::VocabularyEntry;
+use gtk4::glib;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -40,6 +41,25 @@ const MIN_FINAL_SECONDS_TENTH: usize = 5;
 const MAX_DIARIZE_MINUTES: usize = 90;
 
 /// What a speaker is called before anyone has named them.
+/// The hour a due day is stored at, so that no time zone moves it to another day.
+const DUE_HOUR: i32 = 12;
+const SECONDS_PER_DAY: i64 = 86_400;
+
+/// 12:00 local time on a day, in seconds since 1970. `None` when there is no such day.
+pub fn local_noon(year: i32, month: i32, day: i32) -> Option<i64> {
+    glib::DateTime::new(&glib::TimeZone::local(), year, month, day, DUE_HOUR, 0, 0.0)
+        .ok()
+        .map(|noon| noon.to_unix())
+}
+
+/// How many days after the day of a meeting a due day falls, negative when it is before. `due_seconds` is a due day
+/// as stored. `None` when the meeting's day cannot be read.
+pub fn days_after_meeting(meeting_start_ms: i64, due_seconds: i64) -> Option<i64> {
+    let (year, month, day) = glib::DateTime::from_unix_local(meeting_start_ms / MILLIS_PER_SECOND).ok()?.ymd();
+    let meeting_noon = local_noon(year, month, day)?;
+    Some((due_seconds - meeting_noon + SECONDS_PER_DAY / 2).div_euclid(SECONDS_PER_DAY))
+}
+
 pub fn default_label(id: &str) -> String {
     match id {
         YOU => "You".to_string(),
