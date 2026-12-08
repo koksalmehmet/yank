@@ -24,6 +24,7 @@ internal sealed partial class Host
     private const string MeetingToast = "meeting";
 
     private MeetingSession? _meeting;
+    private MeetingLiveWindow? _meetingLive;
     private bool _meetingStarting;
     private string _meetingId = "";
     private string _meetingTitle = "";
@@ -130,7 +131,9 @@ internal sealed partial class Host
 
             _meeting = session;
             _meetingStartedAt = started;
-            _hud.ShowStatus("Recording the meeting · run Meeting again to stop");
+            var live = _meetingLive ??= new MeetingLiveWindow(this, ToggleMeeting);
+            session.Heard += segments => _queue.TryEnqueue(() => live.Add(segments));
+            live.Open(_meetingTitle, started);
             Changed?.Invoke();
         }
         catch (SpeechException ex)
@@ -157,6 +160,7 @@ internal sealed partial class Host
         }
 
         _meeting = null;
+        _meetingLive?.Close();
         _hud.ShowStatus("Writing up the meeting…");
         var id = _meetingId;
         var title = _meetingTitle;
@@ -305,7 +309,7 @@ internal sealed partial class Host
         return lines;
     }
 
-    private static string ClockOf(TimeSpan time) =>
+    internal static string ClockOf(TimeSpan time) =>
         time.TotalHours >= 1
             ? time.ToString(@"h\:mm\:ss", CultureInfo.InvariantCulture)
             : time.ToString(@"m\:ss", CultureInfo.InvariantCulture);

@@ -3368,7 +3368,7 @@ internal sealed partial class Host
         return false;
     }
 
-    private bool IsOurs(nint hwnd) => hwnd == Chrome.Handle(_anchor) || hwnd == Chrome.Handle(_panel.Window) || hwnd == Chrome.Handle(_menu.Window) || hwnd == Chrome.Handle(_yank.Window) || hwnd == Chrome.Handle(_picker.Window) || hwnd == Chrome.Handle(_agentCard.Window) || (_note is not null && hwnd == Chrome.Handle(_note.Window));
+    private bool IsOurs(nint hwnd) => hwnd == Chrome.Handle(_anchor) || hwnd == Chrome.Handle(_panel.Window) || hwnd == Chrome.Handle(_menu.Window) || hwnd == Chrome.Handle(_yank.Window) || hwnd == Chrome.Handle(_picker.Window) || hwnd == Chrome.Handle(_agentCard.Window) || (_meetingLive is not null && hwnd == Chrome.Handle(_meetingLive.Window)) || (_note is not null && hwnd == Chrome.Handle(_note.Window));
 
     private void Suppress() => _suppressUntil = Environment.TickCount64 + Metrics.ClipboardSuppressMilliseconds;
 

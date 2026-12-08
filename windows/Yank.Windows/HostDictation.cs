@@ -121,6 +121,7 @@ internal sealed partial class Host
         _downloadCancel?.Cancel();
         _meeting?.Dispose();
         _meeting = null;
+        _meetingLive?.Close();
         _speechEngine?.Dispose();
     }
 

@@ -57,6 +57,9 @@ internal sealed class MeetingSession : IDisposable
         _audioPath = audioPath;
     }
 
+    /// <summary>New speech was written down. Raised on a worker thread, with only the stretches that are new.</summary>
+    public event Action<IReadOnlyList<SpokenSegment>>? Heard;
+
     /// <summary>Starts listening. Throws when the microphone cannot be reached. A speaker model is optional, and so are the speakers.</summary>
     public void Start(string? speakerModelId, string? speakerModelPath)
     {
@@ -256,6 +259,11 @@ internal sealed class MeetingSession : IDisposable
                 lock (_gate)
                 {
                     _heard.AddRange(segments);
+                }
+
+                if (segments.Count > 0)
+                {
+                    Heard?.Invoke(segments);
                 }
             }
             catch (SpeechException ex)
