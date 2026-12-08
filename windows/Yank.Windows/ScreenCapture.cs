@@ -103,7 +103,7 @@ internal static class ScreenCapture
         var cropped = new byte[width * rows * BytesPerPixel];
         for (var row = 0; row < rows; row++)
         {
-            Buffer.BlockCopy(bgra, ((area.Top + row) * imageWidth + area.Left) * BytesPerPixel, cropped, row * width * BytesPerPixel, width * BytesPerPixel);
+            System.Buffer.BlockCopy(bgra, ((area.Top + row) * imageWidth + area.Left) * BytesPerPixel, cropped, row * width * BytesPerPixel, width * BytesPerPixel);
         }
 
         return cropped;
