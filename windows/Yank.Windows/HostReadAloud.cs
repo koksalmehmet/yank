@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
-using System.Runtime.InteropServices;
 using Windows.ApplicationModel.DataTransfer;
 
 namespace Yank.Windows;
@@ -73,7 +72,7 @@ internal sealed partial class Host
         catch (OperationCanceledException)
         {
         }
-        catch (Exception ex) when (ex is InvalidOperationException or COMException)
+        catch (Exception ex)
         {
             Log.Write("ReadAloud", ex);
             ShowHud("Yank couldn’t read that aloud.", undo: false);

@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
-using System.Globalization;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -19,7 +18,6 @@ internal sealed class MeetingLiveWindow
     private const double TimeWidth = 48;
     private const double DotSize = 8;
     private const string StopGlyph = "";
-    private const string SpeakerWord = "Speaker ";
 
     private readonly Host _host;
     private readonly Window _window = new() { Title = "Yank" };
@@ -135,7 +133,7 @@ internal sealed class MeetingLiveWindow
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(SpeakerWidth) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(TimeWidth) });
-        var who = Widgets.Text(segment.Speaker is int speaker ? SpeakerWord + speaker.ToString(CultureInfo.InvariantCulture) : "", TypeScale.Caption, secondary: true, semibold: true);
+        var who = Widgets.Text(segment.Speaker is { } speaker ? MeetingSession.SpeakerName(speaker) : "", TypeScale.Caption, secondary: true, semibold: true);
         who.VerticalAlignment = VerticalAlignment.Top;
         var text = Widgets.Text(segment.Text, TypeScale.Body);
         text.TextWrapping = TextWrapping.Wrap;

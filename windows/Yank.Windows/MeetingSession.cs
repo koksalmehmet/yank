@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
+using System.Diagnostics;
 using System.Threading.Channels;
 
 namespace Yank.Windows;
@@ -8,8 +9,9 @@ namespace Yank.Windows;
 internal sealed record MeetingResult(IReadOnlyList<SpokenSegment> Segments, long DurationMs);
 
 /// <summary>
-/// One recorded meeting. It listens to the microphone and to what the speakers play, mixes them, writes the audio to a file on this
-/// computer, and writes the speech down a stretch at a time, cutting at pauses. Nothing leaves the computer.
+/// One recorded meeting. It listens to the microphone and to what the speakers play, mixes them into the audio file on this computer,
+/// and writes each one's speech down separately a stretch at a time, cutting at pauses: the microphone is "You" (or the people in the
+/// room, with the speaker model) and what the speakers play is "Them". Nothing leaves the computer.
 /// </summary>
 internal sealed class MeetingSession : IDisposable
 {
@@ -25,6 +27,13 @@ internal sealed class MeetingSession : IDisposable
     private const int WavBitsPerSample = 16;
     private const float WavScale = 32767f;
     private const int JoinMilliseconds = 3000;
+    private const int PadSlackMilliseconds = 200;
+    private const int MaxSpeakerBacklogSeconds = 30;
+
+    /// <summary>The speaker numbers a meeting is written with: the microphone, the sound the computer plays, then the people the speaker model told apart.</summary>
+    public const int You = 1;
+    public const int Them = 2;
+    private const int RoomSpeakerOffset = 2;
 
     private readonly SpeechEngine _engine;
     private readonly string _modelId;
@@ -35,17 +44,32 @@ internal sealed class MeetingSession : IDisposable
     private readonly object _gate = new();
     private readonly List<float> _mic = [];
     private readonly List<float> _speakers = [];
-    private readonly List<float> _buffer = [];
-    private readonly List<SpokenSegment> _heard = [];
+    private readonly Lane _micLane = new(microphone: true);
+    private readonly Lane _speakerLane = new(microphone: false);
+    private readonly List<(SpokenSegment Segment, bool Microphone)> _heard = [];
     private readonly ManualResetEventSlim _stop = new(false);
-    private readonly Channel<(float[] Pcm, long StartMs)> _work = Channel.CreateUnbounded<(float[] Pcm, long StartMs)>();
+    private readonly CancellationTokenSource _abandon = new();
+    private readonly Stopwatch _clock = new();
+    private readonly Channel<(float[] Pcm, long StartMs, bool Microphone)> _work = Channel.CreateUnbounded<(float[] Pcm, long StartMs, bool Microphone)>();
     private AudioCapture? _micCapture;
     private AudioCapture? _speakerCapture;
     private FileStream? _wav;
     private Thread? _mixer;
     private Task? _writer;
-    private long _emittedSamples;
     private long _wavSamples;
+
+    /// <summary>What one source has heard and not yet handed on to be written down.</summary>
+    private sealed class Lane(bool microphone)
+    {
+        public bool Microphone { get; } = microphone;
+
+        public List<float> Buffer { get; } = [];
+
+        /// <summary>How many samples have come in, silence added for the time nothing came.</summary>
+        public long Received { get; set; }
+
+        public long EmittedSamples { get; set; }
+    }
 
     public MeetingSession(SpeechEngine engine, string modelId, string modelPath, string? language, IReadOnlyList<VocabularyTerm> vocabulary, string audioPath)
     {
@@ -56,6 +80,14 @@ internal sealed class MeetingSession : IDisposable
         _vocabulary = vocabulary;
         _audioPath = audioPath;
     }
+
+    /// <summary>The name a meeting's speaker number is shown and saved with.</summary>
+    public static string SpeakerName(int number) => number switch
+    {
+        You => "You",
+        Them => "Them",
+        _ => "Speaker " + (number - RoomSpeakerOffset).ToString(System.Globalization.CultureInfo.InvariantCulture),
+    };
 
     /// <summary>New speech was written down. Raised on a worker thread, with only the stretches that are new.</summary>
     public event Action<IReadOnlyList<SpokenSegment>>? Heard;
@@ -75,13 +107,14 @@ internal sealed class MeetingSession : IDisposable
             Log.Write("Meeting", ex);
         }
 
+        _clock.Start();
         _micCapture = new AudioCapture(loopback: false);
-        _micCapture.Samples += samples => Add(_mic, samples);
+        _micCapture.Samples += samples => Add(_mic, _micLane, samples);
         _micCapture.Start();
         try
         {
             var speakers = new AudioCapture(loopback: true);
-            speakers.Samples += samples => Add(_speakers, samples);
+            speakers.Samples += samples => Add(_speakers, _speakerLane, samples);
             speakers.Start();
             _speakerCapture = speakers;
         }
@@ -104,12 +137,15 @@ internal sealed class MeetingSession : IDisposable
         _mixer?.Join(JoinMilliseconds);
         lock (_gate)
         {
-            if (_buffer.Count >= SpeechEngine.MinimumSamples)
+            foreach (var lane in new[] { _micLane, _speakerLane })
             {
-                Emit(_buffer.Count);
-            }
+                if (lane.Buffer.Count >= SpeechEngine.MinimumSamples)
+                {
+                    Emit(lane, lane.Buffer.Count);
+                }
 
-            _buffer.Clear();
+                lane.Buffer.Clear();
+            }
         }
 
         _work.Writer.Complete();
@@ -120,8 +156,31 @@ internal sealed class MeetingSession : IDisposable
 
         FinishWav();
         var turns = _engine.EndMeeting();
-        var segments = Relabel(_heard, turns);
-        return new MeetingResult(segments, _wavSamples * 1000 / SpeechEngine.SampleRate);
+        return new MeetingResult(Relabel(HeardSoFar(), turns), _wavSamples * 1000 / SpeechEngine.SampleRate);
+    }
+
+    /// <summary>
+    /// Ends the meeting at once, when the app quits: the audio file is finished, and what has been written down so far is returned. The stretch
+    /// being written down is not waited for, and the ones queued behind it are dropped. The audio keeps all of it.
+    /// </summary>
+    public MeetingResult StopForQuit()
+    {
+        _micCapture?.Stop();
+        _speakerCapture?.Stop();
+        _stop.Set();
+        _mixer?.Join(JoinMilliseconds);
+        _abandon.Cancel();
+        _work.Writer.TryComplete();
+        FinishWav();
+        return new MeetingResult(HeardSoFar(), _wavSamples * 1000 / SpeechEngine.SampleRate);
+    }
+
+    private IReadOnlyList<(SpokenSegment Segment, bool Microphone)> HeardSoFar()
+    {
+        lock (_gate)
+        {
+            return _heard.ToArray();
+        }
     }
 
     /// <summary>Releases everything. The mixer and the writer are finished first, so quitting during a meeting never disposes what they still use.</summary>
@@ -143,13 +202,16 @@ internal sealed class MeetingSession : IDisposable
 
         _wav?.Dispose();
         _stop.Dispose();
+        _abandon.Dispose();
     }
 
-    private void Add(List<float> target, float[] samples)
+    private void Add(List<float> pending, Lane lane, float[] samples)
     {
         lock (_gate)
         {
-            target.AddRange(samples);
+            pending.AddRange(samples);
+            lane.Buffer.AddRange(samples);
+            lane.Received += samples.Length;
         }
     }
 
@@ -169,6 +231,7 @@ internal sealed class MeetingSession : IDisposable
         float[] mixed;
         lock (_gate)
         {
+            PadSpeakers();
             mixed = _mic.ToArray();
             _mic.Clear();
             var take = Math.Min(mixed.Length, _speakers.Count);
@@ -178,38 +241,63 @@ internal sealed class MeetingSession : IDisposable
             }
 
             _speakers.RemoveRange(0, take);
+            var backlog = _speakers.Count - (MaxSpeakerBacklogSeconds * SpeechEngine.SampleRate);
+            if (backlog > 0)
+            {
+                _speakers.RemoveRange(0, backlog);
+            }
         }
 
-        if (mixed.Length == 0)
+        if (mixed.Length > 0)
         {
-            return;
+            WriteWav(mixed);
         }
 
-        WriteWav(mixed);
         lock (_gate)
         {
-            _buffer.AddRange(mixed);
-            var cut = CutPoint();
-            if (cut > 0)
+            foreach (var lane in new[] { _micLane, _speakerLane })
             {
-                Emit(cut);
+                var cut = CutPoint(lane);
+                if (cut > 0)
+                {
+                    Emit(lane, cut);
+                }
             }
         }
     }
 
-    /// <summary>Where to end the next stretch: at a pause once there is enough, or at the quietest moment when it grows long. Zero means not yet.</summary>
-    private int CutPoint()
+    /// <summary>
+    /// The speakers deliver nothing while nothing plays. Silence is added for that time, so what they play later is written down at the
+    /// time it was heard and lines up with the microphone.
+    /// </summary>
+    private void PadSpeakers()
+    {
+        var behind = (_clock.ElapsedMilliseconds * SpeechEngine.SampleRate / 1000) - _speakerLane.Received;
+        if (behind <= PadSlackMilliseconds * SpeechEngine.SampleRate / 1000)
+        {
+            return;
+        }
+
+        var silence = new float[(int)behind];
+        _speakers.AddRange(silence);
+        _speakerLane.Buffer.AddRange(silence);
+        _speakerLane.Received += behind;
+    }
+
+    /// <summary>Where to end the next stretch of a source: at a pause once there is enough, or at the quietest moment when it grows long. Zero means not yet.</summary>
+    private static int CutPoint(Lane lane)
     {
         var rate = SpeechEngine.SampleRate;
-        if (_buffer.Count >= MaxChunkSeconds * rate)
+        var buffer = lane.Buffer;
+        if (buffer.Count >= MaxChunkSeconds * rate)
         {
             var window = QuietWindowMilliseconds * rate / 1000;
-            var searchStart = _buffer.Count - (QuietSearchSeconds * rate);
+            var searchStart = buffer.Count - (QuietSearchSeconds * rate);
             var quietest = searchStart;
             var quietestLevel = float.MaxValue;
-            for (var start = searchStart; start + window <= _buffer.Count; start += window / 2)
+            for (var start = searchStart; start + window <= buffer.Count; start += window / 2)
             {
-                var level = Level(start, window);
+                var level = Level(buffer, start, window);
                 if (level < quietestLevel)
                 {
                     quietestLevel = level;
@@ -221,55 +309,75 @@ internal sealed class MeetingSession : IDisposable
         }
 
         var pause = PauseMilliseconds * rate / 1000;
-        return _buffer.Count >= MinChunkSeconds * rate && Level(_buffer.Count - pause, pause) < PauseLevel ? _buffer.Count : 0;
+        return buffer.Count >= MinChunkSeconds * rate && Level(buffer, buffer.Count - pause, pause) < PauseLevel ? buffer.Count : 0;
     }
 
-    private float Level(int start, int count)
+    private static float Level(List<float> buffer, int start, int count)
     {
         double sum = 0;
         for (var index = start; index < start + count; index++)
         {
-            sum += _buffer[index] * _buffer[index];
+            sum += buffer[index] * buffer[index];
         }
 
         return (float)Math.Sqrt(sum / count);
     }
 
-    /// <summary>Hands the first <paramref name="count"/> samples to the writer. A stretch that is only silence is skipped, but its time still counts.</summary>
-    private void Emit(int count)
+    /// <summary>Hands the first <paramref name="count"/> samples of a source to the writer. A stretch that is only silence is skipped, but its time still counts.</summary>
+    private void Emit(Lane lane, int count)
     {
-        var chunk = _buffer.GetRange(0, count).ToArray();
-        _buffer.RemoveRange(0, count);
-        var startMs = _emittedSamples * 1000 / SpeechEngine.SampleRate;
-        _emittedSamples += count;
+        var chunk = lane.Buffer.GetRange(0, count).ToArray();
+        lane.Buffer.RemoveRange(0, count);
+        var startMs = lane.EmittedSamples * 1000 / SpeechEngine.SampleRate;
+        lane.EmittedSamples += count;
         var loud = chunk.Any(static sample => Math.Abs(sample) > SilenceFloor);
         if (loud)
         {
-            _work.Writer.TryWrite((chunk, startMs));
+            _work.Writer.TryWrite((chunk, startMs, lane.Microphone));
         }
+    }
+
+    /// <summary>The number a stretch is written with: the person the speaker model heard on the microphone, else you, or them for what the speakers played.</summary>
+    private static int SpeakerOf(SpokenSegment segment, bool microphone)
+    {
+        if (!microphone)
+        {
+            return Them;
+        }
+
+        return segment.Speaker is { } room ? room + RoomSpeakerOffset : You;
     }
 
     private async Task WriteDownAsync()
     {
-        await foreach (var (pcm, startMs) in _work.Reader.ReadAllAsync().ConfigureAwait(false))
+        try
         {
-            try
+            await foreach (var (pcm, startMs, microphone) in _work.Reader.ReadAllAsync(_abandon.Token).ConfigureAwait(false))
             {
-                var segments = _engine.TranscribeChunk(pcm, startMs, _modelId, _modelPath, _language, _vocabulary);
-                lock (_gate)
+                try
                 {
-                    _heard.AddRange(segments);
-                }
+                    var segments = _engine.TranscribeChunk(pcm, startMs, _modelId, _modelPath, _language, _vocabulary, tellSpeakers: microphone)
+                        .Select(segment => segment with { Speaker = SpeakerOf(segment, microphone) })
+                        .ToArray();
+                    lock (_gate)
+                    {
+                        _heard.AddRange(segments.Select(segment => (segment, microphone)));
+                    }
 
-                if (segments.Count > 0)
+                    if (segments.Length > 0)
+                    {
+                        Heard?.Invoke(segments);
+                    }
+                }
+                catch (SpeechException ex)
                 {
-                    Heard?.Invoke(segments);
+                    Log.Write("Meeting", ex);
                 }
             }
-            catch (SpeechException ex)
-            {
-                Log.Write("Meeting", ex);
-            }
+        }
+        catch (OperationCanceledException)
+        {
+            // The app is quitting: what was written down so far is kept, and the rest stays in the audio.
         }
     }
 
@@ -320,29 +428,32 @@ internal sealed class MeetingSession : IDisposable
         _wav = null;
     }
 
-    /// <summary>The final speaker turns are more exact than the ones heard live, so each stretch takes the speaker whose turn overlaps it most.</summary>
-    private static IReadOnlyList<SpokenSegment> Relabel(IReadOnlyList<SpokenSegment> segments, IReadOnlyList<SpokenSegment> turns)
+    /// <summary>
+    /// The final speaker turns are more exact than the ones heard live, so each stretch of the microphone takes the person whose turn overlaps it most.
+    /// What the speakers played stays "Them". The result is in the order the words were said.
+    /// </summary>
+    private static IReadOnlyList<SpokenSegment> Relabel(IReadOnlyList<(SpokenSegment Segment, bool Microphone)> heard, IReadOnlyList<SpokenSegment> turns)
     {
-        if (turns.Count == 0)
+        return heard.Select(item =>
         {
-            return segments;
-        }
+            if (!item.Microphone || turns.Count == 0)
+            {
+                return item.Segment;
+            }
 
-        return segments.Select(segment =>
-        {
-            int? best = segment.Speaker;
+            var best = item.Segment.Speaker;
             long bestOverlap = 0;
             foreach (var turn in turns)
             {
-                var overlap = Math.Min(segment.EndMs, turn.EndMs) - Math.Max(segment.StartMs, turn.StartMs);
-                if (overlap > bestOverlap)
+                var overlap = Math.Min(item.Segment.EndMs, turn.EndMs) - Math.Max(item.Segment.StartMs, turn.StartMs);
+                if (overlap > bestOverlap && turn.Speaker is int room)
                 {
                     bestOverlap = overlap;
-                    best = turn.Speaker;
+                    best = room + RoomSpeakerOffset;
                 }
             }
 
-            return segment with { Speaker = best };
-        }).ToArray();
+            return item.Segment with { Speaker = best };
+        }).OrderBy(static segment => segment.StartMs).ToArray();
     }
 }

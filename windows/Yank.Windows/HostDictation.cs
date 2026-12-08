@@ -119,8 +119,7 @@ internal sealed partial class Host
         _holdWatcher = null;
         StopListening();
         _downloadCancel?.Cancel();
-        _meeting?.Dispose();
-        _meeting = null;
+        KeepMeetingForQuit();
         _meetingLive?.Close();
         _speechEngine?.Dispose();
     }
