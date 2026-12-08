@@ -46,6 +46,8 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 mod ask;
+mod awake;
+mod clipboard_commands;
 mod hand_off;
 mod library;
 mod library_ai;
@@ -285,6 +287,8 @@ pub struct AppContext {
     front_window: Rc<RefCell<Option<String>>>,
     /// Watches for agents while Keep awake for agents is on.
     keep_awake: Rc<RefCell<Option<tokio::task::JoinHandle<()>>>>,
+    /// Keeps the computer awake until it is turned off or a program ends.
+    awake_hold: Rc<RefCell<Option<awake::AwakeHold>>>,
     /// The frame each window had before Yank last moved it, for "Restore window".
     window_frames: Rc<RefCell<HashMap<String, Rect>>>,
 }
@@ -452,7 +456,10 @@ impl AppContext {
             CommandId::NewSavedItem => self.open_save_dialog(None),
             CommandId::NewNote => self.open_new_note(),
             CommandId::Save => self.save_selection(),
+            CommandId::Dictate => self.toggle_dictation(),
             CommandId::PasteLastDictation => self.paste_last_dictation(),
+            CommandId::PastePlainText => self.paste_newest_as_plain_text(),
+            CommandId::EmptyClipboardLater => self.empty_clipboard_later(),
             CommandId::ReadAloud => self.toggle_read_selection(),
             CommandId::RecordMeeting => self.toggle_meeting(),
             CommandId::Digest => self.open_digest(),
@@ -464,6 +471,8 @@ impl AppContext {
             CommandId::Layout(placement) => self.place_front_window(placement),
             CommandId::RestoreWindow => self.restore_front_window(),
             CommandId::KeepAwakeForAgents => self.toggle_keep_awake(),
+            CommandId::KeepAwakeUntilCommandEnds => self.keep_awake_until_program_ends(),
+            CommandId::AwakeIndefinitely => self.toggle_awake_indefinitely(),
             CommandId::Ask => self.open_ask_dialog(),
             CommandId::HandOffToAgent => self.hand_off_to_agent(),
             CommandId::CaptureArea => self.capture_area(),
@@ -545,6 +554,7 @@ impl AppContext {
             keep_awake::Event::LidHeld(true) => self.tell("Working with the lid closed"),
             keep_awake::Event::LidHeld(false) => self.tell("On battery, so the lid works as usual"),
             keep_awake::Event::LidFailed => self.tell("Could not keep working with the lid closed"),
+            keep_awake::Event::ProgramEnded { name } => self.tell(&format!("{name} ended. This computer can sleep again")),
         }
     }
 
@@ -2976,6 +2986,7 @@ pub fn run_application() -> glib::ExitCode {
             enrollment_reserved: Rc::new(Cell::new(false)),
             front_window: Rc::new(RefCell::new(None)),
             keep_awake: Rc::new(RefCell::new(None)),
+            awake_hold: Rc::new(RefCell::new(None)),
             window_frames: Rc::new(RefCell::new(HashMap::new())),
         };
 

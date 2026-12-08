@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! Keeps the computer awake while a coding agent runs, and says when the run ends or goes quiet. The computer is
-//! held awake from the first agent that shows up until the last one is gone. It is held through systemd-logind,
-//! the way the desktop's own "inhibit" tools do it.
+//! held awake from the first agent that shows up until the last one is gone. It can also be held until the
+//! person turns it off, or until a program they pick ends. It is held through systemd-logind, the way the
+//! desktop's own "inhibit" tools do it.
 
 use crate::storage::now_millis;
 use std::collections::HashSet;
@@ -48,6 +49,11 @@ const LOGIND_MANAGER: &str = "org.freedesktop.login1.Manager";
 const UPOWER_BUS: &str = "org.freedesktop.UPower";
 const UPOWER_PATH: &str = "/org/freedesktop/UPower";
 const INHIBIT_REASON: &str = "Keeping this computer awake while an agent runs";
+const INHIBIT_REASON_ASKED: &str = "Keeping this computer awake because you asked";
+/// The longest part of a program's command line that the list shows.
+const MAX_COMMAND_LINE_CHARS: usize = 300;
+/// The field of `/proc/<pid>/stat` that tells when the program started, counted from the state (field 3) as 0.
+const START_TIME_FIELD: usize = 19;
 const INHIBIT_WHO: &str = "Yank";
 const INHIBIT_MODE: &str = "block";
 const INHIBIT_SLEEP: &str = "sleep:idle";
@@ -71,6 +77,8 @@ pub enum Event {
     LidHeld(bool),
     /// The lid could not be held open; the computer is still kept awake.
     LidFailed,
+    /// The program the computer was held awake for has ended.
+    ProgramEnded { name: String },
 }
 
 pub struct Options {
@@ -85,6 +93,19 @@ struct Watched {
     title: String,
 }
 
+/// A program that is running, as the list of programs to wait for shows it.
+#[derive(Debug, Clone)]
+pub struct Program {
+    pub pid: u32,
+    /// The program's file name.
+    pub name: String,
+    /// The words the program was started with.
+    pub command_line: String,
+    /// When the program started, in clock ticks since boot. With the pid it tells it from a later program that
+    /// gets the same pid.
+    started_at_ticks: u64,
+}
+
 struct ProcessEntry {
     pid: u32,
     /// The program's file name.
@@ -92,6 +113,7 @@ struct ProcessEntry {
     /// The words the program was started with.
     arguments: Vec<String>,
     cpu_nanoseconds: u64,
+    started_at_ticks: u64,
 }
 
 /// Watches until the work ends or the task is stopped. Stopping the task lets go of everything it holds.
@@ -121,6 +143,57 @@ pub async fn watch(options: Options, events: UnboundedSender<Event>) {
         }
         tokio::time::sleep(POLL_INTERVAL).await;
     }
+}
+
+/// Keeps the computer awake until the task is stopped, or, with a program, until that program ends.
+pub async fn hold(until: Option<Program>, events: UnboundedSender<Event>) {
+    let connection = match Connection::system().await {
+        Ok(connection) => connection,
+        Err(err) => {
+            eprintln!("yank: could not reach the system bus to keep the computer awake: {err}");
+            let _ = events.send(Event::CannotHold);
+            return;
+        }
+    };
+    let _awake = match inhibit(&connection, INHIBIT_SLEEP, INHIBIT_REASON_ASKED).await {
+        Ok(awake) => awake,
+        Err(err) => {
+            eprintln!("yank: could not keep the computer awake: {err}");
+            let _ = events.send(Event::CannotHold);
+            return;
+        }
+    };
+    let Some(program) = until else {
+        std::future::pending::<()>().await;
+        return;
+    };
+    while is_running(&program) {
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+    let _ = events.send(Event::ProgramEnded { name: program.name });
+}
+
+/// Whether the program is still the one that was picked, and not a later program with the same pid.
+fn is_running(program: &Program) -> bool {
+    stat_after_name(&Path::new("/proc").join(program.pid.to_string()))
+        .and_then(|stat| start_ticks(&stat))
+        .is_some_and(|started| started == program.started_at_ticks)
+}
+
+/// The programs running as this person that can be waited for, by name.
+pub fn running_programs() -> Vec<Program> {
+    let mut programs: Vec<Program> = running_processes()
+        .into_iter()
+        .filter(|entry| !entry.arguments.is_empty())
+        .map(|entry| Program {
+            pid: entry.pid,
+            name: entry.name,
+            command_line: entry.arguments.join(" ").chars().take(MAX_COMMAND_LINE_CHARS).collect(),
+            started_at_ticks: entry.started_at_ticks,
+        })
+        .collect();
+    programs.sort_by_cached_key(|program| (program.name.to_lowercase(), program.pid));
+    programs
 }
 
 struct State {
@@ -241,7 +314,7 @@ impl State {
     }
 
     async fn hold_awake(&mut self) -> bool {
-        match inhibit(&self.connection, INHIBIT_SLEEP).await {
+        match inhibit(&self.connection, INHIBIT_SLEEP, INHIBIT_REASON).await {
             Ok(fd) => {
                 self.awake = Some(fd);
                 true
@@ -260,7 +333,7 @@ impl State {
         }
         let on_battery = on_battery(&self.connection).await;
         match (self.lid.is_some(), on_battery) {
-            (false, false) => match inhibit(&self.connection, INHIBIT_LID).await {
+            (false, false) => match inhibit(&self.connection, INHIBIT_LID, INHIBIT_REASON).await {
                 Ok(fd) => {
                     self.lid = Some(fd);
                     let _ = events.send(Event::LidHeld(true));
@@ -294,14 +367,14 @@ fn watched_programs(extra: &[String]) -> Vec<Watched> {
 }
 
 /// Takes a lock from logind. The lock lasts as long as the returned descriptor is held.
-async fn inhibit(connection: &Connection, what: &str) -> Result<OwnedFd, zbus::Error> {
+async fn inhibit(connection: &Connection, what: &str, reason: &str) -> Result<OwnedFd, zbus::Error> {
     let reply = connection
         .call_method(
             Some(LOGIND_BUS),
             LOGIND_PATH,
             Some(LOGIND_MANAGER),
             "Inhibit",
-            &(what, INHIBIT_WHO, INHIBIT_REASON, INHIBIT_MODE),
+            &(what, INHIBIT_WHO, reason, INHIBIT_MODE),
         )
         .await?;
     Ok(reply.body().deserialize::<OwnedFd>()?)
@@ -372,7 +445,9 @@ fn running_processes() -> Vec<ProcessEntry> {
                 return None;
             }
             let dir = entry.path();
-            let ticks = cpu_ticks(&dir)?;
+            let stat = stat_after_name(&dir)?;
+            let ticks = cpu_ticks(&stat)?;
+            let started_at_ticks = start_ticks(&stat)?;
             let arguments: Vec<String> = fs::read(dir.join("cmdline"))
                 .ok()?
                 .split(|byte| *byte == 0)
@@ -392,19 +467,29 @@ fn running_processes() -> Vec<ProcessEntry> {
                 name,
                 arguments,
                 cpu_nanoseconds: ticks.saturating_mul(nanoseconds_per_tick),
+                started_at_ticks,
             })
         })
         .collect()
 }
 
-/// User and system time the process has used, in clock ticks, from `/proc/<pid>/stat`.
-fn cpu_ticks(dir: &Path) -> Option<u64> {
+/// What `/proc/<pid>/stat` holds after the program's name, which sits in parentheses and may hold spaces. It starts
+/// with the state, field 3 of the line.
+fn stat_after_name(dir: &Path) -> Option<String> {
     let stat = fs::read_to_string(dir.join("stat")).ok()?;
-    // The program's name sits in parentheses and may hold spaces, so the numbers are read after the last one.
-    let after_name = &stat[stat.rfind(')')? + 1..];
-    let fields: Vec<&str> = after_name.split_whitespace().collect();
+    Some(stat[stat.rfind(')')? + 1..].to_string())
+}
+
+/// User and system time the process has used, in clock ticks.
+fn cpu_ticks(stat: &str) -> Option<u64> {
+    let fields: Vec<&str> = stat.split_whitespace().collect();
     // Fields 14 and 15 of the line, counted from 1; the state is field 3 and comes first here.
     let user: u64 = fields.get(11)?.parse().ok()?;
     let system: u64 = fields.get(12)?.parse().ok()?;
     Some(user + system)
+}
+
+/// When the process started, in clock ticks since boot.
+fn start_ticks(stat: &str) -> Option<u64> {
+    stat.split_whitespace().nth(START_TIME_FIELD)?.parse().ok()
 }

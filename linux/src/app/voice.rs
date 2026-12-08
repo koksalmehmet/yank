@@ -28,6 +28,7 @@ const DEFAULT_STYLE: WritingStyle = WritingStyle::Formal;
 const LISTENING: &str = "Listening";
 const NOTHING_HEARD: &str = "Nothing was heard";
 const TOO_SHORT: &str = "Hold the key while you talk";
+const NO_DICTATION_MODEL: &str = "Download a speech model in Settings first";
 const NO_DICTATION_YET: &str = "There is no dictation to paste yet";
 
 struct ActiveDictation {
@@ -99,6 +100,24 @@ impl AppContext {
         } else {
             self.toggle_panel();
         }
+    }
+
+    /// Starts dictating, or stops the dictation that is running, from a command and not from holding the key.
+    pub fn toggle_dictation(&self) {
+        if self.speech.borrow().dictation.is_some() {
+            self.finish_dictation();
+            return;
+        }
+        if !self.dictation_ready() {
+            self.tell(NO_DICTATION_MODEL);
+            return;
+        }
+        let generation = {
+            let mut state = self.speech.borrow_mut();
+            state.generation += 1;
+            state.generation
+        };
+        self.start_dictation(generation);
     }
 
     fn start_dictation(&self, generation: u64) {

@@ -8,6 +8,7 @@ pub mod library;
 pub mod meeting;
 pub mod panel;
 pub mod preferences;
+pub mod program_picker;
 pub mod speech;
 
 use crate::theme::animations_enabled;

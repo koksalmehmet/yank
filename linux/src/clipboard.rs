@@ -30,6 +30,8 @@ const IMAGE_IGNORE_REENCODE_WINDOW: Duration = Duration::from_millis(500);
 const FOCUS_RESULT_POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// A clipboard change this soon after Yank emptied the clipboard is that change, not a new copy.
 const OWN_CLEAR_ECHO_WINDOW: Duration = Duration::from_millis(500);
+/// How long to wait after the panel hides before the paste keystroke goes to the app behind it.
+pub const PASTE_DELAY_MS: u64 = 80;
 
 const CONCEALED_MIMES: &[&str] = &[
     "org.nspasteboard.ConcealedType",
@@ -330,10 +332,17 @@ impl ClipboardMonitor {
         let Some(seconds) = storage.borrow().synced_fields().auto_clear_seconds() else {
             return;
         };
+        self.empty_after(Duration::from_secs(u64::from(seconds)));
+    }
+
+    /// Empties the clipboard after `delay`, in place of a countdown that is running. A newer copy starts the
+    /// countdown that the person chose again, or stops this one when none is chosen.
+    pub fn empty_after(&self, delay: Duration) {
+        if let Some(timer) = self.inner.borrow_mut().auto_clear_timer.take() {
+            timer.remove();
+        }
         let monitor = self.clone();
-        let timer = glib::timeout_add_local_once(Duration::from_secs(u64::from(seconds)), move || {
-            monitor.empty_clipboard();
-        });
+        let timer = glib::timeout_add_local_once(delay, move || monitor.empty_clipboard());
         self.inner.borrow_mut().auto_clear_timer = Some(timer);
     }
 
