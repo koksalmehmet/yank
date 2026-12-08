@@ -295,7 +295,7 @@ struct SavedReaderView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .onAppear {
-                let place = model.record.readIndex
+                let place = model.page.resumeSentence(model.record.readIndex)
                 if place > 0, let paragraph = model.page.paragraph(containing: place) {
                     proxy.scrollTo(paragraph.id, anchor: .top)
                 }

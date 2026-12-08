@@ -33,7 +33,7 @@ final class IOSReadAloud: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     /// Starts at sentence `start`, or at the top when the page was read to the end. `position` is told the
-    /// sentence reached every few sentences, and when reading stops.
+    /// sentence reached every few sentences, and when reading stops: the sentence count when it was read to the end.
     func play(_ sentences: [String], from start: Int, position: @escaping (Int) -> Void) {
         stop()
         guard !sentences.isEmpty else { return }
@@ -94,7 +94,7 @@ final class IOSReadAloud: NSObject, AVSpeechSynthesizerDelegate {
         guard let index = indexes.removeValue(forKey: key), index == sentenceCount - 1 else { return }
         state = .idle
         sentence = 0
-        position?(0)
+        position?(sentenceCount)
         position = nil
     }
 
