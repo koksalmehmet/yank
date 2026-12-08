@@ -11,7 +11,8 @@ import UniformTypeIdentifiers
 final class HandOffToAgent: NSObject {
     private static let folderKey = "handOffFolder"
     private static let staleAge: TimeInterval = 24 * 60 * 60
-    private static let promptIntro = "I copied this on my Mac. Read it, then ask me what I want done with it."
+    /// The first line is fixed, so the prompt can never start with "-" and be read as a flag.
+    private static let promptIntro = "From Yank:\nI copied this on my Mac. Read it, then ask me what I want done with it."
 
     private let directory: URL
     private let hud = YankActionHUD()
