@@ -128,10 +128,8 @@ struct SavedListView: View {
             Button("Save") { if let renaming { rename(renaming) } }
             Button("Cancel", role: .cancel) {}
         }
-        .task {
-            load()
-            refreshDigest()
-        }
+        .task { load() }
+        .task(id: saved.savedForSync) { refreshDigest() }
         .task(id: deletion?.id) {
             guard let deleted = deletion?.id else { return }
             do {
@@ -208,9 +206,11 @@ struct SavedListView: View {
         case .item(let item):
             return item.keyword
         case .record(let record):
+            // The disk is asked only for the one row that shows whether its file is here.
+            let asksDisk = record.kind == .file && !filesStayLocal
             return SavedRowWords.detail(
                 for: record, filesStayLocal: filesStayLocal,
-                fileIsHere: saved.hasFile(id: record.id, name: .content)
+                fileIsHere: !asksDisk || saved.hasFile(id: record.id, name: .content)
             )
         }
     }
