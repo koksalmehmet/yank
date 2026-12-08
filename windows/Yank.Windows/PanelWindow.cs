@@ -597,7 +597,7 @@ internal sealed class PanelWindow
     private void UpdateSheetHelp()
     {
         var keyword = _sheetKeyword.Text.Trim().TrimStart(';');
-        _sheetHelp.Text = keyword.Length == 0 ? "" : $"Type ;{keyword} in Yank to paste it.";
+        _sheetHelp.Text = keyword.Length == 0 ? "" : $"Type ;{keyword} in any app to paste it.";
         _sheetHelp.Visibility = keyword.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
