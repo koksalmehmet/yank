@@ -30,6 +30,7 @@ final class MeetingRecorder {
     private static let eventLeadMinutes = 10
     private static let millisecondsPerSecond = 1_000.0
     private static let fallbackTitle = "Call"
+    private static let notTranscribed = "Not transcribed"
 
     private(set) var phase: Phase = .idle
     private(set) var title = ""
@@ -163,30 +164,20 @@ final class MeetingRecorder {
     func stop() async -> SavedRecord? {
         guard phase == .recording else { return nil }
         phase = .writing
-        clock?.cancel()
-        work?.cancel()
-        let youRest = microphone.stop()
-        let themRest = await system.stop()
-        await listen(youRest, themRest)
+        let rest = await endCapture()
+        await listen(rest.you, rest.them)
         let finalTurns = await speech.engine.endMeeting()
         closeTracks()
         relabel(microphoneWith: finalTurns)
         let id = recordID
-        let ended = Date()
         defer { phase = .idle }
         guard !segments.isEmpty else {
             message = "Nothing was heard"
             deleteRecord(id)
             return nil
         }
-        let speakers = usedSpeakers()
         do {
-            try library.store.writeFile(try MeetingTranscript(segments: segments).data(), id: id, name: .transcript)
-            try library.store.update(id: id) { record, now in
-                record.setEnded(ended, now: now)
-                record.setSpeakers(speakers, now: now)
-                record.set(.hasTranscript, .boolean(true), now: now)
-            }
+            try saveTranscript(id: id, ended: Date())
         } catch {
             Log.store.error("Could not keep a meeting transcript.")
             message = "Could not save the meeting"
@@ -202,6 +193,53 @@ final class MeetingRecorder {
         return library.store.record(id: id)
     }
 
+    /// Ends a call that is still being recorded when the app quits. The recording files are finished and the
+    /// meeting is kept with what was written down so far, or marked as not transcribed, so the recording is never
+    /// lost. The notes are left for the person to ask for.
+    func finishForQuit() async {
+        guard phase == .recording else { return }
+        phase = .writing
+        defer { phase = .idle }
+        let rest = await endCapture()
+        keep(rest.you, microphone: true)
+        keep(rest.them, microphone: false)
+        closeTracks()
+        let id = recordID
+        do {
+            if segments.isEmpty {
+                try library.store.update(id: id) { record, now in
+                    record.setEnded(Date(), now: now)
+                    record.set(.summary, .string(Self.notTranscribed), now: now)
+                }
+            } else {
+                try saveTranscript(id: id, ended: Date())
+            }
+        } catch {
+            Log.store.error("Could not keep a meeting when the app quit.")
+        }
+    }
+
+    /// Stops the clock and the window passes, waits for the pass that is running so the last window starts where
+    /// that one ended, and returns what each input still holds.
+    private func endCapture() async -> (you: [Float], them: [Float]) {
+        clock?.cancel()
+        work?.cancel()
+        await work?.value
+        work = nil
+        let you = microphone.stop()
+        return (you, await system.stop())
+    }
+
+    private func saveTranscript(id: UUID, ended: Date) throws {
+        let speakers = usedSpeakers()
+        try library.store.writeFile(try MeetingTranscript(segments: segments).data(), id: id, name: .transcript)
+        try library.store.update(id: id) { record, now in
+            record.setEnded(ended, now: now)
+            record.setSpeakers(speakers, now: now)
+            record.set(.hasTranscript, .boolean(true), now: now)
+        }
+    }
+
     private func listen(_ you: [Float], _ them: [Float]) async {
         youHeard = await take(you, from: youHeard, microphone: true)
         themHeard = await take(them, from: themHeard, microphone: false)
@@ -212,11 +250,7 @@ final class MeetingRecorder {
     /// Keeps and writes down `samples`, which start `begin` seconds into the call. Returns where they end.
     private func take(_ samples: [Float], from begin: TimeInterval, microphone isMicrophone: Bool) async -> TimeInterval {
         guard !samples.isEmpty else { return begin }
-        do {
-            try (isMicrophone ? tracks?.you : tracks?.them)?.append(samples)
-        } catch {
-            Log.store.warning("Could not write a piece of a meeting recording.")
-        }
+        keep(samples, microphone: isMicrophone)
         let length = Double(samples.count) / AudioCapture.sampleRate
         // The speaker model needs the microphone without a gap; otherwise silence is not sent to the engine.
         guard let modelID, (isMicrophone && followsSpeakers) || Self.hasSpeech(samples) else { return begin + length }
@@ -249,6 +283,16 @@ final class MeetingRecorder {
             segments.append(.init(speaker: speaker.id, start: piece.startMs, end: max(piece.endMs, piece.startMs), text: text))
         }
         return begin + length
+    }
+
+    /// Writes `samples` to the recording of their input.
+    private func keep(_ samples: [Float], microphone isMicrophone: Bool) {
+        guard !samples.isEmpty else { return }
+        do {
+            try (isMicrophone ? tracks?.you : tracks?.them)?.append(samples)
+        } catch {
+            Log.store.warning("Could not write a piece of a meeting recording.")
+        }
     }
 
     /// Who said it on the microphone: you, or a person in the room when the speaker model is following them.

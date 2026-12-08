@@ -322,6 +322,13 @@ final class ClipboardController {
         #endif
     }
 
+    var isRecordingMeeting: Bool { meetingPanel?.isRecording == true }
+
+    /// Ends the call being recorded, if there is one, and keeps it in Saved. The quit waits for this.
+    func finishMeetingForQuit() async {
+        await meetingPanel?.finishForQuit()
+    }
+
     func stop() {
         serverRestoreTask?.cancel()
         serverSync?.stop()

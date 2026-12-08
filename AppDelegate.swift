@@ -72,6 +72,8 @@ struct CloudKitBackfillCommandOutcome: Equatable {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private static let backfillArgument = "--cloudkit-backfill"
     private static let backfillDryRunArgument = "--cloudkit-backfill-dry-run"
+    /// The longest a quit waits for a call being recorded to be finished and kept.
+    private static let meetingQuitGrace: Duration = .seconds(20)
 
     let settings = SettingsManager.shared
     let permissions = YankPermissions.shared
@@ -87,6 +89,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hub: HubController?
     private var yankWindowController: YankWindowController?
     private var pendingYankReopen = false
+    private var isFinishingMeeting = false
     private var pendingToolImport: String?
     private var pendingLibraryInvite: String?
 
@@ -181,6 +184,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidBecomeActive(_ notification: Notification) {
         permissions.applicationDidBecomeActive()
+    }
+
+    /// A call being recorded is finished and kept before the app quits. The quit goes on without waiting for
+    /// longer than `meetingQuitGrace`, so a stuck recording can never stop the app from quitting.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let controller = clipboardController, controller.isRecordingMeeting else { return .terminateNow }
+        guard !isFinishingMeeting else { return .terminateLater }
+        isFinishingMeeting = true
+        Task {
+            await controller.finishMeetingForQuit()
+            replyToQuit()
+        }
+        Task {
+            try? await Task.sleep(for: Self.meetingQuitGrace)
+            replyToQuit()
+        }
+        return .terminateLater
+    }
+
+    private func replyToQuit() {
+        guard isFinishingMeeting else { return }
+        isFinishingMeeting = false
+        NSApplication.shared.reply(toApplicationShouldTerminate: true)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
