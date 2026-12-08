@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 mod agent_cli;
+mod atspi;
 mod audio;
 mod app;
+mod calendar;
 mod capture;
 mod cards;
 mod clipboard;

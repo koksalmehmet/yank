@@ -7,12 +7,13 @@
 use crate::config::{data_dir, ensure_private_dir};
 use crate::sync::fields::VocabularyEntry;
 use futures_util::StreamExt;
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use tokio::io::AsyncWriteExt;
-use transcribe_cpp::{Feature, Model, ParakeetVocabularyOptions, RunExtension, RunOptions};
+use transcribe_cpp::{Feature, Model, ParakeetVocabularyOptions, RunExtension, RunOptions, VadOptions};
 
 const MODELS_DIRECTORY: &str = "speech-models";
 const PARTIAL_EXTENSION: &str = "part";
@@ -20,10 +21,16 @@ const HUB: &str = "https://huggingface.co";
 /// Audio shorter than this has nothing to transcribe.
 const MIN_SAMPLES: usize = 4_000;
 
+/// The one table of models, shared by every platform (docs/speech-models.json).
+const TABLE_JSON: &str = include_str!("../../docs/speech-models.json");
+const ROLE_DIARIZE: &str = "diarize";
+const FAMILY_PARAKEET: &str = "parakeet";
+const MULTILINGUAL: &str = "multilingual";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Family {
     Parakeet,
-    Whisper,
+    Other,
 }
 
 /// A file the publisher hosts at one fixed revision, with the hash it must have.
@@ -32,6 +39,8 @@ pub struct ModelFile {
     pub repository: &'static str,
     pub revision: &'static str,
     pub file: &'static str,
+    /// The name it has in the models folder.
+    local_name: &'static str,
     pub bytes: u64,
     pub sha256: &'static str,
 }
@@ -42,7 +51,7 @@ impl ModelFile {
     }
 
     pub fn path(&self) -> PathBuf {
-        data_dir().join(MODELS_DIRECTORY).join(self.file)
+        data_dir().join(MODELS_DIRECTORY).join(self.local_name)
     }
 
     pub fn is_downloaded(&self) -> bool {
@@ -60,72 +69,135 @@ pub struct SpeechModel {
     pub file: ModelFile,
 }
 
-pub static MODELS: [SpeechModel; 4] = [
-    SpeechModel {
-        id: "parakeet-tdt-0.6b-v3",
-        title: "Accurate",
-        detail: "25 European languages",
-        family: Family::Parakeet,
-        file: ModelFile {
-            repository: "handy-computer/parakeet-tdt-0.6b-v3-gguf",
-            revision: "d8d8c32cb2017c57e5307767343e97870f8a7f53",
-            file: "parakeet-tdt-0.6b-v3-Q8_0.gguf",
-            bytes: 739_508_576,
-            sha256: "5859f77944efcd8eafa23a6350731960b2b55b2203df51f319665c807d802cc7",
-        },
-    },
-    SpeechModel {
-        id: "parakeet-tdt-0.6b-v2",
-        title: "Accurate, English",
-        detail: "English only",
-        family: Family::Parakeet,
-        file: ModelFile {
-            repository: "handy-computer/parakeet-tdt-0.6b-v2-gguf",
-            revision: "58239cf6d0ecb0af921e7936c1e5e0a8dba91dbb",
-            file: "parakeet-tdt-0.6b-v2-Q8_0.gguf",
-            bytes: 729_574_912,
-            sha256: "f0d0e99cebb6d3b83f1f7069b82b5d3c2e39a54545b0da039cb4bafd9c4e5caa",
-        },
-    },
-    SpeechModel {
-        id: "whisper-small",
-        title: "Balanced",
-        detail: "About 99 languages",
-        family: Family::Whisper,
-        file: ModelFile {
-            repository: "handy-computer/whisper-small-gguf",
-            revision: "4afdc7942ecf1997f359deae48a63506b062eac4",
-            file: "whisper-small-Q8_0.gguf",
-            bytes: 269_751_136,
-            sha256: "9b9c8811bbcc82a7766f0fb0925614bdacb0923b2cc630daeac17108b655b860",
-        },
-    },
-    SpeechModel {
-        id: "whisper-base",
-        title: "Fast",
-        detail: "About 99 languages, less exact",
-        family: Family::Whisper,
-        file: ModelFile {
-            repository: "handy-computer/whisper-base-gguf",
-            revision: "42fcd2077de47c36d779309e0e91b76ec620f56d",
-            file: "whisper-base-Q8_0.gguf",
-            bytes: 84_962_880,
-            sha256: "81c069428bc8a24551a8169cf31cf09bcfd9d4cf50389ae281323c9aa9648c81",
-        },
-    },
-];
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Languages {
+    Named(String),
+    List(Vec<String>),
+}
 
-/// The model a computer uses until the person chooses one.
-pub static DEFAULT_MODEL: &SpeechModel = &MODELS[0];
+/// Where a file is hosted and what it must be.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Source {
+    repository: String,
+    revision: String,
+    file: String,
+    #[serde(default)]
+    stored_as: Option<String>,
+    bytes: u64,
+    sha256: String,
+}
+
+#[derive(Deserialize)]
+struct Entry {
+    id: String,
+    name: String,
+    family: String,
+    #[serde(default)]
+    role: Option<String>,
+    languages: Languages,
+    desktop: bool,
+    #[serde(flatten)]
+    source: Source,
+}
+
+#[derive(Deserialize)]
+struct Defaults {
+    desktop: String,
+    diarize: String,
+}
+
+#[derive(Deserialize)]
+struct Table {
+    models: Vec<Entry>,
+    companions: Vec<Source>,
+    defaults: Defaults,
+}
+
+struct Catalogue {
+    models: Vec<SpeechModel>,
+    default: SpeechModel,
+    diarizer: ModelFile,
+    detector: ModelFile,
+}
+
+/// The table is part of the program and lives as long as it, so its text is leaked once.
+fn leak(text: String) -> &'static str {
+    Box::leak(text.into_boxed_str())
+}
+
+fn file_of(source: &Source) -> ModelFile {
+    ModelFile {
+        repository: leak(source.repository.clone()),
+        revision: leak(source.revision.clone()),
+        file: leak(source.file.clone()),
+        local_name: leak(source.stored_as.clone().unwrap_or_else(|| source.file.clone())),
+        bytes: source.bytes,
+        sha256: leak(source.sha256.clone()),
+    }
+}
+
+fn detail_of(languages: &Languages) -> String {
+    match languages {
+        Languages::Named(name) if name == MULTILINGUAL => "Many languages".to_string(),
+        Languages::Named(name) => name.clone(),
+        Languages::List(tags) => match tags.as_slice() {
+            [only] => language_name(only).map_or_else(|| format!("{only} only"), |name| format!("{name} only")),
+            many => format!("{} languages", many.len()),
+        },
+    }
+}
+
+fn language_name(tag: &str) -> Option<&'static str> {
+    LANGUAGES.iter().find(|(known, _)| *known == tag).map(|(_, name)| *name)
+}
+
+fn catalogue() -> &'static Catalogue {
+    static CATALOGUE: OnceLock<Catalogue> = OnceLock::new();
+    CATALOGUE.get_or_init(|| {
+        let table: Table = serde_json::from_str(TABLE_JSON).expect("docs/speech-models.json is valid");
+        let models: Vec<SpeechModel> = table
+            .models
+            .iter()
+            .filter(|entry| entry.desktop && entry.role.is_none())
+            .map(|entry| SpeechModel {
+                id: leak(entry.id.clone()),
+                title: leak(entry.name.clone()),
+                detail: leak(detail_of(&entry.languages)),
+                family: if entry.family == FAMILY_PARAKEET { Family::Parakeet } else { Family::Other },
+                file: file_of(&entry.source),
+            })
+            .collect();
+        let default = *models
+            .iter()
+            .find(|model| model.id == table.defaults.desktop)
+            .expect("the default desktop model is in the table");
+        let diarizer = table
+            .models
+            .iter()
+            .find(|entry| entry.id == table.defaults.diarize && entry.role.as_deref() == Some(ROLE_DIARIZE))
+            .map(|entry| file_of(&entry.source))
+            .expect("the speaker-label model is in the table");
+        let detector = table.companions.first().map(file_of).expect("the speech detector is in the table");
+        Catalogue {
+            models,
+            default,
+            diarizer,
+            detector,
+        }
+    })
+}
+
+/// The models that turn speech into text on a computer.
+pub fn models() -> &'static [SpeechModel] {
+    &catalogue().models
+}
 
 /// Tells who spoke when in a meeting. Meetings use it when it is on this computer.
-pub const DIARIZER: ModelFile = ModelFile {
-    repository: "handy-computer/diar_streaming_sortformer_4spk-v2.1-gguf",
-    revision: "60ebab3ef7cae9869be0abcde13360347e96ba03",
-    file: "diar_streaming_sortformer_4spk-v2.1-Q8_0.gguf",
-    bytes: 139_310_336,
-    sha256: "a5dacdc650790266c7a362e54e6bf51952015487edaa606c4e11632bc32442a9",
-};
+pub fn diarizer() -> ModelFile {
+    catalogue().diarizer
+}
 
 /// The languages the picker offers: the tag the engine takes, and its name.
 pub const LANGUAGES: [(&str, &str); 12] = [
@@ -145,7 +217,8 @@ pub const LANGUAGES: [(&str, &str); 12] = [
 
 /// The model with this id, or the default when it is not one Yank offers.
 pub fn model_by_id(id: Option<&str>) -> &'static SpeechModel {
-    MODELS.iter().find(|model| Some(model.id) == id).unwrap_or(DEFAULT_MODEL)
+    let catalogue = catalogue();
+    catalogue.models.iter().find(|model| Some(model.id) == id).unwrap_or(&catalogue.default)
 }
 
 /// "740 MB"
@@ -181,6 +254,16 @@ pub async fn download(file: ModelFile, progress: Arc<AtomicU64>) -> Result<(), S
             Err(message)
         }
     }
+}
+
+/// Fetches a speech model and, when it is not here yet, the speech detector that goes with every model.
+pub async fn download_model(file: ModelFile, progress: Arc<AtomicU64>) -> Result<(), String> {
+    download(file, progress).await?;
+    let detector = catalogue().detector;
+    if detector.is_downloaded() {
+        return Ok(());
+    }
+    download(detector, Arc::new(AtomicU64::new(0))).await
 }
 
 async fn fetch(file: ModelFile, partial: &std::path::Path, progress: &AtomicU64) -> Result<(), String> {
@@ -243,11 +326,52 @@ fn loaded() -> &'static Mutex<Option<Loaded>> {
     LOADED.get_or_init(|| Mutex::new(None))
 }
 
+fn detector_model() -> &'static Mutex<Option<Model>> {
+    static DETECTOR: OnceLock<Mutex<Option<Model>>> = OnceLock::new();
+    DETECTOR.get_or_init(|| Mutex::new(None))
+}
+
+/// The stretch of the audio from the first speech to the last, or `None` when nobody spoke. Without the detector
+/// on this computer the audio is returned as it is.
+fn trim_to_speech(pcm: &[f32]) -> Result<Option<&[f32]>, String> {
+    let file = catalogue().detector;
+    if !file.is_downloaded() {
+        return Ok(Some(pcm));
+    }
+    let mut slot = detector_model().lock().map_err(|_| "The speech engine stopped".to_string())?;
+    if slot.is_none() {
+        *slot = Some(Model::load(file.path()).map_err(|err| {
+            eprintln!("yank: could not load the speech detector: {err}");
+            "Could not load the speech detector".to_string()
+        })?);
+    }
+    let Some(model) = slot.as_ref() else {
+        return Err("The speech engine stopped".to_string());
+    };
+    let mut session = model.vad_session().map_err(|err| {
+        eprintln!("yank: could not start the speech detector: {err}");
+        "Could not start the speech detector".to_string()
+    })?;
+    let result = session.run(pcm, &VadOptions::default()).map_err(|err| {
+        eprintln!("yank: the speech detector could not read the audio: {err}");
+        "Could not find the speech in the audio".to_string()
+    })?;
+    let (Some(first), Some(last)) = (result.segments.first(), result.segments.last()) else {
+        return Ok(None);
+    };
+    let start = usize::try_from(first.start_sample).unwrap_or(0).min(pcm.len());
+    let end = usize::try_from(last.end_sample).unwrap_or(pcm.len()).min(pcm.len());
+    Ok(Some(&pcm[start..end.max(start)]))
+}
+
 /// Turns 16 kHz mono audio into text. Blocks until it is done, so run it off the UI thread.
 pub fn transcribe(request: &Request, pcm: &[f32]) -> Result<String, String> {
     if pcm.len() < MIN_SAMPLES {
         return Ok(String::new());
     }
+    let Some(pcm) = trim_to_speech(pcm)?.filter(|speech| speech.len() >= MIN_SAMPLES) else {
+        return Ok(String::new());
+    };
     let mut slot = loaded().lock().map_err(|_| "The speech engine stopped".to_string())?;
     if slot.as_ref().is_none_or(|current| current.id != request.model.id) {
         // Drop the old model first, so that two do not sit in memory at once.
