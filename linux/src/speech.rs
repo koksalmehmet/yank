@@ -57,6 +57,12 @@ impl ModelFile {
         data_dir().join(MODELS_DIRECTORY).join(self.local_name)
     }
 
+    /// Where an unfinished download is kept. The model's hash is in the name, so a changed catalogue never goes on
+    /// from bytes of another version.
+    fn partial_path(&self) -> PathBuf {
+        data_dir().join(MODELS_DIRECTORY).join(format!("{}.{}.{PARTIAL_EXTENSION}", self.local_name, self.sha256))
+    }
+
     pub fn is_downloaded(&self) -> bool {
         self.path().is_file()
     }
@@ -266,7 +272,7 @@ pub async fn download(file: ModelFile, progress: Arc<AtomicU64>) -> Result<(), S
         eprintln!("yank: could not prepare the models folder: {err}");
         "Could not prepare the folder for the model".to_string()
     })?;
-    let partial = destination.with_extension(PARTIAL_EXTENSION);
+    let partial = file.partial_path();
     match fetch(file, &partial, &progress).await {
         Ok(()) => tokio::fs::rename(&partial, &destination).await.map_err(|err| {
             eprintln!("yank: could not keep the model: {err}");
@@ -367,6 +373,7 @@ async fn fetch(file: ModelFile, partial: &std::path::Path, progress: &AtomicU64)
         if !resuming {
             hasher = Sha256::new();
             written = 0;
+            progress.store(0, Ordering::Relaxed);
         }
         let mut out = tokio::fs::OpenOptions::new()
             .write(true)
