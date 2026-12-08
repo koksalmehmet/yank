@@ -27,7 +27,6 @@ import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -48,12 +47,10 @@ import androidx.compose.ui.unit.dp
 import com.thepatientzero.yank.speech.DictationSession
 import com.thepatientzero.yank.speech.DictationState
 import com.thepatientzero.yank.speech.SpeechRuntime
-import com.thepatientzero.yank.sync.SyncDeviceEntry
 import com.thepatientzero.yank.sync.SyncEngine
 import com.thepatientzero.yank.sync.SyncUiState
 import com.thepatientzero.yank.ui.components.GroupCard
 import com.thepatientzero.yank.ui.components.GroupRow
-import com.thepatientzero.yank.ui.components.GroupTitle
 import com.thepatientzero.yank.ui.components.YankField
 import com.thepatientzero.yank.ui.theme.LocalYankColors
 import com.thepatientzero.yank.ui.theme.YankSpace
@@ -64,7 +61,6 @@ private val TOP_BAR_HEIGHT = 56.dp
 private val TOP_BAR_SIDE = 48.dp
 private val TALK_KEY_SIZE = 96.dp
 private val TALK_ICON_SIZE = 36.dp
-private val COMPUTER_PLATFORMS = setOf("macOS", "windows", "linux")
 
 /**
  * Type on a computer: the phone is the microphone. Hold the key, say it, read what was heard and send it. The words go to
@@ -80,8 +76,9 @@ fun TypeOnScreen(
     val context = LocalContext.current
     val colors = LocalYankColors.current
     val scope = rememberCoroutineScope()
-    val computers = syncState.devices.filter { !it.isCurrentDevice && it.platform in COMPUTER_PLATFORMS }
+    val computers = typeOnComputers(syncState.devices)
     var chosenId by remember { mutableStateOf<String?>(null) }
+    var choosing by remember { mutableStateOf(false) }
     val chosen = computers.firstOrNull { it.idHex == chosenId } ?: computers.firstOrNull()
     var heard by remember { mutableStateOf("") }
     var status by remember { mutableStateOf<String?>(null) }
@@ -124,13 +121,9 @@ fun TypeOnScreen(
                 !syncState.connected -> Hint("Turn on sync first. Your computer has to be one of your devices.")
                 computers.isEmpty() -> Hint("No computer is paired yet. Add one under Devices.")
                 else -> {
-                    GroupTitle("Which computer")
+                    Spacer(modifier = Modifier.height(YankSpace.s4))
                     GroupCard {
-                        computers.forEachIndexed { index, computer ->
-                            ComputerRow(computer, selected = computer.idHex == chosen?.idHex, divider = index < computers.lastIndex) {
-                                chosenId = computer.idHex
-                            }
-                        }
+                        GroupRow(title = "Typing on", value = chosen?.name.orEmpty(), showChevron = true, divider = false, onClick = { choosing = true })
                     }
                     Hint("On that computer, turn on \"Let my phones type here\" in its settings. Until then it ignores this.")
                     Spacer(modifier = Modifier.height(YankSpace.s4))
@@ -168,17 +161,18 @@ fun TypeOnScreen(
             }
         }
     }
-}
-
-@Composable
-private fun ComputerRow(computer: SyncDeviceEntry, selected: Boolean, divider: Boolean, onChoose: () -> Unit) {
-    GroupRow(
-        title = computer.name,
-        value = computer.platform,
-        divider = divider,
-        onClick = onChoose,
-        trailing = { RadioButton(selected = selected, onClick = onChoose) },
-    )
+    if (choosing) {
+        TypeOnSheet(
+            computers = computers,
+            selectedId = chosen?.idHex,
+            offerPhone = false,
+            onChoose = { id ->
+                chosenId = id
+                choosing = false
+            },
+            onDismiss = { choosing = false },
+        )
+    }
 }
 
 @Composable
