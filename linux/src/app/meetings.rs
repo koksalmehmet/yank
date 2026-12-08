@@ -16,6 +16,7 @@ use crate::sync::saved::{
     DECISIONS, ENDED_AT, FILE_TRANSCRIPT, HAS_TRANSCRIPT, KIND_MEETING, MAX_NAME_CHARS, MAX_TRANSCRIPT_BYTES, SPEAKERS, SUMMARY, Speaker,
     SavedRecord, TODOS, Todo,
 };
+use icu_normalizer::ComposingNormalizerBorrowed;
 use serde_json::Value;
 
 const RECORDING_NOTIFICATION: &str = "recording";
@@ -433,11 +434,34 @@ impl AppContext {
                 due: todo.due.as_deref().and_then(|due| due_millis(due, started_ms)),
             })
             .collect();
+        let todos = carry_over(todos, stored.record.todos());
         stored.record.set(SUMMARY, Value::from(summary), now);
         stored.record.set(DECISIONS, serde_json::to_value(&decisions).unwrap_or_default(), now);
         stored.record.set(TODOS, serde_json::to_value(&todos).unwrap_or_default(), now);
         self.keep_saved_record(&stored.record);
     }
+}
+
+/// To-dos from freshly written notes, where one that says the same as an existing to-do (compared trimmed, in one Unicode
+/// form and ignoring case) keeps that to-do's id and done mark, so a ticked to-do does not come back unticked.
+fn carry_over(fresh: Vec<Todo>, existing: Vec<Todo>) -> Vec<Todo> {
+    let mut unmatched = existing;
+    fresh
+        .into_iter()
+        .map(|mut todo| {
+            let words = sameness(&todo.text);
+            if let Some(index) = unmatched.iter().position(|old| sameness(&old.text) == words) {
+                let old = unmatched.remove(index);
+                todo.id = old.id;
+                todo.done = old.done;
+            }
+            todo
+        })
+        .collect()
+}
+
+fn sameness(text: &str) -> String {
+    ComposingNormalizerBorrowed::new_nfc().normalize(text.trim()).to_lowercase()
 }
 
 /// A due day the agent wrote as YYYY-MM-DD, in milliseconds since 1970 at 12:00 local time. `None` when it is not a

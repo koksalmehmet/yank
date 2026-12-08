@@ -19,6 +19,7 @@ gtk4 = { version = "0.11", features = ["v4_18"] }
 hex = "0.4"
 hkdf = "0.12"
 hmac = "0.12"
+icu_normalizer = "2"
 ml-kem = { version = "0.3.4", features = ["getrandom"] }
 x-wing = { version = "0.1.1", features = ["getrandom"] }
 p256 = { version = "0.13", features = ["ecdsa"] }
