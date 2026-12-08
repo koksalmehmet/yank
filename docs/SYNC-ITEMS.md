@@ -212,7 +212,7 @@ that record.
 | `speakers` | Field, array of at most 16 objects `{"id", "name"}`, ids like `S1` as the engine labels them | `speakers.changedAt` |
 | `summary` | Field, String of at most 64 KiB | `summary.changedAt` |
 | `decisions` | Field, array of at most 200 strings of at most 1024 characters | `decisions.changedAt` |
-| `todos` | Field, array of at most 200 objects `{"id", "text", "done", "owner", "due"}`. `id` is a random string of 8 to 32 characters. `text` is at most 1024 characters. `owner` is an optional speaker name. `due` is an optional integer | `todos.changedAt` |
+| `todos` | Field, array of at most 200 objects `{"id", "text", "done", "owner", "due"}`. `id` is a random string of 8 to 32 characters. `text` is at most 1024 characters. `owner` is an optional speaker name. `due` is an optional date: milliseconds since 1970 at 12:00 local time of the writing device on the day it is due | `todos.changedAt` |
 | `hasTranscript` | Field, Boolean | `hasTranscript.changedAt` |
 
 | File name in `files` | Present when | Unsealed bytes | Maximum |
