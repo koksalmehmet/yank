@@ -243,13 +243,22 @@ impl AppContext {
     /// Makes the signals that end a session or stop the program quit the app the normal way, so that a meeting
     /// being recorded is kept. Run once at start.
     pub fn quit_when_told_to_stop(&self) {
-        for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
-            let ctx = self.clone();
-            glib::unix_signal_add_local(signal, move || {
+        let (tx, mut rx) = tokio::sync::oneshot::channel::<()>();
+        self.runtime.spawn(async move {
+            match first_stop_signal().await {
+                Ok(()) => {
+                    // The receiver is gone only when the app has already quit.
+                    let _ = tx.send(());
+                }
+                Err(error) => eprintln!("yank: could not watch for stop signals: {error}"),
+            }
+        });
+        let ctx = self.clone();
+        glib::spawn_future_local(async move {
+            if (&mut rx).await.is_ok() {
                 ctx.quit_application();
-                glib::ControlFlow::Break
-            });
-        }
+            }
+        });
     }
 
     /// Keeps a meeting that is still being recorded when the app quits: the audio files are finished and what was
@@ -510,4 +519,18 @@ fn meeting_name(started_ms: i64) -> String {
         .ok()
         .and_then(|time| time.format(MEETING_DATE_FORMAT).ok())
         .map_or_else(|| "Meeting".to_string(), |time| format!("Meeting {time}"))
+}
+
+/// Waits for the first of the signals that end a session or stop the program: SIGTERM, SIGHUP or SIGINT.
+async fn first_stop_signal() -> std::io::Result<()> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut hang_up = signal(SignalKind::hangup())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    tokio::select! {
+        _ = terminate.recv() => {}
+        _ = hang_up.recv() => {}
+        _ = interrupt.recv() => {}
+    }
+    Ok(())
 }
