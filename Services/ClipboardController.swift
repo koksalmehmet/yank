@@ -322,9 +322,9 @@ final class ClipboardController {
         #endif
     }
 
-    var isRecordingMeeting: Bool { meetingPanel?.isRecording == true }
+    var isMeetingInProgress: Bool { meetingPanel?.isInProgress == true }
 
-    /// Ends the call being recorded, if there is one, and keeps it in Saved. The quit waits for this.
+    /// Ends the call being recorded or finished, if there is one, and keeps it in Saved. The quit waits for this.
     func finishMeetingForQuit() async {
         await meetingPanel?.finishForQuit()
     }

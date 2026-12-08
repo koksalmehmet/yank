@@ -10,15 +10,17 @@ enum SavedLauncherItems {
 
     /// One row for each item. The same page or note that arrived by two routes shows once, as the oldest copy.
     /// `filesStayHere` is true when files do not sync, which Saved says plainly on each file. `fileIsHere` says
-    /// whether a file record's content is on this Mac.
+    /// whether a file record's content is on this Mac, and is asked only when that decides what a row says.
     static func items(_ records: [SavedRecord], filesStayHere: Bool, fileIsHere: (SavedRecord) -> Bool) -> [LauncherItem] {
         var seen: Set<String> = []
         return records.sorted { $0.createdAt < $1.createdAt }.compactMap { record in
             guard let kind = record.kind, seen.insert(sameness(of: record, kind: kind)).inserted else { return nil }
+            // The disk is asked only for a file row whose detail shows whether its content is here.
+            let asksDisk = kind == .file && !filesStayHere
             let command = LauncherCommand(
                 id: .init(provider: provider, name: record.id.uuidString),
                 title: record.name.isEmpty ? kind.fallbackTitle : record.name,
-                subtitle: SavedRowWords.detail(for: record, filesStayLocal: filesStayHere, fileIsHere: fileIsHere(record)),
+                subtitle: SavedRowWords.detail(for: record, filesStayLocal: filesStayHere, fileIsHere: !asksDisk || fileIsHere(record)),
                 keywords: keywords(for: record, kind: kind),
                 defaultAction: .open
             )
