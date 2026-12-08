@@ -217,15 +217,19 @@ fn build_general_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
     page.add(&startup_group);
     page.add(&build_keep_awake_group(ctx));
     page.add(&crate::ui::digest::digest_group(ctx, dialog));
-    page.add(&build_agent_group(ctx, dialog));
     crate::ui::speech::add_speech_groups(&page, ctx, dialog);
 
     page
 }
 
 /// The agent Yank may ask for answers. Yank runs the person's own command and stores no key for it.
-fn build_agent_group(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::PreferencesGroup {
-    let group = adw::PreferencesGroup::builder().title("AI").build();
+/// `on_chosen` runs once a choice is in effect.
+fn build_agent_group(
+    ctx: &AppContext,
+    dialog: &adw::PreferencesDialog,
+    on_chosen: Rc<dyn Fn()>,
+) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::new();
     let choices: [Option<AgentCli>; 3] = [None, Some(AgentCli::ClaudeCode), Some(AgentCli::Codex)];
     let labels: Vec<&str> = choices.iter().map(|choice| choice.map_or("Off", AgentCli::title)).collect();
     let current = AgentCli::from_program(&ctx.settings.borrow().ai_agent);
@@ -246,11 +250,18 @@ fn build_agent_group(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::
             let Some(choice) = choices.get(row.selected() as usize).copied() else {
                 return;
             };
-            let (row, settled, reverting, dlg, ctx_c) =
-                (row.clone(), settled.clone(), reverting.clone(), dlg.clone(), ctx_c.clone());
+            let (row, settled, reverting, dlg, ctx_c, on_chosen) = (
+                row.clone(),
+                settled.clone(),
+                reverting.clone(),
+                dlg.clone(),
+                ctx_c.clone(),
+                on_chosen.clone(),
+            );
             glib::spawn_future_local(async move {
                 if ctx_c.choose_agent(choice).await {
                     settled.set(row.selected());
+                    on_chosen();
                     return;
                 }
                 if let (Some(agent), Some(dlg)) = (choice, dlg.upgrade()) {
@@ -559,13 +570,19 @@ fn build_clipboard_group(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> a
 fn build_commands_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::PreferencesPage {
     let page = page_for(PreferencesPageId::Commands);
     let group = adw::PreferencesGroup::new();
+    let mut ask_row = None;
+    // "Ask" is listed always and shown once an agent is chosen, which can happen on this page.
     for spec in COMMAND_CATALOGUE
         .iter()
-        .filter(|spec| spec.id.is_available(&ctx.settings.borrow())
+        .filter(|spec| (spec.id == CommandId::Ask || spec.id.is_available(&ctx.settings.borrow()))
                 && !spec.id.acts_on_front_window()
                 && !COMMANDS_WITH_OWN_CONTROL.contains(&spec.id))
     {
         let row = adw::ActionRow::builder().title(spec.title).build();
+        if spec.id == CommandId::Ask {
+            row.set_visible(spec.id.is_available(&ctx.settings.borrow()));
+            ask_row = Some(row.clone());
+        }
         let run = gtk4::Button::with_label("Run");
         run.set_valign(gtk4::Align::Center);
         run.update_property(&[gtk4::accessible::Property::Label(&format!("Run {}", spec.title))]);
@@ -583,6 +600,15 @@ fn build_commands_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw
         row.add_suffix(&run);
         group.add(&row);
     }
+    let on_chosen: Rc<dyn Fn()> = {
+        let ctx = ctx.clone();
+        Rc::new(move || {
+            if let Some(row) = &ask_row {
+                row.set_visible(CommandId::Ask.is_available(&ctx.settings.borrow()));
+            }
+        })
+    };
+    page.add(&build_agent_group(ctx, dialog, on_chosen));
     page.add(&group);
     page
 }
