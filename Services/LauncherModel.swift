@@ -1566,6 +1566,7 @@ final class LauncherModel {
         startIntegrations()
         #endif
         followsTopHit = true
+        refreshSavedItems(refreshResults: false)
         backTodayIDs = Set(SavedResurfacing().takeDue(from: savedLibrary?.store.records ?? []).map(\.id))
         if query.isEmpty {
             refresh(resetSelection: true)
@@ -2570,9 +2571,10 @@ final class LauncherModel {
         recordUse(of: item.id, action: action)
     }
 
-    private func refreshSavedItems() {
+    private func refreshSavedItems(refreshResults: Bool = true) {
         let records = savedLibrary?.store.records ?? []
-        replaceCommands(of: SavedLauncherItems.provider, with: SavedLauncherItems.items(records), refreshResults: isOpen)
+        let items = SavedLauncherItems.items(records, filesStayHere: settings.syncRoute != .yourServer)
+        replaceCommands(of: SavedLauncherItems.provider, with: items, refreshResults: refreshResults && isOpen)
     }
 
     private func refreshWindowProviders() {
