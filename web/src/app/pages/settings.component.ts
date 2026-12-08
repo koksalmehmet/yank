@@ -15,6 +15,7 @@ import {
   VOCABULARY_MAX,
   VocabularyTerm,
   WordReplacement,
+  scalarCount,
 } from '../models/saved.models';
 import { ProviderConfigError, ProviderService } from '../services/provider.service';
 import { SettingsSyncService } from '../services/settings-sync.service';
@@ -438,7 +439,7 @@ export class SettingsComponent {
       if (term.length === 0 && soundsLike.length === 0) {
         continue;
       }
-      if (term.length === 0 || soundsLike.length > SOUNDS_LIKE_MAX || soundsLike.some((part) => part.length < SOUNDS_LIKE_MIN_CHARS || part.length > TERM_MAX_CHARS)) {
+      if (term.length === 0 || soundsLike.length > SOUNDS_LIKE_MAX || soundsLike.some((part) => scalarCount(part) < SOUNDS_LIKE_MIN_CHARS || scalarCount(part) > TERM_MAX_CHARS)) {
         this.setError('vocabulary', `Each word needs a name, and at most ${SOUNDS_LIKE_MAX} spellings of ${SOUNDS_LIKE_MIN_CHARS} to ${TERM_MAX_CHARS} characters.`);
         return;
       }

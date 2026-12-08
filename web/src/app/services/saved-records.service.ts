@@ -13,6 +13,7 @@ import {
   MEETING_SPEAKERS_MAX,
   MEETING_SUMMARY_MAX_BYTES,
   MEETING_TODOS_MAX,
+  MEETING_TODO_TEXT_MAX_CHARS,
   MEETING_TRANSCRIPT_FILE,
   NOTE_MAX_BYTES,
   PAGE_ADDRESS_MAX_CHARS,
@@ -37,6 +38,7 @@ import {
   noteNameFromText,
   parseSavedRecord,
   parseTodos,
+  scalarCount,
   truncateUtf8,
   withField,
   withFields,
@@ -217,7 +219,7 @@ export class SavedRecordsService implements CollectionSink {
    * `text` is the readable text, or null when only the address is kept.
    */
   async savePage(address: string, title: string, text: string | null, group: string | null, idHex?: string): Promise<SavedPage> {
-    if (!isWebAddress(address) || address.length > PAGE_ADDRESS_MAX_CHARS) {
+    if (!isWebAddress(address) || scalarCount(address) > PAGE_ADDRESS_MAX_CHARS) {
       throw new SavedFormError('Enter an address that starts with http:// or https://.');
     }
     const pageTitle = Array.from(title.trim()).slice(0, PAGE_TITLE_MAX_CHARS).join('');
@@ -464,7 +466,8 @@ export class SavedRecordsService implements CollectionSink {
   }
 
   private todoWire(todo: SavedTodo): Record<string, unknown> {
-    const wire: Record<string, unknown> = { id: todo.id, text: todo.text, done: todo.done };
+    const text = Array.from(todo.text).slice(0, MEETING_TODO_TEXT_MAX_CHARS).join('');
+    const wire: Record<string, unknown> = { id: todo.id, text, done: todo.done };
     if (todo.owner !== null) {
       wire['owner'] = todo.owner;
     }

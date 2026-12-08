@@ -27,6 +27,7 @@ export const MEETING_SUMMARY_MAX_BYTES = 64 * 1024;
 export const MEETING_DECISIONS_MAX = 200;
 export const MEETING_DECISION_MAX_CHARS = 1024;
 export const MEETING_TODOS_MAX = 200;
+export const MEETING_TODO_TEXT_MAX_CHARS = 1024;
 export const MEETING_SPEAKERS_MAX = 16;
 export const GROUP_NAME_MAX_CHARS = 64;
 
@@ -541,19 +542,24 @@ export const DEFAULT_SETTINGS_VIEW: SyncedSettingsView = {
   digest: DIGEST_DEFAULT,
 };
 
+/** The length of a text in characters as the sync format counts them: Unicode scalar values, not UTF-16 units. */
+export function scalarCount(text: string): number {
+  return Array.from(text).length;
+}
+
 function parseVocabulary(value: unknown): readonly VocabularyTerm[] | null {
   if (!Array.isArray(value) || value.length > VOCABULARY_MAX) {
     return null;
   }
   const terms: VocabularyTerm[] = [];
   for (const entry of value) {
-    if (!isObject(entry) || typeof entry['term'] !== 'string' || entry['term'].length < 1 || entry['term'].length > TERM_MAX_CHARS) {
+    if (!isObject(entry) || typeof entry['term'] !== 'string' || entry['term'].length < 1 || scalarCount(entry['term']) > TERM_MAX_CHARS) {
       return null;
     }
     const soundsLike = Array.isArray(entry['soundsLike'])
       ? entry['soundsLike'].filter(
           (item): item is string =>
-            typeof item === 'string' && item.length >= SOUNDS_LIKE_MIN_CHARS && item.length <= TERM_MAX_CHARS
+            typeof item === 'string' && scalarCount(item) >= SOUNDS_LIKE_MIN_CHARS && scalarCount(item) <= TERM_MAX_CHARS
         )
       : [];
     terms.push({ term: entry['term'], soundsLike: soundsLike.slice(0, SOUNDS_LIKE_MAX) });
@@ -572,8 +578,8 @@ function parseReplacements(value: unknown): readonly WordReplacement[] | null {
       typeof entry['from'] !== 'string' ||
       typeof entry['to'] !== 'string' ||
       entry['from'].length < 1 ||
-      entry['from'].length > REPLACEMENT_FROM_MAX_CHARS ||
-      entry['to'].length > REPLACEMENT_TO_MAX_CHARS
+      scalarCount(entry['from']) > REPLACEMENT_FROM_MAX_CHARS ||
+      scalarCount(entry['to']) > REPLACEMENT_TO_MAX_CHARS
     ) {
       return null;
     }
