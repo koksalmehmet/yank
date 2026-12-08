@@ -138,6 +138,7 @@ targets:
       - Shared/ClipShareCore.swift
       - Shared/ReaderText.swift
       - Shared/SavedRowWords.swift
+      - Shared/MeetingTodoLine.swift
       - Shared/SpeechAudio.swift
       - Shared/SpeechEngine.swift
       - Shared/SpeechModels.swift

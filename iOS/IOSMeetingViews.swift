@@ -248,7 +248,7 @@ struct IOSMeetingView: View {
                         Label {
                             VStack(alignment: .leading) {
                                 Text(todo.text)
-                                if let detail = SavedRowWords.detail(for: todo) {
+                                if let detail = SavedRowWords.detail(for: todo, meetingDate: record.meetingDate) {
                                     Text(detail).font(.footnote).foregroundStyle(.secondary)
                                 }
                             }

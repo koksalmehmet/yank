@@ -354,7 +354,7 @@ struct SavedReaderView: View {
                             HStack {
                                 Label(todo.text, systemImage: todo.done ? "checkmark.square" : "square")
                                 Spacer(minLength: Space.md)
-                                if let detail = SavedRowWords.detail(for: todo) { Text(detail).foregroundStyle(.secondary) }
+                                if let detail = SavedRowWords.detail(for: todo, meetingDate: model.record.meetingDate) { Text(detail).foregroundStyle(.secondary) }
                             }
                         }
                     }
