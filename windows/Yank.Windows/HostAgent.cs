@@ -61,8 +61,15 @@ internal sealed partial class Host
         Changed?.Invoke();
     }
 
+    /// <summary>The agent is chosen, so actions that need one can be offered. Without one they are hidden.</summary>
+    public bool CanAskAgent => ChosenAgent is not null;
+
     /// <summary>Asks the chosen agent. Only an explicit Ask starts it; typing never does.</summary>
-    public void AskAgent(string question)
+    public void AskAgent(string question) =>
+        StartAgent(question, (tool, command, token) => AgentProvider.AskAsync(tool, command, question, token));
+
+    /// <summary>Runs one request to the chosen agent and shows its answer as a card. The label says what was asked.</summary>
+    private void StartAgent(string label, Func<AgentTool, AgentCommand, CancellationToken, Task<string>> request)
     {
         HidePanels();
         if (ChosenAgent is not { } tool)
@@ -70,14 +77,14 @@ internal sealed partial class Host
             return;
         }
 
-        _ = AskAgentAsync(tool, question);
+        _ = AskAgentAsync(tool, label, request);
     }
 
-    private async Task AskAgentAsync(AgentTool tool, string question)
+    private async Task AskAgentAsync(AgentTool tool, string label, Func<AgentTool, AgentCommand, CancellationToken, Task<string>> request)
     {
-        var token = _agentCard.ShowAsking(tool.Title, question);
+        var token = _agentCard.ShowAsking(tool.Title, label);
         var started = Stopwatch.StartNew();
-        void AskAgain() => AskAgent(question);
+        void AskAgain() => StartAgent(label, request);
         try
         {
             var command = await Task.Run(() => AgentLocator.Find(Database, tool), token);
@@ -87,7 +94,7 @@ internal sealed partial class Host
                 return;
             }
 
-            var answer = await Task.Run(() => AgentProvider.AskAsync(tool, command, question, token), token);
+            var answer = await Task.Run(() => request(tool, command, token), token);
             if (!token.IsCancellationRequested)
             {
                 _agentCard.ShowCard(AgentCard.Parse(answer), tool.Title, started.Elapsed, AskAgain);

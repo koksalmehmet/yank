@@ -48,6 +48,7 @@ internal static class Native
     public const int VkSpace = 0x20;
     public const int VkReturn = 0x0D;
     public const int VkV = 0x56;
+    public const int VkC = 0x43;
     public const int VkLeftWin = 0x5B;
     public const int VkRightWin = 0x5C;
     private const int KeyDownBit = 0x8000;
@@ -287,9 +288,11 @@ internal static class Native
         }
     }
 
-    public static string ForegroundExecutable()
+    public static string ForegroundExecutable() => ExecutableOf(GetForegroundWindow());
+
+    /// <summary>The path of the program that owns a window, or empty when it cannot be named.</summary>
+    public static string ExecutableOf(nint hwnd)
     {
-        var hwnd = GetForegroundWindow();
         if (hwnd == 0)
         {
             return "";
@@ -351,7 +354,12 @@ internal static class Native
         return new WorkArea(info.rcWork.Left, info.rcWork.Top, info.rcWork.Right, info.rcWork.Bottom, dpi);
     }
 
-    public static bool PasteKeystroke(nint target)
+    public static bool PasteKeystroke(nint target) => ControlKeystroke(target, VkV);
+
+    /// <summary>Copies what is selected in the window, by pressing Ctrl+C there.</summary>
+    public static bool CopyKeystroke(nint target) => ControlKeystroke(target, VkC);
+
+    private static bool ControlKeystroke(nint target, int key)
     {
         if (target == 0 || !IsWindow(target))
         {
@@ -372,14 +380,14 @@ internal static class Native
             var inputs = new[]
             {
                 Key(VkControl, false),
-                Key(VkV, false),
-                Key(VkV, true),
+                Key(key, false),
+                Key(key, true),
                 Key(VkControl, true),
             };
             var sent = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
             if (sent != inputs.Length)
             {
-                throw new InvalidOperationException("The paste keystroke did not land (" + Marshal.GetLastWin32Error() + ").");
+                throw new InvalidOperationException("The keystroke did not land (" + Marshal.GetLastWin32Error() + ").");
             }
 
             return true;

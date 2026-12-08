@@ -45,6 +45,16 @@ public static class EmailSwitch
     }
 }
 
+/// <summary>The "Save from the browser" switch: one webhook token, which the browser extension is given together with the inbox public key.</summary>
+public static class BrowserSwitch
+{
+    public const string TokenName = "Save from the browser";
+
+    public static bool IsOn(IEnumerable<InboxTokenInfo> tokens) => tokens.Any(Owns);
+
+    public static bool Owns(InboxTokenInfo token) => token.Kind == EmailSwitch.WebhookKind && token.Name == TokenName;
+}
+
 public sealed partial class SyncClient
 {
     public async Task<IReadOnlyList<InboxTokenInfo>> ListInboxTokens(CancellationToken cancellationToken)

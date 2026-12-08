@@ -19,6 +19,7 @@ internal enum WindowRole
     Picker,
     Capture,
     Card,
+    Note,
 }
 
 internal static class Chrome
@@ -28,7 +29,7 @@ internal static class Chrome
     public static void Prepare(Window window, WindowRole role)
     {
         var hwnd = Handle(window);
-        var switcher = role is WindowRole.Settings;
+        var switcher = role is WindowRole.Settings or WindowRole.Note;
         var presenter = OverlappedPresenter.Create();
         presenter.SetBorderAndTitleBar(switcher, switcher);
         presenter.IsResizable = switcher;
@@ -36,7 +37,7 @@ internal static class Chrome
         presenter.IsMinimizable = switcher;
         presenter.IsAlwaysOnTop = role is WindowRole.Panel or WindowRole.Menu or WindowRole.Hud or WindowRole.Toast or WindowRole.Picker or WindowRole.Capture or WindowRole.Card;
         window.AppWindow.SetPresenter(presenter);
-        if (switcher)
+        if (role == WindowRole.Settings)
         {
             window.ExtendsContentIntoTitleBar = true;
         }
