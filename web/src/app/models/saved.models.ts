@@ -45,6 +45,13 @@ export interface SavedTodo {
   readonly due: number | null;
 }
 
+/** The words beside a to-do: who owns it and the weekday it is due, such as "You · Fri". */
+export function todoDetail(todo: SavedTodo): string | null {
+  const due = todo.due === null ? null : new Date(todo.due).toLocaleDateString(undefined, { weekday: 'short' });
+  const parts = [todo.owner, due].filter((part): part is string => part !== null);
+  return parts.length === 0 ? null : parts.join(' · ');
+}
+
 export interface SavedSpeaker {
   readonly id: string;
   readonly name: string;
@@ -316,28 +323,12 @@ export function newSavedWire(spec: NewSavedItem, now: number): SavedWire {
   return withFields(wire, fields, now);
 }
 
-function emptyValueLike(value: unknown): unknown {
-  if (typeof value === 'string') {
-    return '';
-  }
-  if (typeof value === 'boolean') {
-    return false;
-  }
-  if (typeof value === 'number') {
-    return 0;
-  }
-  if (Array.isArray(value)) {
-    return [];
-  }
-  return null;
-}
-
-/** A deleted item: every field keeps its clock with an empty value, and `deleted` becomes true. */
+/** A deleted item: every field keeps its clock, the name becomes empty and every other value null, and `deleted` becomes true. */
 export function deletedSavedWire(wire: SavedWire, now: number): SavedWire {
   const next: SavedWire = {};
   for (const [key, value] of Object.entries(wire)) {
     if (isObject(value) && 'value' in value && 'changedAt' in value) {
-      next[key] = { ...value, value: emptyValueLike(value['value']) };
+      next[key] = { ...value, value: key === 'name' ? '' : null };
     } else {
       next[key] = value;
     }

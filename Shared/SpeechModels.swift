@@ -3,6 +3,7 @@
 
 import CryptoKit
 import Foundation
+import NaturalLanguage
 import TranscribeCpp
 
 /// A speech model file kept on this device. The id is what the `speechModel` setting names.
@@ -58,6 +59,17 @@ enum SpeechLanguages: Decodable, Equatable, Sendable {
     }
 }
 
+/// Whether dictated words are English, which is when the English filler words and spoken punctuation apply.
+enum SpokenLanguage {
+    /// English when the engine was told so; with no language given, when the text itself reads as English.
+    static func isEnglish(hint: String?, text: String) -> Bool {
+        if let hint { return hint == "en" || hint.hasPrefix("en-") }
+        let recogniser = NLLanguageRecognizer()
+        recogniser.processString(text)
+        return recogniser.dominantLanguage == .english
+    }
+}
+
 /// One model in `docs/speech-models.json`, with the exact file to download and what it must hash to.
 struct SpeechCatalogueEntry: Identifiable, Decodable, Equatable, Sendable {
     let id: String
@@ -78,6 +90,19 @@ struct SpeechCatalogueEntry: Identifiable, Decodable, Equatable, Sendable {
     let role: String?
 
     var fileName: String { storedAs ?? file }
+
+    /// The language code to give the engine for this model. A model for one language always gets that language,
+    /// whatever the setting says. A model for several gets the chosen one when it lists it. `nil` lets the model
+    /// decide.
+    func languageHint(chosen: String?) -> String? {
+        switch languages {
+        case .multilingual:
+            return chosen
+        case .only(let codes):
+            if codes.count == 1 { return codes.first }
+            return chosen.flatMap { codes.contains($0) ? $0 : nil }
+        }
+    }
     var separatesSpeakers: Bool { role == "diarize" }
 
     /// transcribe.cpp opens GGUF files only, so anything else in the list is not offered.
@@ -203,17 +228,19 @@ struct SpeechModelStore: Sendable {
                   progress: @escaping @Sendable (Int64) -> Void) async throws(SpeechModelError) -> SpeechModel {
         guard let source = entry.downloadURL else { throw .downloadFailed }
         try prepareDirectory()
-        guard hasRoom(for: entry.bytes) else { throw .notEnoughSpace }
+        let partial = directory.appendingPathComponent(entry.fileName + Self.partialSuffix)
+        // A download that stopped half way is picked up again from the bytes already kept.
+        guard hasRoom(for: entry.bytes - SpeechDownload.resumableBytes(of: partial, expected: entry.bytes)) else {
+            throw .notEnoughSpace
+        }
         #if os(macOS)
         try await installDetector()
         #endif
-        let partial = directory.appendingPathComponent(entry.fileName + Self.partialSuffix)
         let digest: String
         do {
             digest = try await SpeechDownload(destination: partial, expectedBytes: entry.bytes, onProgress: progress)
                 .run(source)
         } catch {
-            removeFile(at: partial)
             throw error as? SpeechModelError ?? .downloadFailed
         }
         guard digest == entry.sha256.lowercased() else {
@@ -350,9 +377,14 @@ struct SpeechModelStore: Sendable {
 }
 
 /// One download from start to finish: it writes to a partial file as the bytes arrive and hashes them on the
-/// way, so the checksum costs no second pass over a file of hundreds of megabytes.
+/// way, so the checksum costs no second pass over a file of hundreds of megabytes. A partial file left by an
+/// earlier try is continued with a range request, and started again when the server does not serve one.
 private final class SpeechDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private static let progressStep: Int64 = 1_048_576
+    private static let hashChunkBytes = 1_048_576
+    private static let statusOK = 200
+    private static let statusPartialContent = 206
+    private static let statusRangeNotSatisfiable = 416
 
     private let destination: URL
     private let expectedBytes: Int64
@@ -365,6 +397,10 @@ private final class SpeechDownload: NSObject, URLSessionDataDelegate, @unchecked
     private var received: Int64 = 0
     private var reported: Int64 = 0
     private var failure: SpeechModelError?
+    /// The bytes already in the partial file when this try started.
+    private var held: Int64 = 0
+    /// Set when the bytes that arrived cannot be trusted, so the partial file must not be continued.
+    private var spoiled = false
 
     init(destination: URL, expectedBytes: Int64, onProgress: @escaping @Sendable (Int64) -> Void) {
         self.destination = destination
@@ -372,9 +408,23 @@ private final class SpeechDownload: NSObject, URLSessionDataDelegate, @unchecked
         self.onProgress = onProgress
     }
 
+    /// How many bytes of a partial file can be kept: all of them when it is shorter than the whole file, none otherwise.
+    static func resumableBytes(of partial: URL, expected: Int64) -> Int64 {
+        let size = (try? FileManager.default.attributesOfItem(atPath: partial.path))?[.size] as? Int64 ?? 0
+        return size < expected ? size : 0
+    }
+
     /// The lowercase hex SHA-256 of what was downloaded.
     func run(_ url: URL) async throws -> String {
-        try await withTaskCancellationHandler {
+        held = Self.resumableBytes(of: destination, expected: expectedBytes)
+        if held > 0, !hashHeldBytes() { held = 0 }
+        if held > 0 {
+            received = held
+            reported = held
+            onProgress(held)
+        }
+        let request = makeRequest(for: url)
+        return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, any Error>) in
                 let queue = OperationQueue()
                 queue.maxConcurrentOperationCount = 1
@@ -383,11 +433,37 @@ private final class SpeechDownload: NSObject, URLSessionDataDelegate, @unchecked
                 self.continuation = continuation
                 self.session = session
                 lock.unlock()
-                session.dataTask(with: url).resume()
+                session.dataTask(with: request).resume()
                 if Task.isCancelled { cancel() }
             }
         } onCancel: {
             cancel()
+        }
+    }
+
+    /// The request for the whole file, or for what follows the bytes already kept.
+    private func makeRequest(for url: URL) -> URLRequest {
+        var request = URLRequest(url: url)
+        if held > 0 { request.setValue("bytes=\(held)-", forHTTPHeaderField: "Range") }
+        return request
+    }
+
+    /// Feeds the bytes already on disk to the hash, so the checksum still covers the whole file. False when they
+    /// cannot be read, in which case the file is started again.
+    private func hashHeldBytes() -> Bool {
+        do {
+            let handle = try FileHandle(forReadingFrom: destination)
+            defer {
+                do { try handle.close() } catch { speechLog.error("Could not close a speech model download.") }
+            }
+            while let chunk = try handle.read(upToCount: Self.hashChunkBytes), !chunk.isEmpty {
+                hasher.update(data: chunk)
+            }
+            return true
+        } catch {
+            speechLog.error("Could not read a speech model download to continue it.")
+            hasher = SHA256()
+            return false
         }
     }
 
@@ -400,19 +476,33 @@ private final class SpeechDownload: NSObject, URLSessionDataDelegate, @unchecked
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+        let http = response as? HTTPURLResponse
+        let continues = held > 0 && http?.statusCode == Self.statusPartialContent
+            && http?.value(forHTTPHeaderField: "Content-Range")?.hasPrefix("bytes \(held)-") == true
+        guard continues || http?.statusCode == Self.statusOK else {
+            // The server has less than what was kept, so the kept bytes belong to another file.
+            spoiled = http?.statusCode == Self.statusRangeNotSatisfiable
             failure = .downloadFailed
             completionHandler(.cancel)
             return
         }
         do {
-            if FileManager.default.fileExists(atPath: destination.path) {
-                try FileManager.default.removeItem(at: destination)
+            if continues {
+                handle = try FileHandle(forWritingTo: destination)
+                try handle?.seekToEnd()
+            } else {
+                // The server sent the whole file, so what was kept is not needed.
+                hasher = SHA256()
+                received = 0
+                reported = 0
+                if FileManager.default.fileExists(atPath: destination.path) {
+                    try FileManager.default.removeItem(at: destination)
+                }
+                guard FileManager.default.createFile(atPath: destination.path, contents: nil) else {
+                    throw SpeechModelError.copyFailed
+                }
+                handle = try FileHandle(forWritingTo: destination)
             }
-            guard FileManager.default.createFile(atPath: destination.path, contents: nil) else {
-                throw SpeechModelError.copyFailed
-            }
-            handle = try FileHandle(forWritingTo: destination)
             completionHandler(.allow)
         } catch {
             speechLog.error("Could not start writing a speech model download.")
@@ -425,6 +515,7 @@ private final class SpeechDownload: NSObject, URLSessionDataDelegate, @unchecked
         guard received + Int64(data.count) <= expectedBytes else {
             speechLog.error("A speech model download ran past its expected size.")
             failure = .downloadFailed
+            spoiled = true
             dataTask.cancel()
             return
         }
@@ -452,6 +543,13 @@ private final class SpeechDownload: NSObject, URLSessionDataDelegate, @unchecked
             failure = failure ?? .copyFailed
         }
         handle = nil
+        if spoiled {
+            do {
+                try FileManager.default.removeItem(at: destination)
+            } catch {
+                speechLog.error("Could not remove a speech model download that ran too long.")
+            }
+        }
         lock.lock()
         let continuation = continuation
         self.continuation = nil

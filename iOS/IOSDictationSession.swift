@@ -189,11 +189,14 @@ final class IOSDictationSession {
         let now = Date().timeIntervalSince1970
         do throws(SpeechError) {
             guard let chosen else { throw SpeechError.noModel }
+            let language = IOSSpeechSettings.languageHint(fields.speechLanguage, forModel: chosen.id)
             let spoken = try await engine.transcribe(
-                heard, model: chosen.id, language: IOSSpeechSettings.languageHint(fields.speechLanguage),
-                vocabulary: fields.vocabulary ?? []
+                heard, model: chosen.id, language: language, vocabulary: fields.vocabulary ?? []
             )
-            let text = IOSDictationCleanup.clean(spoken.text, replacements: fields.replacements ?? [])
+            let text = IOSDictationCleanup.clean(
+                spoken.text, replacements: fields.replacements ?? [],
+                english: SpokenLanguage.isEnglish(hint: language, text: spoken.text)
+            )
             guard !text.isEmpty else { throw SpeechError.tooShort }
             result = await deliver(text, job: job, at: now)
         } catch {

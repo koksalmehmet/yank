@@ -3,7 +3,7 @@
 
 import SwiftUI
 
-/// Turns the daily card on or off and picks its time. The choice syncs to the other devices.
+/// Turns the daily digest on or off and picks its time. The choice syncs to the other devices.
 struct IOSDigestSettings: View {
     @Bindable var settings: IOSSettings
     var runtime: IOSAppRuntime?
@@ -15,7 +15,7 @@ struct IOSDigestSettings: View {
 
     var body: some View {
         Section {
-            Toggle("Daily card", isOn: Binding(get: { digest.enabled }, set: setEnabled))
+            Toggle("Daily digest", isOn: Binding(get: { digest.enabled }, set: setEnabled))
             if digest.enabled {
                 DatePicker("Time", selection: Binding(get: { date(for: digest.minutes) }, set: setTime),
                            displayedComponents: .hourAndMinute)

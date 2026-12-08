@@ -148,7 +148,8 @@ enum LauncherSetting: String, CaseIterable {
 
     var place: YankSettingsPlace {
         switch self {
-        case .login, .icon, .launcher, .appLock, .appLockTimeout:
+        case .login, .icon, .launcher, .appLock, .appLockTimeout, .dictateOnHold, .speechModel, .speechLanguage,
+             .speechSpeakers, .speechVocabulary, .speechSwaps, .appStyles, .phonesType:
             .general
         case .expire, .apps, .capture, .forgetPrivateClips, .clearHistory, .forgetApp, .forgetTimeRange, .paste,
              .caret, .privateClipLifetime, .autoClear, .cleanLinks:
@@ -157,8 +158,7 @@ enum LauncherSetting: String, CaseIterable {
             .devices
         case .ai, .aiHideSecrets, .aiAddress, .aiModel, .aiKey, .aiRemoveKeys, .translateTo, .askHistory, .mcpAgents,
              .integrations, .openFolder, .awakeLidClosed, .awakeTellPhone, .aiServiceKind, .aiAgent, .aiFindAgents,
-             .dictateOnHold, .speechModel, .speechLanguage, .speechSpeakers, .speechVocabulary, .speechSwaps, .appStyles,
-             .phonesType, .digestOn, .digestTime:
+             .digestOn, .digestTime:
             .commands
         }
     }

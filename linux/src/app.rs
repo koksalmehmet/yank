@@ -70,6 +70,8 @@ const PRUNE_MIN_DELAY_MS: u64 = 1_000;
 const CLIP_DELETE_RETRY_DELAY: Duration = Duration::from_secs(1);
 const PRUNE_MAX_DELAY_MS: u64 = 3_600_000;
 const KEEP_AWAKE_NOTIFICATION_ID: &str = "keep-awake";
+/// The desktop notification that says what a command did. A newer one replaces it.
+const RESULT_NOTIFICATION_ID: &str = "result";
 const MILLISECONDS_PER_MINUTE: f64 = 60_000.0;
 const SECONDS_PER_MINUTE: u64 = 60;
 /// A little under the day the protocol allows, so a phone with a slow clock still accepts the alert.
@@ -475,6 +477,7 @@ impl AppContext {
             CommandId::RestoreWindow => self.restore_front_window(),
             CommandId::KeepAwakeForAgents => self.toggle_keep_awake(),
             CommandId::KeepAwakeUntilCommandEnds => self.keep_awake_until_program_ends(),
+            CommandId::AwakeOneHour => self.keep_awake_for_one_hour(),
             CommandId::AwakeIndefinitely => self.toggle_awake_indefinitely(),
             CommandId::Ask => self.open_ask_dialog(),
             CommandId::HandOffToAgent => self.hand_off_to_agent(),
@@ -500,6 +503,11 @@ impl AppContext {
         } else {
             self.tell(CAPTURE_NOT_KEPT);
         }
+    }
+
+    /// Whether Keep awake for agents is watching.
+    pub fn is_keeping_agents_awake(&self) -> bool {
+        self.keep_awake.borrow().as_ref().is_some_and(|task| !task.is_finished())
     }
 
     /// Starts watching for agents, or stops when it is already on.
@@ -558,6 +566,7 @@ impl AppContext {
             keep_awake::Event::LidHeld(false) => self.tell("On battery, so the lid works as usual"),
             keep_awake::Event::LidFailed => self.tell("Could not keep working with the lid closed"),
             keep_awake::Event::ProgramEnded { name } => self.tell(&format!("{name} ended. This computer can sleep again")),
+            keep_awake::Event::TimeUp => self.tell("The hour is up. This computer can sleep again"),
         }
     }
 
@@ -2163,7 +2172,7 @@ impl AppContext {
         }
         let note = gio::Notification::new("Yank");
         note.set_body(Some(message));
-        self.app.send_notification(Some("result"), &note);
+        self.app.send_notification(Some(RESULT_NOTIFICATION_ID), &note);
     }
 
     fn toast_active_window(&self, msg: &str) {

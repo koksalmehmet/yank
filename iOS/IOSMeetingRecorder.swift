@@ -255,7 +255,7 @@ final class IOSMeetingRecorder {
         startedAt = record.startedAt
         phase = .recording
         let engine = engine
-        let language = IOSSpeechSettings.languageHint(fields.speechLanguage)
+        let language = IOSSpeechSettings.languageHint(fields.speechLanguage, forModel: transcriber)
         let vocabulary = fields.vocabulary ?? []
         consumer = Task { [weak self] in
             var segments: [SpokenSegment] = []
@@ -439,8 +439,10 @@ final class IOSMeetingRecorder {
             written.append(.init(speaker: "S\(segment.speaker ?? 1)", start: segment.startMs, end: segment.endMs,
                                  text: segment.text))
         }
+        // Without a speaker model every segment is written as S1, and the record names that one speaker.
         let speakerIDs = hasSpeakers
-            ? Set(written.map(\.speaker)).sorted { (Int($0.dropFirst()) ?? 0) < (Int($1.dropFirst()) ?? 0) } : []
+            ? Set(written.map(\.speaker)).sorted { (Int($0.dropFirst()) ?? 0) < (Int($1.dropFirst()) ?? 0) }
+            : (written.isEmpty ? [] : ["S1"])
         let plain = written.map { piece in
             hasSpeakers ? "\(Self.speakerName(piece.speaker)): \(piece.text)" : piece.text
         }.joined(separator: "\n")

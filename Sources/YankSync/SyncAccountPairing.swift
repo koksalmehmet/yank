@@ -122,8 +122,7 @@ extension SyncAccountCoordinator {
         do {
             var pairing = try outgoing()
             guard pairing.approval == nil else { throw SyncAccountError.pairingAlreadyUsed }
-            let access = try await activeAccess()
-            try await requireWritable(access)
+            let access = try await currentAccessForApproval()
             guard try await !access.client.listDevices(access.keys).gated else { throw SyncAccountError.newDeviceNeedsUpdate }
             let messages = try await access.client.fetchPairing(.request, id: pairing.offer.pairingID)
             try checkPairingDeadline(pairing.offer.expires)
@@ -190,6 +189,22 @@ extension SyncAccountCoordinator {
         } catch { throw .wrap(error) }
     }
 
+    /// The access to approve a device with: any newer key is collected first, and this device's own entry must carry
+    /// the mac of the newest key. A device with an old chain would send the new device a chain the account no longer
+    /// accepts.
+    private func currentAccessForApproval() async throws -> SyncAccountAccess {
+        var access = try await activeAccess()
+        try await requireWritable(access)
+        guard try await serverRotatesKeys(access.client) else { return access }
+        if let refreshed = try await maintainKeys(access) { access = refreshed }
+        let registered = try await registerWrapKey(access)
+        guard try await ownMacMatches(access.keys, list: registered.list, pair: registered.pair,
+                                      client: access.client) else {
+            throw SyncAccountError.syncCatchingUp
+        }
+        return access
+    }
+
     /// Pairing 2: the person saw the same digits on both devices. Admits the device and sends it the account.
     public func confirmPairingCheck() async throws(SyncAccountError) -> SyncExistingPairingProgress {
         try begin()
@@ -197,8 +212,7 @@ extension SyncAccountCoordinator {
         do {
             var pairing = try outgoing()
             guard pairing.approval == nil, let chosen = pairing.chosen else { throw SyncAccountError.pairingNotStarted }
-            let access = try await activeAccess()
-            try await requireWritable(access)
+            let access = try await currentAccessForApproval()
             let response = try sync.makePairingResponse(seed: access.seed, approval: chosen.approval, now: clock())
             // The code is spent before the device is admitted, so a second confirmation cannot admit another device.
             guard try await access.state.claimPairingCode(pairing.offer.pairingID,

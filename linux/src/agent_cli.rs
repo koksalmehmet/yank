@@ -198,6 +198,8 @@ async fn run(
                 "--tools",
                 "",
                 "--strict-mcp-config",
+                "--disallowedTools",
+                "mcp__*",
                 "--disable-slash-commands",
                 "--no-session-persistence",
                 "--output-format",

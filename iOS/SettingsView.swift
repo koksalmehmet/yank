@@ -20,42 +20,25 @@ struct SettingsView: View {
     }
 
     @State private var showSync = false
-    @State private var showClearConfirm = false
-    @State private var retentionConfirmation = RetentionConfirmation()
-    @State private var showLockUnavailable = false
     @State private var deviceScreen: DeviceScreen?
     @State private var screenAwaitingServerMove: DeviceScreen?
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private var usesServerSync: Bool { settings.syncRoute == .yourServer }
 
     private var server: ServerSyncController? { syncRuntime?.serverSync }
-
-    private var serverAccountIsActive: Bool {
-        guard let server else { return false }
-        if case .active = server.accountStatus { return true }
-        return false
-    }
-
-    private var keyboardIsOn: Bool {
-        AppGroupContainer.keyboardSeen || settings.confirmedCaptureMethods.contains(.keyboard)
-    }
 
     var body: some View {
         NavigationStack {
             Form {
-                generalSection
-                historySection
-                Section {
-                    NavigationLink("Speech") { IOSSpeechSettingsPage(settings: settings) }
+                NavigationLink("General") { IOSGeneralSettingsPage(settings: settings) }
+                NavigationLink("History") { IOSHistorySettingsPage(store: store, settings: settings) }
+                NavigationLink("Devices") {
+                    IOSDevicesSettingsPage(
+                        store: store, settings: settings, runtime: syncRuntime,
+                        addDevice: addDevice, useRecoveryKey: { open(.recoveryKey) }
+                    )
                 }
-                IOSDigestSettings(settings: settings, runtime: syncRuntime)
-                devicesSection
-                Section {
-                    NavigationLink("About Yank") { AboutPage(settings: settings) }
-                }
+                NavigationLink("Commands") { IOSCommandsSettingsPage(settings: settings, runtime: syncRuntime) }
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
@@ -70,7 +53,6 @@ struct SettingsView: View {
                     Button("Done") { dismiss() }
                 }
             }
-            .animation(IOSMotion.state(reduceMotion), value: settings.appLockEnabled)
         }
         .overlay {
             if IOSAppLock.shared.isLocked {
@@ -84,11 +66,6 @@ struct SettingsView: View {
             }
         }
         .interactiveDismissDisabled(syncRuntime?.serverSync?.recoveryKey != nil)
-        .alert("Lock Yank", isPresented: $showLockUnavailable) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text("Set a passcode in Settings to unlock Yank.")
-        }
         .confirmationDialog(
             "Move sync to your server?",
             isPresented: Binding(
@@ -134,28 +111,92 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - General
+    /// A phone already on a server account shows its own code for the new device; any other phone scans one.
+    private func addDevice() {
+        guard syncRuntime?.hasActiveServerAccount == true, let server else {
+            open(.addDevice)
+            return
+        }
+        showSync = true
+        Task { await server.startAddingDevice() }
+    }
 
-    private var generalSection: some View {
-        Section {
-            Button {
-                AppSettingsLink.openAppSettings()
-            } label: {
-                LabeledContent("Yank keyboard") {
-                    HStack(spacing: Space.sm) {
-                        Text(keyboardIsOn ? "On" : "Off")
-                        Image(systemName: "chevron.right")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(.tertiary)
+    private func open(_ screen: DeviceScreen) {
+        if settings.syncRoute == .icloud {
+            screenAwaitingServerMove = screen
+        } else {
+            deviceScreen = screen
+        }
+    }
+
+    private func finishDevices(_ message: String) {
+        deviceScreen = nil
+        dismiss()
+        onDevicesChanged(message)
+    }
+}
+
+private extension IOSAppRuntime {
+    var hasActiveServerAccount: Bool {
+        guard let serverSync else { return false }
+        if case .active = serverSync.accountStatus { return true }
+        return false
+    }
+}
+
+private extension View {
+    /// The page title of a Settings page.
+    func settingsPageTitle(_ title: String) -> some View {
+        navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: - General
+
+private struct IOSGeneralSettingsPage: View {
+    @Bindable var settings: IOSSettings
+    @State private var showLockUnavailable = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var keyboardIsOn: Bool {
+        AppGroupContainer.keyboardSeen || settings.confirmedCaptureMethods.contains(.keyboard)
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                Button {
+                    AppSettingsLink.openAppSettings()
+                } label: {
+                    LabeledContent("Yank keyboard") {
+                        HStack(spacing: Space.sm) {
+                            Text(keyboardIsOn ? "On" : "Off")
+                            Image(systemName: "chevron.right")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
                     }
                 }
-            }
-            .foregroundStyle(.primary)
+                .foregroundStyle(.primary)
 
-            Toggle(lockTitle, isOn: lockBinding)
-                .disabled(settings.storageUnavailable)
-        } header: {
-            sectionTitle("General")
+                Toggle(lockTitle, isOn: lockBinding)
+                    .disabled(settings.storageUnavailable)
+            }
+
+            Section {
+                NavigationLink("Voice") { IOSSpeechSettingsPage(settings: settings) }
+            }
+
+            Section {
+                NavigationLink("About Yank") { AboutPage(settings: settings) }
+            }
+        }
+        .settingsPageTitle("General")
+        .animation(IOSMotion.state(reduceMotion), value: settings.appLockEnabled)
+        .alert("Lock Yank", isPresented: $showLockUnavailable) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Set a passcode in Settings to unlock Yank.")
         }
     }
 
@@ -193,78 +234,89 @@ struct SettingsView: View {
             }
         )
     }
+}
 
-    // MARK: - History
+// MARK: - History
 
-    private var historySection: some View {
-        Section {
-            Picker("Keep clips for", selection: Binding(
-                get: { settings.keepFor },
-                set: { selectKeepFor($0) }
-            )) {
-                ForEach(KeepFor.allCases, id: \.self) { choice in
-                    Text(choice.label).tag(choice)
-                }
-            }
-            .pickerStyle(.navigationLink)
-            .confirmationDialog(
-                SyncCopy.retentionReductionTitle(minutes: retentionConfirmation.pending?.minutes ?? 0),
-                isPresented: Binding(
-                    get: { retentionConfirmation.isConfirming },
-                    set: { if !$0 { retentionConfirmation.cancel() } }
-                ),
-                titleVisibility: .visible
-            ) {
-                Button("Delete clips", role: .destructive) {
-                    if let minutes = retentionConfirmation.confirm() {
-                        settings.setKeepFor(KeepFor.migrated(fromMinutes: minutes))
+private struct IOSHistorySettingsPage: View {
+    var store: ClipStore
+    @Bindable var settings: IOSSettings
+    @State private var showClearConfirm = false
+    @State private var retentionConfirmation = RetentionConfirmation()
+
+    private var usesServerSync: Bool { settings.syncRoute == .yourServer }
+
+    var body: some View {
+        Form {
+            Section {
+                Picker("Keep clips for", selection: Binding(
+                    get: { settings.keepFor },
+                    set: { selectKeepFor($0) }
+                )) {
+                    ForEach(KeepFor.allCases, id: \.self) { choice in
+                        Text(choice.label).tag(choice)
                     }
                 }
-                Button("Cancel", role: .cancel) { retentionConfirmation.cancel() }
-            } message: {
-                if let pending = retentionConfirmation.pending {
-                    Text(SyncCopy.retentionReduction(
-                        minutes: pending.minutes,
-                        deleting: pending.deleting,
-                        syncEnabled: settings.syncEnabled,
-                        serverSync: usesServerSync
-                    ))
-                }
-            }
-
-            // iOS never keeps clips that apps mark as passwords or one-time codes, so this is a fact, not a switch.
-            LabeledContent("Forget passwords and one-time codes", value: "On")
-
-            Toggle("Pause", isOn: Binding(
-                get: { settings.foregroundCaptureMode == .explicitOnly },
-                set: { paused in
-                    settings.setForegroundCaptureMode(paused ? .explicitOnly : .automatic)
-                }
-            ))
-            .disabled(settings.storageUnavailable)
-
-            Button("Clear history…", role: .destructive) { showClearConfirm = true }
+                .pickerStyle(.navigationLink)
                 .confirmationDialog(
-                    SyncCopy.clearHistoryTitle(syncEnabled: settings.syncEnabled, serverSync: usesServerSync),
-                    isPresented: $showClearConfirm,
+                    SyncCopy.retentionReductionTitle(minutes: retentionConfirmation.pending?.minutes ?? 0),
+                    isPresented: Binding(
+                        get: { retentionConfirmation.isConfirming },
+                        set: { if !$0 { retentionConfirmation.cancel() } }
+                    ),
                     titleVisibility: .visible
                 ) {
-                    Button("Clear history", role: .destructive) {
-                        IOSMotion.warningFeedback(enabled: settings.hapticsEnabled)
-                        store.clear()
+                    Button("Delete clips", role: .destructive) {
+                        if let minutes = retentionConfirmation.confirm() {
+                            settings.setKeepFor(KeepFor.migrated(fromMinutes: minutes))
+                        }
                     }
-                    Button("Cancel", role: .cancel) {}
+                    Button("Cancel", role: .cancel) { retentionConfirmation.cancel() }
                 } message: {
-                    Text([
-                        usesServerSync
-                            ? "This permanently deletes every clip on \(IOSDeviceWords.onThisDevice). Clips \(IOSDeviceWords.onThisDevice) knows about will also be deleted from other devices as they sync. Saved items stay."
-                            : SyncCopy.clearHistoryMessage(syncEnabled: settings.syncEnabled),
-                        HeldClipsNotice.clearWarning(count: store.heldClipCount)
-                    ].compactMap { $0 }.joined(separator: " "))
+                    if let pending = retentionConfirmation.pending {
+                        Text(SyncCopy.retentionReduction(
+                            minutes: pending.minutes,
+                            deleting: pending.deleting,
+                            syncEnabled: settings.syncEnabled,
+                            serverSync: usesServerSync
+                        ))
+                    }
                 }
-        } header: {
-            sectionTitle("History")
+
+                // iOS never keeps clips that apps mark as passwords or one-time codes, so the switch is on and fixed.
+                Toggle("Forget passwords and codes", isOn: .constant(true))
+                    .disabled(true)
+
+                Toggle("Pause", isOn: Binding(
+                    get: { settings.foregroundCaptureMode == .explicitOnly },
+                    set: { paused in
+                        settings.setForegroundCaptureMode(paused ? .explicitOnly : .automatic)
+                    }
+                ))
+                .disabled(settings.storageUnavailable)
+
+                Button("Clear history…", role: .destructive) { showClearConfirm = true }
+                    .confirmationDialog(
+                        SyncCopy.clearHistoryTitle(syncEnabled: settings.syncEnabled, serverSync: usesServerSync),
+                        isPresented: $showClearConfirm,
+                        titleVisibility: .visible
+                    ) {
+                        Button("Clear history", role: .destructive) {
+                            IOSMotion.warningFeedback(enabled: settings.hapticsEnabled)
+                            store.clear()
+                        }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text([
+                            usesServerSync
+                                ? "This permanently deletes every clip on \(IOSDeviceWords.onThisDevice). Clips \(IOSDeviceWords.onThisDevice) knows about will also be deleted from other devices as they sync. Saved items stay."
+                                : SyncCopy.clearHistoryMessage(syncEnabled: settings.syncEnabled),
+                            HeldClipsNotice.clearWarning(count: store.heldClipCount)
+                        ].compactMap { $0 }.joined(separator: " "))
+                    }
+            }
         }
+        .settingsPageTitle("History")
         .onChange(of: settings.keepFor) { _, _ in
             retentionConfirmation.cancel()
             store.enforceRetentionAndLimit()
@@ -280,41 +332,48 @@ struct SettingsView: View {
         ) else { return }
         settings.setKeepFor(KeepFor.migrated(fromMinutes: applied))
     }
+}
 
-    // MARK: - Devices
+// MARK: - Devices
 
-    private var devicesSection: some View {
-        Section {
-            NavigationLink {
-                IOSSyncSettingsPage(store: store, settings: settings, runtime: syncRuntime, addDevice: addDevice)
-            } label: {
-                LabeledContent("Your devices", value: deviceCountText)
-            }
-
-            Button {
-                addDevice()
-            } label: {
-                chevronRow("Add device")
-            }
-            .foregroundStyle(.primary)
-            .disabled(syncRuntime == nil)
-
-            if syncRuntime != nil && !serverAccountIsActive {
-                Button {
-                    open(.recoveryKey)
-                } label: {
-                    chevronRow("Use recovery key")
-                }
-                .foregroundStyle(.primary)
-            }
-        } header: {
-            sectionTitle("Devices")
-        }
-    }
+private struct IOSDevicesSettingsPage: View {
+    var store: ClipStore
+    let settings: IOSSettings
+    let runtime: IOSAppRuntime?
+    let addDevice: () -> Void
+    let useRecoveryKey: () -> Void
 
     private var deviceCountText: String {
-        guard serverAccountIsActive, let server, !server.devices.isEmpty else { return "" }
+        guard let server = runtime?.serverSync, runtime?.hasActiveServerAccount == true, !server.devices.isEmpty else {
+            return ""
+        }
         return String(server.devices.count)
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                NavigationLink {
+                    IOSSyncSettingsPage(store: store, settings: settings, runtime: runtime, addDevice: addDevice)
+                } label: {
+                    LabeledContent("Your devices", value: deviceCountText)
+                }
+
+                Button(action: addDevice) {
+                    chevronRow("Add device")
+                }
+                .foregroundStyle(.primary)
+                .disabled(runtime == nil)
+
+                if runtime != nil && runtime?.hasActiveServerAccount != true {
+                    Button(action: useRecoveryKey) {
+                        chevronRow("Use recovery key")
+                    }
+                    .foregroundStyle(.primary)
+                }
+            }
+        }
+        .settingsPageTitle("Devices")
     }
 
     private func chevronRow(_ title: String) -> some View {
@@ -327,35 +386,19 @@ struct SettingsView: View {
         }
         .contentShape(Rectangle())
     }
+}
 
-    /// A phone already on a server account shows its own code for the new device; any other phone scans one.
-    private func addDevice() {
-        guard serverAccountIsActive, let server else {
-            open(.addDevice)
-            return
+// MARK: - Commands
+
+private struct IOSCommandsSettingsPage: View {
+    @Bindable var settings: IOSSettings
+    let runtime: IOSAppRuntime?
+
+    var body: some View {
+        Form {
+            IOSDigestSettings(settings: settings, runtime: runtime)
         }
-        showSync = true
-        Task { await server.startAddingDevice() }
-    }
-
-    private func open(_ screen: DeviceScreen) {
-        if settings.syncRoute == .icloud {
-            screenAwaitingServerMove = screen
-        } else {
-            deviceScreen = screen
-        }
-    }
-
-    private func finishDevices(_ message: String) {
-        deviceScreen = nil
-        dismiss()
-        onDevicesChanged(message)
-    }
-
-    private func sectionTitle(_ title: String) -> some View {
-        Text(title)
-            .font(.yank(.footnote, weight: .semibold))
-            .textCase(nil)
+        .settingsPageTitle("Commands")
     }
 }
 

@@ -3,9 +3,11 @@
 
 use crate::commands::{COMMAND_CATALOGUE, CommandId};
 use crate::config::{AppSortOrder, Settings};
+use crate::digest::Digest;
 use crate::storage::{ClipItem, ClipKind, ItemUsage, SnippetItem, format_compact_age};
 use crate::sync::saved::{KIND_FILE, KIND_MEETING, KIND_NOTE, KIND_PAGE, SavedRecord};
 use gtk4::gio;
+use gtk4::glib;
 use gtk4::prelude::*;
 use std::collections::HashMap;
 use std::fs;
@@ -19,14 +21,21 @@ const KEYWORD_PREFIX: char = ';';
 const QUERY_BLANK: &str = "{query}";
 const KEYWORD_MATCH_SCORE: i32 = 1500;
 const CALCULATOR_SCORE: i32 = 1200;
+const MILLIS_PER_SECOND: i64 = 1000;
+const MILLIS_PER_MINUTE: i64 = 60 * MILLIS_PER_SECOND;
+const DAY_AND_MONTH: &str = "%-d %b";
+const CLOCK_TIME: &str = "%H:%M";
+const WEEKDAY: &str = "%a";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResultGroup {
+    Morning,
     Recent,
     Saved,
     Clips,
     Applications,
     Files,
+    KeepAwake,
     Commands,
     Calculator,
     WebSearch,
@@ -35,11 +44,13 @@ pub enum ResultGroup {
 impl ResultGroup {
     pub fn title(self) -> &'static str {
         match self {
+            Self::Morning => "This morning",
             Self::Recent => "Recent",
             Self::Saved => "Saved",
             Self::Clips => "Clips",
             Self::Applications => "Apps",
             Self::Files => "Files",
+            Self::KeepAwake => "Keep awake",
             Self::Commands => "Commands",
             Self::Calculator | Self::WebSearch => "",
         }
@@ -119,6 +130,20 @@ pub fn load_desktop_apps() -> Vec<DesktopAppEntry> {
     apps
 }
 
+/// What the panel asks the computer about while it builds the rows.
+pub struct PanelLive<'a> {
+    /// The daily digest, when the panel is to show it above the recent clips.
+    pub morning: Option<&'a Digest>,
+    /// Whether Keep awake for agents is on and how many agents run. Asked only when its row is among the results.
+    pub agent_watch: &'a dyn Fn() -> AgentWatch,
+}
+
+/// What the Keep awake row for agents says about the agents on this computer.
+pub struct AgentWatch {
+    pub on: bool,
+    pub sessions: usize,
+}
+
 pub fn query_panel(
     raw_query: &str,
     settings: &Settings,
@@ -128,16 +153,17 @@ pub fn query_panel(
     saved: &[SavedRecord],
     usage_rows: &[ItemUsage],
     local_device: &str,
+    live: &PanelLive,
 ) -> Vec<LauncherItem> {
     let query = raw_query.trim();
     if query.is_empty() {
-        return build_default_results(clips, snippets, saved, local_device);
+        return build_default_results(clips, snippets, saved, local_device, live.morning);
     }
     let usage_map: HashMap<&str, &ItemUsage> = usage_rows
         .iter()
         .map(|u| (u.item_key.as_str(), u))
         .collect();
-    build_search_results(query, settings, apps, clips, snippets, saved, &usage_map, local_device)
+    build_search_results(query, settings, apps, clips, snippets, saved, &usage_map, local_device, live)
 }
 
 fn build_default_results(
@@ -145,7 +171,12 @@ fn build_default_results(
     snippets: &[SnippetItem],
     saved_records: &[SavedRecord],
     local_device: &str,
+    morning: Option<&Digest>,
 ) -> Vec<LauncherItem> {
+    let mut top_rows = morning.map(|digest| morning_rows(digest, saved_records)).unwrap_or_default();
+    let brought_back: Vec<&str> = morning
+        .map(|digest| digest.resurfaced.iter().map(|item| item.id.as_str()).collect())
+        .unwrap_or_default();
     // File clips are clips, so they sit among the recent ones by the time they were made.
     let mut recent: Vec<(i64, LauncherItem)> = clips
         .iter()
@@ -159,9 +190,14 @@ fn build_default_results(
         )
         .collect();
     recent.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
-    let mut out: Vec<LauncherItem> = recent.into_iter().take(MAX_RECENT).map(|(_, item)| item).collect();
+    let mut out: Vec<LauncherItem> = Vec::new();
+    out.append(&mut top_rows);
+    out.extend(recent.into_iter().take(MAX_RECENT).map(|(_, item)| item));
 
-    let mut library: Vec<&SavedRecord> = saved_records.iter().filter(|record| is_saved_record(record)).collect();
+    let mut library: Vec<&SavedRecord> = saved_records
+        .iter()
+        .filter(|record| is_saved_record(record) && !brought_back.contains(&record.id.as_str()))
+        .collect();
     library.sort_by_key(|record| std::cmp::Reverse(record.newest_change_ms()));
     let mut saved: Vec<LauncherItem> = library
         .into_iter()
@@ -177,6 +213,76 @@ fn build_default_results(
     saved.truncate(MAX_SAVED);
     out.extend(saved);
     out
+}
+
+/// The rows of the daily digest: the agent runs that ended, the meetings with to-dos for the person, then what is
+/// brought back from Saved.
+fn morning_rows(digest: &Digest, saved: &[SavedRecord]) -> Vec<LauncherItem> {
+    let runs = digest.runs.iter().map(|run| LauncherItem {
+        item_key: format!("digest:run:{}", run.at_ms),
+        group: ResultGroup::Morning,
+        title: run.title.clone(),
+        secondary: clock_time(run.at_ms),
+        title_mono: false,
+        secondary_mono: false,
+        icon: RowIcon::Named(if run.finished { "emblem-ok-symbolic" } else { "dialog-warning-symbolic" }.to_string()),
+        action: LauncherAction::CopyText {
+            text: [run.title.as_str(), run.body.as_str()]
+                .iter()
+                .filter(|part| !part.is_empty())
+                .copied()
+                .collect::<Vec<_>>()
+                .join("\n"),
+            feedback: "Copied".to_string(),
+        },
+        score: 0,
+        primary_verb: "Open",
+        saved: false,
+    });
+    let meetings = digest.meetings.iter().map(|meeting| {
+        let noun = if meeting.open == 1 { "open to-do" } else { "open to-dos" };
+        LauncherItem {
+            item_key: format!("digest:meeting:{}", meeting.meeting_id),
+            group: ResultGroup::Morning,
+            title: format!(
+                "{} {noun} for you from {}",
+                meeting.open,
+                meeting.meeting.as_deref().unwrap_or("a meeting")
+            ),
+            secondary: weekday(meeting.at_ms),
+            title_mono: false,
+            secondary_mono: false,
+            icon: RowIcon::Named("system-users-symbolic".to_string()),
+            action: LauncherAction::OpenSaved { id: meeting.meeting_id.clone() },
+            score: 0,
+            primary_verb: "Open",
+            saved: false,
+        }
+    });
+    let brought_back = digest
+        .resurfaced
+        .iter()
+        .filter_map(|item| saved.iter().find(|record| record.id == item.id))
+        .map(|record| saved_to_item(record, ResultGroup::Morning, 0));
+    runs.chain(meetings).chain(brought_back).collect()
+}
+
+/// A moment as "03:12".
+fn clock_time(at_ms: i64) -> String {
+    format_local(at_ms, CLOCK_TIME)
+}
+
+/// A moment's day of the week, as "Thu".
+fn weekday(at_ms: i64) -> String {
+    format_local(at_ms, WEEKDAY)
+}
+
+fn format_local(at_ms: i64, format: &str) -> String {
+    glib::DateTime::from_unix_local(at_ms / MILLIS_PER_SECOND)
+        .ok()
+        .and_then(|time| time.format(format).ok())
+        .map(|text| text.to_string())
+        .unwrap_or_default()
 }
 
 /// Whether Saved shows the record: a note, a page, or a file the person saved.
@@ -197,6 +303,7 @@ fn build_search_results(
     saved_records: &[SavedRecord],
     usage: &HashMap<&str, &ItemUsage>,
     local_device: &str,
+    live: &PanelLive,
 ) -> Vec<LauncherItem> {
     let q_lower = query.to_ascii_lowercase();
     let mut candidates: Vec<LauncherItem> = Vec::new();
@@ -286,9 +393,11 @@ fn build_search_results(
 
     let mut matched_cmds: Vec<LauncherItem> = Vec::new();
     for spec in COMMAND_CATALOGUE.iter().filter(|spec| spec.id.is_available(settings)) {
-        let score = match_score(&q_lower, spec.title, spec.keywords);
+        let row_title = spec.id.keep_awake_row_title();
+        let score = match_score(&q_lower, spec.title, spec.keywords)
+            .max(row_title.map_or(0, |title| match_score(&q_lower, title, &[])));
         if score > 0 {
-            matched_cmds.push(command_to_item(spec, settings, score));
+            matched_cmds.push(command_to_item(spec, settings, score, live));
         }
     }
     matched_cmds.sort_by_key(|a| std::cmp::Reverse(a.score));
@@ -576,26 +685,21 @@ fn snippet_to_item(snippet: &SnippetItem, group: ResultGroup, score: i32) -> Lau
 }
 
 fn saved_to_item(record: &SavedRecord, group: ResultGroup, score: i32) -> LauncherItem {
-    let (icon, detail, primary_verb) = match record.kind.as_str() {
-        KIND_NOTE => (RowIcon::Named("document-edit-symbolic".to_string()), "note".to_string(), "Edit"),
+    let (icon, primary_verb) = match record.kind.as_str() {
+        KIND_NOTE => (RowIcon::Named("document-edit-symbolic".to_string()), "Edit"),
         KIND_PAGE => (
             RowIcon::Named("web-browser-symbolic".to_string()),
-            record.address().as_deref().map(address_host).unwrap_or_default(),
             if record.has_text() { "Read" } else { "Open" },
         ),
-        KIND_MEETING => (
-            RowIcon::Named("audio-input-microphone-symbolic".to_string()),
-            "meeting".to_string(),
-            "Open",
-        ),
+        KIND_MEETING => (RowIcon::Named("audio-input-microphone-symbolic".to_string()), "Open"),
         _ => (
             RowIcon::Gio(gio::content_type_get_symbolic_icon(
                 &record.mime_type().unwrap_or_default(),
             )),
-            record.size().map(format_size).unwrap_or_default(),
             "Open",
         ),
     };
+    let detail = saved_row_words(record);
     let secondary = match record.group() {
         Some(space) if !detail.is_empty() => format!("{detail} · {space}"),
         Some(space) => space,
@@ -616,10 +720,26 @@ fn saved_to_item(record: &SavedRecord, group: ResultGroup, score: i32) -> Launch
     }
 }
 
-/// The host of a web address, or the address itself when it has none.
-fn address_host(address: &str) -> String {
-    let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
-    rest.split(['/', '?', '#']).next().unwrap_or(rest).to_string()
+/// The words under a Saved row's name, the same as on the Mac: "note", "saved 7 Nov", "meeting · 38 min", a size.
+fn saved_row_words(record: &SavedRecord) -> String {
+    match record.kind.as_str() {
+        KIND_NOTE => "note".to_string(),
+        KIND_PAGE => format!("saved {}", day_and_month(record.created_at_ms)),
+        KIND_MEETING => match (record.started_at_ms(), record.ended_at_ms()) {
+            (Some(started), Some(ended)) => {
+                let minutes = ((ended - started) / MILLIS_PER_MINUTE).max(1);
+                format!("meeting · {minutes} min")
+            }
+            (Some(started), None) => format!("meeting · {}", day_and_month(started)),
+            (None, _) => "meeting".to_string(),
+        },
+        _ => record.size().map(format_size).unwrap_or_default(),
+    }
+}
+
+/// A day as "7 Nov".
+fn day_and_month(at_ms: i64) -> String {
+    format_local(at_ms, DAY_AND_MONTH)
 }
 
 /// A size as a person reads it: "812 KB", "2.4 MB".
@@ -637,16 +757,26 @@ fn format_size(bytes: u64) -> String {
     }
 }
 
-fn command_to_item(spec: &crate::commands::CommandSpec, settings: &Settings, score: i32) -> LauncherItem {
+fn command_to_item(spec: &crate::commands::CommandSpec, settings: &Settings, score: i32, live: &PanelLive) -> LauncherItem {
+    let row_title = spec.id.keep_awake_row_title();
     let (secondary, primary_verb) = match spec.id {
-        CommandId::TogglePauseCapture if settings.capture_paused => ("Paused", "Resume"),
-        _ => ("", "Run"),
+        CommandId::TogglePauseCapture if settings.capture_paused => ("Paused".to_string(), "Resume"),
+        CommandId::KeepAwakeForAgents => {
+            let watch = (live.agent_watch)();
+            let sessions = match watch.sessions {
+                0 => String::new(),
+                1 => "1 session".to_string(),
+                many => format!("{many} sessions"),
+            };
+            (sessions, if watch.on { "Stop" } else { "Start" })
+        }
+        _ => (String::new(), "Run"),
     };
     LauncherItem {
         item_key: format!("cmd:{:?}", spec.id),
-        group: ResultGroup::Commands,
-        title: spec.title.to_string(),
-        secondary: secondary.to_string(),
+        group: if row_title.is_some() { ResultGroup::KeepAwake } else { ResultGroup::Commands },
+        title: row_title.unwrap_or(spec.title).to_string(),
+        secondary,
         title_mono: false,
         secondary_mono: false,
         icon: RowIcon::Named(spec.icon_name.to_string()),

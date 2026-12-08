@@ -75,10 +75,6 @@ const KEY_WAIT_RETRY_MS = 5000;
 const SAVED_KEYWORD_PREFIX_PATTERN = /^;+/;
 const recordWriteRefusedStatuses: ReadonlySet<number> = new Set([400, 401, 403, 404, 413, 429]);
 
-export interface UnreadableInboxItem {
-  readonly id: string;
-}
-
 export interface PendingDeleteEntry {
   readonly clip: ClipEntry;
   readonly deletedAt: number;
@@ -92,6 +88,7 @@ export interface DeleteErrorNotice {
   readonly message: string;
 }
 
+/** `unreadable` means this client can never import the item, so it is removed from the server like an imported one. */
 type InboxImportOutcome = 'imported' | 'retry' | 'unreadable' | 'waiting';
 
 interface PendingInboxCommit {
@@ -165,7 +162,6 @@ export class ClipStoreService {
   private readonly committingDeleteIdsState = signal<ReadonlySet<string>>(new Set());
   private readonly lastRestoredClipIdState = signal<string | null>(null);
   private readonly deleteErrorState = signal<DeleteErrorNotice | null>(null);
-  private readonly unreadableInboxState = signal<readonly UnreadableInboxItem[]>([]);
   private readonly inboxWaitingOnAnotherDeviceState = signal(false);
 
   private bookmark = 0;
@@ -230,7 +226,6 @@ export class ClipStoreService {
   readonly pendingDeletes = computed<readonly PendingDeleteEntry[]>(() => [...this.pendingDeletesState().values()]);
   readonly lastRestoredClipId = this.lastRestoredClipIdState.asReadonly();
   readonly deleteError = this.deleteErrorState.asReadonly();
-  readonly unreadableInbox = this.unreadableInboxState.asReadonly();
   readonly inboxWaitingOnAnotherDevice = this.inboxWaitingOnAnotherDeviceState.asReadonly();
 
   readonly savedItems = computed<readonly SavedEntry[]>(() =>
@@ -309,7 +304,6 @@ export class ClipStoreService {
       sink.reset();
     }
     this.pendingInboxCommits.clear();
-    this.unreadableInboxState.set([]);
     this.inboxWaitingOnAnotherDeviceState.set(false);
     for (const img of this.imageCache().values()) {
       URL.revokeObjectURL(img.blobUrl);
@@ -1412,23 +1406,6 @@ export class ClipStoreService {
     });
   }
 
-  async discardUnreadableInboxItem(id: string): Promise<void> {
-    const headers = this.auth.authHeaders;
-    const owner = this.sessionKey();
-    if (!headers || !owner) {
-      throw new Error('Not signed in');
-    }
-    if (!this.unreadableInboxState().some((item) => item.id === id)) {
-      return;
-    }
-    await this.api.deleteInboxItem(headers, id);
-    if (this.sessionKey() !== owner) {
-      return;
-    }
-    this.forgetUnreadable(id);
-    this.pendingInboxCommits.delete(id);
-  }
-
   private async collectInbox(
     headers: AccountAuth,
     active: ActiveSession,
@@ -1465,18 +1442,15 @@ export class ClipStoreService {
             continue;
           }
           if (outcome === 'unreadable') {
-            this.noteUnreadable(item.id, gen, owner);
-            continue;
-          }
-          if (outcome !== 'imported') {
+            console.warn('Removing an inbox item this device can never import.', item.id);
+          } else if (outcome !== 'imported') {
             retryLater = true;
             continue;
           }
           try {
             await this.api.deleteInboxItem(headers, item.id);
-            this.forgetUnreadable(item.id);
           } catch (err) {
-            console.warn('Could not remove an imported inbox item.', item.id, err);
+            console.warn('Could not remove an inbox item.', item.id, err);
             retryLater = true;
           }
         }
@@ -1519,6 +1493,10 @@ export class ClipStoreService {
     const attribution = this.inboxAttribution(item, opened);
     const kind = attribution.kind;
     if (opened.save !== undefined) {
+      if (kind !== 'webhook') {
+        console.warn('Inbox item asks to be saved but did not come from a webhook.', item.id);
+        return 'unreadable';
+      }
       return this.importSaved(item, opened, opened.save);
     }
     const label = this.inboxSourceLabel(kind, attribution.source, opened.sender);
@@ -1604,6 +1582,10 @@ export class ClipStoreService {
       console.warn('Inbox item has nothing to save.', item.id);
       return 'unreadable';
     }
+    if (opened.attachments.length > (save === 'page' ? 1 : 0)) {
+      console.warn('Inbox item has more attachments than a saved item may carry.', item.id);
+      return 'unreadable';
+    }
     let pageText: string | null = null;
     const attachment = opened.attachments.find((entry) => entry.name === BROWSER_PAGE_TEXT_ATTACHMENT);
     if (attachment) {
@@ -1664,22 +1646,6 @@ export class ClipStoreService {
       return `From ${kind}`;
     }
     return 'From inbox';
-  }
-
-  private noteUnreadable(id: string, gen: number, owner: string): void {
-    if (!this.isCurrent(gen, owner)) {
-      return;
-    }
-    this.unreadableInboxState.update((items) => {
-      if (items.some((item) => item.id === id)) {
-        return items;
-      }
-      return [...items, { id }];
-    });
-  }
-
-  private forgetUnreadable(id: string): void {
-    this.unreadableInboxState.update((items) => (items.some((item) => item.id === id) ? items.filter((item) => item.id !== id) : items));
   }
 
   private async inboxAttachmentId(itemId: Uint8Array, index: number): Promise<string> {

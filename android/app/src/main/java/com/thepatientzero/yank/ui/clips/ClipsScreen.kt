@@ -91,6 +91,7 @@ import com.thepatientzero.yank.data.QuicklinkEntity
 import com.thepatientzero.yank.data.SavedContent
 import com.thepatientzero.yank.data.SavedItemEntity
 import com.thepatientzero.yank.data.SavedRecord
+import com.thepatientzero.yank.data.SavedRowWords
 import com.thepatientzero.yank.data.SnippetEntity
 import com.thepatientzero.yank.data.SnippetTemplate
 import com.thepatientzero.yank.data.snippetKeywordLabel
@@ -180,8 +181,9 @@ private fun libraryIcon(item: SavedItemEntity) = when (item.kind) {
     else -> Icons.Outlined.Description
 }
 
-/** What the library row shows at its right edge: the group, else the keyword. */
-private fun libraryTrailing(item: SavedItemEntity): String = item.group ?: snippetKeywordLabel(item.keyword).orEmpty()
+/** What the library row shows at its right edge: the words every client uses for a Saved item, such as "note" or "saved 7 Nov". */
+private fun libraryTrailing(context: Context, item: SavedItemEntity): String =
+    item.record()?.let { SavedRowWords.detail(context, it) }.orEmpty()
 
 private fun libraryMatches(item: SavedItemEntity, needle: String): Boolean =
     item.name.lowercase().contains(needle) ||
@@ -726,7 +728,7 @@ fun ClipsScreen(
                                         leading = { ClipGlyph(libraryIcon(row.item)) },
                                         title = row.title,
                                         titleMono = false,
-                                        trailing = libraryTrailing(row.item),
+                                        trailing = remember(row.item.itemJson) { libraryTrailing(context, row.item) },
                                         trailingMono = false,
                                         showDivider = showDivider,
                                         onClick = { onOpenSaved(row.item.id) },

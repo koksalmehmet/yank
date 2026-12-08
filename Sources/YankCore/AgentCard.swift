@@ -49,7 +49,7 @@ public struct AgentCard: Equatable, Sendable {
         case let .table(columns, rows):
             ([columns] + rows).map { $0.joined(separator: "\t") }.joined(separator: "\n")
         case let .list(items):
-            items.map { $0.detail.map { detail in "\($0.title): \(detail)" } ?? $0.title }.joined(separator: "\n")
+            items.map { item in item.detail.map { detail in "\(item.title): \(detail)" } ?? item.title }.joined(separator: "\n")
         case let .chart(_, points):
             points.map { "\($0.label)\t\($0.value)" }.joined(separator: "\n")
         }

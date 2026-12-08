@@ -15,6 +15,14 @@ const ASK_MARGIN: i32 = 20;
 const ASK_EMPTY: &str = "Type a question first";
 const NO_AGENT_CHOSEN: &str = "Choose your agent in Settings first";
 
+/// The parts of the Ask dialog that an answer works on.
+#[derive(Clone)]
+struct AskForm {
+    question: adw::EntryRow,
+    spinner: gtk4::Spinner,
+    result: gtk4::Box,
+}
+
 impl AppContext {
     /// Chooses the agent Yank may ask, or none. False when its command is not on this computer.
     pub async fn choose_agent(&self, agent: Option<AgentCli>) -> bool {
@@ -84,59 +92,66 @@ impl AppContext {
             question.connect_entry_activated(move |_| button.emit_clicked());
         }
         let ctx = self.clone();
-        ask_button.connect_clicked({
-            let question = question.clone();
-            let spinner = spinner.clone();
-            let result = result.clone();
-            move |button| {
-                let text = question.text().trim().to_string();
-                if text.is_empty() {
-                    clear(&result);
-                    result.append(&error_label(ASK_EMPTY));
-                    return;
-                }
-                clear(&result);
-                button.set_sensitive(false);
-                spinner.set_visible(true);
-                spinner.start();
-                ctx.ask_agent(agent, location.clone(), text, button.clone(), spinner.clone(), result.clone());
+        let form = AskForm {
+            question: question.clone(),
+            spinner: spinner.clone(),
+            result: result.clone(),
+        };
+        ask_button.connect_clicked(move |button| {
+            let text = form.question.text().trim().to_string();
+            clear(&form.result);
+            if text.is_empty() {
+                form.result.append(&error_label(ASK_EMPTY));
+                return;
             }
+            button.set_sensitive(false);
+            form.spinner.set_visible(true);
+            form.spinner.start();
+            ctx.ask_agent(agent, location.clone(), text, form.clone(), button.clone());
         });
 
         let parent = self.active_parent_widget();
         dialog.present(parent.as_ref());
     }
 
-    fn ask_agent(
-        &self,
-        agent: AgentCli,
-        location: AgentLocation,
-        text: String,
-        button: gtk4::Button,
-        spinner: gtk4::Spinner,
-        result: gtk4::Box,
-    ) {
+    fn ask_agent(&self, agent: AgentCli, location: AgentLocation, text: String, form: AskForm, button: gtk4::Button) {
         let ctx = self.clone();
+        let asked_at = Instant::now();
         self.run_background(
             async move { agent_cli::ask(agent, &location, CARD_INSTRUCTIONS, &text).await },
             move |outcome| {
-                spinner.stop();
-                spinner.set_visible(false);
+                form.spinner.stop();
+                form.spinner.set_visible(false);
                 button.set_sensitive(true);
                 match outcome {
                     Ok(answer) => {
+                        let seconds = asked_at.elapsed().as_secs_f64().round().max(1.0) as u64;
+                        let source = format!("{} on this computer · {seconds} s", agent.title());
                         let ctx_copy = ctx.clone();
+                        let result_again = form.result.downgrade();
+                        let question_again = form.question.downgrade();
                         let card = Card::from_answer(&answer);
-                        result.append(&card_widget(&card, move |copied| {
-                            let message = if ctx_copy.clipboard.copy_text(copied) {
-                                "Copied"
-                            } else {
-                                "Could not copy"
-                            };
-                            ctx_copy.tell(message);
-                        }));
+                        form.result.append(&card_widget(
+                            &card,
+                            &source,
+                            move |copied| {
+                                let message = if ctx_copy.clipboard.copy_text(copied) {
+                                    "Copied"
+                                } else {
+                                    "Could not copy"
+                                };
+                                ctx_copy.tell(message);
+                            },
+                            move || {
+                                if let (Some(result), Some(question)) = (result_again.upgrade(), question_again.upgrade()) {
+                                    clear(&result);
+                                    question.grab_focus();
+                                    question.select_region(0, -1);
+                                }
+                            },
+                        ));
                     }
-                    Err(message) => result.append(&error_label(&message)),
+                    Err(message) => form.result.append(&error_label(&message)),
                 }
             },
         );

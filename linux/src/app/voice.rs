@@ -26,6 +26,8 @@ const PHONE_SOURCE: &str = "Phone";
 const LINUX_PLATFORM: &str = "linux";
 const DEFAULT_STYLE: WritingStyle = WritingStyle::Formal;
 const LISTENING: &str = "Listening";
+const RELEASE_TO_INSERT: &str = "Release to insert";
+const RUN_DICTATE_AGAIN: &str = "Run Dictate again to insert";
 const NOTHING_HEARD: &str = "Nothing was heard";
 const TOO_SHORT: &str = "Hold the key while you talk";
 const NO_DICTATION_MODEL: &str = "Download a speech model in Settings first";
@@ -141,7 +143,7 @@ impl AppContext {
             state.focus.clear();
             state.dictation = Some(ActiveDictation { recording, samples });
         }
-        self.tell(LISTENING);
+        self.show_listening();
         let watch = self.clipboard.focus_watch();
         let ctx = self.clone();
         self.run_background(
@@ -163,6 +165,15 @@ impl AppContext {
                 ctx.finish_dictation();
             }
         });
+    }
+
+    /// Tells the person the microphone is listening and how to end it. It is a notification, not a window, so the
+    /// program the words are typed into keeps the keyboard.
+    fn show_listening(&self) {
+        let key_held = self.speech.borrow().pressed;
+        let note = gio::Notification::new(LISTENING);
+        note.set_body(Some(if key_held { RELEASE_TO_INSERT } else { RUN_DICTATE_AGAIN }));
+        self.app.send_notification(Some(RESULT_NOTIFICATION_ID), &note);
     }
 
     fn finish_dictation(&self) {

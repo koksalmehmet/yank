@@ -54,7 +54,7 @@ nonisolated enum DailyDigest {
                 id: .init(provider: provider, name: agentPrefix + run.notice.id.uuidString),
                 title: run.notice.title ?? "Agent run",
                 subtitle: run.notice.createdAt.formatted(.dateTime.hour().minute()),
-                keywords: [], defaultAction: .copy, otherActions: []
+                keywords: [], defaultAction: .open, otherActions: []
             )
             return LauncherItem(command: command, icon: .symbol(run.state == "finished" ? "checkmark.circle" : "exclamationmark.triangle"))
         }

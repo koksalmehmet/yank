@@ -138,11 +138,15 @@ data class ServerRecoveryData(
     val mac: String,
 )
 
-/** What a rotation changes of the recovery data: the chain sealed again to the same seal key, and the mac made again. */
+/** New recovery data with the epoch of the chain its blob seals, for `POST /v1/recovery/replace`. */
 @Serializable
-data class ServerRotationRecovery(
+data class ServerRecoveryReplacement(
+    val handle: String,
+    val key: String,
+    val sealKey: String,
     val mac: String,
     val blob: String,
+    val epoch: Int,
 )
 
 /**
@@ -173,7 +177,7 @@ data class ServerRotation(
     val to: Int,
     val remove: String,
     val authority: String,
-    val recovery: ServerRotationRecovery,
+    val recovery: ServerRecovery,
     val sender: ServerWrapSender,
     val wraps: List<ServerRotationWrap>,
     val drop: List<String>,
@@ -734,9 +738,13 @@ class SyncHttpClient(
         }
     }
 
-    /** Swaps the recovery data of an account that has some. The server answers 404 when there is none to replace. */
-    suspend fun replaceRecovery(serverAddress: String, keys: AccountKeys, recovery: ServerRecovery) {
-        val payload = json.encodeToString(ServerRecovery.serializer(), recovery).toByteArray(Charsets.UTF_8)
+    /**
+     * Swaps the recovery data of an account that has some, for a blob that seals the chain of [epoch]. The server answers
+     * 404 when there is none to replace and 409 `epoch-mismatch` when the account is at another epoch.
+     */
+    suspend fun replaceRecovery(serverAddress: String, keys: AccountKeys, recovery: ServerRecovery, epoch: Int) {
+        val replacement = ServerRecoveryReplacement(recovery.handle, recovery.key, recovery.sealKey, recovery.mac, recovery.blob, epoch)
+        val payload = json.encodeToString(ServerRecoveryReplacement.serializer(), replacement).toByteArray(Charsets.UTF_8)
         expectNoContent(sendJson(serverAddress, keys, "POST", "/v1/recovery/replace", payload))
     }
 

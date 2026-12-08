@@ -116,7 +116,7 @@ public enum LinkCleaner {
     }
 
     private static func isTracking(_ name: String, rule: HostRule?) -> Bool {
-        if commonNames.contains(name) || commonPrefixes.contains { name.hasPrefix($0) } { return true }
+        if commonNames.contains(name) || commonPrefixes.contains(where: { name.hasPrefix($0) }) { return true }
         guard let rule else { return false }
         return rule.names.contains(name) || rule.prefixes.contains { name.hasPrefix($0) }
     }

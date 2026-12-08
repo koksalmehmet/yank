@@ -105,11 +105,17 @@ fun DigestScreen(
                     modifier = Modifier.padding(YankSpace.s4),
                 )
                 else -> {
-                    if (current.overnight.isNotEmpty()) {
-                        GroupTitle("Finished overnight")
+                    val rows = current.runs + current.meetings
+                    if (rows.isNotEmpty()) {
+                        GroupTitle("This morning")
                         GroupCard {
-                            current.overnight.forEachIndexed { index, line ->
-                                GroupRow(title = line, divider = index < current.overnight.lastIndex)
+                            rows.forEachIndexed { index, row ->
+                                GroupRow(
+                                    title = row.title,
+                                    value = row.meta,
+                                    divider = index < rows.lastIndex,
+                                    onClick = row.meetingId?.let { id -> { onOpenSaved(id) } },
+                                )
                             }
                         }
                     }

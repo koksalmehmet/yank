@@ -24,8 +24,8 @@ class SyncKeyChain(
 ) {
     /**
      * Settles an unfinished rotation, collects a waiting wrap, makes sure the server holds this device's wrap key
-     * and uploads a recovery key that is not on the server yet. Returns true when the key chain changed, so the
-     * caller loads the configuration again. A network failure is skipped; the next sync tries again.
+     * and puts an unconfirmed recovery key in order with the server. Returns true when the key chain or the recovery
+     * state changed, so the caller loads the configuration again. A network failure is skipped; the next sync tries again.
      */
     suspend fun maintain(start: StoredSyncConfig): Boolean {
         var changed = false
@@ -40,7 +40,7 @@ class SyncKeyChain(
                 config = vault.loadConfig() ?: return true
             }
             registerWrapKey(config)
-            uploadPendingRecovery(config)
+            if (settleRecoveryKey(config)) changed = true
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: SyncHttpException) {
@@ -70,40 +70,110 @@ class SyncKeyChain(
     /**
      * Makes a new recovery key. An account that has a separate one swaps it, and the old one stops working. An
      * account that still uses its account key as the recovery key gets its first separate one. The new key waits
-     * for the person in the vault.
+     * for the person in the vault. This device first collects any newer account key and checks that its own key
+     * chain is the newest, so it cannot put an old chain back into the recovery data; when another device changes
+     * the key in between, it collects again and tries once more.
      */
-    suspend fun renewRecovery(config: StoredSyncConfig) {
-        storeRecovery(config, first = !http.listDevices(config.serverAddress, config.accountKeys).recovery)
-    }
-
-    /**
-     * Makes a recovery key and stores it on the server, as the first one of the account or in place of the old one.
-     * The new key is kept before the call, so an answer that gets lost cannot leave the server on a key nobody
-     * holds. When the server turns the change down, the earlier state is put back.
-     */
-    private suspend fun storeRecovery(config: StoredSyncConfig, first: Boolean) {
-        val recovery = SyncCrypto.randomBytes(SyncCrypto.SEED_LENGTH)
-        val upload = recoveryUpload(config.accountKeys, recovery)
-        val earlier = vault.loadStoredRecovery()
-        vault.setRecoveryState(recovery, confirmed = false)
-        try {
-            if (first) {
-                http.createRecovery(config.serverAddress, config.accountKeys, upload)
-            } else {
-                http.replaceRecovery(config.serverAddress, config.accountKeys, upload)
+    suspend fun renewRecovery(start: StoredSyncConfig) {
+        var config = start
+        for (attempt in 1..RENEW_ATTEMPTS) {
+            val (current, list) = collectAndCheck(config)
+            config = current
+            try {
+                storeRecovery(config, replaceAtEpoch = list.epoch.takeIf { list.recovery })
+                return
+            } catch (error: SyncHttpException) {
+                if (error.errorCode != EPOCH_MISMATCH || attempt == RENEW_ATTEMPTS) throw error
             }
-        } catch (error: SyncHttpException) {
-            vault.setRecoveryState(earlier, config.recoveryKeyConfirmed)
-            throw error
         }
     }
 
     /**
+     * Collects any newer account key that waits for this device and checks that this device's own entry carries a mac
+     * under the newest data key, so the key chain held here is the newest. Returns the configuration to go on with.
+     * Throws when the chain is behind, which a short wait mends.
+     */
+    suspend fun ensureCurrent(start: StoredSyncConfig): StoredSyncConfig = collectAndCheck(start).first
+
+    private suspend fun collectAndCheck(start: StoredSyncConfig): Pair<StoredSyncConfig, ServerDeviceList> {
+        var config = start
+        if (maintain(config)) config = vault.loadConfig() ?: throw IllegalStateException(NOT_CONNECTED)
+        val list = registerWrapKey(config)
+        requireNewestKey(config, vault.wrapKeys(), list)
+        return config to list
+    }
+
+    /** The entry of this device in [list], when its mac proves that the key chain held here is the newest. */
+    private suspend fun requireNewestKey(config: StoredSyncConfig, pair: DeviceWrapKeys, list: ServerDeviceList): ServerDevice {
+        val keys = config.accountKeys
+        val own = list.devices.firstOrNull { it.current } ?: throw IllegalStateException(NOT_CONNECTED)
+        val ownMac = SyncCrypto.deviceMac(
+            keys.dataKey,
+            keys.accountId,
+            http.deviceKeyThumbprint(config.serverAddress),
+            pair.publicKey,
+            own.name,
+            own.kind,
+        )
+        check(decodeFixed(own.mac, SyncCrypto.KEY_LENGTH)?.let { MessageDigest.isEqual(it, ownMac) } == true) { CATCHING_UP }
+        return own
+    }
+
+    /**
+     * Makes a recovery key and stores it on the server, as the first one of the account when [replaceAtEpoch] is null,
+     * and otherwise in place of the old one, for the chain of that epoch. The new key is kept before the call, so an
+     * answer that gets lost cannot leave the server on a key nobody holds. When the write fails, the new key is kept
+     * only if the server holds it, and the earlier state is put back otherwise.
+     */
+    private suspend fun storeRecovery(config: StoredSyncConfig, replaceAtEpoch: Int?) {
+        val recovery = SyncCrypto.randomBytes(SyncCrypto.SEED_LENGTH)
+        try {
+            val upload = recoveryUpload(config.accountKeys, recovery)
+            val earlier = heldRecovery()
+            vault.setRecoveryState(recovery, confirmed = false)
+            try {
+                if (replaceAtEpoch == null) {
+                    http.createRecovery(config.serverAddress, config.accountKeys, upload)
+                } else {
+                    http.replaceRecovery(config.serverAddress, config.accountKeys, upload, replaceAtEpoch)
+                }
+            } catch (error: IOException) {
+                restoreUnlessServerHolds(config, recovery, earlier)
+                throw error
+            }
+        } finally {
+            recovery.fill(0)
+        }
+    }
+
+    /** The recovery key kept for the person, and whether they have confirmed saving it. */
+    private class RecoveryState(val key: ByteArray?, val confirmed: Boolean)
+
+    private fun heldRecovery(): RecoveryState = RecoveryState(vault.loadStoredRecovery(), vault.loadConfig()?.recoveryKeyConfirmed == true)
+
+    /**
+     * After a write of recovery data that failed or whose answer is unknown: asks the server for its recovery handle.
+     * The new [pending] key stays only when that is its handle; otherwise the server never took it and [earlier] is
+     * put back. Offline, nothing changes here and [maintain] settles it at the next sync.
+     */
+    private suspend fun restoreUnlessServerHolds(config: StoredSyncConfig, pending: ByteArray, earlier: RecoveryState) {
+        val held = try {
+            http.listDevices(config.serverAddress, config.accountKeys).recoveryData?.handle
+        } catch (error: IOException) {
+            Log.w(TAG, "Could not ask which recovery key the server holds: ${error.message}")
+            return
+        }
+        if (held != handleOf(pending)) vault.setRecoveryState(earlier.key, earlier.confirmed)
+    }
+
+    private fun handleOf(recovery: ByteArray): String = SyncCrypto.base64UrlEncode(SyncCrypto.recoveryKeys(recovery).handle)
+
+    /**
      * Removes [removedId] and changes the account key, so the removed device can no longer sign in even though
-     * it knew the old key. The recovery key does not change: the new chain is sealed again to its seal key, which
-     * the account's data key vouches for. An account that has none yet gets its recovery key first, in the same
-     * action; it waits for the person in the vault. Returns the names of devices that could not take the new key
-     * and must pair again.
+     * it knew the old key. The recovery key changes too: a removed device may still hold the old one, which would
+     * sign it back in. This device makes a new recovery key before it sends the change and keeps it in the vault
+     * until the person has saved it. An account that has no separate recovery key yet gets one first, as the server
+     * needs recovery data to change the key. Returns the names of devices that could not take the new key and must pair again.
      */
     suspend fun removeDevice(start: StoredSyncConfig, removedId: String): List<String> {
         var config = start
@@ -112,18 +182,22 @@ class SyncKeyChain(
         val address = config.serverAddress
         val pair = vault.wrapKeys()
         var list = registerWrapKey(config)
-        val own = list.devices.firstOrNull { it.current } ?: throw IllegalStateException(NOT_CONNECTED)
+        // This device's entry carries a mac under the newest data key only if the key chain here is the newest.
+        val own = requireNewestKey(config, pair, list)
         check(own.id != removedId) { REMOVE_OWN_DEVICE }
         check(list.devices.any { it.id == removedId }) { DEVICE_ALREADY_GONE }
         val ownThumbprint = http.deviceKeyThumbprint(address)
-        // This device's entry carries a mac under the newest data key only if the key chain here is the newest.
-        val ownMac = SyncCrypto.deviceMac(keys.dataKey, keys.accountId, ownThumbprint, pair.publicKey, own.name, own.kind)
-        check(decodeFixed(own.mac, SyncCrypto.KEY_LENGTH)?.let { MessageDigest.isEqual(it, ownMac) } == true) { KEY_CHANGE_RACE }
         if (list.recoveryData == null) {
-            storeRecovery(config, first = true)
+            try {
+                storeRecovery(config, replaceAtEpoch = null)
+            } catch (error: SyncHttpException) {
+                // Another device made the first recovery data meanwhile; the state is back as it was, and this goes on with theirs.
+                if (error.statusCode != HTTP_CONFLICT || error.errorCode != EXISTS) throw error
+            }
             list = http.listDevices(address, keys)
         }
         val recoveryData = list.recoveryData ?: throw SyncCryptoException(RECOVERY_NOT_TRUSTED)
+        checkStoredRecovery(recoveryData, keys)
 
         val epoch = list.epoch + 1
         // A full chain slides: the key after the first is dropped, and the records only it opens are written again first.
@@ -132,70 +206,84 @@ class SyncKeyChain(
         if (slides) resealDroppedRecords(address, keys, resealed)
         val chain = SyncCrypto.nextChain(keys.seed, SyncCrypto.randomBytes(SyncCrypto.SEED_LENGTH))
         val newKeys = SyncCrypto.deriveAccountKeys(chain)
-        val sender = ServerWrapSender(
-            thumbprint = SyncCrypto.base64UrlEncode(ownThumbprint),
-            wrapKey = SyncCrypto.base64UrlEncode(pair.publicKey),
-            // The mac of this device's entry under the data key of every key of the new chain but the last, by position.
-            macs = SyncCrypto.chainDataKeys(chain).dropLast(1).map { dataKey ->
-                SyncCrypto.base64UrlEncode(
-                    SyncCrypto.deviceMac(dataKey, keys.accountId, ownThumbprint, pair.publicKey, own.name, own.kind),
+        val recovery = SyncCrypto.randomBytes(SyncCrypto.SEED_LENGTH)
+        try {
+            val sender = ServerWrapSender(
+                thumbprint = SyncCrypto.base64UrlEncode(ownThumbprint),
+                wrapKey = SyncCrypto.base64UrlEncode(pair.publicKey),
+                // The mac of this device's entry under the data key of every key of the new chain but the last, by position.
+                macs = SyncCrypto.chainDataKeys(chain).dropLast(1).map { dataKey ->
+                    SyncCrypto.base64UrlEncode(
+                        SyncCrypto.deviceMac(dataKey, keys.accountId, ownThumbprint, pair.publicKey, own.name, own.kind),
+                    )
+                },
+                name = own.name,
+                kind = own.kind,
+            )
+            val wraps = ArrayList<ServerRotationWrap>()
+            val dropped = ArrayList<ServerDevice>()
+            for (device in list.devices) {
+                if (device.id == removedId) continue
+                val entry = if (device.current) {
+                    DeviceEntry(ownThumbprint, pair.publicKey)
+                } else {
+                    verifiedEntry(device, keys)
+                }
+                if (entry == null) {
+                    dropped.add(device)
+                    continue
+                }
+                val mac = SyncCrypto.deviceMac(
+                    dataKey = newKeys.dataKey,
+                    accountId = newKeys.accountId,
+                    thumbprint = entry.thumbprint,
+                    wrapKey = entry.wrapKey,
+                    name = device.name,
+                    kind = device.kind,
                 )
-            },
-            name = own.name,
-            kind = own.kind,
-        )
-        val wraps = ArrayList<ServerRotationWrap>()
-        val dropped = ArrayList<ServerDevice>()
-        for (device in list.devices) {
-            if (device.id == removedId) continue
-            val entry = if (device.current) {
-                DeviceEntry(ownThumbprint, pair.publicKey)
-            } else {
-                verifiedEntry(device, keys)
+                val wrapped = if (device.current) {
+                    ""
+                } else {
+                    SyncCrypto.base64UrlEncode(SyncCrypto.sealKeyWrap(chain, epoch, newKeys.accountId, entry.wrapKey, pair))
+                }
+                wraps.add(
+                    ServerRotationWrap(
+                        id = device.id,
+                        wrapKey = SyncCrypto.base64UrlEncode(entry.wrapKey),
+                        mac = SyncCrypto.base64UrlEncode(mac),
+                        wrapped = wrapped,
+                    ),
+                )
             }
-            if (entry == null) {
-                dropped.add(device)
-                continue
-            }
-            val mac = SyncCrypto.deviceMac(
-                dataKey = newKeys.dataKey,
-                accountId = newKeys.accountId,
-                thumbprint = entry.thumbprint,
-                wrapKey = entry.wrapKey,
-                name = device.name,
-                kind = device.kind,
+            // The second pass fetches only the records that were added or changed since the first.
+            if (slides) resealDroppedRecords(address, keys, resealed)
+            val rotation = ServerRotation(
+                from = list.epoch,
+                to = epoch,
+                remove = removedId,
+                authority = SyncCrypto.base64UrlEncode(SyncCrypto.x25519PublicFromPrivate(newKeys.authorityKey)),
+                // The new recovery key, with the new chain sealed to its seal key and a mac under the new data key.
+                recovery = recoveryUpload(newKeys, recovery),
+                sender = sender,
+                wraps = wraps,
+                drop = dropped.map { it.id },
             )
-            val wrapped = if (device.current) {
-                ""
-            } else {
-                SyncCrypto.base64UrlEncode(SyncCrypto.sealKeyWrap(chain, epoch, newKeys.accountId, entry.wrapKey, pair))
+            val earlier = heldRecovery()
+            // A crash between sending and noting the result loses nothing: the next sync settles it.
+            vault.saveNextRotation(chain)
+            vault.setRecoveryState(recovery, confirmed = false)
+            try {
+                http.rotateAccount(address, keys, rotation)
+            } catch (error: IOException) {
+                restoreUnlessServerHolds(config, recovery, earlier)
+                throw error
             }
-            wraps.add(
-                ServerRotationWrap(
-                    id = device.id,
-                    wrapKey = SyncCrypto.base64UrlEncode(entry.wrapKey),
-                    mac = SyncCrypto.base64UrlEncode(mac),
-                    wrapped = wrapped,
-                ),
-            )
+            vault.saveChain(chain)
+            return dropped.map { it.name }
+        } finally {
+            chain.fill(0)
+            recovery.fill(0)
         }
-        // The second pass fetches only the records that were added or changed since the first.
-        if (slides) resealDroppedRecords(address, keys, resealed)
-        val rotation = ServerRotation(
-            from = list.epoch,
-            to = epoch,
-            remove = removedId,
-            authority = SyncCrypto.base64UrlEncode(SyncCrypto.x25519PublicFromPrivate(newKeys.authorityKey)),
-            recovery = resealedRecovery(recoveryData, keys, newKeys),
-            sender = sender,
-            wraps = wraps,
-            drop = dropped.map { it.id },
-        )
-        // A crash between sending and noting the result loses nothing: the next sync settles it.
-        vault.saveNextRotation(chain)
-        http.rotateAccount(address, keys, rotation)
-        vault.saveChain(chain)
-        return dropped.map { it.name }
     }
 
     /**
@@ -270,11 +358,10 @@ class SyncKeyChain(
     }
 
     /**
-     * The recovery change of a rotation: the new chain sealed to the seal key the server holds, and the mac made
-     * again under the new data key. The stored mac is checked first, so a server cannot make this device seal the
-     * chain to a key of its own.
+     * Checks the recovery data the server holds against its mac under this device's data key, so a server cannot pass
+     * off recovery data of its own before the key changes.
      */
-    private fun resealedRecovery(data: ServerRecoveryData, keys: AccountKeys, newKeys: AccountKeys): ServerRotationRecovery {
+    private fun checkStoredRecovery(data: ServerRecoveryData, keys: AccountKeys) {
         val handle = decodeFixed(data.handle, RECOVERY_HANDLE_LENGTH)
         val authority = decodeFixed(data.key, SyncCrypto.KEY_LENGTH)
         val sealKey = decodeFixed(data.sealKey, SyncCrypto.KEY_LENGTH)
@@ -282,10 +369,6 @@ class SyncKeyChain(
         if (handle == null || authority == null || sealKey == null || mac == null) throw SyncCryptoException(RECOVERY_NOT_TRUSTED)
         val stored = SyncCrypto.recoveryMac(keys.dataKey, keys.accountId, handle, authority, sealKey)
         if (!MessageDigest.isEqual(stored, mac)) throw SyncCryptoException(RECOVERY_NOT_TRUSTED)
-        return ServerRotationRecovery(
-            mac = SyncCrypto.base64UrlEncode(SyncCrypto.recoveryMac(newKeys.dataKey, newKeys.accountId, handle, authority, sealKey)),
-            blob = SyncCrypto.base64UrlEncode(SyncCrypto.sealRecoveryBlob(newKeys.seed, handle, sealKey)),
-        )
     }
 
     /**
@@ -449,11 +532,27 @@ class SyncKeyChain(
         return adopted
     }
 
-    /** Uploads a recovery key that was made but did not reach the server, such as after a crash. */
-    private suspend fun uploadPendingRecovery(config: StoredSyncConfig) {
-        val recovery = vault.loadStoredRecovery() ?: return
-        if (http.listDevices(config.serverAddress, config.accountKeys).recovery) return
-        http.setRecovery(config.serverAddress, config.accountKeys, recoveryUpload(config.accountKeys, recovery))
+    /**
+     * Puts the recovery key that waits for the person in order with the server, such as after a crash. When the account
+     * has no recovery data, the key is uploaded. When the server holds recovery data with another handle, the key opens
+     * nothing and is forgotten, so the person is never asked to save a key the server does not hold. Returns true when
+     * the key was forgotten.
+     */
+    private suspend fun settleRecoveryKey(config: StoredSyncConfig): Boolean {
+        val recovery = vault.loadStoredRecovery() ?: return false
+        try {
+            val list = http.listDevices(config.serverAddress, config.accountKeys)
+            if (!list.recovery) {
+                http.setRecovery(config.serverAddress, config.accountKeys, recoveryUpload(config.accountKeys, recovery))
+                return false
+            }
+            val held = list.recoveryData?.handle ?: return false
+            if (held == handleOf(recovery)) return false
+            vault.setRecoveryState(null, confirmed = true)
+            return true
+        } finally {
+            recovery.fill(0)
+        }
     }
 
     /**
@@ -488,7 +587,10 @@ class SyncKeyChain(
     private companion object {
         private const val TAG = "YankSyncKeyChain"
         private const val NOT_CONNECTED = "Sync is not connected."
-        private const val KEY_CHANGE_RACE = "Another device is changing the account key. Try again in a moment."
+        private const val CATCHING_UP = "Sync is catching up. Try again in a moment."
+        private const val EPOCH_MISMATCH = "epoch-mismatch"
+        private const val EXISTS = "exists"
+        private const val RENEW_ATTEMPTS = 2
         private const val RECOVERY_HANDLE_LENGTH = 16
         private const val HTTP_NOT_FOUND = 404
         private const val HTTP_CONFLICT = 409
