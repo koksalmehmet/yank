@@ -45,6 +45,13 @@ export interface SavedTodo {
   readonly due: number | null;
 }
 
+/** The words beside a to-do: who owns it and the weekday it is due, such as "You · Fri". */
+export function todoDetail(todo: SavedTodo): string | null {
+  const due = todo.due === null ? null : new Date(todo.due).toLocaleDateString(undefined, { weekday: 'short' });
+  const parts = [todo.owner, due].filter((part): part is string => part !== null);
+  return parts.length === 0 ? null : parts.join(' · ');
+}
+
 export interface SavedSpeaker {
   readonly id: string;
   readonly name: string;

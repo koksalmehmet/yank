@@ -46,6 +46,12 @@ const BACK_TODAY_NAME = 'Back today';
 const LIVE_KEY = 'live';
 const NARROW_VIEWPORT_PX = 768;
 const NOTE_ID_BYTES = 16;
+const MS_PER_MINUTE = 60_000;
+
+/** A day as the row words write it, such as "7 Nov". */
+function shortDay(ms: number): string {
+  return new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+}
 
 type RowKind = SavedKind | SavedRecordEntry['kind'];
 
@@ -871,16 +877,22 @@ export class SavedComponent implements OnInit {
     }
   }
 
+  /** The words under a row's name, the same table as the Mac and the iPhone. */
   private metaOf(entry: SavedRecordEntry): string | null {
     switch (entry.kind) {
+      case 'note':
+        return 'note';
       case 'page':
-        return new URL(entry.address).hostname.replace(/^www\./, '');
+        return `saved ${shortDay(entry.createdAt)}`;
       case 'file':
         return formatByteSize(entry.size);
-      case 'meeting':
-        return new Date(entry.startedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
-      case 'note':
-        return null;
+      case 'meeting': {
+        if (entry.endedAt === null) {
+          return `meeting · ${shortDay(entry.startedAt)}`;
+        }
+        const minutes = Math.max(1, Math.floor((entry.endedAt - entry.startedAt) / MS_PER_MINUTE));
+        return `meeting · ${minutes} min`;
+      }
     }
   }
 
