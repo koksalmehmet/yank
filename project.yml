@@ -308,6 +308,7 @@ targets:
       - iOS/KeyboardLetterSurface.swift
       - iOS/KeyboardStatusView.swift
       - iOS/KeyboardSwipeDecoder.swift
+      - iOS/KeyboardTypeOnPanel.swift
       - iOS/KeyboardTypingLogic.swift
       - iOS/KeyboardTypingView.swift
       - iOS/KeyboardViewController.swift

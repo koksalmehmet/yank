@@ -88,6 +88,22 @@ struct SpeechCatalogueEntry: Identifiable, Decodable, Equatable, Sendable {
     }
 }
 
+/// A helper file the list names next to the models: the speech detector, which finds where in a recording
+/// someone speaks. Desktop downloads it with every model; a phone does not use it.
+struct SpeechCompanionEntry: Decodable, Equatable, Sendable {
+    let id: String
+    let name: String
+    let repository: String
+    let revision: String
+    let file: String
+    let bytes: Int64
+    let sha256: String
+
+    var downloadURL: URL? {
+        URL(string: "https://huggingface.co/\(repository)/resolve/\(revision)/\(file)")
+    }
+}
+
 struct SpeechCatalogue: Decodable, Sendable {
     struct Defaults: Decodable, Sendable {
         let desktop: String
@@ -99,6 +115,7 @@ struct SpeechCatalogue: Decodable, Sendable {
     static let resourceName = "speech-models"
 
     let models: [SpeechCatalogueEntry]
+    let companions: [SpeechCompanionEntry]
     let defaults: Defaults
 
     /// The list the app was built with.
@@ -121,6 +138,9 @@ struct SpeechCatalogue: Decodable, Sendable {
     func entry(forFileName name: String) -> SpeechCatalogueEntry? {
         models.first { $0.fileName == name }
     }
+
+    /// The speech detector, which is the list's first companion.
+    var detector: SpeechCompanionEntry? { companions.first }
 
     var phoneModels: [SpeechCatalogueEntry] { models.filter { $0.phone && $0.isUsable } }
     var desktopModels: [SpeechCatalogueEntry] { models.filter { $0.desktop && $0.isUsable } }
@@ -154,9 +174,12 @@ struct SpeechModelStore: Sendable {
             do {
                 let model = try Model(path: url.path, options: ModelOptions(metadataOnly: true))
                 let bytes = try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64 ?? 0
+                let transcribes = model.roles.contains(.asr)
+                let separatesSpeakers = model.roles.contains(.diarize)
+                // The speech detector sits in this folder too, and is not a model to choose.
+                guard transcribes || separatesSpeakers else { return nil }
                 return SpeechModel(id: id(forFileName: name), fileName: name, bytes: bytes,
-                                   transcribes: model.roles.contains(.asr),
-                                   separatesSpeakers: model.roles.contains(.diarize))
+                                   transcribes: transcribes, separatesSpeakers: separatesSpeakers)
             } catch {
                 speechLog.error("Could not read the header of a speech model file.")
                 return nil
@@ -181,6 +204,9 @@ struct SpeechModelStore: Sendable {
         guard let source = entry.downloadURL else { throw .downloadFailed }
         try prepareDirectory()
         guard hasRoom(for: entry.bytes) else { throw .notEnoughSpace }
+        #if os(macOS)
+        try await installDetector()
+        #endif
         let partial = directory.appendingPathComponent(entry.fileName + Self.partialSuffix)
         let digest: String
         do {
@@ -205,6 +231,44 @@ struct SpeechModelStore: Sendable {
             throw .copyFailed
         }
         return try confirmed(fileName: entry.fileName)
+    }
+
+    /// The speech detector's file when this device has it, whole.
+    var detectorURL: URL? {
+        guard let detector = catalogue?.detector else { return nil }
+        let url = directory.appendingPathComponent(detector.file)
+        let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int64
+        return size == detector.bytes ? url : nil
+    }
+
+    /// Downloads the speech detector unless this device has it, and keeps it only when its size and SHA-256 are
+    /// the ones the list names.
+    private func installDetector() async throws(SpeechModelError) {
+        guard let detector = catalogue?.detector, detectorURL == nil else { return }
+        guard let source = detector.downloadURL else { throw .downloadFailed }
+        let partial = directory.appendingPathComponent(detector.file + Self.partialSuffix)
+        let digest: String
+        do {
+            digest = try await SpeechDownload(destination: partial, expectedBytes: detector.bytes, onProgress: { _ in })
+                .run(source)
+        } catch {
+            removeFile(at: partial)
+            throw error as? SpeechModelError ?? .downloadFailed
+        }
+        guard digest == detector.sha256.lowercased() else {
+            speechLog.error("The downloaded speech detector did not match its checksum.")
+            removeFile(at: partial)
+            throw .checksumMismatch
+        }
+        let target = directory.appendingPathComponent(detector.file)
+        do {
+            removeFile(at: target)
+            try FileManager.default.moveItem(at: partial, to: target)
+        } catch {
+            speechLog.error("Could not keep the downloaded speech detector.")
+            removeFile(at: partial)
+            throw .copyFailed
+        }
     }
 
     /// Copies a model the person chose from Files into place and returns it.

@@ -147,6 +147,51 @@ private final class SpeechRecogniser {
     }
 }
 
+/// The speech detector: finds where in a clip someone speaks, so the model is not given silence to write down.
+private final class SpeechDetector {
+    private let model: OpaquePointer
+    private let session: OpaquePointer
+
+    init(path: String) throws(SpeechError) {
+        var loaded: OpaquePointer?
+        guard transcribe_model_load_file(path, nil, &loaded) == TRANSCRIBE_OK, let loaded else { throw .modelFailed }
+        var opened: OpaquePointer?
+        guard transcribe_vad_session_init(loaded, nil, &opened) == TRANSCRIBE_OK, let opened else {
+            transcribe_model_free(loaded)
+            throw .modelFailed
+        }
+        model = loaded
+        session = opened
+    }
+
+    deinit {
+        transcribe_vad_session_free(session)
+        transcribe_model_free(model)
+    }
+
+    /// The samples from the start of the first speech to the end of the last, or nil when nobody spoke.
+    func speech(in pcm: [Float]) throws(SpeechError) -> Range<Int>? {
+        var params = transcribe_vad_params()
+        transcribe_vad_params_init(&params)
+        let session = session
+        let status = pcm.withUnsafeBufferPointer { transcribe_vad_run(session, $0.baseAddress, Int32($0.count), &params) }
+        guard status == TRANSCRIBE_OK else { throw .failed }
+        var result = transcribe_vad_result()
+        transcribe_vad_result_init(&result)
+        guard transcribe_vad_get_result(session, &result) == TRANSCRIBE_OK else { throw .failed }
+        guard result.n_segments > 0 else { return nil }
+        var first = transcribe_vad_segment()
+        transcribe_vad_segment_init(&first)
+        var last = transcribe_vad_segment()
+        transcribe_vad_segment_init(&last)
+        guard transcribe_vad_get_segment(session, 0, &first) == TRANSCRIBE_OK,
+              transcribe_vad_get_segment(session, result.n_segments - 1, &last) == TRANSCRIBE_OK else { throw .failed }
+        let start = min(max(0, Int(first.start_sample)), pcm.count)
+        let end = min(max(start, Int(last.end_sample)), pcm.count)
+        return start < end ? start..<end : nil
+    }
+}
+
 /// Yank's one speech engine, transcribe.cpp pinned at the commit in `docs/transcribe-cpp/README.md`. Audio is
 /// 16 kHz mono float32 (`SpeechResampler` and `SpeechAudio` make it), and nothing here touches the network.
 /// One model of each kind stays loaded between runs. The models come from `store`.
@@ -157,6 +202,7 @@ actor SpeechEngine {
     private let store: SpeechModelStore
     private var speech: (id: String, recogniser: SpeechRecogniser)?
     private var speakers: (id: String, model: Model)?
+    private var detector: (path: String, detector: SpeechDetector)?
     private var meetingStream: DiarizeStream?
     private var meetingTurns: [SpeakerSegment] = []
 
@@ -171,11 +217,44 @@ actor SpeechEngine {
         throws(SpeechError) -> SpokenText {
         guard pcm.count >= Self.minimumSamples else { throw .tooShort }
         let recogniser = try loadRecogniser(id)
+        let (speech, offsetMs) = try speechOnly(pcm)
         do throws(SpeechError) {
-            return try recogniser.run(pcm, language: language, vocabulary: vocabulary)
+            let spoken = try recogniser.run(speech, language: language, vocabulary: vocabulary)
+            guard offsetMs > 0 else { return spoken }
+            return SpokenText(text: spoken.text, segments: spoken.segments.map {
+                SpokenSegment(speaker: $0.speaker, startMs: $0.startMs + offsetMs, endMs: $0.endMs + offsetMs, text: $0.text)
+            })
         } catch {
             speechLog.error("The speech engine could not write a recording down.")
             throw error
+        }
+    }
+
+    /// The part of the recording from the first speech to the last, and how far into it that starts. Without
+    /// the speech detector on this device, or when it cannot run, the recording is used whole.
+    private func speechOnly(_ pcm: [Float]) throws(SpeechError) -> (pcm: [Float], offsetMs: Int64) {
+        guard let detector = loadDetector() else { return (pcm, 0) }
+        let span: Range<Int>?
+        do throws(SpeechError) {
+            span = try detector.speech(in: pcm)
+        } catch {
+            speechLog.error("The speech detector could not read a recording.")
+            return (pcm, 0)
+        }
+        guard let span, span.count >= Self.minimumSamples else { throw .tooShort }
+        return (Array(pcm[span]), Int64(span.lowerBound) * 1_000 / Int64(Self.sampleRate))
+    }
+
+    private func loadDetector() -> SpeechDetector? {
+        guard let url = store.detectorURL else { return nil }
+        if let detector, detector.path == url.path { return detector.detector }
+        do throws(SpeechError) {
+            let loaded = try SpeechDetector(path: url.path)
+            detector = (url.path, loaded)
+            return loaded
+        } catch {
+            speechLog.error("The speech engine could not load the speech detector.")
+            return nil
         }
     }
 
@@ -281,6 +360,7 @@ actor SpeechEngine {
     func unload() {
         speech = nil
         speakers = nil
+        detector = nil
         meetingStream = nil
         meetingTurns = []
     }
