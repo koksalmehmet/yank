@@ -822,7 +822,6 @@ internal sealed partial class YankWindow
 
         page.Children.Add(Form(rows));
         page.Children.Add(VoiceGroup());
-        page.Children.Add(AiGroup());
         return page;
     }
 
@@ -1074,6 +1073,7 @@ internal sealed partial class YankWindow
     {
         var page = new StackPanel { Spacing = Space.Xxxl };
         page.Children.Add(PageHeader("Commands"));
+        page.Children.Add(AiGroup());
         if (_awakePrograms is null && !_awakeListing)
         {
             _ = ListAwakeProgramsAsync();

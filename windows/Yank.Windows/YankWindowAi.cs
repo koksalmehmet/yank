@@ -7,7 +7,7 @@ using Microsoft.UI.Xaml.Controls;
 
 namespace Yank.Windows;
 
-/// <summary>The AI group of the General page.</summary>
+/// <summary>The AI group at the top of the Commands page: which agent answers, and where the agents are.</summary>
 internal sealed partial class YankWindow
 {
     private const string NoAgentLabel = "Nothing";
