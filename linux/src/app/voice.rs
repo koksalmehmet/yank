@@ -33,6 +33,8 @@ const TOO_SHORT: &str = "Hold the key while you talk";
 const NO_DICTATION_MODEL: &str = "Download a speech model in Settings first";
 const NO_DICTATION_YET: &str = "There is no dictation to paste yet";
 const PASSWORD_FIELD: &str = "Text from your phone was not typed, because the cursor is in a password field";
+const UNCHECKED_FIELD: &str = "Can't check this field. Paste instead.";
+const UNCHECKED_FIELD_NOT_COPIED: &str = "Can't check this field, so the text from your phone was not typed";
 
 struct ActiveDictation {
     recording: Recording,
@@ -316,13 +318,22 @@ impl AppContext {
             return;
         }
         let ctx = self.clone();
-        self.run_background(atspi::focus_is_password(), move |in_password_field| {
-            if in_password_field {
-                ctx.tell(PASSWORD_FIELD);
-            } else {
-                ctx.type_text(text);
+        self.run_background(atspi::focused_field(), move |field| match field {
+            atspi::FocusedField::Other => ctx.type_text(text),
+            atspi::FocusedField::Password => ctx.tell(PASSWORD_FIELD),
+            atspi::FocusedField::Unknown => {
+                // Copied as a secret, so that it is neither kept as a clip nor shown to clipboard managers.
+                ctx.tell(if ctx.clipboard.copy_sensitive_text(&text) { UNCHECKED_FIELD } else { UNCHECKED_FIELD_NOT_COPIED });
             }
         });
+    }
+
+    /// Starts following which field has the keyboard, when phones may type here, so that the field is known when
+    /// their text arrives. Run at start and when the setting is turned on.
+    pub fn follow_focus_for_typing(&self) {
+        if self.settings.borrow().phones_may_type {
+            self.runtime.spawn(atspi::follow_focus());
+        }
     }
 
     /// Fetches a speech model, or the one that tells speakers apart. `progress` counts the bytes so far.

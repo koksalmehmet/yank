@@ -5,18 +5,36 @@
 //! through AT-SPI, the accessibility bus every Linux desktop offers. Firefox and Chromium show their address bar
 //! there once accessibility is on. Nothing is written and accessibility is not switched on from here: when it is
 //! off, there is no address and no field is known.
+//!
+//! The field that has the keyboard is followed through the bus's focus events, so that it is known at once even in
+//! a browser page, which is too large to search. When it is not known, the answer is "unknown", never "not a
+//! password field".
 
 use crate::sync::saved::is_web_address;
-use std::collections::VecDeque;
+use futures_util::StreamExt;
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use zbus::proxy::CacheProperties;
-use zbus::{Connection, Proxy};
+use zbus::zvariant::OwnedValue;
+use zbus::{Connection, MatchRule, MessageStream, Proxy};
 
 const BUS_SERVICE: &str = "org.a11y.Bus";
 const BUS_PATH: &str = "/org/a11y/bus";
 const REGISTRY_SERVICE: &str = "org.a11y.atspi.Registry";
 const ROOT_PATH: &str = "/org/a11y/atspi/accessible/root";
+const REGISTRY_PATH: &str = "/org/a11y/atspi/registry";
+const REGISTRY_INTERFACE: &str = "org.a11y.atspi.Registry";
 const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
+const OBJECT_EVENTS: &str = "org.a11y.atspi.Event.Object";
+const STATE_CHANGED: &str = "StateChanged";
+/// The events a toolkit sends when an element gains or loses the keyboard, and when a window becomes the one in
+/// front, with the state name each carries.
+const FOCUS_EVENT: &str = "object:state-changed:focused";
+const ACTIVE_EVENT: &str = "object:state-changed:active";
+const FOCUSED_STATE: &str = "focused";
+const ACTIVE_STATE: &str = "active";
 const TEXT: &str = "org.a11y.atspi.Text";
 /// The roles of a single-line text box, and of the page inside a browser window, whose contents are not searched.
 const ROLE_EDITBAR: u32 = 77;
@@ -53,19 +71,118 @@ pub async fn focused_browser_address() -> Option<String> {
     }
 }
 
-/// Whether the keyboard is in a password field. `false` when it is not, and when accessibility does not say.
-pub async fn focus_is_password() -> bool {
+/// What has the keyboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusedField {
+    Password,
+    Other,
+    /// Accessibility did not say, in time or at all.
+    Unknown,
+}
+
+/// What the keyboard is in. A field is `Other` only when accessibility named it and it is not a password field.
+pub async fn focused_field() -> FocusedField {
     match tokio::time::timeout(LOOKUP_TIMEOUT, find_focused_role()).await {
-        Ok(Ok(role)) => role == Some(ROLE_PASSWORD_TEXT),
+        Ok(Ok(Some(ROLE_PASSWORD_TEXT))) => FocusedField::Password,
+        Ok(Ok(Some(_))) => FocusedField::Other,
+        Ok(Ok(None)) => {
+            eprintln!("yank: accessibility did not say which field has the keyboard");
+            FocusedField::Unknown
+        }
         Ok(Err(err)) => {
             eprintln!("yank: could not read the focused field through accessibility: {err}");
-            false
+            FocusedField::Unknown
         }
         Err(_) => {
             eprintln!("yank: reading the focused field took too long");
-            false
+            FocusedField::Unknown
         }
     }
+}
+
+/// An element by the bus name of its program and its path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Element {
+    service: String,
+    path: String,
+}
+
+/// What the events have said so far: the element that has the keyboard in its window, and the window in front.
+#[derive(Debug, Clone)]
+struct Followed {
+    focused: Option<Element>,
+    active_window: Option<Element>,
+}
+
+static FOLLOWED: Mutex<Followed> = Mutex::new(Followed { focused: None, active_window: None });
+static FOLLOWING: AtomicBool = AtomicBool::new(false);
+
+fn followed() -> MutexGuard<'static, Followed> {
+    FOLLOWED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Follows which element has the keyboard and which window is in front, until the accessibility bus goes away. Does
+/// nothing when that is already being done.
+pub async fn follow_focus() {
+    if FOLLOWING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    if let Err(err) = watch_focus().await {
+        eprintln!("yank: could not follow the focused field through accessibility: {err}");
+    }
+    *followed() = Followed { focused: None, active_window: None };
+    FOLLOWING.store(false, Ordering::SeqCst);
+}
+
+async fn watch_focus() -> zbus::Result<()> {
+    let bus = accessibility_bus().await?;
+    let rule = MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .interface(OBJECT_EVENTS)?
+        .member(STATE_CHANGED)?
+        .build();
+    let mut events = MessageStream::for_match_rule(rule, &bus, None).await?;
+    let registry = node(&bus, REGISTRY_SERVICE, REGISTRY_PATH, REGISTRY_INTERFACE).await?;
+    for event in [FOCUS_EVENT, ACTIVE_EVENT] {
+        let _: () = registry.call("RegisterEvent", &(event, Vec::<&str>::new(), "")).await?;
+    }
+    while let Some(event) = events.next().await {
+        note_event(&event?);
+    }
+    Ok(())
+}
+
+/// Remembers the element or window a state event is about when it gained the state, and forgets it when it lost it.
+fn note_event(event: &zbus::Message) {
+    let header = event.header();
+    let (Some(sender), Some(path)) = (header.sender(), header.path()) else {
+        return;
+    };
+    let Ok((state, gained, _, _, _)) =
+        event.body().deserialize::<(String, i32, i32, OwnedValue, HashMap<String, OwnedValue>)>()
+    else {
+        return;
+    };
+    let element = Element { service: sender.to_string(), path: path.to_string() };
+    let mut seen = followed();
+    let slot = match state.as_str() {
+        FOCUSED_STATE => &mut seen.focused,
+        ACTIVE_STATE => &mut seen.active_window,
+        _ => return,
+    };
+    if gained != 0 {
+        *slot = Some(element);
+    } else if slot.as_ref() == Some(&element) {
+        *slot = None;
+    }
+}
+
+/// A connection to the accessibility bus, which has an address of its own.
+async fn accessibility_bus() -> zbus::Result<Connection> {
+    let session = Connection::session().await?;
+    let locator = node(&session, BUS_SERVICE, BUS_PATH, BUS_SERVICE).await?;
+    let address: String = locator.call("GetAddress", &()).await?;
+    zbus::connection::Builder::address(address.as_str())?.build().await
 }
 
 async fn node(connection: &Connection, service: &str, path: &str, interface: &'static str) -> zbus::Result<Proxy<'static>> {
@@ -83,10 +200,7 @@ async fn children(accessible: &Proxy<'_>) -> zbus::Result<Vec<(String, zbus::zva
 }
 
 async fn find_address() -> zbus::Result<Option<String>> {
-    let session = Connection::session().await?;
-    let locator = node(&session, BUS_SERVICE, BUS_PATH, BUS_SERVICE).await?;
-    let address: String = locator.call("GetAddress", &()).await?;
-    let bus = zbus::connection::Builder::address(address.as_str())?.build().await?;
+    let bus = accessibility_bus().await?;
 
     let root = node(&bus, REGISTRY_SERVICE, ROOT_PATH, ACCESSIBLE).await?;
     for (service, path) in children(&root).await? {
@@ -109,12 +223,18 @@ async fn find_address() -> zbus::Result<Option<String>> {
     Ok(None)
 }
 
-/// The role of the element that has the keyboard, in the window in front.
+/// The role of the element that has the keyboard: the one the focus events named, or else the one found by looking
+/// through the window in front. `None` when neither says.
 async fn find_focused_role() -> zbus::Result<Option<u32>> {
-    let session = Connection::session().await?;
-    let locator = node(&session, BUS_SERVICE, BUS_PATH, BUS_SERVICE).await?;
-    let address: String = locator.call("GetAddress", &()).await?;
-    let bus = zbus::connection::Builder::address(address.as_str())?.build().await?;
+    let bus = accessibility_bus().await?;
+    let seen = (*followed()).clone();
+    if let Some(element) = seen.focused
+        && seen.active_window.is_some_and(|window| window.service == element.service)
+        && let Ok(accessible) = node(&bus, &element.service, &element.path, ACCESSIBLE).await
+        && let Some(role) = role_if_focused(&accessible).await
+    {
+        return Ok(Some(role));
+    }
 
     let root = node(&bus, REGISTRY_SERVICE, ROOT_PATH, ACCESSIBLE).await?;
     for (service, path) in children(&root).await? {
@@ -123,7 +243,7 @@ async fn find_focused_role() -> zbus::Result<Option<u32>> {
             let window = node(&bus, &window_service, window_path.as_str(), ACCESSIBLE).await?;
             let states: Vec<u32> = window.call("GetState", &()).await?;
             if states.first().is_some_and(|word| word & STATE_ACTIVE_BIT != 0)
-                && let Some(role) = focused_role_in(&bus, &window_service, window_path.as_str()).await?
+                && let Some(role) = focused_role_in(&bus, &window_service, window_path.as_str()).await
             {
                 return Ok(Some(role));
             }
@@ -132,8 +252,19 @@ async fn find_focused_role() -> zbus::Result<Option<u32>> {
     Ok(None)
 }
 
-/// Looks through a window, level by level, for the element that has the keyboard, and returns its role.
-async fn focused_role_in(bus: &Connection, service: &str, path: &str) -> zbus::Result<Option<u32>> {
+/// The role of an element, when it has the keyboard. `None` when it does not, or is gone.
+async fn role_if_focused(accessible: &Proxy<'_>) -> Option<u32> {
+    let states: Vec<u32> = accessible.call("GetState", &()).await.ok()?;
+    if !states.first().is_some_and(|word| word & STATE_FOCUSED_BIT != 0) {
+        return None;
+    }
+    accessible.call("GetRole", &()).await.ok()
+}
+
+/// Looks through a window, level by level, for the element that has the keyboard, and returns its role. An element
+/// that cannot be read is passed over. `None` when the search ends without finding it, which includes the limits
+/// below being reached.
+async fn focused_role_in(bus: &Connection, service: &str, path: &str) -> Option<u32> {
     let mut queue = VecDeque::from([(service.to_string(), path.to_string(), 0_usize)]);
     let mut visited = 0_usize;
     while let Some((service, path, depth)) = queue.pop_front() {
@@ -141,18 +272,21 @@ async fn focused_role_in(bus: &Connection, service: &str, path: &str) -> zbus::R
         if visited > NODE_BUDGET {
             break;
         }
-        let accessible = node(bus, &service, &path, ACCESSIBLE).await?;
-        let states: Vec<u32> = accessible.call("GetState", &()).await?;
-        if states.first().is_some_and(|word| word & STATE_FOCUSED_BIT != 0) {
-            return Ok(Some(accessible.call("GetRole", &()).await?));
+        let Ok(accessible) = node(bus, &service, &path, ACCESSIBLE).await else {
+            continue;
+        };
+        if let Some(role) = role_if_focused(&accessible).await {
+            return Some(role);
         }
-        if depth < MAX_DEPTH {
-            for (child_service, child_path) in children(&accessible).await? {
+        if depth < MAX_DEPTH
+            && let Ok(found) = children(&accessible).await
+        {
+            for (child_service, child_path) in found {
                 queue.push_back((child_service, child_path.to_string(), depth + 1));
             }
         }
     }
-    Ok(None)
+    None
 }
 
 /// Looks through a window, level by level, for its address bar, and reads what it holds.
