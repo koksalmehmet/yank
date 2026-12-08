@@ -1426,21 +1426,21 @@ impl SyncSession {
                 let id_bytes = match decode_hex_id(&item.id) {
                     Ok(id) => id,
                     Err(err) => {
-                        eprintln!("yank: inbox item {} could not be opened: {err}", item.id);
+                        self.discard_inbox_item(&item.id, &format!("could not be opened: {err}")).await;
                         continue;
                     }
                 };
                 let enc_bytes = match URL_SAFE_NO_PAD.decode(&item.enc) {
                     Ok(enc) => enc,
                     Err(err) => {
-                        eprintln!("yank: inbox item {} could not be opened: {err}", item.id);
+                        self.discard_inbox_item(&item.id, &format!("could not be opened: {err}")).await;
                         continue;
                     }
                 };
                 let ct_bytes = match URL_SAFE_NO_PAD.decode(&item.ciphertext) {
                     Ok(bytes) => bytes,
                     Err(err) => {
-                        eprintln!("yank: inbox item {} could not be opened: {err}", item.id);
+                        self.discard_inbox_item(&item.id, &format!("could not be opened: {err}")).await;
                         continue;
                     }
                 };
@@ -1469,16 +1469,13 @@ impl SyncSession {
                         continue;
                     }
                     Err(err) => {
-                        eprintln!("yank: inbox item {} could not be opened: {err}", item.id);
+                        self.discard_inbox_item(&item.id, &format!("could not be opened: {err}")).await;
                         continue;
                     }
                 };
 
                 if opened.save.is_some() && inbox_attribution(&opened, &item.kind, &item.source).0 != WEBHOOK_TOKEN_KIND {
-                    eprintln!(
-                        "yank: inbox item {} asks to be saved but did not come from a webhook, so it was left queued",
-                        item.id
-                    );
+                    self.discard_inbox_item(&item.id, "asks to be saved but did not come from a webhook").await;
                     continue;
                 }
                 if let Some(save) = opened.save
@@ -1500,19 +1497,9 @@ impl SyncSession {
                     continue;
                 }
 
-                let Some(planned) = build_inbox_clips(&id_bytes, &opened, &item.kind, &item.source)
-                else {
-                    eprintln!(
-                        "yank: inbox item {} could not be imported and was left queued",
-                        item.id
-                    );
-                    continue;
-                };
+                let planned = build_inbox_clips(&id_bytes, &opened, &item.kind, &item.source).unwrap_or_default();
                 if planned.is_empty() {
-                    eprintln!(
-                        "yank: inbox item {} could not be imported and was left queued",
-                        item.id
-                    );
+                    self.discard_inbox_item(&item.id, "holds nothing that can be imported").await;
                     continue;
                 }
 
@@ -1549,6 +1536,14 @@ impl SyncSession {
             after = Some(page.next);
         }
         Ok((imported, needs_device))
+    }
+
+    /// Deletes an inbox item this client can never import, so that it does not wait on the server for ever.
+    async fn discard_inbox_item(&self, id_hex: &str, reason: &str) {
+        eprintln!("yank: inbox item {id_hex} {reason}, so it was deleted");
+        if let Err(err) = self.client.delete_inbox_item(&self.keys, id_hex).await {
+            eprintln!("yank: could not delete inbox item {id_hex}: {err}");
+        }
     }
 
     /// Makes the page or the note an inbox item asks for. `None` when the item does not fit that request, so
