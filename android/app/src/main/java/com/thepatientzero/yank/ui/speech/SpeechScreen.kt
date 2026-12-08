@@ -52,6 +52,7 @@ import com.thepatientzero.yank.data.SettingsStore
 import com.thepatientzero.yank.data.VocabularyEntry
 import com.thepatientzero.yank.data.WordReplacement
 import com.thepatientzero.yank.data.YankSettings
+import com.thepatientzero.yank.ime.typing.LearnedWords
 import com.thepatientzero.yank.speech.ModelState
 import com.thepatientzero.yank.speech.SpeechEngine
 import com.thepatientzero.yank.speech.SpeechModel
@@ -82,6 +83,7 @@ fun SpeechScreen(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
+    val learned = remember { LearnedWords(context) }
     val scope = rememberCoroutineScope()
     val colors = LocalYankColors.current
     var micAllowed by remember { mutableStateOf(hasMicrophonePermission(context)) }
@@ -195,6 +197,15 @@ fun SpeechScreen(
                     )
                 }
                 GroupRow(title = "Add a swap", showChevron = true, divider = false, onClick = { editingReplacement = ReplacementEdit(null) })
+            }
+            GroupTitle("Typing keyboard")
+            GroupCard {
+                GroupRow(
+                    title = "Forget the words it learned",
+                    subtitle = "Words the Yank keyboard picked up from your typing. They stay on this phone.",
+                    divider = false,
+                    onClick = { learned.clear() },
+                )
             }
             Spacer(modifier = Modifier.height(YankSpace.s6))
         }

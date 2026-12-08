@@ -1,0 +1,50 @@
+Yank keyboard word data
+
+The word model, spelling list, name capitals and blocked-word list of the typing keyboard come from Hex
+(https://github.com/anomalyco/hex), copyright its authors, used under the MIT License:
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to
+whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+The data behind them, as Hex's credits give it:
+
+Keyboard suggestion filter: List of Dirty, Naughty, Obscene, and Otherwise Bad Words
+Norwegian, French, Italian and Portuguese lists. Source: https://github.com/LDNOOBW/List-of-Dirty-Naughty-Obscene-and-Otherwise-Bad-Words/tree/5faf2ba42d7b1c0977169ec3611df25a3c08eb13
+Creative Commons Attribution 4.0 International: https://creativecommons.org/licenses/by/4.0/
+Full licence: cc-by-4.0.txt. Hex lowercased and classified the entries, omitted ordinary,
+medical and search-only terms, and added common slurs, inflections and spelling variants.
+
+Viewer, version 3 (2020-02-17), by Google and the Google Books Ngram contributors.
+https://storage.googleapis.com/books/ngrams/books/datasetsv3.html
+Creative Commons Attribution 3.0 Unported: https://creativecommons.org/licenses/by/3.0/
+Changes: lowercased and summed word and word-pair counts for 1980–2019, filtered
+spellings, selected informative pairs, and quantized probabilities into HXTM v3.
+word counts for 1980–2019: the share of each word written with a capital first letter.
+spellings outside each model used at least 3,000 times (German: 10,000), with each word's count
+quantized to a cost.
+
+German, French and Italian use their corpus's alphabetic spellings; no external dictionary. French and
+Italian keep the books' elided forms ("c'est", "dell'anno") and leave out the same letters run together.
+English literal validity also uses SCOWL words, proper names, uppercase forms and abbreviations
+outside the frequency model, lowercased and sorted; these spellings carry no word probabilities.
+English spellings: SCOWL 2020.12.07, sizes through 70; Kevin Atkinson and contributors.
+Permission and individual source notices: scowl.txt. https://wordlist.aspell.net/
+English words newer than the books and their spellings (en.hextm, en.spellings): word counts and
+spellings from the Leipzig Corpora Collection's downloadable English news corpora (eng_news_2023_1M,
+eng_news_2024_1M and eng_news_2025_1M), Leipzig University and the Saxon Academy of Sciences and
+Humanities in Leipzig: D. Goldhahn, T. Eckart and U. Quasthoff, Building Large Monolingual
+Dictionaries at the Leipzig Corpora Collection: From 100 to 200 Languages, LREC 2012.
+https://wortschatz-leipzig.de/en/download
+Creative Commons Attribution 4.0 International: https://creativecommons.org/licenses/by/4.0/
+Full licence: cc-by-4.0.txt. Changes: counted each word, the sites using it and its spellings, and
+kept the words the books and SCOWL lack that at least 100 sites use.

@@ -58,11 +58,13 @@ import com.thepatientzero.yank.ui.devices.ConnectServerScreen
 import com.thepatientzero.yank.ui.devices.DevicesScreen
 import com.thepatientzero.yank.ui.devices.RecoveryKeyGate
 import com.thepatientzero.yank.ui.devices.RecoveryKeyScreen
+import com.thepatientzero.yank.ui.meetings.MeetingsScreen
 import com.thepatientzero.yank.ui.onboarding.FirstRunScreen
 import com.thepatientzero.yank.ui.saved.NEW_NOTE_ID
 import com.thepatientzero.yank.ui.saved.SavedItemScreen
 import com.thepatientzero.yank.ui.settings.SettingsScreen
 import com.thepatientzero.yank.ui.speech.SpeechScreen
+import com.thepatientzero.yank.ui.speech.TypeOnScreen
 import com.thepatientzero.yank.ui.theme.LocalReduceMotion
 import com.thepatientzero.yank.ui.theme.LocalYankColors
 import com.thepatientzero.yank.ui.theme.YankControlTarget
@@ -75,6 +77,7 @@ import kotlinx.coroutines.launch
 class MainActivity : FragmentActivity() {
     private val app: YankApplication get() = requireNotNull(application as? YankApplication)
     private var unlockPromptRequest by mutableIntStateOf(0)
+    private var dictationRequest by mutableIntStateOf(0)
     private var isActivityResumed by mutableStateOf(false)
     private var lockErrorMessage by mutableStateOf<String?>(null)
     private var captureErrorMessage by mutableStateOf<String?>(null)
@@ -154,6 +157,9 @@ class MainActivity : FragmentActivity() {
                 } else {
                     val navController = rememberNavController()
                     val startDestination = if (settings.firstRunCompleted) ROUTE_CLIPS else ROUTE_FIRST_RUN
+                    LaunchedEffect(dictationRequest) {
+                        if (dictationRequest > 0 && settings.firstRunCompleted) navController.navigate(ROUTE_SPEECH)
+                    }
 
                     val contentModifier = Modifier
                         .fillMaxSize()
@@ -226,7 +232,28 @@ class MainActivity : FragmentActivity() {
                                         onBack = { navController.popBackStack() },
                                         onOpenDevices = { navController.navigate(ROUTE_DEVICES) },
                                         onOpenSpeech = { navController.navigate(ROUTE_SPEECH) },
+                                        onOpenTypeOn = { navController.navigate(ROUTE_TYPE_ON) },
+                                        onOpenMeetings = { navController.navigate(ROUTE_MEETINGS) },
                                         onAddDevice = { navController.navigate(ROUTE_ADD_DEVICE) },
+                                    )
+                                }
+
+                                composable(ROUTE_MEETINGS) {
+                                    MeetingsScreen(
+                                        recorder = app.meetings,
+                                        speech = app.speech,
+                                        onOpenSaved = { id -> navController.navigate("$ROUTE_SAVED/$id") },
+                                        onOpenDictation = { navController.navigate(ROUTE_SPEECH) },
+                                        onBack = { navController.popBackStack() },
+                                    )
+                                }
+
+                                composable(ROUTE_TYPE_ON) {
+                                    TypeOnScreen(
+                                        syncState = syncState,
+                                        syncEngine = app.syncEngine,
+                                        speech = app.speech,
+                                        onBack = { navController.popBackStack() },
                                     )
                                 }
 
@@ -373,6 +400,10 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun handleUnlockIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_OPEN_DICTATION, false) == true) {
+            intent.removeExtra(EXTRA_OPEN_DICTATION)
+            dictationRequest += 1
+        }
         if (intent?.getBooleanExtra(EXTRA_UNLOCK_REQUEST, false) == true) {
             intent.removeExtra(EXTRA_UNLOCK_REQUEST)
             pendingKeyboardPasteUnlock = true
@@ -411,12 +442,15 @@ class MainActivity : FragmentActivity() {
     companion object {
         private const val TAG = "YankMainActivity"
         const val EXTRA_UNLOCK_REQUEST = "com.thepatientzero.yank.UNLOCK_REQUEST"
+        const val EXTRA_OPEN_DICTATION = "com.thepatientzero.yank.OPEN_DICTATION"
         private const val ROUTE_FIRST_RUN = "first_run"
         private const val ROUTE_CLIPS = "clips"
         private const val ROUTE_SAVED = "saved"
         private const val ARG_SAVED_ID = "id"
         private const val ROUTE_SETTINGS = "settings"
         private const val ROUTE_SPEECH = "speech"
+        private const val ROUTE_TYPE_ON = "type_on"
+        private const val ROUTE_MEETINGS = "meetings"
         private const val ROUTE_DEVICES = "devices"
         private const val ROUTE_ADD_DEVICE = "add_device"
         private const val ROUTE_RECOVERY_KEY = "recovery_key"

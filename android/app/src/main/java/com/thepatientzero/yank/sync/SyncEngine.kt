@@ -18,6 +18,7 @@ import androidx.work.WorkManager
 import com.thepatientzero.yank.BuildConfig
 import com.thepatientzero.yank.data.ClipEntity
 import com.thepatientzero.yank.data.ClipRepository
+import com.thepatientzero.yank.data.NoticeEntity
 import com.thepatientzero.yank.data.PendingFileRemovalEntity
 import com.thepatientzero.yank.data.QuicklinkEntity
 import com.thepatientzero.yank.data.RetentionPeriod
@@ -1048,6 +1049,37 @@ class SyncEngine(
 
     suspend fun syncNow(): Result<Unit> = syncMutex.withLock {
         runCatching { runSyncUnlocked() }
+    }
+
+    /**
+     * Sends [text] to be typed on the computer [deviceIdHex]: a notice that goes with the next sync and runs out after five
+     * minutes. False when sync is off.
+     */
+    suspend fun sendTypedText(deviceIdHex: String, text: String): Boolean {
+        val config = vault.loadConfig() ?: return false
+        val now = System.currentTimeMillis()
+        noticesSync.create(
+            config,
+            NoticeEntity(
+                id = SyncCrypto.hexEncode(SyncCrypto.randomBytes(SyncCrypto.ID_LENGTH)),
+                syncAccountId = config.accountIdHex,
+                deletedAtMs = null,
+                type = NoticeEntity.TYPE_TYPED_TEXT,
+                fromDevice = config.deviceIdHex,
+                toDevice = deviceIdHex,
+                createdAtMs = now,
+                expiresAtMs = now + NoticeEntity.TYPED_TEXT_LIFETIME_MS,
+                title = null,
+                body = null,
+                text = text.take(NoticeEntity.MAX_TEXT),
+                detailJson = null,
+                syncPosition = 0L,
+                dirty = true,
+                shown = true,
+            ),
+        )
+        requestBackgroundSync()
+        return true
     }
 
     fun requestBackgroundSync() {

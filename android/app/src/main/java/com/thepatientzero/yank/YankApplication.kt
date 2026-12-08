@@ -9,6 +9,7 @@ import com.thepatientzero.yank.data.PendingDeleteController
 import com.thepatientzero.yank.data.SettingsStore
 import com.thepatientzero.yank.data.SyncSeedVault
 import com.thepatientzero.yank.data.YankDatabase
+import com.thepatientzero.yank.meeting.MeetingRecorder
 import com.thepatientzero.yank.security.AppLockManager
 import com.thepatientzero.yank.speech.SpeechModelStore
 import com.thepatientzero.yank.speech.SpeechRuntime
@@ -37,6 +38,8 @@ class YankApplication : Application() {
         private set
     lateinit var speech: SpeechRuntime
         private set
+    lateinit var meetings: MeetingRecorder
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -48,6 +51,7 @@ class YankApplication : Application() {
         syncEngine = SyncEngine(this, database, clipRepository, settingsStore, syncVault)
         pendingDeleteController = PendingDeleteController(clipRepository, syncEngine, applicationScope)
         speech = SpeechRuntime(this, settingsStore, SpeechModelStore(this), applicationScope)
+        meetings = MeetingRecorder(this, speech, clipRepository.saved, applicationScope)
         applicationScope.launch {
             syncEngine.loadPersistedDevices()
             pendingDeleteController.commitOrphanedDeletesOnStartup()

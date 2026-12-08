@@ -124,6 +124,8 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onOpenDevices: () -> Unit,
     onOpenSpeech: () -> Unit,
+    onOpenTypeOn: () -> Unit,
+    onOpenMeetings: () -> Unit,
     onAddDevice: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -298,6 +300,18 @@ fun SettingsScreen(
                         value = if (hasMicrophonePermission(context)) "On" else "Needs the microphone",
                         showChevron = true,
                         onClick = onOpenSpeech,
+                    )
+                    GroupRow(
+                        title = "Type on a computer",
+                        subtitle = "Speak into this phone. A paired computer types it.",
+                        showChevron = true,
+                        onClick = onOpenTypeOn,
+                    )
+                    GroupRow(
+                        title = "Meetings",
+                        subtitle = "Record, write down and save a meeting. The audio stays on this phone.",
+                        showChevron = true,
+                        onClick = onOpenMeetings,
                     )
                     GroupRow(
                         title = "Notices from your devices",
