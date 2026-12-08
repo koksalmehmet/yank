@@ -39,6 +39,11 @@ final class AgentKeepAwake {
         Agent(program: "aider", title: "Aider"), Agent(program: "cursor-agent", title: "Cursor Agent")
     ]
 
+    /// How many of the running programs are coding agents.
+    static func sessionCount(in running: [ProcessList.Entry]) -> Int {
+        running.filter { entry in agents.contains { ProcessList.isProgram(entry, named: $0.program) } }.count
+    }
+
     private static let pollInterval = Duration.seconds(5)
     /// How long to wait for an agent to start before giving up.
     private static let startGrace: TimeInterval = 120

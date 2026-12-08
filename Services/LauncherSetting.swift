@@ -30,6 +30,14 @@ enum LauncherSetting: String, CaseIterable {
         Self.shown.contains(self) && (self != .translateTo || YankTool.ID.translate.isAvailable)
     }
 
+    /// The heading a setting's row sits under: the keep-awake switches under "While awake", the rest under "Settings".
+    var groupTitle: String {
+        switch self {
+        case .awakeLidClosed, .awakeTellPhone: "While awake"
+        default: "Settings"
+        }
+    }
+
     var name: String {
         switch self {
         case .login: "Open at login"

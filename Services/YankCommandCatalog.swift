@@ -77,6 +77,8 @@ struct YankCommand: Sendable, Identifiable {
         let provider: String
         let name: String
         let kind: Kind
+        /// What the row is called in the launcher when that differs from the command's title, which the menus and plans keep.
+        let title: String?
         let subtitle: String?
         let action: LauncherCommand.Action
         let colourFormats: Bool
@@ -86,6 +88,7 @@ struct YankCommand: Sendable, Identifiable {
             provider: String,
             name: String,
             kind: Kind = .builtIn,
+            title: String? = nil,
             subtitle: String? = nil,
             action: LauncherCommand.Action = .run,
             colourFormats: Bool = false,
@@ -94,6 +97,7 @@ struct YankCommand: Sendable, Identifiable {
             self.provider = provider
             self.name = name
             self.kind = kind
+            self.title = title
             self.subtitle = subtitle
             self.action = action
             self.colourFormats = colourFormats
@@ -209,7 +213,7 @@ struct YankCommand: Sendable, Identifiable {
         )
     }
 
-    func launcherItem(typedInput: String? = nil) -> LauncherItem {
+    func launcherItem(typedInput: String? = nil, subtitle: String? = nil, action: LauncherCommand.Action? = nil) -> LauncherItem {
         guard let launcher else { preconditionFailure("\(title) is not a launcher command.") }
         let typed = builtin == .translate || builtin == .askScreen ? typedInput : nil
         let label: String? = switch shortcut {
@@ -227,10 +231,10 @@ struct YankCommand: Sendable, Identifiable {
         return LauncherItem(
             command: LauncherCommand(
                 id: .init(provider: launcher.provider, name: launcher.name),
-                title: title,
-                subtitle: typed ?? launcher.subtitle,
+                title: launcher.title ?? title,
+                subtitle: typed ?? subtitle ?? launcher.subtitle,
                 keywords: keywords,
-                defaultAction: launcher.action,
+                defaultAction: action ?? launcher.action,
                 otherActions: otherActions
             ),
             icon: .symbol(symbol),
@@ -427,9 +431,9 @@ enum YankCommandCatalog {
             .awakeOneHour,
             "Keep awake for 1 hour",
             "cup.and.saucer",
-            keywords: awakeKeywords,
+            keywords: awakeKeywords + ["keep awake for 1 hour"],
             tool: .keepAwake,
-            launcher: YankCommand.Row(provider: YankTool.ID.keepAwake.rawValue, name: "awakeOneHour"),
+            launcher: YankCommand.Row(provider: YankTool.ID.keepAwake.rawValue, name: "awakeOneHour", title: "For 1 hour"),
             awake: .oneHour,
             detail: "Keep the display awake for one hour.",
             effect: .changes
@@ -438,11 +442,12 @@ enum YankCommandCatalog {
             .awakeThreeHours,
             "Keep awake for 3 hours",
             "cup.and.saucer",
-            keywords: awakeKeywords,
+            keywords: awakeKeywords + ["keep awake for 3 hours"],
             tool: .keepAwake,
             launcher: YankCommand.Row(
                 provider: YankTool.ID.keepAwake.rawValue,
-                name: "awakeThreeHours"
+                name: "awakeThreeHours",
+                title: "For 3 hours"
             ),
             awake: .threeHours,
             detail: "Keep the display awake for three hours.",
@@ -452,11 +457,12 @@ enum YankCommandCatalog {
             .awakeIndefinitely,
             "Keep awake until turned off",
             "cup.and.saucer",
-            keywords: awakeKeywords,
+            keywords: awakeKeywords + ["keep awake until turned off"],
             tool: .keepAwake,
             launcher: YankCommand.Row(
                 provider: YankTool.ID.keepAwake.rawValue,
-                name: "awakeIndefinitely"
+                name: "awakeIndefinitely",
+                title: "Until turned off"
             ),
             awake: .indefinite,
             detail: "Keep the display awake until Allow Sleep runs.",
@@ -777,17 +783,17 @@ enum YankCommandCatalog {
             .keepAwakeForAgents,
             "Keep awake for agents",
             "cup.and.saucer.fill",
-            keywords: ["awake", "agent", "claude", "codex", "sleep", "caffeinate", "lid"],
+            keywords: ["awake", "agent", "claude", "codex", "sleep", "caffeinate", "lid", "keep awake for agents"],
             tool: .launcher,
-            launcher: YankCommand.Row(provider: yankProvider, name: "keepAwakeForAgents", kind: .yank)
+            launcher: YankCommand.Row(provider: yankProvider, name: "keepAwakeForAgents", kind: .yank, title: "While Claude Code runs")
         ),
         .init(
             .keepAwakeUntilCommandEnds,
             "Keep awake until a command ends…",
             "terminal",
-            keywords: ["awake", "command", "process", "build", "sleep", "caffeinate", "until", "ends"],
+            keywords: ["awake", "command", "process", "build", "sleep", "caffeinate", "until", "ends", "keep awake until a command ends"],
             tool: .launcher,
-            launcher: YankCommand.Row(provider: yankProvider, name: "keepAwakeUntilCommandEnds", kind: .yank)
+            launcher: YankCommand.Row(provider: yankProvider, name: "keepAwakeUntilCommandEnds", kind: .yank, title: "Until a command ends…")
         ),
         .init(
             .handOffToAgent,
@@ -879,10 +885,18 @@ enum YankCommandCatalog {
         builtin.contains { $0.launcher?.kind == .builtIn && $0.tool == tool }
     }
 
-    static func yankItems() -> [LauncherItem] {
+    /// The Yank commands as launcher rows. The agents row says how many agent sessions are running, and offers to
+    /// stop when it is already keeping the Mac awake.
+    static func yankItems(agentSessions: Int = 0, keepingAgentsAwake: Bool = false) -> [LauncherItem] {
         builtin
             .filter { $0.launcher?.kind == .yank }
-            .map { $0.launcherItem() }
+            .map { command in
+                guard command.builtin == .keepAwakeForAgents else { return command.launcherItem() }
+                return command.launcherItem(
+                    subtitle: agentSessions > 0 ? "\(agentSessions) \(agentSessions == 1 ? "session" : "sessions")" : nil,
+                    action: LauncherCommand.Action(id: LauncherCommand.Action.run.id, title: keepingAgentsAwake ? "Stop" : "Start")
+                )
+            }
     }
 
     @MainActor
@@ -905,6 +919,15 @@ enum YankCommandCatalog {
 }
 
 extension YankCommandID {
+    /// The commands the launcher files under "Keep awake".
+    var isKeepAwake: Bool {
+        switch self {
+        case .awakeOneHour, .awakeThreeHours, .awakeIndefinitely, .allowSleep, .keepAwakeForAgents,
+             .keepAwakeUntilCommandEnds: true
+        default: false
+        }
+    }
+
     var command: YankCommand { YankCommandCatalog.command(self) }
     var wireID: String { command.planID ?? rawValue }
     var needsAgentApproval: Bool { command.needsAgentApproval }

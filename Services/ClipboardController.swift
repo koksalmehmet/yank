@@ -229,6 +229,7 @@ final class ClipboardController {
         )
         launcherModel = launcher
         launcher.noticeStore = noticeStore
+        launcher.keepsAgentsAwake = { [weak agentAwake] in agentAwake?.isOn == true }
         if let savedLibrary {
             let panel = SavedPanelPresenter(library: savedLibrary, settings: dependencies.settings.launcherAI,
                                             speech: readAloud)

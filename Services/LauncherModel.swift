@@ -239,11 +239,21 @@ struct LauncherItem: Identifiable {
 
     var groupTitle: String {
         if let sharedLibraryName { return sharedLibraryName }
+        if case let .setting(setting) = content { return setting.groupTitle }
+        if isKeepAwakeCommand { return "Keep awake" }
         return switch kind {
         case "Clip": "Recent"
         case "Saved", "Bookmark": "Saved"
         case "Application", "File": "Apps and files"
         default: "Commands"
+        }
+    }
+
+    private var isKeepAwakeCommand: Bool {
+        switch content {
+        case let .builtIn(command, _): command.isKeepAwake
+        case .command: id.provider == YankCommandCatalog.yankProvider && YankCommandID(rawValue: id.name)?.isKeepAwake == true
+        default: false
         }
     }
 
@@ -521,6 +531,9 @@ final class LauncherModel {
     /// The agent's answer as a card, shown in place of the results with the question above it.
     private(set) var agentAnswer: AgentAnswer?
     @ObservationIgnored private var askAgainAction: (@MainActor () -> Void)?
+    /// How many coding agents are running, for the Keep awake row.
+    private var agentSessions = 0
+    @ObservationIgnored private var agentSessionsTask: Task<Void, Never>?
     private(set) var doPlan: YankPlanPresentation?
     private(set) var doPlanUndoing = false
     @ObservationIgnored private var doPlanningTask: Task<Void, Never>?
@@ -590,6 +603,8 @@ final class LauncherModel {
     }
     /// Opens a Saved item in the reader, or in its own app for a file.
     var openSavedItem: (@MainActor (SavedRecord) -> Void)?
+    /// Whether Keep awake for agents is on, so its row offers to stop.
+    var keepsAgentsAwake: @MainActor () -> Bool = { false }
     var hideForColourSample: (@MainActor () -> Void)?
     var onToolRunInvalidated: (@MainActor () -> Void)?
     private let settings: SettingsManager
@@ -1578,6 +1593,7 @@ final class LauncherModel {
         isScrollingResults = false
         lastResultsScroll = -.infinity
         replaceCommands(of: YankCommandCatalog.yankProvider, with: yankCommands, refreshResults: false)
+        refreshAgentSessions()
         clearTextCommands()
         textCommandsActive = true
         let frontmost = NSWorkspace.shared.frontmostApplication
@@ -2636,6 +2652,19 @@ final class LauncherModel {
         }
     }
 
+    /// Counts the running coding agents off the main thread, and updates the Keep awake row when the count changed.
+    private func refreshAgentSessions() {
+        agentSessionsTask?.cancel()
+        agentSessionsTask = Task { [weak self] in
+            let running = await Task.detached(priority: .utility) { ProcessList.running() }.value
+            guard !Task.isCancelled, let self else { return }
+            let count = AgentKeepAwake.sessionCount(in: running)
+            guard count != agentSessions else { return }
+            agentSessions = count
+            replaceCommands(of: YankCommandCatalog.yankProvider, with: yankCommands, refreshResults: isOpen)
+        }
+    }
+
     private func refreshSavedItems(refreshResults: Bool = true) {
         let records = savedLibrary?.store.records ?? []
         let savedStore = savedLibrary?.store
@@ -2944,7 +2973,7 @@ final class LauncherModel {
 
     private var yankCommands: [LauncherItem] {
         guard isToolEnabled(.launcher) else { return [] }
-        return YankCommandCatalog.yankItems()
+        return YankCommandCatalog.yankItems(agentSessions: agentSessions, keepingAgentsAwake: keepsAgentsAwake())
     }
 
     private func calculation(for text: String) -> LauncherItem? {
