@@ -5,6 +5,9 @@ namespace Yank.Core;
 
 public static class TextLimits
 {
+    /// <summary>How many characters (Unicode scalar values) the text holds.</summary>
+    public static int Count(string text) => text.EnumerateRunes().Count();
+
     /// <summary>The start of the text with at most the given number of characters, cut between characters.</summary>
     public static string Cut(string text, int limit)
     {

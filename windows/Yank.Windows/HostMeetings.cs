@@ -171,7 +171,7 @@ internal sealed partial class Host
         try
         {
             var result = await session.StopAsync();
-            if (!ReferenceEquals(_finishingMeeting, session))
+            if (Quitting)
             {
                 // The app is quitting and has already kept this meeting.
                 return;
@@ -200,7 +200,11 @@ internal sealed partial class Host
         }
         finally
         {
-            _finishingMeeting = null;
+            if (ReferenceEquals(_finishingMeeting, session))
+            {
+                _finishingMeeting = null;
+            }
+
             session.Dispose();
             Changed?.Invoke();
         }

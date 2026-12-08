@@ -15,6 +15,8 @@ public class SyncException : Exception
 {
     public const int QuotaExceededStatus = 413;
     public const string QuotaExceededCode = "quota-exceeded";
+    public const int TooLargeStatus = 413;
+    public const string TooLargeCode = "too-large";
     public const string QuotaExceededMessage = "Your server is out of space.";
 
     public SyncException(int status, string code, string message, StoredRecord? conflictRecord = null) : base(message)

@@ -53,13 +53,38 @@ public sealed partial class SyncEngine
     {
         var id = SyncCrypto.Hex(itemId);
         var whenMs = (plain.ReceivedAt > 0 ? plain.ReceivedAt : DateTimeOffset.UtcNow.ToUnixTimeSeconds()) * 1000L;
+        if (string.IsNullOrWhiteSpace(plain.Text) || plain.Attachments.Count > 1)
+        {
+            throw new UnimportableInboxItemException("A save item needs text and at most one attachment.");
+        }
+
         if (plain.Save == SyncClient.InboxSaveNote)
         {
+            if (plain.Attachments.Count > 0)
+            {
+                throw new UnimportableInboxItemException("A note to save cannot carry an attachment.");
+            }
+
             return Saved.ImportNote(id, plain.Text, whenMs) ? InboxOutcome.Created : InboxOutcome.Already;
         }
 
-        var readable = plain.Attachments.FirstOrDefault(static attachment => attachment.Name == PageTextAttachment);
-        var text = readable is null ? null : Encoding.UTF8.GetString(readable.Data);
+        if (!SavedLibrary.IsWebAddress(plain.Text.Trim()))
+        {
+            throw new UnimportableInboxItemException("The page to save has no web address that fits.");
+        }
+
+        string? text = null;
+        if (plain.Attachments.Count == 1)
+        {
+            var readable = plain.Attachments[0];
+            if (readable.Name != PageTextAttachment || readable.Data.Length > SavedRecord.MaxPageTextBytes)
+            {
+                throw new UnimportableInboxItemException("The page's readable text is not the page text file, or it is too big.");
+            }
+
+            text = Encoding.UTF8.GetString(readable.Data);
+        }
+
         return Saved.ImportPage(id, plain.Text, plain.Title ?? "", text, whenMs) ? InboxOutcome.Created : InboxOutcome.Already;
     }
 

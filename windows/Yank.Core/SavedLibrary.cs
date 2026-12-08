@@ -109,6 +109,10 @@ public sealed class SavedLibrary
         return true;
     }
 
+    /// <summary>True when the trimmed address is an http or https address that fits the address cap.</summary>
+    public static bool IsWebAddress(string trimmed) =>
+        Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) && (uri.Scheme is "http" or "https") && TextLimits.Count(trimmed) <= SavedRecord.MaxAddressCharacters;
+
     /// <summary>
     /// Adds a page that came through the inbox, under the id of the inbox item, with its readable text when it sent some.
     /// False when the item is already here, or the page was saved before, or the address is not a web address.
@@ -116,7 +120,7 @@ public sealed class SavedLibrary
     public bool ImportPage(string id, string address, string title, string? text, long whenMs)
     {
         var trimmed = address.Trim();
-        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https") || trimmed.Length > SavedRecord.MaxAddressCharacters
+        if (!IsWebAddress(trimmed)
             || Find(id) is not null
             || All().Any(record => record.Kind == SavedRecord.KindPage && string.Equals(record.Address, trimmed, StringComparison.Ordinal)))
         {
