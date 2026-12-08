@@ -37,7 +37,7 @@ final class Dictation {
         if listening {
             finish()
         } else {
-            Task { await begin() }
+            Task { await begin(holding: false) }
         }
     }
 
@@ -46,8 +46,8 @@ final class Dictation {
         settings.dictateOnHold && speech.isReady
     }
 
-    /// The key went down and has been held long enough.
-    func begin() async {
+    /// The key went down and has been held long enough, or the Dictate command ran (`holding` is false).
+    func begin(holding: Bool = true) async {
         guard !listening, !starting else { return }
         starting = true
         defer { starting = false }
@@ -70,7 +70,7 @@ final class Dictation {
             return
         }
         listening = true
-        hud.show(.listening)
+        hud.show(.listening(holding: holding))
         watchEscape()
     }
 
