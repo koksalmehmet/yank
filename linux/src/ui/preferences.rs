@@ -146,14 +146,16 @@ fn build_general_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
     copy_command.update_property(&[gtk4::accessible::Property::Label("Copy the Yank command")]);
     {
         let ctx_c = ctx.clone();
-        let dlg = dialog.clone();
+        let dlg = dialog.downgrade();
         copy_command.connect_clicked(move |_| {
             let msg = if ctx_c.clipboard.copy_text(PANEL_COMMAND) {
                 "Copied"
             } else {
                 "Could not copy the command"
             };
-            dlg.add_toast(adw::Toast::new(msg));
+            if let Some(dlg) = dlg.upgrade() {
+                dlg.add_toast(adw::Toast::new(msg));
+            }
         });
     }
     yank_key_row.add_suffix(&copy_command);
@@ -175,9 +177,11 @@ fn build_general_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
     let setup_row = adw::ButtonRow::builder().title("Change key…").build();
     {
         let ctx_f = ctx.clone();
-        let dlg = dialog.clone();
+        let dlg = dialog.downgrade();
         setup_row.connect_activated(move |_| {
-            dlg.close();
+            if let Some(dlg) = dlg.upgrade() {
+                dlg.close();
+            }
             ctx_f.run_command(CommandId::OpenFirstRun);
         });
     }
@@ -234,7 +238,7 @@ fn build_agent_group(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::
     let reverting = Rc::new(Cell::new(false));
     {
         let ctx_c = ctx.clone();
-        let dlg = dialog.clone();
+        let dlg = dialog.downgrade();
         row.connect_selected_notify(move |row| {
             if reverting.get() {
                 return;
@@ -249,7 +253,7 @@ fn build_agent_group(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::
                     settled.set(row.selected());
                     return;
                 }
-                if let Some(agent) = choice {
+                if let (Some(agent), Some(dlg)) = (choice, dlg.upgrade()) {
                     dlg.add_toast(adw::Toast::new(&format!("{} was not found on this computer", agent.title())));
                 }
                 reverting.set(true);
@@ -327,13 +331,16 @@ fn build_history_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
         .build();
     {
         let ctx_s = ctx.clone();
-        let dlg = dialog.clone();
+        let dlg = dialog.downgrade();
         let prev_ret = Rc::new(Cell::new(initial_retention));
         let suppress = Rc::new(Cell::new(false));
         retention_row.connect_selected_notify(move |row| {
             if suppress.get() {
                 return;
             }
+            let Some(dlg) = dlg.upgrade() else {
+                return;
+            };
             let next = RetentionDays::from_index(row.selected());
             let prev = prev_ret.get();
             if next == prev {
@@ -419,7 +426,7 @@ fn build_history_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
         .build();
     {
         let ctx_e = ctx.clone();
-        let dlg = dialog.clone();
+        let dlg = dialog.downgrade();
         excluded_row.connect_apply(move |row| {
             let parsed: Vec<String> = row
                 .text()
@@ -432,7 +439,9 @@ fn build_history_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
             if row.text().as_str() != normalized {
                 row.set_text(&normalized);
             }
-            dlg.add_toast(adw::Toast::new("Saved"));
+            if let Some(dlg) = dlg.upgrade() {
+                dlg.add_toast(adw::Toast::new("Saved"));
+            }
         });
     }
     group.add(&excluded_row);
@@ -454,8 +463,11 @@ fn build_history_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
     clear_row.add_css_class("destructive-action");
     {
         let ctx_c = ctx.clone();
-        let dlg = dialog.clone();
+        let dlg = dialog.downgrade();
         clear_row.connect_activated(move |_| {
+            let Some(dlg) = dlg.upgrade() else {
+                return;
+            };
             let dlg_toast = dlg.clone();
             ctx_c.confirm_clear_clipboard_history(
                 Some(dlg.upcast_ref::<gtk4::Widget>()),
@@ -511,13 +523,15 @@ fn build_clipboard_group(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> a
         .build();
     {
         let ctx_c = ctx.clone();
-        let dlg = dialog.clone();
+        let dlg = dialog.downgrade();
         clear_row.connect_selected_notify(move |row| {
             let Some(seconds) = choices.get(row.selected() as usize) else {
                 return;
             };
             if !ctx_c.set_synced_field(AUTO_CLEAR_SECONDS, serde_json::Value::from(*seconds)) {
-                dlg.add_toast(adw::Toast::new(SAVE_SETTING_FAILED));
+                if let Some(dlg) = dlg.upgrade() {
+                    dlg.add_toast(adw::Toast::new(SAVE_SETTING_FAILED));
+                }
             }
         });
     }
@@ -529,10 +543,12 @@ fn build_clipboard_group(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> a
         .build();
     {
         let ctx_c = ctx.clone();
-        let dlg = dialog.clone();
+        let dlg = dialog.downgrade();
         clean_row.connect_active_notify(move |row| {
             if !ctx_c.set_synced_field(CLEAN_LINKS, serde_json::Value::from(row.is_active())) {
-                dlg.add_toast(adw::Toast::new(SAVE_SETTING_FAILED));
+                if let Some(dlg) = dlg.upgrade() {
+                    dlg.add_toast(adw::Toast::new(SAVE_SETTING_FAILED));
+                }
             }
         });
     }
@@ -554,10 +570,12 @@ fn build_commands_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw
         run.set_valign(gtk4::Align::Center);
         run.update_property(&[gtk4::accessible::Property::Label(&format!("Run {}", spec.title))]);
         let ctx_r = ctx.clone();
-        let dlg = dialog.clone();
+        let dlg = dialog.downgrade();
         let command = spec.id;
         run.connect_clicked(move |_| {
-            if command == CommandId::OpenFirstRun {
+            if command == CommandId::OpenFirstRun
+                && let Some(dlg) = dlg.upgrade()
+            {
                 dlg.close();
             }
             ctx_r.run_command(command);
@@ -617,7 +635,7 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
     {
         let ctx_cp = ctx.clone();
         let code_ref = pair_confirm_code.clone();
-        let dlg_cp = dialog.clone();
+        let dlg_cp = dialog.downgrade();
         copy_confirm_btn.connect_clicked(move |btn| {
             let code = code_ref.borrow().clone();
             if code.is_empty() {
@@ -629,8 +647,8 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
                 glib::timeout_add_local_once(Duration::from_secs(2), move || {
                     btn_reset.set_label("Copy");
                 });
-            } else {
-                dlg_cp.add_toast(adw::Toast::new("Could not copy confirmation code"));
+            } else if let Some(dlg) = dlg_cp.upgrade() {
+                dlg.add_toast(adw::Toast::new("Could not copy confirmation code"));
             }
         });
     }
@@ -679,7 +697,7 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
         let rows_slot = device_rows.clone();
         let key_slot = device_snapshot_key.clone();
         let add_row = add_device_row.clone();
-        let dlg_d = dialog.clone();
+        let dlg_d = dialog.downgrade();
         Rc::new(move || {
             let listed = ctx_d.listed_devices();
             let stored = ctx_d
@@ -745,7 +763,11 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
                         let ctx_r = ctx_d.clone();
                         let dlg_r = dlg_d.clone();
                         let target = dev.clone();
-                        remove_btn.connect_clicked(move |_| confirm_device_removal(&dlg_r, &ctx_r, &target));
+                        remove_btn.connect_clicked(move |_| {
+                            if let Some(dlg) = dlg_r.upgrade() {
+                                confirm_device_removal(&dlg, &ctx_r, &target);
+                            }
+                        });
                         row.add_suffix(&remove_btn);
                     }
                     group.add(&row);
@@ -777,11 +799,13 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
 
     {
         let ctx_add = ctx.clone();
-        let dlg = dialog.clone();
+        let dlg = dialog.downgrade();
         let refresh_devs = rebuild_devices.clone();
         add_device_row.connect_activated(move |_| {
+            let Some(dlg_sheet) = dlg.upgrade() else {
+                return;
+            };
             let ctx_sheet = ctx_add.clone();
-            let dlg_sheet = dlg.clone();
             let refresh_sheet = refresh_devs.clone();
             ctx_add.start_add_device_offer(move |res| match res {
                 Ok(offer) => show_add_device_sheet(&dlg_sheet, &ctx_sheet, offer, refresh_sheet),
@@ -853,10 +877,13 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
         let copy_confirm_btn = copy_confirm_btn.clone();
         let confirm_code = pair_confirm_code.clone();
         let confirm_timer = pair_confirm_timer.clone();
-        let dlg = dialog.clone();
+        let dlg_weak = dialog.downgrade();
         let apply_vis = apply_sync_visibility.clone();
         let busy = Rc::new(Cell::new(false));
         submit_btn.connect_clicked(move |btn| {
+            let Some(dlg) = dlg_weak.upgrade() else {
+                return;
+            };
             if busy.get() {
                 return;
             }
@@ -984,16 +1011,12 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
     }
 
     {
-        let addr_weak = addr_row.downgrade();
         let ctx_poll = ctx.clone();
         let refresh_devs = rebuild_devices.clone();
         let refresh_recovery = refresh_recovery.clone();
         let apply_vis = apply_sync_visibility.clone();
         let shown = Rc::new(Cell::new((ctx.has_active_sync(), ctx.account_removed(), ctx.sync_notice())));
-        glib::timeout_add_local(Duration::from_millis(500), move || {
-            if addr_weak.upgrade().is_none() {
-                return glib::ControlFlow::Break;
-            }
+        let poll_id = glib::timeout_add_local(Duration::from_millis(SYNC_STATE_POLL_MS), move || {
             let state = (ctx_poll.has_active_sync(), ctx_poll.account_removed(), ctx_poll.sync_notice());
             if shown.replace(state) != state {
                 apply_vis();
@@ -1003,6 +1026,12 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
             }
             refresh_recovery();
             glib::ControlFlow::Continue
+        });
+        let poll_slot = Cell::new(Some(poll_id));
+        dialog.connect_closed(move |_| {
+            if let Some(id) = poll_slot.take() {
+                id.remove();
+            }
         });
     }
 
@@ -1031,9 +1060,12 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
     }
     {
         let ctx_o = ctx.clone();
-        let dlg = dialog.clone();
+        let dlg_weak = dialog.downgrade();
         let vis = apply_sync_visibility;
         turn_off_row.connect_activated(move |_| {
+            let Some(dlg) = dlg_weak.upgrade() else {
+                return;
+            };
             let alert = adw::AlertDialog::new(Some(TURN_OFF_TITLE), Some(TURN_OFF_BODY));
             alert.add_response("cancel", "Cancel");
             alert.add_response("confirm", "Turn off");
@@ -1055,6 +1087,7 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
     page
 }
 
+const SYNC_STATE_POLL_MS: u64 = 500;
 const MICROSECONDS_PER_SECOND: i64 = 1_000_000;
 const DEVICE_REACHABLE_SECONDS: i64 = 24 * 60 * 60;
 
@@ -1137,9 +1170,12 @@ fn build_tokens_group(ctx: &AppContext, dialog: &adw::PreferencesDialog, page: &
 
     {
         let ctx = ctx.clone();
-        let dialog = dialog.clone();
+        let dialog = dialog.downgrade();
         let ui = ui.clone();
         switch.connect_active_notify(move |row| {
+            let Some(dialog) = dialog.upgrade() else {
+                return;
+            };
             if ui.quiet.get() {
                 return;
             }
@@ -1167,9 +1203,12 @@ fn build_tokens_group(ctx: &AppContext, dialog: &adw::PreferencesDialog, page: &
 
     {
         let ctx = ctx.clone();
-        let dialog = dialog.clone();
+        let dialog = dialog.downgrade();
         let ui = ui.clone();
         browser_switch.connect_active_notify(move |row| {
+            let Some(dialog) = dialog.upgrade() else {
+                return;
+            };
             if ui.quiet.get() {
                 return;
             }
@@ -1195,8 +1234,12 @@ fn build_tokens_group(ctx: &AppContext, dialog: &adw::PreferencesDialog, page: &
     }
 
     let ctx = ctx.clone();
-    let dialog = dialog.clone();
-    Rc::new(move || read_inbox_tokens(&ctx, &dialog, &ui))
+    let dialog = dialog.downgrade();
+    Rc::new(move || {
+        if let Some(dialog) = dialog.upgrade() {
+            read_inbox_tokens(&ctx, &dialog, &ui);
+        }
+    })
 }
 
 fn confirm_browser_off(dialog: &adw::PreferencesDialog, ctx: &AppContext, ui: &TokenRows) {
@@ -1289,11 +1332,13 @@ fn read_inbox_tokens(ctx: &AppContext, dialog: &adw::PreferencesDialog, ui: &Tok
             ui.others.add(&row);
             ui.rows.borrow_mut().push(row);
             let ctx_revoke = ctx_rows.clone();
-            let dialog_revoke = dialog.clone();
+            let dialog_revoke = dialog.downgrade();
             let ui_revoke = ui.clone();
             revoke.connect_clicked(move |_| {
+                let Some(dialog_read) = dialog_revoke.upgrade() else {
+                    return;
+                };
                 let ctx_read = ctx_revoke.clone();
-                let dialog_read = dialog_revoke.clone();
                 let ui_read = ui_revoke.clone();
                 let name = token.name.clone();
                 ctx_revoke.revoke_token(token.id.clone(), move |revoked| {
@@ -1443,9 +1488,12 @@ fn build_recovery_group(ctx: &AppContext, dialog: &adw::PreferencesDialog, page:
     };
     {
         let ctx = ctx.clone();
-        let dialog = dialog.clone();
+        let dialog = dialog.downgrade();
         let refresh = refresh.clone();
         button.connect_clicked(move |_| {
+            let Some(dialog) = dialog.upgrade() else {
+                return;
+            };
             let replace = ctx.recovery_summary().has_own;
             let (title, body, action, appearance) = if replace {
                 (NEW_KEY_TITLE, NEW_KEY_BODY, NEW_KEY_ACTION, adw::ResponseAppearance::Destructive)
