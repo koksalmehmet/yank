@@ -1052,17 +1052,21 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
         let ctx_a = ctx.clone();
         let vis = apply_sync_visibility.clone();
         let invite = invite_row.clone();
-        add_again_row.connect_activated(move |_| {
-            ctx_a.disconnect_sync();
-            vis();
-            invite.grab_focus();
+        add_again_row.connect_activated(move |row| {
+            row.set_sensitive(false);
+            let (row, vis, invite) = (row.clone(), vis.clone(), invite.clone());
+            ctx_a.disconnect_sync(move || {
+                row.set_sensitive(true);
+                vis();
+                invite.grab_focus();
+            });
         });
     }
     {
         let ctx_o = ctx.clone();
         let dlg_weak = dialog.downgrade();
         let vis = apply_sync_visibility;
-        turn_off_row.connect_activated(move |_| {
+        turn_off_row.connect_activated(move |row| {
             let Some(dlg) = dlg_weak.upgrade() else {
                 return;
             };
@@ -1074,10 +1078,15 @@ fn build_devices_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
             alert.set_close_response("cancel");
             let ctx_c = ctx_o.clone();
             let vis_c = vis.clone();
+            let row_c = row.clone();
             alert.connect_response(None, move |_dlg, response| {
                 if response == "confirm" {
-                    ctx_c.disconnect_sync();
-                    vis_c();
+                    row_c.set_sensitive(false);
+                    let (row_done, vis_done) = (row_c.clone(), vis_c.clone());
+                    ctx_c.disconnect_sync(move || {
+                        row_done.set_sensitive(true);
+                        vis_done();
+                    });
                 }
             });
             alert.present(Some(&dlg));
