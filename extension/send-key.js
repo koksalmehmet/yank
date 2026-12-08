@@ -36,7 +36,10 @@ function parseSendKey(text) {
   let server;
   try {
     const url = new URL(fields.server);
-    if ((url.protocol !== 'https:' && url.protocol !== 'http:') || url.username !== '' || url.password !== '') {
+    // Plain http would send the inbox token in the clear, so it is only for a server on this computer.
+    const loopback = url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '[::1]';
+    const secure = url.protocol === 'https:' || (url.protocol === 'http:' && loopback);
+    if (!secure || url.username !== '' || url.password !== '') {
       throw new Error('Unsupported address');
     }
     server = url.origin;
