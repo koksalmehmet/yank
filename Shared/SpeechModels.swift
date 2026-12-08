@@ -416,15 +416,14 @@ private final class SpeechDownload: NSObject, URLSessionDataDelegate, @unchecked
 
     /// The lowercase hex SHA-256 of what was downloaded.
     func run(_ url: URL) async throws -> String {
-        var request = URLRequest(url: url)
         held = Self.resumableBytes(of: destination, expected: expectedBytes)
         if held > 0, !hashHeldBytes() { held = 0 }
         if held > 0 {
-            request.setValue("bytes=\(held)-", forHTTPHeaderField: "Range")
             received = held
             reported = held
             onProgress(held)
         }
+        let request = request(for: url)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, any Error>) in
                 let queue = OperationQueue()
@@ -440,6 +439,13 @@ private final class SpeechDownload: NSObject, URLSessionDataDelegate, @unchecked
         } onCancel: {
             cancel()
         }
+    }
+
+    /// The request for the whole file, or for what follows the bytes already kept.
+    private func request(for url: URL) -> URLRequest {
+        var request = URLRequest(url: url)
+        if held > 0 { request.setValue("bytes=\(held)-", forHTTPHeaderField: "Range") }
+        return request
     }
 
     /// Feeds the bytes already on disk to the hash, so the checksum still covers the whole file. False when they
