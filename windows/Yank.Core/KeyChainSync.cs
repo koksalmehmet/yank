@@ -242,7 +242,7 @@ public sealed class KeyChainSync
                 keep(match);
             }
         }
-        catch (Exception ex) when (ex is SyncException or HttpRequestException)
+        catch (Exception ex) when (ex is SyncException or HttpRequestException or OperationCanceledException)
         {
             _onError?.Invoke("Recovery", ex);
         }

@@ -1410,6 +1410,7 @@ internal sealed partial class Host
 
                     _syncing = false;
                     _serverEndedAccount = false;
+                    Database.DeleteSetting(KeyRetired);
                     _serverDevices = listed ?? _serverDevices;
                     _inboxTokens = tokens ?? _inboxTokens;
                     if (info is not null)
@@ -1473,7 +1474,7 @@ internal sealed partial class Host
                     if (ex is AccountUnknownException)
                     {
                         _serverEndedAccount = true;
-                        WipeKeyChain();
+                        MarkRetired();
                     }
 
                     if (!Quitting)
@@ -1487,15 +1488,12 @@ internal sealed partial class Host
     }
 
     /// <summary>
-    /// The account no longer lists this PC, so the keys and grants it held are of no use: they are deleted now, not when the person
-    /// disconnects. The retirement is stored, so the next start still says the PC was removed.
+    /// The server no longer knows this PC, which a removal looks like, but so does a restored or misrouted server. The retirement is
+    /// stored, so the next start still says the PC was removed, and the grants are let go. The key chain, the wrap secret and the
+    /// recovery key not yet saved stay until the person disconnects or pairs again, because they may be the only copy of the account.
     /// </summary>
-    private void WipeKeyChain()
+    private void MarkRetired()
     {
-        Database.DeleteSetting(KeyProtected);
-        Database.DeleteSetting(KeyPendingChain);
-        Database.DeleteSetting(KeyWrapSecret);
-        ClearPendingRecovery();
         Database.SetSetting(KeyRetired, "1");
         try
         {
@@ -1560,6 +1558,7 @@ internal sealed partial class Host
             ClearPendingSeed();
             ClearPendingRecovery();
             Database.DeleteSetting(KeyPendingChain);
+            Database.DeleteSetting(KeyWrapSecret);
             if (server.Length > 0)
             {
                 _deviceKeys.Delete(server);
@@ -2962,14 +2961,6 @@ internal sealed partial class Host
         }
 
         var server = Database.GetSetting(KeyServer);
-        if (string.IsNullOrEmpty(seed) && !string.IsNullOrEmpty(server) && Database.GetSetting(KeyRetired) == "1")
-        {
-            Server = ServerAddress.Canonical(server);
-            _serverEndedAccount = true;
-            SyncNeedsAttention = true;
-            return;
-        }
-
         if (string.IsNullOrEmpty(seed) || string.IsNullOrEmpty(server))
         {
             return;
@@ -2988,6 +2979,13 @@ internal sealed partial class Host
             }
 
             Server = ServerAddress.Canonical(server);
+            if (Database.GetSetting(KeyRetired) == "1")
+            {
+                _serverEndedAccount = true;
+                SyncNeedsAttention = true;
+                return;
+            }
+
             Connect();
         }
         catch (Exception ex)

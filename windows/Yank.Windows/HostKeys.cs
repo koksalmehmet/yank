@@ -118,6 +118,20 @@ internal sealed partial class Host
         Database.SetSetting(KeyRecoverySeen, "1");
     }
 
+    /// <summary>A change of recovery key failed and the server holds none of the keys made for it: they are dropped, and whether the person has saved the earlier one is as it was.</summary>
+    private void RestorePendingRecovery(byte[] accountId, string? seenBefore)
+    {
+        Database.DeleteSetting(PendingRecoveryKey(accountId));
+        if (seenBefore is null)
+        {
+            Database.DeleteSetting(KeyRecoverySeen);
+        }
+        else
+        {
+            Database.SetSetting(KeyRecoverySeen, seenBefore);
+        }
+    }
+
     private void ClearPendingRecovery()
     {
         if (_keys is not null)
@@ -233,12 +247,13 @@ internal sealed partial class Host
         SyncBusy = true;
         SyncError = "";
         Changed?.Invoke();
+        var seenBefore = Database.GetSetting(KeyRecoverySeen);
         _ = Task.Run(() => HoldKeyChainGate(async () =>
         {
             var chain = NewKeyChain(client, engine);
             try
             {
-                var result = await chain.RemoveDeviceAsync(id, PendingRecovery(keys.AccountId), recovery => KeepPendingRecovery(keys.AccountId, recovery), () => DiscardPendingRecovery(keys.AccountId), CancellationToken.None).ConfigureAwait(false);
+                var result = await chain.RemoveDeviceAsync(id, PendingRecovery(keys.AccountId), recovery => KeepPendingRecovery(keys.AccountId, recovery), () => RestorePendingRecovery(keys.AccountId, seenBefore), CancellationToken.None).ConfigureAwait(false);
                 await RunOnUiAsync(() =>
                 {
                     SyncBusy = false;
@@ -281,12 +296,13 @@ internal sealed partial class Host
         SyncBusy = true;
         SyncError = "";
         Changed?.Invoke();
+        var seenBefore = Database.GetSetting(KeyRecoverySeen);
         _ = Task.Run(() => HoldKeyChainGate(async () =>
         {
             var chain = NewKeyChain(client, engine);
             try
             {
-                await chain.NewRecoveryKeyAsync(PendingRecovery(keys.AccountId), recovery => KeepPendingRecovery(keys.AccountId, recovery), () => DiscardPendingRecovery(keys.AccountId), CancellationToken.None).ConfigureAwait(false);
+                await chain.NewRecoveryKeyAsync(PendingRecovery(keys.AccountId), recovery => KeepPendingRecovery(keys.AccountId, recovery), () => RestorePendingRecovery(keys.AccountId, seenBefore), CancellationToken.None).ConfigureAwait(false);
                 await RunOnUiAsync(() =>
                 {
                     if (!ReferenceEquals(chain.Keys, client.Keys))
