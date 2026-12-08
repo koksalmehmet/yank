@@ -1,0 +1,324 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! Talking to Yank: hold the Yank key and speak, and the text is typed where the cursor is. A paired phone can type
+//! here too, when this computer allows it.
+
+use super::*;
+use crate::audio::{self, Recording, Source};
+use crate::source_watch::ResolvedFocus;
+use crate::speech::{self, ModelFile};
+use crate::speech_text;
+use crate::sync::fields::{AppStyle, WritingStyle};
+use crate::sync::notices::TYPE_TYPED_TEXT;
+use crate::typing::Typist;
+use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, Mutex};
+
+/// How long the Yank key is held before it means "talk" and not "open the panel".
+const HOLD_MILLIS: u64 = 300;
+/// A dictation that runs this long ends by itself, in case the key's release never arrives.
+const MAX_DICTATION_SECONDS: u64 = 120;
+/// Shorter than this is a slip of the key, not speech.
+const MIN_DICTATION_SAMPLES: usize = audio::SAMPLE_RATE as usize / 2;
+const DICTATION_SOURCE: &str = "Dictation";
+const PHONE_SOURCE: &str = "Phone";
+const LINUX_PLATFORM: &str = "linux";
+const DEFAULT_STYLE: WritingStyle = WritingStyle::Formal;
+const LISTENING: &str = "Listening";
+const NOTHING_HEARD: &str = "Nothing was heard";
+const TOO_SHORT: &str = "Hold the key while you talk";
+const NO_DICTATION_YET: &str = "There is no dictation to paste yet";
+
+struct ActiveDictation {
+    recording: Recording,
+    samples: Arc<Mutex<Vec<f32>>>,
+}
+
+/// What the Yank key is doing, and the typing the portal allowed.
+#[derive(Default)]
+pub(super) struct SpeechState {
+    pressed: bool,
+    started: bool,
+    generation: u64,
+    dictation: Option<ActiveDictation>,
+    /// The identifiers of the app that had the focus when the key went down.
+    focus: Vec<String>,
+    last_text: Option<String>,
+    typist: Option<Arc<Typist>>,
+    pub(super) meeting: Option<super::meetings::ActiveMeeting>,
+}
+
+impl AppContext {
+    /// Whether holding the Yank key can mean "talk": a model is here and recording works.
+    fn dictation_ready(&self) -> bool {
+        let model = speech::model_by_id(self.storage.borrow().synced_fields().speech_model().as_deref());
+        audio::is_available() && model.file.is_downloaded()
+    }
+
+    /// The Yank key went down. A tap opens the panel when the key comes up; a hold talks.
+    pub fn panel_key_pressed(&self) {
+        if !self.dictation_ready() {
+            self.toggle_panel();
+            return;
+        }
+        let seen = {
+            let mut state = self.speech.borrow_mut();
+            if state.pressed {
+                return;
+            }
+            state.pressed = true;
+            state.started = false;
+            state.generation += 1;
+            state.generation
+        };
+        let ctx = self.clone();
+        glib::timeout_add_local_once(Duration::from_millis(HOLD_MILLIS), move || {
+            let held = {
+                let state = ctx.speech.borrow();
+                state.pressed && state.generation == seen
+            };
+            if held {
+                ctx.start_dictation(seen);
+            }
+        });
+    }
+
+    pub fn panel_key_released(&self) {
+        let (was_pressed, started) = {
+            let mut state = self.speech.borrow_mut();
+            let was_pressed = state.pressed;
+            state.pressed = false;
+            (was_pressed, state.started)
+        };
+        if !was_pressed {
+            return;
+        }
+        if started {
+            self.finish_dictation();
+        } else {
+            self.toggle_panel();
+        }
+    }
+
+    fn start_dictation(&self, generation: u64) {
+        let samples = Arc::new(Mutex::new(Vec::<f32>::new()));
+        let sink = samples.clone();
+        let recording = Recording::start(Source::Microphone, move |piece| match sink.lock() {
+            Ok(mut all) => all.extend_from_slice(piece),
+            Err(_) => eprintln!("yank: the dictation buffer is gone"),
+        });
+        let recording = match recording {
+            Ok(recording) => recording,
+            Err(message) => {
+                self.speech.borrow_mut().pressed = false;
+                self.tell(&message);
+                return;
+            }
+        };
+        {
+            let mut state = self.speech.borrow_mut();
+            state.started = true;
+            state.focus.clear();
+            state.dictation = Some(ActiveDictation { recording, samples });
+        }
+        self.tell(LISTENING);
+        let watch = self.clipboard.focus_watch();
+        let ctx = self.clone();
+        self.run_background(
+            async move { tokio::task::spawn_blocking(move || watch.resolve_for_capture()).await },
+            move |focus| {
+                if let Ok(ResolvedFocus::Identified(identity)) = focus {
+                    ctx.speech.borrow_mut().focus = identity.identifiers;
+                }
+            },
+        );
+        let ctx = self.clone();
+        glib::timeout_add_local_once(Duration::from_secs(MAX_DICTATION_SECONDS), move || {
+            let still = {
+                let state = ctx.speech.borrow();
+                state.started && state.generation == generation
+            };
+            if still {
+                ctx.speech.borrow_mut().pressed = false;
+                ctx.finish_dictation();
+            }
+        });
+    }
+
+    fn finish_dictation(&self) {
+        let (active, focus) = {
+            let mut state = self.speech.borrow_mut();
+            state.started = false;
+            (state.dictation.take(), std::mem::take(&mut state.focus))
+        };
+        let Some(active) = active else {
+            return;
+        };
+        active.recording.stop();
+        let pcm = match active.samples.lock() {
+            Ok(mut all) => std::mem::take(&mut *all),
+            Err(_) => Vec::new(),
+        };
+        if pcm.len() < MIN_DICTATION_SAMPLES {
+            self.tell(TOO_SHORT);
+            return;
+        }
+        let fields = self.storage.borrow().synced_fields();
+        let model = speech::model_by_id(fields.speech_model().as_deref());
+        let language = fields.speech_language();
+        let vocabulary = fields.vocabulary();
+        let replacements = fields.replacements();
+        let style = style_for(&fields.app_styles(), &focus);
+        let ctx = self.clone();
+        self.run_background(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    let request = speech::Request {
+                        model,
+                        language: language.as_deref(),
+                        vocabulary: &vocabulary,
+                    };
+                    let heard = speech::transcribe(&request, &pcm)?;
+                    Ok::<String, String>(speech_text::replace(&speech_text::clean(&heard, style), &replacements))
+                })
+                .await
+                .unwrap_or_else(|err| {
+                    eprintln!("yank: the speech task failed: {err}");
+                    Err("Could not turn the speech into text".to_string())
+                })
+            },
+            move |outcome| match outcome {
+                Ok(text) if text.is_empty() => ctx.tell(NOTHING_HEARD),
+                Ok(text) => ctx.keep_and_type(text, DICTATION_SOURCE),
+                Err(message) => ctx.tell(&message),
+            },
+        );
+    }
+
+    /// Keeps a dictation as a clip, remembers it for "paste last", and types it.
+    fn keep_and_type(&self, text: String, source: &str) {
+        let device_name = self.settings.borrow().device_name.clone();
+        let clip = ClipItem::new_text(text.clone(), Some(source.to_string()), device_name);
+        if let Err(err) = self.storage.borrow().upsert_clip(&clip) {
+            eprintln!("yank: could not keep a dictation: {err}");
+        } else {
+            self.wake_sync();
+            self.refresh_clip_history();
+        }
+        self.speech.borrow_mut().last_text = Some(text.clone());
+        self.type_text(text);
+    }
+
+    /// Types the last dictation again.
+    pub fn paste_last_dictation(&self) {
+        let last = self.speech.borrow().last_text.clone();
+        match last {
+            Some(text) => self.type_text(text),
+            None => self.tell(NO_DICTATION_YET),
+        }
+    }
+
+    /// Types text where the cursor is. When this desktop will not let Yank type, the text is copied instead.
+    pub(super) fn type_text(&self, text: String) {
+        let existing = self.speech.borrow().typist.clone();
+        let token = self.settings.borrow().typing_restore_token.clone();
+        let ctx = self.clone();
+        let fallback = text.clone();
+        self.run_background(type_with(existing, token, text), move |outcome| match outcome {
+            Ok((typist, new_token)) => {
+                ctx.speech.borrow_mut().typist = Some(typist);
+                if let Some(token) = new_token {
+                    ctx.update_settings(|settings| settings.typing_restore_token = token);
+                }
+            }
+            Err(message) => {
+                ctx.speech.borrow_mut().typist = None;
+                let copied = ctx.clipboard.copy_text(&fallback);
+                ctx.tell(&if copied {
+                    format!("{message}. The text is copied.")
+                } else {
+                    message
+                });
+            }
+        });
+    }
+
+    /// Types what paired phones sent here, when this computer lets them. Run after each sync.
+    pub fn deliver_typed_text(&self) {
+        let (allowed, device) = {
+            let settings = self.settings.borrow();
+            (settings.phones_may_type, settings.device_id_hex.clone())
+        };
+        if !allowed {
+            return;
+        }
+        let now = now_millis();
+        let mut waiting: Vec<_> = match self.storage.borrow().live_notices() {
+            Ok(notices) => notices
+                .into_iter()
+                .filter(|notice| {
+                    notice.type_name == TYPE_TYPED_TEXT && !notice.is_expired(now) && notice.is_addressed_to(&device)
+                })
+                .collect(),
+            Err(err) => {
+                eprintln!("yank: could not read the notices: {err}");
+                return;
+            }
+        };
+        if waiting.is_empty() {
+            return;
+        }
+        waiting.sort_by_key(|notice| notice.created_at_ms);
+        let mut texts = Vec::new();
+        for notice in &waiting {
+            if let Err(err) = self.storage.borrow().delete_notice(&notice.id, now) {
+                eprintln!("yank: could not delete a notice: {err}");
+                continue;
+            }
+            texts.extend(notice.text.clone());
+        }
+        self.wake_sync();
+        let text = texts.join(" ");
+        if !text.trim().is_empty() {
+            self.keep_and_type(text, PHONE_SOURCE);
+        }
+    }
+
+    /// Fetches a speech model, or the one that tells speakers apart. `progress` counts the bytes so far.
+    pub fn download_speech_file<F: FnOnce(Result<(), String>) + 'static>(
+        &self,
+        file: ModelFile,
+        progress: Arc<AtomicU64>,
+        on_done: F,
+    ) {
+        self.run_background(speech::download(file, progress), on_done);
+    }
+}
+
+/// The writing style for the app that had the focus: the person's entry for it, or the default.
+fn style_for(styles: &[AppStyle], focus: &[String]) -> WritingStyle {
+    styles
+        .iter()
+        .find(|entry| {
+            entry.platform.eq_ignore_ascii_case(LINUX_PLATFORM)
+                && focus.iter().any(|id| id.eq_ignore_ascii_case(&entry.app))
+        })
+        .map_or(DEFAULT_STYLE, |entry| entry.style)
+}
+
+async fn type_with(
+    existing: Option<Arc<Typist>>,
+    token: String,
+    text: String,
+) -> Result<(Arc<Typist>, Option<String>), String> {
+    let (typist, new_token) = match existing {
+        Some(typist) => (typist, None),
+        None => {
+            let (typist, new_token) = Typist::open((!token.is_empty()).then_some(token.as_str())).await?;
+            (Arc::new(typist), new_token.filter(|new| *new != token))
+        }
+    };
+    typist.type_text(&text).await?;
+    Ok((typist, new_token))
+}

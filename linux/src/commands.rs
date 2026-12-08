@@ -16,6 +16,12 @@ pub enum CommandId {
     NewNote,
     /// Saves what is selected: a web address as a page, other text as a note.
     Save,
+    /// Types the last dictation again.
+    PasteLastDictation,
+    /// Reads the selected text aloud, or stops the reading.
+    ReadAloud,
+    /// Records a meeting, or ends the one being recorded.
+    RecordMeeting,
     CleanLink,
     PasteSeveral,
     CaptureArea,
@@ -38,6 +44,9 @@ impl CommandId {
         match self {
             Self::Ask => crate::agent_cli::chosen(settings).is_some(),
             Self::GrabText => crate::capture::text_recognition_available(),
+            Self::PasteLastDictation => crate::audio::is_available(),
+            Self::ReadAloud => crate::read_aloud::is_available(),
+            Self::RecordMeeting => crate::audio::is_available(),
             Self::Layout(_) | Self::RestoreWindow => crate::window_layout::available(),
             _ => true,
         }
@@ -45,7 +54,7 @@ impl CommandId {
 
     /// Commands that show a window of their own over the panel, which stays open until they are done.
     pub fn keeps_panel_open(self) -> bool {
-        matches!(self, Self::PasteSeveral | Self::Ask | Self::HandOffToAgent | Self::NewNote)
+        matches!(self, Self::PasteSeveral | Self::Ask | Self::HandOffToAgent | Self::NewNote | Self::RecordMeeting)
     }
 
     /// Commands that act on the window behind Yank's own, so they belong in the panel only.
@@ -59,6 +68,7 @@ pub enum PreferencesPageId {
     General,
     History,
     Devices,
+    Speech,
     Commands,
 }
 
@@ -68,6 +78,7 @@ impl PreferencesPageId {
             Self::General => "general",
             Self::History => "history",
             Self::Devices => "devices",
+            Self::Speech => "speech",
             Self::Commands => "commands",
         }
     }
@@ -77,6 +88,7 @@ impl PreferencesPageId {
             Self::General => "General",
             Self::History => "History",
             Self::Devices => "Devices",
+            Self::Speech => "Speech",
             Self::Commands => "Commands",
         }
     }
@@ -86,6 +98,7 @@ impl PreferencesPageId {
             Self::General => "preferences-system-symbolic",
             Self::History => "document-open-recent-symbolic",
             Self::Devices => "computer-symbolic",
+            Self::Speech => "audio-input-microphone-symbolic",
             Self::Commands => "system-run-symbolic",
         }
     }
@@ -130,6 +143,24 @@ pub const COMMAND_CATALOGUE: &[CommandSpec] = &[
         title: "Save",
         icon_name: "document-save-symbolic",
         keywords: &["save", "selection", "page", "link", "library", "read later"],
+    },
+    CommandSpec {
+        id: CommandId::PasteLastDictation,
+        title: "Paste last dictation",
+        icon_name: "audio-input-microphone-symbolic",
+        keywords: &["dictation", "voice", "speech", "again", "last", "type"],
+    },
+    CommandSpec {
+        id: CommandId::ReadAloud,
+        title: "Read aloud",
+        icon_name: "audio-speakers-symbolic",
+        keywords: &["read", "aloud", "speak", "voice", "listen", "selection"],
+    },
+    CommandSpec {
+        id: CommandId::RecordMeeting,
+        title: "Record a meeting",
+        icon_name: "media-record-symbolic",
+        keywords: &["meeting", "record", "call", "transcript", "notes", "minutes"],
     },
     CommandSpec {
         id: CommandId::PasteSeveral,

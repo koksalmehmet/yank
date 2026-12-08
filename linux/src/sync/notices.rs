@@ -7,6 +7,7 @@
 use serde_json::{Map, Value};
 
 pub const TYPE_KEEP_AWAKE: &str = "keep-awake";
+pub const TYPE_TYPED_TEXT: &str = "typed-text";
 
 const MAX_TITLE_CHARS: usize = 64;
 const MAX_BODY_CHARS: usize = 240;

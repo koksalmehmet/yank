@@ -753,6 +753,11 @@ impl ClipboardMonitor {
         self.notify(&clip);
     }
 
+    /// What finds the app that has the keyboard focus. Its lookups block, so they are not for the UI thread.
+    pub fn focus_watch(&self) -> SourceWatch {
+        self.inner.borrow().source_watch.clone()
+    }
+
     pub fn copy_text(&self, text: &str) -> bool {
         let Some(display) = gdk::Display::default() else {
             return false;

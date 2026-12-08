@@ -40,6 +40,7 @@ impl PortalShortcutsStatus {
 #[derive(Debug, Clone)]
 pub enum PortalEvent {
     ShortcutActivated(String),
+    ShortcutDeactivated(String),
     ShortcutsStatus(PortalShortcutsStatus),
     BackgroundStatus(Result<bool, String>),
     TrayActivate,
@@ -143,11 +144,20 @@ async fn run_global_shortcuts(
         }
     }
 
-    if let Ok(mut stream) = proxy.receive_activated().await {
-        while let Some(activated) = stream.next().await {
-            let _ = tx.send(PortalEvent::ShortcutActivated(
-                activated.shortcut_id().to_string(),
-            ));
+    let (Ok(mut activated), Ok(mut deactivated)) =
+        (proxy.receive_activated().await, proxy.receive_deactivated().await)
+    else {
+        return;
+    };
+    loop {
+        tokio::select! {
+            Some(pressed) = activated.next() => {
+                let _ = tx.send(PortalEvent::ShortcutActivated(pressed.shortcut_id().to_string()));
+            }
+            Some(released) = deactivated.next() => {
+                let _ = tx.send(PortalEvent::ShortcutDeactivated(released.shortcut_id().to_string()));
+            }
+            else => break,
         }
     }
 }

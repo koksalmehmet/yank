@@ -4,7 +4,7 @@
 use crate::commands::{COMMAND_CATALOGUE, CommandId};
 use crate::config::{AppSortOrder, Settings};
 use crate::storage::{ClipItem, ClipKind, ItemUsage, SnippetItem, format_compact_age};
-use crate::sync::saved::{KIND_FILE, KIND_NOTE, KIND_PAGE, SavedRecord};
+use crate::sync::saved::{KIND_FILE, KIND_MEETING, KIND_NOTE, KIND_PAGE, SavedRecord};
 use gtk4::gio;
 use gtk4::prelude::*;
 use std::collections::HashMap;
@@ -182,7 +182,7 @@ fn build_default_results(
 /// Whether Saved shows the record: a note, a page, or a file the person saved.
 fn is_saved_record(record: &SavedRecord) -> bool {
     match record.kind.as_str() {
-        KIND_NOTE | KIND_PAGE => true,
+        KIND_NOTE | KIND_PAGE | KIND_MEETING => true,
         KIND_FILE => record.is_kept(),
         _ => false,
     }
@@ -582,6 +582,11 @@ fn saved_to_item(record: &SavedRecord, group: ResultGroup, score: i32) -> Launch
             RowIcon::Named("web-browser-symbolic".to_string()),
             record.address().as_deref().map(address_host).unwrap_or_default(),
             if record.has_text() { "Read" } else { "Open" },
+        ),
+        KIND_MEETING => (
+            RowIcon::Named("audio-input-microphone-symbolic".to_string()),
+            "meeting".to_string(),
+            "Open",
         ),
         _ => (
             RowIcon::Gio(gio::content_type_get_symbolic_icon(

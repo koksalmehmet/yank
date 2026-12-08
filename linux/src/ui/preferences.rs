@@ -98,6 +98,7 @@ pub fn present_preferences(
     dialog.add(&build_general_page(ctx, &dialog));
     dialog.add(&build_history_page(ctx, &dialog));
     dialog.add(&build_devices_page(ctx, &dialog));
+    dialog.add(&crate::ui::speech::build_speech_page(ctx, &dialog));
     dialog.add(&build_commands_page(ctx, &dialog));
 
     if let Some(page_id) = initial_page {

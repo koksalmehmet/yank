@@ -4,8 +4,10 @@
 pub mod card_view;
 pub mod first_run;
 pub mod library;
+pub mod meeting;
 pub mod panel;
 pub mod preferences;
+pub mod speech;
 
 use crate::theme::animations_enabled;
 use gtk4::cairo;
