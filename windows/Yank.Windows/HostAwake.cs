@@ -118,7 +118,7 @@ internal sealed partial class Host
     private async Task KeepAwakeForAgentsAsync()
     {
         HidePanels();
-        var agents = await Task.Run(Programs.RunningAgents);
+        var agents = await Task.Run(() => Programs.RunningAgents());
         if (agents.Count == 0)
         {
             ShowHud("No agent is running", undo: false);
