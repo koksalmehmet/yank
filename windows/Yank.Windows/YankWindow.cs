@@ -80,8 +80,8 @@ internal sealed partial class YankWindow
     private string _lastStructureKey = "";
     private TextBlock? _speechPercentBlock;
     private bool _editingWords;
-    private readonly List<Func<bool>> _pendingEdits = [];
-    private StackPanel? _voiceGroup;
+    private readonly List<WordsEdit> _pendingEdits = [];
+    private Place? _filledPlace;
     private string _scrollKey = "";
     private UIElement? _scrollTarget;
     private string _tryText = "";
@@ -97,20 +97,19 @@ internal sealed partial class YankWindow
         _countdownTimer.Tick += (_, _) => UpdateCountdown();
         _window.AppWindow.Closing += (_, args) =>
         {
-            var saved = SaveOpenEdits();
             if (_host.Quitting)
             {
                 return;
             }
 
             args.Cancel = true;
-            if (saved)
+            if (SaveOpenEdits())
             {
                 Hide();
             }
             else
             {
-                _voiceGroup?.StartBringIntoView();
+                RevealEditError();
             }
         };
         _host.Changed += OnHostChanged;
@@ -234,12 +233,26 @@ internal sealed partial class YankWindow
     private bool SaveOpenEdits()
     {
         var allSaved = true;
-        foreach (var save in _pendingEdits.ToArray())
+        foreach (var edit in _pendingEdits.ToArray())
         {
-            allSaved &= save();
+            allSaved &= edit.Save();
         }
 
         return allSaved;
+    }
+
+    /// <summary>Brings the first word list that could not be saved into view with its error and puts the cursor in its box.</summary>
+    private void RevealEditError()
+    {
+        foreach (var edit in _pendingEdits)
+        {
+            if (edit.Problem.Visibility == Visibility.Visible)
+            {
+                edit.Box.Focus(FocusState.Programmatic);
+                edit.Problem.StartBringIntoView();
+                return;
+            }
+        }
     }
 
     private void ShowWelcomePage()
@@ -305,7 +318,7 @@ internal sealed partial class YankWindow
                 {
                     if (!SaveOpenEdits())
                     {
-                        _voiceGroup?.StartBringIntoView();
+                        RevealEditError();
                         return;
                     }
 
@@ -348,7 +361,6 @@ internal sealed partial class YankWindow
         _offerStatusBlock = null;
         _countdownBlock = null;
         _speechPercentBlock = null;
-        _voiceGroup = null;
         _programControl = null;
         _editingWords = false;
         _deviceList = null;
@@ -362,7 +374,7 @@ internal sealed partial class YankWindow
         }
 
         UpdateSidebarVisuals();
-        FillSettingsContent();
+        FillSettingsContent(keepScroll: !activate);
         _filling = false;
         UpdateCountdownTimer();
         if (activate)
@@ -388,7 +400,8 @@ internal sealed partial class YankWindow
         }
     }
 
-    private void FillSettingsContent()
+    /// <summary>Builds the page. With <paramref name="keepScroll"/> a page that was already showing stays where the person scrolled it.</summary>
+    private void FillSettingsContent(bool keepScroll)
     {
         if (_scroll is null)
         {
@@ -401,6 +414,7 @@ internal sealed partial class YankWindow
         }
 
         _pendingEdits.Clear();
+        var keptOffset = keepScroll && _filledPlace == _place ? _scroll.VerticalOffset : 0;
         var page = _place switch
         {
             Place.History => HistoryPage(),
@@ -410,6 +424,12 @@ internal sealed partial class YankWindow
         };
         page.Margin = new Thickness(PagePadding, Space.Xl, 0, PagePadding);
         _scroll.Content = page;
+        _filledPlace = _place;
+        if (keptOffset > 0)
+        {
+            _scroll.UpdateLayout();
+            _scroll.ChangeView(null, keptOffset, null, true);
+        }
     }
 
     private void UpdateCountdownTimer()

@@ -25,7 +25,6 @@ internal sealed partial class YankWindow
     private StackPanel VoiceGroup()
     {
         var group = Anchored(VoiceAnchor, Group("Voice"));
-        _voiceGroup = group;
         var rows = new List<UIElement>();
         if (!_host.SpeechEngineFound)
         {
@@ -54,6 +53,9 @@ internal sealed partial class YankWindow
         group.Children.Add(WordsEditor("Writing styles", "A program per line with formal, casual, concise or verbatim: slack.exe: casual", _host.AppStylesText, _host.SaveAppStyles));
         return group;
     }
+
+    /// <summary>A word list waiting to be saved, with the box it is typed in and the line that shows what is wrong with it.</summary>
+    private sealed record WordsEdit(Func<bool> Save, TextBox Box, TextBlock Problem);
 
     private string SpeechPercentText() => _host.SpeechDownloadPercent.ToString(CultureInfo.InvariantCulture) + "%";
 
@@ -197,10 +199,17 @@ internal sealed partial class YankWindow
         problem.TextWrapping = TextWrapping.Wrap;
         problem.Visibility = Visibility.Collapsed;
         var saved = text;
+        void ShowProblem(string? error)
+        {
+            problem.Text = error ?? "";
+            problem.Visibility = error is null ? Visibility.Collapsed : Visibility.Visible;
+        }
+
         bool SaveEdit()
         {
             if (box.Text.Trim() == saved.Trim())
             {
+                ShowProblem(null);
                 return true;
             }
 
@@ -213,12 +222,18 @@ internal sealed partial class YankWindow
                 saved = before;
             }
 
-            problem.Text = error ?? "";
-            problem.Visibility = error is null ? Visibility.Collapsed : Visibility.Visible;
+            ShowProblem(error);
             return error is null;
         }
 
-        _pendingEdits.Add(SaveEdit);
+        _pendingEdits.Add(new WordsEdit(SaveEdit, box, problem));
+        box.TextChanged += (_, _) =>
+        {
+            if (problem.Visibility == Visibility.Visible)
+            {
+                SaveEdit();
+            }
+        };
         box.GotFocus += (_, _) => _editingWords = true;
         box.LostFocus += (_, _) =>
         {
