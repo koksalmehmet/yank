@@ -25,6 +25,8 @@ public static class CommandCatalog
         new("pickColour", "Pick colour", ["color", "colour", "eyedropper", "hex"], ""),
         new("note", "New note", ["note", "write", "saved", "jot"], ""),
         new("save", "Save to Yank", ["save", "selection", "file", "library", "keep"], ""),
+        new("dictate", "Dictate", ["dictate", "voice", "speak", "talk", "microphone", "type"], ""),
+        new("pasteLastDictation", "Paste last dictation", ["paste", "dictate", "dictation", "voice", "again"], ""),
         new("translate", "Translate", ["translate", "language"], ""),
         new("awakeOneHour", "Keep awake for 1 hour", ["awake", "sleep", "caffeinate"], ""),
         new("awakeThreeHours", "Keep awake for 3 hours", ["awake", "sleep", "caffeinate"], ""),

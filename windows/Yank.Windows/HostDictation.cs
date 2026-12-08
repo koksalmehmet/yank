@@ -1,0 +1,282 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
+using Microsoft.UI.Xaml;
+
+namespace Yank.Windows;
+
+/// <summary>
+/// Dictation: tap the Yank key to open the panel, hold it to talk. What was said is written down on this computer, cleaned up by rule,
+/// kept as a text clip and pasted where the person was typing.
+/// </summary>
+internal sealed partial class Host
+{
+    private const int HoldMilliseconds = 300;
+    private const int MaxDictationSeconds = 120;
+    private const string DictationSource = "Dictation";
+
+    private readonly List<float> _dictated = [];
+    private readonly object _dictatedGate = new();
+    private KeyReleaseWatcher? _holdWatcher;
+    private DispatcherTimer? _holdTimer;
+    private AudioCapture? _dictation;
+    private bool _holding;
+    private bool _holdSpent;
+    private bool _dictating;
+    private bool _dictationCapped;
+    private string _lastDictation = "";
+
+    /// <summary>Called when the Yank key goes down. Returns true when dictation took the key, which then decides between tap and hold.</summary>
+    private bool BeginHold()
+    {
+        if (!SpeechReady)
+        {
+            return false;
+        }
+
+        if (_holding)
+        {
+            return true;
+        }
+
+        RememberForeground();
+        try
+        {
+            _holdWatcher = new KeyReleaseWatcher(PanelKey.Key, () => _queue.TryEnqueue(EndHold));
+        }
+        catch (InvalidOperationException ex)
+        {
+            Log.Write("Hold", ex);
+            return false;
+        }
+
+        _holding = true;
+        _holdSpent = false;
+        _holdTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(HoldMilliseconds) };
+        _holdTimer.Tick += (_, _) =>
+        {
+            _holdTimer?.Stop();
+            _holdSpent = true;
+            StartDictation();
+        };
+        _holdTimer.Start();
+        return true;
+    }
+
+    /// <summary>The Yank key went up: a short tap opens the panel, and a hold that was talking now gets written down.</summary>
+    private void EndHold()
+    {
+        if (!_holding)
+        {
+            return;
+        }
+
+        _holding = false;
+        _holdTimer?.Stop();
+        _holdTimer = null;
+        _holdWatcher?.Dispose();
+        _holdWatcher = null;
+        if (_dictating)
+        {
+            FinishDictation();
+        }
+        else if (!_holdSpent)
+        {
+            TogglePanel();
+        }
+    }
+
+    /// <summary>Stops listening and lets go of the speech engine when Yank quits.</summary>
+    private void EndSpeech()
+    {
+        _holdTimer?.Stop();
+        _holdWatcher?.Dispose();
+        _holdWatcher = null;
+        _dictation?.Dispose();
+        _dictation = null;
+        _downloadCancel?.Cancel();
+        _speechEngine?.Dispose();
+    }
+
+    private void TogglePanel()
+    {
+        if (_panel.IsOpen)
+        {
+            _panel.Hide();
+        }
+        else
+        {
+            ShowPanel();
+        }
+    }
+
+    /// <summary>The "dictate" command: starts listening, and a second run stops and writes it down.</summary>
+    private void ToggleDictation()
+    {
+        if (_dictating)
+        {
+            FinishDictation();
+            return;
+        }
+
+        if (!SpeechReady)
+        {
+            ShowSettingsOnVoice();
+            return;
+        }
+
+        RememberForeground();
+        HidePanels();
+        StartDictation();
+    }
+
+    private void ShowSettingsOnVoice()
+    {
+        HidePanels();
+        if (WelcomePending)
+        {
+            _yank.ShowWelcome();
+            return;
+        }
+
+        Lock.CheckIdleExpiry();
+        _yank.ShowVoiceSettings();
+    }
+
+    private void StartDictation()
+    {
+        if (_dictating)
+        {
+            return;
+        }
+
+        lock (_dictatedGate)
+        {
+            _dictated.Clear();
+        }
+
+        _dictationCapped = false;
+        try
+        {
+            var capture = new AudioCapture(loopback: false);
+            capture.Samples += OnDictationSamples;
+            capture.Start();
+            _dictation = capture;
+            _dictating = true;
+            _hud.ShowStatus("Listening…");
+        }
+        catch (SpeechException ex)
+        {
+            _holdSpent = true;
+            ShowHud(ex.Message, undo: false);
+        }
+    }
+
+    /// <summary>Runs on the capture thread.</summary>
+    private void OnDictationSamples(float[] samples)
+    {
+        var full = false;
+        lock (_dictatedGate)
+        {
+            _dictated.AddRange(samples);
+            full = _dictated.Count >= MaxDictationSeconds * SpeechEngine.SampleRate;
+        }
+
+        if (full && !_dictationCapped)
+        {
+            _dictationCapped = true;
+            _queue.TryEnqueue(() =>
+            {
+                if (_holding)
+                {
+                    EndHold();
+                }
+                else
+                {
+                    FinishDictation();
+                }
+            });
+        }
+    }
+
+    private void FinishDictation()
+    {
+        if (!_dictating)
+        {
+            return;
+        }
+
+        _dictating = false;
+        _dictation?.Dispose();
+        _dictation = null;
+        float[] pcm;
+        lock (_dictatedGate)
+        {
+            pcm = _dictated.ToArray();
+            _dictated.Clear();
+        }
+
+        if (pcm.Length < SpeechEngine.MinimumSamples)
+        {
+            ShowHud("Nothing was said.", undo: false);
+            return;
+        }
+
+        _hud.ShowStatus("Writing it down…");
+        _ = WriteDownAsync(pcm, Path.GetFileName(Native.ExecutableOf(_pasteTarget)));
+    }
+
+    private async Task WriteDownAsync(float[] pcm, string program)
+    {
+        try
+        {
+            var model = SpeechModel ?? throw new SpeechException("Add a speech model in Settings to dictate.");
+            var path = SpeechModels.PathOf(model.Id) ?? throw new SpeechException("Add a speech model in Settings to dictate.");
+            var language = Synced.SpeechLanguage;
+            var vocabulary = Synced.Vocabulary;
+            var spoken = await Task.Run(() => Engine.Transcribe(pcm, model.Id, path, language == SyncedSettings.AutoLanguage ? null : language, vocabulary));
+            var style = Synced.AppStyles.FirstOrDefault(entry => entry.Platform == SyncedSettings.WindowsPlatform && SameProgram(entry.App, program))?.Style;
+            var text = SpokenCleanup.Clean(spoken.Text, Synced.Replacements, style, SpeaksEnglish(model, language));
+            if (text.Length == 0)
+            {
+                ShowHud("Nothing was said.", undo: false);
+                return;
+            }
+
+            _lastDictation = text;
+            StoreText(DictationSource, text);
+            _hud.Hide();
+            PasteText(text);
+        }
+        catch (SpeechException ex)
+        {
+            Log.Write("Dictation", ex);
+            ShowHud(ex.Message, undo: false);
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or BadImageFormatException or EntryPointNotFoundException or InvalidOperationException)
+        {
+            Log.Write("Dictation", ex);
+            ShowHud("Yank couldn’t start its speech engine.", undo: false);
+        }
+    }
+
+    private void PasteLastDictation()
+    {
+        if (_lastDictation.Length == 0)
+        {
+            ShowHud("Nothing has been dictated yet.", undo: false);
+            return;
+        }
+
+        RememberForeground();
+        PasteText(_lastDictation);
+    }
+
+    private static bool SameProgram(string style, string program) =>
+        string.Equals(Path.GetFileNameWithoutExtension(style), Path.GetFileNameWithoutExtension(program), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Spoken punctuation and fillers are cleaned only for English, which is what the rules know.</summary>
+    private static bool SpeaksEnglish(SpeechModelEntry model, string language) =>
+        language == SpokenCleanup.EnglishLanguage
+        || (language == SyncedSettings.AutoLanguage && model.Languages is { Count: 1 } only && only[0] == SpokenCleanup.EnglishLanguage);
+}

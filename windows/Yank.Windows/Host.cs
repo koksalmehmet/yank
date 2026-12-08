@@ -373,7 +373,7 @@ internal sealed partial class Host
             {
                 _panel.Hide();
             }
-            else
+            else if (!BeginHold())
             {
                 ShowPanel();
             }
@@ -475,6 +475,7 @@ internal sealed partial class Host
         Lock.Stop();
         EndAwake();
         FlushNote();
+        EndSpeech();
         foreach (var id in new[] { HotkeyPanel, HotkeySettings, HotkeyPastePlain, HotkeySaveToLibrary })
         {
             Native.UnregisterHotKey(_hook.Handle, id);
@@ -762,6 +763,12 @@ internal sealed partial class Host
                 break;
             case "save":
                 SaveToLibrary();
+                break;
+            case "dictate":
+                ToggleDictation();
+                break;
+            case "pasteLastDictation":
+                PasteLastDictation();
                 break;
             case "translate":
                 TranslateText(query.Trim());
