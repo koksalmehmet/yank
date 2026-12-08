@@ -82,6 +82,12 @@ public struct SavedRecord: Equatable, Sendable, Identifiable {
 
     // Page
     public var address: String? { string(.address) }
+    /// The address as a link another app may open: only a web address, never `file:`, `smb:`, `ssh:` or an app's scheme.
+    public var webAddress: URL? {
+        guard let address, let url = URL(string: address), let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https", url.host?.isEmpty == false else { return nil }
+        return url
+    }
     public var title: String { string(.title) ?? "" }
     public var readIndex: Int { integer(.readIndex).flatMap { Int(exactly: $0) } ?? 0 }
     public var hasText: Bool { bool(.hasText) ?? false }

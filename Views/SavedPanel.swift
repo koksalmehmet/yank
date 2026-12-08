@@ -45,6 +45,10 @@ final class SavedPanelPresenter {
     private func openFile(_ record: SavedRecord) {
         do {
             let copy = try library.openableCopy(of: record)
+            if SavedLibrary.runsWhenOpened(copy) {
+                NSWorkspace.shared.activateFileViewerSelecting([copy])
+                return
+            }
             guard NSWorkspace.shared.open(copy) else {
                 hud.show(.init(message: "Could not open this file"), on: nil)
                 return
@@ -79,7 +83,7 @@ final class SavedPanelPresenter {
     }
 
     private func openOriginal(_ record: SavedRecord) {
-        guard let address = record.address, let url = URL(string: address), NSWorkspace.shared.open(url) else {
+        guard let url = record.webAddress, NSWorkspace.shared.open(url) else {
             hud.show(.init(message: "Could not open the original"), on: nil)
             return
         }

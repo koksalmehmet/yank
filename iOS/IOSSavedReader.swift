@@ -39,7 +39,7 @@ struct IOSSavedReader: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
-            if let url = record?.address.flatMap { URL(string: $0) } {
+            if let url = record?.webAddress {
                 ToolbarItem(placement: .secondaryAction) {
                     Button { openURL(url) } label: { Label("Open original", systemImage: "arrow.up.right") }
                 }
