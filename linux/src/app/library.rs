@@ -25,8 +25,11 @@ const BYTES_PER_MIB: u64 = 1024 * 1024;
 const MAX_FILE_BYTES: u64 = 256 * BYTES_PER_MIB;
 const NOTE_TOO_LONG: &str = "A note holds up to 64 KiB of text";
 const NOT_AN_ADDRESS: &str = "That is not a web address";
-/// File types a desktop runs when they are opened, so a synced file of one of them is shown in the file manager.
-const RUNNABLE_EXTENSIONS: [&str; 6] = ["desktop", "sh", "appimage", "run", "py", "pl"];
+/// The only file types a synced file opens as directly; any other type is shown in the file manager, as on Windows.
+const OPENABLE_EXTENSIONS: [&str; 25] = [
+    "png", "jpg", "jpeg", "gif", "bmp", "webp", "heic", "tif", "tiff", "pdf", "txt", "md", "csv", "docx", "xlsx",
+    "pptx", "mp3", "m4a", "wav", "flac", "ogg", "mp4", "mov", "mkv", "webm",
+];
 const ANY_EXECUTE_PERMISSION: u32 = 0o111;
 const ALREADY_SAVED: &str = "Already in Saved";
 const NOTHING_SELECTED: &str = "Select some text first";
@@ -484,13 +487,13 @@ impl AppContext {
     }
 }
 
-/// Whether opening the file would run it: its name ends in a type a desktop runs, or it can be executed.
+/// Whether opening the file might run it: its type is not one of the plain types Yank opens, or it can be executed.
 fn runs_when_opened(path: &Path) -> bool {
-    let runnable_name = path
+    let plain_type = path
         .extension()
         .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| RUNNABLE_EXTENSIONS.iter().any(|runnable| extension.eq_ignore_ascii_case(runnable)));
-    runnable_name
+        .is_some_and(|extension| OPENABLE_EXTENSIONS.iter().any(|openable| extension.eq_ignore_ascii_case(openable)));
+    !plain_type
         || path
             .metadata()
             .is_ok_and(|meta| meta.permissions().mode() & ANY_EXECUTE_PERMISSION != 0)

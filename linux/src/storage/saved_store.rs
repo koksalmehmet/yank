@@ -269,7 +269,7 @@ impl Storage {
     }
 
     /// A file of a record under its own name, in a private folder, for opening it in another program or dragging
-    /// it out. It is a hard link to the stored file where the disk allows, and a copy otherwise.
+    /// it out. It is a copy, so a program that saves in place never changes the stored file.
     pub fn export_saved_file(&self, id: &str, name: &str, file_name: &str) -> Result<PathBuf, String> {
         let Some(source) = self.saved_file_path(id, name).map_err(|err| err.to_string())? else {
             return Err("This computer does not have the file yet.".to_string());
@@ -280,9 +280,7 @@ impl Storage {
         if target.exists() {
             return Ok(target);
         }
-        if fs::hard_link(&source, &target).is_err() {
-            fs::copy(&source, &target).map_err(|err| format!("could not prepare the file: {err}"))?;
-        }
+        fs::copy(&source, &target).map_err(|err| format!("could not prepare the file: {err}"))?;
         Ok(target)
     }
 }
@@ -343,7 +341,9 @@ pub fn copy_blob(directory: &Path, source: &Path) -> std::io::Result<LocalFile> 
         length += read as u64;
     };
     if let Err(err) = copied {
-        drop(fs::remove_file(&temporary_path));
+        if let Err(remove_err) = fs::remove_file(&temporary_path) {
+            eprintln!("yank: could not remove a partial saved file {}: {remove_err}", temporary_path.display());
+        }
         return Err(err);
     }
     let sha256 = hex::encode(hasher.finalize());

@@ -23,7 +23,7 @@ const CONTENT_TAGS: [&str; 2] = ["article", "main"];
 const SENTENCE_ENDS: [char; 4] = ['.', '!', '?', '…'];
 /// Marks that end a sentence with or without whitespace after them.
 const FULL_WIDTH_ENDS: [char; 3] = ['。', '！', '？'];
-const SENTENCE_CLOSERS: [char; 7] = ['"', '\'', ')', ']', '”', '’', '»'];
+const SENTENCE_CLOSERS: [char; 13] = ['"', '\'', ')', ']', '”', '’', '»', '」', '』', '）', '】', '〕', '》'];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Readable {
