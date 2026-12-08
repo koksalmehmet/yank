@@ -29,39 +29,52 @@ internal sealed partial class Host
         _ = SaveSelectionAsync(target);
     }
 
+    /// <summary>
+    /// Copies what is selected in the window by pressing Ctrl+C there, and returns what landed on the clipboard. Returns null, after
+    /// saying why, when nothing was copied. Consoles are left alone, because Ctrl+C stops what is running in them.
+    /// </summary>
+    private async Task<DataPackageView?> CopySelectionAsync(nint target)
+    {
+        if (ConsoleProgram.Contains(Path.GetFileNameWithoutExtension(Native.ExecutableOf(target))))
+        {
+            ShowHud("Select it in another window first.", undo: false);
+            return null;
+        }
+
+        Native.ReleaseModifiers();
+        var before = Native.ClipboardSequence();
+        Suppress();
+        if (!Native.CopyKeystroke(target))
+        {
+            ShowHud("Yank could not reach that window.", undo: false);
+            return null;
+        }
+
+        var deadline = Environment.TickCount64 + CopyWaitMilliseconds;
+        while (Native.ClipboardSequence() == before)
+        {
+            if (Environment.TickCount64 > deadline)
+            {
+                ShowHud("Nothing is selected.", undo: false);
+                return null;
+            }
+
+            await Task.Delay(CopyPollMilliseconds);
+        }
+
+        await Task.Delay(ClipboardSettleMilliseconds);
+        return Clipboard.GetContent();
+    }
+
     private async Task SaveSelectionAsync(nint target)
     {
         try
         {
-            if (ConsoleProgram.Contains(Path.GetFileNameWithoutExtension(Native.ExecutableOf(target))))
+            if (await CopySelectionAsync(target) is not { } content)
             {
-                ShowHud("Select it in another window to save it.", undo: false);
                 return;
             }
 
-            Native.ReleaseModifiers();
-            var before = Native.ClipboardSequence();
-            Suppress();
-            if (!Native.CopyKeystroke(target))
-            {
-                ShowHud("Yank could not reach that window.", undo: false);
-                return;
-            }
-
-            var deadline = Environment.TickCount64 + CopyWaitMilliseconds;
-            while (Native.ClipboardSequence() == before)
-            {
-                if (Environment.TickCount64 > deadline)
-                {
-                    ShowHud("Nothing is selected.", undo: false);
-                    return;
-                }
-
-                await Task.Delay(CopyPollMilliseconds);
-            }
-
-            await Task.Delay(ClipboardSettleMilliseconds);
-            var content = Clipboard.GetContent();
             if (content.Contains(StandardDataFormats.StorageItems))
             {
                 var items = await content.GetStorageItemsAsync();

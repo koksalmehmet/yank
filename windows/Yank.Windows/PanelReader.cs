@@ -73,6 +73,8 @@ internal sealed class PanelReader
     private const double LineScrollStep = 48;
     private const string ResumeHint = "Opens where you left off";
     private const string Name = "Reader";
+    private const string ReadAloudLabel = "Read aloud";
+    private const string StopLabel = "Stop";
 
     private readonly Border _root;
     private readonly TextBlock _title = Widgets.Text("", TypeScale.Title, semibold: true);
@@ -83,17 +85,26 @@ internal sealed class PanelReader
     private readonly StackPanel _actions = new() { Orientation = Orientation.Horizontal, Spacing = Space.Md, HorizontalAlignment = HorizontalAlignment.Right };
     private readonly Button _summarise = Widgets.Quiet("Summarise");
     private readonly Button _openPage = Widgets.Quiet("Open page");
+    private readonly Button _readAloud = Widgets.Quiet(ReadAloudLabel);
     private ReaderContent? _content;
     private int[] _sentenceCounts = [];
     private int _startParagraph;
 
-    public PanelReader(Action<ReaderContent> summarise, Action<string> openAddress)
+    public PanelReader(Action<ReaderContent> summarise, Action<string> openAddress, Action<ReaderContent> readAloud)
     {
         _title.TextTrimming = TextTrimming.CharacterEllipsis;
         AutomationProperties.SetHeadingLevel(_title, AutomationHeadingLevel.Level1);
         _scroll = new ScrollViewer { Content = _paragraphs, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(0, 0, Space.Lg, 0) };
         AutomationProperties.SetName(_summarise, "Summarise");
         AutomationProperties.SetName(_openPage, "Open page");
+        AutomationProperties.SetName(_readAloud, ReadAloudLabel);
+        _readAloud.Click += (_, _) =>
+        {
+            if (_content is { } content)
+            {
+                readAloud(content with { StartIndex = SentenceOf(TopParagraph()) });
+            }
+        };
         _summarise.Click += (_, _) =>
         {
             if (_content is { } content)
@@ -109,6 +120,7 @@ internal sealed class PanelReader
             }
         };
 
+        _actions.Children.Add(_readAloud);
         _actions.Children.Add(_summarise);
         _actions.Children.Add(_openPage);
 
@@ -154,6 +166,8 @@ internal sealed class PanelReader
         _resume.Visibility = content.StartIndex > 0 && content.StartIndex < _sentenceCounts.Sum() ? Visibility.Visible : Visibility.Collapsed;
         _summarise.Visibility = content.CanSummarise ? Visibility.Visible : Visibility.Collapsed;
         _openPage.Visibility = content.Address is null ? Visibility.Collapsed : Visibility.Visible;
+        _readAloud.Visibility = content.CanReadAloud ? Visibility.Visible : Visibility.Collapsed;
+        SetReading(false);
         _paragraphs.Children.Clear();
         foreach (var paragraph in content.Paragraphs)
         {
@@ -176,6 +190,13 @@ internal sealed class PanelReader
         {
             _paragraphs.LayoutUpdated += ScrollToStart;
         }
+    }
+
+    /// <summary>Shows Stop while the open item is being read aloud, and Read aloud otherwise.</summary>
+    public void SetReading(bool reading)
+    {
+        _readAloud.Content = Widgets.Text(reading ? StopLabel : ReadAloudLabel, TypeScale.Body);
+        AutomationProperties.SetName(_readAloud, reading ? StopLabel : ReadAloudLabel);
     }
 
     /// <summary>Closes the reader and returns the sentence at the top, so the next visit can start there.</summary>

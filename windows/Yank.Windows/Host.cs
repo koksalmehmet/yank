@@ -764,6 +764,9 @@ internal sealed partial class Host
             case "save":
                 SaveToLibrary();
                 break;
+            case "readAloud":
+                ReadSelectionAloud();
+                break;
             case "dictate":
                 ToggleDictation();
                 break;
