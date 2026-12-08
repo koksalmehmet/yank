@@ -20,6 +20,8 @@ internal sealed partial class Host
 
     private DispatcherTimer? _digestTimer;
     private string _digestDismissedDay = "";
+    private DigestCard? _digestCard;
+    private string _digestCardDay = "";
 
     public bool DigestEnabled => Synced.Digest.Enabled;
 
@@ -82,9 +84,18 @@ internal sealed partial class Host
             return null;
         }
 
-        var card = BuildDigest();
-        return card.IsEmpty ? null : card;
+        var today = TodayKey();
+        if (_digestCard is null || _digestCardDay != today)
+        {
+            _digestCard = BuildDigest();
+            _digestCardDay = today;
+        }
+
+        return _digestCard.IsEmpty ? null : _digestCard;
     }
+
+    /// <summary>Forgets the built digest, so the next time the panel opens it is built again. Run when the library or the notices change.</summary>
+    private void ForgetDigest() => _digestCard = null;
 
     private void DismissDigest()
     {

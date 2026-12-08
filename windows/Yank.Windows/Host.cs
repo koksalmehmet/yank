@@ -1426,6 +1426,7 @@ internal sealed partial class Host
                     }
 
                     _deviceNames = null;
+                    ForgetDigest();
                     TypePhoneText();
                     WatchForPhones();
                     LoadRetention();
@@ -3201,6 +3202,7 @@ internal sealed partial class Host
 
     private void AfterLocalChange()
     {
+        ForgetDigest();
         ScheduleSync();
         RefreshOpen();
         RefreshJumpList();
