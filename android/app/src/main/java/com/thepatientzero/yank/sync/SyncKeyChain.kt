@@ -178,6 +178,8 @@ class SyncKeyChain(
     suspend fun removeDevice(start: StoredSyncConfig, removedId: String): List<String> {
         var config = start
         if (maintain(config)) config = vault.loadConfig() ?: throw IllegalStateException(NOT_CONNECTED)
+        // An earlier new key the person has not saved would be overwritten, and nobody would have it.
+        check(config.pendingRecovery == null || config.recoveryKeyConfirmed) { SAVE_RECOVERY_FIRST }
         val keys = config.accountKeys
         val address = config.serverAddress
         val pair = vault.wrapKeys()
@@ -196,8 +198,7 @@ class SyncKeyChain(
             }
             list = http.listDevices(address, keys)
         }
-        val recoveryData = list.recoveryData ?: throw SyncCryptoException(RECOVERY_NOT_TRUSTED)
-        checkStoredRecovery(recoveryData, keys)
+        checkNotNull(list.recoveryData) { RECOVERY_NOT_KEPT }
 
         val epoch = list.epoch + 1
         // A full chain slides: the key after the first is dropped, and the records only it opens are written again first.
@@ -355,20 +356,6 @@ class SyncKeyChain(
             }
         }
         return null
-    }
-
-    /**
-     * Checks the recovery data the server holds against its mac under this device's data key, so a server cannot pass
-     * off recovery data of its own before the key changes.
-     */
-    private fun checkStoredRecovery(data: ServerRecoveryData, keys: AccountKeys) {
-        val handle = decodeFixed(data.handle, RECOVERY_HANDLE_LENGTH)
-        val authority = decodeFixed(data.key, SyncCrypto.KEY_LENGTH)
-        val sealKey = decodeFixed(data.sealKey, SyncCrypto.KEY_LENGTH)
-        val mac = decodeFixed(data.mac, SyncCrypto.KEY_LENGTH)
-        if (handle == null || authority == null || sealKey == null || mac == null) throw SyncCryptoException(RECOVERY_NOT_TRUSTED)
-        val stored = SyncCrypto.recoveryMac(keys.dataKey, keys.accountId, handle, authority, sealKey)
-        if (!MessageDigest.isEqual(stored, mac)) throw SyncCryptoException(RECOVERY_NOT_TRUSTED)
     }
 
     /**
@@ -591,12 +578,12 @@ class SyncKeyChain(
         private const val EPOCH_MISMATCH = "epoch-mismatch"
         private const val EXISTS = "exists"
         private const val RENEW_ATTEMPTS = 2
-        private const val RECOVERY_HANDLE_LENGTH = 16
         private const val HTTP_NOT_FOUND = 404
         private const val HTTP_CONFLICT = 409
         private const val HTTP_PRECONDITION_FAILED = 412
         private const val PAIR_AGAIN = "This device missed too many changes of the account key. Pair it again."
-        private const val RECOVERY_NOT_TRUSTED = "The recovery key data on the server could not be checked."
+        private const val RECOVERY_NOT_KEPT = "The server did not keep the recovery key. Try again."
+        private const val SAVE_RECOVERY_FIRST = "Save your recovery key first."
         private const val REMOVE_OWN_DEVICE = "This device cannot remove itself."
         private const val DEVICE_ALREADY_GONE = "That device is already gone."
         private const val WRAP_NOT_TRUSTED = "A new account key arrived that this device could not check."
