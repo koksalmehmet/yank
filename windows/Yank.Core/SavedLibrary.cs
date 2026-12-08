@@ -219,11 +219,12 @@ public sealed class SavedLibrary
     }
 
     /// <summary>
-    /// Deletes the file clips older than the cutoff, whatever their origin. A kept file stays. Returns how many were deleted.
+    /// Deletes the file clips older than the cutoff. A kept file stays, and so does one dropped on Yank, which "Keep clips for" never
+    /// removes. Returns how many were deleted.
     /// </summary>
     public int DeleteExpiredFileClips(long cutoffMillis)
     {
-        var expired = All().Where(record => record.IsFileClip && record.CreatedAt < cutoffMillis).ToArray();
+        var expired = All().Where(record => record.IsFileClip && record.Origin != SavedRecord.OriginShelf && record.CreatedAt < cutoffMillis).ToArray();
         foreach (var record in expired)
         {
             Delete(record.Id);

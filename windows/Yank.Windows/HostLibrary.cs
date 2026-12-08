@@ -435,7 +435,7 @@ internal sealed partial class Host
         }
     }
 
-    /// <summary>Files dropped on the panel become file clips. "Keep clips for" removes them, as any file clip, until the person saves them.</summary>
+    /// <summary>Files dropped on the panel become file clips. They are exempt from "Keep clips for" until the person saves them.</summary>
     public async Task DropFilesAsync(IReadOnlyList<string> paths)
     {
         try
