@@ -45,9 +45,6 @@ internal sealed partial class YankWindow
         History,
         Devices,
         Commands,
-        Awake,
-        Voice,
-        Ai,
     }
 
     private const string UpToDate = "Up to date";
@@ -61,9 +58,6 @@ internal sealed partial class YankWindow
         (Place.History, "History", ""),
         (Place.Devices, "Devices", ""),
         (Place.Commands, "Commands", ""),
-        (Place.Awake, "Keep awake", "\uE706"),
-        (Place.Voice, "Voice", "\uE720"),
-        (Place.Ai, "AI", "\uE8BD"),
     ];
 
     private readonly Host _host;
@@ -84,6 +78,11 @@ internal sealed partial class YankWindow
     private StackPanel? _deviceList;
     private string _deviceKey = "";
     private string _lastStructureKey = "";
+    private TextBlock? _speechPercentBlock;
+    private bool _editingWords;
+    private readonly List<Action> _pendingEdits = [];
+    private string _scrollKey = "";
+    private UIElement? _scrollTarget;
     private string _tryText = "";
     private string _connectText = "";
     private string _pairingConfirmDraft = "";
@@ -97,6 +96,7 @@ internal sealed partial class YankWindow
         _countdownTimer.Tick += (_, _) => UpdateCountdown();
         _window.AppWindow.Closing += (_, args) =>
         {
+            SaveOpenEdits();
             if (!_host.Quitting)
             {
                 args.Cancel = true;
@@ -129,11 +129,37 @@ internal sealed partial class YankWindow
         RefreshSettingsContent(activate: true);
     }
 
+    /// <summary>Opens Settings on a page and scrolls to the part of it that <see cref="Anchored"/> marked with the key.</summary>
+    private void ShowAt(Place place, string anchorKey)
+    {
+        _place = place;
+        _connecting = false;
+        _arming = false;
+        _scrollKey = anchorKey;
+        _scrollTarget = null;
+        ShowSettings();
+        _scroll?.UpdateLayout();
+        _scrollTarget?.StartBringIntoView();
+        _scrollKey = "";
+        _scrollTarget = null;
+    }
+
+    private T Anchored<T>(string key, T element) where T : UIElement
+    {
+        if (key == _scrollKey)
+        {
+            _scrollTarget = element;
+        }
+
+        return element;
+    }
+
     public bool IsVisible => _window.AppWindow.IsVisible;
     public nint WindowHandle => Chrome.Handle(_window);
 
     public void Hide()
     {
+        SaveOpenEdits();
         _countdownTimer.Stop();
         _window.AppWindow.Hide();
         _host.Lock.LockIfImmediate();
@@ -174,6 +200,11 @@ internal sealed partial class YankWindow
             _ = ShowBrowserKeyAsync(browserKey);
         }
 
+        if (_speechPercentBlock is not null)
+        {
+            _speechPercentBlock.Text = SpeechPercentText();
+        }
+
         var nextKey = SettingsStructureKey();
         if (string.Equals(nextKey, _lastStructureKey, StringComparison.Ordinal))
         {
@@ -181,7 +212,21 @@ internal sealed partial class YankWindow
             return;
         }
 
+        if (_editingWords)
+        {
+            return;
+        }
+
         RefreshSettingsContent(activate: false);
+    }
+
+    /// <summary>Saves the word lists the person has typed into, so closing the window or leaving the page loses nothing.</summary>
+    private void SaveOpenEdits()
+    {
+        foreach (var save in _pendingEdits.ToArray())
+        {
+            save();
+        }
     }
 
     private void ShowWelcomePage()
@@ -245,6 +290,7 @@ internal sealed partial class YankWindow
                 AutomationProperties.SetName(button, label);
                 button.Click += (_, _) =>
                 {
+                    SaveOpenEdits();
                     _place = target;
                     _connecting = false;
                     _arming = false;
@@ -283,6 +329,9 @@ internal sealed partial class YankWindow
         _filling = true;
         _offerStatusBlock = null;
         _countdownBlock = null;
+        _speechPercentBlock = null;
+        _programControl = null;
+        _editingWords = false;
         _deviceList = null;
         _deviceKey = "";
         _offerRenderedExpired = false;
@@ -327,19 +376,17 @@ internal sealed partial class YankWindow
             return;
         }
 
-        if (_place != Place.Awake)
+        if (_place != Place.Commands)
         {
             _awakePrograms = null;
         }
 
+        _pendingEdits.Clear();
         var page = _place switch
         {
             Place.History => HistoryPage(),
             Place.Devices => DevicesPage(),
             Place.Commands => CommandsPage(),
-            Place.Awake => AwakePage(),
-            Place.Voice => VoicePage(),
-            Place.Ai => AiPage(),
             _ => GeneralPage(),
         };
         page.Margin = new Thickness(PagePadding, Space.Xl, 0, PagePadding);
@@ -433,10 +480,11 @@ internal sealed partial class YankWindow
         _host.CleanLinks ? "1" : "0",
         _host.AwakeStatus,
         _host.SpeechDownloadId,
-        _host.SpeechDownloadPercent.ToString(CultureInfo.InvariantCulture),
         _host.SpeechError,
         _host.SpeechModel?.Id ?? "",
         _host.SpeechReady ? "1" : "0",
+        _host.SpeechModel is { } model && _host.SpeechModels.IsInstalled(model) ? "1" : "0",
+        _host.SpeakerModel is { } speaker && _host.SpeechModels.IsInstalled(speaker) ? "1" : "0",
         _host.SpeechLanguage,
         _host.PhonesMayType ? "1" : "0",
         _host.OfferCalls ? "1" : "0",
@@ -460,8 +508,7 @@ internal sealed partial class YankWindow
         _host.HasOwnRecoveryKey ? "1" : "0",
         _host.Server,
         _host.RecoveryKey is null ? "0" : "1",
-        _host.IsSyncing ? "1" : "0",
-        _host.SyncBusy ? "1" : "0",
+        _place == Place.Devices && _host.SyncBusy ? "1" : "0",
         _host.SyncError,
         _host.OfferCode,
         _host.OfferExpiresAt.ToString(CultureInfo.InvariantCulture),
@@ -735,6 +782,8 @@ internal sealed partial class YankWindow
         }
 
         page.Children.Add(Form(rows));
+        page.Children.Add(VoiceGroup());
+        page.Children.Add(AiGroup());
         return page;
     }
 
@@ -986,10 +1035,21 @@ internal sealed partial class YankWindow
     {
         var page = new StackPanel { Spacing = Space.Xxxl };
         page.Children.Add(PageHeader("Commands"));
+        if (_awakePrograms is null && !_awakeListing)
+        {
+            _ = ListAwakeProgramsAsync();
+        }
+
         var rows = new List<UIElement>();
         foreach (var command in CommandCatalog.Searchable.Where(item => item.Id is not (CommandCatalog.SettingsId or CommandCatalog.PauseId)))
         {
             var id = command.Id;
+            if (id == UntilProgramCommandId)
+            {
+                rows.Add(Anchored(ProgramAnchor, ProgramRow(command.Title)));
+                continue;
+            }
+
             var run = Widgets.Quiet("Run");
             AutomationProperties.SetName(run, "Run " + command.Title);
             run.Click += (_, _) => _host.Run(id);
@@ -997,6 +1057,7 @@ internal sealed partial class YankWindow
         }
 
         page.Children.Add(Form(rows));
+        page.Children.Add(WhileAwakeGroup());
         return page;
     }
 
@@ -1499,6 +1560,16 @@ internal sealed partial class YankWindow
         text.Foreground = Theme.Danger;
         text.TextWrapping = TextWrapping.Wrap;
         return text;
+    }
+
+    /// <summary>A titled group of rows inside a page. The caller adds the rows after the heading.</summary>
+    private static StackPanel Group(string title)
+    {
+        var group = new StackPanel { Spacing = Space.Lg };
+        var heading = Widgets.Text(title, TypeScale.Input, semibold: true);
+        AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level2);
+        group.Children.Add(heading);
+        return group;
     }
 
     private static Grid PageHeader(string title, Button? action = null)

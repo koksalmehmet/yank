@@ -7,15 +7,14 @@ using Microsoft.UI.Xaml.Controls;
 
 namespace Yank.Windows;
 
-/// <summary>The AI page of the settings window.</summary>
+/// <summary>The AI group of the General page.</summary>
 internal sealed partial class YankWindow
 {
     private const string NoAgentLabel = "Nothing";
 
-    private StackPanel AiPage()
+    private StackPanel AiGroup()
     {
-        var page = new StackPanel { Spacing = Space.Xxxl };
-        page.Children.Add(PageHeader("AI"));
+        var group = Group("AI");
         var rows = new List<UIElement> { AskWithRow() };
         foreach (var tool in AgentTool.All)
         {
@@ -26,8 +25,8 @@ internal sealed partial class YankWindow
         look.Click += (_, _) => _host.LookForAgents();
         rows.Add(Row("Find your agents", look));
         rows.Add(HandOffFolderRow());
-        page.Children.Add(Form(rows));
-        return page;
+        group.Children.Add(Form(rows));
+        return group;
     }
 
     private UIElement HandOffFolderRow()
