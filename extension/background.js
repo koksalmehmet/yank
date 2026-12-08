@@ -19,6 +19,7 @@ const SELECTION_MAX_BYTES = 64 * 1024;
 /** The server takes at most 2 MiB of sealed item; stay under it with room for the tag and the body's own fields. */
 const SEALED_MAX_BYTES = 1.9 * 1024 * 1024;
 const BADGE_CLEAR_MS = 4000;
+const REQUEST_TIMEOUT_MS = 30_000;
 const STORAGE_KEY = 'sendKey';
 
 const MENU_PAGE = 'save-page';
@@ -94,6 +95,16 @@ async function post(key, save, address, title, pageText) {
   const itemId = newItemId();
   const inboxKey = base64UrlDecode(key.inboxKey);
   const { enc, ciphertext } = await sealInboxDocument(inboxKey, key.account, itemId, payload);
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    return await send(key, itemId, enc, ciphertext, abort.signal);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function send(key, itemId, enc, ciphertext, signal) {
   let response;
   try {
     response = await fetch(`${key.server}/v1/inbox`, {
@@ -106,6 +117,7 @@ async function post(key, save, address, title, pageText) {
         ciphertext: base64UrlEncode(ciphertext),
       }),
       redirect: 'error',
+      signal,
     });
   } catch (err) {
     console.warn('Could not reach the server.', err);
@@ -158,13 +170,18 @@ async function itemFor(info, tab) {
   }
 }
 
+async function setBadge(tabId, text, title) {
+  try {
+    await api.action.setBadgeText({ text, tabId });
+    await api.action.setTitle({ title, tabId });
+  } catch (err) {
+    console.warn('The tab closed before the result could be shown.', err);
+  }
+}
+
 async function showResult(tabId, text, title) {
-  await api.action.setBadgeText({ text, tabId });
-  await api.action.setTitle({ title, tabId });
-  setTimeout(async () => {
-    await api.action.setBadgeText({ text: '', tabId });
-    await api.action.setTitle({ title: 'Save to Yank', tabId });
-  }, BADGE_CLEAR_MS);
+  await setBadge(tabId, text, title);
+  setTimeout(() => setBadge(tabId, '', 'Save to Yank'), BADGE_CLEAR_MS);
 }
 
 async function save(info, tab) {
