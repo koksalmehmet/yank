@@ -50,13 +50,14 @@ internal sealed class MeetingSession : IDisposable
     private readonly ManualResetEventSlim _stop = new(false);
     private readonly CancellationTokenSource _abandon = new();
     private readonly Stopwatch _clock = new();
-    private readonly Channel<(float[] Pcm, long StartMs, bool Microphone)> _work = Channel.CreateUnbounded<(float[] Pcm, long StartMs, bool Microphone)>();
+    private readonly Channel<(float[] Pcm, long StartMs, bool Microphone, bool Loud)> _work = Channel.CreateUnbounded<(float[] Pcm, long StartMs, bool Microphone, bool Loud)>();
     private AudioCapture? _micCapture;
     private AudioCapture? _speakerCapture;
     private FileStream? _wav;
     private Thread? _mixer;
     private Task? _writer;
     private long _wavSamples;
+    private bool _disposed;
 
     /// <summary>What one source has heard and not yet handed on to be written down.</summary>
     private sealed class Lane(bool microphone)
@@ -107,7 +108,6 @@ internal sealed class MeetingSession : IDisposable
             Log.Write("Meeting", ex);
         }
 
-        _clock.Start();
         _micCapture = new AudioCapture(loopback: false);
         _micCapture.Samples += samples => Add(_mic, _micLane, samples);
         _micCapture.Start();
@@ -148,7 +148,7 @@ internal sealed class MeetingSession : IDisposable
             }
         }
 
-        _work.Writer.Complete();
+        _work.Writer.TryComplete();
         if (_writer is not null)
         {
             await _writer.ConfigureAwait(false);
@@ -172,7 +172,7 @@ internal sealed class MeetingSession : IDisposable
         _abandon.Cancel();
         _work.Writer.TryComplete();
         FinishWav();
-        return new MeetingResult(HeardSoFar(), _wavSamples * 1000 / SpeechEngine.SampleRate);
+        return new MeetingResult(HeardSoFar().Select(static item => item.Segment).OrderBy(static segment => segment.StartMs).ToArray(), _wavSamples * 1000 / SpeechEngine.SampleRate);
     }
 
     private IReadOnlyList<(SpokenSegment Segment, bool Microphone)> HeardSoFar()
@@ -186,6 +186,12 @@ internal sealed class MeetingSession : IDisposable
     /// <summary>Releases everything. The mixer and the writer are finished first, so quitting during a meeting never disposes what they still use.</summary>
     public void Dispose()
     {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
         _micCapture?.Dispose();
         _speakerCapture?.Dispose();
         _stop.Set();
@@ -212,6 +218,10 @@ internal sealed class MeetingSession : IDisposable
             pending.AddRange(samples);
             lane.Buffer.AddRange(samples);
             lane.Received += samples.Length;
+            if (lane.Microphone && !_clock.IsRunning)
+            {
+                _clock.Start();
+            }
         }
     }
 
@@ -323,7 +333,10 @@ internal sealed class MeetingSession : IDisposable
         return (float)Math.Sqrt(sum / count);
     }
 
-    /// <summary>Hands the first <paramref name="count"/> samples of a source to the writer. A stretch that is only silence is skipped, but its time still counts.</summary>
+    /// <summary>
+    /// Hands the first <paramref name="count"/> samples of a source to the writer. A stretch that is only silence is not written down, but its
+    /// time still counts, and the speakers' silence still goes to the speaker model so its turn times stay in step with the recording.
+    /// </summary>
     private void Emit(Lane lane, int count)
     {
         var chunk = lane.Buffer.GetRange(0, count).ToArray();
@@ -331,9 +344,9 @@ internal sealed class MeetingSession : IDisposable
         var startMs = lane.EmittedSamples * 1000 / SpeechEngine.SampleRate;
         lane.EmittedSamples += count;
         var loud = chunk.Any(static sample => Math.Abs(sample) > SilenceFloor);
-        if (loud)
+        if (loud || !lane.Microphone)
         {
-            _work.Writer.TryWrite((chunk, startMs, lane.Microphone));
+            _work.Writer.TryWrite((chunk, startMs, lane.Microphone, loud));
         }
     }
 
@@ -352,10 +365,16 @@ internal sealed class MeetingSession : IDisposable
     {
         try
         {
-            await foreach (var (pcm, startMs, microphone) in _work.Reader.ReadAllAsync(_abandon.Token).ConfigureAwait(false))
+            await foreach (var (pcm, startMs, microphone, loud) in _work.Reader.ReadAllAsync(_abandon.Token).ConfigureAwait(false))
             {
                 try
                 {
+                    if (!loud)
+                    {
+                        _engine.FollowSpeakers(pcm);
+                        continue;
+                    }
+
                     var segments = _engine.TranscribeChunk(pcm, startMs, _modelId, _modelPath, _language, _vocabulary, tellSpeakers: !microphone)
                         .Select(segment => segment with { Speaker = SpeakerOf(segment, microphone) })
                         .ToArray();
