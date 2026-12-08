@@ -6,7 +6,6 @@
 
 use crate::app::AppContext;
 use crate::audio;
-use crate::commands::PreferencesPageId;
 use crate::speech::{self, LANGUAGES, ModelFile};
 use crate::sync::fields::{AUTO_LANGUAGE, REPLACEMENTS, SPEECH_LANGUAGE, SPEECH_MODEL, VOCABULARY, VocabularyEntry, WordReplacement};
 use gtk4::glib;
@@ -28,17 +27,12 @@ const PROGRESS_POLL_MILLIS: u64 = 300;
 const AUTOMATIC: &str = "Automatic";
 const NEEDS_RECORDER: &str = "Recording needs parec, from the pulseaudio-utils package";
 
-pub fn build_speech_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::PreferencesPage {
-    let page = adw::PreferencesPage::builder()
-        .name(PreferencesPageId::Speech.name())
-        .title(PreferencesPageId::Speech.title())
-        .icon_name(PreferencesPageId::Speech.icon_name())
-        .build();
+/// The speech settings, as groups at the end of the General page: settings keep four pages on every platform.
+pub fn add_speech_groups(page: &adw::PreferencesPage, ctx: &AppContext, dialog: &adw::PreferencesDialog) {
     page.add(&model_group(ctx, dialog));
     page.add(&words_group(ctx, dialog));
     page.add(&meetings_group(ctx, dialog));
     page.add(&phones_group(ctx));
-    page
 }
 
 fn model_group(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::PreferencesGroup {

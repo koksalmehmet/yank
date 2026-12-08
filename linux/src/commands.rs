@@ -124,7 +124,6 @@ pub enum PreferencesPageId {
     General,
     History,
     Devices,
-    Speech,
     Commands,
 }
 
@@ -134,7 +133,6 @@ impl PreferencesPageId {
             Self::General => "general",
             Self::History => "history",
             Self::Devices => "devices",
-            Self::Speech => "speech",
             Self::Commands => "commands",
         }
     }
@@ -144,7 +142,6 @@ impl PreferencesPageId {
             Self::General => "General",
             Self::History => "History",
             Self::Devices => "Devices",
-            Self::Speech => "Speech",
             Self::Commands => "Commands",
         }
     }
@@ -154,7 +151,6 @@ impl PreferencesPageId {
             Self::General => "preferences-system-symbolic",
             Self::History => "document-open-recent-symbolic",
             Self::Devices => "computer-symbolic",
-            Self::Speech => "audio-input-microphone-symbolic",
             Self::Commands => "system-run-symbolic",
         }
     }
