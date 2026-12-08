@@ -874,6 +874,7 @@ func (a *account) expireInbox(now time.Time) error {
 			if index, found := slices.BinarySearchFunc(a.inbox, inboxEntry{id: id}, compareInbox); found {
 				a.used -= a.inbox[index].size
 				a.inbox = slices.Delete(a.inbox, index, index+1)
+				a.notify()
 			}
 			continue
 		}
