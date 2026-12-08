@@ -3,7 +3,7 @@
 
 import SwiftUI
 
-/// The speech rows of the Commands page: dictation by holding the Yank key, the speech model and language,
+/// The Voice group of the General page: dictation by holding the Yank key, the speech model and language,
 /// the words to spell right, the words to swap, how each app's text reads, and whether phones may type here.
 struct SettingsSpeechSection: View {
     let settings: SettingsManager

@@ -191,6 +191,9 @@ struct YankSettingsView: View {
                 }
             }
         }
+        YankSettingsGroup("Voice") {
+            SettingsSpeechSection(settings: settings, speech: model.status.speech)
+        }
     }
 }
 
