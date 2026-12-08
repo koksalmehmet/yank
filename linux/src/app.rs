@@ -62,6 +62,8 @@ const PAIRING_POLL_INTERVAL_SECONDS: u64 = 2;
 const KEY_CHAIN_CHECK_SECONDS: u64 = 60;
 /// The value of `sync_stopped` once the server no longer knows the account.
 const ACCOUNT_GONE: &str = "gone";
+/// The value of `sync_stopped` while sync is being turned off, so a quit before it ends finishes it at the next start.
+const TURNING_OFF: &str = "turning-off";
 const NOT_CONNECTED_MESSAGE: &str = "Connect to a sync server first";
 const CONNECTING_STOPPED: &str = "Connecting stopped. Try again.";
 const PRUNE_MIN_DELAY_MS: u64 = 1_000;
@@ -1038,6 +1040,7 @@ impl AppContext {
             self.settings.borrow().sync_stopped.as_str(),
             ACCOUNT_GONE
         );
+        self.update_settings(|s| s.sync_stopped = TURNING_OFF.to_string());
 
         let worker = self.stop_sync_worker();
         let revoke_server = old_server.clone().unwrap_or_default();
@@ -3068,6 +3071,8 @@ pub fn run_application() -> glib::ExitCode {
             if s.pending_account_creation {
                 eprintln!("yank: account creation did not finish; connect again to continue");
                 ctx.sync_notice.set(Some(SyncNotice::SetupUnfinished));
+            } else if s.sync_stopped == TURNING_OFF {
+                ctx.disconnect_sync(|| {});
             } else if matches!(s.sync_mode, SyncMode::SelfHosted)
                 && !s.sync_server_address.is_empty()
                 && !s.sync_account_id_hex.is_empty()
