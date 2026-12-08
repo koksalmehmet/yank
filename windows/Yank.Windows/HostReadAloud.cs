@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
+using Windows.ApplicationModel.DataTransfer;
+
 namespace Yank.Windows;
 
 /// <summary>Reading a saved page or the selected text aloud. A page remembers the sentence it reached, so it carries on from there.</summary>
