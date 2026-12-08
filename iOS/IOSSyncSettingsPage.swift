@@ -24,7 +24,6 @@ struct IOSSyncSettingsPage: View {
 
     private static let upToDate = "Up to date"
     private static let removeSummary = "It stops syncing. Your other devices keep working."
-    private static let removeRecoveryKeyLine = "Yank also makes your recovery key. Save it when it appears."
 
     private var server: ServerSyncController? { runtime?.serverSync }
 
@@ -573,7 +572,6 @@ struct IOSSyncSettingsPage: View {
     /// The remove dialog's text, in the one order every platform uses.
     private func removeMessage(for device: SyncServerDevice) -> String {
         var lines = [Self.removeSummary]
-        if server?.removalMakesRecoveryKey == true { lines.append(Self.removeRecoveryKeyLine) }
         let pairAgain = devicesToPairAgain(removing: device)
         if !pairAgain.isEmpty { lines.append("\(ListFormatter.localizedString(byJoining: pairAgain)) will need to pair again.") }
         return lines.joined(separator: " ")

@@ -15,13 +15,22 @@ enum SyncVaultSlot: String {
     case nextRecovery = "vault-next-recovery"
 }
 
+/// What removing a device leaves behind.
+public struct SyncRemoval: Sendable {
+    /// Devices that could not receive the new key, because they have no wrap key (an app from before the key chain),
+    /// and must pair again.
+    public let mustPairAgain: [String]
+    /// The account's new recovery key. Show it once and wait for `confirmRecoveryKey`.
+    public let recoveryKey: SyncRecoveryPresentation
+}
+
 extension SyncAccountCoordinator {
     /// Removes one device and changes the account key, so the removed device can no longer sign in even though it
     /// knew the old key. Every other device keeps working and collects the new key at its next sync. The recovery
-    /// key stays the same. Returns the names of devices that could not receive the new key, because they have no
-    /// wrap key (an app from before the key chain), and must pair again. On an account whose recovery key is still
-    /// its account key, a separate recovery key is made first, in the same call; it waits in `recoveryKeyToConfirm`.
-    public func removeDevice(id: String) async throws(SyncAccountError) -> [String] {
+    /// key changes too, so a removed device that still holds the old one gets nothing back: the new one waits in
+    /// `recoveryKeyToConfirm` and comes back in the result. On an account whose recovery key is still its account
+    /// key, a separate recovery key is made first, because the server rotates only an account that has one.
+    public func removeDevice(id: String) async throws(SyncAccountError) -> SyncRemoval {
         try begin()
         defer { end() }
         return try await rotateKeys(removing: id)
@@ -34,18 +43,27 @@ extension SyncAccountCoordinator {
     public func makeNewRecoveryKey() async throws(SyncAccountError) -> SyncRecoveryPresentation {
         try begin()
         defer { end() }
-        var access = try await activeAccess()
+        let access = try await activeAccess()
         try await requireWritable(access)
         guard try await serverRotatesKeys(access.client) else { throw .keyRotationUnsupported }
         do {
-            if let refreshed = try await maintainKeys(access) { access = refreshed }
-            let registered = try await registerWrapKey(access)
-            guard try await ownMacMatches(access.keys, list: registered.list, pair: registered.pair,
-                                          client: access.client) else {
-                throw SyncAccountError.http(.epochMismatch)
-            }
-            return try await uploadNewRecoveryKey(access)
+            do { return try await replaceRecoveryKey() }
+            catch SyncHTTPError.epochMismatch { return try await replaceRecoveryKey() }
         } catch { throw .wrap(error) }
+    }
+
+    /// Collects any newer key, checks that this device's own entry carries the mac of the newest key, and replaces
+    /// the recovery data with the epoch of the chain it seals. The server refuses it with an epoch mismatch when
+    /// another device rotated in between.
+    private func replaceRecoveryKey() async throws -> SyncRecoveryPresentation {
+        var access = try await activeAccess()
+        if let refreshed = try await maintainKeys(access) { access = refreshed }
+        let registered = try await registerWrapKey(access)
+        guard try await ownMacMatches(access.keys, list: registered.list, pair: registered.pair,
+                                      client: access.client) else {
+            throw SyncAccountError.http(.epochMismatch)
+        }
+        return try await uploadNewRecoveryKey(access, epoch: registered.list.epoch)
     }
 
     /// After a stop between the upload of a new recovery key and its storage as the key to confirm: when the server
@@ -64,19 +82,38 @@ extension SyncAccountCoordinator {
         try await vault.delete(for: slot)
     }
 
+    /// A recovery key the person has not confirmed is kept only while its handle is the server's current one. When
+    /// another device has made a newer one, or a replacement never arrived, the key is dead, so it is deleted and the
+    /// person is not asked to save it. Does nothing while an operation runs, or while the server cannot be reached.
+    func dropStaleUnconfirmedRecovery(_ access: SyncAccountAccess) async throws {
+        guard !performingOperation, journal.recoveryUnconfirmed else { return }
+        let slot = try slotID(.pendingRecovery, owner: access.account.id)
+        guard let recovery = try await vault.load(for: slot) else { return }
+        let handle = try Wire.base64URL(sync.recoveryKeys(recovery: recovery).handle)
+        let current: String?
+        do { current = try await access.client.listDevices(access.keys).recoveryData?.handle }
+        catch where Self.isOffline(error) { return }
+        guard current != handle else { return }
+        try await vault.delete(for: slot)
+        try save { $0.recoveryUnconfirmed = false }
+    }
+
     /// Makes a recovery key, seals the current chain to it and uploads it: `POST /v1/recovery` on an account that has
-    /// none, a replacement on one that has. The key waits in the vault until the person confirms saving it.
-    private func uploadNewRecoveryKey(_ access: SyncAccountAccess) async throws -> SyncRecoveryPresentation {
+    /// none, a replacement on one that has. The key waits in the vault until the person confirms saving it. `epoch`
+    /// is the account epoch of the chain that is sealed, which a replacement tells the server.
+    private func uploadNewRecoveryKey(_ access: SyncAccountAccess, epoch: Int) async throws -> SyncRecoveryPresentation {
         let slot = try slotID(.nextRecovery, owner: access.account.id)
         let recovery = try sync.makeSeed()
         try await vault.store(recovery, for: slot)
         let keys = try sync.recoveryKeys(recovery: recovery)
+        let replacing = try await access.client.listDevices(access.keys).recovery
         let upload = try SyncRecoveryUpload(
             keys: keys,
             mac: sync.recoveryMac(dataKey: access.keys.dataKey, accountID: access.keys.accountID, handle: keys.handle,
                                   authorityPublicKey: keys.authorityPublicKey, sealKey: keys.sealPublicKey),
-            blob: sync.sealRecoveryBlob(chain: access.seed, handle: keys.handle, sealKey: keys.sealPublicKey))
-        if try await access.client.listDevices(access.keys).recovery {
+            blob: sync.sealRecoveryBlob(chain: access.seed, handle: keys.handle, sealKey: keys.sealPublicKey),
+            epoch: replacing ? epoch : nil)
+        if replacing {
             try await access.client.replaceRecovery(access.keys, upload)
         } else {
             try await access.client.setRecovery(access.keys, upload)
@@ -257,7 +294,7 @@ extension SyncAccountCoordinator {
 
     /// Whether this device's entry in `list` carries the mac that `keys` make. Only a device that holds the newest
     /// key chain can have set it, so this is how a device knows that it has not missed a rotation.
-    private func ownMacMatches(_ keys: AccountKeys, list: SyncServerDeviceList, pair: DeviceWrapKeys,
+    func ownMacMatches(_ keys: AccountKeys, list: SyncServerDeviceList, pair: DeviceWrapKeys,
                                client: SyncServerClient) async throws -> Bool {
         guard let own = list.devices.first(where: \.current),
               let mac = own.mac.flatMap({ Wire.readBase64URL($0, count: Wire.keySize) }) else { return false }
@@ -307,7 +344,7 @@ extension SyncAccountCoordinator {
         catch SyncHTTPError.exists {} catch { throw error }
     }
 
-    private func rotateKeys(removing removedID: String) async throws(SyncAccountError) -> [String] {
+    private func rotateKeys(removing removedID: String) async throws(SyncAccountError) -> SyncRemoval {
         var access = try await activeAccess()
         try await requireWritable(access)
         guard try await serverRotatesKeys(access.client) else { throw SyncAccountError.keyRotationUnsupported }
@@ -321,28 +358,28 @@ extension SyncAccountCoordinator {
                 throw SyncAccountError.http(.epochMismatch)
             }
             if list.recoveryData == nil {
-                _ = try await uploadNewRecoveryKey(access)
+                _ = try await uploadNewRecoveryKey(access, epoch: list.epoch)
                 list = try await access.client.listDevices(access.keys)
             }
-            guard let recoveryData = list.recoveryData else { throw SyncAccountError.recoverySetupNeeded }
+            guard list.recoveryData != nil else { throw SyncAccountError.recoverySetupNeeded }
             guard let own = list.devices.first(where: \.current), own.id != removedID else {
                 throw SyncAccountError.http(.currentDevice)
             }
             guard list.devices.contains(where: { $0.id == removedID }) else { throw SyncAccountError.http(.notFound) }
             let resealed = try await resealRecordsOfDroppedKey(access, settled: [:])
             return try await sendRotation(removing: removedID, access: access, pair: registered.pair, list: list,
-                                          own: own, recoveryData: recoveryData, resealed: resealed)
+                                          own: own, resealed: resealed)
         } catch { throw .wrap(error) }
     }
 
     private func sendRotation(removing removedID: String, access: SyncAccountAccess, pair: DeviceWrapKeys,
                               list: SyncServerDeviceList, own: SyncServerDevice,
-                              recoveryData: SyncRecoveryData,
-                              resealed: [SyncRecordID: UInt64]) async throws -> [String] {
+                              resealed: [SyncRecordID: UInt64]) async throws -> SyncRemoval {
         let epoch = list.epoch + 1
         let chain = try sync.chainAfterRotation(access.seed, adding: sync.makeSeed())
         let newKeys = try sync.accountKeys(seed: chain)
-        let recovery = try rotatedRecovery(recoveryData, access: access, chain: chain, newKeys: newKeys)
+        let recoverySeed = try sync.makeSeed()
+        let recovery = try newRecovery(seed: recoverySeed, chain: chain, newKeys: newKeys)
         let ownThumbprint = try await access.client.deviceThumbprint()
         var senderMacs: [String] = []
         for key in Wire.chainKeys(chain).dropLast() {
@@ -385,30 +422,29 @@ extension SyncAccountCoordinator {
             recovery: recovery, sender: sender, wraps: wraps, drop: dropped.map(\.id))
         let account = access.account
         let chainSlot = try slotID(.nextChain, owner: account.id)
+        let recoverySlot = try slotID(.nextRecovery, owner: account.id)
         try await vault.store(chain, for: chainSlot)
+        try await vault.store(recoverySeed, for: recoverySlot)
         try await access.client.rotate(access.keys, request)
         try await vault.store(chain, for: account.id)
         try await vault.delete(for: chainSlot)
-        return dropped.map(\.name)
+        try await vault.store(recoverySeed, for: slotID(.pendingRecovery, owner: account.id))
+        try await vault.delete(for: recoverySlot)
+        try save { $0.recoveryUnconfirmed = true }
+        return try SyncRemoval(mustPairAgain: dropped.map(\.name),
+                               recoveryKey: SyncRecoveryPresentation(accountID: account.id,
+                                                                     text: sync.recoveryKey(seed: recoverySeed)))
     }
 
-    /// The recovery data after a rotation: the new chain sealed to the same recovery seal key, and the mac of the
-    /// recovery data under the new data key. The seal key is checked against its mac first, because the server
-    /// could otherwise swap in a key of its own and read every chain that follows.
-    private func rotatedRecovery(_ data: SyncRecoveryData, access: SyncAccountAccess, chain: Data,
-                                 newKeys: AccountKeys) throws(SyncError) -> SyncRotationRecovery {
-        guard let handle = Wire.readBase64URL(data.handle, count: YankSync.recoveryHandleSize),
-              let authorityKey = Wire.readBase64URL(data.key, count: Wire.keySize),
-              let sealKey = Wire.readBase64URL(data.sealKey, count: Wire.keySize),
-              let mac = Wire.readBase64URL(data.mac, count: Wire.keySize) else { throw .invalidPayload }
-        let current = try sync.recoveryMac(dataKey: access.keys.dataKey, accountID: access.keys.accountID, handle: handle,
-                                           authorityPublicKey: authorityKey, sealKey: sealKey)
-        guard YankSync.sameBytes(current, mac) else { throw .authenticationFailed }
-        let next = try sync.recoveryMac(dataKey: newKeys.dataKey, accountID: newKeys.accountID, handle: handle,
-                                        authorityPublicKey: authorityKey, sealKey: sealKey)
-        return try SyncRotationRecovery(
-            mac: Wire.base64URL(next),
-            blob: Wire.base64URL(sync.sealRecoveryBlob(chain: chain, handle: handle, sealKey: sealKey)))
+    /// The recovery data of a new recovery key, for a rotation: the new chain sealed to the key's own seal key, and the
+    /// mac of the recovery data under the new data key.
+    private func newRecovery(seed: Data, chain: Data, newKeys: AccountKeys) throws(SyncError) -> SyncRecoveryUpload {
+        let keys = try sync.recoveryKeys(recovery: seed)
+        let mac = try sync.recoveryMac(dataKey: newKeys.dataKey, accountID: newKeys.accountID, handle: keys.handle,
+                                       authorityPublicKey: keys.authorityPublicKey, sealKey: keys.sealPublicKey)
+        return try SyncRecoveryUpload(keys: keys, mac: mac,
+                                      blob: sync.sealRecoveryBlob(chain: chain, handle: keys.handle,
+                                                                  sealKey: keys.sealPublicKey))
     }
 
     /// The device's thumbprint and wrap key, when its mac is valid under the account's current data key. Nil for a

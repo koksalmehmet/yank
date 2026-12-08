@@ -16,6 +16,8 @@ public enum SyncAccountError: Error, Equatable, Sendable {
     case keyRotationUnsupported
     /// The recovery key of this account is not kept on any device, and the person has already confirmed it.
     case recoveryKeyUnavailable
+    /// Another device changed the account key and this device has not collected the new one yet.
+    case syncCatchingUp
     case deviceHasNoPushHandle, incompleteSync([SyncRecordIssue])
     case libraryConflict, libraryHistoryConflict, libraryRollback, libraryUnverified, libraryActivationPending
     case missingLibraryMemberKey(String)
@@ -180,7 +182,10 @@ public actor SyncAccountCoordinator {
         if journal.joining != nil { return .joining }
         guard let account = journal.active else { return .empty }
         let state = try state(for: account.id)
-        if let retired = await state.retirement { return .needsPairingAgain(retired) }
+        if let retired = await state.retirement {
+            try await wipeRetiredChain(of: account)
+            return .needsPairingAgain(retired)
+        }
         return .active(accountID: account.id, recoveryKeyUnconfirmed: journal.recoveryUnconfirmed)
     }
 
@@ -392,9 +397,11 @@ public actor SyncAccountCoordinator {
         do {
             let unsettled = try await vault.load(for: slotID(.nextRecovery, owner: account.id)) != nil
             guard journal.recoveryUnconfirmed || unsettled else { return nil }
+            guard try await state(for: account.id).retirement == nil else { return nil }
             let access = try await access(to: account)
             guard await access.state.retirement == nil else { return nil }
             try await settleNextRecovery(access)
+            try await dropStaleUnconfirmedRecovery(access)
             guard journal.recoveryUnconfirmed else { return nil }
             return try await presentation(access)
         } catch { throw .wrap(error) }
@@ -481,7 +488,11 @@ public actor SyncAccountCoordinator {
             let stored: Data?
             if let supplied { stored = supplied }
             else { stored = try await vault.load(for: account.id) }
-            guard let seed = stored else { throw SyncAccountError.missingSeed }
+            guard let seed = stored else {
+                // A retired device has no key chain on purpose: it only has to pair again.
+                if let retired = try await state(for: account.id).retirement { throw SyncAccountError.needsPairingAgain(retired) }
+                throw SyncAccountError.missingSeed
+            }
             let keys = try sync.accountKeys(seed: seed)
             guard keys.accountID == account.id else { throw SyncAccountError.missingSeed }
             let state = try state(for: account.id)
@@ -550,6 +561,13 @@ public actor SyncAccountCoordinator {
             }
             return try SyncRecoveryPresentation(accountID: access.keys.accountID, text: sync.recoveryKey(seed: secret))
         } catch { throw .wrap(error) }
+    }
+
+    /// A device that learned it was removed has no use for the account's key chain, so the chain leaves the vault at
+    /// once, and with it the key that could still read what the account sends.
+    func wipeRetiredChain(of account: SyncLocalAccount) async throws(SyncAccountError) {
+        do { try await vault.delete(for: account.id) }
+        catch { throw .wrap(error) }
     }
 
     func finishRetirement() async throws(SyncAccountError) {
