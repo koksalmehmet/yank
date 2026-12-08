@@ -119,6 +119,7 @@ export class SavedMeetingComponent {
       void this.meeting().id;
       untracked(() => {
         this.transcriptOpen.set(false);
+        this.transcriptLoading.set(false);
         this.segments.set([]);
         this.error.set(null);
       });
@@ -151,21 +152,27 @@ export class SavedMeetingComponent {
       }
     } catch (err) {
       console.warn('Could not open the transcript.', err);
-      this.error.set('Could not open the transcript. Try again.');
-      this.transcriptOpen.set(false);
+      if (this.meeting().id === meeting.id) {
+        this.error.set('Could not open the transcript. Try again.');
+        this.transcriptOpen.set(false);
+      }
     } finally {
-      this.transcriptLoading.set(false);
+      if (this.meeting().id === meeting.id) {
+        this.transcriptLoading.set(false);
+      }
     }
   }
 
   async toggleTodo(todoId: string, event: Event): Promise<void> {
-    const done = (event.target as HTMLInputElement).checked;
+    const box = event.target as HTMLInputElement;
+    const done = box.checked;
     this.busyTodo.set(todoId);
     this.error.set(null);
     try {
       await this.saved.setTodoDone(this.meeting(), todoId, done);
     } catch (err) {
       console.warn('Could not change the to-do.', err);
+      box.checked = !done;
       this.error.set(writeFailureMessage(err, 'Could not change this to-do. Try again.'));
     } finally {
       this.busyTodo.set(null);
