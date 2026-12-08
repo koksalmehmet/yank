@@ -17,7 +17,11 @@ final class SavedReaderModel {
     private(set) var summary: String?
     private(set) var working = false
     private(set) var message: String?
-    let paragraphs: [String]
+    let page: ReaderText
+    let speech: ReadAloud
+    let transcript: MeetingTranscript?
+    var showsTranscript = false
+    private(set) var notesRoute = LibraryAI.Route.onDevice
     private let library: SavedLibrary
     private let settings: LauncherAISettings
     @ObservationIgnored private var saveTask: Task<Void, Never>?
@@ -25,12 +29,14 @@ final class SavedReaderModel {
     @ObservationIgnored private var readTask: Task<Void, Never>?
     @ObservationIgnored private var pendingReadIndex = 0
 
-    init(record: SavedRecord, library: SavedLibrary, settings: LauncherAISettings) {
+    init(record: SavedRecord, library: SavedLibrary, settings: LauncherAISettings, speech: ReadAloud) {
         self.record = record
         self.library = library
         self.settings = settings
+        self.speech = speech
         draft = record.text
-        paragraphs = (library.pageText(of: record) ?? "").components(separatedBy: "\n\n").filter { !$0.isEmpty }
+        page = ReaderText(library.pageText(of: record) ?? "")
+        transcript = record.kind == .meeting ? library.transcript(of: record) : nil
     }
 
     var title: String { record.name.isEmpty ? (record.kind?.fallbackTitle ?? "") : record.name }
@@ -39,7 +45,30 @@ final class SavedReaderModel {
 
     /// What the reader reads aloud: the page, or the note as it is now.
     var readableText: String {
-        record.kind == .note ? draft : paragraphs.joined(separator: "\n\n")
+        record.kind == .note ? draft : page.paragraphs.map(\.text).joined(separator: "\n\n")
+    }
+
+    var isReading: Bool { speech.state == .speaking }
+
+    /// Reads the page or note aloud, or stops. A page starts where it was left and keeps the place.
+    func toggleReading() {
+        if isReading {
+            speech.stop()
+        } else if record.kind == .page {
+            speech.play(page.sentences, from: record.readIndex) { [weak self] reached in self?.keepPlace(at: reached) }
+        } else {
+            speech.play(ReaderText(draft).sentences, from: 0)
+        }
+    }
+
+    private func keepPlace(at sentence: Int) {
+        guard record.kind == .page, sentence != record.readIndex else { return }
+        do {
+            try library.store.update(id: record.id) { record, now in record.setReadIndex(sentence, now: now) }
+            if let current = library.store.record(id: record.id) { record = current }
+        } catch {
+            Log.store.warning("Could not keep the reading place.")
+        }
     }
 
     /// Keeps the note a moment after the last keystroke. Its name follows its first line until it is renamed.
@@ -70,8 +99,8 @@ final class SavedReaderModel {
         }
     }
 
-    /// Keeps the furthest paragraph shown, a moment after the reading stops moving.
-    func reached(paragraph index: Int) {
+    /// Keeps the first sentence of the furthest paragraph shown, a moment after the reading stops moving.
+    func reached(sentence index: Int) {
         guard index > max(record.readIndex, pendingReadIndex) else { return }
         pendingReadIndex = index
         readTask?.cancel()
@@ -102,6 +131,37 @@ final class SavedReaderModel {
         }
     }
 
+    /// How long the meeting ran, as "38 min".
+    var duration: String? {
+        guard record.kind == .meeting, let started = record.startedAt, let ended = record.endedAt else { return nil }
+        let minutes = max(1, Int((ended.timeIntervalSince(started) / 60).rounded()))
+        return "\(minutes) min"
+    }
+
+    /// The notes as plain text, for copying.
+    var notesText: String {
+        var parts: [String] = []
+        if !record.summary.isEmpty { parts.append("Summary\n\(record.summary)") }
+        if !record.decisions.isEmpty { parts.append("Decisions\n" + record.decisions.map { "- \($0)" }.joined(separator: "\n")) }
+        if !record.todos.isEmpty {
+            parts.append("To-dos\n" + record.todos.map { todo in
+                "- \(todo.text)" + (todo.owner.map { " (\($0))" } ?? "")
+            }.joined(separator: "\n"))
+        }
+        return parts.joined(separator: "\n\n")
+    }
+
+    func copyNotes() {
+        message = PasteController.copyTextToClipboard(notesText) == nil ? "Could not copy the notes." : nil
+    }
+
+    func writeNotes(via route: LibraryAI.Route) {
+        run { [self] ai in
+            record = try await library.writeNotes(for: record.id, using: ai, via: route)
+            notesRoute = route
+        }
+    }
+
     func summarise(via route: LibraryAI.Route) {
         run { [self] ai in summary = try await ai.summarise(readableText, via: route) }
     }
@@ -114,6 +174,7 @@ final class SavedReaderModel {
     }
 
     func stop() {
+        speech.stop()
         commitNote()
         commitReadIndex()
         work?.cancel()
@@ -143,12 +204,12 @@ struct SavedReaderView: View {
     @Bindable var model: SavedReaderModel
     let groups: [String]
     let openOriginal: () -> Void
-    let readAloud: ((String) -> Void)?
     let delete: () -> Void
     let close: () -> Void
 
     private static let width: CGFloat = 640
     private static let height: CGFloat = 520
+    private static let speakerWidth: CGFloat = 44
 
     var body: some View {
         VStack(spacing: 0) {
@@ -171,9 +232,16 @@ struct SavedReaderView: View {
                 .accessibilityLabel("Back")
                 .keyboardShortcut(.cancelAction)
             Text(model.title).font(.system(size: TypeScale.input, weight: .semibold)).lineLimit(1)
+            if model.record.kind == .meeting, let started = model.record.startedAt {
+                Text("· " + started.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)))
+                    .font(.system(size: TypeScale.input)).foregroundStyle(.secondary).lineLimit(1)
+            }
             Spacer(minLength: Space.md)
             if let group = model.record.group {
                 Text(group).font(.system(size: TypeScale.control)).foregroundStyle(.secondary)
+            }
+            if let duration = model.duration {
+                Text(duration).font(.system(size: TypeScale.control)).foregroundStyle(.secondary)
             }
         }
         .padding(Space.lg)
@@ -210,17 +278,17 @@ struct SavedReaderView: View {
                             .background(Color.yankSubtleFill, in: RoundedRectangle(cornerRadius: Radius.md))
                             .textSelection(.enabled)
                     }
-                    if model.paragraphs.isEmpty {
+                    if model.page.paragraphs.isEmpty {
                         Text("This page has no text to show. Open the original to read it.")
                             .foregroundStyle(.secondary)
                     }
-                    ForEach(Array(model.paragraphs.enumerated()), id: \.offset) { index, paragraph in
-                        Text(paragraph)
+                    ForEach(model.page.paragraphs) { paragraph in
+                        Text(paragraph.text)
                             .font(.system(size: TypeScale.body))
                             .lineSpacing(Space.xs)
                             .textSelection(.enabled)
-                            .id(index)
-                            .onAppear { model.reached(paragraph: index) }
+                            .id(paragraph.id)
+                            .onAppear { model.reached(sentence: paragraph.firstSentence) }
                     }
                 }
                 .padding(Space.xl)
@@ -228,7 +296,13 @@ struct SavedReaderView: View {
             }
             .onAppear {
                 let place = model.record.readIndex
-                if place > 0 { proxy.scrollTo(min(place, max(0, model.paragraphs.count - 1)), anchor: .top) }
+                if place > 0, let paragraph = model.page.paragraph(containing: place) {
+                    proxy.scrollTo(paragraph.id, anchor: .top)
+                }
+            }
+            .onChange(of: model.speech.sentence) { _, sentence in
+                guard model.isReading, let paragraph = model.page.paragraph(containing: sentence) else { return }
+                withAnimation { proxy.scrollTo(paragraph.id, anchor: .top) }
             }
         }
     }
@@ -239,7 +313,45 @@ struct SavedReaderView: View {
         return [host, "saved \(saved)"].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
+    @ViewBuilder
     private var meeting: some View {
+        if model.showsTranscript, let transcript = model.transcript {
+            transcriptList(transcript)
+        } else {
+            notes
+        }
+    }
+
+    private func transcriptList(_ transcript: MeetingTranscript) -> some View {
+        let names = Dictionary(model.record.speakers.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(transcript.segments) { segment in
+                    HStack(alignment: .firstTextBaseline, spacing: Space.lg) {
+                        Text(names[segment.speaker] ?? segment.speaker)
+                            .font(.system(size: TypeScale.caption, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: Self.speakerWidth, alignment: .leading)
+                        Text(segment.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                        Text(Self.clock(milliseconds: segment.start))
+                            .font(.system(size: TypeScale.caption).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, Space.sm)
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            .font(.system(size: TypeScale.body))
+            .padding(Space.xl)
+        }
+    }
+
+    private static func clock(milliseconds: Int64) -> String {
+        let seconds = Int(milliseconds / 1_000)
+        return String(format: "%d:%02d", seconds / 60, seconds % 60)
+    }
+
+    private var notes: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.lg) {
                 if !model.record.summary.isEmpty { section("Summary") { Text(model.record.summary) } }
@@ -249,7 +361,11 @@ struct SavedReaderView: View {
                 if !model.record.todos.isEmpty {
                     section("To-dos") {
                         ForEach(model.record.todos) { todo in
-                            Label(todo.text, systemImage: todo.done ? "checkmark.square" : "square")
+                            HStack {
+                                Label(todo.text, systemImage: todo.done ? "checkmark.square" : "square")
+                                Spacer(minLength: Space.md)
+                                if let owner = todo.owner { Text(owner).foregroundStyle(.secondary) }
+                            }
                         }
                     }
                 }
@@ -267,22 +383,43 @@ struct SavedReaderView: View {
         }
     }
 
+    private var idleNote: String {
+        guard model.record.kind == .meeting else { return "Opens where you left off" }
+        return model.notesRoute == .ownProvider ? "Written with your provider" : "Written on this Mac"
+    }
+
     private var footer: some View {
         HStack(spacing: Space.md) {
-            Text(model.message ?? (model.working ? "Working…" : "Opens where you left off"))
+            Text(model.message ?? (model.working ? "Working…" : idleNote))
                 .font(.system(size: TypeScale.caption))
                 .foregroundStyle(model.message == nil ? Color.secondary : Color.yankDanger)
                 .lineLimit(1)
             Spacer(minLength: Space.md)
-            if let readAloud, model.record.kind != .note || !model.draft.isEmpty {
-                Button { readAloud(model.readableText) } label: { Label("Read aloud", systemImage: "play.fill") }
+            if model.record.kind == .meeting {
+                if model.transcript != nil {
+                    Button(model.showsTranscript ? "Show notes" : "Show transcript") { model.showsTranscript.toggle() }
+                }
+                Button("Copy notes") { model.copyNotes() }.disabled(model.notesText.isEmpty)
+                Button(model.record.summary.isEmpty ? "Write notes" : "Write again") { model.writeNotes(via: .onDevice) }
+                    .disabled(model.working || model.transcript == nil)
+            } else {
+                if model.record.kind != .note || !model.draft.isEmpty {
+                    Button(action: model.toggleReading) {
+                        Label(model.isReading ? "Stop reading" : "Read aloud",
+                              systemImage: model.isReading ? "stop.fill" : "play.fill")
+                    }
+                }
+                Button("Summarise") { model.summarise(via: .onDevice) }.disabled(model.working)
             }
-            Button("Summarise") { model.summarise(via: .onDevice) }.disabled(model.working)
             Menu {
-                if model.canUseOwnProvider {
+                if model.canUseOwnProvider, model.record.kind == .meeting {
+                    Button("Write notes with your provider") { model.writeNotes(via: .ownProvider) }
+                } else if model.canUseOwnProvider {
                     Button("Summarise with your provider") { model.summarise(via: .ownProvider) }
                 }
-                Button("Suggest a group") { model.suggestGroup(via: .onDevice) }
+                if model.record.kind != .meeting {
+                    Button("Suggest a group") { model.suggestGroup(via: .onDevice) }
+                }
                 Menu("Move to group") {
                     ForEach(groups, id: \.self) { group in Button(group) { model.move(toGroup: group) } }
                     if model.record.group != nil { Button("No group") { model.move(toGroup: nil) } }

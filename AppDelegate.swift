@@ -13,6 +13,7 @@ final class AppStatus {
     /// The other Apple devices on this Apple Account, as the sync last read them.
     var appleDevices: [SyncAppleDevice] = []
     var mcpServer: MCPServerController?
+    var speech: SpeechLibrary?
     var hasServerSyncAccount: Bool {
         switch serverSync?.accountStatus {
         case .active: true

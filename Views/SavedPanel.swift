@@ -14,12 +14,12 @@ final class SavedPanelPresenter {
     private let hud = YankActionHUD()
     private var panel: LauncherPanel?
     private var model: SavedReaderModel?
-    /// Reads text aloud. Set by the speech feature; the button is hidden until then.
-    var readAloud: ((String) -> Void)?
+    private let speech: ReadAloud
 
-    init(library: SavedLibrary, settings: LauncherAISettings) {
+    init(library: SavedLibrary, settings: LauncherAISettings, speech: ReadAloud) {
         self.library = library
         self.settings = settings
+        self.speech = speech
     }
 
     func open(_ record: SavedRecord) {
@@ -56,11 +56,10 @@ final class SavedPanelPresenter {
 
     private func show(_ record: SavedRecord) {
         close()
-        let model = SavedReaderModel(record: record, library: library, settings: settings)
+        let model = SavedReaderModel(record: record, library: library, settings: settings, speech: speech)
         let view = SavedReaderView(
             model: model, groups: library.groups,
             openOriginal: { [weak self] in self?.openOriginal(model.record) },
-            readAloud: readAloud,
             delete: { [weak self] in self?.delete(model.record) },
             close: { [weak self] in self?.close() }
         )

@@ -19,7 +19,17 @@ struct ClipboardDependencies {
 @MainActor
 final class ClipboardController {
     static let cloudContainerID = "iCloud.com.thepatientzero.yank"
+    /// Where the speech models live: large downloads that are not backed up.
+    private static var speechDirectory: URL { yankSupportDirectory.appendingPathComponent("Speech", isDirectory: true) }
+    /// Where the recordings of meetings are kept: on this Mac only, and not backed up.
+    private static var meetingAudioDirectory: URL { yankSupportDirectory.appendingPathComponent("Meetings", isDirectory: true) }
+    private static var yankSupportDirectory: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Yank", isDirectory: true)
+    }
     private static let applePlatform = "macOS"
+    /// The panel is still closing when a command from it runs.
+    private static let panelCloseDelay = Duration.milliseconds(250)
 
     private let dependencies: ClipboardDependencies
     private var clipboardWatcher: ClipboardWatcher?
@@ -32,6 +42,9 @@ final class ClipboardController {
     private(set) var savedLibrary: SavedLibrary?
     private var savedPanel: SavedPanelPresenter?
     private var featureCommands: FeatureCommands?
+    private var holdToDictate: HoldToDictate?
+    private var typedTextReceiver: TypedTextReceiver?
+    private var meetingPanel: MeetingPanelPresenter?
     private var commandKeys: CommandKeys?
     private let agentCards = AgentCardPresenter()
     private var cloudSync: CloudKitSyncService?
@@ -177,9 +190,20 @@ final class ClipboardController {
             account: { [weak self] in self?.dependencies.appStatus.serverSync }
         )
         Task { await lid.cleanUp() }
+        let readAloud = ReadAloud()
+        let speech = SpeechLibrary(directory: Self.speechDirectory, settings: dependencies.settings)
+        dependencies.appStatus.speech = speech
+        let dictation = Dictation(settings: dependencies.settings, speech: speech, clips: store,
+                                  axPermission: dependencies.axPermission)
+        holdToDictate = HoldToDictate(dictation: dictation)
+        typedTextReceiver = TypedTextReceiver(
+            settings: dependencies.settings, axPermission: dependencies.axPermission,
+            notices: { [weak self] in self?.noticeStore },
+            account: { [weak self] in self?.dependencies.appStatus.serverSync }
+        )
         let commands = FeatureCommands(store: store, axPermission: dependencies.axPermission, keepAwakeForAgents: agentAwake,
             handOff: HandOffToAgent(directory: store.blobStore.storageDirectory.appendingPathComponent("HandOff", isDirectory: true)),
-            save: savedLibrary.map(SaveCommand.init))
+            save: savedLibrary.map(SaveCommand.init), dictation: dictation, speech: readAloud)
         featureCommands = commands
         let keys = CommandKeys { [weak commands] name in commands?.run(key: name) }
         keys.register()
@@ -194,6 +218,8 @@ final class ClipboardController {
                 switch command {
                 case .settings: self?.openYankWindow()
                 case .note: self?.savedPanel?.newNote()
+                case .meeting: self?.meetingPanel?.toggle()
+                case .digest: self?.showDigest()
                 default: self?.featureCommands?.run(command)
                 }
             },
@@ -202,9 +228,14 @@ final class ClipboardController {
         )
         launcherModel = launcher
         launcher.presentAgentCard = { [agentCards] card in agentCards.show(card) }
+        launcher.noticeStore = noticeStore
         if let savedLibrary {
-            let panel = SavedPanelPresenter(library: savedLibrary, settings: dependencies.settings.launcherAI)
+            let panel = SavedPanelPresenter(library: savedLibrary, settings: dependencies.settings.launcherAI,
+                                            speech: readAloud)
             savedPanel = panel
+            let recorder = MeetingRecorder(settings: dependencies.settings, speech: speech, library: savedLibrary,
+                                           audioRoot: Self.meetingAudioDirectory)
+            meetingPanel = MeetingPanelPresenter(recorder: recorder, saved: panel)
             launcher.openSavedItem = { [weak panel] record in panel?.open(record) }
             launcher.savedLibrary = savedLibrary
         }
@@ -538,6 +569,15 @@ final class ClipboardController {
         return true
     }
 
+    /// Opens the panel again once it has closed, with the morning card at the top.
+    private func showDigest() {
+        launcherModel?.requestDigest()
+        Task { [weak self] in
+            do { try await Task.sleep(for: Self.panelCloseDelay) } catch { return }
+            self?.openPanel()
+        }
+    }
+
     private func registerHotkey() {
         defer { updateHubShortcutAttention() }
         let registered = bindShortcut(dependencies.settings.openShortcut)
@@ -552,10 +592,16 @@ final class ClipboardController {
             dependencies.hotkeys.unregister()
             return false
         }
-        return dependencies.hotkeys.register(keyCode: shortcut.keyCode, modifiers: shortcut.modifiers) { [weak self] time in
+        return dependencies.hotkeys.registerHeld(keyCode: shortcut.keyCode, modifiers: shortcut.modifiers, onPress: { [weak self] time in
             guard let self, !recordRegisteredShortcut(shortcut) else { return }
-            handleGlobalShortcut(at: time)
-        }
+            if let hold = holdToDictate, hold.isEnabled, launcherWindowController?.isShowing != true {
+                hold.press(at: time) { [weak self] time in self?.handleGlobalShortcut(at: time) }
+            } else {
+                handleGlobalShortcut(at: time)
+            }
+        }, onRelease: { [weak self] _ in
+            self?.holdToDictate?.release()
+        })
     }
 
     private func recordRegisteredShortcut(_ shortcut: ShortcutCandidate) -> Bool {

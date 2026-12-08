@@ -92,6 +92,8 @@ struct SpeechCatalogue: Decodable, Sendable {
     struct Defaults: Decodable, Sendable {
         let desktop: String
         let phone: String
+        /// The model that tells speakers apart, for meetings.
+        let diarize: String?
     }
 
     static let resourceName = "speech-models"

@@ -47,9 +47,10 @@ targets:
         NSAppleEventsUsageDescription: Yank uses Automation to list and run your shortcuts, list and switch browser tabs, read the files selected in Finder, empty the Trash, restart, shut down, or log out.
         NSCalendarsFullAccessUsageDescription: Yank shows your upcoming meetings when you ask for them.
         NSHumanReadableCopyright: Copyright © 2026 koksalmehmet. Licensed under AGPL-3.0.
+        NSMicrophoneUsageDescription: Yank listens while you hold the Yank key to dictate and while you record a call. The audio is turned into text on this Mac.
         NSPrincipalClass: NSApplication
         NSRemindersFullAccessUsageDescription: Yank adds the reminders you type.
-        NSScreenCaptureUsageDescription: Yank uses Screen Recording to recognize text in a screen area you select and to capture a window you choose for Ask About the Screen. When Hide Secrets is off and you use a remote AI provider, that window image is sent to your configured provider.
+        NSScreenCaptureUsageDescription: Yank uses Screen Recording to recognize text in a screen area you select, to record the sound of a call you choose to record, and to capture a window you choose for Ask About the Screen. When Hide Secrets is off and you use a remote AI provider, that window image is sent to your configured provider.
         CFBundleURLTypes:
           - CFBundleURLName: com.thepatientzero.yank
             CFBundleURLSchemes:
@@ -68,12 +69,15 @@ targets:
       - Views
       - path: Privacy/Yank/PrivacyInfo.xcprivacy
       - path: Assets.xcassets
+      - path: docs/speech-models.json
     # App Intents metadata extraction expects an explicit framework link even without shortcuts.
     dependencies:
       - sdk: AppIntents.framework
       - sdk: JavaScriptCore.framework
       - sdk: Translation.framework
         weak: true
+      - package: TranscribeCpp
+        product: TranscribeCpp
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.thepatientzero.yank
@@ -89,7 +93,7 @@ targets:
         ONLY_ACTIVE_ARCH: NO
         COMBINE_HIDPI_IMAGES: YES
         AUTOMATION_APPLE_EVENTS: YES
-        ENABLE_RESOURCE_ACCESS_AUDIO_INPUT: NO
+        ENABLE_RESOURCE_ACCESS_AUDIO_INPUT: YES
         ENABLE_RESOURCE_ACCESS_CALENDARS: YES
         ENABLE_RESOURCE_ACCESS_CAMERA: NO
         ENABLE_RESOURCE_ACCESS_CONTACTS: NO
@@ -131,6 +135,7 @@ targets:
       - Shared/HeldClipsNotice.swift
       - Shared/AppNotifications.swift
       - Shared/ClipShareCore.swift
+      - Shared/ReaderText.swift
       - Shared/SpeechAudio.swift
       - Shared/SpeechEngine.swift
       - Shared/SpeechModels.swift

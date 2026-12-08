@@ -98,5 +98,8 @@ docs/MANUAL-ACTIONS.md
 /.dd*
 /.spm*
 
+# The pinned transcribe.cpp checkout and its xcframework (docs/transcribe-cpp/README.md)
+/vendor/transcribe.cpp/
+
 # Screenshots and walk captures stay local
 docs/evidence/

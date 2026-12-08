@@ -38,3 +38,13 @@ spellings and the index of the term each belongs to. `boost` stays at -1 (the fa
 - Build the xcframework for Apple (the package under `bindings/swift` at the pinned commit).
 - Build `transcribe.dll` for Windows, the JNI library for Android (arm64-v8a) and the crate for Linux.
 - Download each model once and record its revision, size and SHA-256 in the model table.
+
+## Mac build (WI-0173)
+
+The Mac app links the Swift package at `vendor/transcribe.cpp/bindings/swift`, a git-ignored folder.
+
+1. Clone the pinned commit into `vendor/transcribe.cpp` (`git clone https://github.com/anomalyco/transcribe.cpp vendor/transcribe.cpp`, then check out `5c01a045f55ba0068b61f1a82a2628aa7bf8919f`).
+2. Build the xcframework with `scripts/ci/build_xcframework.sh` in that folder; the package expects it at `bindings/swift/build-apple/TranscribeCpp.xcframework`.
+3. Run `xcodegen`, then build.
+
+Models are listed in `docs/speech-models.json`, which the app carries as a resource, with each file's size and SHA-256. Models download into `~/Library/Application Support/Yank/Speech` and are left out of backups.

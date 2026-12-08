@@ -45,6 +45,14 @@ Dictation, the keyboards and meetings use transcribe.cpp, built from Hex's fork 
   Copyright (c) 2026 The transcribe.cpp authors
   Licensed under the MIT License; the licence text is in docs/transcribe-cpp/LICENSE.
 
+The speech models are downloaded by the person, not shipped with Yank. They are other people's models,
+converted to GGUF: OpenAI Whisper, NVIDIA Parakeet, Nemotron and Sortformer, Qwen3-ASR, Cohere Transcribe,
+Sber GigaAM and IBM Granite Speech, and community fine-tunes of them. Each model keeps its own licence and
+authors, which are on the Hugging Face page named by its `repository` in docs/speech-models.json. The NVIDIA
+Parakeet models are under Creative Commons Attribution 4.0 (CC-BY-4.0):
+  https://huggingface.co/handy-computer
+  Original models: https://huggingface.co/nvidia
+
 Keyboard and dictation hand-off
 -------------------------------
 The iPhone keyboard's shift and capitalisation rules, its way of opening the app from a keyboard, and the

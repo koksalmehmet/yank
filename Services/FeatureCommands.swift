@@ -16,17 +16,21 @@ final class FeatureCommands {
     let keepAwakeForAgents: KeepAwakeForAgents
     private let handOff: HandOffToAgent
     private let save: SaveCommand?
+    private let dictation: Dictation
+    private let speech: ReadAloud
     private let hud = YankActionHUD()
     private let screenText = LauncherScreenText()
     private var emptyLaterTask: Task<Void, Never>?
 
     init(store: ClipboardStore, axPermission: AccessibilityPermission, keepAwakeForAgents: KeepAwakeForAgents,
-         handOff: HandOffToAgent, save: SaveCommand?) {
+         handOff: HandOffToAgent, save: SaveCommand?, dictation: Dictation, speech: ReadAloud) {
         self.store = store
         self.axPermission = axPermission
         self.keepAwakeForAgents = keepAwakeForAgents
         self.handOff = handOff
         self.save = save
+        self.dictation = dictation
+        self.speech = speech
     }
 
     func run(_ command: YankCommandID) {
@@ -40,6 +44,9 @@ final class FeatureCommands {
         case .keepAwakeForAgents: keepAwakeForAgents.toggle()
         case .handOffToAgent: Task { await handOff.run() }
         case .save: save?.run()
+        case .dictate: dictation.toggle()
+        case .pasteLastDictation: dictation.pasteLast()
+        case .readAloud: readAloud()
         default: break
         }
     }
@@ -60,6 +67,21 @@ final class FeatureCommands {
 
     private func clipboardText() -> String? {
         NSPasteboard.general.string(forType: .string)
+    }
+
+    /// Reads the selected text aloud, or the clipboard when nothing is selected. Again stops it.
+    private func readAloud() {
+        if speech.state == .speaking {
+            speech.stop()
+            return
+        }
+        let selected = SelectionReader.read(in: NSWorkspace.shared.frontmostApplication,
+                                            excluding: SettingsManager.shared.excludedBundleIDs)?.text
+        guard let text = selected ?? clipboardText(), !text.allSatisfy(\.isWhitespace) else {
+            say("Nothing to read")
+            return
+        }
+        speech.play(ReaderText(text).sentences, from: 0)
     }
 
     private func pastePlainText() {
