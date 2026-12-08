@@ -23,6 +23,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import com.thepatientzero.yank.digest.DigestCard
+import com.thepatientzero.yank.digest.DigestRow
 import com.thepatientzero.yank.ui.theme.LocalYankColors
 import com.thepatientzero.yank.ui.theme.YankRadius
 import com.thepatientzero.yank.ui.theme.YankSpace
@@ -30,14 +31,14 @@ import com.thepatientzero.yank.ui.theme.YankType
 
 private const val MAX_LINES = 3
 
-/** The morning card at the top of the clip list: what finished overnight, open meeting to-dos and what was saved. */
+/** The morning card at the top of the clip list: agent runs that finished, meetings with open to-dos and what was saved. */
 @Composable
 fun DigestCardBanner(card: DigestCard, onOpen: () -> Unit, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
     val colors = LocalYankColors.current
     val lines = buildList {
-        addAll(card.overnight)
-        if (card.todos.isNotEmpty()) add(if (card.todos.size == 1) "1 to-do from your meetings" else "${card.todos.size} to-dos from your meetings")
-        if (card.recent.isNotEmpty()) add(if (card.recent.size == 1) "1 new save in the last day" else "${card.recent.size} new saves in the last day")
+        addAll(card.runs)
+        addAll(card.meetings)
+        if (card.recent.isNotEmpty()) add(DigestRow(if (card.recent.size == 1) "1 new save in the last day" else "${card.recent.size} new saves in the last day", ""))
     }.take(MAX_LINES)
     Row(
         modifier = modifier
@@ -56,7 +57,10 @@ fun DigestCardBanner(card: DigestCard, onOpen: () -> Unit, onDismiss: () -> Unit
         ) {
             Text(text = "This morning", fontSize = YankType.meta, fontWeight = FontWeight.SemiBold, color = colors.text2)
             for (line in lines) {
-                Text(text = line, fontSize = YankType.body, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(horizontalArrangement = Arrangement.spacedBy(YankSpace.s3)) {
+                    Text(text = line.title, fontSize = YankType.body, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    if (line.meta.isNotEmpty()) Text(text = line.meta, fontSize = YankType.meta, color = colors.text2, maxLines = 1)
+                }
             }
         }
         IconButton(onClick = onDismiss) { Icon(Icons.Outlined.Close, contentDescription = "Close the daily digest card") }

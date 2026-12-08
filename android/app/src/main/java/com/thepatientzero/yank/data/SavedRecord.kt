@@ -15,12 +15,20 @@ import kotlinx.serialization.json.longOrNull
 import java.nio.ByteBuffer
 import java.nio.CharBuffer
 import java.nio.charset.CodingErrorAction
+import java.util.UUID
 
 /** A speaker a meeting transcript labels, such as `S1`. */
 data class SavedSpeaker(val id: String, val name: String)
 
 /** One action item of a meeting. [due] is milliseconds since 1970. */
-data class SavedTodo(val id: String, val text: String, val done: Boolean, val owner: String? = null, val due: Long? = null)
+data class SavedTodo(val id: String, val text: String, val done: Boolean, val owner: String? = null, val due: Long? = null) {
+    companion object {
+        private const val ID_LENGTH = 12
+
+        /** A to-do id is 8 to 32 characters. This one is 12 random hex digits, the same rule every client uses. */
+        fun newId(): String = UUID.randomUUID().toString().replace("-", "").take(ID_LENGTH)
+    }
+}
 
 /**
  * One Saved item that is a note, a page, a meeting or a file; text and link items stay snippets and quicklinks. The shape is

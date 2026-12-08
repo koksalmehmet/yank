@@ -46,6 +46,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -60,6 +61,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import java.io.File
 import java.io.IOException
+import java.security.GeneralSecurityException
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -2404,6 +2406,9 @@ class SyncEngine(
                         http.deleteInboxItem(config.serverAddress, config.accountKeys, wire.id)
                     } else if (outcome == InboxImportOutcome.ALREADY_PRESENT) {
                         http.deleteInboxItem(config.serverAddress, config.accountKeys, wire.id)
+                    } else if (outcome == InboxImportOutcome.NEVER_IMPORTABLE) {
+                        Log.w(TAG, "Inbox item ${wire.id} can never be imported on this device; deleting it from the server")
+                        http.deleteInboxItem(config.serverAddress, config.accountKeys, wire.id)
                     } else if (outcome == InboxImportOutcome.NEEDS_ANOTHER_DEVICE) {
                         if (reportedUnopenableInboxIds.add(wire.id)) {
                             reportedUnopenable = true
@@ -2427,15 +2432,23 @@ class SyncEngine(
 
     private data class InboxImportPass(val imported: Int, val reportedUnopenable: Boolean)
 
-    private enum class InboxImportOutcome { IMPORTED, ALREADY_PRESENT, SKIPPED, NEEDS_ANOTHER_DEVICE }
+    /**
+     * What came of one inbox item. [NEVER_IMPORTABLE] is an item no retry can import (it does not open, parse or fit, or its
+     * `save` is refused): it is deleted from the server. [SKIPPED] waits for something that can change, such as the network.
+     */
+    private enum class InboxImportOutcome { IMPORTED, ALREADY_PRESENT, NEVER_IMPORTABLE, SKIPPED, NEEDS_ANOTHER_DEVICE }
 
     private suspend fun importSingleInboxItem(
         config: StoredSyncConfig,
         info: ServerInfo,
         wire: InboxItemWire,
     ): InboxImportOutcome {
-        val itemIdBytes = SyncCrypto.hexDecode(wire.id)
-        if (itemIdBytes.size != SyncCrypto.ID_LENGTH) return InboxImportOutcome.SKIPPED
+        val itemIdBytes = try {
+            SyncCrypto.hexDecode(wire.id)
+        } catch (_: SyncCryptoException) {
+            return InboxImportOutcome.NEVER_IMPORTABLE
+        }
+        if (itemIdBytes.size != SyncCrypto.ID_LENGTH) return InboxImportOutcome.NEVER_IMPORTABLE
 
         val plain = try {
             SyncCrypto.openInboxItem(
@@ -2448,14 +2461,32 @@ class SyncEngine(
             )
         } catch (_: InboxNeedsAnotherDeviceException) {
             return InboxImportOutcome.NEEDS_ANOTHER_DEVICE
+        } catch (_: SyncCryptoException) {
+            return InboxImportOutcome.NEVER_IMPORTABLE
+        } catch (_: GeneralSecurityException) {
+            return InboxImportOutcome.NEVER_IMPORTABLE
         }
-        val obj = json.parseToJsonElement(String(plain, Charsets.UTF_8)).jsonObject
-        if (obj["save"].let { it != null && it !is JsonNull }) return importInboxSave(config, info, wire, obj)
-        val clips = buildInboxClips(itemIdBytes, wire.receivedAt, obj, wire.source, wire.kind)
-        if (clips.isEmpty()) {
-            Log.w(TAG, "Inbox item ${wire.id} could not be imported and was left queued")
-            return InboxImportOutcome.SKIPPED
+        val obj = try {
+            json.parseToJsonElement(String(plain, Charsets.UTF_8)).jsonObject
+        } catch (_: SerializationException) {
+            return InboxImportOutcome.NEVER_IMPORTABLE
+        } catch (_: IllegalArgumentException) {
+            return InboxImportOutcome.NEVER_IMPORTABLE
         }
+        if (obj["save"].let { it != null && it !is JsonNull }) {
+            // A field that is not a plain value (`"text": {}`) cannot be read, and no retry changes that.
+            return try {
+                importInboxSave(config, info, wire, obj)
+            } catch (_: IllegalArgumentException) {
+                InboxImportOutcome.NEVER_IMPORTABLE
+            }
+        }
+        val clips = try {
+            buildInboxClips(itemIdBytes, wire.receivedAt, obj, wire.source, wire.kind)
+        } catch (_: IllegalArgumentException) {
+            return InboxImportOutcome.NEVER_IMPORTABLE
+        }
+        if (clips.isEmpty()) return InboxImportOutcome.NEVER_IMPORTABLE
 
         var anyCreated = false
         for (prepared in clips) {
@@ -2492,7 +2523,7 @@ class SyncEngine(
                 )
                 if (sealed.ciphertext.size.toLong() > info.maxRecordBytes) {
                     cleanupUploadedInboxFiles(config, uploadedFileIds)
-                    return InboxImportOutcome.SKIPPED
+                    return InboxImportOutcome.NEVER_IMPORTABLE
                 }
                 writeSent = true
                 when (
@@ -2583,12 +2614,9 @@ class SyncEngine(
         val save = jsonStringOrNull(obj, "save")
         val text = jsonStringOrNull(obj, "text").orEmpty()
         val attachments = (obj["attachments"] as? JsonArray)?.toList().orEmpty()
-        val invalid = obj["v"]?.jsonPrimitive?.intOrNull != 1 || kind == "agent" || kind == "email" || text.isBlank() ||
+        val invalid = (obj["v"] as? JsonPrimitive)?.intOrNull != 1 || kind == "agent" || kind == "email" || text.isBlank() ||
             (save != "page" && save != "note") || (save == "note" && attachments.isNotEmpty()) || attachments.size > 1
-        if (invalid) {
-            Log.w(TAG, "Inbox item ${wire.id} asks to be saved in a way this build refuses; left queued")
-            return InboxImportOutcome.SKIPPED
-        }
+        if (invalid) return InboxImportOutcome.NEVER_IMPORTABLE
         val saved = repository.saved
         var local = saved.get(wire.id)
         if (local == null) {
@@ -2596,15 +2624,15 @@ class SyncEngine(
                 saved.createNote(cutToBytes(text, SavedRecord.MAX_NOTE_BYTES), id = wire.id)
             } else {
                 val address = text.trim()
-                if (address.length > SavedRecord.MAX_ADDRESS_CHARACTERS || !SavedRecord.isWebAddress(address)) return InboxImportOutcome.SKIPPED
+                if (address.length > SavedRecord.MAX_ADDRESS_CHARACTERS || !SavedRecord.isWebAddress(address)) return InboxImportOutcome.NEVER_IMPORTABLE
                 if (saved.existingPage(address) != null) return InboxImportOutcome.ALREADY_PRESENT
                 val pageText = attachments.firstOrNull()?.let { attachment ->
-                    val fields = attachment as? JsonObject ?: return InboxImportOutcome.SKIPPED
-                    if (jsonStringOrNull(fields, "name") != PAGE_TEXT_ATTACHMENT) return InboxImportOutcome.SKIPPED
+                    val fields = attachment as? JsonObject ?: return InboxImportOutcome.NEVER_IMPORTABLE
+                    if (jsonStringOrNull(fields, "name") != PAGE_TEXT_ATTACHMENT) return InboxImportOutcome.NEVER_IMPORTABLE
                     val bytes = try {
                         SyncCrypto.base64UrlDecode(jsonStringOrNull(fields, "data").orEmpty())
-                    } catch (_: IllegalArgumentException) {
-                        return InboxImportOutcome.SKIPPED
+                    } catch (_: SyncCryptoException) {
+                        return InboxImportOutcome.NEVER_IMPORTABLE
                     }
                     if (bytes.size <= SavedRecord.MAX_PAGE_TEXT_BYTES) String(bytes, Charsets.UTF_8) else null
                 }

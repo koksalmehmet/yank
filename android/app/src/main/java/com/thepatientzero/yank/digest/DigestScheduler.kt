@@ -86,7 +86,7 @@ object DigestNotifier {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val parts = buildList {
-            if (card.overnight.isNotEmpty()) add("${card.overnight.size} finished overnight")
+            if (card.runs.isNotEmpty()) add("${card.runs.size} finished overnight")
             if (card.todos.isNotEmpty()) add("${card.todos.size} to do")
             if (card.recent.isNotEmpty()) add("${card.recent.size} saved")
         }
