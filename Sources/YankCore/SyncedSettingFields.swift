@@ -111,7 +111,8 @@ public struct SyncedSettingFields: Equatable, Sendable {
         decoded(.replacements, as: [WordReplacement].self).flatMap { Self.valid(replacements: $0) ? $0 : nil }
     }
 
-    /// A style this build cannot read, such as one a newer version added, is skipped; the rest stay.
+    /// A style this build cannot read, such as one a newer version added, is skipped here and kept in the field
+    /// when this build writes the styles back.
     public var appStyles: [AppStyle]? {
         decodedEntries(.appStyles, as: AppStyle.self).flatMap { Self.valid(appStyles: $0) ? $0 : nil }
     }
@@ -150,7 +151,9 @@ public struct SyncedSettingFields: Equatable, Sendable {
 
     public mutating func setAppStyles(_ value: [AppStyle], now: Date) throws(SyncedSettingFieldsError) {
         guard Self.valid(appStyles: value) else { throw .outOfRange }
-        try put(.appStyles, value, now)
+        let unread = unreadEntries(.appStyles, as: AppStyle.self)
+        guard value.count + unread.count <= Self.maxAppStyles else { throw .outOfRange }
+        try put(.appStyles, value, now, keeping: unread)
     }
 
     public mutating func setAutoClearSeconds(_ value: Int, now: Date) throws(SyncedSettingFieldsError) {
@@ -225,15 +228,27 @@ public struct SyncedSettingFields: Equatable, Sendable {
 
     private func decodedEntries<T: Decodable>(_ key: Key, as type: T.Type) -> [T]? {
         guard case .array(let entries)? = fields[key.rawValue]?.value else { return nil }
-        return entries.compactMap { entry in
-            guard let data = try? JSONEncoder().encode(entry) else { return nil }
-            return try? JSONDecoder().decode(type, from: data)
-        }
+        return entries.compactMap { Self.decode($0, as: type) }
     }
 
-    private mutating func put<T: Encodable>(_ key: Key, _ value: T, _ now: Date) throws(SyncedSettingFieldsError) {
+    /// The entries of an array field that `decodedEntries` skips.
+    private func unreadEntries<T: Decodable>(_ key: Key, as type: T.Type) -> [ItemJSON] {
+        guard case .array(let entries)? = fields[key.rawValue]?.value else { return [] }
+        return entries.filter { Self.decode($0, as: type) == nil }
+    }
+
+    private static func decode<T: Decodable>(_ entry: ItemJSON, as type: T.Type) -> T? {
+        guard let data = try? JSONEncoder().encode(entry) else { return nil }
+        return try? JSONDecoder().decode(type, from: data)
+    }
+
+    /// Writes `value`. For an array, `extra` are entries kept as they are after the new ones.
+    private mutating func put<T: Encodable>(
+        _ key: Key, _ value: T, _ now: Date, keeping extra: [ItemJSON] = []
+    ) throws(SyncedSettingFieldsError) {
         guard let data = try? JSONEncoder().encode(value),
-              let json = try? JSONDecoder().decode(ItemJSON.self, from: data) else { throw .outOfRange }
+              var json = try? JSONDecoder().decode(ItemJSON.self, from: data) else { throw .outOfRange }
+        if case .array(let entries) = json { json = .array(entries + extra) }
         if var current = fields[key.rawValue] {
             current.update(json, now: now, orderedBy: savedValuePrecedes)
             fields[key.rawValue] = current
