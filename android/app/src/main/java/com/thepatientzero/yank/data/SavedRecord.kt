@@ -278,7 +278,7 @@ class SavedRecord private constructor(val id: String, val item: JsonObject) {
         /** The first non-empty line, cut to the name limit. A note with no text is called "Note". */
         fun derivedName(text: String): String {
             val line = text.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: return DEFAULT_NOTE_NAME
-            return line.take(MAX_NAME_CHARACTERS)
+            return line.takeCharacters(MAX_NAME_CHARACTERS)
         }
 
         /** [text] cut to at most [maxBytes] of UTF-8, never in the middle of a character. */
@@ -336,9 +336,9 @@ class SavedRecord private constructor(val id: String, val item: JsonObject) {
             deviceOrigin: String? = null,
             deviceName: String? = null,
         ): SavedRecord {
-            val shownTitle = title.take(MAX_TITLE_CHARACTERS)
+            val shownTitle = title.takeCharacters(MAX_TITLE_CHARACTERS)
             val item = start(
-                KIND_PAGE, shownTitle.ifEmpty { address }.take(MAX_NAME_CHARACTERS), group, keyword, nowMs, deviceOrigin, deviceName,
+                KIND_PAGE, shownTitle.ifEmpty { address }.takeCharacters(MAX_NAME_CHARACTERS), group, keyword, nowMs, deviceOrigin, deviceName,
             )
             item[ADDRESS] = field(JsonPrimitive(address), nowMs)
             item[TITLE] = field(JsonPrimitive(shownTitle), nowMs)
@@ -381,7 +381,7 @@ class SavedRecord private constructor(val id: String, val item: JsonObject) {
             deviceOrigin: String? = null,
             deviceName: String? = null,
         ): SavedRecord {
-            val shownName = fileName.take(MAX_FILE_NAME_CHARACTERS)
+            val shownName = fileName.takeCharacters(MAX_FILE_NAME_CHARACTERS)
             val item = start(
                 KIND_FILE, shownName, group, null, nowMs, deviceOrigin, deviceName,
                 attributes = mapOf(
@@ -401,13 +401,13 @@ class SavedRecord private constructor(val id: String, val item: JsonObject) {
         )
 
         fun decisionsJson(decisions: List<String>): JsonArray =
-            JsonArray(decisions.take(MAX_DECISIONS).map { JsonPrimitive(it.take(MAX_DECISION_CHARACTERS)) })
+            JsonArray(decisions.take(MAX_DECISIONS).map { JsonPrimitive(it.takeCharacters(MAX_DECISION_CHARACTERS)) })
 
         fun todosJson(todos: List<SavedTodo>): JsonArray = JsonArray(
             todos.take(MAX_TODOS).map { todo ->
                 val fields = linkedMapOf<String, JsonElement>(
                     "id" to JsonPrimitive(todo.id),
-                    "text" to JsonPrimitive(todo.text.take(MAX_TODO_CHARACTERS)),
+                    "text" to JsonPrimitive(todo.text.takeCharacters(MAX_TODO_CHARACTERS)),
                     "done" to JsonPrimitive(todo.done),
                 )
                 todo.owner?.let { fields["owner"] = JsonPrimitive(it) }
