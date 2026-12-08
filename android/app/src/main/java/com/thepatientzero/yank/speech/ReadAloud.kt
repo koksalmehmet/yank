@@ -7,12 +7,14 @@ import android.content.Context
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
-import com.google.mlkit.nl.languageid.LanguageIdentification
-import com.google.mlkit.nl.languageid.LanguageIdentifier
+import android.view.textclassifier.TextClassificationManager
+import android.view.textclassifier.TextClassifier
+import android.view.textclassifier.TextLanguage
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
+import java.util.concurrent.Executors
 
 /** What read aloud is doing. */
 sealed interface ReadAloudState {
@@ -37,7 +39,8 @@ class ReadAloud(context: Context, private val onSentence: (index: Int, total: In
     private var failed: String? = null
     private var pending: Reading? = null
     private var request = 0
-    private val identifier: LanguageIdentifier = LanguageIdentification.getClient()
+    private val classifier: TextClassifier? = context.getSystemService(TextClassificationManager::class.java)?.textClassifier
+    private val detector = Executors.newSingleThreadExecutor()
     private var sentences: List<String> = emptyList()
 
     init {
@@ -56,10 +59,20 @@ class ReadAloud(context: Context, private val onSentence: (index: Int, total: In
         }
         mutableState.value = ReadAloudState.Starting
         val mine = ++request
-        identifier.identifyLanguage(text.take(LANGUAGE_SAMPLE_CHARS)).addOnCompleteListener { task ->
-            val tag = task.takeIf { it.isSuccessful }?.result?.takeIf { it != LanguageIdentifier.UNDETERMINED_LANGUAGE_TAG }
-            begin(mine, Reading(parts, start, tag?.let(Locale::forLanguageTag)))
-        }
+        val sample = text.take(LANGUAGE_SAMPLE_CHARS)
+        detector.execute { begin(mine, Reading(parts, start, detectLanguage(sample))) }
+    }
+
+    /** The language of [sample] by the phone's own text classifier, or null when it is unsure or cannot tell. Runs off the main thread. */
+    private fun detectLanguage(sample: String): Locale? {
+        val found = try {
+            classifier?.detectLanguage(TextLanguage.Request.Builder(sample).build())
+        } catch (error: RuntimeException) {
+            Log.w(TAG, "The phone could not tell the language of the text: ${error.message}")
+            null
+        } ?: return null
+        val best = (0 until found.localeHypothesisCount).map { found.getLocale(it) }.maxByOrNull { found.getConfidenceScore(it) }
+        return best?.takeIf { found.getConfidenceScore(it) >= MIN_LANGUAGE_CONFIDENCE }?.toLocale()
     }
 
     /** Speaks [reading] once the language is known, unless the person stopped or started another reading meanwhile. */
@@ -88,7 +101,7 @@ class ReadAloud(context: Context, private val onSentence: (index: Int, total: In
     @Synchronized
     fun shutdown() {
         request++
-        identifier.close()
+        detector.shutdown()
         pending = null
         engine?.stop()
         engine?.shutdown()
@@ -178,6 +191,7 @@ class ReadAloud(context: Context, private val onSentence: (index: Int, total: In
         private const val UTTERANCE_PREFIX = "yank-"
         private const val UTTERANCE_FIELDS = 3
         private const val LANGUAGE_SAMPLE_CHARS = 1_000
+        private const val MIN_LANGUAGE_CONFIDENCE = 0.5f
         private const val ENDS = ".!?…"
         private const val CJK_ENDS = "。！？"
         private const val CLOSERS = "”’\"')]»」』）】〕》"
