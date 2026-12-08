@@ -143,15 +143,30 @@ final class IOSAppRuntime {
         guard active != isForeground else { return }
         isForeground = active
         if active {
-            Task { await importSharedSaves() }
+            Task {
+                await importSharedSaves()
+                refreshDigest()
+            }
             publishDictationDestinations()
             serverWakeTask?.cancel()
             if didSettleSettings { push.retryPendingRevocations() }
             startServerSync()
         } else {
+            refreshDigest()
             serverTask?.cancel()
             serverStartID = nil
             serverSync?.suspend()
+        }
+    }
+
+    /// Sets up the morning card for the next time it is due. It runs in a short background task so it still
+    /// finishes when the app is being left.
+    func refreshDigest() {
+        let scheduler = IOSDigestScheduler(saved: saved, notices: notices, settings: settings)
+        let background = UIApplication.shared.beginBackgroundTask(withName: "Daily card")
+        Task {
+            await scheduler.refresh()
+            if background != .invalid { UIApplication.shared.endBackgroundTask(background) }
         }
     }
 
