@@ -5,23 +5,23 @@
 //! rows at the top of the panel.
 
 use crate::app::AppContext;
+use crate::digest::MINUTES_PER_HOUR;
 use crate::sync::fields::DIGEST;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use std::rc::Rc;
 
-const MINUTES_PER_HOUR: i64 = 60;
 const LAST_HOUR: f64 = 23.0;
 const LAST_MINUTE: f64 = 59.0;
 const SAVE_FAILED: &str = "Could not save the setting";
 
-/// The Settings group: whether the card comes each morning, and when.
+/// The Settings group: whether "This morning" shows in the panel, and when it comes.
 pub fn digest_group(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::PreferencesGroup {
     let setting = ctx.storage.borrow().synced_fields().digest();
     let group = adw::PreferencesGroup::builder().title("Daily digest").build();
     let enabled = adw::SwitchRow::builder()
-        .title("Show a card each morning")
+        .title("Show each morning")
         .subtitle("Agent runs that ended, open to-dos from meetings, and a few saved things to revisit.")
         .active(setting.enabled)
         .build();

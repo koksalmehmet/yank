@@ -67,7 +67,7 @@ const SAVED_COLLECTION: &str = "saved";
 const IOS_PLATFORM: &str = "iOS";
 /// The attachment of a saved page that holds its readable text.
 const PAGE_TEXT_ATTACHMENT_NAME: &str = "page.txt";
-const MAX_PAGE_TITLE_BYTES: usize = 256;
+const MAX_PAGE_TITLE_CHARS: usize = 256;
 const SETTINGS_KNOWN_KEYS: [&str; 4] = ["historyLimit", "retentionMinutes", "retentionDays", "updatedAt"];
 const DEVICE_NAME_MAX_BYTES: usize = 64;
 const SECONDS_PER_DAY: i64 = 24 * 60 * 60;
@@ -1528,6 +1528,9 @@ impl SyncSession {
                             "yank: inbox item {} could not be imported and was left queued",
                             item.id
                         ),
+                        InboxClipPutResult::Refused => {
+                            self.discard_inbox_item(&item.id, "was refused by the server or is too large").await;
+                        }
                     }
                     continue;
                 }
@@ -1547,6 +1550,9 @@ impl SyncSession {
                             any_created = true;
                         }
                         Ok(InboxClipPutResult::AlreadyExists) => {}
+                        Ok(InboxClipPutResult::Refused) => {
+                            eprintln!("yank: a part of inbox item {} was refused by the server or is too large, so it was dropped", item.id);
+                        }
                         Ok(InboxClipPutResult::Skipped) => {
                             all_settled = false;
                             break;
@@ -1609,7 +1615,7 @@ impl SyncSession {
                     return Ok(Some(InboxClipPutResult::AlreadyExists));
                 }
                 let title = opened.title.as_deref().unwrap_or_default();
-                let title = &title[..floor_char_boundary(title, MAX_PAGE_TITLE_BYTES)];
+                let title: String = title.chars().take(MAX_PAGE_TITLE_CHARS).collect();
                 let page_text = opened
                     .attachments
                     .iter()
@@ -1621,13 +1627,13 @@ impl SyncSession {
                             files.insert(FILE_TEXT.to_string(), descriptor);
                         }
                         Err(err) if is_fatal_inbox_error(&err) => return Err(err),
-                        Err(_) => return Ok(Some(InboxClipPutResult::Skipped)),
+                        Err(err) => return Ok(Some(upload_outcome(&err))),
                     }
                 }
                 SavedRecord::page(
                     id_hex,
                     address,
-                    title,
+                    &title,
                     !files.is_empty(),
                     created_at,
                     Some(&device),
@@ -1668,7 +1674,7 @@ impl SyncSession {
         let json = serde_json::to_vec(&envelope).map_err(|err| SyncError::Serialization(err.to_string()))?;
         let sealed = seal_record(&json, &self.keys.account_id, &self.keys.data_key, SAVED_COLLECTION, &id_bytes)?;
         if (sealed.ciphertext.len() as u64) > self.server_info.max_record_bytes {
-            return Ok(InboxClipPutResult::Skipped);
+            return Ok(InboxClipPutResult::Refused);
         }
         match self
             .client
@@ -1678,7 +1684,7 @@ impl SyncSession {
             Ok(_) => Ok(InboxClipPutResult::Created),
             Err(SyncApiError::Status { status: 409 | 412, .. }) => Ok(InboxClipPutResult::AlreadyExists),
             Err(err) if err.is_fatal_sync() => Err(SyncError::Api(err)),
-            Err(_) => Ok(InboxClipPutResult::Skipped),
+            Err(_) => Ok(InboxClipPutResult::Refused),
         }
     }
 
@@ -1702,7 +1708,7 @@ impl SyncSession {
                     if is_fatal_inbox_error(&err) {
                         return Err(err);
                     }
-                    return Ok(InboxClipPutResult::Skipped);
+                    return Ok(upload_outcome(&err));
                 }
             }
         }
@@ -1719,7 +1725,7 @@ impl SyncSession {
                     if is_fatal_inbox_error(&err) {
                         return Err(err);
                     }
-                    return Ok(InboxClipPutResult::Skipped);
+                    return Ok(upload_outcome(&err));
                 }
             }
         }
@@ -1753,7 +1759,11 @@ impl SyncSession {
                             {
                                 re_sealed
                             }
-                            _ => {
+                            Ok(_) => {
+                                self.cleanup_uploaded_files(&uploaded).await;
+                                return Ok(InboxClipPutResult::Refused);
+                            }
+                            Err(_) => {
                                 self.cleanup_uploaded_files(&uploaded).await;
                                 return Ok(InboxClipPutResult::Skipped);
                             }
@@ -1764,12 +1774,12 @@ impl SyncSession {
                         if is_fatal_inbox_error(&err) {
                             return Err(err);
                         }
-                        return Ok(InboxClipPutResult::Skipped);
+                        return Ok(upload_outcome(&err));
                     }
                 }
             } else {
                 self.cleanup_uploaded_files(&uploaded).await;
-                return Ok(InboxClipPutResult::Skipped);
+                return Ok(InboxClipPutResult::Refused);
             }
         } else {
             sealed
@@ -1796,13 +1806,14 @@ impl SyncSession {
                 Ok(InboxClipPutResult::AlreadyExists)
             }
             Err(err) => {
-                if err.is_record_write_refused() {
+                let fatal = err.is_fatal_sync();
+                if err.is_record_write_refused() || !fatal {
                     self.cleanup_uploaded_files(&uploaded).await;
                 }
-                if err.is_fatal_sync() {
+                if fatal {
                     Err(SyncError::Api(err))
                 } else {
-                    Ok(InboxClipPutResult::Skipped)
+                    Ok(InboxClipPutResult::Refused)
                 }
             }
         }
@@ -2936,7 +2947,10 @@ struct PlannedInboxClip {
 enum InboxClipPutResult {
     Created,
     AlreadyExists,
+    /// Not written this time, for a reason that may pass, so the item stays queued.
     Skipped,
+    /// Never to be written: the server refused it, or it is too large. The item is deleted.
+    Refused,
 }
 
 const INBOX_TOKEN_NAME_MAX_BYTES: usize = 64;
@@ -3144,6 +3158,15 @@ fn recovery_sign_in_error(err: SyncApiError) -> SyncError {
 
 fn is_fatal_inbox_error(err: &SyncError) -> bool {
     matches!(err, SyncError::Api(api) if api.is_fatal_sync())
+}
+
+/// What a failed upload that is not fatal means for an inbox item: a file the server cannot take or refuses will
+/// never go through, and any other failure may pass.
+fn upload_outcome(err: &SyncError) -> InboxClipPutResult {
+    match err {
+        SyncError::FileTooLarge | SyncError::Api(_) => InboxClipPutResult::Refused,
+        _ => InboxClipPutResult::Skipped,
+    }
 }
 
 fn merge_device_wire(

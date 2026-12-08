@@ -373,6 +373,7 @@ fn phones_group(ctx: &AppContext) -> adw::PreferencesGroup {
     switch.connect_active_notify(move |row| {
         let on = row.is_active();
         ctx.update_settings(|settings| settings.phones_may_type = on);
+        ctx.follow_focus_for_typing();
     });
     group.add(&switch);
     group

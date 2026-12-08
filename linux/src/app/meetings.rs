@@ -9,7 +9,7 @@ use crate::agent_cli;
 use crate::audio;
 use crate::calendar;
 use crate::library_ai::{self, MeetingNotes};
-use crate::meeting::{self, Finished, Line, Session, Transcribing};
+use crate::meeting::{self, Finished, Line, MILLIS_PER_SECOND, Session, Transcribing};
 use crate::sync::crypto::random_bytes;
 use crate::speech;
 use crate::sync::saved::{
@@ -27,18 +27,19 @@ const CALL_CHECK_SECONDS: u32 = 10;
 const NEEDS_MODEL: &str = "Download a speech model in Settings first";
 const NEEDS_RECORDER: &str = "Recording needs parec, from the pulseaudio-utils package";
 const MEETING_DATE_FORMAT: &str = "%-d %b, %H:%M";
-/// A summary holds up to 64 KiB, and a character takes at most four bytes.
 /// What a meeting that was cut short by quitting says when nothing of it was written down.
 const NOT_TRANSCRIBED: &str = "Not transcribed";
+/// A summary holds up to 64 KiB, and a character takes at most four bytes.
 const MAX_SUMMARY_CHARS: usize = 16 * 1024;
 const MAX_DECISIONS: usize = 200;
 const MAX_TODOS: usize = 200;
-const MILLIS_PER_SECOND: i64 = 1000;
 const MEETING_DAY_FORMAT: &str = "%A %Y-%m-%d";
 const DUE_YEAR_DIGITS: usize = 4;
 const DUE_PART_DIGITS: usize = 2;
 const MAX_DUE_DAYS_FROM_MEETING: i64 = 366;
 const MAX_LINE_CHARS: usize = 1024;
+/// What an agent writes for a to-do's owner when it has none, compared without regard to case.
+const NO_OWNER_WORDS: [&str; 4] = ["nothing", "none", "no one", "-"];
 const TODO_ID_BYTES: usize = 8;
 
 /// A meeting that is being recorded.
@@ -239,6 +240,18 @@ impl AppContext {
         );
     }
 
+    /// Makes the signals that end a session or stop the program quit the app the normal way, so that a meeting
+    /// being recorded is kept. Run once at start.
+    pub fn quit_when_told_to_stop(&self) {
+        for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
+            let ctx = self.clone();
+            glib::unix_signal_add_local(signal, move || {
+                ctx.quit_application();
+                glib::ControlFlow::Break
+            });
+        }
+    }
+
     /// Keeps a meeting that is still being recorded when the app quits: the audio files are finished and what was
     /// written down so far is saved, or the meeting is marked "Not transcribed". Run before the app quits.
     pub fn keep_meeting_at_quit(&self) {
@@ -430,7 +443,7 @@ impl AppContext {
                 id: hex::encode(random_bytes::<TODO_ID_BYTES>()),
                 text: todo.text.chars().take(MAX_LINE_CHARS).collect(),
                 done: false,
-                owner: todo.owner.filter(|owner| !owner.trim().is_empty()),
+                owner: todo.owner.filter(|owner| has_owner(owner)),
                 due: todo.due.as_deref().and_then(|due| due_millis(due, started_ms)),
             })
             .collect();
@@ -477,6 +490,12 @@ fn due_millis(due: &str, started_ms: i64) -> Option<i64> {
     let due_ms = meeting::local_noon(year.parse().ok()?, month.parse().ok()?, day.parse().ok()?)?;
     let days = meeting::days_after_meeting(started_ms, due_ms)?;
     (days.abs() <= MAX_DUE_DAYS_FROM_MEETING).then_some(due_ms)
+}
+
+/// Whether an owner as the agent wrote it names someone, and is not empty or a way of saying no one.
+fn has_owner(owner: &str) -> bool {
+    let owner = owner.trim();
+    !owner.is_empty() && !NO_OWNER_WORDS.iter().any(|word| owner.eq_ignore_ascii_case(word))
 }
 
 fn name_of(speakers: &[Speaker], id: &str) -> String {

@@ -488,13 +488,16 @@ impl AppContext {
                 let parent = self.active_parent_widget();
                 self.confirm_clear_clipboard_history(parent.as_ref(), None);
             }
-            CommandId::Quit => {
-                self.keep_meeting_at_quit();
-                drop(self.stop_sync_worker());
-                let _ = self.bg_hold.borrow_mut().take();
-                self.app.quit();
-            }
+            CommandId::Quit => self.quit_application(),
         }
+    }
+
+    /// Ends the program, after keeping a meeting that is still being recorded.
+    pub fn quit_application(&self) {
+        self.keep_meeting_at_quit();
+        drop(self.stop_sync_worker());
+        let _ = self.bg_hold.borrow_mut().take();
+        self.app.quit();
     }
 
     /// Keeps `clip` as the newest clip and tells the person.
@@ -916,24 +919,6 @@ impl AppContext {
         self.runtime.spawn(async move {
             if let Err(err) = secret_store::delete_unsaved_recovery(&server).await {
                 eprintln!("yank: could not clear the saved recovery key: {err}");
-            }
-        });
-    }
-
-    /// This device was removed from the account: its key chain is deleted from the keyring at once, since
-    /// nothing may be read with it from now on.
-    fn forget_account_key_chain(&self) {
-        let Some((server, account)) = self
-            .sync_session
-            .borrow()
-            .as_ref()
-            .map(|session| (session.server_address().to_string(), session.account_id_hex()))
-        else {
-            return;
-        };
-        self.runtime.spawn(async move {
-            if let Err(err) = secret_store::delete_chain(&server, &account).await {
-                eprintln!("yank: could not delete the account key of a removed device: {err}");
             }
         });
     }
@@ -3322,7 +3307,6 @@ pub fn run_application() -> glib::ExitCode {
                             ctx_s.update_settings(|s| {
                                 s.sync_stopped = kind;
                             });
-                            ctx_s.forget_account_key_chain();
                         }
                         SyncUiMessage::SignInNeeded { generation } => {
                             if generation != current_gen || !ctx_s.has_active_sync() {
@@ -3343,6 +3327,8 @@ pub fn run_application() -> glib::ExitCode {
         }
 
         ctx.install_meeting_actions();
+        ctx.quit_when_told_to_stop();
+        ctx.follow_focus_for_typing();
         ctx.start_meeting_services();
         ctx.start_digest();
         ctx.finalize_clip_deletions();

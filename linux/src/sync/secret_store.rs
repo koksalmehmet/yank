@@ -381,33 +381,6 @@ pub async fn delete_pending_chain(server_address: &str) -> Result<(), SecretStor
         .map_err(|err| SecretStoreError::Backend(err.to_string()))
 }
 
-/// Deletes this device's key chain for an account it no longer belongs to, with the copies that go with it: a chain
-/// waiting to be adopted, a recovery key not yet confirmed saved and the wrap secret. Nothing else of the sign-in
-/// is touched.
-pub async fn delete_chain(server_address: &str, account_id_hex: &str) -> Result<(), SecretStoreError> {
-    let _gate = seed_gate().lock().await;
-    forget_session_seed(&seed_key(server_address, account_id_hex));
-    let _wrap_gate = wrap_gate().lock().await;
-    session_lock().wrap_secrets.remove(server_address);
-    let keyring = oo7::Keyring::new()
-        .await
-        .map_err(|err| SecretStoreError::Backend(err.to_string()))?;
-    let mut failure = None;
-    for attributes in [
-        scoped_seed_attributes(server_address, account_id_hex),
-        pending_chain_attributes(server_address),
-        unsaved_recovery_attributes(server_address),
-        wrap_secret_attributes(server_address),
-    ] {
-        if let Err(err) = keyring.delete(&attributes).await
-            && failure.is_none()
-        {
-            failure = Some(SecretStoreError::Backend(err.to_string()));
-        }
-    }
-    failure.map_or(Ok(()), Err)
-}
-
 /// Keeps a recovery key the person has not yet confirmed saving. It is stored before the server hears of the key,
 /// so a crash cannot leave the server trusting a key that no one has.
 pub async fn store_unsaved_recovery(server_address: &str, recovery: &[u8; SEED_SIZE]) -> Result<(), SecretStoreError> {

@@ -5,12 +5,11 @@
 //! shows them any time.
 
 use super::*;
-use crate::digest::{self, Digest};
+use crate::digest::{self, Digest, MINUTES_PER_HOUR};
 
 const DIGEST_NOTIFICATION: &str = "digest";
 const SHOW_DIGEST_ACTION: &str = "show-digest";
 const CHECK_SECONDS: u32 = 60;
-const MINUTES_PER_HOUR: i64 = 60;
 /// A digest still comes when the computer was off at the chosen time, until this long after it.
 const LATE_WINDOW_MINUTES: i64 = 6 * MINUTES_PER_HOUR;
 const DAY_FORMAT: &str = "%F";
