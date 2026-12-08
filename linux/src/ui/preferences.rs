@@ -215,8 +215,6 @@ fn build_general_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
     }
     startup_group.add(&tray_row);
     page.add(&startup_group);
-    page.add(&build_keep_awake_group(ctx));
-    page.add(&crate::ui::digest::digest_group(ctx, dialog));
     crate::ui::speech::add_speech_groups(&page, ctx, dialog);
 
     page
@@ -279,7 +277,7 @@ fn build_agent_group(
 
 /// The choices for "Keep awake for agents", which is started from the panel.
 fn build_keep_awake_group(ctx: &AppContext) -> adw::PreferencesGroup {
-    let group = adw::PreferencesGroup::builder().title("Keep awake").build();
+    let group = adw::PreferencesGroup::builder().title("While awake").build();
 
     let lid_row = adw::SwitchRow::builder()
         .title("Keep working with the lid closed, on power")
@@ -610,6 +608,8 @@ fn build_commands_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw
     };
     page.add(&build_agent_group(ctx, dialog, on_chosen));
     page.add(&group);
+    page.add(&build_keep_awake_group(ctx));
+    page.add(&crate::ui::digest::digest_group(ctx, dialog));
     page
 }
 
