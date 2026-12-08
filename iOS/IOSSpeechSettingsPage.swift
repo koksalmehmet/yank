@@ -53,6 +53,7 @@ struct IOSSpeechSettingsPage: View {
     @Bindable var settings: IOSSettings
     @State private var models: [SpeechModel] = []
     @State private var importing = false
+    @State private var adding = false
     @State private var problem: String?
     @State private var downloads = IOSSpeechDownloads()
 
@@ -85,7 +86,11 @@ struct IOSSpeechSettingsPage: View {
                     }
                 }
                 .onDelete(perform: remove)
-                Button("Add model file…") { importing = true }
+                if adding {
+                    ProgressView("Adding the model…")
+                } else {
+                    Button("Add model file…") { importing = true }
+                }
             } header: {
                 Text("Speech models")
             }
@@ -178,14 +183,27 @@ struct IOSSpeechSettingsPage: View {
         }
     }
 
+    /// Copies the model in away from the main thread, as it can be hundreds of megabytes.
     private func add(_ url: URL) {
         problem = nil
-        do throws(SpeechModelError) {
-            let added = try IOSSpeechModels.store.add(from: url)
-            models = IOSSpeechModels.store.installed()
-            if added.transcribes, settings.syncedFields.speechModel == nil { chooseModel(added.id) }
-        } catch {
-            problem = error.message
+        adding = true
+        Task {
+            let store = IOSSpeechModels.store
+            let result = await Task.detached { () -> Result<SpeechModel, SpeechModelError> in
+                do throws(SpeechModelError) {
+                    return .success(try store.add(from: url))
+                } catch {
+                    return .failure(error)
+                }
+            }.value
+            adding = false
+            switch result {
+            case .success(let added):
+                models = store.installed()
+                if added.transcribes, settings.syncedFields.speechModel == nil { chooseModel(added.id) }
+            case .failure(let error):
+                problem = error.message
+            }
         }
     }
 
