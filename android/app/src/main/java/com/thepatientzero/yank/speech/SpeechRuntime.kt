@@ -58,8 +58,8 @@ class SpeechRuntime(
 
     /** The model this phone uses: the one the settings name, if it is installed, else any installed one. */
     fun chosenModel(settings: YankSettings = settingsStore.settings.value): SpeechModel? {
-        val wanted = SpeechModel.byId(settings.speechModel)
-        return listOf(wanted, *SpeechModel.speechModels.toTypedArray()).firstOrNull { models.isInstalled(it) }
+        val wanted = models.catalog.byId(settings.speechModel)
+        return (listOf(wanted) + models.catalog.speechModels).firstOrNull { models.isInstalled(it) }
     }
 
     /** Whether dictation can run now: the engine is here, a model is installed, and the microphone is allowed. */
@@ -168,7 +168,7 @@ class SpeechRuntime(
     suspend fun speakerTurns(recording: PcmFile, job: Long): List<SpeakerTurn>? = lock.withLock {
         withContext(Dispatchers.Default) {
             val opened = diarizer ?: run {
-                val file = models.verified(SpeechModel.SPEAKERS) ?: return@withContext null
+                val file = models.verified(models.catalog.speaker) ?: return@withContext null
                 SpeechEngine.openDiarizer(file).getOrNull()?.also { diarizer = it }
             } ?: return@withContext null
             val turns = opened.turns(recording.file, job)

@@ -65,6 +65,15 @@ android {
     }
 }
 
+// The speech model catalogue is one file shared by every platform, docs/speech-models.json. It is copied into the app's assets at
+// build time, so the repository holds no second copy.
+val copySpeechModels = tasks.register<Copy>("copySpeechModels") {
+    from(rootProject.file("../docs/speech-models.json"))
+    into(layout.buildDirectory.dir("generated/assets/speechModels"))
+}
+
+android.sourceSets.getByName("main").assets.srcDir(copySpeechModels.map { it.destinationDir })
+
 ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
     arg("room.generateKotlin", "true")
