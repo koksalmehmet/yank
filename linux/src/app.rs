@@ -489,6 +489,7 @@ impl AppContext {
                 self.confirm_clear_clipboard_history(parent.as_ref(), None);
             }
             CommandId::Quit => {
+                self.keep_meeting_at_quit();
                 drop(self.stop_sync_worker());
                 let _ = self.bg_hold.borrow_mut().take();
                 self.app.quit();

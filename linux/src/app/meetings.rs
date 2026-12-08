@@ -27,6 +27,8 @@ const NEEDS_MODEL: &str = "Download a speech model in Settings first";
 const NEEDS_RECORDER: &str = "Recording needs parec, from the pulseaudio-utils package";
 const MEETING_DATE_FORMAT: &str = "%-d %b, %H:%M";
 /// A summary holds up to 64 KiB, and a character takes at most four bytes.
+/// What a meeting that was cut short by quitting says when nothing of it was written down.
+const NOT_TRANSCRIBED: &str = "Not transcribed";
 const MAX_SUMMARY_CHARS: usize = 16 * 1024;
 const MAX_DECISIONS: usize = 200;
 const MAX_TODOS: usize = 200;
@@ -222,7 +224,7 @@ impl AppContext {
                 (title, work)
             },
             move |(title, outcome)| match outcome {
-                Ok((lines, speakers)) => ctx.keep_meeting(id, started_ms, title, lines, speakers),
+                Ok((lines, speakers)) => ctx.keep_meeting(id, started_ms, title, lines, speakers, false),
                 Err(err) => {
                     eprintln!("yank: the meeting could not be finished: {err}");
                     ctx.tell("Could not finish the meeting");
@@ -231,7 +233,28 @@ impl AppContext {
         );
     }
 
-    fn keep_meeting(&self, id: String, started_ms: i64, title: Option<String>, lines: Vec<Line>, speaker_ids: Vec<String>) {
+    /// Keeps a meeting that is still being recorded when the app quits: the audio files are finished and what was
+    /// written down so far is saved, or the meeting is marked "Not transcribed". Run before the app quits.
+    pub fn keep_meeting_at_quit(&self) {
+        let Some(active) = self.speech.borrow_mut().meeting.take() else {
+            return;
+        };
+        self.app.withdraw_notification(RECORDING_NOTIFICATION);
+        let ActiveMeeting { session, id, started_ms, title } = active;
+        let Finished { lines, .. } = session.stop_for_quit();
+        self.keep_meeting(id, started_ms, title, lines, Vec::new(), true);
+    }
+
+    /// Saves a finished meeting. `cut_short` is for one that quitting ended before it was written down.
+    fn keep_meeting(
+        &self,
+        id: String,
+        started_ms: i64,
+        title: Option<String>,
+        lines: Vec<Line>,
+        speaker_ids: Vec<String>,
+        cut_short: bool,
+    ) {
         let now = now_millis();
         let (origin, device) = self.saved_device();
         let name = title.map_or_else(|| meeting_name(started_ms), |title| title.chars().take(MAX_NAME_CHARS).collect());
@@ -254,6 +277,9 @@ impl AppContext {
             name: format!("Speaker {}", speaker.trim_start_matches('S')),
         }));
         record.set(SPEAKERS, serde_json::to_value(&speakers).unwrap_or_default(), now);
+        if cut_short && lines.is_empty() {
+            record.set(SUMMARY, Value::from(NOT_TRANSCRIBED), now);
+        }
         let transcript = if lines.is_empty() {
             None
         } else {
