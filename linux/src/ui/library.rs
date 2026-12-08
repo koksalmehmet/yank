@@ -214,8 +214,8 @@ pub fn reader(ctx: &AppContext, id: &str, actions: &DetailActions) -> Option<Det
     {
         let ctx = ctx.clone();
         open.connect_clicked(move |_| {
-            if let Err(err) = gtk4::gio::AppInfo::launch_default_for_uri(&address, gtk4::gio::AppLaunchContext::NONE) {
-                ctx.tell(&format!("Could not open the browser: {err}"));
+            if let Err(message) = AppContext::open_web_address(&address) {
+                ctx.tell(&message);
             }
         });
     }

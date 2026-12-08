@@ -13,6 +13,7 @@ use crate::sync::saved::{
 };
 use futures_util::StreamExt;
 use serde_json::Value;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 const PAGE_FETCH_TIMEOUT_SECONDS: u64 = 20;
@@ -24,6 +25,9 @@ const BYTES_PER_MIB: u64 = 1024 * 1024;
 const MAX_FILE_BYTES: u64 = 256 * BYTES_PER_MIB;
 const NOTE_TOO_LONG: &str = "A note holds up to 64 KiB of text";
 const NOT_AN_ADDRESS: &str = "That is not a web address";
+/// File types a desktop runs when they are opened, so a synced file of one of them is shown in the file manager.
+const RUNNABLE_EXTENSIONS: [&str; 6] = ["desktop", "sh", "appimage", "run", "py", "pl"];
+const ANY_EXECUTE_PERMISSION: u32 = 0o111;
 const ALREADY_SAVED: &str = "Already in Saved";
 const NOTHING_SELECTED: &str = "Select some text first";
 const MILLIS_PER_SECOND: i64 = 1000;
@@ -449,10 +453,27 @@ impl AppContext {
                 return;
             }
         };
-        let uri = gio::File::for_path(&path).uri();
+        // A file from another device is never run: one that a desktop would run is shown in its folder instead.
+        let (target, shown_in_folder) = if runs_when_opened(&path) {
+            (path.parent().unwrap_or(&path).to_path_buf(), true)
+        } else {
+            (path, false)
+        };
+        let uri = gio::File::for_path(&target).uri();
         if let Err(err) = gio::AppInfo::launch_default_for_uri(uri.as_str(), gio::AppLaunchContext::NONE) {
             self.tell(&format!("Could not open {file_name}: {err}"));
+        } else if shown_in_folder {
+            self.tell("Yank does not run programs it received, so its folder is shown");
         }
+    }
+
+    /// Opens the address of a saved page in the browser. Only http and https addresses open.
+    pub fn open_web_address(address: &str) -> Result<(), String> {
+        if !is_web_address(address) {
+            return Err(NOT_AN_ADDRESS.to_string());
+        }
+        gio::AppInfo::launch_default_for_uri(address, gio::AppLaunchContext::NONE)
+            .map_err(|err| format!("Could not open the browser: {err}"))
     }
 
     /// The file of an item under its own name, for dragging it out.
@@ -461,6 +482,18 @@ impl AppContext {
         let file_name = stored.record.file_name().unwrap_or_else(|| stored.record.name());
         self.storage.borrow().export_saved_file(id, FILE_CONTENT, &file_name).ok()
     }
+}
+
+/// Whether opening the file would run it: its name ends in a type a desktop runs, or it can be executed.
+fn runs_when_opened(path: &Path) -> bool {
+    let runnable_name = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| RUNNABLE_EXTENSIONS.iter().any(|runnable| extension.eq_ignore_ascii_case(runnable)));
+    runnable_name
+        || path
+            .metadata()
+            .is_ok_and(|meta| meta.permissions().mode() & ANY_EXECUTE_PERMISSION != 0)
 }
 
 /// Fetches a page, and the text a person would read on it. A page that cannot be fetched or read is still saved,
