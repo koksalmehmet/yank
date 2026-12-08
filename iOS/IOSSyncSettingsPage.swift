@@ -124,9 +124,9 @@ struct IOSSyncSettingsPage: View {
                     title: "Send to Yank by email",
                     footer: "Shown once. Save these before closing.",
                     keys: [
-                        ("Email intake URL (POST message/rfc822)", emailKeys.address),
-                        ("Email bearer token (YANK_EMAIL_TOKEN)", emailKeys.emailToken),
-                        ("Webhook send key (YANK_SEND_KEY)", emailKeys.sendKey),
+                        IOSKeysSheet.Key(label: "Email intake URL (POST message/rfc822)", value: emailKeys.address),
+                        IOSKeysSheet.Key(label: "Email bearer token (YANK_EMAIL_TOKEN)", value: emailKeys.emailToken),
+                        IOSKeysSheet.Key(label: "Webhook send key (YANK_SEND_KEY)", value: emailKeys.sendKey),
                     ],
                     close: { self.emailKeys = nil }
                 )
@@ -137,7 +137,7 @@ struct IOSSyncSettingsPage: View {
                 IOSKeysSheet(
                     title: "Save from the browser",
                     footer: "Shown once. Paste it into the extension’s options.",
-                    keys: [("Send key for the browser extension", browserSaveKey)],
+                    keys: [IOSKeysSheet.Key(label: "Send key for the browser extension", value: browserSaveKey)],
                     close: { self.browserSaveKey = nil }
                 )
             }
@@ -743,7 +743,14 @@ private struct IOSSyncFlowHost<Content: View>: View {
 private struct IOSKeysSheet: View {
     let title: String
     let footer: String
-    let keys: [(label: String, value: String)]
+    struct Key: Identifiable {
+        let label: String
+        let value: String
+
+        var id: String { label }
+    }
+
+    let keys: [Key]
     let close: () -> Void
 
     @State private var copiedLabel: String?
@@ -752,7 +759,7 @@ private struct IOSKeysSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    ForEach(keys, id: \.label) { key in keyRow(key.label, value: key.value) }
+                    ForEach(keys) { key in keyRow(key.label, value: key.value) }
                 } footer: {
                     Text(footer)
                 }
