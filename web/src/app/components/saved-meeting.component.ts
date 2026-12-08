@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { Component, ViewEncapsulation, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
-import { SavedMeeting, TranscriptSegment } from '../models/saved.models';
+import { SavedMeeting, SavedTodo, TranscriptSegment, todoDetail } from '../models/saved.models';
 import { ClipboardService } from '../services/clipboard.service';
 import { SavedRecordsService } from '../services/saved-records.service';
 import { writeFailureMessage } from '../services/sync-http';
@@ -63,8 +63,8 @@ function clock(ms: number): string {
               <label class="todo-row">
                 <input type="checkbox" [checked]="todo.done" [disabled]="busyTodo() === todo.id" (change)="toggleTodo(todo.id, $event)" />
                 <span class="todo-text" [class.done]="todo.done">{{ todo.text }}</span>
-                @if (todo.owner) {
-                  <span class="clip-meta">{{ todo.owner }}</span>
+                @if (detail(todo); as words) {
+                  <span class="clip-meta">{{ words }}</span>
                 }
               </label>
             </li>
@@ -129,6 +129,10 @@ export class SavedMeetingComponent {
     });
   }
 
+  detail(todo: SavedTodo): string | null {
+    return todoDetail(todo);
+  }
+
   speakerName(id: string): string {
     return this.meeting().speakers.find((speaker) => speaker.id === id)?.name ?? id;
   }
@@ -184,6 +188,10 @@ export class SavedMeetingComponent {
 
   async copyNotes(): Promise<void> {
     const meeting = this.meeting();
+    const wordsOf = (todo: SavedTodo): string => {
+      const words = todoDetail(todo);
+      return words === null ? '' : ` (${words})`;
+    };
     const lines: string[] = [meeting.name];
     if (meeting.summary) {
       lines.push('', 'Summary', meeting.summary);
@@ -192,7 +200,7 @@ export class SavedMeetingComponent {
       lines.push('', 'Decisions', ...meeting.decisions.map((decision) => `- ${decision}`));
     }
     if (meeting.todos.length > 0) {
-      lines.push('', 'To-dos', ...meeting.todos.map((todo) => `- [${todo.done ? 'x' : ' '}] ${todo.text}${todo.owner ? ` (${todo.owner})` : ''}`));
+      lines.push('', 'To-dos', ...meeting.todos.map((todo) => `- [${todo.done ? 'x' : ' '}] ${todo.text}${wordsOf(todo)}`));
     }
     const result = await this.clipboard.copyText(lines.join('\n'));
     if (result.ok) {

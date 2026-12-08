@@ -155,6 +155,9 @@ func (s *Server) acceptInboxEmail(a *account, token tokenEntry, email parsedEmai
 		return "", errNoInbox
 	}
 	defer rec.clear()
+	if err := a.expireInbox(now); err != nil {
+		return "", err
+	}
 	if len(a.inbox) >= maxWaitingInbox {
 		return "", errFull
 	}

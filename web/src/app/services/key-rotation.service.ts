@@ -130,8 +130,9 @@ export class KeyRotationService {
       if (!current) {
         return false;
       }
-      const { list } = await this.registerWrapKey(current);
-      return list.epoch > current.session.keys.epoch;
+      await this.registerWrapKey(current);
+      // A newer key was adopted when the data key changed since this run started, so records sealed under it can be pulled.
+      return !equalBytes(current.session.keys.dataKey, signed.session.keys.dataKey);
     } catch (err) {
       console.warn('Could not check for a new account key.', err);
       return false;
