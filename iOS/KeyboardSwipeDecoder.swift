@@ -67,14 +67,14 @@ struct KeyboardSwipeDecoder {
         let starts = keys(near: first, within: Tuning.startRadius, limit: Tuning.maxStartKeys)
         let ends = Set(keys(near: last, within: Tuning.endRadius, limit: Tuning.maxEndKeys))
         let early = Array(gesture.prefix(Int(Double(Tuning.samples) * Tuning.earlyFraction)))
-        let seconds = centers
-            .map { letter, center in
-                (letter: letter, distance: early.map { Self.distance($0, center) }.min() ?? Double.infinity)
-            }
-            .filter { $0.distance <= Tuning.nearRadius }
-            .sorted { $0.distance < $1.distance }
-            .prefix(Tuning.maxSecondKeys)
-            .map(\.letter)
+        var nearEarly: [(letter: Character, distance: Double)] = []
+        for (letter, center) in centers {
+            var nearest = Double.infinity
+            for point in early { nearest = min(nearest, Self.distance(point, center)) }
+            if nearest <= Tuning.nearRadius { nearEarly.append((letter, nearest)) }
+        }
+        nearEarly.sort { $0.distance < $1.distance }
+        let seconds: [Character] = nearEarly.prefix(Tuning.maxSecondKeys).map { $0.letter }
 
         var candidates: [String: Int] = [:]
         for start in starts {
@@ -88,12 +88,14 @@ struct KeyboardSwipeDecoder {
             }
         }
 
-        let scored: [(word: String, cost: Double)] = candidates.compactMap { word, index in
-            cost(of: word, frequencyRank: index, gesture: gesture, path: path, pathLength: pathLength)
-                .map { (word, $0) }
+        var scored: [(word: String, cost: Double)] = []
+        for (word, index) in candidates {
+            if let value = cost(of: word, frequencyRank: index, gesture: gesture, path: path, pathLength: pathLength) {
+                scored.append((word, value))
+            }
         }
-        return scored.sorted { $0.cost == $1.cost ? $0.word < $1.word : $0.cost < $1.cost }
-            .prefix(Tuning.maxResults).map(\.word)
+        scored.sort { $0.cost == $1.cost ? $0.word < $1.word : $0.cost < $1.cost }
+        return scored.prefix(Tuning.maxResults).map { $0.word }
     }
 
     private func cost(of word: String, frequencyRank: Int, gesture: [CGPoint], path: [CGPoint],
@@ -118,8 +120,12 @@ struct KeyboardSwipeDecoder {
         let endCost = Self.endpointCost(Self.squaredDistance(gestureEnd, idealEnd),
                                         sigma: Tuning.endSigma, stray: Tuning.endStraySigma)
         let frequency = Tuning.frequencyWeight * log(1 + Double(frequencyRank))
-        return Tuning.locationWeight * location + Tuning.shapeWeight * shape + startCost + endCost
-            + Tuning.lengthWeight * abs(log(ratio)) + frequency
+        var total: Double = Tuning.locationWeight * location
+        total += Tuning.shapeWeight * shape
+        total += startCost + endCost
+        total += Tuning.lengthWeight * abs(log(ratio))
+        total += frequency
+        return total
     }
 
     // MARK: Geometry, in key pitches
@@ -136,10 +142,13 @@ struct KeyboardSwipeDecoder {
 
     /// The letters whose keys are within `radius` of `point`, nearest first. Their centres are in pitches too.
     private func keys(near point: CGPoint, within radius: Double, limit: Int) -> [Character] {
-        centers.map { (letter: $0.key, distance: Self.distance(point, $0.value)) }
-            .filter { $0.distance <= radius }
-            .sorted { $0.distance < $1.distance }
-            .prefix(limit).map(\.letter)
+        var found: [(letter: Character, distance: Double)] = []
+        for (letter, center) in centers {
+            let distance = Self.distance(point, center)
+            if distance <= radius { found.append((letter, distance)) }
+        }
+        found.sort { $0.distance < $1.distance }
+        return found.prefix(limit).map { $0.letter }
     }
 
     private static func distance(_ a: CGPoint, _ b: CGPoint) -> Double {
@@ -153,7 +162,9 @@ struct KeyboardSwipeDecoder {
     }
 
     private static func length(of points: [CGPoint]) -> Double {
-        zip(points, points.dropFirst()).reduce(0) { $0 + distance($1.0, $1.1) }
+        var total = 0.0
+        for (a, b) in zip(points, points.dropFirst()) { total += distance(a, b) }
+        return total
     }
 
     /// How far `point` is from the nearest part of the polyline.
@@ -163,8 +174,11 @@ struct KeyboardSwipeDecoder {
             let abx = Double(b.x - a.x)
             let aby = Double(b.y - a.y)
             let lengthSquared = abx * abx + aby * aby
-            let along = lengthSquared == 0 ? 0
-                : max(0, min(1, (Double(point.x - a.x) * abx + Double(point.y - a.y) * aby) / lengthSquared))
+            var along = 0.0
+            if lengthSquared > 0 {
+                let dot: Double = Double(point.x - a.x) * abx + Double(point.y - a.y) * aby
+                along = max(0, min(1, dot / lengthSquared))
+            }
             let nearest = CGPoint(x: Double(a.x) + along * abx, y: Double(a.y) + along * aby)
             best = min(best, distance(point, nearest))
         }
@@ -184,7 +198,9 @@ struct KeyboardSwipeDecoder {
             let segment = distance(a, b)
             while segment > 0, travelled + segment >= target, result.count < count - 1 {
                 let t = (target - travelled) / segment
-                result.append(CGPoint(x: Double(a.x) + t * Double(b.x - a.x), y: Double(a.y) + t * Double(b.y - a.y)))
+                let x = Double(a.x) + t * Double(b.x - a.x)
+                let y = Double(a.y) + t * Double(b.y - a.y)
+                result.append(CGPoint(x: x, y: y))
                 target += step
             }
             travelled += segment
@@ -194,7 +210,9 @@ struct KeyboardSwipeDecoder {
     }
 
     private static func meanSquaredDistance(_ a: [CGPoint], _ b: [CGPoint]) -> Double {
-        zip(a, b).reduce(0) { $0 + squaredDistance($1.0, $1.1) } / Double(max(1, min(a.count, b.count)))
+        var total = 0.0
+        for (left, right) in zip(a, b) { total += squaredDistance(left, right) }
+        return total / Double(max(1, min(a.count, b.count)))
     }
 
     /// The points moved to the origin and scaled so the longer side of their box is 1, which compares shape alone.
@@ -214,9 +232,11 @@ struct KeyboardSwipeDecoder {
     /// The cost, in nats, of a touch landing `squared` pitches squared from where the word's first or last key is:
     /// a mixture of a tight and a stray spread, as in Hex's decoder.
     private static func endpointCost(_ squared: Double, sigma: Double, stray strayingSigma: Double) -> Double {
-        let near = (1 - Tuning.stray) / (sigma * sigma)
-        let far = Tuning.stray / (strayingSigma * strayingSigma)
-        let density = near * exp(-squared / (2 * sigma * sigma)) + far * exp(-squared / (2 * strayingSigma * strayingSigma))
-        return log((near + far) / max(density, .leastNormalMagnitude))
+        let near: Double = (1 - Tuning.stray) / (sigma * sigma)
+        let far: Double = Tuning.stray / (strayingSigma * strayingSigma)
+        let tight: Double = near * exp(-squared / (2 * sigma * sigma))
+        let loose: Double = far * exp(-squared / (2 * strayingSigma * strayingSigma))
+        let density = max(tight + loose, Double.leastNormalMagnitude)
+        return log((near + far) / density)
     }
 }
