@@ -83,6 +83,8 @@ const INBOX_TEXT_LIMIT: usize = 1 << 20;
 const INBOX_TITLE_LIMIT: usize = 1024;
 const INBOX_SENDER_LIMIT: usize = 256;
 const INBOX_ATTACHMENT_LIMIT: usize = 32;
+/// A page saved from the inbox carries at most its readable text.
+const INBOX_PAGE_ATTACHMENT_LIMIT: usize = 1;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -1721,11 +1723,12 @@ pub fn open_inbox_item(
         }
     }
 
-    // A request this build does not know is imported as a clip, as before.
+    // Any other `save` value, an attachment on a note and a second one on a page are invalid (docs/SYNC-PROTOCOL.md, section 10).
     let save = match body.save.as_deref() {
-        Some("page") => Some(InboxSave::Page),
-        Some("note") => Some(InboxSave::Note),
-        _ => None,
+        Some("page") if attachments.len() <= INBOX_PAGE_ATTACHMENT_LIMIT => Some(InboxSave::Page),
+        Some("note") if attachments.is_empty() => Some(InboxSave::Note),
+        Some(_) => return Err(CryptoError::InvalidFrame),
+        None => None,
     };
 
     Ok(InboxPlaintext {

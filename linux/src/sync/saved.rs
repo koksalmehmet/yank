@@ -606,6 +606,15 @@ pub fn derived_name(text: &str) -> String {
         )
 }
 
+/// The largest index not past `limit` where a character begins, to cut a text to a number of bytes.
+pub fn floor_char_boundary(text: &str, limit: usize) -> usize {
+    let mut index = limit.min(text.len());
+    while !text.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
+}
+
 /// An http or https address of the length a page record allows.
 pub fn is_web_address(address: &str) -> bool {
     address.len() <= MAX_ADDRESS_BYTES

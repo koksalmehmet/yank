@@ -22,7 +22,7 @@ use crate::storage::{
 use crate::sync::notices::NoticeEntry;
 use crate::sync::saved::{
     FILE_CONTENT, FILE_TEXT, FILE_TRANSCRIPT, KIND_NOTE, KIND_PAGE, MAX_NOTE_BYTES, MAX_PAGE_TEXT_BYTES,
-    MAX_TRANSCRIPT_BYTES, SavedRecord, is_web_address,
+    MAX_TRANSCRIPT_BYTES, SavedRecord, floor_char_boundary, is_web_address,
 };
 use crate::sync::client::{SyncApiError, SyncClient};
 use crate::sync::crypto::{
@@ -65,8 +65,9 @@ const SETTINGS_COLLECTION: &str = "settings";
 const NOTICES_COLLECTION: &str = "notices";
 const SAVED_COLLECTION: &str = "saved";
 const IOS_PLATFORM: &str = "iOS";
-const TEXT_MIME: &str = "text/plain";
-const MAX_PAGE_TITLE_CHARS: usize = 256;
+/// The attachment of a saved page that holds its readable text.
+const PAGE_TEXT_ATTACHMENT_NAME: &str = "page.txt";
+const MAX_PAGE_TITLE_BYTES: usize = 256;
 const SETTINGS_KNOWN_KEYS: [&str; 4] = ["historyLimit", "retentionMinutes", "retentionDays", "updatedAt"];
 const DEVICE_NAME_MAX_BYTES: usize = 64;
 const SECONDS_PER_DAY: i64 = 24 * 60 * 60;
@@ -1478,6 +1479,13 @@ impl SyncSession {
                     }
                 };
 
+                if opened.save.is_some() && inbox_attribution(&opened, &item.kind, &item.source).0 != WEBHOOK_TOKEN_KIND {
+                    eprintln!(
+                        "yank: inbox item {} asks to be saved but did not come from a webhook, so it was left queued",
+                        item.id
+                    );
+                    continue;
+                }
                 if let Some(save) = opened.save
                     && let Some(result) = self.import_saved_item(&id_bytes, &opened, save, db_path).await?
                 {
@@ -1575,11 +1583,12 @@ impl SyncSession {
                 {
                     return Ok(Some(InboxClipPutResult::AlreadyExists));
                 }
-                let title: String = opened.title.as_deref().unwrap_or_default().chars().take(MAX_PAGE_TITLE_CHARS).collect();
+                let title = opened.title.as_deref().unwrap_or_default();
+                let title = &title[..floor_char_boundary(title, MAX_PAGE_TITLE_BYTES)];
                 let page_text = opened
                     .attachments
                     .iter()
-                    .find(|attachment| attachment.mime == TEXT_MIME && attachment.data.len() as u64 <= MAX_PAGE_TEXT_BYTES);
+                    .find(|attachment| attachment.name == PAGE_TEXT_ATTACHMENT_NAME && attachment.data.len() as u64 <= MAX_PAGE_TEXT_BYTES);
                 if let Some(attachment) = page_text {
                     match self.upload_inbox_blob(&attachment.data).await {
                         Ok((file_id_hex, descriptor)) => {
@@ -1593,7 +1602,7 @@ impl SyncSession {
                 SavedRecord::page(
                     id_hex,
                     address,
-                    &title,
+                    title,
                     !files.is_empty(),
                     created_at,
                     Some(&device),
@@ -1601,14 +1610,15 @@ impl SyncSession {
                 )
             }
             InboxSave::Note => {
-                let text = opened.text.trim();
-                if text.is_empty() || opened.text.len() > MAX_NOTE_BYTES {
+                let cut = &opened.text[..floor_char_boundary(&opened.text, MAX_NOTE_BYTES)];
+                let text = cut.trim();
+                if text.is_empty() {
                     return Ok(None);
                 }
                 if live.iter().any(|record| record.kind == KIND_NOTE && record.text().trim() == text) {
                     return Ok(Some(InboxClipPutResult::AlreadyExists));
                 }
-                SavedRecord::note(id_hex, &opened.text, None, created_at, Some(&device), Some(&self.device_name))
+                SavedRecord::note(id_hex, cut, None, created_at, Some(&device), Some(&self.device_name))
             }
         };
         let result = self.put_new_saved(&record, &files).await;
