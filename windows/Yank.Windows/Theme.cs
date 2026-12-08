@@ -75,6 +75,7 @@ internal static class Metrics
     public const double RowHeight = 40;
     public const double PanelRowHeight = 32;
     public const double PanelSectionHeight = 28;
+    public const double PanelNoteHeight = 32;
     public const double PanelInset = 6;
     public const double PanelIconSize = 18;
     public const double PanelRowRadius = 4;

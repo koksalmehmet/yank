@@ -289,10 +289,10 @@ internal sealed class PanelWindow
     private void ShowResults(bool scrollToSelection)
     {
         var entries = _host.Search(_query.Text);
-        _results.Set(entries, scrollToSelection);
-        var nothing = entries.Count == 0;
         var typed = _query.Text.Trim();
-        _emptyText.Text = typed.Length == 0 ? EmptyMessage : $"No clips match “{typed}”.";
+        var noClips = typed.Length > 0 && !entries.Any(static entry => entry.Kind is EntryKind.Clip or EntryKind.Calculation || entry.Section == PanelSearch.SectionRecent);
+        _results.Set(entries, scrollToSelection, noClips ? $"No clips match “{typed}”." : "");
+        var nothing = entries.Count == 0;
         _emptyText.Visibility = nothing ? Visibility.Visible : Visibility.Collapsed;
         _resultsScroll.Visibility = nothing ? Visibility.Collapsed : Visibility.Visible;
         Fit();
