@@ -18,6 +18,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const KDE_PASSWORD_HINT_MIME: &str = "x-kde-passwordManagerHint";
+/// What the hint holds when the copy is a secret.
+const KDE_SECRET_HINT: &str = "secret";
+/// The most of the hint that is read.
+const KDE_HINT_READ_BYTES: usize = 64;
 const URI_LIST_MIME: &str = "text/uri-list";
 const GNOME_COPIED_FILES_MIME: &str = "x-special/gnome-copied-files";
 /// How many files of one copy are kept.
@@ -549,14 +553,14 @@ impl ClipboardMonitor {
                     let Ok((stream, _mime)) = res else {
                         return;
                     };
-                    let mut buf = [0u8; 64];
+                    let mut buf = [0u8; KDE_HINT_READ_BYTES];
                     let Ok(n) = stream.read(&mut buf, gio::Cancellable::NONE) else {
                         return;
                     };
                     let Ok(hint) = std::str::from_utf8(&buf[..n]) else {
                         return;
                     };
-                    if hint.trim().eq_ignore_ascii_case("secret") {
+                    if hint.trim().eq_ignore_ascii_case(KDE_SECRET_HINT) {
                         return;
                     }
                     monitor.read_payload(&clipboard_clone, source_clone, &storage, &settings);
@@ -879,6 +883,26 @@ impl ClipboardMonitor {
         for listener in &state.listeners {
             listener(clip);
         }
+    }
+}
+
+/// Whether a password manager marked what is on the clipboard as private. When the mark cannot be read, it counts
+/// as private.
+pub async fn holds_private_content(clipboard: &gdk::Clipboard) -> bool {
+    let formats = clipboard.formats();
+    if CONCEALED_MIMES.iter().any(|concealed| formats.contain_mime_type(concealed)) {
+        return true;
+    }
+    if !formats.contain_mime_type(KDE_PASSWORD_HINT_MIME) {
+        return false;
+    }
+    let Ok((stream, _)) = clipboard.read_future(&[KDE_PASSWORD_HINT_MIME], glib::Priority::DEFAULT).await else {
+        return true;
+    };
+    match stream.read_future(vec![0u8; KDE_HINT_READ_BYTES], glib::Priority::DEFAULT).await {
+        Ok((buffer, read)) => std::str::from_utf8(&buffer[..read])
+            .map_or(true, |hint| hint.trim().eq_ignore_ascii_case(KDE_SECRET_HINT)),
+        Err(_) => true,
     }
 }
 
