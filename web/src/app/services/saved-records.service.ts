@@ -158,7 +158,16 @@ export class SavedRecordsService implements CollectionSink {
 
   async createNote(text: string, group: string | null, idHex?: string): Promise<SavedNote> {
     const body = this.checkNoteText(text);
-    const entry = await this.create('note', noteNameFromText(body), group, { text: body, renamed: false }, {}, {}, idHex);
+    const entry = await this.create(
+      'note',
+      noteNameFromText(body),
+      group,
+      { text: body, renamed: false },
+      {},
+      {},
+      idHex,
+      (id, current, fresh) => this.noteOverExisting(id, current, fresh, body)
+    );
     return entry as SavedNote;
   }
 
@@ -504,7 +513,10 @@ export class SavedRecordsService implements CollectionSink {
     }
   }
 
-  /** Writes a new item. Its id is random, so nothing can already be there. */
+  /**
+   * Writes a new item. Its id is random unless `chosenId` is given. When a chosen id already holds a record, as
+   * after a save whose reply was lost, `onExisting` decides what to write over it; without it the save fails.
+   */
   private async create(
     kind: SavedRecordEntry['kind'],
     name: string,
@@ -512,7 +524,8 @@ export class SavedRecordsService implements CollectionSink {
     fields: Readonly<Record<string, unknown>>,
     attributes: Readonly<Record<string, unknown>>,
     files: Record<string, FileDescriptor>,
-    chosenId?: string
+    chosenId?: string,
+    onExisting?: (id: string, current: StoredEnvelope, fresh: RecordEnvelope) => RecordEnvelope | null
   ): Promise<SavedRecordEntry> {
     const active = this.auth.session();
     if (!active) {
@@ -524,12 +537,31 @@ export class SavedRecordsService implements CollectionSink {
       Date.now()
     );
     const envelope: RecordEnvelope = { v: 1, files, item: { saved: wire } };
-    const written = await this.writer.modify(SAVED_COLLECTION, idHex, null, (current) => (current === null ? envelope : null));
-    const created = written && written.envelope === envelope ? this.install(idHex, written) : null;
+    const written = await this.writer.modify(SAVED_COLLECTION, idHex, null, (current) =>
+      current === null ? envelope : (onExisting?.(idHex, current, envelope) ?? null)
+    );
+    const created = written && (written.envelope === envelope || onExisting !== undefined) ? this.install(idHex, written) : null;
     if (!created) {
       throw new Error('Could not save this item.');
     }
     return created;
+  }
+
+  /**
+   * What to write when a new note's id already holds a record: nothing when it already has this text, the text
+   * when it has other text, and the new note when the record is deleted or not a note.
+   */
+  private noteOverExisting(id: string, current: StoredEnvelope, fresh: RecordEnvelope, body: string): RecordEnvelope | null {
+    const existing = parseSavedRecord(id, current.position, current.envelope);
+    const wire = savedWire(current.envelope);
+    if (existing === null || existing.kind !== 'note' || wire === null) {
+      return fresh;
+    }
+    if (existing.text === body) {
+      return null;
+    }
+    const fields = existing.renamed ? { text: body } : { text: body, name: noteNameFromText(body) };
+    return { ...current.envelope, item: { ...current.envelope.item, saved: withFields(wire, fields, Date.now()) } };
   }
 
   /** Changes fields of an item that exists. `files` may replace the item's file table. */
