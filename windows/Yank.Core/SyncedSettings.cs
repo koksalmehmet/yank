@@ -262,7 +262,7 @@ public sealed class SyncedSettings
                 : line[(colon + 1)..].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
             if (Length(term) is < 1 or > MaxTermLength || sounds.Count > MaxSoundsLike || sounds.Any(static spelling => Length(spelling) is < MinSoundsLikeLength or > MaxTermLength))
             {
-                error = "“" + line + "” is not a term Yank can use. A term has up to " + MaxTermLength + " bytes, and up to " + MaxSoundsLike + " spellings of at least " + MinSoundsLikeLength + ".";
+                error = "“" + line + "” is not a term Yank can use. A term has up to " + MaxTermLength + " characters, and up to " + MaxSoundsLike + " spellings of at least " + MinSoundsLikeLength + ".";
                 return false;
             }
 
@@ -403,8 +403,8 @@ public sealed class SyncedSettings
     private static bool IsValidField(string key, JsonObject field) =>
         field[ChangedAtKey] is JsonValue changedAt && changedAt.TryGetValue<long>(out _) && field.ContainsKey(ValueKey) && IsValid(key, field[ValueKey]);
 
-    /// <summary>The size a cap counts: the bytes of the text as UTF-8, the same on every platform.</summary>
-    private static int Length(string text) => Encoding.UTF8.GetByteCount(text);
+    /// <summary>The size a cap counts: Unicode scalar values (code points), the same on every platform.</summary>
+    private static int Length(string text) => text.EnumerateRunes().Count();
 
     private static bool IsText(JsonNode? node, int minimum, int maximum, out string text)
     {
