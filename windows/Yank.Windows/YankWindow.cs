@@ -432,6 +432,7 @@ internal sealed partial class YankWindow
         _host.SpeechModel?.Id ?? "",
         _host.SpeechReady ? "1" : "0",
         _host.SpeechLanguage,
+        _host.PhonesMayType ? "1" : "0",
         _host.HandOffFolder,
         _host.ChosenAgent?.Id ?? "",
         string.Join(',', AgentTool.All.Select(tool => _host.AgentFound(tool) ? tool.Id : "")),

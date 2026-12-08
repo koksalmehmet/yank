@@ -1378,6 +1378,7 @@ internal sealed partial class Host
                     _inboxTokens = tokens ?? _inboxTokens;
                     if (info is not null)
                     {
+                        _serverMaxWaitSeconds = info.MaxWaitSeconds;
                         _serverRotatesKeys = info.RotatesKeys && info.ListsDevices;
                         _serverPairsWithoutTyping = info.PairsWithoutTyping;
                     }
@@ -1397,6 +1398,8 @@ internal sealed partial class Host
                     }
 
                     _deviceNames = null;
+                    TypePhoneText();
+                    WatchForPhones();
                     LoadRetention();
                     PruneOlderClips();
                     MigratePinned();

@@ -152,6 +152,13 @@ public sealed partial class SyncEngine
         return found.OrderByDescending(static notice => notice.CreatedAt).ToArray();
     }
 
+    /// <summary>
+    /// Waits up to <paramref name="waitSeconds"/> for the server to have something this device has not pulled. The server holds the
+    /// request, so a change that arrives meanwhile is known at once.
+    /// </summary>
+    public Task<bool> WaitForChangeAsync(int waitSeconds, CancellationToken cancellationToken) =>
+        _client.WaitForChange(_database.GetSyncAccountState(_scope).Bookmark, waitSeconds, cancellationToken);
+
     /// <summary>Replaces a notice with its deletion, which syncs and stays.</summary>
     public void DeleteNotice(string id) =>
         _database.SaveJsonRecord(_scope, ClipSync.Notices, id, CanonicalJson.Serialize(Notice.EncodeDeleted(NowMillis())), dirty: true);

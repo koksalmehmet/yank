@@ -405,9 +405,21 @@ public sealed partial class SyncClient : IDisposable
         return position.Position;
     }
 
-    public async Task<ChangePage> Changes(ulong after, CancellationToken cancellationToken)
+    /// <summary>
+    /// Holds the request open for up to <paramref name="waitSeconds"/> until a record changes, and says whether one did.
+    /// Used by a computer that wants to hear of a change at once.
+    /// </summary>
+    public async Task<bool> WaitForChange(ulong after, int waitSeconds, CancellationToken cancellationToken)
     {
-        var path = "/v1/changes?after=" + after.ToString(CultureInfo.InvariantCulture) + "&wait=0";
+        var page = await Changes(after, cancellationToken, waitSeconds, limit: 1).ConfigureAwait(false);
+        return page.Records.Count > 0;
+    }
+
+    public async Task<ChangePage> Changes(ulong after, CancellationToken cancellationToken, int waitSeconds = 0, int? limit = null)
+    {
+        var path = "/v1/changes?after=" + after.ToString(CultureInfo.InvariantCulture)
+            + (limit is { } count ? "&limit=" + count.ToString(CultureInfo.InvariantCulture) : "")
+            + "&wait=" + waitSeconds.ToString(CultureInfo.InvariantCulture);
         using var response = await Send(HttpMethod.Get, path, null, true, cancellationToken).ConfigureAwait(false);
         var body = await Expect(response, HttpStatusCode.OK, cancellationToken).ConfigureAwait(false);
         var page = JsonSerializer.Deserialize<ChangePageDto>(body, JsonOptions) ?? throw new SyncException(200, "bad-request", "The changes response was empty.");
