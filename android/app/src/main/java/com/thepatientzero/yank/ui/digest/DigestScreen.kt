@@ -22,7 +22,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -31,7 +30,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,7 +38,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.thepatientzero.yank.data.DigestSetting
-import com.thepatientzero.yank.data.SavedRepository
 import com.thepatientzero.yank.data.SettingsStore
 import com.thepatientzero.yank.digest.DigestBuilder
 import com.thepatientzero.yank.digest.DigestCard
@@ -51,7 +48,6 @@ import com.thepatientzero.yank.ui.components.YankSwitch
 import com.thepatientzero.yank.ui.theme.LocalYankColors
 import com.thepatientzero.yank.ui.theme.YankSpace
 import com.thepatientzero.yank.ui.theme.YankType
-import kotlinx.coroutines.launch
 import java.util.Calendar
 
 private val TOP_BAR_HEIGHT = 56.dp
@@ -59,21 +55,19 @@ private val TOP_BAR_SIDE = 48.dp
 private const val MINUTES_PER_HOUR = 60
 
 /**
- * The daily digest: what finished overnight, the meeting to-dos still open and what was saved in the last day, built on
- * this phone, plus when it should appear and whether it does.
+ * The daily digest: what finished overnight, the meetings with to-dos still open and what was saved in the last day, built
+ * on this phone, plus when it should appear and whether it does.
  */
 @Composable
 fun DigestScreen(
     setting: DigestSetting,
     settingsStore: SettingsStore,
     builder: DigestBuilder,
-    saved: SavedRepository,
     onOpenSaved: (String) -> Unit,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
     val colors = LocalYankColors.current
-    val scope = rememberCoroutineScope()
     var card by remember { mutableStateOf<DigestCard?>(null) }
     LaunchedEffect(Unit) { card = builder.build(System.currentTimeMillis()) }
 
@@ -105,34 +99,16 @@ fun DigestScreen(
                     modifier = Modifier.padding(YankSpace.s4),
                 )
                 else -> {
-                    if (current.overnight.isNotEmpty()) {
-                        GroupTitle("Finished overnight")
+                    val rows = current.runs + current.meetings
+                    if (rows.isNotEmpty()) {
+                        GroupTitle("This morning")
                         GroupCard {
-                            current.overnight.forEachIndexed { index, line ->
-                                GroupRow(title = line, divider = index < current.overnight.lastIndex)
-                            }
-                        }
-                    }
-                    if (current.todos.isNotEmpty()) {
-                        GroupTitle("To do from meetings")
-                        GroupCard {
-                            current.todos.forEachIndexed { index, todo ->
+                            rows.forEachIndexed { index, row ->
                                 GroupRow(
-                                    title = todo.text,
-                                    subtitle = todo.meetingName,
-                                    divider = index < current.todos.lastIndex,
-                                    onClick = { onOpenSaved(todo.meetingId) },
-                                    trailing = {
-                                        Checkbox(
-                                            checked = false,
-                                            onCheckedChange = {
-                                                scope.launch {
-                                                    saved.setTodoDone(todo.meetingId, todo.todoId, true)
-                                                    card = builder.build(System.currentTimeMillis())
-                                                }
-                                            },
-                                        )
-                                    },
+                                    title = row.title,
+                                    value = row.meta,
+                                    divider = index < rows.lastIndex,
+                                    onClick = row.meetingId?.let { id -> { onOpenSaved(id) } },
                                 )
                             }
                         }

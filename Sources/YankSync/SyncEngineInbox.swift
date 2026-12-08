@@ -69,9 +69,12 @@ extension SyncEngine {
                 case .already:
                     try await removeInboxItem(item.id)
                 case .failed(let recordID, let error):
+                    // This client can never import the item, so it must not keep one of the inbox's places. The
+                    // issue is reported once, here, and the item is deleted like an imported one.
                     if let recordID {
                         recordInboxIssue(SyncRecordIssue(id: recordID, error: error), into: &result)
                     }
+                    try await removeInboxItem(item.id)
                 case .needsAnotherDevice:
                     reportUnopenableInboxItem(item.id)
                 }
@@ -156,6 +159,9 @@ extension SyncEngine {
                 attachments: opened.attachments, save: opened.save
             ))
         } catch {
+            // Stopping or a disk fault can pass; the item stays queued for the next pass.
+            if error == .cancelled { throw .cancelled }
+            if error == .inputOutput { throw .adapter(error) }
             return .failed(fallbackID, .adapter(error))
         }
         guard !clips.isEmpty else { return .already }

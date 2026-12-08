@@ -11,6 +11,7 @@ import android.net.Uri
 import android.text.format.DateFormat
 import android.text.format.Formatter
 import android.util.Log
+import android.webkit.MimeTypeMap
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -103,6 +104,10 @@ private val FOOTER_ICON = 18.dp
 private val TEXT_MIN_HEIGHT = 240.dp
 private const val MIME_TEXT = "text/plain"
 private const val MIME_ANY = "*/*"
+
+/** The type the system knows for the extension of [fileName], or any type when it has none. */
+private fun mimeTypeOfName(fileName: String): String =
+    MimeTypeMap.getSingleton().getMimeTypeFromExtension(fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)) ?: MIME_ANY
 
 /** One Saved item on its own screen: a note to write in, a page to read, a file, or a meeting. */
 @Composable
@@ -680,12 +685,13 @@ private fun FileScreen(item: SavedItemEntity, saved: SavedRepository, syncEngine
 
     fun send(action: String) {
         val file = saved.files.fileFor(item.id, SavedRecord.FILE_CONTENT)
-        val type = record?.mimeType?.takeIf { it.isNotBlank() } ?: MIME_ANY
+        val recordType = record?.mimeType?.takeIf { it.isNotBlank() } ?: MIME_ANY
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         val intent = if (action == Intent.ACTION_VIEW) {
-            Intent(Intent.ACTION_VIEW).setDataAndType(uri, type)
+            // The record's own type can come from a website, so Open goes by the file name's extension.
+            Intent(Intent.ACTION_VIEW).setDataAndType(uri, mimeTypeOfName(record?.fileName ?: item.name))
         } else {
-            Intent.createChooser(Intent(Intent.ACTION_SEND).setType(type).putExtra(Intent.EXTRA_STREAM, uri), null)
+            Intent.createChooser(Intent(Intent.ACTION_SEND).setType(recordType).putExtra(Intent.EXTRA_STREAM, uri), null)
         }
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         runCatching { context.startActivity(intent) }.onFailure {

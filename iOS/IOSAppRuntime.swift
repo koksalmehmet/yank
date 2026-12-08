@@ -164,7 +164,7 @@ final class IOSAppRuntime {
     /// finishes when the app is being left.
     func refreshDigest() {
         let scheduler = IOSDigestScheduler(saved: saved, notices: notices, settings: settings)
-        let background = UIApplication.shared.beginBackgroundTask(withName: "Daily card")
+        let background = UIApplication.shared.beginBackgroundTask(withName: "Daily digest")
         Task {
             await scheduler.refresh()
             if background != .invalid { UIApplication.shared.endBackgroundTask(background) }

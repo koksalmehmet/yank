@@ -12,6 +12,15 @@ enum IOSSpeechSettings {
     static func languageHint(_ setting: String?) -> String? {
         setting == automaticLanguage ? nil : setting
     }
+
+    /// The language to tell the engine for the model with this id: the chosen one only when that model speaks it,
+    /// and the one language of a model that speaks only one. A model the person added from Files is not in the
+    /// list, so it gets the chosen language as it is.
+    static func languageHint(_ setting: String?, forModel id: String) -> String? {
+        let chosen = languageHint(setting)
+        guard let entry = IOSSpeechModels.store.catalogue?.entry(id) else { return chosen }
+        return entry.languageHint(chosen: chosen)
+    }
 }
 
 /// The download in progress on the speech page: one at a time, with the bytes so far.
@@ -123,7 +132,7 @@ struct IOSSpeechSettingsPage: View {
                 Section { Text(problem).foregroundStyle(Color.yankDanger) }
             }
         }
-        .navigationTitle("Speech")
+        .navigationTitle("Voice")
         .navigationBarTitleDisplayMode(.inline)
         .task { models = IOSSpeechModels.store.installed() }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.data]) { result in

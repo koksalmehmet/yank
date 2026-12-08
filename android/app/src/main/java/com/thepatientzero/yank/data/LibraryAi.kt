@@ -3,7 +3,6 @@
 
 package com.thepatientzero.yank.data
 
-import java.util.UUID
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -70,7 +69,7 @@ class LibraryAi(private val provider: AiProvider) {
         val todos = (notes["todos"] as? JsonArray).orEmpty().mapNotNull { entry ->
             val fields = entry as? JsonObject ?: return@mapNotNull null
             val text = fields["text"].stringOrNull() ?: return@mapNotNull null
-            SavedTodo(id = UUID.randomUUID().toString(), text = text, done = false, owner = fields["owner"].stringOrNull())
+            SavedTodo(id = SavedTodo.newId(), text = text, done = false, owner = fields["owner"].stringOrNull())
         }
         return MeetingNotes(summary = notes["summary"].stringOrNull().orEmpty(), decisions = decisions, todos = todos)
     }

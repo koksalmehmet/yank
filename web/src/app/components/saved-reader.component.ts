@@ -3,9 +3,8 @@
 
 import { Component, ElementRef, ViewEncapsulation, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
 import { SavedPage, Sentence, splitSentences } from '../models/saved.models';
-import { ReadAloudService } from '../services/read-aloud.service';
+import { ReadAloudService, languageOfText } from '../services/read-aloud.service';
 import { SavedRecordsService } from '../services/saved-records.service';
-import { SettingsSyncService } from '../services/settings-sync.service';
 import { IconComponent } from './icon.component';
 import { SavedAiComponent } from './saved-ai.component';
 import { SavedMoreComponent } from './saved-more.component';
@@ -104,7 +103,6 @@ function paragraphsOf(sentences: readonly Sentence[]): readonly Paragraph[] {
 })
 export class SavedReaderComponent {
   private readonly saved = inject(SavedRecordsService);
-  private readonly settings = inject(SettingsSyncService);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   readonly readAloud = inject(ReadAloudService);
 
@@ -147,13 +145,15 @@ export class SavedReaderComponent {
     });
   }
 
-  startReading(): void {
+  async startReading(): Promise<void> {
     const page = this.page();
+    const sentences = this.sentences();
+    const language = await languageOfText(this.text());
     this.readAloud.start({
       itemId: page.id,
-      sentences: this.sentences(),
+      sentences,
       startIndex: page.readIndex,
-      language: this.settings.view().speechLanguage,
+      language,
       onProgress: async (index) => {
         const current = this.saved.find(page.id);
         if (current && current.kind === 'page') {
