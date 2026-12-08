@@ -32,6 +32,11 @@ const NOT_TRANSCRIBED: &str = "Not transcribed";
 const MAX_SUMMARY_CHARS: usize = 16 * 1024;
 const MAX_DECISIONS: usize = 200;
 const MAX_TODOS: usize = 200;
+const MILLIS_PER_SECOND: i64 = 1000;
+const MEETING_DAY_FORMAT: &str = "%A %Y-%m-%d";
+const DUE_YEAR_DIGITS: usize = 4;
+const DUE_PART_DIGITS: usize = 2;
+const MAX_DUE_DAYS_FROM_MEETING: i64 = 366;
 const MAX_LINE_CHARS: usize = 1024;
 const TODO_ID_BYTES: usize = 8;
 
@@ -383,10 +388,16 @@ impl AppContext {
         };
         let transcript = self.meeting_transcript(id);
         let name = stored.record.name();
+        let started_ms = stored.record.meeting_began_ms();
+        let took_place = glib::DateTime::from_unix_local(started_ms / MILLIS_PER_SECOND)
+            .ok()
+            .and_then(|day| day.format(MEETING_DAY_FORMAT).ok())
+            .map(|day| day.to_string())
+            .unwrap_or_default();
         let ctx = self.clone();
         let id = id.to_string();
         self.run_background(
-            async move { library_ai::meeting_notes(agent, &location, &name, &transcript).await },
+            async move { library_ai::meeting_notes(agent, &location, &name, &transcript, &took_place).await },
             move |outcome| match outcome {
                 Ok(notes) => {
                     ctx.keep_notes(&id, notes);
@@ -409,6 +420,7 @@ impl AppContext {
             .map(|decision| decision.chars().take(MAX_LINE_CHARS).collect())
             .take(MAX_DECISIONS)
             .collect();
+        let started_ms = stored.record.meeting_began_ms();
         let todos: Vec<Todo> = notes
             .todos
             .into_iter()
@@ -418,7 +430,7 @@ impl AppContext {
                 text: todo.text.chars().take(MAX_LINE_CHARS).collect(),
                 done: false,
                 owner: todo.owner.filter(|owner| !owner.trim().is_empty()),
-                due: None,
+                due: todo.due.as_deref().and_then(|due| due_seconds(due, started_ms)),
             })
             .collect();
         stored.record.set(SUMMARY, Value::from(summary), now);
@@ -426,6 +438,21 @@ impl AppContext {
         stored.record.set(TODOS, serde_json::to_value(&todos).unwrap_or_default(), now);
         self.keep_saved_record(&stored.record);
     }
+}
+
+/// A due day the agent wrote as YYYY-MM-DD, in seconds since 1970 at 12:00 local time. `None` when it is not a
+/// date, or is more than a year from the meeting.
+fn due_seconds(due: &str, started_ms: i64) -> Option<i64> {
+    let [year, month, day] = <[&str; 3]>::try_from(due.trim().split('-').collect::<Vec<_>>()).ok()?;
+    let well_formed = [(year, DUE_YEAR_DIGITS), (month, DUE_PART_DIGITS), (day, DUE_PART_DIGITS)]
+        .iter()
+        .all(|(part, digits)| part.len() == *digits && part.bytes().all(|byte| byte.is_ascii_digit()));
+    if !well_formed {
+        return None;
+    }
+    let due_seconds = meeting::local_noon(year.parse().ok()?, month.parse().ok()?, day.parse().ok()?)?;
+    let days = meeting::days_after_meeting(started_ms, due_seconds)?;
+    (days.abs() <= MAX_DUE_DAYS_FROM_MEETING).then_some(due_seconds)
 }
 
 fn name_of(speakers: &[Speaker], id: &str) -> String {
