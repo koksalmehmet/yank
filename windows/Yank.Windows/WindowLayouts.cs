@@ -229,8 +229,12 @@ internal sealed class WindowLayouts
                 throw new InvalidOperationException("That window could not be measured (" + Marshal.GetLastWin32Error() + ").");
             }
 
+            // The placement is in workspace coordinates, which start at the corner of the display's work area, not of the screen.
+            var display = Displays.Of(hwnd);
+            var shiftX = display.Work.Left - display.Bounds.Left;
+            var shiftY = display.Work.Top - display.Bounds.Top;
             var normal = placement.NormalPosition;
-            return new WindowFrame(new PixelRect(normal.Left, normal.Top, normal.Right, normal.Bottom), Maximized: true);
+            return new WindowFrame(new PixelRect(normal.Left + shiftX, normal.Top + shiftY, normal.Right + shiftX, normal.Bottom + shiftY), Maximized: true);
         }
 
         return new WindowFrame(OuterFrame(hwnd), Maximized: false);

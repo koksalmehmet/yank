@@ -15,10 +15,10 @@ internal static class ListFormat
     private const int IcuSuccessLimit = 0;
 
     [DllImport(IcuLibrary, EntryPoint = "ulistfmt_open", CallingConvention = CallingConvention.Cdecl)]
-    private static extern IntPtr Open([MarshalAs(UnmanagedType.LPStr)] string locale, out int status);
+    private static extern IntPtr Open([MarshalAs(UnmanagedType.LPStr)] string locale, ref int status);
 
     [DllImport(IcuLibrary, EntryPoint = "ulistfmt_format", CharSet = CharSet.Unicode, CallingConvention = CallingConvention.Cdecl)]
-    private static extern int Format(IntPtr formatter, IntPtr[] strings, int[] lengths, int count, [Out] char[] result, int capacity, out int status);
+    private static extern int Format(IntPtr formatter, IntPtr[] strings, int[] lengths, int count, [Out] char[] result, int capacity, ref int status);
 
     [DllImport(IcuLibrary, EntryPoint = "ulistfmt_close", CallingConvention = CallingConvention.Cdecl)]
     private static extern void Close(IntPtr formatter);
@@ -43,7 +43,9 @@ internal static class ListFormat
 
     private static string JoinWithIcu(IReadOnlyList<string> names)
     {
-        var formatter = Open(CultureInfo.CurrentCulture.Name.Replace('-', '_'), out var status);
+        // ICU reads the status on the way in and does nothing when it already holds an error, so it starts at zero.
+        var status = 0;
+        var formatter = Open(CultureInfo.CurrentCulture.Name.Replace('-', '_'), ref status);
         if (status > IcuSuccessLimit || formatter == IntPtr.Zero)
         {
             throw new InvalidOperationException("ICU could not open a list formatter, error " + status.ToString(CultureInfo.InvariantCulture));
@@ -58,7 +60,7 @@ internal static class ListFormat
             }
 
             var result = new char[ResultCapacity + TerminatorUnits];
-            var length = Format(formatter, pointers, names.Select(static name => name.Length).ToArray(), names.Count, result, ResultCapacity, out status);
+            var length = Format(formatter, pointers, names.Select(static name => name.Length).ToArray(), names.Count, result, ResultCapacity, ref status);
             if (status > IcuSuccessLimit)
             {
                 throw new InvalidOperationException("ICU could not join the names, error " + status.ToString(CultureInfo.InvariantCulture));
