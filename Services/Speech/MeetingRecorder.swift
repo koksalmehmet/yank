@@ -47,6 +47,8 @@ final class MeetingRecorder {
     private var isStarting = false
     private var recordID = UUID()
     private var startedAt = Date()
+    /// When the person pressed Stop, so the call's end time is that moment even if the app quits while it finishes.
+    private var stoppedAt: Date?
     private var modelID: String?
     /// Whether the speaker model hears the microphone, which then goes through it without a gap.
     private var followsSpeakers = false
@@ -76,7 +78,7 @@ final class MeetingRecorder {
     }
 
     /// Whether a call is being recorded or is being finished, so its files are still open.
-    var isInProgress: Bool { phase != .idle }
+    var isInProgress: Bool { phase != .idle || isStarting }
 
     /// Starts recording, and tells whether it did. The reason it did not is in `message`.
     func start() async -> Bool {
@@ -134,6 +136,7 @@ final class MeetingRecorder {
             return false
         }
         startedAt = started
+        stoppedAt = nil
         modelID = model
         followsSpeakers = speakerModel != nil
         title = name
@@ -165,6 +168,8 @@ final class MeetingRecorder {
     func stop() async -> SavedRecord? {
         guard phase == .recording else { return nil }
         phase = .writing
+        let ended = Date()
+        stoppedAt = ended
         let rest = await endCapture()
         await listen(rest.you, rest.them)
         let finalTurns = await speech.engine.endMeeting()
@@ -178,7 +183,7 @@ final class MeetingRecorder {
             return nil
         }
         do {
-            try saveTranscript(id: id, ended: Date())
+            try saveTranscript(id: id, ended: ended)
         } catch {
             Log.store.error("Could not keep a meeting transcript.")
             message = "Could not save the meeting"
@@ -199,7 +204,7 @@ final class MeetingRecorder {
     /// transcribed, so the recording is never lost. The pass that is running is not waited for, and the notes are
     /// left for the person to ask for.
     func finishForQuit() async {
-        guard phase != .idle else { return }
+        guard phase != .idle || isStarting else { return }
         phase = .writing
         defer { phase = .idle }
         clock?.cancel()
@@ -208,14 +213,16 @@ final class MeetingRecorder {
         keep(await system.stop())
         closeTracks()
         let id = recordID
+        let ended = stoppedAt ?? Date()
+        guard library.store.record(id: id) != nil else { return }
         do {
             if segments.isEmpty {
                 try library.store.update(id: id) { record, now in
-                    record.setEnded(Date(), now: now)
+                    record.setEnded(ended, now: now)
                     record.set(.summary, .string(Self.notTranscribed), now: now)
                 }
             } else {
-                try saveTranscript(id: id, ended: Date())
+                try saveTranscript(id: id, ended: ended)
             }
         } catch {
             Log.store.error("Could not keep a meeting when the app quit.")
