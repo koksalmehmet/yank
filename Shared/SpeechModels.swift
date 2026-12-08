@@ -3,6 +3,7 @@
 
 import CryptoKit
 import Foundation
+import NaturalLanguage
 import TranscribeCpp
 
 /// A speech model file kept on this device. The id is what the `speechModel` setting names.
@@ -58,6 +59,17 @@ enum SpeechLanguages: Decodable, Equatable, Sendable {
     }
 }
 
+/// Whether dictated words are English, which is when the English filler words and spoken punctuation apply.
+enum SpokenLanguage {
+    /// English when the engine was told so; with no language given, when the text itself reads as English.
+    static func isEnglish(hint: String?, text: String) -> Bool {
+        if let hint { return hint == "en" || hint.hasPrefix("en-") }
+        let recogniser = NLLanguageRecognizer()
+        recogniser.processString(text)
+        return recogniser.dominantLanguage == .english
+    }
+}
+
 /// One model in `docs/speech-models.json`, with the exact file to download and what it must hash to.
 struct SpeechCatalogueEntry: Identifiable, Decodable, Equatable, Sendable {
     let id: String
@@ -78,6 +90,19 @@ struct SpeechCatalogueEntry: Identifiable, Decodable, Equatable, Sendable {
     let role: String?
 
     var fileName: String { storedAs ?? file }
+
+    /// The language code to give the engine for this model. A model for one language always gets that language,
+    /// whatever the setting says. A model for several gets the chosen one when it lists it. `nil` lets the model
+    /// decide.
+    func languageHint(chosen: String?) -> String? {
+        switch languages {
+        case .multilingual:
+            return chosen
+        case .only(let codes):
+            if codes.count == 1 { return codes.first }
+            return chosen.flatMap { codes.contains($0) ? $0 : nil }
+        }
+    }
     var separatesSpeakers: Bool { role == "diarize" }
 
     /// transcribe.cpp opens GGUF files only, so anything else in the list is not offered.

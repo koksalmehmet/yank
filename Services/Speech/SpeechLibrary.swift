@@ -83,6 +83,13 @@ final class SpeechLibrary {
         settings.syncedFields.speechLanguage.flatMap { $0 == Self.automaticLanguage ? nil : $0 }
     }
 
+    /// The language to give the engine for the model with this id: the chosen one only when that model speaks it, and
+    /// the one language of a model that speaks only one.
+    func languageHint(forModel id: String) -> String? {
+        guard let entry = catalogue?.entry(id) else { return language }
+        return entry.languageHint(chosen: language)
+    }
+
     func isInstalled(_ entry: SpeechCatalogueEntry) -> Bool {
         installed.contains { $0.id == entry.id }
     }
