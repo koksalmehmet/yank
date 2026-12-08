@@ -267,7 +267,12 @@ public struct SavedRecord: Equatable, Sendable, Identifiable {
     }
 
     public mutating func setTodos(_ todos: [SavedTodo], now: Date) {
-        if let value = Self.json(Array(todos.prefix(200))) { set(.todos, value, now: now) }
+        let kept = todos.prefix(200).map { todo -> SavedTodo in
+            var cut = todo
+            cut.text = todo.text.prefix(scalars: 1_024)
+            return cut
+        }
+        if let value = Self.json(kept) { set(.todos, value, now: now) }
     }
 
     /// Deleting keeps every change time and empties the values. A deleted record names no files.
