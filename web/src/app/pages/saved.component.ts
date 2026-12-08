@@ -324,7 +324,7 @@ interface SavedSection {
               }
               <div class="sheet-actions">
                 <button type="button" class="btn" (click)="closeMeetingDialog()">Cancel</button>
-                <button type="submit" class="btn primary" autofocus>Start</button>
+                <button type="submit" class="btn primary" autofocus [disabled]="meetings.starting()">Start</button>
               </div>
             </form>
           </section>

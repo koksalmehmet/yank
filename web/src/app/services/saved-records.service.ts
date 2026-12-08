@@ -49,14 +49,18 @@ import { SyncApiService } from './sync-api.service';
 /** Something the person must fix in a save form; its message is meant to be shown as it is. */
 export class SavedFormError extends Error {}
 
-export interface NewMeeting {
+/** The written part of a meeting: what the notes say. */
+export interface MeetingNoteContent {
+  readonly summary: string;
+  readonly decisions: readonly string[];
+  readonly todos: readonly SavedTodo[];
+}
+
+export interface NewMeeting extends MeetingNoteContent {
   readonly name: string;
   readonly startedAt: number;
   readonly endedAt: number;
   readonly speakers: readonly SavedSpeaker[];
-  readonly summary: string;
-  readonly decisions: readonly string[];
-  readonly todos: readonly SavedTodo[];
   readonly segments: readonly TranscriptSegment[];
 }
 
@@ -309,11 +313,7 @@ export class SavedRecordsService implements CollectionSink {
           startedAt: meeting.startedAt,
           endedAt: meeting.endedAt,
           speakers: meeting.speakers.slice(0, MEETING_SPEAKERS_MAX),
-          summary: truncateUtf8(meeting.summary, MEETING_SUMMARY_MAX_BYTES),
-          decisions: meeting.decisions
-            .slice(0, MEETING_DECISIONS_MAX)
-            .map((decision) => Array.from(decision).slice(0, MEETING_DECISION_MAX_CHARS).join('')),
-          todos: meeting.todos.slice(0, MEETING_TODOS_MAX).map((todo) => this.todoWire(todo)),
+          ...this.meetingNoteFields(meeting),
           hasTranscript: true,
         },
         {},
@@ -323,6 +323,12 @@ export class SavedRecordsService implements CollectionSink {
       await this.deleteFiles([sealed.descriptor]);
       throw err;
     }
+  }
+
+  /** Adds written notes to a meeting that is already saved. */
+  async setMeetingNotes(meeting: SavedMeeting, notes: MeetingNoteContent): Promise<SavedMeeting> {
+    const updated = await this.edit(meeting, (wire, now) => withFields(wire, this.meetingNoteFields(notes), now));
+    return updated as SavedMeeting;
   }
 
   async setTodoDone(meeting: SavedMeeting, todoId: string, done: boolean): Promise<SavedMeeting> {
@@ -404,6 +410,16 @@ export class SavedRecordsService implements CollectionSink {
       throw new SavedFormError('A note can hold up to 64 KiB.');
     }
     return text;
+  }
+
+  private meetingNoteFields(notes: MeetingNoteContent): Readonly<Record<string, unknown>> {
+    return {
+      summary: truncateUtf8(notes.summary, MEETING_SUMMARY_MAX_BYTES),
+      decisions: notes.decisions
+        .slice(0, MEETING_DECISIONS_MAX)
+        .map((decision) => Array.from(decision).slice(0, MEETING_DECISION_MAX_CHARS).join('')),
+      todos: notes.todos.slice(0, MEETING_TODOS_MAX).map((todo) => this.todoWire(todo)),
+    };
   }
 
   private todoWire(todo: SavedTodo): Record<string, unknown> {

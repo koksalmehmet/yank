@@ -3,6 +3,7 @@
 
 import { Component, ViewEncapsulation, inject } from '@angular/core';
 import { Router } from '@angular/router';
+import { SavedMeeting } from '../models/saved.models';
 import { MeetingRecorderService } from '../services/meeting-recorder.service';
 
 function elapsedLabel(seconds: number): string {
@@ -17,14 +18,27 @@ function elapsedLabel(seconds: number): string {
   encapsulation: ViewEncapsulation.None,
   template: `
     @if (meetings.phase() !== 'idle') {
-      <div class="recording-bar" role="status" aria-live="polite">
+      <div class="recording-bar">
         <span class="recording-dot" aria-hidden="true"></span>
-        @if (meetings.phase() === 'recording') {
-          <span class="recording-text">Recording · {{ elapsed() }}</span>
-          <button type="button" class="btn primary compact" (click)="stop()">Stop</button>
-        } @else {
-          <span class="recording-text">Writing the notes…</span>
+        @switch (meetings.phase()) {
+          @case ('recording') {
+            <span class="recording-text"><span role="status">Recording</span> · <span aria-hidden="true">{{ elapsed() }}</span></span>
+            <button type="button" class="btn primary compact" aria-label="Stop recording" (click)="stop()">Stop</button>
+          }
+          @case ('writing') {
+            <span class="recording-text" role="status">Writing the notes…</span>
+          }
+          @case ('unsaved') {
+            <span class="recording-text error-text" role="alert">{{ meetings.notice() }}</span>
+            <button type="button" class="btn primary compact" (click)="retry()">Try again</button>
+            <button type="button" class="btn compact" (click)="meetings.discard()">Discard</button>
+          }
         }
+      </div>
+    } @else if (meetings.notice(); as message) {
+      <div class="recording-bar">
+        <span class="recording-text" role="status">{{ message }}</span>
+        <button type="button" class="btn compact" (click)="meetings.notice.set(null)">Dismiss</button>
       </div>
     }
   `,
@@ -38,7 +52,14 @@ export class RecordingBannerComponent {
   }
 
   async stop(): Promise<void> {
-    const meeting = await this.meetings.finish();
+    await this.openSaved(await this.meetings.finish());
+  }
+
+  async retry(): Promise<void> {
+    await this.openSaved(await this.meetings.retry());
+  }
+
+  private async openSaved(meeting: SavedMeeting | null): Promise<void> {
     if (meeting) {
       await this.router.navigate(['/saved'], { queryParams: { open: meeting.id } });
     }
