@@ -241,6 +241,18 @@ impl AppContext {
         );
     }
 
+    /// Makes the signals that end a session or stop the program quit the app the normal way, so that a meeting
+    /// being recorded is kept. Run once at start.
+    pub fn quit_when_told_to_stop(&self) {
+        for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
+            let ctx = self.clone();
+            glib::unix_signal_add_local(signal, move || {
+                ctx.quit_application();
+                glib::ControlFlow::Break
+            });
+        }
+    }
+
     /// Keeps a meeting that is still being recorded when the app quits: the audio files are finished and what was
     /// written down so far is saved, or the meeting is marked "Not transcribed". Run before the app quits.
     pub fn keep_meeting_at_quit(&self) {

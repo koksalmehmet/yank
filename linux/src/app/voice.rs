@@ -186,6 +186,7 @@ impl AppContext {
         let Some(active) = active else {
             return;
         };
+        self.app.withdraw_notification(RESULT_NOTIFICATION_ID);
         active.recording.stop();
         let pcm = match active.samples.lock() {
             Ok(mut all) => std::mem::take(&mut *all),

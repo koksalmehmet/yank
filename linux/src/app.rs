@@ -488,13 +488,16 @@ impl AppContext {
                 let parent = self.active_parent_widget();
                 self.confirm_clear_clipboard_history(parent.as_ref(), None);
             }
-            CommandId::Quit => {
-                self.keep_meeting_at_quit();
-                drop(self.stop_sync_worker());
-                let _ = self.bg_hold.borrow_mut().take();
-                self.app.quit();
-            }
+            CommandId::Quit => self.quit_application(),
         }
+    }
+
+    /// Ends the program, after keeping a meeting that is still being recorded.
+    pub fn quit_application(&self) {
+        self.keep_meeting_at_quit();
+        drop(self.stop_sync_worker());
+        let _ = self.bg_hold.borrow_mut().take();
+        self.app.quit();
     }
 
     /// Keeps `clip` as the newest clip and tells the person.
@@ -3324,6 +3327,7 @@ pub fn run_application() -> glib::ExitCode {
         }
 
         ctx.install_meeting_actions();
+        ctx.quit_when_told_to_stop();
         ctx.start_meeting_services();
         ctx.start_digest();
         ctx.finalize_clip_deletions();
