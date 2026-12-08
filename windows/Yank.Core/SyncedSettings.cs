@@ -9,7 +9,11 @@ public sealed record VocabularyTerm(string Term, IReadOnlyList<string> SoundsLik
 
 public sealed record WordReplacement(string From, string To);
 
-public sealed record AppStyle(string Platform, string App, string Name, string Style);
+public sealed record AppStyle(string Platform, string App, string Name, string Style)
+{
+    /// <summary>Whether the style is for this platform. Another device may have written the name in other letters.</summary>
+    public bool IsWindows => string.Equals(Platform, SyncedSettings.WindowsPlatform, StringComparison.OrdinalIgnoreCase);
+}
 
 public sealed record DigestSetting(bool Enabled, int Minutes);
 
@@ -31,7 +35,7 @@ public sealed class SyncedSettings
 
     public const int MaxAutoClearSeconds = 3600;
     public const int DefaultDigestMinutes = 480;
-    public const string WindowsPlatform = "Windows";
+    public const string WindowsPlatform = "windows";
     public const string AutoLanguage = "auto";
 
     private const string StoreKey = "synced.fields";
@@ -65,7 +69,7 @@ public sealed class SyncedSettings
 
     public int AutoClearSeconds => ReadInt(AutoClearSecondsKey) is { } value ? (int)value : 0;
 
-    public bool CleanLinks => ReadBool(CleanLinksKey) ?? false;
+    public bool CleanLinks => ReadBool(CleanLinksKey) ?? true;
 
     public string? SpeechModel => ReadString(SpeechModelKey);
 
@@ -306,11 +310,11 @@ public sealed class SyncedSettings
 
     /// <summary>One program per line: <c>chrome.exe: casual</c>. Only the entries of this platform are shown; the others are kept.</summary>
     public static string FormatAppStyles(IReadOnlyList<AppStyle> styles) =>
-        string.Join('\n', styles.Where(static style => style.Platform == WindowsPlatform).Select(static style => style.App + ": " + style.Style));
+        string.Join('\n', styles.Where(static style => style.IsWindows).Select(static style => style.App + ": " + style.Style));
 
     public static bool TryParseAppStyles(string text, IReadOnlyList<AppStyle> current, out IReadOnlyList<AppStyle> styles, out string error)
     {
-        var parsed = current.Where(static style => style.Platform != WindowsPlatform).ToList();
+        var parsed = current.Where(static style => !style.IsWindows).ToList();
         styles = parsed;
         error = "";
         foreach (var line in Lines(text))

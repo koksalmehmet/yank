@@ -249,7 +249,7 @@ internal sealed partial class Host
             var language = Synced.SpeechLanguage;
             var vocabulary = Synced.Vocabulary;
             var spoken = await Task.Run(() => Engine.Transcribe(pcm, model.Id, path, language == SyncedSettings.AutoLanguage ? null : language, vocabulary));
-            var style = Synced.AppStyles.FirstOrDefault(entry => entry.Platform == SyncedSettings.WindowsPlatform && SameProgram(entry.App, program))?.Style;
+            var style = Synced.AppStyles.FirstOrDefault(entry => entry.IsWindows && SameProgram(entry.App, program))?.Style;
             var text = SpokenCleanup.Clean(spoken.Text, Synced.Replacements, style, SpeaksEnglish(model, language));
             if (text.Length == 0)
             {
