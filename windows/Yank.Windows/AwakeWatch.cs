@@ -3,24 +3,30 @@
 
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Management;
+using System.Runtime.InteropServices;
 
 namespace Yank.Windows;
 
 /// <summary>A running program, told apart from a later one that reuses its number by when it started.</summary>
 internal readonly record struct ProgramKey(int Id, DateTime StartedUtc);
 
-internal sealed record RunningProgram(ProgramKey Key, string Name, string Title, TimeSpan Cpu);
+/// <summary>A running program. Its command line is read only for node, whose name does not say which program it runs.</summary>
+internal sealed record RunningProgram(ProgramKey Key, string Name, string Title, TimeSpan Cpu, string CommandLine);
 
-/// <summary>An agent the person may run, and the name of its process.</summary>
-internal sealed record AgentKind(string Label, string ProcessName);
+/// <summary>An agent the person may run, the name of its process, and the folder of its npm package when npm installs it to run under node.</summary>
+internal sealed record AgentKind(string Label, string ProcessName, string? NodePackage = null);
 
 internal static class Programs
 {
+    private const string NodeProcess = "node";
+    private const string NodeCommandLineQuery = "SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name = 'node.exe'";
+
     public static readonly IReadOnlyList<AgentKind> Agents =
     [
-        new("Claude Code", "claude"),
-        new("Codex", "codex"),
-        new("Gemini CLI", "gemini"),
+        new("Claude Code", "claude", @"@anthropic-ai\claude-code"),
+        new("Codex", "codex", @"@openai\codex"),
+        new("Gemini CLI", "gemini", @"@google\gemini-cli"),
         new("Grok", "grok"),
         new("Aider", "aider"),
         new("Cursor Agent", "cursor-agent"),
@@ -34,7 +40,7 @@ internal static class Programs
         {
             try
             {
-                found.Add(new RunningProgram(new ProgramKey(process.Id, process.StartTime.ToUniversalTime()), process.ProcessName, process.MainWindowTitle, process.TotalProcessorTime));
+                found.Add(new RunningProgram(new ProgramKey(process.Id, process.StartTime.ToUniversalTime()), process.ProcessName, process.MainWindowTitle, process.TotalProcessorTime, ""));
             }
             catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or NotSupportedException)
             {
@@ -46,14 +52,56 @@ internal static class Programs
             }
         }
 
+        if (found.Any(static program => IsNode(program)))
+        {
+            var lines = NodeCommandLines();
+            for (var index = 0; index < found.Count; index++)
+            {
+                if (IsNode(found[index]) && lines.TryGetValue(found[index].Key.Id, out var line))
+                {
+                    found[index] = found[index] with { CommandLine = line };
+                }
+            }
+        }
+
         return found;
+    }
+
+    private static bool IsNode(RunningProgram program) => string.Equals(program.Name, NodeProcess, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The command line of each node process, by process number, which tells which agent an npm install is running. Empty when Windows will not say.</summary>
+    private static Dictionary<int, string> NodeCommandLines()
+    {
+        var lines = new Dictionary<int, string>();
+        try
+        {
+            using var search = new ManagementObjectSearcher(NodeCommandLineQuery);
+            using var rows = search.Get();
+            foreach (var row in rows)
+            {
+                using (row)
+                {
+                    if (row["ProcessId"] is uint id && row["CommandLine"] is string line)
+                    {
+                        lines[(int)id] = line;
+                    }
+                }
+            }
+        }
+        catch (Exception ex) when (ex is ManagementException or COMException or UnauthorizedAccessException or InvalidCastException)
+        {
+            Log.Write("Programs", ex);
+        }
+
+        return lines;
     }
 
     public static IReadOnlyList<RunningProgram> RunningAgents() =>
         Running().Where(static program => AgentOf(program) is not null).ToArray();
 
     public static AgentKind? AgentOf(RunningProgram program) =>
-        Agents.FirstOrDefault(agent => string.Equals(agent.ProcessName, program.Name, StringComparison.OrdinalIgnoreCase));
+        Agents.FirstOrDefault(agent => string.Equals(agent.ProcessName, program.Name, StringComparison.OrdinalIgnoreCase)
+            || (agent.NodePackage is { } package && IsNode(program) && program.CommandLine.Replace('/', '\\').Contains(package, StringComparison.OrdinalIgnoreCase)));
 
     /// <summary>The name the person knows the programs by: the agent's name when they are all one agent, else a plain word.</summary>
     public static string AgentLabel(IEnumerable<RunningProgram> programs)
