@@ -23,7 +23,7 @@ final class MeetingRecorder {
         let text: String
     }
 
-    private static let windowSeconds: Duration = .seconds(12)
+    private static let windowSeconds: Duration = .seconds(SystemAudioCapture.windowSeconds)
     private static let clockStep: Duration = .seconds(1)
     /// Quieter than this is silence, and is not sent to the engine.
     private static let speechLevel: Float = 0.004
@@ -75,7 +75,8 @@ final class MeetingRecorder {
         if let savedObserver { NotificationCenter.default.removeObserver(savedObserver) }
     }
 
-    var isRecording: Bool { phase == .recording }
+    /// Whether a call is being recorded or is being finished, so its files are still open.
+    var isInProgress: Bool { phase != .idle }
 
     /// Starts recording, and tells whether it did. The reason it did not is in `message`.
     func start() async -> Bool {
@@ -193,16 +194,18 @@ final class MeetingRecorder {
         return library.store.record(id: id)
     }
 
-    /// Ends a call that is still being recorded when the app quits. The recording files are finished and the
-    /// meeting is kept with what was written down so far, or marked as not transcribed, so the recording is never
-    /// lost. The notes are left for the person to ask for.
+    /// Ends a call that is still being recorded, or is being finished after Stop, when the app quits. The recording
+    /// files are finished at once and the meeting is kept with what was written down so far, or marked as not
+    /// transcribed, so the recording is never lost. The pass that is running is not waited for, and the notes are
+    /// left for the person to ask for.
     func finishForQuit() async {
-        guard phase == .recording else { return }
+        guard phase != .idle else { return }
         phase = .writing
         defer { phase = .idle }
-        let rest = await endCapture()
-        keep(rest.you, microphone: true)
-        keep(rest.them, microphone: false)
+        clock?.cancel()
+        work?.cancel()
+        keep(microphone.stop(), microphone: true)
+        keep(await system.stop())
         closeTracks()
         let id = recordID
         do {
@@ -221,7 +224,7 @@ final class MeetingRecorder {
 
     /// Stops the clock and the window passes, waits for the pass that is running so the last window starts where
     /// that one ended, and returns what each input still holds.
-    private func endCapture() async -> (you: [Float], them: [Float]) {
+    private func endCapture() async -> (you: [Float], them: [SystemAudioCapture.Stretch]) {
         clock?.cancel()
         work?.cancel()
         await work?.value
@@ -240,20 +243,28 @@ final class MeetingRecorder {
         }
     }
 
-    private func listen(_ you: [Float], _ them: [Float]) async {
-        youHeard = await take(you, from: youHeard, microphone: true)
-        themHeard = await take(them, from: themHeard, microphone: false)
+    /// Writes both inputs to their recordings first, so a quit cannot lose them while a pass is writing words down.
+    private func listen(_ you: [Float], _ them: [SystemAudioCapture.Stretch]) async {
+        keep(you, microphone: true)
+        keep(them)
+        youHeard = await take(you, from: youHeard, microphone: true,
+                              hasSpeech: Self.hasSpeech(energy: SystemAudioCapture.Stretch.energy(of: you), count: you.count))
+        for stretch in them {
+            themHeard += Double(stretch.gap) / AudioCapture.sampleRate
+            themHeard = await take(stretch.samples, from: themHeard, microphone: false,
+                                   hasSpeech: Self.hasSpeech(energy: stretch.heardEnergy, count: stretch.heardCount))
+        }
         lines.sort { $0.seconds < $1.seconds }
         segments.sort { $0.start < $1.start }
     }
 
-    /// Keeps and writes down `samples`, which start `begin` seconds into the call. Returns where they end.
-    private func take(_ samples: [Float], from begin: TimeInterval, microphone isMicrophone: Bool) async -> TimeInterval {
+    /// Writes down `samples`, which start `begin` seconds into the call. Returns where they end.
+    private func take(_ samples: [Float], from begin: TimeInterval, microphone isMicrophone: Bool,
+                      hasSpeech: Bool) async -> TimeInterval {
         guard !samples.isEmpty else { return begin }
-        keep(samples, microphone: isMicrophone)
         let length = Double(samples.count) / AudioCapture.sampleRate
         // The speaker model needs the microphone without a gap; otherwise silence is not sent to the engine.
-        guard let modelID, (isMicrophone && followsSpeakers) || Self.hasSpeech(samples) else { return begin + length }
+        guard let modelID, (isMicrophone && followsSpeakers) || hasSpeech else { return begin + length }
         let startMs = Self.milliseconds(begin)
         let vocabulary = settings.speechVocabulary
         let heard: [SpokenSegment]
@@ -295,6 +306,17 @@ final class MeetingRecorder {
         }
     }
 
+    /// Writes the sound the Mac played to its recording, with each long silence written a window at a time.
+    private func keep(_ stretches: [SystemAudioCapture.Stretch]) {
+        let window = Int(SystemAudioCapture.windowSeconds * AudioCapture.sampleRate)
+        for stretch in stretches {
+            for start in stride(from: 0, to: stretch.gap, by: window) {
+                keep([Float](repeating: 0, count: min(window, stretch.gap - start)), microphone: false)
+            }
+            keep(stretch.samples, microphone: false)
+        }
+    }
+
     /// Who said it on the microphone: you, or a person in the room when the speaker model is following them.
     private func microphoneSpeaker(_ number: Int?) -> SavedSpeaker {
         number.map(MeetingTranscript.speaker) ?? MeetingTranscript.you
@@ -324,9 +346,9 @@ final class MeetingRecorder {
         return known.filter { ids.contains($0.id) }
     }
 
-    private static func hasSpeech(_ samples: [Float]) -> Bool {
-        let energy = samples.reduce(Float(0)) { $0 + $1 * $1 } / Float(max(samples.count, 1))
-        return energy.squareRoot() > speechLevel
+    /// Whether `count` samples with these squares added up are loud enough to hold speech.
+    private static func hasSpeech(energy: Float, count: Int) -> Bool {
+        (energy / Float(max(count, 1))).squareRoot() > speechLevel
     }
 
     private static func milliseconds(_ seconds: TimeInterval) -> Int64 {

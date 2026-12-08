@@ -186,10 +186,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         permissions.applicationDidBecomeActive()
     }
 
-    /// A call being recorded is finished and kept before the app quits. The quit goes on without waiting for
+    /// A call being recorded or finished is kept before the app quits. The quit goes on without waiting for
     /// longer than `meetingQuitGrace`, so a stuck recording can never stop the app from quitting.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let controller = clipboardController, controller.isRecordingMeeting else { return .terminateNow }
+        guard let controller = clipboardController, controller.isMeetingInProgress else { return .terminateNow }
         guard !isFinishingMeeting else { return .terminateLater }
         isFinishingMeeting = true
         Task {

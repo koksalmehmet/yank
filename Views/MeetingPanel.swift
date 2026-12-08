@@ -127,9 +127,9 @@ final class MeetingPanelPresenter {
         show()
     }
 
-    var isRecording: Bool { recorder.isRecording }
+    var isInProgress: Bool { recorder.isInProgress }
 
-    /// Ends the call that is being recorded because the app is quitting, and keeps it in Saved.
+    /// Ends the call that is being recorded or finished because the app is quitting, and keeps it in Saved.
     func finishForQuit() async {
         await recorder.finishForQuit()
         close()
