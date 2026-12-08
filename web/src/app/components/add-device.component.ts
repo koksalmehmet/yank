@@ -16,6 +16,7 @@ import { deviceMac } from '../crypto/key-rotation';
 import { QrCode, encodeQr } from '../qr/qr-code';
 import { AuthService } from '../services/auth.service';
 import { ClipboardService } from '../services/clipboard.service';
+import { KeyRotationService } from '../services/key-rotation.service';
 import { AccountAuth, SyncApiService } from '../services/sync-api.service';
 import { sleep } from '../services/sync-http';
 import { ModalDialogDirective } from './modal-dialog.directive';
@@ -109,6 +110,7 @@ export class AddDeviceComponent implements OnInit, OnDestroy {
   private readonly api = inject(SyncApiService);
   private readonly auth = inject(AuthService);
   private readonly clipboard = inject(ClipboardService);
+  private readonly rotation = inject(KeyRotationService);
 
   /** Fires with the new device's name once it has signed in. */
   readonly added = output<void>();
@@ -203,14 +205,20 @@ export class AddDeviceComponent implements OnInit, OnDestroy {
 
   async confirm(guest: PairingGuest): Promise<void> {
     const host = this.host;
-    const headers = this.auth.authHeaders;
-    const session = this.auth.session();
     const controller = this.abort;
-    if (!host || !headers || !session || !controller) {
+    if (!host || !controller || !this.auth.session()) {
       return;
     }
     this.phase.set('sending');
     try {
+      // A browser that missed a key change would vouch for the new device under a key the account no longer accepts.
+      // Collecting the new key replaces the session's keys, so they are read only afterwards.
+      await this.rotation.ensureCurrent();
+      const headers = this.auth.authHeaders;
+      const session = this.auth.session();
+      if (!headers || !session) {
+        throw new Error('Sign in again, then add the device.');
+      }
       const kind = guest.platform === 'web' ? 'browser' : 'app';
       const mac = await deviceMac(
         session.keys.dataKey,

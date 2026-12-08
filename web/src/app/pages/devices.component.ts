@@ -19,12 +19,22 @@ import {
 } from '../models/sync.models';
 import { AuthService } from '../services/auth.service';
 import { ClipStoreService } from '../services/clip-store.service';
-import { KeyRotationService, RECOVERY_REQUIRED_MESSAGE, RotationResult } from '../services/key-rotation.service';
+import { ClipboardService } from '../services/clipboard.service';
+import {
+  KeyRotationService,
+  RECOVERY_REQUIRED_MESSAGE,
+  RecoveryNotSavedError,
+  RotationResult,
+} from '../services/key-rotation.service';
 import { LibraryStoreService } from '../services/library-store.service';
 import { SyncApiService } from '../services/sync-api.service';
+import { ApiError } from '../services/sync-http';
 
 const millisPerSecond = 1000;
 const secondsPerDay = 24 * 60 * 60;
+const COPIED_LABEL_MS = 2000;
+const MAKE_RECOVERY_FAILED = 'Yank couldn’t make a new recovery key. Try again.';
+const RECOVERY_COPY_ERROR = 'Could not copy recovery key';
 const STALE_PASSKEY_NOTICE = 'Your passkey still holds the old key. It updates the next time you sign in with it.';
 
 /** The line that names the devices a removal leaves unable to sync until they pair again. */
@@ -111,6 +121,11 @@ function removalMessage(name: string, result: RotationResult): string {
                 <div class="fr">
                   <span class="l">Recovery key</span>
                   <span class="fr-value">{{ label }}</span>
+                  @if (canMakeRecoveryKey()) {
+                    <button type="button" class="btn compact" (click)="openMakeRecovery()">
+                      {{ hasRecoveryData() ? 'Make a new one…' : 'Set up a separate one…' }}
+                    </button>
+                  }
                 </div>
               }
               <yank-inbox-switch />
@@ -252,6 +267,53 @@ function removalMessage(name: string, result: RotationResult): string {
         </dialog>
       }
 
+      @if (makeRecoveryOpen()) {
+        <dialog
+          class="scrim"
+          yankDialog="dlg-title-make-recovery"
+          (click)="!makingRecovery() && closeMakeRecovery()"
+          (cancel)="onDialogCancel($event, makingRecovery(), 'make-recovery')">
+          <section class="sheet" (click)="$event.stopPropagation()">
+            <h2 id="dlg-title-make-recovery">
+              {{ hasRecoveryData() ? 'Make a new recovery key?' : 'Set up a separate recovery key?' }}
+            </h2>
+            <p class="sheet-note">
+              {{ hasRecoveryData() ? 'The old one stops working.' : 'Your devices keep working. Yank shows the new key once.' }}
+            </p>
+            @if (makeRecoveryError(); as makeError) {
+              <p class="error-text sheet-error" role="alert">{{ makeError }}</p>
+            }
+            <div class="sheet-actions">
+              <button type="button" class="btn" [disabled]="makingRecovery()" (click)="closeMakeRecovery()">Cancel</button>
+              <button type="button" class="btn primary" [disabled]="makingRecovery()" (click)="confirmMakeRecovery()">
+                {{ makingRecovery() ? 'Making…' : hasRecoveryData() ? 'Make new key' : 'Set up' }}
+              </button>
+            </div>
+          </section>
+        </dialog>
+      }
+
+      @if (newRecoveryKey()) {
+        <dialog class="scrim" yankDialog="dlg-title-recovery-key" (cancel)="$event.preventDefault()">
+          <section class="sheet" (click)="$event.stopPropagation()">
+            <h2 id="dlg-title-recovery-key">Save your recovery key</h2>
+            <p class="sheet-note">It is the only way back if you lose every device. Yank shows it once.</p>
+            <div class="recovery-code" role="group" aria-label="Recovery key">
+              @for (group of recoveryKeyGroups(); track $index) {
+                <span>{{ group }}</span>
+              }
+            </div>
+            @if (recoveryCopyError()) {
+              <p class="error-text sheet-error" role="alert">{{ recoveryCopyError() }}</p>
+            }
+            <div class="sheet-actions sheet-actions-split">
+              <button type="button" class="btn" autofocus (click)="copyRecoveryKey()">{{ recoveryCopied() ? 'Copied' : 'Copy' }}</button>
+              <button type="button" class="btn primary" (click)="confirmRecoveryKeySaved()">I saved it</button>
+            </div>
+          </section>
+        </dialog>
+      }
+
       @if (revokePasskeyTarget(); as target) {
         <dialog
           class="scrim"
@@ -282,6 +344,7 @@ export class DevicesComponent implements OnInit {
   private readonly api = inject(SyncApiService);
   private readonly auth = inject(AuthService);
   private readonly clips = inject(ClipStoreService);
+  private readonly clipboard = inject(ClipboardService);
   private readonly libraries = inject(LibraryStoreService);
   private readonly rotation = inject(KeyRotationService);
   private readonly router = inject(Router);
@@ -305,7 +368,7 @@ export class DevicesComponent implements OnInit {
   readonly removeDeviceTarget = signal<DeviceEntry | null>(null);
   readonly removeDeviceError = signal<string | null>(null);
   readonly recoveryRequiredMessage = RECOVERY_REQUIRED_MESSAGE;
-  private readonly hasRecoveryData = signal(false);
+  readonly hasRecoveryData = signal(false);
   readonly canRemoveDevices = computed(() => this.canRemove() && this.rotationSupported() && this.hasRecoveryData());
   /** Undefined until the device list has loaded; null when no recovery key was ever saved. */
   private readonly recoverySetAt = signal<number | null | undefined>(undefined);
@@ -316,7 +379,16 @@ export class DevicesComponent implements OnInit {
     }
     return setAt === null ? 'Not saved yet' : `Saved ${formatShortDate(setAt)}`;
   });
+  readonly canMakeRecoveryKey = computed(() => this.canRemove() && this.rotationSupported());
+  readonly makeRecoveryOpen = signal(false);
+  readonly makingRecovery = signal(false);
+  readonly makeRecoveryError = signal<string | null>(null);
   readonly removalNotice = signal<string | null>(null);
+  /** The new recovery key while its dialog shows it; the person has not yet confirmed saving it. */
+  readonly newRecoveryKey = signal<string | null>(null);
+  readonly recoveryKeyGroups = computed(() => (this.newRecoveryKey() ?? '').split('-'));
+  readonly recoveryCopied = signal(false);
+  readonly recoveryCopyError = signal<string | null>(null);
   /** False on a server that cannot change the account key, where removing a device would leave the old key working. */
   readonly rotationSupported = signal(false);
   readonly revokePasskeyTarget = signal<PasskeySummary | null>(null);
@@ -355,6 +427,7 @@ export class DevicesComponent implements OnInit {
     const caps = await detectPasskeySupport();
     this.passkeySupported.set(caps.supported);
     void this.loadRotationSupport();
+    void this.showPendingRecoveryKey();
     if (this.openPasskeyOnReady && caps.supported) {
       this.openPasskeyOnReady = false;
       this.openPasskeyModal();
@@ -371,6 +444,18 @@ export class DevicesComponent implements OnInit {
       this.rotationSupported.set(await this.rotation.supported(origin));
     } catch (error) {
       console.warn('Could not check whether the server can change the account key.', error);
+    }
+  }
+
+  /** Brings back the recovery key of an earlier removal that the person never confirmed saving. */
+  private async showPendingRecoveryKey(): Promise<void> {
+    try {
+      const pending = await this.rotation.pendingRecoveryKey();
+      if (pending !== null) {
+        this.newRecoveryKey.set(pending);
+      }
+    } catch (error) {
+      console.warn('Could not check for a recovery key that is waiting to be saved.', error);
     }
   }
 
@@ -476,7 +561,7 @@ export class DevicesComponent implements OnInit {
   onDialogCancel(
     event: Event,
     busy: boolean,
-    which: 'passkey' | 'remove-device' | 'revoke-passkey'
+    which: 'passkey' | 'remove-device' | 'make-recovery' | 'revoke-passkey'
   ): void {
     event.preventDefault();
     if (busy) {
@@ -486,6 +571,8 @@ export class DevicesComponent implements OnInit {
       this.closePasskeyModal();
     } else if (which === 'remove-device') {
       this.closeRemoveDevice();
+    } else if (which === 'make-recovery') {
+      this.closeMakeRecovery();
     } else {
       this.closeRevokePasskey();
     }
@@ -527,6 +614,7 @@ export class DevicesComponent implements OnInit {
     try {
       const result = await this.rotation.removeDevice(item.id);
       this.removeDeviceTarget.set(null);
+      this.showRecoveryKey(result.recoveryKey);
       this.removalNotice.set(removalMessage(item.name, result));
       if (!result.passkeyUpdated) {
         this.passkeyNotice.set(STALE_PASSKEY_NOTICE);
@@ -534,11 +622,90 @@ export class DevicesComponent implements OnInit {
       this.announcement.set(`Removed ${item.name}`);
       await this.refreshDevices();
     } catch (err) {
+      if (err instanceof RecoveryNotSavedError) {
+        this.removeDeviceTarget.set(null);
+        await this.showPendingRecoveryKey();
+        return;
+      }
       console.warn('Could not remove the remote device.', err);
       this.removeDeviceError.set(err instanceof Error ? err.message : 'Could not remove this device. Try again.');
+      // The server may have taken the rotation before the call failed, which leaves a new recovery key to save.
+      await this.showPendingRecoveryKey();
+      await this.refreshDevices();
     } finally {
       this.busyId.set(null);
     }
+  }
+
+  private showRecoveryKey(code: string): void {
+    this.recoveryCopied.set(false);
+    this.recoveryCopyError.set(null);
+    this.newRecoveryKey.set(code);
+  }
+
+  openMakeRecovery(): void {
+    this.makeRecoveryError.set(null);
+    this.makeRecoveryOpen.set(true);
+  }
+
+  closeMakeRecovery(): void {
+    if (!this.makingRecovery()) {
+      this.makeRecoveryOpen.set(false);
+    }
+  }
+
+  /** Makes the new recovery key, or the first one, and shows it once. */
+  async confirmMakeRecovery(): Promise<void> {
+    this.makeRecoveryError.set(null);
+    this.makingRecovery.set(true);
+    try {
+      this.showRecoveryKey(await this.rotation.makeRecoveryKey());
+      this.makeRecoveryOpen.set(false);
+      await this.refreshDevices();
+    } catch (err) {
+      if (err instanceof RecoveryNotSavedError) {
+        this.makeRecoveryOpen.set(false);
+        await this.showPendingRecoveryKey();
+        return;
+      }
+      console.warn('Could not make a new recovery key.', err);
+      this.makeRecoveryError.set(err instanceof Error && !(err instanceof ApiError) ? err.message : MAKE_RECOVERY_FAILED);
+      // The server may have taken the key before the answer was lost, which leaves a new key to save.
+      await this.showPendingRecoveryKey();
+    } finally {
+      this.makingRecovery.set(false);
+    }
+  }
+
+  async copyRecoveryKey(): Promise<void> {
+    const key = this.newRecoveryKey();
+    const origin = this.auth.session()?.serverOrigin;
+    if (key === null || !origin) {
+      return;
+    }
+    const result = await this.clipboard.copyText(`Yank recovery key for ${origin}\n${this.recoveryKeyGroups().join(' ')}`);
+    if (!result.ok) {
+      this.recoveryCopyError.set(RECOVERY_COPY_ERROR);
+      return;
+    }
+    this.recoveryCopyError.set(null);
+    this.recoveryCopied.set(true);
+    setTimeout(() => {
+      this.recoveryCopied.set(false);
+    }, COPIED_LABEL_MS);
+  }
+
+  /** The person saved the key, so this browser forgets it. */
+  async confirmRecoveryKeySaved(): Promise<void> {
+    try {
+      await this.rotation.confirmRecoveryKey();
+    } catch (err) {
+      console.warn('Could not forget the saved recovery key.', err);
+      this.recoveryCopyError.set('Could not finish. Try again.');
+      return;
+    }
+    this.newRecoveryKey.set(null);
+    this.announcement.set('Recovery key saved');
   }
 
   openPasskeyModal(): void {

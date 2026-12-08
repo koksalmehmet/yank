@@ -798,7 +798,9 @@ answers 409. A public open still works.
 
 The web client is a standalone static build hosted on its own origin, separate from the sync
 server. The sync server is API-only and never serves HTML. The browser never asks for the recovery
-key; the recovery key stays in the native apps for account recovery. A person enters their sync
+key; the recovery key stays in the native apps for account recovery. When the browser removes a device, or the person
+asks for a new one, it makes the new recovery key, keeps it in its device store until the person confirms saving
+it, and shows it once. A person enters their sync
 server address in the client (stored in `localStorage`) and signs in with a passkey or a pairing
 code approved on one of their devices. Once the tab holds the seed, from a passkey unwrap or from
 pairing, it signs in with the authority grant and receives a browser grant of scope `account`. The
