@@ -176,6 +176,8 @@ internal sealed partial class Host
         _notifier = new Notifier(this, _queue);
         RestoreLeftoverLid();
         CleanSavedLeftovers();
+        CleanMeetingAudio();
+        StartCallWatch();
         _panel = new PanelWindow(this);
         _menu = new MenuWindow(this);
         _yank = new YankWindow(this);
@@ -373,7 +375,7 @@ internal sealed partial class Host
             {
                 _panel.Hide();
             }
-            else
+            else if (!BeginHold())
             {
                 ShowPanel();
             }
@@ -388,7 +390,7 @@ internal sealed partial class Host
         }
         else if (id == HotkeySaveToLibrary)
         {
-            Run("saveToLibrary");
+            Run("save");
         }
     }
 
@@ -430,6 +432,10 @@ internal sealed partial class Host
         else if (id == "sleep")
         {
             AllowSleep();
+        }
+        else if (id == MeetingToast && _meeting is null)
+        {
+            ToggleMeeting();
         }
     }
 
@@ -475,6 +481,7 @@ internal sealed partial class Host
         Lock.Stop();
         EndAwake();
         FlushNote();
+        EndSpeech();
         foreach (var id in new[] { HotkeyPanel, HotkeySettings, HotkeyPastePlain, HotkeySaveToLibrary })
         {
             Native.UnregisterHotKey(_hook.Handle, id);
@@ -757,11 +764,23 @@ internal sealed partial class Host
             case "pickColour":
                 PickColour();
                 break;
-            case "newNote":
+            case "note":
                 NewNote();
                 break;
-            case "saveToLibrary":
+            case "save":
                 SaveToLibrary();
+                break;
+            case "readAloud":
+                ReadSelectionAloud();
+                break;
+            case "meeting":
+                ToggleMeeting();
+                break;
+            case "dictate":
+                ToggleDictation();
+                break;
+            case "pasteLastDictation":
+                PasteLastDictation();
                 break;
             case "translate":
                 TranslateText(query.Trim());
@@ -1371,6 +1390,7 @@ internal sealed partial class Host
                     _inboxTokens = tokens ?? _inboxTokens;
                     if (info is not null)
                     {
+                        _serverMaxWaitSeconds = info.MaxWaitSeconds;
                         _serverRotatesKeys = info.RotatesKeys && info.ListsDevices;
                         _serverPairsWithoutTyping = info.PairsWithoutTyping;
                     }
@@ -1390,6 +1410,8 @@ internal sealed partial class Host
                     }
 
                     _deviceNames = null;
+                    TypePhoneText();
+                    WatchForPhones();
                     LoadRetention();
                     PruneOlderClips();
                     MigratePinned();

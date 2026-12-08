@@ -1940,6 +1940,11 @@ public sealed partial class SyncEngine
         }
 
         var plain = _client.ReadInbox(item);
+        if (plain.Save is not null)
+        {
+            return ImportSavedFromInbox(itemIdBytes, plain);
+        }
+
         var whenMs = (plain.ReceivedAt > 0 ? plain.ReceivedAt : DateTimeOffset.UtcNow.ToUnixTimeSeconds()) * 1000L;
         var source = InboxSourceLabel(plain);
         var clipsToWrite = BuildInboxClips(itemIdBytes, plain, source, whenMs);

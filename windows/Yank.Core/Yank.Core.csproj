@@ -10,6 +10,7 @@
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="link-cleaning.json" LogicalName="link-cleaning.json" />
+    <EmbeddedResource Include="speech-models.json" LogicalName="speech-models.json" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />

@@ -54,9 +54,15 @@ internal sealed partial class Host
             {
                 SavedRecord.KindNote => record.NoteText,
                 SavedRecord.KindPage when record.HasText => await ReadSavedTextAsync(record, SavedRecord.FileText).ConfigureAwait(true),
-                SavedRecord.KindMeeting => string.Join("\n\n", MeetingParagraphs(record)),
+                SavedRecord.KindMeeting => string.Join("\n\n", await TranscriptLinesAsync(record).ConfigureAwait(true)),
                 _ => "",
             };
+            if (record.Kind == SavedRecord.KindMeeting && text.Trim().Length > 0)
+            {
+                SummariseMeeting(record.Id, record.DisplayName, text);
+                return;
+            }
+
             if (text.Trim().Length == 0)
             {
                 ShowHud("There is no text to summarise.", undo: false);

@@ -12,12 +12,57 @@ namespace Yank.Windows;
 /// <summary>Splits saved text into the paragraphs the reader shows. Text from a page is shown, never run.</summary>
 internal static class ReaderText
 {
+    private const string Terminators = ".!?…。！？";
+    private const string Closers = "\"')]”’»";
+    private const string FullWidthTerminators = "。！？";
+
     public static IReadOnlyList<string> Paragraphs(string text) =>
         text.Replace("\r\n", "\n", StringComparison.Ordinal)
             .Split("\n\n", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Select(static paragraph => paragraph.Replace('\n', ' '))
             .Where(static paragraph => paragraph.Length > 0)
             .ToArray();
+
+    /// <summary>The sentences of a paragraph. A sentence ends at a full stop, question mark or exclamation mark that is followed by a space or the end.</summary>
+    public static IReadOnlyList<string> Sentences(string paragraph)
+    {
+        var sentences = new List<string>();
+        var start = 0;
+        for (var index = 0; index < paragraph.Length; index++)
+        {
+            if (!Terminators.Contains(paragraph[index], StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var end = index + 1;
+            while (end < paragraph.Length && (Terminators.Contains(paragraph[end], StringComparison.Ordinal) || Closers.Contains(paragraph[end], StringComparison.Ordinal)))
+            {
+                end++;
+            }
+
+            var endsHere = end == paragraph.Length || char.IsWhiteSpace(paragraph[end]) || FullWidthTerminators.Contains(paragraph[index], StringComparison.Ordinal);
+            if (endsHere)
+            {
+                AddSentence(sentences, paragraph[start..end]);
+                start = end;
+            }
+
+            index = end - 1;
+        }
+
+        AddSentence(sentences, paragraph[start..]);
+        return sentences;
+    }
+
+    private static void AddSentence(List<string> sentences, string text)
+    {
+        var trimmed = text.Trim();
+        if (trimmed.Length > 0)
+        {
+            sentences.Add(trimmed);
+        }
+    }
 }
 
 /// <summary>Reads a saved page or a meeting's notes inside the panel, and opens again where the person stopped.</summary>
@@ -28,6 +73,8 @@ internal sealed class PanelReader
     private const double LineScrollStep = 48;
     private const string ResumeHint = "Opens where you left off";
     private const string Name = "Reader";
+    private const string ReadAloudLabel = "Read aloud";
+    private const string StopLabel = "Stop";
 
     private readonly Border _root;
     private readonly TextBlock _title = Widgets.Text("", TypeScale.Title, semibold: true);
@@ -38,15 +85,26 @@ internal sealed class PanelReader
     private readonly StackPanel _actions = new() { Orientation = Orientation.Horizontal, Spacing = Space.Md, HorizontalAlignment = HorizontalAlignment.Right };
     private readonly Button _summarise = Widgets.Quiet("Summarise");
     private readonly Button _openPage = Widgets.Quiet("Open page");
+    private readonly Button _readAloud = Widgets.Quiet(ReadAloudLabel);
     private ReaderContent? _content;
+    private int[] _sentenceCounts = [];
+    private int _startParagraph;
 
-    public PanelReader(Action<ReaderContent> summarise, Action<string> openAddress)
+    public PanelReader(Action<ReaderContent> summarise, Action<string> openAddress, Action<ReaderContent> readAloud)
     {
         _title.TextTrimming = TextTrimming.CharacterEllipsis;
         AutomationProperties.SetHeadingLevel(_title, AutomationHeadingLevel.Level1);
         _scroll = new ScrollViewer { Content = _paragraphs, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(0, 0, Space.Lg, 0) };
         AutomationProperties.SetName(_summarise, "Summarise");
         AutomationProperties.SetName(_openPage, "Open page");
+        AutomationProperties.SetName(_readAloud, ReadAloudLabel);
+        _readAloud.Click += (_, _) =>
+        {
+            if (_content is { } content)
+            {
+                readAloud(content with { StartIndex = SentenceOf(TopParagraph()) });
+            }
+        };
         _summarise.Click += (_, _) =>
         {
             if (_content is { } content)
@@ -62,6 +120,7 @@ internal sealed class PanelReader
             }
         };
 
+        _actions.Children.Add(_readAloud);
         _actions.Children.Add(_summarise);
         _actions.Children.Add(_openPage);
 
@@ -100,12 +159,15 @@ internal sealed class PanelReader
     public void Open(ReaderContent content)
     {
         _content = content;
+        _sentenceCounts = content.Paragraphs.Select(static paragraph => Math.Max(1, ReaderText.Sentences(paragraph).Count)).ToArray();
         _title.Text = content.Title;
         _meta.Text = content.Meta;
         _meta.Visibility = content.Meta.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        _resume.Visibility = content.StartIndex > 0 ? Visibility.Visible : Visibility.Collapsed;
+        _resume.Visibility = content.StartIndex > 0 && content.StartIndex < _sentenceCounts.Sum() ? Visibility.Visible : Visibility.Collapsed;
         _summarise.Visibility = content.CanSummarise ? Visibility.Visible : Visibility.Collapsed;
         _openPage.Visibility = content.Address is null ? Visibility.Collapsed : Visibility.Visible;
+        _readAloud.Visibility = content.CanReadAloud ? Visibility.Visible : Visibility.Collapsed;
+        SetReading(false);
         _paragraphs.Children.Clear();
         foreach (var paragraph in content.Paragraphs)
         {
@@ -123,13 +185,21 @@ internal sealed class PanelReader
 
         _root.Visibility = Visibility.Visible;
         _scroll.ChangeView(null, 0, null, true);
-        if (content.StartIndex > 0)
+        _startParagraph = ParagraphOf(content.StartIndex);
+        if (_startParagraph > 0)
         {
             _paragraphs.LayoutUpdated += ScrollToStart;
         }
     }
 
-    /// <summary>Closes the reader and returns the paragraph at the top, so the next visit can start there.</summary>
+    /// <summary>Shows Stop while the open item is being read aloud, and Read aloud otherwise.</summary>
+    public void SetReading(bool reading)
+    {
+        _readAloud.Content = Widgets.Text(reading ? StopLabel : ReadAloudLabel, TypeScale.Body);
+        AutomationProperties.SetName(_readAloud, reading ? StopLabel : ReadAloudLabel);
+    }
+
+    /// <summary>Closes the reader and returns the sentence at the top, so the next visit can start there.</summary>
     public (string Id, int Index)? Close()
     {
         if (!IsOpen || _content is not { } content)
@@ -137,7 +207,7 @@ internal sealed class PanelReader
             return null;
         }
 
-        var index = TopParagraph();
+        var index = SentenceOf(TopParagraph());
         _root.Visibility = Visibility.Collapsed;
         _paragraphs.LayoutUpdated -= ScrollToStart;
         _paragraphs.Children.Clear();
@@ -180,15 +250,34 @@ internal sealed class PanelReader
         return 0;
     }
 
+    /// <summary>The number of the first sentence of a paragraph.</summary>
+    private int SentenceOf(int paragraph) => _sentenceCounts.Take(paragraph).Sum();
+
+    /// <summary>The paragraph a sentence is in. A sentence past the end, which means the page was read to the end, is the top.</summary>
+    private int ParagraphOf(int sentence)
+    {
+        var seen = 0;
+        for (var paragraph = 0; paragraph < _sentenceCounts.Length; paragraph++)
+        {
+            seen += _sentenceCounts[paragraph];
+            if (sentence < seen)
+            {
+                return paragraph;
+            }
+        }
+
+        return 0;
+    }
+
     private void ScrollToStart(object? sender, object e)
     {
-        if (_content is not { } content || content.StartIndex >= _paragraphs.Children.Count)
+        if (_startParagraph >= _paragraphs.Children.Count)
         {
             _paragraphs.LayoutUpdated -= ScrollToStart;
             return;
         }
 
-        var target = (FrameworkElement)_paragraphs.Children[content.StartIndex];
+        var target = (FrameworkElement)_paragraphs.Children[_startParagraph];
         if (target.ActualHeight <= 0)
         {
             return;

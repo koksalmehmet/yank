@@ -9,7 +9,7 @@ public static class CommandCatalog
 {
     public const string SettingsId = "settings";
     public const string PauseId = "pauseCapture";
-    public const string SequenceId = "pasteSequence";
+    public const string SequenceId = "pasteSeveral";
     public const string RestoreWindowId = "restoreWindow";
 
     private static readonly YankCommand[] All =
@@ -23,8 +23,12 @@ public static class CommandCatalog
         new("captureArea", "Capture area", ["screenshot", "screen", "capture", "area", "snip"], ""),
         new("grabText", "Grab text", ["ocr", "text", "screen", "capture"], ""),
         new("pickColour", "Pick colour", ["color", "colour", "eyedropper", "hex"], ""),
-        new("newNote", "New note", ["note", "write", "saved", "jot"], ""),
-        new("saveToLibrary", "Save to Yank", ["save", "selection", "file", "library", "keep"], ""),
+        new("note", "New note", ["note", "write", "saved", "jot"], ""),
+        new("save", "Save to Yank", ["save", "selection", "file", "library", "keep"], ""),
+        new("readAloud", "Read aloud", ["read", "aloud", "speak", "voice", "listen", "selection"], ""),
+        new("meeting", "Record meeting", ["meeting", "record", "call", "transcript", "minutes", "notes"], ""),
+        new("dictate", "Dictate", ["dictate", "voice", "speak", "talk", "microphone", "type"], ""),
+        new("pasteLastDictation", "Paste last dictation", ["paste", "dictate", "dictation", "voice", "again"], ""),
         new("translate", "Translate", ["translate", "language"], ""),
         new("awakeOneHour", "Keep awake for 1 hour", ["awake", "sleep", "caffeinate"], ""),
         new("awakeThreeHours", "Keep awake for 3 hours", ["awake", "sleep", "caffeinate"], ""),

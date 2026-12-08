@@ -45,6 +45,7 @@ internal sealed partial class YankWindow
         Devices,
         Commands,
         Awake,
+        Voice,
         Ai,
     }
 
@@ -60,6 +61,7 @@ internal sealed partial class YankWindow
         (Place.Devices, "Devices", ""),
         (Place.Commands, "Commands", ""),
         (Place.Awake, "Keep awake", "\uE706"),
+        (Place.Voice, "Voice", "\uE720"),
         (Place.Ai, "AI", "\uE8BD"),
     ];
 
@@ -330,6 +332,7 @@ internal sealed partial class YankWindow
             Place.Devices => DevicesPage(),
             Place.Commands => CommandsPage(),
             Place.Awake => AwakePage(),
+            Place.Voice => VoicePage(),
             Place.Ai => AiPage(),
             _ => GeneralPage(),
         };
@@ -423,6 +426,13 @@ internal sealed partial class YankWindow
         _host.AutoClearSeconds.ToString(CultureInfo.InvariantCulture),
         _host.CleanLinks ? "1" : "0",
         _host.AwakeStatus,
+        _host.SpeechDownloadId,
+        _host.SpeechDownloadPercent.ToString(CultureInfo.InvariantCulture),
+        _host.SpeechError,
+        _host.SpeechModel?.Id ?? "",
+        _host.SpeechReady ? "1" : "0",
+        _host.SpeechLanguage,
+        _host.PhonesMayType ? "1" : "0",
         _host.HandOffFolder,
         _host.ChosenAgent?.Id ?? "",
         string.Join(',', AgentTool.All.Select(tool => _host.AgentFound(tool) ? tool.Id : "")),

@@ -66,6 +66,74 @@ public sealed class SavedLibrary
         return record;
     }
 
+    /// <summary>Keeps a meeting that was recorded on this device. <paramref name="id"/> is the one its audio file is named after.</summary>
+    public SavedRecord SaveMeeting(string id, string name, long startedAtMs, long endedAtMs, IReadOnlyList<SavedSpeaker> speakers, string transcriptJson)
+    {
+        var hasTranscript = transcriptJson.Length > 0;
+        if (hasTranscript)
+        {
+            Files.AddText(id, SavedRecord.FileTranscript, transcriptJson);
+        }
+
+        var now = NowMillis();
+        var record = SavedRecord.Meeting(id, TextLimits.Cut(name, SavedRecord.MaxNameCharacters), startedAtMs, now, deviceOrigin: _deviceOrigin, deviceName: DeviceName)
+            .WithRecording(endedAtMs, speakers, hasTranscript, now);
+        Put(record);
+        return record;
+    }
+
+    /// <summary>Sets what a meeting's notes say. Returns the changed record, or null when the item is not a live meeting.</summary>
+    public SavedRecord? SetMeetingNotes(string id, string summary, IReadOnlyList<string> decisions, IReadOnlyList<SavedTodo> todos)
+    {
+        if (Find(id) is not { IsDeleted: false, Kind: SavedRecord.KindMeeting } record)
+        {
+            return null;
+        }
+
+        var changed = record.WithNotes(summary, decisions, todos, NowMillis());
+        Put(changed);
+        return changed;
+    }
+
+    /// <summary>Adds a note that came through the inbox, under the id of the inbox item. False when the item is already here.</summary>
+    public bool ImportNote(string id, string text, long whenMs)
+    {
+        var body = TextLimits.CutToBytes(text, SavedRecord.MaxNoteBytes);
+        if (body.Trim().Length == 0 || Find(id) is not null
+            || All().Any(record => record.Kind == SavedRecord.KindNote && string.Equals(record.NoteText, body, StringComparison.Ordinal)))
+        {
+            return false;
+        }
+
+        Put(SavedRecord.Note(id, body, whenMs, deviceOrigin: _deviceOrigin, deviceName: DeviceName));
+        return true;
+    }
+
+    /// <summary>
+    /// Adds a page that came through the inbox, under the id of the inbox item, with its readable text when it sent some.
+    /// False when the item is already here, or the page was saved before, or the address is not a web address.
+    /// </summary>
+    public bool ImportPage(string id, string address, string title, string? text, long whenMs)
+    {
+        var trimmed = address.Trim();
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https") || trimmed.Length > SavedRecord.MaxAddressCharacters
+            || Find(id) is not null
+            || All().Any(record => record.Kind == SavedRecord.KindPage && string.Equals(record.Address, trimmed, StringComparison.Ordinal)))
+        {
+            return false;
+        }
+
+        var body = text is null ? "" : TextLimits.CutToBytes(text, SavedRecord.MaxPageTextBytes);
+        var hasText = body.Trim().Length > 0;
+        if (hasText)
+        {
+            Files.AddText(id, SavedRecord.FileText, body);
+        }
+
+        Put(SavedRecord.Page(id, trimmed, title, hasText, whenMs, deviceOrigin: _deviceOrigin, deviceName: DeviceName));
+        return true;
+    }
+
     public SavedRecord? ChangeNote(string id, string text)
     {
         if (Find(id) is not { IsDeleted: false, Kind: SavedRecord.KindNote } record)

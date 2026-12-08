@@ -7,7 +7,7 @@ using Yank.Core;
 namespace Yank.Windows;
 
 /// <summary>What the panel's reader shows: a saved page, or the notes of a meeting.</summary>
-internal sealed record ReaderContent(string Id, string Title, string Meta, IReadOnlyList<string> Paragraphs, int StartIndex, string? Address, bool CanSummarise);
+internal sealed record ReaderContent(string Id, string Title, string Meta, IReadOnlyList<string> Paragraphs, int StartIndex, string? Address, bool CanSummarise, bool CanReadAloud);
 
 /// <summary>The saved library as the panel uses it: notes, pages, meetings and files.</summary>
 internal sealed partial class Host
@@ -124,11 +124,14 @@ internal sealed partial class Host
                         paragraphs = [record.Address ?? record.DisplayName];
                     }
 
-                    return new ReaderContent(record.Id, record.DisplayName, PageMeta(record, text), paragraphs, Math.Min(record.ReadIndex, paragraphs.Count - 1), record.Address, CanAskAgent);
+                    return new ReaderContent(record.Id, record.DisplayName, PageMeta(record, text), paragraphs, record.ReadIndex, record.Address, CanAskAgent, CanReadAloud: true);
                 }
 
                 case SavedRecord.KindMeeting:
-                    return new ReaderContent(record.Id, record.DisplayName, MeetingMeta(record), MeetingParagraphs(record), 0, null, CanAskAgent);
+                {
+                    var notes = MeetingParagraphs(record).Concat(await TranscriptLinesAsync(record).ConfigureAwait(true)).ToArray();
+                    return new ReaderContent(record.Id, record.DisplayName, MeetingMeta(record), notes, 0, null, CanAskAgent, CanReadAloud: false);
+                }
                 default:
                     return null;
             }

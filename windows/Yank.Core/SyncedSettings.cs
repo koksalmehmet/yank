@@ -238,6 +238,107 @@ public sealed class SyncedSettings
         }
     }
 
+    /// <summary>One term per line, with the spellings the engine tends to write for it after a colon: <c>Yank: yank, yanc</c>.</summary>
+    public static string FormatVocabulary(IReadOnlyList<VocabularyTerm> terms) =>
+        string.Join('\n', terms.Select(static term => term.SoundsLike.Count == 0 ? term.Term : term.Term + ": " + string.Join(", ", term.SoundsLike)));
+
+    public static bool TryParseVocabulary(string text, out IReadOnlyList<VocabularyTerm> terms, out string error)
+    {
+        var parsed = new List<VocabularyTerm>();
+        terms = parsed;
+        error = "";
+        foreach (var line in Lines(text))
+        {
+            var colon = line.IndexOf(':', StringComparison.Ordinal);
+            var term = (colon < 0 ? line : line[..colon]).Trim();
+            var sounds = colon < 0
+                ? new List<string>()
+                : line[(colon + 1)..].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+            if (Length(term) is < 1 or > MaxTermLength || sounds.Count > MaxSoundsLike || sounds.Any(static spelling => Length(spelling) is < MinSoundsLikeLength or > MaxTermLength))
+            {
+                error = "“" + line + "” is not a term Yank can use. A term has up to " + MaxTermLength + " characters, and up to " + MaxSoundsLike + " spellings of at least " + MinSoundsLikeLength + ".";
+                return false;
+            }
+
+            parsed.Add(new VocabularyTerm(term, sounds));
+        }
+
+        if (parsed.Count > MaxVocabulary)
+        {
+            error = "Yank keeps up to " + MaxVocabulary + " terms.";
+            return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>One replacement per line: <c>what is heard -> what to write</c>.</summary>
+    public static string FormatReplacements(IReadOnlyList<WordReplacement> replacements) =>
+        string.Join('\n', replacements.Select(static item => item.From + " -> " + item.To));
+
+    public static bool TryParseReplacements(string text, out IReadOnlyList<WordReplacement> replacements, out string error)
+    {
+        var parsed = new List<WordReplacement>();
+        replacements = parsed;
+        error = "";
+        foreach (var line in Lines(text))
+        {
+            var arrow = line.IndexOf("->", StringComparison.Ordinal);
+            var from = arrow < 0 ? "" : line[..arrow].Trim();
+            var to = arrow < 0 ? "" : line[(arrow + 2)..].Trim();
+            if (Length(from) is < 1 or > MaxFromLength || Length(to) > MaxToLength)
+            {
+                error = "“" + line + "” needs the form: what is heard -> what to write.";
+                return false;
+            }
+
+            parsed.Add(new WordReplacement(from, to));
+        }
+
+        if (parsed.Count > MaxReplacements)
+        {
+            error = "Yank keeps up to " + MaxReplacements + " replacements.";
+            return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>One program per line: <c>chrome.exe: casual</c>. Only the entries of this platform are shown; the others are kept.</summary>
+    public static string FormatAppStyles(IReadOnlyList<AppStyle> styles) =>
+        string.Join('\n', styles.Where(static style => style.Platform == WindowsPlatform).Select(static style => style.App + ": " + style.Style));
+
+    public static bool TryParseAppStyles(string text, IReadOnlyList<AppStyle> current, out IReadOnlyList<AppStyle> styles, out string error)
+    {
+        var parsed = current.Where(static style => style.Platform != WindowsPlatform).ToList();
+        styles = parsed;
+        error = "";
+        foreach (var line in Lines(text))
+        {
+            var colon = line.LastIndexOf(':');
+            var app = colon < 0 ? "" : line[..colon].Trim();
+            var style = colon < 0 ? "" : line[(colon + 1)..].Trim().ToLowerInvariant();
+            if (Length(app) is < 1 or > MaxAppLength || !Styles.Contains(style))
+            {
+                error = "“" + line + "” needs the form: program.exe: " + string.Join(", ", Styles) + ".";
+                return false;
+            }
+
+            parsed.Add(new AppStyle(WindowsPlatform, app, app, style));
+        }
+
+        if (parsed.Count > MaxAppStyles)
+        {
+            error = "Yank keeps up to " + MaxAppStyles + " styles.";
+            return false;
+        }
+
+        return true;
+    }
+
+    private static IEnumerable<string> Lines(string text) =>
+        text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
     private void Set(string key, JsonNode value, long changedAt)
     {
         if (!IsValid(key, value))

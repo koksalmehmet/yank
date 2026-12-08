@@ -40,6 +40,7 @@ public sealed class SavedRecord
     public const int MaxNoteBytes = 64 * 1024;
     public const int MaxPageTextBytes = 2 * 1024 * 1024;
     public const int MaxTranscriptBytes = 8 * 1024 * 1024;
+    public const int MaxSummaryBytes = 64 * 1024;
     public const int MaxAddressCharacters = 2048;
     public const int MaxTitleCharacters = 256;
     public const int MaxNameCharacters = 80;
@@ -259,6 +260,18 @@ public sealed class SavedRecord
 
     public SavedRecord WithGroup(string? group, long nowMs) =>
         With(GroupKey, group?.Trim() is { Length: > 0 } trimmed ? JsonValue.Create(trimmed) : null, nowMs);
+
+    /// <summary>A meeting that has ended: when it ended, who spoke, and whether its transcript is kept.</summary>
+    public SavedRecord WithRecording(long endedAtMs, IEnumerable<SavedSpeaker> speakers, bool hasTranscript, long nowMs) =>
+        With(EndedKey, JsonValue.Create(endedAtMs), nowMs)
+            .With(SpeakersKey, SpeakersJson(speakers), nowMs)
+            .With(HasTranscriptKey, JsonValue.Create(hasTranscript), nowMs);
+
+    /// <summary>The notes of a meeting: its summary, what was decided and what is to be done.</summary>
+    public SavedRecord WithNotes(string summary, IEnumerable<string> decisions, IEnumerable<SavedTodo> todos, long nowMs) =>
+        With(SummaryKey, JsonValue.Create(TextLimits.CutToBytes(summary, MaxSummaryBytes)), nowMs)
+            .With(DecisionsKey, DecisionsJson(decisions), nowMs)
+            .With(TodosKey, TodosJson(todos), nowMs);
 
     public SavedRecord WithKept(bool kept, long nowMs) => With(KeptKey, JsonValue.Create(kept), nowMs);
 

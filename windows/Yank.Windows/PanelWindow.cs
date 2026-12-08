@@ -121,7 +121,8 @@ internal sealed class PanelWindow
         _previewText.VerticalAlignment = VerticalAlignment.Top;
         _preview = BuildPreview();
         _preview.Visibility = Visibility.Collapsed;
-        _reader = new PanelReader(content => _host.SummariseSaved(content.Id), _host.OpenAddress);
+        _reader = new PanelReader(content => _host.SummariseSaved(content.Id), _host.OpenAddress, _host.ToggleReadAloud);
+        _host.ReadingChanged += () => _reader.SetReading(_reader.Content is { } shown && _host.IsReadingAloud(shown.Id));
         _host.ReadRequested += entry =>
         {
             if (_open)
@@ -505,7 +506,11 @@ internal sealed class PanelWindow
             return;
         }
 
-        _host.SetReadIndex(position.Id, position.Index);
+        if (!_host.StopReadAloud(position.Id))
+        {
+            _host.SetReadIndex(position.Id, position.Index);
+        }
+
         _resultsScroll.Visibility = _results.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         Fit();
         _query.Focus(FocusState.Programmatic);

@@ -49,6 +49,8 @@ internal static class Native
     public const int VkReturn = 0x0D;
     public const int VkV = 0x56;
     public const int VkC = 0x43;
+    private const uint KeyEventUnicode = 0x0004;
+    private const int TypeBatch = 512;
     public const int VkLeftWin = 0x5B;
     public const int VkRightWin = 0x5C;
     private const int KeyDownBit = 0x8000;
@@ -400,6 +402,51 @@ internal static class Native
             }
         }
     }
+
+    /// <summary>Types text into the window that has the focus, a character at a time, without touching the clipboard.</summary>
+    public static void TypeText(string text)
+    {
+        var inputs = new List<INPUT>(text.Length * 2);
+        foreach (var character in text)
+        {
+            if (character == '\r')
+            {
+                continue;
+            }
+
+            if (character == '\n')
+            {
+                inputs.Add(Key(VkReturn, false));
+                inputs.Add(Key(VkReturn, true));
+                continue;
+            }
+
+            inputs.Add(Character(character, false));
+            inputs.Add(Character(character, true));
+        }
+
+        for (var offset = 0; offset < inputs.Count; offset += TypeBatch)
+        {
+            var batch = inputs.GetRange(offset, Math.Min(TypeBatch, inputs.Count - offset)).ToArray();
+            if (SendInput((uint)batch.Length, batch, Marshal.SizeOf<INPUT>()) != batch.Length)
+            {
+                throw new InvalidOperationException("The text did not land (" + Marshal.GetLastWin32Error() + ").");
+            }
+        }
+    }
+
+    private static INPUT Character(char character, bool up) => new()
+    {
+        type = InputKeyboard,
+        U = new InputUnion
+        {
+            ki = new KEYBDINPUT
+            {
+                wScan = character,
+                dwFlags = KeyEventUnicode | (up ? KeyEventKeyUp : 0),
+            },
+        },
+    };
 
     /// <summary>Lets go of Shift, Alt and Windows if they are held, so a shortcut that used them does not change the keystroke sent next.</summary>
     public static void ReleaseModifiers()

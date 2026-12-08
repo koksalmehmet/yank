@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json.Nodes;
 
 namespace Yank.Core;
@@ -13,6 +14,8 @@ namespace Yank.Core;
 /// </summary>
 public sealed partial class SyncEngine
 {
+    private const string PageTextAttachment = "page.txt";
+
     private SavedLibrary? _saved;
 
     private SavedLibrary Saved => _saved ??= new SavedLibrary(_database, _deviceName);
@@ -43,6 +46,21 @@ public sealed partial class SyncEngine
         {
             Saved.Files.KeepOnly(record.Id, name, SyncCrypto.Hex(descriptor.Sha256));
         }
+    }
+
+    /// <summary>Takes a note or a page the browser extension sent through the inbox into the library.</summary>
+    private InboxOutcome ImportSavedFromInbox(byte[] itemId, InboxPlain plain)
+    {
+        var id = SyncCrypto.Hex(itemId);
+        var whenMs = (plain.ReceivedAt > 0 ? plain.ReceivedAt : DateTimeOffset.UtcNow.ToUnixTimeSeconds()) * 1000L;
+        if (plain.Save == SyncClient.InboxSaveNote)
+        {
+            return Saved.ImportNote(id, plain.Text, whenMs) ? InboxOutcome.Created : InboxOutcome.Already;
+        }
+
+        var readable = plain.Attachments.FirstOrDefault(static attachment => attachment.Name == PageTextAttachment);
+        var text = readable is null ? null : Encoding.UTF8.GetString(readable.Data);
+        return Saved.ImportPage(id, plain.Text, plain.Title ?? "", text, whenMs) ? InboxOutcome.Created : InboxOutcome.Already;
     }
 
     private async Task<int> PushSavedAsync(ServerInfo info, List<string> issues, CancellationToken cancellationToken)

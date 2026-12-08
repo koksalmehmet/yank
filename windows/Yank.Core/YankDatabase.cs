@@ -223,10 +223,14 @@ public sealed class YankDatabase : IDisposable
     /// <summary>Where the content of saved items is kept, next to the database.</summary>
     public string SavedFilesDirectory { get; }
 
+    /// <summary>Where speech models and recordings are kept, next to the database.</summary>
+    public string SpeechDirectory { get; }
+
     public YankDatabase(string path)
     {
         var directory = Path.GetDirectoryName(path);
         SavedFilesDirectory = Path.Combine(string.IsNullOrEmpty(directory) ? "." : directory, "saved");
+        SpeechDirectory = Path.Combine(string.IsNullOrEmpty(directory) ? "." : directory, "speech");
         if (!string.IsNullOrEmpty(directory))
         {
             Directory.CreateDirectory(directory);
