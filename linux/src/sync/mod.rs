@@ -11,17 +11,22 @@ pub mod notices;
 pub mod pairing;
 pub mod reseal;
 pub mod rotation;
+pub mod saved;
 pub mod secret_store;
 
 use crate::config::RetentionDays;
 use crate::storage::{
-    ClipItem, ClipKind, DirtyNotice, SavedKind, SnippetItem, Storage, SyncRetryRecord,
+    ClipItem, ClipKind, DirtyNotice, PulledSaved, SavedKind, StoredSaved, SnippetItem, Storage, SyncRetryRecord,
     snippet_differs_from_remote,
 };
 use crate::sync::notices::NoticeEntry;
+use crate::sync::saved::{
+    FILE_CONTENT, FILE_TEXT, FILE_TRANSCRIPT, MAX_PAGE_TEXT_BYTES, MAX_TRANSCRIPT_BYTES, SavedRecord,
+};
 use crate::sync::client::{SyncApiError, SyncClient};
 use crate::sync::crypto::{
-    AccountKeys, CryptoError, FIXED_RECORD_ID, FIXED_RECORD_ID_HEX, FileDescriptor, ID_SIZE,
+    AccountKeys, CryptoError, FILE_CHUNK_SIZE, FIXED_RECORD_ID, FIXED_RECORD_ID_HEX, FileDescriptor, FileOpener,
+    FileSealer, ID_SIZE,
     InboxPlaintext, KEY_SIZE, OpenedPairingRequest, PROTOCOL_VERSION, PairingOffer, PushNotice,
     PairingRequestState, SealedRecord, SharePayload, create_pairing_offer, create_pairing_request,
     create_pairing_response, decode_recovery_key, derive_account_keys, encode_recovery_key,
@@ -40,11 +45,13 @@ use base64::{
     Engine as _,
     engine::general_purpose::{STANDARD as BASE64_STANDARD, URL_SAFE_NO_PAD},
 };
+use futures_util::StreamExt;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
+use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
 const INLINE_TEXT_LIMIT: usize = 50_000;
 const PREVIEW_CHARS: usize = 500;
@@ -55,6 +62,7 @@ const KNOWN_HISTORY_LIMITS: [i64; 3] = [100, 500, 1000];
 const MINUTES_PER_DAY: i64 = 24 * 60;
 const SETTINGS_COLLECTION: &str = "settings";
 const NOTICES_COLLECTION: &str = "notices";
+const SAVED_COLLECTION: &str = "saved";
 const IOS_PLATFORM: &str = "iOS";
 const SETTINGS_KNOWN_KEYS: [&str; 4] = ["historyLimit", "retentionMinutes", "retentionDays", "updatedAt"];
 const DEVICE_NAME_MAX_BYTES: usize = 64;
@@ -86,6 +94,8 @@ pub enum SyncError {
     Database(rusqlite::Error),
     SecretStore(SecretStoreError),
     KeyChain(&'static str),
+    /// A file on this computer could not be read or written.
+    FileIo(String),
 }
 
 impl fmt::Display for SyncError {
@@ -110,6 +120,7 @@ impl fmt::Display for SyncError {
             Self::Database(err) => write!(f, "sync database error: {err}"),
             Self::SecretStore(err) => write!(f, "{err}"),
             Self::KeyChain(msg) => f.write_str(msg),
+            Self::FileIo(msg) => write!(f, "could not read or write a file: {msg}"),
         }
     }
 }
@@ -195,6 +206,7 @@ pub struct SyncPullOutcome {
     pub devices: Vec<SyncedDevice>,
     /// Notices from the server with the position of each record.
     pub notices: Vec<(NoticeEntry, u64)>,
+    pub saved: Vec<PulledSaved>,
     pub failed_retries: Vec<SyncRetryRecord>,
     pub inbox_arrivals: usize,
     pub inbox_needs_device: usize,
@@ -1665,6 +1677,7 @@ impl SyncSession {
         &self,
         after: u64,
         wait_seconds: u64,
+        files_dir: &Path,
     ) -> Result<SyncPullOutcome, SyncError> {
         let capped_wait = wait_seconds.min(self.server_info.max_wait_seconds);
         let mut page = self
@@ -1693,6 +1706,7 @@ impl SyncSession {
         let mut snippets = Vec::new();
         let mut devices = Vec::new();
         let mut notices = Vec::new();
+        let mut saved = Vec::new();
         let mut failed_retries = Vec::new();
         let mut retention: Option<RemoteRetention> = None;
 
@@ -1737,6 +1751,17 @@ impl SyncSession {
                         });
                     }
                 },
+                SAVED_COLLECTION => match self.decode_saved_record(rec, files_dir).await {
+                    DecodeResult::Ready(record) => saved.push(record),
+                    DecodeResult::Failed(reason) => {
+                        failed_retries.push(SyncRetryRecord {
+                            collection: rec.collection.clone(),
+                            id: rec.id.clone(),
+                            position: rec.position,
+                            reason,
+                        });
+                    }
+                },
                 NOTICES_COLLECTION => match self.decode_notice_record(rec) {
                     Ok(entry) => notices.push((entry, rec.position)),
                     // A notice is short-lived and never changes, so one that cannot be read is skipped.
@@ -1752,6 +1777,7 @@ impl SyncSession {
             snippets,
             devices,
             notices,
+            saved,
             failed_retries,
             inbox_arrivals,
             inbox_needs_device,
@@ -1763,11 +1789,13 @@ impl SyncSession {
     pub async fn retry_failed_records(
         &self,
         retries: &[SyncRetryRecord],
+        files_dir: &Path,
     ) -> Result<
         (
             Vec<ClipItem>,
             Vec<SnippetItem>,
             Vec<SyncedDevice>,
+            Vec<PulledSaved>,
             Vec<(String, String)>,
             Vec<SyncRetryRecord>,
         ),
@@ -1776,6 +1804,7 @@ impl SyncSession {
         let mut clips = Vec::new();
         let mut snippets = Vec::new();
         let mut devices = Vec::new();
+        let mut saved = Vec::new();
         let mut resolved = Vec::new();
         let mut still_failed = Vec::new();
 
@@ -1831,6 +1860,20 @@ impl SyncSession {
                         });
                     }
                 },
+                SAVED_COLLECTION => match self.decode_saved_record(&rec, files_dir).await {
+                    DecodeResult::Ready(record) => {
+                        saved.push(record);
+                        resolved.push((retry.collection.clone(), retry.id.clone()));
+                    }
+                    DecodeResult::Failed(reason) => {
+                        still_failed.push(SyncRetryRecord {
+                            collection: retry.collection.clone(),
+                            id: retry.id.clone(),
+                            position: rec.position,
+                            reason,
+                        });
+                    }
+                },
                 "devices" => match self.decode_device_record(&rec) {
                     DecodeResult::Ready(dev) => {
                         devices.push(dev);
@@ -1851,7 +1894,7 @@ impl SyncSession {
             }
         }
 
-        Ok((clips, snippets, devices, resolved, still_failed))
+        Ok((clips, snippets, devices, saved, resolved, still_failed))
     }
 
     pub async fn create_share_link(
@@ -2079,6 +2122,214 @@ impl SyncSession {
         Ok(envelope)
     }
 
+    /// A Saved record from the server, with the files it names fetched into `files_dir`.
+    async fn decode_saved_record(&self, rec: &RemoteRecord, files_dir: &Path) -> DecodeResult<PulledSaved> {
+        let envelope = match self.open_envelope(rec) {
+            Ok(envelope) => envelope,
+            Err(reason) => return DecodeResult::Failed(reason),
+        };
+        let record = match SavedRecord::from_item(&rec.id, &envelope.item) {
+            Ok(record) => record,
+            Err(reason) => return DecodeResult::Failed(reason),
+        };
+        let named = record.file_names();
+        // A known kind names only the files it carries, and a deleted record names none.
+        if record.is_known_kind() && envelope.files.keys().any(|name| !named.contains(&name.as_str())) {
+            return DecodeResult::Failed("invalid file descriptor".to_string());
+        }
+        for (name, descriptor) in &envelope.files {
+            let limit = match name.as_str() {
+                FILE_TEXT => MAX_PAGE_TEXT_BYTES,
+                FILE_TRANSCRIPT => MAX_TRANSCRIPT_BYTES,
+                FILE_CONTENT => self.server_info.max_file_bytes,
+                // A file name this build does not know belongs to a kind it cannot show, so there is nothing to fetch.
+                _ => continue,
+            };
+            if descriptor.length as u64 > limit {
+                return DecodeResult::Failed("invalid file descriptor".to_string());
+            }
+            if let Err(err) = self.fetch_saved_file(descriptor, files_dir).await {
+                return DecodeResult::Failed(format!("could not fetch a file: {err}"));
+            }
+        }
+        DecodeResult::Ready(PulledSaved {
+            record,
+            files: envelope.files,
+            position: rec.position,
+        })
+    }
+
+    /// Fetches one file of a Saved record into `files_dir`, unless it is there already. A download that broke
+    /// off carries on from its last whole chunk.
+    async fn fetch_saved_file(&self, descriptor: &FileDescriptor, files_dir: &Path) -> Result<(), SyncError> {
+        let sha256 = hex::encode(URL_SAFE_NO_PAD.decode(&descriptor.sha256).map_err(|_| CryptoError::InvalidLength)?);
+        let target = files_dir.join(&sha256);
+        if std::fs::metadata(&target).is_ok_and(|meta| meta.len() == descriptor.length as u64) {
+            return Ok(());
+        }
+        crate::config::ensure_private_dir(files_dir).map_err(file_io)?;
+        let partial = target.with_extension(PARTIAL_EXTENSION);
+        let mut opener = FileOpener::new(descriptor)?;
+        let (std_file, mut opener) = {
+            let path = partial.clone();
+            let chunks = descriptor.chunks;
+            tokio::task::spawn_blocking(move || {
+                let file = open_partial(&path, &mut opener, chunks)?;
+                Ok::<_, SyncError>((file, opener))
+            })
+            .await
+            .map_err(|err| SyncError::FileIo(err.to_string()))??
+        };
+        let mut file = tokio::fs::File::from_std(std_file);
+        let offset = opener.sealed_offset();
+        let response = self
+            .client
+            .get_file_from(&self.keys, &descriptor_file_id_hex(descriptor)?, offset)
+            .await?;
+        if offset > 0 && response.status().as_u16() != PARTIAL_CONTENT_STATUS {
+            // The server sent the whole file, so start over.
+            opener = FileOpener::new(descriptor)?;
+            file.set_len(0).await.map_err(file_io)?;
+            file.seek(std::io::SeekFrom::Start(0)).await.map_err(file_io)?;
+        }
+        let mut body = response.bytes_stream();
+        while let Some(piece) = body.next().await {
+            let sealed = piece.map_err(SyncApiError::from)?;
+            match opener.push(&sealed) {
+                Ok(plain) => file.write_all(&plain).await.map_err(file_io)?,
+                Err(err) => {
+                    discard(&partial).await;
+                    return Err(err.into());
+                }
+            }
+        }
+        if let Err(err) = opener.finish() {
+            discard(&partial).await;
+            return Err(err.into());
+        }
+        file.sync_all().await.map_err(file_io)?;
+        drop(file);
+        tokio::fs::rename(&partial, &target).await.map_err(file_io)
+    }
+
+    /// Seals the file at `source` and sends it. The sealed bytes pass through a private file beside it, so a
+    /// large file is never held whole in memory.
+    async fn upload_saved_file(&self, source: &Path, length: u64) -> Result<FileDescriptor, SyncError> {
+        let Some(sealed_len) = sealed_file_size(length) else {
+            return Err(SyncError::FileTooLarge);
+        };
+        if sealed_len > self.server_info.max_file_bytes {
+            return Err(SyncError::FileTooLarge);
+        }
+        let sealed_path = source.with_extension(SEALED_EXTENSION);
+        let descriptor = {
+            let from = source.to_path_buf();
+            let to = sealed_path.clone();
+            tokio::task::spawn_blocking(move || seal_to_file(&from, &to, length))
+                .await
+                .map_err(|err| SyncError::FileIo(err.to_string()))??
+        };
+        let sent = self
+            .client
+            .put_file_from(&self.keys, &descriptor_file_id_hex(&descriptor)?, &sealed_path, sealed_len)
+            .await;
+        discard(&sealed_path).await;
+        sent?;
+        Ok(descriptor)
+    }
+
+    /// Writes a Saved record, and the files it carries that the server does not hold yet. `Ok(None)` when a file
+    /// the record needs is not on this computer, so the record waits.
+    pub async fn upload_saved(&self, dirty: &StoredSaved, db_path: &Path) -> Result<Option<u64>, SyncError> {
+        let id_bytes = decode_hex_id(&dirty.record.id)?;
+        let scope = self.account_scope();
+        let files_dir = Storage::saved_files_dir_for(db_path);
+        let mut working = dirty.clone();
+        for _ in 0..CONFLICT_RETRIES {
+            let mut descriptors = BTreeMap::new();
+            for name in working.record.file_names() {
+                let Some(local) = working.files.get(name).cloned() else {
+                    return Ok(None);
+                };
+                let descriptor = match local.descriptor {
+                    Some(descriptor) => descriptor,
+                    None => {
+                        let path = files_dir.join(&local.sha256);
+                        if !path.is_file() {
+                            return Ok(None);
+                        }
+                        let descriptor = self.upload_saved_file(&path, local.length).await?;
+                        let store = Storage::open(db_path).map_err(|err| SyncError::Serialization(err.to_string()))?;
+                        store
+                            .set_saved_descriptor(&working.record.id, name, descriptor.clone())
+                            .map_err(|err| SyncError::Serialization(err.to_string()))?;
+                        descriptor
+                    }
+                };
+                descriptors.insert(name.to_string(), descriptor);
+            }
+            let envelope = RecordEnvelope {
+                v: PROTOCOL_VERSION,
+                files: descriptors,
+                item: working.record.to_item(),
+            };
+            let json = serde_json::to_vec(&envelope).map_err(|err| SyncError::Serialization(err.to_string()))?;
+            let sealed = seal_record(&json, &self.keys.account_id, &self.keys.data_key, SAVED_COLLECTION, &id_bytes)?;
+            if (sealed.ciphertext.len() as u64) > self.server_info.max_record_bytes {
+                return Err(SyncError::RecordTooLarge);
+            }
+            match self
+                .client
+                .put_record(
+                    &self.keys,
+                    SAVED_COLLECTION,
+                    &working.record.id,
+                    &sealed.write_salt,
+                    sealed.ciphertext,
+                    working.remote_position,
+                )
+                .await
+            {
+                Ok(position) => {
+                    let store = Storage::open(db_path).map_err(|err| SyncError::Serialization(err.to_string()))?;
+                    store
+                        .mark_saved_synced(&working.record, position, &scope)
+                        .map_err(|err| SyncError::Serialization(err.to_string()))?;
+                    return Ok(Some(position));
+                }
+                Err(SyncApiError::Status {
+                    status: 412,
+                    conflict_record,
+                    ..
+                }) => {
+                    let Some(current) = conflict_record else {
+                        working.remote_position = None;
+                        continue;
+                    };
+                    let DecodeResult::Ready(remote) = self.decode_saved_record(&current, &files_dir).await else {
+                        return Err(SyncError::Serialization("the server's copy of a Saved item could not be read".to_string()));
+                    };
+                    let mut store = Storage::open(db_path).map_err(|err| SyncError::Serialization(err.to_string()))?;
+                    store
+                        .apply_pull_batch(&scope, &[], &[], &[], &[], &[remote], &[], &[], None)
+                        .map_err(|err| SyncError::Serialization(err.to_string()))?;
+                    let merged = store
+                        .saved(&working.record.id)
+                        .map_err(|err| SyncError::Serialization(err.to_string()))?
+                        .ok_or_else(|| SyncError::Serialization("a Saved item went missing".to_string()))?;
+                    if !merged.needs_sync {
+                        return Ok(Some(current.position));
+                    }
+                    working = merged;
+                }
+                Err(err) => return Err(SyncError::Api(err)),
+            }
+        }
+        Err(SyncError::Serialization(
+            "too many version conflicts while uploading a Saved item".to_string(),
+        ))
+    }
+
     fn decode_notice_record(&self, rec: &RemoteRecord) -> Result<NoticeEntry, String> {
         let envelope = self.open_envelope(rec)?;
         NoticeEntry::from_item(&rec.id, &envelope.item)
@@ -2140,7 +2391,7 @@ impl SyncSession {
                     .map_err(SyncError::Serialization)?;
                 let mut store = Storage::open(db_path).map_err(|err| SyncError::Serialization(err.to_string()))?;
                 store
-                    .apply_pull_batch(&scope, &[], &[], &[], &[(remote, current.position)], &[], &[], None)
+                    .apply_pull_batch(&scope, &[], &[], &[], &[(remote, current.position)], &[], &[], &[], None)
                     .map_err(|err| SyncError::Serialization(err.to_string()))?;
                 Ok(current.position)
             }
@@ -2881,6 +3132,90 @@ fn merge_json_extras(
             _ => {}
         }
     }
+}
+
+const PARTIAL_EXTENSION: &str = "part";
+const SEALED_EXTENSION: &str = "sealed";
+const PARTIAL_CONTENT_STATUS: u16 = 206;
+/// How much of a file is read and sealed at once: four chunks.
+const FILE_READ_PIECE: usize = 4 * FILE_CHUNK_SIZE;
+const PRIVATE_FILE_MODE: u32 = 0o600;
+
+fn file_io(err: std::io::Error) -> SyncError {
+    SyncError::FileIo(err.to_string())
+}
+
+/// Removes a temporary file. One that is already gone is fine; any other failure is worth a line.
+async fn discard(path: &Path) {
+    if let Err(err) = tokio::fs::remove_file(path).await
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        eprintln!("yank: could not remove a temporary file: {err}");
+    }
+}
+
+/// Opens the partial download, keeps its whole chunks except the last one the file would have, and hands those
+/// to the opener. The file is left positioned at its end, ready for the rest.
+fn open_partial(path: &Path, opener: &mut FileOpener, chunks: usize) -> Result<std::fs::File, SyncError> {
+    use std::io::{Read, Seek, SeekFrom};
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(PRIVATE_FILE_MODE)
+        .open(path)
+        .map_err(file_io)?;
+    let on_disk = file.metadata().map_err(file_io)?.len();
+    // The last chunk is always fetched again, so a file that is not whole never passes as one.
+    let keep_chunks = usize::try_from(on_disk / FILE_CHUNK_SIZE as u64)
+        .unwrap_or(usize::MAX)
+        .min(chunks.saturating_sub(1));
+    let keep = (keep_chunks * FILE_CHUNK_SIZE) as u64;
+    file.set_len(keep).map_err(file_io)?;
+    let mut piece = vec![0u8; FILE_READ_PIECE];
+    let mut left = keep;
+    while left > 0 {
+        let take = usize::try_from(left).unwrap_or(FILE_READ_PIECE).min(FILE_READ_PIECE);
+        file.read_exact(&mut piece[..take]).map_err(file_io)?;
+        opener.resume(&piece[..take])?;
+        left -= take as u64;
+    }
+    file.seek(SeekFrom::End(0)).map_err(file_io)?;
+    Ok(file)
+}
+
+/// Seals the file at `from` into `to`, four chunks at a time.
+fn seal_to_file(from: &Path, to: &Path, length: u64) -> Result<FileDescriptor, SyncError> {
+    use std::io::{Read, Write};
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut input = std::fs::File::open(from).map_err(file_io)?;
+    if input.metadata().map_err(file_io)?.len() != length {
+        return Err(SyncError::FileIo("the file changed while it was being sent".to_string()));
+    }
+    let mut output = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(PRIVATE_FILE_MODE)
+        .open(to)
+        .map_err(file_io)?;
+    let size = usize::try_from(length).map_err(|_| SyncError::FileTooLarge)?;
+    let mut sealer = FileSealer::new(size);
+    let mut piece = vec![0u8; FILE_READ_PIECE];
+    let mut left = size;
+    loop {
+        let take = left.min(FILE_READ_PIECE);
+        input.read_exact(&mut piece[..take]).map_err(file_io)?;
+        output.write_all(&sealer.seal(&piece[..take])?).map_err(file_io)?;
+        left -= take;
+        if left == 0 {
+            break;
+        }
+    }
+    output.sync_all().map_err(file_io)?;
+    Ok(sealer.finish()?)
 }
 
 fn descriptor_file_id_hex(desc: &FileDescriptor) -> Result<String, SyncError> {

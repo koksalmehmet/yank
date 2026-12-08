@@ -2446,6 +2446,7 @@ async fn run_sync_worker(
             }
         }
 
+        let files_dir = Storage::saved_files_dir_for(&db_path);
         let bookmark = match Storage::open(&db_path) {
             Ok(store) => store.get_sync_bookmark(&scope),
             Err(err) => {
@@ -2460,10 +2461,10 @@ async fn run_sync_worker(
         };
 
         let pull_res = if wait_seconds == 0 {
-            Some(session.pull_changes(bookmark, 0).await)
+            Some(session.pull_changes(bookmark, 0, &files_dir).await)
         } else {
             tokio::select! {
-                res = session.pull_changes(bookmark, wait_seconds) => Some(res),
+                res = session.pull_changes(bookmark, wait_seconds, &files_dir) => Some(res),
                 _ = wake.notified() => None,
             }
         };
@@ -2501,6 +2502,7 @@ async fn run_sync_worker(
                             &outcome.snippets,
                             &devices,
                             &outcome.notices,
+                            &outcome.saved,
                             &outcome.failed_retries,
                             &[],
                             Some(outcome.next_bookmark),
@@ -2563,8 +2565,8 @@ async fn run_sync_worker(
             }
         };
         if !pending_retries.is_empty() {
-            match session.retry_failed_records(&pending_retries).await {
-                Ok((r_clips, r_snips, r_devs, resolved, still_failed)) => {
+            match session.retry_failed_records(&pending_retries, &files_dir).await {
+                Ok((r_clips, r_snips, r_devs, r_saved, resolved, still_failed)) => {
                     if active_gen.load(Ordering::SeqCst) != my_gen {
                         return;
                     }
@@ -2579,6 +2581,7 @@ async fn run_sync_worker(
                         &r_snips,
                         &dev_rows,
                         &[],
+                        &r_saved,
                         &still_failed,
                         &resolved,
                         None,
@@ -2696,6 +2699,33 @@ async fn run_sync_worker(
                     upload_errors += 1;
                     out_of_space |= err.is_out_of_space();
                     eprintln!("yank: notice upload deferred for {}: {err}", dirty.entry.id());
+                    match report_pass_end(&tx, my_gen, &err) {
+                        PassAction::Return => return,
+                        PassAction::Pause => {
+                            halt = true;
+                            break;
+                        }
+                        PassAction::Continue => {}
+                    }
+                }
+            }
+        }
+
+        if !halt {
+            let dirty_saved = Storage::open(&db_path)
+                .and_then(|store| store.list_dirty_saved())
+                .unwrap_or_else(|err| {
+                    eprintln!("yank: could not list Saved items to send: {err}");
+                    Vec::new()
+                });
+            for dirty in dirty_saved {
+                if active_gen.load(Ordering::SeqCst) != my_gen {
+                    return;
+                }
+                if let Err(err) = session.upload_saved(&dirty, &db_path).await {
+                    upload_errors += 1;
+                    out_of_space |= err.is_out_of_space();
+                    eprintln!("yank: Saved item upload deferred for {}: {err}", dirty.record.id);
                     match report_pass_end(&tx, my_gen, &err) {
                         PassAction::Return => return,
                         PassAction::Pause => {

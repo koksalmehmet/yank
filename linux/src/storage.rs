@@ -11,9 +11,11 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod notices_store;
+mod saved_store;
 mod synced_fields;
 
 pub use notices_store::DirtyNotice;
+pub use saved_store::{PulledSaved, StoredSaved, write_blob};
 
 const MERGE_BUMP_MS: i64 = 10;
 const SQLITE_BUSY_TIMEOUT_MS: i64 = 5000;
@@ -771,6 +773,8 @@ pub struct ClaimedPairingOffer {
 
 pub struct Storage {
     conn: Connection,
+    /// Where the files of Saved records are kept.
+    files_dir: PathBuf,
 }
 
 impl Storage {
@@ -909,13 +913,18 @@ impl Storage {
                 response_b64 TEXT NOT NULL
             );
             {notices_schema}
+            {saved_schema}
             ",
             notices_schema = notices_store::SCHEMA,
+            saved_schema = saved_store::SCHEMA,
         ))?;
 
         migrate_schema(&conn)?;
         restrict_sqlite_sidecar_files(path);
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            files_dir: Self::saved_files_dir_for(path),
+        })
     }
 
     pub fn upsert_clip(&self, clip: &ClipItem) -> Result<(), rusqlite::Error> {
@@ -1708,6 +1717,7 @@ impl Storage {
         snippets: &[SnippetItem],
         devices: &[(String, String, String, u64)],
         notices: &[(NoticeEntry, u64)],
+        saved: &[PulledSaved],
         failed_retries: &[SyncRetryRecord],
         resolved_retries: &[(String, String)],
         next_bookmark: Option<u64>,
@@ -1762,6 +1772,7 @@ impl Storage {
         }
 
         notices_store::apply_remote_notices(&tx, scope, notices)?;
+        saved_store::apply_remote_saved(&tx, scope, saved)?;
 
         for retry in failed_retries {
             tx.execute(
