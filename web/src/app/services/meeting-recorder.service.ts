@@ -212,7 +212,7 @@ export class MeetingRecorderService {
           text: todo.text,
           done: false,
           owner: todo.owner,
-          due: null,
+          due: todo.due,
         })),
       });
     } catch (err) {
@@ -288,6 +288,6 @@ export class MeetingRecorderService {
   private writeNotes(segments: readonly TranscriptSegment[], speakers: readonly SavedSpeaker[]): ReturnType<LibraryAiService['meetingNotes']> {
     const names = new Map(speakers.map((speaker) => [speaker.id, speaker.name]));
     const transcript = segments.map((segment) => `${names.get(segment.speaker) ?? segment.speaker}: ${segment.text}`).join('\n');
-    return this.ai.meetingNotes(transcript);
+    return this.ai.meetingNotes(transcript, this.startedAt);
   }
 }
