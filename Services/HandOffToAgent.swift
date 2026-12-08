@@ -11,6 +11,10 @@ import UniformTypeIdentifiers
 final class HandOffToAgent: NSObject {
     private static let folderKey = "handOffFolder"
     private static let staleAge: TimeInterval = 24 * 60 * 60
+    /// The prompt and picture files are removed this long after the terminal was asked to open.
+    private static let fileLifetime: Duration = .seconds(60)
+    /// A longer clipboard is cut, as the operating system limits arguments and environment to about 1 MB.
+    private static let maxClipboardBytes = 200_000
     /// The first line is fixed, so the prompt can never start with "-" and be read as a flag.
     private static let promptIntro = "From Yank:\nI copied this on my Mac. Read it, then ask me what I want done with it."
 
@@ -35,21 +39,42 @@ final class HandOffToAgent: NSObject {
         }
         guard let agent = chooseAgent(from: AgentCLI.allCases.filter { location.executables[$0] != nil }),
               let executable = location.executables[agent], let folder = chooseFolder() else { return }
+        var files: [URL] = []
         do {
             try prepareDirectory()
             let prompt = try promptText()
-            let script = try writeScript(prompt: prompt, folder: folder, executable: executable,
+            files += prompt.pictureFile.map { [$0] } ?? []
+            let script = try writeScript(prompt: prompt.text, folder: folder, executable: executable,
                                          searchPath: location.searchPath)
-            guard NSWorkspace.shared.open(script) else {
-                try FileManager.default.removeItem(at: script)
+            files += [script.script, script.promptFile]
+            guard NSWorkspace.shared.open(script.script) else {
+                removeFiles(files)
                 say("Could not open the terminal")
                 return
             }
+            let written = files
+            Task { [weak self] in
+                do { try await Task.sleep(for: Self.fileLifetime) } catch { return }
+                self?.removeFiles(written)
+            }
         } catch let failure as HandOffError {
+            removeFiles(files)
             say(failure.message)
         } catch {
             Log.app.warning("Could not hand a clip to an agent.")
+            removeFiles(files)
             say("Could not hand this to \(agent.title)")
+        }
+    }
+
+    /// Removes the files this hand-off wrote, whichever of them the script has not already removed.
+    private func removeFiles(_ files: [URL]) {
+        for file in files where FileManager.default.fileExists(atPath: file.path) {
+            do {
+                try FileManager.default.removeItem(at: file)
+            } catch {
+                Log.app.warning("Could not remove a hand-off file.")
+            }
         }
     }
 
@@ -109,22 +134,40 @@ final class HandOffToAgent: NSObject {
     }
 
     /// The prompt: what was copied, where it came from, and the path of a picture when the clipboard holds one.
-    private func promptText() throws -> String {
+    private func promptText() throws -> (text: String, pictureFile: URL?) {
         let board = NSPasteboard.general
+        let held = Set((board.types ?? []).map(\.rawValue))
+        guard held.isDisjoint(with: ConcealedPasteboardType.privateTypes.union([ConcealedPasteboardType.transient])) else {
+            throw HandOffError(message: "The clipboard holds something private, so Yank did not hand it off")
+        }
         var parts: [ContextPackPart] = []
         if let text = board.string(forType: .string), !text.isEmpty {
-            parts.append(ContextPackPart(heading: "Clipboard", source: "Clipboard", body: text))
+            parts.append(ContextPackPart(heading: "Clipboard", source: "Clipboard",
+                                         body: Self.cut(text, toBytes: Self.maxClipboardBytes)))
         }
         var picture = ""
+        var pictureFile: URL?
         if let png = pictureData(on: board) {
             let file = directory.appendingPathComponent("\(UUID().uuidString).png")
             try png.write(to: file, options: .atomic)
+            pictureFile = file
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
             picture = "\n\nA picture I copied is saved at \(file.path)."
         }
         guard !parts.isEmpty || !picture.isEmpty else { throw HandOffError(message: "Nothing on the clipboard to hand off") }
         parts.append(ContextPackReader.frontmost(app: NSWorkspace.shared.frontmostApplication))
-        return Self.promptIntro + "\n\n" + ContextPackReader.markdown(parts) + picture
+        return (Self.promptIntro + "\n\n" + ContextPackReader.markdown(parts) + picture, pictureFile)
+    }
+
+    /// The start of `text` that fits in `limit` UTF-8 bytes, cut between two characters.
+    private static func cut(_ text: String, toBytes limit: Int) -> String {
+        guard text.utf8.count > limit else { return text }
+        var end = text.utf8.index(text.utf8.startIndex, offsetBy: limit)
+        while end > text.startIndex {
+            if let head = String(text.utf8[..<end]) { return head }
+            end = text.utf8.index(before: end)
+        }
+        return ""
     }
 
     private func pictureData(on board: NSPasteboard) -> Data? {
@@ -133,7 +176,8 @@ final class HandOffToAgent: NSObject {
         return image.representation(using: .png, properties: [:])
     }
 
-    private func writeScript(prompt: String, folder: URL, executable: URL, searchPath: String) throws -> URL {
+    private func writeScript(prompt: String, folder: URL, executable: URL,
+                             searchPath: String) throws -> (script: URL, promptFile: URL) {
         let name = UUID().uuidString
         let promptFile = directory.appendingPathComponent(name + ".prompt")
         try Data(prompt.utf8).write(to: promptFile, options: .atomic)
@@ -148,6 +192,6 @@ final class HandOffToAgent: NSObject {
         """
         try Data(body.utf8).write(to: script, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
-        return script
+        return (script, promptFile)
     }
 }
