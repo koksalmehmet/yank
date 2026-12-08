@@ -29,10 +29,11 @@ struct SavedListView: View {
         case note(UUID)
         case page(UUID)
         case file(UUID)
+        case meeting(UUID)
 
         var id: UUID {
             switch self {
-            case .note(let id), .page(let id), .file(let id): id
+            case .note(let id), .page(let id), .file(let id), .meeting(let id): id
             }
         }
     }
@@ -142,6 +143,8 @@ struct SavedListView: View {
             if let record = saved.record(id: id) {
                 IOSSavedFilePreview(record: record, store: saved)
             }
+        case .meeting(let id):
+            IOSMeetingView(recordID: id, store: saved)
         }
     }
 
@@ -206,7 +209,8 @@ struct SavedListView: View {
                     return
                 }
                 presented = .file(record.id)
-            case .meeting, nil: break
+            case .meeting: presented = .meeting(record.id)
+            case nil: break
             }
         }
     }

@@ -21,6 +21,7 @@ final class IOSPCMCapture: @unchecked Sendable {
     private var converter: AVAudioConverter?
     private var samples: [Float] = []
     private var isRecording = false
+    private var sink: (@Sendable ([Float]) -> Void)?
 
     /// Turns on the microphone's input in `format`. False when the microphone gives a format Yank cannot convert.
     func prepare(input format: AVAudioFormat) -> Bool {
@@ -31,9 +32,12 @@ final class IOSPCMCapture: @unchecked Sendable {
         return true
     }
 
-    func begin() {
+    /// Starts collecting. With a `sink`, the samples go to it as they arrive and nothing is kept here, which is
+    /// how a long recording stays out of memory. The sink runs on the audio thread, so it must be quick.
+    func begin(sink: (@Sendable ([Float]) -> Void)? = nil) {
         lock.lock()
         samples = []
+        self.sink = sink
         isRecording = true
         lock.unlock()
     }
@@ -43,6 +47,7 @@ final class IOSPCMCapture: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         isRecording = false
+        sink = nil
         let heard = samples
         samples = []
         return heard
@@ -50,6 +55,14 @@ final class IOSPCMCapture: @unchecked Sendable {
 
     func discard() {
         _ = end()
+    }
+
+    /// Feeds this capture from the microphone's tap. The closure is made here, outside any actor, because it
+    /// runs on the audio thread.
+    func attach(to node: AVAudioInputNode, format: AVAudioFormat, frames: AVAudioFrameCount) {
+        node.installTap(onBus: 0, bufferSize: frames, format: format) { [self] buffer, _ in
+            consume(buffer)
+        }
     }
 
     /// Called for every buffer the microphone delivers, on the audio thread.
@@ -72,6 +85,11 @@ final class IOSPCMCapture: @unchecked Sendable {
             return input.buffer
         }
         guard status != .error, failure == nil, let channel = output.floatChannelData?[0] else { return }
-        samples.append(contentsOf: UnsafeBufferPointer(start: channel, count: Int(output.frameLength)))
+        let converted = UnsafeBufferPointer(start: channel, count: Int(output.frameLength))
+        if let sink {
+            sink(Array(converted))
+        } else {
+            samples.append(contentsOf: converted)
+        }
     }
 }

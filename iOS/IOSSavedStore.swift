@@ -259,7 +259,11 @@ final class IOSSavedStore: SavedSyncStore {
         guard isReady, let root = directory?.appendingPathComponent(Self.filesDirectoryName, isDirectory: true),
               let folders = try? FileManager.default.contentsOfDirectory(atPath: root.path) else { return }
         // A file can arrive before its record, so only the files of records known to be deleted go.
-        let deleted = Set(savedForSync.filter(\.isDeleted).map(\.id.uuidString))
+        let deletedRecords = savedForSync.filter(\.isDeleted)
+        for record in deletedRecords where record.kind == .meeting {
+            IOSMeetingAudio.delete(record.id)
+        }
+        let deleted = Set(deletedRecords.map(\.id.uuidString))
         for folder in folders where deleted.contains(folder) {
             do {
                 try FileManager.default.removeItem(at: root.appendingPathComponent(folder, isDirectory: true))

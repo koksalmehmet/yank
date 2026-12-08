@@ -74,7 +74,7 @@ final class IOSDictationSession {
             try session.setActive(true)
             let format = audio.inputNode.outputFormat(forBus: 0)
             guard capture.prepare(input: format) else { throw CocoaError(.fileReadUnknown) }
-            Self.installTap(on: audio.inputNode, format: format, capture: capture, frames: Self.tapBufferFrames)
+            capture.attach(to: audio.inputNode, format: format, frames: Self.tapBufferFrames)
             audio.prepare()
             try audio.start()
         } catch {
@@ -116,13 +116,6 @@ final class IOSDictationSession {
         Task {
             await engine.unload()
             await MicrophoneCommandBus.shared.register(nil)
-        }
-    }
-
-    private nonisolated static func installTap(on node: AVAudioInputNode, format: AVAudioFormat,
-                                               capture: IOSPCMCapture, frames: AVAudioFrameCount) {
-        node.installTap(onBus: 0, bufferSize: frames, format: format) { buffer, _ in
-            capture.consume(buffer)
         }
     }
 

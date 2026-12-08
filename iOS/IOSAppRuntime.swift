@@ -17,6 +17,7 @@ final class IOSAppRuntime {
     let saved: IOSSavedStore
     let notices: IOSNoticeStore
     let dictation: IOSDictationSession
+    let meeting: IOSMeetingRecorder
     private var libraryLoad: Task<Void, Never>?
     let serverSync: ServerSyncController?
     let serverSyncStorageError: SyncError?
@@ -70,7 +71,9 @@ final class IOSAppRuntime {
         let notices = IOSNoticeStore(container: appGroup?.container)
         self.saved = saved
         self.notices = notices
-        self.dictation = IOSDictationSession(settings: settings)
+        let dictation = IOSDictationSession(settings: settings)
+        self.dictation = dictation
+        self.meeting = IOSMeetingRecorder(saved: saved, settings: settings, dictation: dictation)
         self.syncController = IOSCloudSyncController(store: store, settings: settings, library: library)
         if let appGroup {
             do throws(SyncError) {
