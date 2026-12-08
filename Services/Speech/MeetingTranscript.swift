@@ -16,9 +16,16 @@ nonisolated struct MeetingTranscript: Codable, Equatable, Sendable {
         var id: String { "\(speaker)-\(start)" }
     }
 
-    /// The speaker ids a Mac meeting uses: the microphone is you, the sound of the call is them.
+    /// The speakers of a Mac meeting: the microphone is you, the sound of the call is them. With the speaker
+    /// model, people in the room are "Speaker 1" to "Speaker 4" instead of you, and "Them" keeps its own id.
+    static let maxRoomSpeakers = 4
     static let you = SavedSpeaker(id: "S1", name: "You")
     static let them = SavedSpeaker(id: "S2", name: "Them")
+
+    /// The person the speaker model counts as `number`, from 1. Their ids follow "You" and "Them".
+    static func speaker(_ number: Int) -> SavedSpeaker {
+        SavedSpeaker(id: "S\(number + 2)", name: "Speaker \(number)")
+    }
 
     var segments: [Segment]
 

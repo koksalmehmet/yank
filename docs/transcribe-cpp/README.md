@@ -47,4 +47,4 @@ The Mac app links the Swift package at `vendor/transcribe.cpp/bindings/swift`, a
 2. Build the xcframework with `scripts/ci/build_xcframework.sh` in that folder; the package expects it at `bindings/swift/build-apple/TranscribeCpp.xcframework`.
 3. Run `xcodegen`, then build.
 
-Models are listed in `Services/Speech/SpeechModelTable.swift`. The size and SHA-256 there are what Hugging Face lists for each file (`x-linked-size`, `x-linked-etag`); check them once against the downloaded files. Models download into `~/Library/Application Support/Yank/Speech` and are left out of backups.
+Models are listed in `docs/speech-models.json`, which the app carries as a resource, with each file's size and SHA-256. Models download into `~/Library/Application Support/Yank/Speech` and are left out of backups.

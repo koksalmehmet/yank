@@ -69,6 +69,7 @@ targets:
       - Views
       - path: Privacy/Yank/PrivacyInfo.xcprivacy
       - path: Assets.xcassets
+      - path: docs/speech-models.json
     # App Intents metadata extraction expects an explicit framework link even without shortcuts.
     dependencies:
       - sdk: AppIntents.framework
@@ -134,6 +135,7 @@ targets:
       - Shared/HeldClipsNotice.swift
       - Shared/AppNotifications.swift
       - Shared/ClipShareCore.swift
+      - Shared/ReaderText.swift
       - Shared/SpeechAudio.swift
       - Shared/SpeechEngine.swift
       - Shared/SpeechModels.swift

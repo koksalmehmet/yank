@@ -33,7 +33,7 @@ final class SystemAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unc
         let configuration = SCStreamConfiguration()
         configuration.capturesAudio = true
         configuration.excludesCurrentProcessAudio = true
-        configuration.sampleRate = Int(AudioCapture.sampleRate)
+        configuration.sampleRate = SpeechEngine.sampleRate
         configuration.channelCount = 1
         // Only the sound is wanted, so the picture stays as small and as rare as it can.
         configuration.width = Self.videoSide

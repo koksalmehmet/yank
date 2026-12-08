@@ -190,10 +190,10 @@ final class ClipboardController {
             account: { [weak self] in self?.dependencies.appStatus.serverSync }
         )
         Task { await lid.cleanUp() }
-        let speech = ReadAloud()
-        let models = SpeechModelStore(directory: Self.speechDirectory)
-        dependencies.appStatus.speechModels = models
-        let dictation = Dictation(settings: dependencies.settings, models: models, clips: store,
+        let readAloud = ReadAloud()
+        let speech = SpeechLibrary(directory: Self.speechDirectory, settings: dependencies.settings)
+        dependencies.appStatus.speech = speech
+        let dictation = Dictation(settings: dependencies.settings, speech: speech, clips: store,
                                   axPermission: dependencies.axPermission)
         holdToDictate = HoldToDictate(dictation: dictation)
         typedTextReceiver = TypedTextReceiver(
@@ -203,7 +203,7 @@ final class ClipboardController {
         )
         let commands = FeatureCommands(store: store, axPermission: dependencies.axPermission, keepAwakeForAgents: agentAwake,
             handOff: HandOffToAgent(directory: store.blobStore.storageDirectory.appendingPathComponent("HandOff", isDirectory: true)),
-            save: savedLibrary.map(SaveCommand.init), dictation: dictation, speech: speech)
+            save: savedLibrary.map(SaveCommand.init), dictation: dictation, speech: readAloud)
         featureCommands = commands
         let keys = CommandKeys { [weak commands] name in commands?.run(key: name) }
         keys.register()
@@ -231,9 +231,9 @@ final class ClipboardController {
         launcher.noticeStore = noticeStore
         if let savedLibrary {
             let panel = SavedPanelPresenter(library: savedLibrary, settings: dependencies.settings.launcherAI,
-                                            speech: speech)
+                                            speech: readAloud)
             savedPanel = panel
-            let recorder = MeetingRecorder(settings: dependencies.settings, models: models, library: savedLibrary,
+            let recorder = MeetingRecorder(settings: dependencies.settings, speech: speech, library: savedLibrary,
                                            audioRoot: Self.meetingAudioDirectory)
             meetingPanel = MeetingPanelPresenter(recorder: recorder, saved: panel)
             launcher.openSavedItem = { [weak panel] record in panel?.open(record) }

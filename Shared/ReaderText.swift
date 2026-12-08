@@ -4,10 +4,9 @@
 import Foundation
 import NaturalLanguage
 
-/// Text as paragraphs of sentences, numbered across the whole text. A saved page keeps the number of the
-/// sentence where read-aloud stopped, so every device must split the text the same way: blank lines make
-/// paragraphs, and the system's sentence rules split each paragraph.
-nonisolated struct ReadablePage {
+/// The text of a saved page as paragraphs of sentences, numbered across the whole page. The numbers are what
+/// the page record keeps as the place you stopped.
+struct ReaderText {
     struct Paragraph: Identifiable {
         let id: Int
         let sentences: [String]
@@ -16,14 +15,16 @@ nonisolated struct ReadablePage {
         var text: String { sentences.joined(separator: " ") }
     }
 
+    private static let wordsPerMinute = 220
+
     let paragraphs: [Paragraph]
     let sentenceCount: Int
-
-    var sentences: [String] { paragraphs.flatMap(\.sentences) }
+    let wordCount: Int
 
     init(_ text: String) {
         var paragraphs: [Paragraph] = []
         var next = 0
+        var words = 0
         for block in text.components(separatedBy: "\n\n") {
             let trimmed = block.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
@@ -38,10 +39,17 @@ nonisolated struct ReadablePage {
             guard !sentences.isEmpty else { continue }
             paragraphs.append(Paragraph(id: paragraphs.count, sentences: sentences, firstSentence: next))
             next += sentences.count
+            words += trimmed.split(whereSeparator: \.isWhitespace).count
         }
         self.paragraphs = paragraphs
         sentenceCount = next
+        wordCount = words
     }
+
+    /// Every sentence, in reading order.
+    var sentences: [String] { paragraphs.flatMap(\.sentences) }
+
+    var minutesToRead: Int { max(1, (wordCount + Self.wordsPerMinute - 1) / Self.wordsPerMinute) }
 
     /// The paragraph that holds a sentence, or the last one when the number is past the end.
     func paragraph(containing sentence: Int) -> Paragraph? {

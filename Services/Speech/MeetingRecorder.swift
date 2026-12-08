@@ -38,16 +38,17 @@ final class MeetingRecorder {
     private(set) var message: String?
 
     private let settings: SettingsManager
-    private let models: SpeechModelStore
+    private let speech: SpeechLibrary
     private let library: SavedLibrary
     private let audioRoot: URL
-    private let engine = SpeechEngine()
     private let microphone = AudioCapture()
     private let system = SystemAudioCapture()
     private var isStarting = false
     private var recordID = UUID()
     private var startedAt = Date()
-    private var modelFile: URL?
+    private var modelID: String?
+    /// Whether the speaker model hears the microphone, which then goes through it without a gap.
+    private var followsSpeakers = false
     private var segments: [MeetingTranscript.Segment] = []
     private var tracks: (you: MeetingAudio.Track, them: MeetingAudio.Track)?
     private var youHeard: TimeInterval = 0
@@ -56,9 +57,9 @@ final class MeetingRecorder {
     @ObservationIgnored private var clock: Task<Void, Never>?
     @ObservationIgnored private var savedObserver: NSObjectProtocol?
 
-    init(settings: SettingsManager, models: SpeechModelStore, library: SavedLibrary, audioRoot: URL) {
+    init(settings: SettingsManager, speech: SpeechLibrary, library: SavedLibrary, audioRoot: URL) {
         self.settings = settings
-        self.models = models
+        self.speech = speech
         self.library = library
         self.audioRoot = audioRoot
         savedObserver = NotificationCenter.default.addObserver(
@@ -81,8 +82,8 @@ final class MeetingRecorder {
         isStarting = true
         defer { isStarting = false }
         message = nil
-        guard let file = models.fileURL(of: settings.speechModel) else {
-            message = "Download a speech model in Settings first"
+        guard speech.isReady, let model = speech.chosen?.id else {
+            message = SpeechError.noModel.message
             return false
         }
         guard await AudioCapture.requestAccess() else {
@@ -120,8 +121,19 @@ final class MeetingRecorder {
             message = "Could not listen to the microphone"
             return false
         }
+        let speakerModel = speech.speakerModelID
+        do throws(SpeechError) {
+            try await speech.engine.beginMeeting(speakerModel: speakerModel)
+        } catch {
+            _ = microphone.stop()
+            _ = await system.stop()
+            abandon()
+            message = error.message
+            return false
+        }
         startedAt = started
-        modelFile = file
+        modelID = model
+        followsSpeakers = speakerModel != nil
         title = name
         segments = []
         lines = []
@@ -156,7 +168,9 @@ final class MeetingRecorder {
         let youRest = microphone.stop()
         let themRest = await system.stop()
         await listen(youRest, themRest)
+        let finalTurns = await speech.engine.endMeeting()
         closeTracks()
+        relabel(microphoneWith: finalTurns)
         let id = recordID
         let ended = Date()
         defer { phase = .idle }
@@ -165,11 +179,12 @@ final class MeetingRecorder {
             deleteRecord(id)
             return nil
         }
+        let speakers = usedSpeakers()
         do {
             try library.store.writeFile(try MeetingTranscript(segments: segments).data(), id: id, name: .transcript)
             try library.store.update(id: id) { record, now in
                 record.setEnded(ended, now: now)
-                record.setSpeakers([MeetingTranscript.you, MeetingTranscript.them], now: now)
+                record.setSpeakers(speakers, now: now)
                 record.set(.hasTranscript, .boolean(true), now: now)
             }
         } catch {
@@ -188,35 +203,81 @@ final class MeetingRecorder {
     }
 
     private func listen(_ you: [Float], _ them: [Float]) async {
-        youHeard = await take(you, speaker: MeetingTranscript.you, label: "You", keep: tracks?.you, from: youHeard)
-        themHeard = await take(them, speaker: MeetingTranscript.them, label: "Them", keep: tracks?.them, from: themHeard)
+        youHeard = await take(you, from: youHeard, microphone: true)
+        themHeard = await take(them, from: themHeard, microphone: false)
         lines.sort { $0.seconds < $1.seconds }
         segments.sort { $0.start < $1.start }
     }
 
     /// Keeps and writes down `samples`, which start `begin` seconds into the call. Returns where they end.
-    private func take(_ samples: [Float], speaker: SavedSpeaker, label: String, keep track: MeetingAudio.Track?,
-                      from begin: TimeInterval) async -> TimeInterval {
+    private func take(_ samples: [Float], from begin: TimeInterval, microphone isMicrophone: Bool) async -> TimeInterval {
         guard !samples.isEmpty else { return begin }
         do {
-            try track?.append(samples)
+            try (isMicrophone ? tracks?.you : tracks?.them)?.append(samples)
         } catch {
             Log.store.warning("Could not write a piece of a meeting recording.")
         }
         let length = Double(samples.count) / AudioCapture.sampleRate
-        guard Self.hasSpeech(samples), let modelFile else { return begin + length }
-        do {
-            let text = try await engine.transcribe(samples, modelFile: modelFile,
-                                                   vocabulary: settings.speechVocabulary.map(\.term))
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { return begin + length }
-            lines.append(Line(speaker: label, seconds: begin, text: text))
-            segments.append(.init(speaker: speaker.id, start: Self.milliseconds(begin),
-                                  end: Self.milliseconds(begin + length), text: text))
+        // The speaker model needs the microphone without a gap; otherwise silence is not sent to the engine.
+        guard let modelID, (isMicrophone && followsSpeakers) || Self.hasSpeech(samples) else { return begin + length }
+        let startMs = Self.milliseconds(begin)
+        let vocabulary = settings.speechVocabulary
+        let heard: [SpokenSegment]
+        do throws(SpeechError) {
+            if isMicrophone {
+                heard = try await speech.engine.transcribeChunk(samples, startMs: startMs, model: modelID,
+                                                                 language: speech.language, vocabulary: vocabulary)
+            } else {
+                let spoken = try await speech.engine.transcribe(samples, model: modelID, language: speech.language,
+                                                                vocabulary: vocabulary)
+                let endMs = Int64(length * Self.millisecondsPerSecond)
+                let pieces = spoken.segments.isEmpty
+                    ? [SpokenSegment(speaker: nil, startMs: 0, endMs: endMs, text: spoken.text)] : spoken.segments
+                heard = pieces.map {
+                    SpokenSegment(speaker: nil, startMs: startMs + $0.startMs, endMs: startMs + $0.endMs, text: $0.text)
+                }
+            }
         } catch {
-            message = "Some of the call could not be written down"
+            if error != .tooShort { message = "Some of the call could not be written down" }
+            return begin + length
+        }
+        for piece in heard {
+            let text = piece.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+            let speaker = isMicrophone ? microphoneSpeaker(piece.speaker) : MeetingTranscript.them
+            lines.append(Line(speaker: speaker.name, seconds: Double(piece.startMs) / Self.millisecondsPerSecond, text: text))
+            segments.append(.init(speaker: speaker.id, start: piece.startMs, end: max(piece.endMs, piece.startMs), text: text))
         }
         return begin + length
+    }
+
+    /// Who said it on the microphone: you, or a person in the room when the speaker model is following them.
+    private func microphoneSpeaker(_ number: Int?) -> SavedSpeaker {
+        number.map(MeetingTranscript.speaker) ?? MeetingTranscript.you
+    }
+
+    /// Gives each stretch from the microphone the speaker whose final turn overlaps it the most.
+    private func relabel(microphoneWith turns: [SpokenSegment]) {
+        guard !turns.isEmpty else { return }
+        segments = segments.map { segment in
+            guard segment.speaker != MeetingTranscript.them.id else { return segment }
+            var best: (speaker: Int, overlap: Int64)?
+            for turn in turns {
+                guard let speaker = turn.speaker else { continue }
+                let overlap = min(segment.end, turn.endMs) - max(segment.start, turn.startMs)
+                if overlap > (best?.overlap ?? 0) { best = (speaker, overlap) }
+            }
+            guard let best else { return segment }
+            return .init(speaker: MeetingTranscript.speaker(best.speaker).id, start: segment.start, end: segment.end,
+                         text: segment.text)
+        }
+    }
+
+    /// The speakers that appear in the transcript, in id order.
+    private func usedSpeakers() -> [SavedSpeaker] {
+        let ids = Set(segments.map(\.speaker))
+        let known = [MeetingTranscript.you, MeetingTranscript.them] + (1...MeetingTranscript.maxRoomSpeakers).map(MeetingTranscript.speaker)
+        return known.filter { ids.contains($0.id) }
     }
 
     private static func hasSpeech(_ samples: [Float]) -> Bool {

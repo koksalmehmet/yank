@@ -13,10 +13,9 @@ final class Dictation {
     private static let minimumSamples = Int(AudioCapture.sampleRate * 0.4)
 
     private let settings: SettingsManager
-    private let models: SpeechModelStore
+    private let speech: SpeechLibrary
     private let clips: ClipboardStore
     private let axPermission: AccessibilityPermission
-    private let engine = SpeechEngine()
     private let capture = AudioCapture()
     private let hud = DictationHUD()
     private var listening = false
@@ -25,10 +24,10 @@ final class Dictation {
     private var target: NSRunningApplication?
     private var lastText: String?
 
-    init(settings: SettingsManager, models: SpeechModelStore, clips: ClipboardStore,
+    init(settings: SettingsManager, speech: SpeechLibrary, clips: ClipboardStore,
          axPermission: AccessibilityPermission) {
         self.settings = settings
-        self.models = models
+        self.speech = speech
         self.clips = clips
         self.axPermission = axPermission
     }
@@ -44,7 +43,7 @@ final class Dictation {
 
     /// Whether holding the Yank key dictates: the setting is on and the chosen model is on this Mac.
     var holdsToDictate: Bool {
-        settings.dictateOnHold && models.fileURL(of: settings.speechModel) != nil
+        settings.dictateOnHold && speech.isReady
     }
 
     /// The key went down and has been held long enough.
@@ -52,6 +51,10 @@ final class Dictation {
         guard !listening, !starting else { return }
         starting = true
         defer { starting = false }
+        guard speech.isReady else {
+            hud.show(.message(SpeechError.noModel.message))
+            return
+        }
         guard await AudioCapture.requestAccess() else {
             hud.show(.message("Allow the microphone for Yank in System Settings"))
             return
@@ -75,21 +78,21 @@ final class Dictation {
     func finish() {
         guard listening else { return }
         let heard = stopListening()
-        guard heard.count >= Self.minimumSamples, let file = models.fileURL(of: settings.speechModel) else {
+        guard heard.count >= Self.minimumSamples, let model = speech.chosen?.id else {
             hud.hide()
             return
         }
         hud.show(.writing)
-        let vocabulary = settings.speechVocabulary.map(\.term)
+        let vocabulary = settings.speechVocabulary
+        let language = speech.language
         let style = settings.writingStyle(forApp: target?.bundleIdentifier)
         let replacements = settings.wordReplacements
-        Task { [weak self, engine = self.engine] in
-            do {
-                let raw = try await engine.transcribe(heard, modelFile: file, vocabulary: vocabulary)
-                let text = DictationCleanup.clean(raw, style: style, replacements: replacements)
-                self?.insert(text)
+        Task { [weak self, engine = speech.engine] in
+            do throws(SpeechError) {
+                let raw = try await engine.transcribe(heard, model: model, language: language, vocabulary: vocabulary).text
+                self?.insert(DictationCleanup.clean(raw, style: style, replacements: replacements))
             } catch {
-                self?.hud.show(.message("Could not write that down"))
+                self?.hud.show(.message(error.message))
             }
         }
     }

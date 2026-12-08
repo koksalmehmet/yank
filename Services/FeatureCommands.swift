@@ -81,7 +81,7 @@ final class FeatureCommands {
             say("Nothing to read")
             return
         }
-        speech.play(ReadablePage(text).sentences, from: 0)
+        speech.play(ReaderText(text).sentences, from: 0)
     }
 
     private func pastePlainText() {

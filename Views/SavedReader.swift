@@ -17,7 +17,7 @@ final class SavedReaderModel {
     private(set) var summary: String?
     private(set) var working = false
     private(set) var message: String?
-    let page: ReadablePage
+    let page: ReaderText
     let speech: ReadAloud
     let transcript: MeetingTranscript?
     var showsTranscript = false
@@ -35,7 +35,7 @@ final class SavedReaderModel {
         self.settings = settings
         self.speech = speech
         draft = record.text
-        page = ReadablePage(library.pageText(of: record) ?? "")
+        page = ReaderText(library.pageText(of: record) ?? "")
         transcript = record.kind == .meeting ? library.transcript(of: record) : nil
     }
 
@@ -57,7 +57,7 @@ final class SavedReaderModel {
         } else if record.kind == .page {
             speech.play(page.sentences, from: record.readIndex) { [weak self] reached in self?.keepPlace(at: reached) }
         } else {
-            speech.play(ReadablePage(draft).sentences, from: 0)
+            speech.play(ReaderText(draft).sentences, from: 0)
         }
     }
 

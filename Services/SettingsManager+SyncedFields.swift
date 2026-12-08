@@ -13,18 +13,17 @@ extension SettingsManager {
     /// Copy links without tracking parameters.
     var cleanLinks: Bool { syncedFields.cleanLinks ?? false }
 
-    /// The speech model this Mac uses: the one chosen on any device, or the default.
-    var speechModel: SpeechModel { SpeechModelTable.model(id: syncedFields.speechModel) }
-
     var speechVocabulary: [SpeechVocabularyEntry] { syncedFields.vocabulary ?? [] }
 
     var wordReplacements: [WordReplacement] { syncedFields.replacements ?? [] }
 
+    /// The styles chosen for apps on a Mac.
+    var macAppStyles: [AppStyle] { (syncedFields.appStyles ?? []).filter { $0.platform == Self.syncPlatformName } }
+
     /// How text dictated into the app reads: the style chosen for it on a Mac, or the plain one.
     func writingStyle(forApp bundleID: String?) -> WritingStyle {
         guard let bundleID else { return .casual }
-        return syncedFields.appStyles?.first { $0.platform == Self.syncPlatformName && $0.app == bundleID }?.style
-            ?? .casual
+        return macAppStyles.first { $0.app == bundleID }?.style ?? .casual
     }
 
     private static let syncPlatformName = "macOS"
@@ -82,6 +81,20 @@ extension SettingsManager {
     func setAutoClearSeconds(_ seconds: Int) {
         chooseSyncedField { fields throws(SyncedSettingFieldsError) in
             try fields.setAutoClearSeconds(seconds, now: .now)
+        }
+    }
+
+    /// Replaces the styles for Mac apps and keeps the styles other platforms chose.
+    func setMacAppStyles(_ styles: [AppStyle]) {
+        let others = (syncedFields.appStyles ?? []).filter { $0.platform != Self.syncPlatformName }
+        chooseSyncedField { fields throws(SyncedSettingFieldsError) in
+            try fields.setAppStyles(others + styles, now: .now)
+        }
+    }
+
+    func setSpeechLanguage(_ language: String) {
+        chooseSyncedField { fields throws(SyncedSettingFieldsError) in
+            try fields.setSpeechLanguage(language, now: .now)
         }
     }
 
