@@ -203,7 +203,8 @@ final class ClipboardController {
         )
         let commands = FeatureCommands(store: store, axPermission: dependencies.axPermission, keepAwakeForAgents: agentAwake,
             handOff: HandOffToAgent(directory: store.blobStore.storageDirectory.appendingPathComponent("HandOff", isDirectory: true)),
-            save: savedLibrary.map(SaveCommand.init), dictation: dictation, speech: readAloud)
+            save: savedLibrary.map(SaveCommand.init), dictation: dictation, speech: readAloud,
+            showLauncher: { [weak self] in self?.launcherWindowController?.showWindow(nil) })
         featureCommands = commands
         let keys = CommandKeys { [weak commands] name in commands?.run(key: name) }
         keys.register()

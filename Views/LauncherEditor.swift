@@ -10,6 +10,8 @@ struct LauncherEditor: View {
     let saveFailed: Bool
     var availableLibraries: [(id: UUID, name: String)] = []
 
+    private static let keywordExample = ";addr"
+
     @Environment(\.colorSchemeContrast) private var contrast
     @FocusState private var focused: LauncherLibraryDraft.Field?
 
@@ -134,7 +136,7 @@ struct LauncherEditor: View {
     ) -> some View {
         let message = error(for: field)
         return self.field(field) {
-            TextField(field.rawValue, text: text, prompt: Text(""))
+            TextField(field.rawValue, text: text, prompt: Text(field == .keyword ? Self.keywordExample : ""))
                 .textFieldStyle(.plain)
                 .font(.system(size: TypeScale.input))
                 .padding(.horizontal, Space.lg)

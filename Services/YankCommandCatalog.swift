@@ -52,6 +52,7 @@ enum YankCommandID: String, Sendable {
     case readQR
     case restoreWindow
     case keepAwakeForAgents
+    case keepAwakeUntilCommandEnds
     case handOffToAgent
     case pasteSeveral
     case cleanLink
@@ -779,6 +780,14 @@ enum YankCommandCatalog {
             keywords: ["awake", "agent", "claude", "codex", "sleep", "caffeinate", "lid"],
             tool: .launcher,
             launcher: YankCommand.Row(provider: yankProvider, name: "keepAwakeForAgents", kind: .yank)
+        ),
+        .init(
+            .keepAwakeUntilCommandEnds,
+            "Keep awake until a command ends…",
+            "terminal",
+            keywords: ["awake", "command", "process", "build", "sleep", "caffeinate", "until", "ends"],
+            tool: .launcher,
+            launcher: YankCommand.Row(provider: yankProvider, name: "keepAwakeUntilCommandEnds", kind: .yank)
         ),
         .init(
             .handOffToAgent,

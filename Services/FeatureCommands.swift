@@ -18,12 +18,15 @@ final class FeatureCommands {
     private let save: SaveCommand?
     private let dictation: Dictation
     private let speech: ReadAloud
+    private let commandPicker = AwakeCommandPickerPresenter()
+    private let showLauncher: @MainActor () -> Void
     private let hud = YankActionHUD()
     private let screenText = LauncherScreenText()
     private var emptyLaterTask: Task<Void, Never>?
 
     init(store: ClipboardStore, axPermission: AccessibilityPermission, keepAwakeForAgents: KeepAwakeForAgents,
-         handOff: HandOffToAgent, save: SaveCommand?, dictation: Dictation, speech: ReadAloud) {
+         handOff: HandOffToAgent, save: SaveCommand?, dictation: Dictation, speech: ReadAloud,
+         showLauncher: @escaping @MainActor () -> Void) {
         self.store = store
         self.axPermission = axPermission
         self.keepAwakeForAgents = keepAwakeForAgents
@@ -31,6 +34,7 @@ final class FeatureCommands {
         self.save = save
         self.dictation = dictation
         self.speech = speech
+        self.showLauncher = showLauncher
     }
 
     func run(_ command: YankCommandID) {
@@ -42,11 +46,13 @@ final class FeatureCommands {
         case .readQR: capture(.qrCode)
         case .restoreWindow: restoreWindow()
         case .keepAwakeForAgents: keepAwakeForAgents.toggle()
+        case .keepAwakeUntilCommandEnds: pickCommandToWaitFor()
         case .handOffToAgent: Task { await handOff.run() }
         case .save: save?.run()
         case .dictate: dictation.toggle()
         case .pasteLastDictation: dictation.pasteLast()
         case .readAloud: readAloud()
+        case .pasteSeveral: pasteSeveral()
         default: break
         }
     }
@@ -82,6 +88,21 @@ final class FeatureCommands {
             return
         }
         speech.play(ReaderText(text).sentences, from: 0)
+    }
+
+    private func pickCommandToWaitFor() {
+        commandPicker.show { [keepAwakeForAgents = self.keepAwakeForAgents] entry in
+            keepAwakeForAgents.keepAwake(untilEnds: entry.pid, named: entry.name)
+        }
+    }
+
+    /// Opens the launcher on the history. Clips are picked there with ⌘-click, ⇧-click or ⇧ with the arrow keys,
+    /// and Return pastes them in order, one per line.
+    private func pasteSeveral() {
+        Task { [weak self] in
+            do { try await Task.sleep(for: Self.launcherCloseDelay) } catch { return }
+            self?.showLauncher()
+        }
     }
 
     private func pastePlainText() {
