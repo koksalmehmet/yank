@@ -774,6 +774,9 @@ internal sealed partial class Host
             case "grabText":
                 GrabText();
                 break;
+            case "readQR":
+                ReadQrCode();
+                break;
             case "pickColour":
                 PickColour();
                 break;
@@ -818,6 +821,9 @@ internal sealed partial class Host
                 break;
             case "keepAwakeUntilCommandEnds":
                 ShowAwakeSettings();
+                break;
+            case "handOffToAgent":
+                HandOffNewestClip();
                 break;
             default:
                 if (!TryRunLayout(commandId))
@@ -2247,6 +2253,39 @@ internal sealed partial class Host
         catch (Exception ex)
         {
             Log.Write("Grab", ex);
+            ShowHud(ex.Message, undo: false);
+        }
+    }
+
+    private void ReadQrCode()
+    {
+        HidePanels();
+        _ = ReadQrCodeAsync();
+    }
+
+    private async Task ReadQrCodeAsync()
+    {
+        try
+        {
+            if (await PickAreaAsync() is not { } area)
+            {
+                return;
+            }
+
+            var code = await Task.Run(() => QrCodeReader.Read(area.Bgra, area.Width, area.Height));
+            if (code is null)
+            {
+                ShowHud("No QR code found.", undo: false);
+                return;
+            }
+
+            StoreText("", code);
+            CopyText(code, false);
+            ShowHud("Code copied", undo: false);
+        }
+        catch (Exception ex)
+        {
+            Log.Write("QrCode", ex);
             ShowHud(ex.Message, undo: false);
         }
     }
