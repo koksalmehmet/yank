@@ -17,6 +17,8 @@ use transcribe_cpp::{Feature, Model, ParakeetVocabularyOptions, RunExtension, Ru
 
 const MODELS_DIRECTORY: &str = "speech-models";
 const PARTIAL_EXTENSION: &str = "part";
+/// The length of a model's sha256 written in hex, as it appears in a partial file's name.
+const SHA256_HEX_LENGTH: usize = 64;
 /// How much of a partial file is read at a time to hash it.
 const PARTIAL_READ_BYTES: usize = 64 * 1024;
 const HUB: &str = "https://huggingface.co";
@@ -279,6 +281,7 @@ pub async fn download(file: ModelFile, progress: Arc<AtomicU64>) -> Result<(), S
     })?;
     remove_partial(&file.legacy_partial_path()).await;
     let partial = file.partial_path();
+    remove_other_partials(folder, &file.local_name, &partial).await;
     match fetch(file, &partial, &progress).await {
         Ok(()) => tokio::fs::rename(&partial, &destination).await.map_err(|err| {
             eprintln!("yank: could not keep the model: {err}");
@@ -299,6 +302,40 @@ async fn remove_partial(partial: &std::path::Path) {
         && err.kind() != std::io::ErrorKind::NotFound
     {
         eprintln!("yank: could not remove a partial model: {err}");
+    }
+}
+
+/// Removes unfinished downloads of the same model made for another version of it, which can never be resumed.
+async fn remove_other_partials(folder: &std::path::Path, local_name: &str, keep: &std::path::Path) {
+    let prefix = format!("{local_name}.");
+    let suffix = format!(".{PARTIAL_EXTENSION}");
+    let mut entries = match tokio::fs::read_dir(folder).await {
+        Ok(entries) => entries,
+        Err(err) => {
+            eprintln!("yank: could not look for old partial models: {err}");
+            return;
+        }
+    };
+    loop {
+        let entry = match entries.next_entry().await {
+            Ok(Some(entry)) => entry,
+            Ok(None) => return,
+            Err(err) => {
+                eprintln!("yank: could not look for old partial models: {err}");
+                return;
+            }
+        };
+        let path = entry.path();
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        // Only `<model>.<sha256>.part`: another model's name can start with this one's.
+        let is_this_model = name
+            .strip_prefix(&prefix)
+            .and_then(|rest| rest.strip_suffix(&suffix))
+            .is_some_and(|hash| hash.len() == SHA256_HEX_LENGTH && hash.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        if is_this_model && path != keep {
+            remove_partial(&path).await;
+        }
     }
 }
 

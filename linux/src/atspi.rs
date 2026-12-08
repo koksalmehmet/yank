@@ -144,14 +144,16 @@ pub async fn follow_focus() {
     }
     let mut delay = FIRST_RETRY_DELAY;
     loop {
+        let started = tokio::time::Instant::now();
         match watch_focus().await {
-            Ok(()) => {
-                eprintln!("yank: the accessibility bus stopped sending events");
-                delay = FIRST_RETRY_DELAY;
-            }
+            Ok(()) => eprintln!("yank: the accessibility bus stopped sending events"),
             Err(err) => eprintln!("yank: could not follow the focused field through accessibility: {err}"),
         }
         *followed() = Followed { focused: None, active_window: None };
+        // A watch that ran for a good while was healthy, so the next failure starts the waits from the beginning.
+        if started.elapsed() >= LONGEST_RETRY_DELAY {
+            delay = FIRST_RETRY_DELAY;
+        }
         tokio::time::sleep(delay).await;
         delay = (delay * 2).min(LONGEST_RETRY_DELAY);
     }
@@ -177,7 +179,12 @@ async fn watch_focus() -> zbus::Result<()> {
     for event in [FOCUS_EVENT, ACTIVE_EVENT] {
         let _: () = registry.call("RegisterEvent", &(event, Vec::<&str>::new(), "")).await?;
     }
-    seed_followed(&bus).await?;
+    // One app that does not answer must not stop the events from being followed.
+    match tokio::time::timeout(LOOKUP_TIMEOUT, seed_followed(&bus)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => eprintln!("yank: could not read which field has the keyboard at start: {err}"),
+        Err(_) => eprintln!("yank: reading which field has the keyboard at start took too long"),
+    }
     while let Some(event) = events.next().await {
         note_event(&event?);
     }

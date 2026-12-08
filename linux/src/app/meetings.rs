@@ -39,7 +39,7 @@ const DUE_PART_DIGITS: usize = 2;
 const MAX_DUE_DAYS_FROM_MEETING: i64 = 366;
 const MAX_LINE_CHARS: usize = 1024;
 /// What an agent writes for a to-do's owner when it has none, compared without regard to case.
-const NO_OWNER_WORDS: [&str; 4] = ["nothing", "none", "no one", "-"];
+const NO_OWNER_WORDS: [&str; 5] = ["nothing", "none", "no one", "nobody", "-"];
 const TODO_ID_BYTES: usize = 8;
 
 /// A meeting that is being recorded.
