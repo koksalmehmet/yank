@@ -113,7 +113,7 @@ final class ShareViewController: UIViewController {
         }
 
         let attempted = slots.prefix(Self.maxClipsPerShare)
-        var savedEntries: [QueuedShare] = []
+        var savedEntries: [IOSSavedInbox.Entry] = []
         var lastExcerpt = ""
         var failures: [(position: Int, error: Error)] = []
         for (index, slot) in attempted.enumerated() {
@@ -161,27 +161,21 @@ final class ShareViewController: UIViewController {
         }
     }
 
-    /// What this share queued, so Undo can take it back.
-    private enum QueuedShare {
-        case clip(ShareCaptureInbox.Entry)
-        case saved(IOSSavedInbox.Entry)
-    }
-
     private func save(
         _ slot: ShareSlot,
         in appGroup: AppGroupContainer
-    ) async throws -> (entry: QueuedShare, excerpt: String) {
+    ) async throws -> (entry: IOSSavedInbox.Entry, excerpt: String) {
         switch slot {
         case let .text(text):
-            return (.clip(try await enqueue(text: text, in: appGroup.shareInbox)), excerpt(of: text))
+            return (try await enqueue(note: text, in: appGroup.savedInbox), excerpt(of: text))
         case let .address(address):
-            return (.saved(try await enqueue(page: address, in: appGroup.savedInbox)), address)
+            return (try await enqueue(page: address, in: appGroup.savedInbox), address)
         case let .image(provider):
-            return (.clip(try await enqueue(imagePNG: try await loadImagePNG(from: provider), in: appGroup.shareInbox)),
-                    "Image")
+            let entry = try await enqueue(image: provider, in: appGroup.savedInbox)
+            return (entry, entry.fileName ?? "Image")
         case let .file(provider):
             let entry = try await enqueue(file: provider, in: appGroup.savedInbox)
-            return (.saved(entry), entry.fileName ?? "File")
+            return (entry, entry.fileName ?? "File")
         case let .unreadable(error):
             throw error
         }
@@ -214,23 +208,13 @@ final class ShareViewController: UIViewController {
     }
 
     /// Takes back what this share queued. The sheet stays only if something could not be removed.
-    private func undo(_ entries: [QueuedShare], in appGroup: AppGroupContainer) {
+    private func undo(_ entries: [IOSSavedInbox.Entry], in appGroup: AppGroupContainer) {
         automaticDismissal?.cancel()
         var removalFailed = false
         for entry in entries {
             do {
-                switch entry {
-                case .clip(let clip):
-                    // Once the app has imported the clip it is in history, and removing the queued file undoes nothing.
-                    guard try !appGroup.shareInbox.isProcessed(clip.id) else {
-                        removalFailed = true
-                        continue
-                    }
-                    try appGroup.shareInbox.remove(clip)
-                case .saved(let saved):
-                    // An entry that is gone has been imported into Saved already.
-                    if try !appGroup.savedInbox.remove(saved) { removalFailed = true }
-                }
+                // An entry that is gone has been imported into Saved already.
+                if try !appGroup.savedInbox.remove(entry) { removalFailed = true }
             } catch {
                 Self.logFailure("Undoing a share", error)
                 removalFailed = true
@@ -520,26 +504,19 @@ final class ShareViewController: UIViewController {
 }
 
 private extension ShareViewController {
-    func enqueue(text: String, in inbox: ShareCaptureInbox) async throws -> ShareCaptureInbox.Entry {
+    func enqueue(note text: String, in inbox: IOSSavedInbox) async throws -> IOSSavedInbox.Entry {
         do {
             return try await Task.detached(priority: .userInitiated) {
-                let entry = try inbox.enqueue(text: text, sourceApp: "Share")
-                // A failed keyboard preview does not invalidate the queued clip.
-                do {
-                    try inbox.publishKeyboardPreview(for: entry)
-                } catch {
-                    ShareViewController.logFailure("Publishing the keyboard preview", error)
-                }
-                return entry
+                try inbox.enqueue(note: text)
             }.value
-        } catch ShareCaptureInbox.Error.quotaExceeded {
+        } catch IOSSavedInbox.Error.full {
             throw ShareError.captureQueueFull
-        } catch ShareCaptureInbox.Error.textTooLarge {
-            throw ShareError.textTooLarge
-        } catch ShareCaptureInbox.Error.invalidEntry {
+        } catch IOSSavedInbox.Error.emptyNote {
             throw ShareError.emptyText
+        } catch IOSSavedInbox.Error.noteTooLarge {
+            throw ShareError.textTooLarge
         } catch {
-            Self.logFailure("Queueing shared text", error)
+            Self.logFailure("Queueing a shared note", error)
             throw ShareError.storageUnavailable
         }
     }
@@ -575,15 +552,24 @@ private extension ShareViewController {
         }
     }
 
-    func enqueue(imagePNG: Data, in inbox: ShareCaptureInbox) async throws -> ShareCaptureInbox.Entry {
+    /// An image is kept as the file it came from. One that has no file behind it, made in memory, is kept as a PNG.
+    func enqueue(image provider: NSItemProvider, in inbox: IOSSavedInbox) async throws -> IOSSavedInbox.Entry {
+        do {
+            return try await provider.queueFile(in: inbox)
+        } catch IOSSavedInbox.Error.full {
+            throw ShareError.captureQueueFull
+        } catch IOSSavedInbox.Error.fileTooLarge {
+            throw ShareError.fileTooLarge
+        } catch {
+            Self.logFailure("Reading a shared image as a file", error)
+        }
+        let png = try await loadImagePNG(from: provider)
         do {
             return try await Task.detached(priority: .userInitiated) {
-                try inbox.enqueue(imagePNG: imagePNG, sourceApp: "Share")
+                try inbox.enqueue(fileName: "Image.png", mimeType: "image/png") { try png.write(to: $0) }
             }.value
-        } catch ShareCaptureInbox.Error.quotaExceeded {
+        } catch IOSSavedInbox.Error.full {
             throw ShareError.captureQueueFull
-        } catch ShareCaptureInbox.Error.payloadTooLarge {
-            throw ShareError.imageTooLarge
         } catch {
             Self.logFailure("Queueing a shared image", error)
             throw ShareError.imageWriteFailed
