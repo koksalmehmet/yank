@@ -184,11 +184,11 @@ private struct IOSGeneralSettingsPage: View {
             }
 
             Section {
-                NavigationLink("Voice") { IOSSpeechSettingsPage(settings: settings) }
+                NavigationLink("About Yank") { AboutPage(settings: settings) }
             }
 
             Section {
-                NavigationLink("About Yank") { AboutPage(settings: settings) }
+                NavigationLink("Voice") { IOSSpeechSettingsPage(settings: settings) }
             }
         }
         .settingsPageTitle("General")

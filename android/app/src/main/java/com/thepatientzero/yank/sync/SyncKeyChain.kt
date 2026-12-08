@@ -126,10 +126,10 @@ class SyncKeyChain(
      * only if the server holds it, and the earlier state is put back otherwise.
      */
     private suspend fun storeRecovery(config: StoredSyncConfig, replaceAtEpoch: Int?) {
+        val earlier = heldRecovery()
         val recovery = SyncCrypto.randomBytes(SyncCrypto.SEED_LENGTH)
         try {
             val upload = recoveryUpload(config.accountKeys, recovery)
-            val earlier = heldRecovery()
             vault.setRecoveryState(recovery, confirmed = false)
             try {
                 if (replaceAtEpoch == null) {
@@ -143,6 +143,7 @@ class SyncKeyChain(
             }
         } finally {
             recovery.fill(0)
+            earlier.key?.fill(0)
         }
     }
 
@@ -207,6 +208,7 @@ class SyncKeyChain(
         if (slides) resealDroppedRecords(address, keys, resealed)
         val chain = SyncCrypto.nextChain(keys.seed, SyncCrypto.randomBytes(SyncCrypto.SEED_LENGTH))
         val newKeys = SyncCrypto.deriveAccountKeys(chain)
+        val earlier = heldRecovery()
         val recovery = SyncCrypto.randomBytes(SyncCrypto.SEED_LENGTH)
         try {
             val sender = ServerWrapSender(
@@ -269,7 +271,6 @@ class SyncKeyChain(
                 wraps = wraps,
                 drop = dropped.map { it.id },
             )
-            val earlier = heldRecovery()
             // A crash between sending and noting the result loses nothing: the next sync settles it.
             vault.saveNextRotation(chain)
             vault.setRecoveryState(recovery, confirmed = false)
@@ -284,6 +285,7 @@ class SyncKeyChain(
         } finally {
             chain.fill(0)
             recovery.fill(0)
+            earlier.key?.fill(0)
         }
     }
 

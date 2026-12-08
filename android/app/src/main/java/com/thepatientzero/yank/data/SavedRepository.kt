@@ -89,7 +89,7 @@ class SavedRepository(
     // Every kind
 
     suspend fun rename(id: String, name: String): SavedItemEntity? =
-        change(id) { record, now -> record.withName(name.trim().take(SavedRecord.MAX_NAME_CHARACTERS), now) }
+        change(id) { record, now -> record.withName(name.trim().takeCharacters(SavedRecord.MAX_NAME_CHARACTERS), now) }
 
     suspend fun setGroup(id: String, group: String?): SavedItemEntity? = change(id) { record, now -> record.withGroup(group, now) }
 
@@ -143,7 +143,7 @@ class SavedRepository(
         id: String = newId(),
     ): SavedItemEntity? =
         withContext(Dispatchers.IO) {
-            if (address.length > SavedRecord.MAX_ADDRESS_CHARACTERS) return@withContext null
+            if (address.characterCount() > SavedRecord.MAX_ADDRESS_CHARACTERS) return@withContext null
             val textBytes = readableText?.takeIf { it.isNotBlank() }?.toByteArray(Charsets.UTF_8)
                 ?.takeIf { it.size <= SavedRecord.MAX_PAGE_TEXT_BYTES }
             database.withTransaction {
@@ -162,7 +162,7 @@ class SavedRepository(
                 } else {
                     val textChanged = textBytes != null && !files.fileFor(existing.id, SavedRecord.FILE_TEXT).hasBytes(textBytes)
                     val changed = changeInTransaction(existing.id) { record, now ->
-                        val titled = if (title.isBlank()) record else record.with(SavedRecord.TITLE, JsonPrimitive(title.take(SavedRecord.MAX_TITLE_CHARACTERS)), now)
+                        val titled = if (title.isBlank()) record else record.with(SavedRecord.TITLE, JsonPrimitive(title.takeCharacters(SavedRecord.MAX_TITLE_CHARACTERS)), now)
                         if (textBytes == null) {
                             titled
                         } else {

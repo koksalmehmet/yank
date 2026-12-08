@@ -158,23 +158,23 @@ class SyncedSettingFields(private val prefs: SharedPreferences) {
             VOCABULARY -> value.arrayOfAtMost(MAX_VOCABULARY) { entry ->
                 val term = entry.string("term")
                 val sounds = (entry as? JsonObject)?.get("soundsLike")?.takeIf { it !is JsonNull }
-                term != null && term.length in 1..MAX_TERM &&
+                term != null && term.characterCount() in 1..MAX_TERM &&
                     (sounds == null || sounds.arrayOfAtMost(MAX_SOUNDS_LIKE) { s ->
-                        s.stringValue()?.length in MIN_SOUNDS_LIKE_LENGTH..MAX_TERM
+                        s.stringValue()?.characterCount() in MIN_SOUNDS_LIKE_LENGTH..MAX_TERM
                     })
             }
             REPLACEMENTS -> value.arrayOfAtMost(MAX_REPLACEMENTS) { entry ->
-                entry.string("from")?.length in 1..MAX_FROM && entry.string("to")?.length in 0..MAX_TO
+                entry.string("from")?.characterCount() in 1..MAX_FROM && entry.string("to")?.characterCount() in 0..MAX_TO
             }
             APP_STYLES -> value.arrayOfAtMost(MAX_APP_STYLES) { entry ->
-                entry.string("platform") != null && entry.string("app")?.length in 1..MAX_APP &&
-                    entry.string("name")?.length in 0..MAX_APP_NAME &&
+                entry.string("platform") != null && entry.string("app")?.characterCount() in 1..MAX_APP &&
+                    entry.string("name")?.characterCount() in 0..MAX_APP_NAME &&
                     entry.string("style")?.let { WritingStyle.fromWire(it) } != null
             }
             AUTO_CLEAR_SECONDS -> (value as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull in 0..MAX_AUTO_CLEAR_SECONDS
             CLEAN_LINKS -> (value as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull != null
-            SPEECH_MODEL -> value.stringValue()?.let { it.length in 1..MAX_MODEL_ID && MODEL_ID.matches(it) } == true
-            SPEECH_LANGUAGE -> value.stringValue()?.let { it == AUTO_LANGUAGE || it.length in 2..MAX_LANGUAGE } == true
+            SPEECH_MODEL -> value.stringValue()?.let { it.characterCount() in 1..MAX_MODEL_ID && MODEL_ID.matches(it) } == true
+            SPEECH_LANGUAGE -> value.stringValue()?.let { it == AUTO_LANGUAGE || it.characterCount() in 2..MAX_LANGUAGE } == true
             DIGEST -> {
                 val obj = value as? JsonObject
                 obj?.get("enabled")?.let { (it as? JsonPrimitive)?.takeIf { p -> !p.isString }?.booleanOrNull } != null &&

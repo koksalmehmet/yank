@@ -318,28 +318,12 @@ class SyncSeedVault(context: Context) {
     fun isRetired(): Boolean = prefs.getBoolean(KEY_RETIRED, false)
 
     /**
-     * Called when the server says this device is no longer in the account. The device keeps only the first key of its
-     * chain, which names the account, and deletes the rest of the chain, the recovery key that waits for the person, the
-     * chain of an unfinished rotation and its wrap secret, so a removed device holds nothing that opens the account's
-     * newer data or signs back in.
+     * Called when the server says this device is no longer in the account. This only sets the flag. The key chain, the
+     * wrap secret and an unsaved recovery key stay, because a restored or misrouted server, or a failed sign-in while
+     * behind a key change, gives the same answer as a removal. They are deleted when the person disconnects or pairs again.
      */
     fun retire() {
-        synchronized(grantLock) {
-            val chain = loadSealedChain(KEY_SEALED_SEED)
-            val editor = prefs.edit()
-                .putBoolean(KEY_RETIRED, true)
-                .putBoolean(KEY_RECOVERY_CONFIRMED, true)
-                .remove(KEY_SEALED_PENDING_RECOVERY)
-                .remove(KEY_SEALED_NEXT_CHAIN)
-                .remove(KEY_SEALED_WRAP_SECRET)
-            if (chain != null) {
-                val first = chain.copyOfRange(0, SyncCrypto.SEED_LENGTH)
-                editor.putString(KEY_SEALED_SEED, SyncCrypto.base64UrlEncode(sealBytes(first)))
-                first.fill(0)
-                chain.fill(0)
-            }
-            editor.commit()
-        }
+        prefs.edit().putBoolean(KEY_RETIRED, true).commit()
     }
 
     /** The recovery key kept until the person confirms saving it, or null. Unlike the config, it never falls back to the account key. */

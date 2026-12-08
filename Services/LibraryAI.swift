@@ -32,16 +32,9 @@ struct LibraryAI {
 
     /// The notes of a meeting: what was said, what was decided, and what each person is to do.
     struct MeetingNotes: Equatable {
-        struct Todo: Equatable {
-            let text: String
-            let owner: String?
-            /// 12:00 local time on the day the to-do is due, when the transcript named one.
-            let due: Date?
-        }
-
         var summary = ""
         var decisions: [String] = []
-        var todos: [Todo] = []
+        var todos: [MeetingTodoLine.Todo] = []
     }
 
     let settings: LauncherAISettings
@@ -128,7 +121,7 @@ struct LibraryAI {
                     notes.decisions.append(item)
                 } else if section == .todos {
                     guard let todo = MeetingTodoLine.parse(item, meeting: meeting) else { continue }
-                    notes.todos.append(.init(text: todo.text, owner: todo.owner, due: todo.due))
+                    notes.todos.append(todo)
                 }
             }
         }

@@ -32,6 +32,8 @@ import com.thepatientzero.yank.data.StoredSyncConfig
 import com.thepatientzero.yank.data.SyncDeviceEntity
 import com.thepatientzero.yank.data.SyncSeedVault
 import com.thepatientzero.yank.data.YankDatabase
+import com.thepatientzero.yank.data.characterCount
+import com.thepatientzero.yank.data.takeCharacters
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -1080,7 +1082,7 @@ class SyncEngine(
                 expiresAtMs = now + NoticeEntity.TYPED_TEXT_LIFETIME_MS,
                 title = null,
                 body = null,
-                text = text.take(NoticeEntity.MAX_TEXT),
+                text = text.takeCharacters(NoticeEntity.MAX_TEXT),
                 detailJson = null,
                 syncPosition = 0L,
                 dirty = true,
@@ -2482,17 +2484,11 @@ class SyncEngine(
         } catch (_: IllegalArgumentException) {
             return InboxImportOutcome.NEVER_IMPORTABLE
         }
-        if (obj["save"].let { it != null && it !is JsonNull }) {
-            // A field that is not a plain value (`"text": {}`) cannot be read, and no retry changes that.
-            return try {
-                importInboxSave(config, info, wire, obj)
-            } catch (_: IllegalArgumentException) {
-                InboxImportOutcome.NEVER_IMPORTABLE
-            }
-        }
+        if (obj["save"].let { it != null && it !is JsonNull }) return importInboxSave(config, info, wire, obj)
         val clips = try {
             buildInboxClips(itemIdBytes, wire.receivedAt, obj, wire.source, wire.kind)
         } catch (_: IllegalArgumentException) {
+            // A field that is not a plain value (`"text": {}`) cannot be read, and no retry changes that.
             return InboxImportOutcome.NEVER_IMPORTABLE
         }
         if (clips.isEmpty()) return InboxImportOutcome.NEVER_IMPORTABLE
@@ -2619,40 +2615,63 @@ class SyncEngine(
         wire: InboxItemWire,
         obj: JsonObject,
     ): InboxImportOutcome {
+        val request = try {
+            readInboxSave(wire, obj)
+        } catch (_: IllegalArgumentException) {
+            // A field that is not a plain value (`"text": {}`) cannot be read, and no retry changes that.
+            return InboxImportOutcome.NEVER_IMPORTABLE
+        } ?: return InboxImportOutcome.NEVER_IMPORTABLE
+        val saved = repository.saved
+        try {
+            var local = saved.get(wire.id)
+            if (local == null) {
+                local = if (request.isNote) {
+                    saved.createNote(cutToBytes(request.text, SavedRecord.MAX_NOTE_BYTES), id = wire.id)
+                } else {
+                    if (saved.existingPage(request.text) != null) return InboxImportOutcome.ALREADY_PRESENT
+                    saved.savePage(request.text, request.title, request.pageText, id = wire.id)
+                }
+                if (local == null) return InboxImportOutcome.SKIPPED
+            }
+            if (!local.dirty) return InboxImportOutcome.ALREADY_PRESENT
+            savedSync.pushDirty(config, info)
+            val after = saved.get(wire.id)
+            return if (after != null && !after.dirty) InboxImportOutcome.IMPORTED else InboxImportOutcome.SKIPPED
+        } catch (error: IllegalArgumentException) {
+            // The repository refused for a reason that may pass, so the item stays queued.
+            Log.w(TAG, "Saving inbox item ${wire.id} failed: ${error.message}")
+            return InboxImportOutcome.SKIPPED
+        }
+    }
+
+    /**
+     * What a `save` item asks for: a note, or a page whose [text] is the trimmed address. Null when the item is not a valid
+     * one. Throws [IllegalArgumentException] when a field is not a plain value.
+     */
+    private class InboxSaveRequest(val isNote: Boolean, val text: String, val title: String, val pageText: String?)
+
+    private fun readInboxSave(wire: InboxItemWire, obj: JsonObject): InboxSaveRequest? {
         val kind = wire.kind?.trim()?.takeIf { it.isNotEmpty() } ?: jsonStringOrNull(obj, "kind").orEmpty()
         val save = jsonStringOrNull(obj, "save")
         val text = jsonStringOrNull(obj, "text").orEmpty()
         val attachments = (obj["attachments"] as? JsonArray)?.toList().orEmpty()
         val invalid = (obj["v"] as? JsonPrimitive)?.intOrNull != 1 || kind == "agent" || kind == "email" || text.isBlank() ||
             (save != "page" && save != "note") || (save == "note" && attachments.isNotEmpty()) || attachments.size > 1
-        if (invalid) return InboxImportOutcome.NEVER_IMPORTABLE
-        val saved = repository.saved
-        var local = saved.get(wire.id)
-        if (local == null) {
-            local = if (save == "note") {
-                saved.createNote(cutToBytes(text, SavedRecord.MAX_NOTE_BYTES), id = wire.id)
-            } else {
-                val address = text.trim()
-                if (address.length > SavedRecord.MAX_ADDRESS_CHARACTERS || !SavedRecord.isWebAddress(address)) return InboxImportOutcome.NEVER_IMPORTABLE
-                if (saved.existingPage(address) != null) return InboxImportOutcome.ALREADY_PRESENT
-                val pageText = attachments.firstOrNull()?.let { attachment ->
-                    val fields = attachment as? JsonObject ?: return InboxImportOutcome.NEVER_IMPORTABLE
-                    if (jsonStringOrNull(fields, "name") != PAGE_TEXT_ATTACHMENT) return InboxImportOutcome.NEVER_IMPORTABLE
-                    val bytes = try {
-                        SyncCrypto.base64UrlDecode(jsonStringOrNull(fields, "data").orEmpty())
-                    } catch (_: SyncCryptoException) {
-                        return InboxImportOutcome.NEVER_IMPORTABLE
-                    }
-                    if (bytes.size <= SavedRecord.MAX_PAGE_TEXT_BYTES) String(bytes, Charsets.UTF_8) else null
-                }
-                saved.savePage(address, jsonStringOrNull(obj, "title").orEmpty(), pageText, id = wire.id)
+        if (invalid) return null
+        if (save == "note") return InboxSaveRequest(isNote = true, text = text, title = "", pageText = null)
+        val address = text.trim()
+        if (address.characterCount() > SavedRecord.MAX_ADDRESS_CHARACTERS || !SavedRecord.isWebAddress(address)) return null
+        val pageText = attachments.firstOrNull()?.let { attachment ->
+            val fields = attachment as? JsonObject ?: return null
+            if (jsonStringOrNull(fields, "name") != PAGE_TEXT_ATTACHMENT) return null
+            val bytes = try {
+                SyncCrypto.base64UrlDecode(jsonStringOrNull(fields, "data").orEmpty())
+            } catch (_: SyncCryptoException) {
+                return null
             }
-            if (local == null) return InboxImportOutcome.SKIPPED
+            if (bytes.size <= SavedRecord.MAX_PAGE_TEXT_BYTES) String(bytes, Charsets.UTF_8) else null
         }
-        if (!local.dirty) return InboxImportOutcome.ALREADY_PRESENT
-        savedSync.pushDirty(config, info)
-        val after = saved.get(wire.id)
-        return if (after != null && !after.dirty) InboxImportOutcome.IMPORTED else InboxImportOutcome.SKIPPED
+        return InboxSaveRequest(isNote = false, text = address, title = jsonStringOrNull(obj, "title").orEmpty(), pageText = pageText)
     }
 
     private fun cutToBytes(text: String, maxBytes: Int): String {
