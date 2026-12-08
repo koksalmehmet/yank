@@ -26,6 +26,8 @@ final class IOSReadAloud: NSObject, AVSpeechSynthesizerDelegate {
     @ObservationIgnored private var indexes: [ObjectIdentifier: Int] = [:]
     @ObservationIgnored private var sentenceCount = 0
     @ObservationIgnored private var position: ((Int) -> Void)?
+    /// Whether this reader set the audio session up, and so has to give it back.
+    @ObservationIgnored private var ownsSession = false
 
     override init() {
         super.init()
@@ -37,12 +39,17 @@ final class IOSReadAloud: NSObject, AVSpeechSynthesizerDelegate {
     func play(_ sentences: [String], from start: Int, position: @escaping (Int) -> Void) {
         stop()
         guard !sentences.isEmpty else { return }
-        do {
-            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
-            try AVAudioSession.sharedInstance().setActive(true)
-        } catch {
-            clipStoreLog.error("Could not start the audio session for reading aloud.")
-            return
+        // A meeting or dictation that has the microphone on keeps its own session, which can play sound too.
+        let session = AVAudioSession.sharedInstance()
+        if session.category != .playAndRecord {
+            do {
+                try session.setCategory(.playback, mode: .spokenAudio)
+                try session.setActive(true)
+                ownsSession = true
+            } catch {
+                clipStoreLog.error("Could not start the audio session for reading aloud.")
+                return
+            }
         }
         self.position = position
         sentenceCount = sentences.count
@@ -76,6 +83,18 @@ final class IOSReadAloud: NSObject, AVSpeechSynthesizerDelegate {
         synthesizer.stopSpeaking(at: .immediate)
         position?(reached)
         position = nil
+        releaseSession()
+    }
+
+    /// Gives the audio session back, so music that was playing carries on.
+    private func releaseSession() {
+        guard ownsSession else { return }
+        ownsSession = false
+        do {
+            try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        } catch {
+            clipStoreLog.error("Could not release the audio session after reading aloud.")
+        }
     }
 
     private static func voice(for sentences: [String]) -> AVSpeechSynthesisVoice? {
@@ -96,6 +115,7 @@ final class IOSReadAloud: NSObject, AVSpeechSynthesizerDelegate {
         sentence = 0
         position?(sentenceCount)
         position = nil
+        releaseSession()
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didStart utterance: AVSpeechUtterance) {
