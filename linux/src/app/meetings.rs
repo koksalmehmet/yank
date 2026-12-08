@@ -340,13 +340,9 @@ impl AppContext {
         let Some(mut stored) = self.saved_record(id) else {
             return;
         };
-        let mut todos = stored.record.todos();
-        let Some(todo) = todos.iter_mut().find(|todo| todo.id == todo_id) else {
-            return;
-        };
-        todo.done = done;
-        stored.record.set(TODOS, serde_json::to_value(&todos).unwrap_or_default(), now_millis());
-        self.keep_saved_record(&stored.record);
+        if stored.record.set_todo_done(todo_id, done, now_millis()) {
+            self.keep_saved_record(&stored.record);
+        }
     }
 
     /// Asks the chosen agent for the notes of a meeting. Only the person's own action calls this.

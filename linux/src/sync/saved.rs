@@ -32,6 +32,11 @@ pub const SPEAKERS: &str = "speakers";
 pub const SUMMARY: &str = "summary";
 pub const DECISIONS: &str = "decisions";
 pub const TODOS: &str = "todos";
+const TODO_ID: &str = "id";
+const TODO_TEXT: &str = "text";
+const TODO_DONE: &str = "done";
+const TODO_OWNER: &str = "owner";
+const TODO_DUE: &str = "due";
 pub const HAS_TRANSCRIPT: &str = "hasTranscript";
 pub const KEPT: &str = "kept";
 
@@ -98,6 +103,21 @@ pub struct Todo {
     pub owner: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due: Option<i64>,
+}
+
+impl Todo {
+    /// A to-do as written in a record. It needs only an `id` and a `text`, both strings; anything else that is
+    /// missing or of the wrong type counts as not set. `None` when it lacks either.
+    fn from_value(element: &Value) -> Option<Self> {
+        let object = element.as_object()?;
+        Some(Self {
+            id: object.get(TODO_ID)?.as_str()?.to_string(),
+            text: object.get(TODO_TEXT)?.as_str()?.to_string(),
+            done: object.get(TODO_DONE).and_then(Value::as_bool).unwrap_or(false),
+            owner: object.get(TODO_OWNER).and_then(Value::as_str).map(str::to_string),
+            due: object.get(TODO_DUE).and_then(Value::as_i64).map(to_millis),
+        })
+    }
 }
 
 /// What a record holds that this build does not read, kept so that a rewrite loses nothing.
@@ -273,11 +293,11 @@ impl SavedRecord {
     }
 
     pub fn started_at_ms(&self) -> Option<i64> {
-        self.integer_field(STARTED_AT)
+        self.integer_field(STARTED_AT).map(to_millis)
     }
 
     pub fn ended_at_ms(&self) -> Option<i64> {
-        self.integer_field(ENDED_AT)
+        self.integer_field(ENDED_AT).map(to_millis)
     }
 
     pub fn speakers(&self) -> Vec<Speaker> {
@@ -292,8 +312,31 @@ impl SavedRecord {
         self.decoded(DECISIONS).unwrap_or_default()
     }
 
+    /// The to-dos that can be read. One that cannot is left out and does not hide the others.
     pub fn todos(&self) -> Vec<Todo> {
-        self.decoded(TODOS).unwrap_or_default()
+        self.field_value(TODOS)
+            .and_then(Value::as_array)
+            .map(|all| all.iter().filter_map(Todo::from_value).collect())
+            .unwrap_or_default()
+    }
+
+    /// Ticks one to-do off or back on. Every other element, readable or not, is written back as it was. `false`
+    /// when there is no such to-do.
+    pub fn set_todo_done(&mut self, todo_id: &str, done: bool, now_ms: i64) -> bool {
+        let mut all = match self.field_value(TODOS) {
+            Some(Value::Array(all)) => all.clone(),
+            _ => return false,
+        };
+        let Some(element) = all
+            .iter_mut()
+            .filter_map(Value::as_object_mut)
+            .find(|element| element.get(TODO_ID).and_then(Value::as_str) == Some(todo_id))
+        else {
+            return false;
+        };
+        element.insert(TODO_DONE.to_string(), Value::Bool(done));
+        self.set(TODOS, Value::Array(all), now_ms);
+        true
     }
 
     pub fn has_transcript(&self) -> bool {
