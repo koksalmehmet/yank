@@ -173,7 +173,8 @@ pub struct ServerRecoveryData {
     pub mac: String,
 }
 
-/// The recovery data a device uploads: the data above and the key chain sealed to the recovery seal key.
+/// The recovery data a device uploads, alone or inside a rotation: the data above and the key chain sealed to the
+/// recovery seal key. A replacement also names the epoch of the chain the blob seals.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecoveryBody {
@@ -182,6 +183,8 @@ pub struct RecoveryBody {
     pub seal_key: String,
     pub mac: String,
     pub blob: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub epoch: Option<u32>,
 }
 
 #[derive(Debug, Serialize)]
@@ -192,13 +195,6 @@ pub struct RecoveryFetchBody {
 /// What the server holds for a recovery handle: the sealed key chain.
 #[derive(Debug, Deserialize)]
 pub struct ServerRecoveryBlob {
-    pub blob: String,
-}
-
-/// The recovery data that a rotation replaces: a new mac under the new data key and the new chain sealed.
-#[derive(Debug, Serialize)]
-pub struct RotateRecovery {
-    pub mac: String,
     pub blob: String,
 }
 
@@ -230,7 +226,7 @@ pub struct RotateBody {
     pub to: u32,
     pub remove: String,
     pub authority: String,
-    pub recovery: RotateRecovery,
+    pub recovery: RecoveryBody,
     pub sender: RotateSender,
     pub wraps: Vec<RotateWrap>,
     pub drop: Vec<String>,

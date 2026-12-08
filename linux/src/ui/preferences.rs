@@ -72,7 +72,6 @@ const REMOVED_DETAIL: &str = "Your clips are still on this computer.";
 const TURN_OFF_TITLE: &str = "Turn off sync?";
 const TURN_OFF_BODY: &str = "This computer leaves the account. Your clips stay on this computer. To sync again, add it from another device or use your recovery key.";
 const REMOVE_DEVICE_BODY: &str = "It stops syncing. Your other devices keep working.";
-const REMOVE_MAKES_RECOVERY_KEY: &str = "Yank also makes your recovery key. Save it when it appears.";
 const RECOVERY_KEY_KEPT: &str = "Your recovery key was made. Save it.";
 const INVITE_TITLE: &str = "Connect to your Yank server";
 const INVITE_HINT: &str = "Whoever runs the server sends this link. It works once.";
@@ -1735,10 +1734,6 @@ fn pair_again_line(names: &[String]) -> String {
 fn confirm_device_removal(dialog: &adw::PreferencesDialog, ctx: &AppContext, device: &ListedDevice) {
     let preview = ctx.removal_preview(&device.id);
     let mut body = REMOVE_DEVICE_BODY.to_string();
-    if preview.makes_recovery_key {
-        body.push(' ');
-        body.push_str(REMOVE_MAKES_RECOVERY_KEY);
-    }
     if !preview.must_pair_again.is_empty() {
         body.push_str(&format!(" {}", pair_again_line(&preview.must_pair_again)));
     }

@@ -1,31 +1,28 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Removing a device always changes the account key: the removing device makes the next key, seals the whole new
-//! chain to every remaining device that can take it, and sends everything in one request. The recovery key stays
-//! the same; an account that has none gets one first.
+//! Removing a device always changes the account key and the recovery key: the removing device makes the next key
+//! and a new recovery key, seals the whole new chain to every remaining device that can take it and to the new
+//! recovery key, and sends everything in one request. The old recovery key stops working when the server takes it.
 
 use super::{SyncError, SyncSession, decode_fixed_b64};
 use crate::sync::client::SyncApiError;
 use crate::sync::crypto::{
-    AccountKeys, CryptoError, DeviceWrapKeys, ID_SIZE, KEY_CHAIN_MAX_KEYS, KEY_SIZE, SEED_SIZE,
+    AccountKeys, CryptoError, DeviceWrapKeys, KEY_CHAIN_MAX_KEYS, KEY_SIZE, SEED_SIZE,
     chain_after, chain_data_keys, constant_time_equals, derive_account_keys, device_mac, device_wrap_keys,
     encode_recovery_key, random_bytes, recovery_keys, recovery_mac, seal_key_wrap, seal_recovery_blob,
 };
-use crate::sync::models::{
-    RecoveryBody, RotateBody, RotateRecovery, RotateSender, RotateWrap, ServerDevice, ServerDeviceList,
-    ServerRecoveryData,
-};
+use crate::sync::models::{RecoveryBody, RotateBody, RotateSender, RotateWrap, ServerDevice};
 use crate::sync::secret_store::{self, SecretStoreError};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 
 /// The code of the 409 that a server answers when an account already has recovery data.
 const RECOVERY_EXISTS_CODE: &str = "exists";
+/// The code of the 409 that a server answers when a recovery key was sealed to a chain of another epoch.
+const EPOCH_MISMATCH_CODE: &str = "epoch-mismatch";
 const ROTATION_UNSUPPORTED: &str = "This server cannot change the account key.";
-const CHAIN_BEHIND: &str = "Another device changed the account key. Let this device sync, then try again.";
 const DEVICE_NOT_LISTED: &str = "That device is no longer on the account.";
 const OWN_WRAP_UNREGISTERED: &str = "This device has not registered its key yet. Wait for sync to finish, then try again.";
-const RECOVERY_UNVERIFIED: &str = "The recovery key stored on the server does not belong to this account.";
 const CANNOT_KEEP_RECOVERY: &str = "The new recovery key could not be saved on this device, so nothing was changed.";
 const CANNOT_KEEP_KEY: &str = "The new account key could not be saved on this device, so nothing was changed.";
 
@@ -34,13 +31,6 @@ const CANNOT_KEEP_KEY: &str = "The new account key could not be saved on this de
 pub struct RemovalOutcome {
     pub recovery_key: Option<String>,
     pub result: Result<Vec<String>, SyncError>,
-}
-
-/// The public recovery data a rotation keeps, as raw bytes.
-struct RecoveryTarget {
-    handle: [u8; ID_SIZE],
-    authority_public: [u8; KEY_SIZE],
-    seal_public: [u8; KEY_SIZE],
 }
 
 /// A remaining device whose entry carries a valid mac and a wrap key.
@@ -72,39 +62,33 @@ impl SyncSession {
 
     /// Makes the recovery key of an account that has none and stores its data on the server. The caller shows it once.
     pub async fn establish_recovery(&self) -> Result<[u8; SEED_SIZE], SyncError> {
-        self.put_new_recovery(false).await
+        self.put_new_recovery(None).await
     }
 
     /// Makes a new recovery key for an account that has one, so the old one stops working. The account key stays.
-    pub async fn replace_recovery(&self) -> Result<[u8; SEED_SIZE], SyncError> {
-        let list = self.client.list_devices(&self.keys).await?;
-        self.ensure_chain_current(&list)?;
-        self.put_new_recovery(true).await
+    /// Any newer account key is collected first, and the key is refused as stale by the server if another device
+    /// changes the account key in between, in which case it is collected and tried once more.
+    pub async fn replace_recovery(&mut self) -> Result<[u8; SEED_SIZE], SyncError> {
+        let secret = secret_store::load_or_create_wrap_secret(self.client.base_url()).await?;
+        let wrap_keys = device_wrap_keys(&secret)?;
+        let list = self.collect_current_list(&wrap_keys).await?;
+        match self.put_new_recovery(Some(list.epoch)).await {
+            Err(SyncError::Api(SyncApiError::Status { status: 409, code, .. })) if code == EPOCH_MISMATCH_CODE => {
+                let list = self.collect_current_list(&wrap_keys).await?;
+                self.put_new_recovery(Some(list.epoch)).await
+            }
+            result => result,
+        }
     }
 
     /// The new key goes to the keyring before the server hears of it, and stays there until the person confirms
-    /// having saved it, so a crash cannot leave the server trusting a key that nobody holds.
-    async fn put_new_recovery(&self, replace: bool) -> Result<[u8; SEED_SIZE], SyncError> {
+    /// having saved it, so a crash cannot leave the server trusting a key that nobody holds. `replaces_at` is the
+    /// epoch of the chain a replacement seals; `None` stores the first recovery data of an account.
+    async fn put_new_recovery(&self, replaces_at: Option<u32>) -> Result<[u8; SEED_SIZE], SyncError> {
         let recovery = random_bytes::<SEED_SIZE>();
-        if let Err(err) = secret_store::store_unsaved_recovery(self.client.base_url(), &recovery).await {
-            eprintln!("yank: could not keep the new recovery key: {err}");
-            return Err(SyncError::KeyChain(CANNOT_KEEP_RECOVERY));
-        }
-        let keys = recovery_keys(&recovery)?;
-        let body = RecoveryBody {
-            handle: URL_SAFE_NO_PAD.encode(keys.handle),
-            key: URL_SAFE_NO_PAD.encode(keys.authority_public),
-            seal_key: URL_SAFE_NO_PAD.encode(keys.seal_public),
-            mac: URL_SAFE_NO_PAD.encode(recovery_mac(
-                &self.keys.data_key,
-                &self.keys.account_id,
-                &keys.handle,
-                &keys.authority_public,
-                &keys.seal_public,
-            )?),
-            blob: URL_SAFE_NO_PAD.encode(seal_recovery_blob(&self.keys.chain, &keys.seal_public, &keys.handle)?),
-        };
-        let sent = if replace {
+        let previous = self.keep_new_recovery(&recovery).await?;
+        let body = recovery_record(&self.keys, &self.keys.chain, &recovery, replaces_at)?;
+        let sent = if replaces_at.is_some() {
             self.client.replace_recovery(&self.keys, &body).await
         } else {
             self.client.set_recovery(&self.keys, &body).await
@@ -113,14 +97,48 @@ impl SyncSession {
             Ok(()) => Ok(recovery),
             Err(err) => {
                 // A refusal means the server does not trust the key, so no one needs it. After a lost connection it
-                // might, so the copy stays until the person confirms a key or a later attempt replaces it.
+                // might, so the copy stays until the person confirms a key or the device list shows another handle.
                 if matches!(err, SyncApiError::Status { .. }) {
-                    if let Err(delete_err) = secret_store::delete_unsaved_recovery(self.client.base_url()).await {
-                        eprintln!("yank: could not clear the refused recovery key: {delete_err}");
-                    }
+                    self.put_back_unsaved_recovery(previous).await;
                 }
                 Err(err.into())
             }
+        }
+    }
+
+    /// Puts `recovery` in the keyring's slot for a key not yet confirmed saved, and returns what the slot held.
+    async fn keep_new_recovery(&self, recovery: &[u8; SEED_SIZE]) -> Result<Option<[u8; SEED_SIZE]>, SyncError> {
+        let server = self.client.base_url();
+        let previous = secret_store::load_unsaved_recovery(server).await.map_err(|err| {
+            eprintln!("yank: could not read the recovery key kept so far: {err}");
+            SyncError::KeyChain(CANNOT_KEEP_RECOVERY)
+        })?;
+        secret_store::store_unsaved_recovery(server, recovery).await.map_err(|err| {
+            eprintln!("yank: could not keep the new recovery key: {err}");
+            SyncError::KeyChain(CANNOT_KEEP_RECOVERY)
+        })?;
+        Ok(previous)
+    }
+
+    /// The server did not take the key made last, so the slot holds what it held before, if anything.
+    async fn put_back_unsaved_recovery(&self, previous: Option<[u8; SEED_SIZE]>) {
+        let server = self.client.base_url();
+        let put_back = match previous {
+            Some(earlier) => secret_store::store_unsaved_recovery(server, &earlier).await,
+            None => secret_store::delete_unsaved_recovery(server).await,
+        };
+        if let Err(err) = put_back {
+            eprintln!("yank: could not put back the earlier recovery key: {err}");
+        }
+    }
+
+    /// The first recovery data of an account that has none, which the server wants before it takes a rotation. The
+    /// key made is returned, or `None` when another device stored recovery data first.
+    async fn establish_first_recovery(&self) -> Result<Option<[u8; SEED_SIZE]>, SyncError> {
+        match self.establish_recovery().await {
+            Ok(recovery) => Ok(Some(recovery)),
+            Err(SyncError::Api(SyncApiError::Status { status: 409, code, .. })) if code == RECOVERY_EXISTS_CODE => Ok(None),
+            Err(err) => Err(err),
         }
     }
 
@@ -134,8 +152,7 @@ impl SyncSession {
         }
         let secret = secret_store::load_or_create_wrap_secret(self.client.base_url()).await?;
         let wrap_keys = device_wrap_keys(&secret)?;
-        let list = self.client.list_devices(&self.keys).await?;
-        self.ensure_chain_current(&list)?;
+        let list = self.collect_current_list(&wrap_keys).await?;
         let key_count = self.keys.chain.len() / SEED_SIZE;
         let own = list
             .devices
@@ -153,31 +170,12 @@ impl SyncSession {
             .filter(|entry| entry.thumbprint == own_thumbprint && entry.wrap_key == wrap_keys.public_key)
             .ok_or(SyncError::KeyChain(OWN_WRAP_UNREGISTERED))?;
 
-        let target = match &list.recovery_data {
-            Some(data) => self.checked_recovery(data)?,
-            None => match self.establish_recovery().await {
-                Ok(recovery) => {
-                    *created = Some(recovery);
-                    let keys = recovery_keys(&recovery)?;
-                    RecoveryTarget {
-                        handle: keys.handle,
-                        authority_public: keys.authority_public,
-                        seal_public: keys.seal_public,
-                    }
-                }
-                // Another device stored recovery data first: the key made here is gone, and the removal goes on
-                // with the data the server holds.
-                Err(SyncError::Api(SyncApiError::Status { status: 409, code, .. })) if code == RECOVERY_EXISTS_CODE => {
-                    let current = self.client.list_devices(&self.keys).await?;
-                    let data = current
-                        .recovery_data
-                        .as_ref()
-                        .ok_or(SyncError::KeyChain(RECOVERY_UNVERIFIED))?;
-                    self.checked_recovery(data)?
-                }
-                Err(err) => return Err(err),
-            },
-        };
+        // The server takes a rotation only for an account that has recovery data, so an account that has none gets
+        // its first key here, and the rotation then replaces it. If the removal fails, that first key is the one
+        // that counts, so the person is shown it.
+        if list.recovery_data.is_none() {
+            *created = self.establish_first_recovery().await?;
+        }
 
         let next_epoch = list.epoch + 1;
         let slides = key_count >= KEY_CHAIN_MAX_KEYS;
@@ -186,6 +184,7 @@ impl SyncSession {
         }
         let chain = chain_after(&self.keys.chain, &random_bytes::<SEED_SIZE>())?;
         let new_keys = derive_account_keys(&chain)?;
+        let new_recovery = random_bytes::<SEED_SIZE>();
         let rotation = Rotation {
             removed_id: &removed.id,
             own_id: &own.id,
@@ -200,16 +199,7 @@ impl SyncSession {
             to: next_epoch,
             remove: removed.id.clone(),
             authority: URL_SAFE_NO_PAD.encode(new_keys.authority_public_key()),
-            recovery: RotateRecovery {
-                mac: URL_SAFE_NO_PAD.encode(recovery_mac(
-                    &new_keys.data_key,
-                    &new_keys.account_id,
-                    &target.handle,
-                    &target.authority_public,
-                    &target.seal_public,
-                )?),
-                blob: URL_SAFE_NO_PAD.encode(seal_recovery_blob(&chain, &target.seal_public, &target.handle)?),
-            },
+            recovery: recovery_record(&new_keys, &chain, &new_recovery, None)?,
             sender: self.rotation_sender(own, &own_entry, &rotation)?,
             wraps,
             drop: dropped.iter().map(|device| device.id.clone()).collect(),
@@ -223,12 +213,29 @@ impl SyncSession {
             eprintln!("yank: could not keep the new account key before changing it: {err}");
             return Err(SyncError::KeyChain(CANNOT_KEEP_KEY));
         }
+        let previous = match self.keep_new_recovery(&new_recovery).await {
+            Ok(previous) => previous,
+            Err(err) => {
+                if let Err(delete_err) = secret_store::delete_pending_chain(self.client.base_url()).await {
+                    eprintln!("yank: could not clear the pending account key: {delete_err}");
+                }
+                return Err(err);
+            }
+        };
         let sent = self.client.rotate_account(&self.keys, &body).await;
         match sent {
-            Ok(()) => self.finish_rotation(chain, new_keys).await,
+            Ok(()) => {
+                *created = Some(new_recovery);
+                self.finish_rotation(chain, new_keys).await;
+            }
             Err(err) => match self.settle_rotation(&wrap_keys).await {
-                Ok(true) => {}
-                Ok(false) => return Err(err.into()),
+                Ok(true) => *created = Some(new_recovery),
+                Ok(false) => {
+                    self.put_back_unsaved_recovery(previous).await;
+                    return Err(err.into());
+                }
+                // Not known whether the server took it: the new key stays in the keyring, and the next device list
+                // keeps it only if the server's recovery handle is its own.
                 Err(settle_err) => {
                     eprintln!("yank: could not tell whether the account key changed: {settle_err}");
                     return Err(err.into());
@@ -236,42 +243,6 @@ impl SyncSession {
             },
         }
         Ok(dropped.iter().map(|device| device.name.clone()).collect())
-    }
-
-    /// The chain held here must be the one the server's epoch names, or another device changed the key meanwhile.
-    fn ensure_chain_current(&self, list: &ServerDeviceList) -> Result<(), SyncError> {
-        let listed_keys = usize::try_from(list.epoch)
-            .unwrap_or(usize::MAX)
-            .saturating_add(1)
-            .min(KEY_CHAIN_MAX_KEYS);
-        if self.keys.chain.len() / SEED_SIZE == listed_keys {
-            Ok(())
-        } else {
-            Err(SyncError::KeyChain(CHAIN_BEHIND))
-        }
-    }
-
-    /// Checks the recovery data on the server against the mac that only a holder of the data key can make.
-    fn checked_recovery(&self, data: &ServerRecoveryData) -> Result<RecoveryTarget, SyncError> {
-        let handle = decode_fixed_b64::<ID_SIZE>(&data.handle)?;
-        let authority_public = decode_fixed_b64::<KEY_SIZE>(&data.key)?;
-        let seal_public = decode_fixed_b64::<KEY_SIZE>(&data.seal_key)?;
-        let stored = decode_fixed_b64::<KEY_SIZE>(&data.mac)?;
-        let expected = recovery_mac(
-            &self.keys.data_key,
-            &self.keys.account_id,
-            &handle,
-            &authority_public,
-            &seal_public,
-        )?;
-        if !constant_time_equals(&stored, &expected) {
-            return Err(SyncError::KeyChain(RECOVERY_UNVERIFIED));
-        }
-        Ok(RecoveryTarget {
-            handle,
-            authority_public,
-            seal_public,
-        })
     }
 
     /// The device's entry as a rotation may use it: its thumbprint and wrap key decode, and its mac is the one the
@@ -392,4 +363,29 @@ impl SyncSession {
             eprintln!("yank: could not clear the pending account key: {err}");
         }
     }
+}
+
+/// The recovery data that `recovery` makes: its public keys, the mac under the data key of `keys`, and `chain` sealed
+/// to it. `epoch` is the epoch of that chain, for a replacement; a rotation and a first upload send none.
+fn recovery_record(
+    keys: &AccountKeys,
+    chain: &[u8],
+    recovery: &[u8; SEED_SIZE],
+    epoch: Option<u32>,
+) -> Result<RecoveryBody, SyncError> {
+    let made = recovery_keys(recovery)?;
+    Ok(RecoveryBody {
+        handle: URL_SAFE_NO_PAD.encode(made.handle),
+        key: URL_SAFE_NO_PAD.encode(made.authority_public),
+        seal_key: URL_SAFE_NO_PAD.encode(made.seal_public),
+        mac: URL_SAFE_NO_PAD.encode(recovery_mac(
+            &keys.data_key,
+            &keys.account_id,
+            &made.handle,
+            &made.authority_public,
+            &made.seal_public,
+        )?),
+        blob: URL_SAFE_NO_PAD.encode(seal_recovery_blob(chain, &made.seal_public, &made.handle)?),
+        epoch,
+    })
 }

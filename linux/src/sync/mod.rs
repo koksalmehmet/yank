@@ -640,6 +640,7 @@ impl SyncSession {
         let Some(opened) = matched else {
             return Ok(None);
         };
+        self.require_current_chain().await?;
         let response = self.claim_pairing_response(
             offer,
             &opened.recipient_public,
