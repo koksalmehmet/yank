@@ -249,7 +249,7 @@ class MeetingRecorder(
             val turns = speech.speakerTurns(recording, jobNumber)
             val segments = MeetingTranscript.segments(words, turns)
             val speakers = MeetingTranscript.speakers(segments)
-            val written = writeNotes(segments, speakers)
+            val written = writeNotes(segments, speakers, startedAtMs)
             val entity = saved.createMeeting(
                 name = title,
                 startedAtMs = startedAtMs,
@@ -282,12 +282,12 @@ class MeetingRecorder(
      * The summary, decisions and to-dos of the meeting from the person's own provider, or null when none is set up or it could
      * not write them: the meeting is saved with its transcript either way.
      */
-    private suspend fun writeNotes(segments: List<TranscriptSegment>, speakers: List<SavedSpeaker>): MeetingNotes? {
+    private suspend fun writeNotes(segments: List<TranscriptSegment>, speakers: List<SavedSpeaker>, startedAtMs: Long): MeetingNotes? {
         if (!notes.isReady) return null
         val names = speakers.associate { it.id to it.name }
         val transcript = segments.joinToString("\n") { segment -> names[segment.speaker]?.let { "$it: " }.orEmpty() + segment.text }
         return try {
-            notes.meetingNotes(transcript)
+            notes.meetingNotes(transcript, startedAtMs)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {

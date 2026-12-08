@@ -6,7 +6,8 @@ import Foundation
 /// The words under a Saved row's name, the same on the Mac and the iPhone.
 enum SavedRowWords {
     private static let abbreviatedDay = Date.FormatStyle().day().month(.abbreviated)
-    private static let millisecondsPerSecond = 1_000.0
+    /// A due day this close after the meeting is shown as a weekday; a later one as a date.
+    private static let weekdayWindowDays = 6
 
     static func detail(for record: SavedRecord, filesStayLocal: Bool, fileIsHere: Bool) -> String? {
         switch record.kind {
@@ -35,17 +36,29 @@ enum SavedRowWords {
         }
     }
 
-    /// The words beside a to-do: who owns it and the day it is due, such as "You · Fri".
-    static func detail(for todo: SavedTodo) -> String? {
-        let due = todo.due.map {
-            Date(timeIntervalSince1970: Double($0) / millisecondsPerSecond).formatted(.dateTime.weekday(.abbreviated))
-        }
+    /// The words beside a to-do: who owns it and the day it is due, such as "You · Fri", or "You · 19 Dec" when the
+    /// day is not within a week after the meeting.
+    static func detail(for todo: SavedTodo, meetingDate: Date) -> String? {
+        let due = todo.dueDay.map { dueWords($0, meetingDate: meetingDate) }
         let parts = [todo.owner, due].compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private static func dueWords(_ due: Date, meetingDate: Date) -> String {
+        let calendar = Calendar.current
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: meetingDate),
+                                           to: calendar.startOfDay(for: due)).day
+        if let days, (0...weekdayWindowDays).contains(days) {
+            return due.formatted(.dateTime.weekday(.abbreviated))
+        }
+        return due.formatted(abbreviatedDay)
     }
 }
 
 extension SavedRecord {
+    /// The day a meeting took place: when it started, else when its record was made.
+    var meetingDate: Date { startedAt ?? createdAt }
+
     /// A meeting's notes as plain text, for copying.
     var notesText: String {
         var parts: [String] = []
@@ -53,7 +66,7 @@ extension SavedRecord {
         if !decisions.isEmpty { parts.append("Decisions\n" + decisions.map { "- \($0)" }.joined(separator: "\n")) }
         if !todos.isEmpty {
             parts.append("To-dos\n" + todos.map { todo in
-                "- \(todo.text)" + (SavedRowWords.detail(for: todo).map { " (\($0))" } ?? "")
+                "- \(todo.text)" + (SavedRowWords.detail(for: todo, meetingDate: meetingDate).map { " (\($0))" } ?? "")
             }.joined(separator: "\n"))
         }
         return parts.joined(separator: "\n\n")

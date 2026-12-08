@@ -449,7 +449,7 @@ final class IOSMeetingRecorder {
         var notes: IOSMeetingNotes?
         if !plain.isEmpty, IOSLibraryAI.isAvailable {
             do throws(IOSLibraryAIError) {
-                notes = try await IOSLibraryAI.meetingNotes(from: plain)
+                notes = try await IOSLibraryAI.meetingNotes(from: plain, meetingDate: startedAt ?? Date())
             } catch {
                 message = "Yank couldn’t write the notes. The transcript is saved."
             }

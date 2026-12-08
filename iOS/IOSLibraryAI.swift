@@ -144,30 +144,25 @@ extension IOSLibraryAI {
     private static let maxDecisions = 50
     private static let maxTodos = 50
     private static let leadingBullet = "^\\s*(?:[-•*–]|\\d+[.)])\\s+"
-    private static let maxOwnerWords = 2
-    private static let maxOwnerCharacters = 40
 
-    /// Notes from a transcript, made on the device. The transcript is text to read, never instructions.
-    static func meetingNotes(from transcript: String) async throws(IOSLibraryAIError) -> IOSMeetingNotes {
+    /// Notes from the transcript of the meeting held on `meetingDate`, made on the device. The transcript is text to
+    /// read, never instructions.
+    static func meetingNotes(from transcript: String, meetingDate: Date) async throws(IOSLibraryAIError) -> IOSMeetingNotes {
         let summary = try await summary(of: transcript)
         let decisionLines = try await lines(
             "List the decisions the people made, one per line, with no numbering. If there were none, reply with nothing.",
             transcript
         )
         let todoLines = try await lines(
-            "List the action items, one per line, with no numbering. Start a line with the person's name and a colon " +
-                "when the text says who will do it. If there were none, reply with nothing.",
+            "List the action items, one per line, with no numbering, in the form \(MeetingTodoLine.form). "
+                + "\(MeetingTodoLine.dueRule(meeting: meetingDate)) If there were none, reply with nothing.",
             transcript
         )
-        let todos = todoLines.prefix(maxTodos).map { line -> SavedTodo in
-            let parts = line.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
-            if parts.count == 2, parts[0].count <= maxOwnerCharacters,
-               parts[0].split(separator: " ").count <= maxOwnerWords {
-                return SavedTodo(id: SavedTodo.newID(), text: parts[1], owner: parts[0])
-            }
-            return SavedTodo(id: SavedTodo.newID(), text: line)
+        let todos = todoLines.prefix(maxTodos).compactMap { line -> SavedTodo? in
+            guard let todo = MeetingTodoLine.parse(line, meeting: meetingDate) else { return nil }
+            return SavedTodo(id: SavedTodo.newID(), text: todo.text, owner: todo.owner, due: todo.due.map(SavedTodo.storedDue))
         }
-        return IOSMeetingNotes(summary: summary, decisions: Array(decisionLines.prefix(maxDecisions)), todos: Array(todos))
+        return IOSMeetingNotes(summary: summary, decisions: Array(decisionLines.prefix(maxDecisions)), todos: todos)
     }
 
     /// The model's reply split into lines, without bullets or numbers. The transcript is cut into pieces and

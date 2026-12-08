@@ -23,10 +23,10 @@ extension SavedLibrary {
         guard let record = store.record(id: id), let transcript = transcript(of: record), !transcript.segments.isEmpty else {
             throw LauncherAIError("This meeting has no transcript to write notes from.")
         }
-        let notes = try await ai.meetingNotes(from: transcript.text(speakers: record.speakers), via: route)
+        let notes = try await ai.meetingNotes(from: transcript.text(speakers: record.speakers),
+                                              meetingDate: record.meetingDate, via: route)
         let todos = notes.todos.map {
-            SavedTodo(id: SavedTodo.newID(),
-                      text: $0.text, owner: $0.owner)
+            SavedTodo(id: SavedTodo.newID(), text: $0.text, owner: $0.owner, due: $0.due.map(SavedTodo.storedDue))
         }
         try store.update(id: id) { record, now in
             record.set(.summary, .string(String(notes.summary.prefix(Self.maxSummaryCharacters))), now: now)
