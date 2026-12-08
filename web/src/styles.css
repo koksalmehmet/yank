@@ -1047,6 +1047,68 @@ textarea.clip-textarea::placeholder {
   margin: 0 auto;
 }
 
+.settings-split {
+  display: flex;
+  gap: var(--s6);
+  width: 100%;
+  max-width: 880px;
+  margin: 0 auto;
+}
+
+.settings-side {
+  flex: none;
+  width: 180px;
+}
+
+.settings-title {
+  margin: 0 0 var(--s3);
+  color: var(--text);
+  font-size: var(--t-title);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.settings-side nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.settings-nav-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: var(--control);
+  padding: 0 var(--s3);
+  border: 0;
+  border-radius: var(--r-row);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.settings-nav-item:hover {
+  background: var(--fill);
+}
+
+.settings-nav-item[aria-current="page"] {
+  background: var(--fill-2);
+}
+
+.settings-body {
+  flex: 1;
+  min-width: 0;
+  max-width: 640px;
+}
+
+.settings-link {
+  color: var(--text);
+  text-decoration: none;
+}
+
 .section-block + .section-block {
   margin-top: var(--s5);
 }
@@ -1066,11 +1128,18 @@ textarea.clip-textarea::placeholder {
   letter-spacing: -0.01em;
 }
 
-.section-head h2 {
+.section-head h2,
+.section-head h3 {
   margin: 0;
   color: var(--text-2);
   font-size: var(--t-meta);
   font-weight: 600;
+}
+
+.section-head .settings-section-title {
+  color: var(--text);
+  font-size: var(--t-title);
+  letter-spacing: -0.01em;
 }
 
 
@@ -1571,6 +1640,36 @@ textarea.clip-textarea::placeholder {
 }
 
 @media (max-width: 767px) {
+  .settings-split {
+    display: block;
+  }
+
+  .settings-side,
+  .settings-body {
+    width: 100%;
+    max-width: none;
+  }
+
+  .settings-nav-item {
+    min-height: var(--row);
+    border-bottom: 0.5px solid var(--line);
+    border-radius: 0;
+  }
+
+  .settings-nav-item::after {
+    content: "›";
+    color: var(--text-2);
+  }
+
+  .settings-nav-item[aria-current="page"] {
+    background: transparent;
+  }
+
+  .settings-split.section-open .settings-side,
+  .settings-split:not(.section-open) .settings-body {
+    display: none;
+  }
+
   .auth-shell {
     display: flex;
     flex-direction: column;

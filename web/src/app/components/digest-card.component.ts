@@ -13,7 +13,7 @@ const ROW_ICONS: Readonly<Record<DigestRowKind, IconName>> = {
   back: 'link',
 };
 
-/** The morning card at the top of Recent: agent runs that ended, your open to-dos and saved things to come back to. */
+/** The "This morning" card at the top of Recent: agent runs that ended, your open to-dos and saved things to come back to. */
 @Component({
   selector: 'yank-digest-card',
   standalone: true,

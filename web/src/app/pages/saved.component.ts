@@ -415,7 +415,7 @@ export class SavedComponent implements OnInit {
     })),
   ]);
 
-  /** Saved things the morning card brings back today; they sit under their own heading. */
+  /** Saved things the "This morning" card brings back today; they sit under their own heading. */
   private readonly backIds = computed<ReadonlySet<string>>(
     () => {
       const ids = new Set<string>();

@@ -69,7 +69,7 @@ function isYours(owner: string | null): boolean {
 }
 
 /**
- * The morning card, built here from what has synced: agent runs that ended overnight, meeting to-dos that are
+ * The "This morning" card, built here from what has synced: agent runs that ended overnight, meeting to-dos that are
  * yours and still open, and a few saved things to come back to. The "come back" choice uses only this browser's own
  * record of what it has shown; nothing about what you read leaves it.
  */
@@ -112,7 +112,7 @@ export class DigestService {
     try {
       window.localStorage.setItem(DISMISSED_STORAGE_KEY, today);
     } catch (err) {
-      console.warn('Could not remember that the morning card was dismissed.', err);
+      console.warn('Could not remember that the "This morning" card was dismissed.', err);
     }
   }
 
