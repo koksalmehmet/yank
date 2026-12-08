@@ -116,6 +116,8 @@ export class ReadAloudService {
     }
     this.run += 1;
     window.speechSynthesis.cancel();
+    // Some browsers keep the queue paused after a cancel, so the next start would show playing and stay silent.
+    window.speechSynthesis.resume();
     this.flush();
     this.session = null;
     this.itemId.set(null);
