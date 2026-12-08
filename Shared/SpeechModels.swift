@@ -423,7 +423,7 @@ private final class SpeechDownload: NSObject, URLSessionDataDelegate, @unchecked
             reported = held
             onProgress(held)
         }
-        let request = request(for: url)
+        let request = makeRequest(for: url)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, any Error>) in
                 let queue = OperationQueue()
@@ -442,7 +442,7 @@ private final class SpeechDownload: NSObject, URLSessionDataDelegate, @unchecked
     }
 
     /// The request for the whole file, or for what follows the bytes already kept.
-    private func request(for url: URL) -> URLRequest {
+    private func makeRequest(for url: URL) -> URLRequest {
         var request = URLRequest(url: url)
         if held > 0 { request.setValue("bytes=\(held)-", forHTTPHeaderField: "Range") }
         return request
