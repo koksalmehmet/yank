@@ -234,7 +234,10 @@ internal sealed partial class Host
             return;
         }
 
-        var record = SavedItems.SavePage(page.Address, page.Title, "");
+        _hud.ShowStatus("Saving the page…");
+        var readable = await PageFetcher.FetchAsync(page.Address, CancellationToken.None);
+        var title = page.Title == page.Address && readable?.Title is { Length: > 0 } fetched ? fetched : page.Title;
+        var record = SavedItems.SavePage(page.Address, title, readable?.Text ?? "");
         ArmUndo("Saved “" + ShortTitle(record.DisplayName) + "”", UndoScope.Snippet, () =>
         {
             SavedItems.Delete(record.Id);
