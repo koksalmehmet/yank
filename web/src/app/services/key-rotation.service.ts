@@ -123,8 +123,8 @@ export class KeyRotationService {
 
   /**
    * Collects a new key another device sent and makes sure the server holds this browser's wrap key. Unless `force` is
-   * set it runs at most every 15 seconds. Resolves true when this run adopted a newer data key, or when the account has
-   * a newer key that has not reached this browser yet.
+   * set it runs at most every 15 seconds. Resolves true when this run adopted a newer data key, when the account has
+   * a newer key that has not reached this browser yet, or when the check failed and a newer key cannot be ruled out.
    */
   maintain(force = false): Promise<boolean> {
     if (this.running) {
@@ -169,7 +169,8 @@ export class KeyRotationService {
       return !(await this.holdsNewestKey(current, registered));
     } catch (err) {
       console.warn('Could not check for a new account key.', err);
-      return false;
+      // A failed check cannot show that this browser holds the newest key, so a caller keeps waiting for it.
+      return true;
     }
   }
 

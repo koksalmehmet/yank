@@ -41,24 +41,32 @@ form.addEventListener('submit', async (event) => {
     return;
   }
   saveButton.disabled = true;
+  let previous;
   try {
     const granted = await api.permissions.request({ origins: [originPattern(key)] });
     if (!granted) {
       errorLine.textContent = `Allow the extension to reach ${new URL(key.server).host}, or it cannot save.`;
       return;
     }
-    const previous = await storedKey();
+    previous = await storedKey();
     await api.storage.local.set({ [STORAGE_KEY]: key });
-    if (previous !== null && previous.server !== key.server) {
-      await api.permissions.remove({ origins: [originPattern(previous)] });
-    }
     keyInput.value = '';
     showConnected(key);
   } catch (err) {
     console.warn('Could not keep the send key.', err);
     errorLine.textContent = 'Could not keep the send key. Try again.';
+    return;
   } finally {
     saveButton.disabled = false;
+  }
+  if (previous === null || previous.server === key.server) {
+    return;
+  }
+  try {
+    await api.permissions.remove({ origins: [originPattern(previous)] });
+  } catch (err) {
+    console.warn('Could not remove the permission for the old server.', err);
+    errorLine.textContent = 'The send key was saved, but the permission for the old server could not be removed.';
   }
 });
 

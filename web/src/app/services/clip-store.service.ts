@@ -72,6 +72,8 @@ const inboxTokenNameMaxBytes = 64;
 const inboxCommitAttempts = 3;
 const inboxCommitRetryMs = 250;
 const KEY_WAIT_RETRY_MS = 5000;
+/** How many times sync waits for a newer account key before it skips the records that still do not open. */
+const KEY_WAIT_LIMIT = 24;
 const SAVED_KEYWORD_PREFIX_PATTERN = /^;+/;
 const recordWriteRefusedStatuses: ReadonlySet<number> = new Set([400, 401, 403, 404, 413, 429]);
 
@@ -1090,6 +1092,7 @@ export class ClipStoreService {
 
     let waitSeconds = 0;
     let failures = 0;
+    let keyWaits = 0;
 
     while (!signal.aborted && this.isCurrent(gen, owner)) {
       await this.keyRotation.maintain();
@@ -1121,7 +1124,8 @@ export class ClipStoreService {
           );
           // Some records did not open. While a newer account key is on its way, keep the position so they are fetched
           // again. Once this browser holds the newest key, a record that still does not open is damaged: skip it.
-          if (unreadable && (await this.keyRotation.maintain(true))) {
+          if (unreadable && keyWaits < KEY_WAIT_LIMIT && (await this.keyRotation.maintain(true))) {
+            keyWaits += 1;
             this.syncStatusState.set('error');
             this.syncErrorState.set('Waiting for the new account key…');
             await this.delayRetry(KEY_WAIT_RETRY_MS, signal);
@@ -1129,8 +1133,9 @@ export class ClipStoreService {
             continue;
           }
           if (unreadable) {
-            console.warn('Skipped records that this browser could not open although it holds the newest account key.');
+            console.warn('Skipped records that this browser could not open with the newest account key it could get.');
           }
+          keyWaits = 0;
         }
         if (!this.isCurrent(gen, owner)) {
           break;
