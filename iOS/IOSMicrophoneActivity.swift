@@ -42,9 +42,20 @@ actor MicrophoneCommandBus {
     static let shared = MicrophoneCommandBus()
 
     private var handler: (@MainActor @Sendable (MicrophoneCommand) async -> Void)?
+    private var owner: ObjectIdentifier?
 
-    func register(_ handler: (@MainActor @Sendable (MicrophoneCommand) async -> Void)?) {
+    /// Makes `owner` the one the stop button reaches. Dictation and meetings share the button, so only the one
+    /// that registered last holds it.
+    func register(owner: ObjectIdentifier, _ handler: @escaping @MainActor @Sendable (MicrophoneCommand) async -> Void) {
+        self.owner = owner
         self.handler = handler
+    }
+
+    /// Lets go of the stop button, unless another owner has taken it since.
+    func clear(owner: ObjectIdentifier) {
+        guard self.owner == owner else { return }
+        self.owner = nil
+        handler = nil
     }
 
     func dispatch(_ command: MicrophoneCommand) async {

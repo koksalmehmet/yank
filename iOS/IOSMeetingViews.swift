@@ -83,6 +83,14 @@ struct IOSMeetingRecordingView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
+            if let problem = recorder.listeningProblem {
+                Text(problem)
+                    .font(.yank(.footnote))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, Space.xl)
+                    .padding(.vertical, Space.md)
+            }
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
@@ -274,7 +282,7 @@ struct IOSMeetingView: View {
             Section("Transcript") {
                 ForEach(segments) { segment in
                     VStack(alignment: .leading, spacing: Space.xs) {
-                        Text("\(name(of: segment.speaker, in: record)) · \(clockText(milliseconds: segment.start))")
+                        Text(label(for: segment, in: record))
                             .font(.footnote.weight(.semibold))
                             .foregroundStyle(.secondary)
                         Text(segment.text)
@@ -283,6 +291,13 @@ struct IOSMeetingView: View {
                 }
             }
         }
+    }
+
+    /// "Speaker 2 · 03:12", or only the time when the meeting has no speaker names.
+    private func label(for segment: Segment, in record: SavedRecord) -> String {
+        let time = clockText(milliseconds: segment.start)
+        let speaker = name(of: segment.speaker, in: record)
+        return speaker.isEmpty ? time : "\(speaker) · \(time)"
     }
 
     private func name(of id: String, in record: SavedRecord) -> String {

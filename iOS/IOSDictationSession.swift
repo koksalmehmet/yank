@@ -92,7 +92,9 @@ final class IOSDictationSession {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.shutDown() }
         }
-        await MicrophoneCommandBus.shared.register { [weak self] _ in self?.stopFromActivity() }
+        await MicrophoneCommandBus.shared.register(owner: ObjectIdentifier(self)) { [weak self] _ in
+            self?.stopFromActivity()
+        }
         do {
             lastCommandID = try bridge.latestCommand()?.id
         } catch {
@@ -123,9 +125,10 @@ final class IOSDictationSession {
         publish()
         activity.end()
         let engine = engine
+        let owner = ObjectIdentifier(self)
         Task {
             await engine.unload()
-            await MicrophoneCommandBus.shared.register(nil)
+            await MicrophoneCommandBus.shared.clear(owner: owner)
         }
     }
 

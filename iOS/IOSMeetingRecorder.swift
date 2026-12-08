@@ -57,6 +57,8 @@ final class IOSMeetingAudioSink: @unchecked Sendable {
     private static let minimumTailSamples = SpeechEngine.sampleRate / 2
 
     private let lock = NSLock()
+    /// Writes the recording file in order, away from the audio thread, so a slow disk cannot drop audio.
+    private let writer = DispatchQueue(label: "yank.meeting.audio-writer", qos: .utility)
     private let handle: FileHandle
     private let chunkSamples: Int
     private let continuation: AsyncStream<Chunk>.Continuation
@@ -78,14 +80,9 @@ final class IOSMeetingAudioSink: @unchecked Sendable {
     }
 
     func accept(_ samples: [Float]) {
+        writer.async { [self] in write(samples) }
         lock.lock()
         defer { lock.unlock() }
-        let pcm = samples.map { Int16(max(-1, min(1, $0)) * Self.int16Scale) }
-        do {
-            try handle.write(contentsOf: pcm.withUnsafeBytes { Data($0) })
-        } catch {
-            writeFailed = true
-        }
         buffer.append(contentsOf: samples)
         while buffer.count >= chunkSamples {
             emit(Array(buffer.prefix(chunkSamples)))
@@ -93,18 +90,35 @@ final class IOSMeetingAudioSink: @unchecked Sendable {
         }
     }
 
-    /// Sends what is left, closes the file and ends the chunk stream.
+    /// Writes what has been heard so far, closes the file, sends what is left and ends the chunk stream.
     func finish() {
+        writer.sync {
+            do {
+                try handle.close()
+            } catch {
+                markWriteFailed()
+            }
+        }
         lock.lock()
         defer { lock.unlock() }
         if buffer.count >= Self.minimumTailSamples { emit(buffer) }
         buffer = []
-        do {
-            try handle.close()
-        } catch {
-            writeFailed = true
-        }
         continuation.finish()
+    }
+
+    private func write(_ samples: [Float]) {
+        let pcm = samples.map { Int16(max(-1, min(1, $0)) * Self.int16Scale) }
+        do {
+            try handle.write(contentsOf: pcm.withUnsafeBytes { Data($0) })
+        } catch {
+            markWriteFailed()
+        }
+    }
+
+    private func markWriteFailed() {
+        lock.lock()
+        writeFailed = true
+        lock.unlock()
     }
 
     private func emit(_ samples: [Float]) {
@@ -141,6 +155,8 @@ final class IOSMeetingRecorder {
     private(set) var startedAt: Date?
     private(set) var title = ""
     private(set) var message: String?
+    /// Why the microphone is not being heard right now, as after a phone call. Nil while it is.
+    private(set) var listeningProblem: String?
     /// The meeting that was just written up, for the screen to open.
     private(set) var finishedID: UUID?
 
@@ -155,6 +171,8 @@ final class IOSMeetingRecorder {
     @ObservationIgnored private var consumer: Task<[SpokenSegment], Never>?
     @ObservationIgnored private var recordID: UUID?
     @ObservationIgnored private var hasSpeakerModel = false
+    @ObservationIgnored private var interruption: NSObjectProtocol?
+    @ObservationIgnored private var configurationChange: NSObjectProtocol?
 
     init(saved: IOSSavedStore, settings: IOSSettings, dictation: IOSDictationSession) {
         self.saved = saved
@@ -194,9 +212,14 @@ final class IOSMeetingRecorder {
             try saved.save(record)
             created = record.id
             try beginRecording(record, transcriber: transcriber.id, fields: fields)
+            await MicrophoneCommandBus.shared.register(owner: ObjectIdentifier(self)) { [weak self] _ in
+                await self?.stop()
+            }
         } catch {
             clipStoreLog.error("Could not start recording a meeting.")
             message = (error as? SpeechError)?.message ?? "Yank couldn’t start recording."
+            stopListening()
+            await teardownSession()
             await engine.unload()
             if let created {
                 IOSMeetingAudio.delete(created)
@@ -250,8 +273,68 @@ final class IOSMeetingRecorder {
             }
             return segments
         }
+        listeningProblem = nil
+        watchAudioSession()
         showActivity(.recording)
-        Task { await MicrophoneCommandBus.shared.register { [weak self] _ in await self?.stop() } }
+    }
+
+    /// Takes the microphone's tap off and stops the engine, whether or not they were fully started.
+    private func stopListening() {
+        removeAudioObservers()
+        audio.inputNode.removeTap(onBus: 0)
+        audio.stop()
+        capture.discard()
+    }
+
+    // MARK: Interruptions
+
+    private func watchAudioSession() {
+        interruption = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            MainActor.assumeIsolated { self?.handleInterruption(raw) }
+        }
+        configurationChange = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: audio, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.restartListening() }
+        }
+    }
+
+    private func removeAudioObservers() {
+        if let interruption { NotificationCenter.default.removeObserver(interruption) }
+        if let configurationChange { NotificationCenter.default.removeObserver(configurationChange) }
+        interruption = nil
+        configurationChange = nil
+    }
+
+    private func handleInterruption(_ rawType: UInt?) {
+        guard phase == .recording, let rawType, let type = AVAudioSession.InterruptionType(rawValue: rawType) else { return }
+        switch type {
+        case .began: listeningProblem = "Paused by a call or another app. It carries on when that ends."
+        case .ended: restartListening()
+        @unknown default: break
+        }
+    }
+
+    /// Turns the microphone back on after a call, Siri or a change of headphones stopped the engine.
+    private func restartListening() {
+        guard phase == .recording else { return }
+        audio.inputNode.removeTap(onBus: 0)
+        audio.stop()
+        do {
+            try AVAudioSession.sharedInstance().setActive(true)
+            let format = audio.inputNode.outputFormat(forBus: 0)
+            guard capture.prepare(input: format) else { throw CocoaError(.fileReadUnknown) }
+            capture.attach(to: audio.inputNode, format: format, frames: Self.tapBufferFrames)
+            audio.prepare()
+            try audio.start()
+            listeningProblem = nil
+        } catch {
+            clipStoreLog.error("Could not turn the microphone back on during a meeting.")
+            listeningProblem = "The microphone stopped. Stop the meeting to keep what was heard."
+        }
     }
 
     private func show(_ heard: [SpokenSegment]) {
@@ -270,10 +353,9 @@ final class IOSMeetingRecorder {
     func stop() async {
         guard phase == .recording, let id = recordID, let sink, let consumer else { return }
         phase = .writing
+        listeningProblem = nil
         showActivity(.writing)
-        audio.inputNode.removeTap(onBus: 0)
-        audio.stop()
-        capture.discard()
+        stopListening()
         sink.finish()
         let writeFailed = sink.didFailToWrite
         var segments = await consumer.value
@@ -282,7 +364,7 @@ final class IOSMeetingRecorder {
         await engine.unload()
         self.sink = nil
         self.consumer = nil
-        teardownSession()
+        await teardownSession()
         await write(segments: segments, id: id, hasSpeakers: hasSpeakerModel)
         if writeFailed { message = "The phone ran out of space, so part of the recording is missing." }
         recordID = nil
@@ -293,16 +375,15 @@ final class IOSMeetingRecorder {
     /// Stops recording and throws the meeting away.
     func discard() async {
         guard phase == .recording, let id = recordID, let sink, let consumer else { return }
-        audio.inputNode.removeTap(onBus: 0)
-        audio.stop()
-        capture.discard()
+        listeningProblem = nil
+        stopListening()
         sink.finish()
         _ = await consumer.value
         _ = await engine.endMeeting()
         await engine.unload()
         self.sink = nil
         self.consumer = nil
-        teardownSession()
+        await teardownSession()
         IOSMeetingAudio.delete(id)
         do {
             _ = try saved.delete(id: id)
@@ -313,9 +394,9 @@ final class IOSMeetingRecorder {
         phase = .idle
     }
 
-    private func teardownSession() {
+    private func teardownSession() async {
         activity.end()
-        Task { await MicrophoneCommandBus.shared.register(nil) }
+        await MicrophoneCommandBus.shared.clear(owner: ObjectIdentifier(self))
         do {
             try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         } catch {
