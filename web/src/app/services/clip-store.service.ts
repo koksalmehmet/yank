@@ -1119,8 +1119,10 @@ export class ClipStoreService {
             gen,
             owner
           );
-          // The account has a newer key than this browser holds. Keep the position so these records are read again.
-          if (unreadable && (await this.keyRotation.maintain(true))) {
+          // Some records did not open, most likely because the account has a newer key than this browser holds yet. Ask
+          // for that key and keep the position either way, so these records are fetched again and never skipped.
+          if (unreadable) {
+            await this.keyRotation.maintain(true);
             this.syncStatusState.set('error');
             this.syncErrorState.set('Waiting for the new account key…');
             await this.delayRetry(KEY_WAIT_RETRY_MS, signal);
