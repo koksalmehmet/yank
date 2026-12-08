@@ -139,7 +139,6 @@ targets:
       - Sources/YankSync
       - Sources/YankServerSync
       - Services/ClipSourceFile.swift
-      - Services/Log.swift
       - Services/DebugSyncSettings.swift
       - iOS/AppGroupContainer.swift
       - iOS/AppGroupContext.swift
