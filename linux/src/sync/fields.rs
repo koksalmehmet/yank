@@ -46,6 +46,7 @@ const MODEL_CHARS: std::ops::RangeInclusive<usize> = 1..=64;
 const MAX_LANGUAGE_CHARS: usize = 35;
 pub const MAX_AUTO_CLEAR_SECONDS: i64 = 3_600;
 const MINUTES_PER_DAY: i64 = 1_440;
+const DEFAULT_DIGEST_MINUTES: i64 = 480;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -82,6 +83,14 @@ pub struct AppStyle {
 pub struct DigestSetting {
     pub enabled: bool,
     pub minutes: i64,
+}
+
+impl DigestSetting {
+    /// What a person who never chose gets: on, at 08:00.
+    pub const STANDARD: Self = Self {
+        enabled: true,
+        minutes: DEFAULT_DIGEST_MINUTES,
+    };
 }
 
 /// The value of one field and when it changed, in milliseconds.
@@ -210,6 +219,12 @@ impl SyncedFields {
         self.typed::<i64>(AUTO_CLEAR_SECONDS)
             .filter(|seconds| (1..=MAX_AUTO_CLEAR_SECONDS).contains(seconds))
             .and_then(|seconds| u32::try_from(seconds).ok())
+    }
+
+    pub fn digest(&self) -> DigestSetting {
+        self.typed::<DigestSetting>(DIGEST)
+            .filter(|digest| (0..MINUTES_PER_DAY).contains(&digest.minutes))
+            .unwrap_or(DigestSetting::STANDARD)
     }
 
     pub fn clean_links(&self) -> bool {

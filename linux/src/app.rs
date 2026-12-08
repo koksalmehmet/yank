@@ -49,6 +49,7 @@ mod ask;
 mod hand_off;
 mod library;
 mod library_ai;
+mod daily_digest;
 mod meetings;
 mod read_aloud;
 mod voice;
@@ -454,6 +455,7 @@ impl AppContext {
             CommandId::PasteLastDictation => self.paste_last_dictation(),
             CommandId::ReadAloud => self.toggle_read_selection(),
             CommandId::RecordMeeting => self.toggle_meeting(),
+            CommandId::Digest => self.open_digest(),
             CommandId::CleanLink => self.clean_link_on_clipboard(),
             CommandId::PasteSeveral => {
                 self.show_panel();
@@ -3230,6 +3232,7 @@ pub fn run_application() -> glib::ExitCode {
 
         ctx.install_meeting_actions();
         ctx.start_meeting_services();
+        ctx.start_digest();
         ctx.finalize_clip_deletions();
         ctx.prune_expired_clips();
         *ctx_startup.borrow_mut() = Some(ctx);
