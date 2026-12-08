@@ -76,7 +76,7 @@ class SavedRecord private constructor(val id: String, val item: JsonObject) {
             text = obj.str("text").orEmpty(),
             done = (obj["done"] as? JsonPrimitive)?.booleanOrNull ?: false,
             owner = obj.str("owner"),
-            due = (obj["due"] as? JsonPrimitive)?.longOrNull,
+            due = (obj["due"] as? JsonPrimitive)?.longOrNull?.let { if (it < SECONDS_LIMIT) it * MILLIS_PER_SECOND else it },
         )
     }
     val hasTranscript: Boolean get() = bool(HAS_TRANSCRIPT) ?: false
@@ -193,6 +193,10 @@ class SavedRecord private constructor(val id: String, val item: JsonObject) {
     override fun hashCode(): Int = 31 * id.hashCode() + item.hashCode()
 
     companion object {
+        /** A date below this is in seconds; every date in the sync format is milliseconds. */
+        private const val SECONDS_LIMIT = 100_000_000_000L
+        private const val MILLIS_PER_SECOND = 1_000L
+
         const val KIND = "kind"
         const val CREATED_AT = "createdAt"
         const val NAME = "name"

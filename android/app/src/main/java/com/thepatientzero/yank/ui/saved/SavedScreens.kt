@@ -76,6 +76,7 @@ import com.thepatientzero.yank.data.PageFetcher
 import com.thepatientzero.yank.data.SavedItemEntity
 import com.thepatientzero.yank.data.SavedRecord
 import com.thepatientzero.yank.data.SavedRepository
+import com.thepatientzero.yank.data.SavedRowWords
 import com.thepatientzero.yank.data.SavedTodo
 import com.thepatientzero.yank.speech.MeetingTranscript
 import com.thepatientzero.yank.speech.ReadAloud
@@ -88,7 +89,6 @@ import com.thepatientzero.yank.ui.theme.YankType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
@@ -814,7 +814,7 @@ private fun MeetingScreen(item: SavedItemEntity, saved: SavedRepository, syncEng
                             onCheckedChange = { done -> scope.launch { saved.setTodoDone(item.id, todo.id, done) } },
                         )
                         Text(todo.text, fontSize = YankType.body, modifier = Modifier.weight(1f))
-                        todoMeta(todo)?.let { meta ->
+                        SavedRowWords.detail(todo, record.startedAtMs ?: record.createdAtMs)?.let { meta ->
                             Text(meta, fontSize = YankType.meta, color = colors.text2, modifier = Modifier.padding(start = YankSpace.s2))
                         }
                     }
@@ -853,14 +853,6 @@ private fun MeetingScreen(item: SavedItemEntity, saved: SavedRepository, syncEng
         )
     }
 }
-
-/** Who a to-do belongs to and the weekday it is due, as "You · Fri"; null when it has neither. */
-private fun todoMeta(todo: SavedTodo): String? {
-    val day = todo.due?.let { SimpleDateFormat(WEEKDAY_PATTERN, Locale.getDefault()).format(Date(it)) }
-    return listOfNotNull(todo.owner?.takeIf { it.isNotBlank() }, day).joinToString(" · ").ifEmpty { null }
-}
-
-private const val WEEKDAY_PATTERN = "EEE"
 
 private fun meetingText(record: SavedRecord?): String = buildString {
     if (record == null) return@buildString
