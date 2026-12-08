@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { Component, ElementRef, ViewEncapsulation, computed, effect, inject, input, output, signal, untracked, viewChild } from '@angular/core';
+import { Component, ElementRef, OnDestroy, ViewEncapsulation, computed, effect, inject, input, output, signal, untracked, viewChild } from '@angular/core';
 import { SavedNote } from '../models/saved.models';
+import { AuthService } from '../services/auth.service';
 import { ClipboardService } from '../services/clipboard.service';
 import { SavedFormError, SavedRecordsService } from '../services/saved-records.service';
 import { SpeechInputService } from '../services/speech-input.service';
@@ -35,7 +36,7 @@ const COPIED_LABEL_MS = 1500;
             type="button"
             class="btn"
             [attr.aria-pressed]="speech.state() === 'listening'"
-            [disabled]="speech.state() === 'writing'"
+            [disabled]="speech.state() === 'writing' || speech.state() === 'starting'"
             (click)="toggleDictation()">
             <yank-icon [name]="speech.state() === 'listening' ? 'stop' : 'mic'" />
             {{ speech.state() === 'listening' ? 'Stop' : speech.state() === 'writing' ? 'Writing…' : 'Dictate' }}
@@ -67,7 +68,8 @@ const COPIED_LABEL_MS = 1500;
     </div>
   `,
 })
-export class SavedNoteComponent {
+export class SavedNoteComponent implements OnDestroy {
+  private readonly auth = inject(AuthService);
   private readonly saved = inject(SavedRecordsService);
   private readonly clipboard = inject(ClipboardService);
   readonly speech = inject(SpeechInputService);
@@ -85,6 +87,7 @@ export class SavedNoteComponent {
   readonly error = signal<string | null>(null);
   private readonly base = signal('');
   private baseId: string | null = null;
+  private baseNote: SavedNote | null = null;
 
   readonly dirty = computed(() => this.draft() !== this.base() && this.draft().trim().length > 0);
   readonly loadText = (): Promise<string> => Promise.resolve(this.draft());
@@ -101,14 +104,22 @@ export class SavedNoteComponent {
       untracked(() => {
         const id = note?.id ?? null;
         const text = note?.text ?? '';
+        if (id !== this.baseId) {
+          this.leave();
+        }
         if (id !== this.baseId || this.draft() === this.base()) {
           this.draft.set(text);
           this.error.set(null);
         }
         this.base.set(text);
         this.baseId = id;
+        this.baseNote = note;
       });
     });
+  }
+
+  ngOnDestroy(): void {
+    this.leave();
   }
 
   onInput(event: Event): void {
@@ -121,12 +132,15 @@ export class SavedNoteComponent {
     }
     this.busy.set(true);
     this.error.set(null);
+    const text = this.draft();
     try {
       const current = this.note();
       if (current) {
-        await this.saved.updateNoteText(current, this.draft());
+        await this.saved.updateNoteText(current, text);
+        this.base.set(text);
       } else {
-        const created = await this.saved.createNote(this.draft(), this.group());
+        const created = await this.saved.createNote(text, this.group());
+        this.base.set(text);
         this.created.emit(created);
       }
     } catch (err) {
@@ -156,8 +170,9 @@ export class SavedNoteComponent {
       await this.speech.begin();
       return;
     }
+    const noteId = this.baseId;
     const text = await this.speech.finish();
-    if (text === null) {
+    if (text === null || noteId !== this.baseId) {
       return;
     }
     const area = this.editor()?.nativeElement;
@@ -166,5 +181,22 @@ export class SavedNoteComponent {
     const end = area?.selectionEnd ?? current.length;
     const spacer = start > 0 && !/\s$/.test(current.slice(0, start)) ? ' ' : '';
     this.draft.set(`${current.slice(0, start)}${spacer}${text}${current.slice(end)}`);
+  }
+
+  /** Called as the person leaves this note: stops dictation and saves text typed but not yet saved. */
+  private leave(): void {
+    void this.speech.cancel();
+    if (!this.dirty() || this.busy() || !this.auth.session()) {
+      return;
+    }
+    const write: Promise<unknown> = this.baseNote
+      ? this.saved.updateNoteText(this.baseNote, this.draft())
+      : this.saved.createNote(this.draft(), this.group());
+    write.catch((err: unknown) => {
+      console.warn('Could not save the note when leaving it.', err);
+      this.saved.backgroundError.set(
+        err instanceof SavedFormError ? err.message : writeFailureMessage(err, 'Could not save the note you were writing.')
+      );
+    });
   }
 }

@@ -152,6 +152,12 @@ interface SavedSection {
               <button type="button" class="link-btn" aria-label="Dismiss error" (click)="actionError.set(null)">Dismiss</button>
             </div>
           }
+          @if (records.backgroundError(); as message) {
+            <div class="sync-banner" role="alert">
+              <span class="error-text">{{ message }}</span>
+              <button type="button" class="link-btn" aria-label="Dismiss error" (click)="records.backgroundError.set(null)">Dismiss</button>
+            </div>
+          }
           <div
             #snippetList
             class="clip-scroll"

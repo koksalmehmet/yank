@@ -85,6 +85,9 @@ export class SavedRecordsService implements CollectionSink {
   private readonly positions = new Map<string, number>();
   private readonly pageTexts = new Map<string, string>();
 
+  /** A write the person did not wait for (a note saved as they left it) that failed; the page shows it. */
+  readonly backgroundError = signal<string | null>(null);
+
   /** Live items, newest first. */
   readonly items = computed<readonly SavedRecordEntry[]>(() =>
     [...this.entries().values()].sort((a, b) => b.createdAt - a.createdAt)
@@ -115,6 +118,7 @@ export class SavedRecordsService implements CollectionSink {
   }
 
   reset(): void {
+    this.backgroundError.set(null);
     this.entries.set(new Map());
     this.positions.clear();
     this.pageTexts.clear();
