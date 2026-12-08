@@ -6,7 +6,6 @@ import Foundation
 /// The parts of Saved that belong to meetings: reading a transcript and writing the notes from it.
 extension SavedLibrary {
     private static let maxSummaryCharacters = 8_000
-    private static let todoIDLength = 12
 
     func transcript(of record: SavedRecord) -> MeetingTranscript? {
         guard let data = store.readFile(id: record.id, name: .transcript) else { return nil }
@@ -26,7 +25,7 @@ extension SavedLibrary {
         }
         let notes = try await ai.meetingNotes(from: transcript.text(speakers: record.speakers), via: route)
         let todos = notes.todos.map {
-            SavedTodo(id: String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(Self.todoIDLength)),
+            SavedTodo(id: SavedTodo.newID(),
                       text: $0.text, owner: $0.owner)
         }
         try store.update(id: id) { record, now in

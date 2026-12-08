@@ -19,6 +19,13 @@ public struct SavedSpeaker: Codable, Equatable, Sendable {
 
 /// One action item of a meeting.
 public struct SavedTodo: Codable, Equatable, Sendable, Identifiable {
+    /// A to-do id is 8 to 32 characters. This one is 12 random hex digits.
+    public static func newID() -> String {
+        String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(idLength))
+    }
+
+    private static let idLength = 12
+
     public let id: String
     public var text: String
     public var done: Bool

@@ -163,9 +163,9 @@ extension IOSLibraryAI {
             let parts = line.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
             if parts.count == 2, parts[0].count <= maxOwnerCharacters,
                parts[0].split(separator: " ").count <= maxOwnerWords {
-                return SavedTodo(id: UUID().uuidString, text: parts[1], owner: parts[0])
+                return SavedTodo(id: SavedTodo.newID(), text: parts[1], owner: parts[0])
             }
-            return SavedTodo(id: UUID().uuidString, text: line)
+            return SavedTodo(id: SavedTodo.newID(), text: line)
         }
         return IOSMeetingNotes(summary: summary, decisions: Array(decisionLines.prefix(maxDecisions)), todos: Array(todos))
     }
