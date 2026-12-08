@@ -121,11 +121,23 @@ internal sealed class MeetingSession : IDisposable
         return new MeetingResult(segments, _wavSamples * 1000 / SpeechEngine.SampleRate);
     }
 
+    /// <summary>Releases everything. The mixer and the writer are finished first, so quitting during a meeting never disposes what they still use.</summary>
     public void Dispose()
     {
-        _stop.Set();
         _micCapture?.Dispose();
         _speakerCapture?.Dispose();
+        _stop.Set();
+        _mixer?.Join(JoinMilliseconds);
+        _work.Writer.TryComplete();
+        try
+        {
+            _writer?.Wait(JoinMilliseconds);
+        }
+        catch (AggregateException ex)
+        {
+            Log.Write("Meeting", ex);
+        }
+
         _wav?.Dispose();
         _stop.Dispose();
     }

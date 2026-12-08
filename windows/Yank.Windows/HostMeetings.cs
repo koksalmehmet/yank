@@ -24,6 +24,7 @@ internal sealed partial class Host
     private const string MeetingToast = "meeting";
 
     private MeetingSession? _meeting;
+    private bool _meetingStarting;
     private string _meetingId = "";
     private string _meetingTitle = "";
     private long _meetingStartedAt;
@@ -53,7 +54,7 @@ internal sealed partial class Host
     /// <summary>When a calling app starts using the microphone, offers once to record the call.</summary>
     private void OfferToRecordCall()
     {
-        if (!OfferCalls || _meeting is not null || !SpeechReady)
+        if (!OfferCalls || _meeting is not null || _meetingStarting || !SpeechReady)
         {
             return;
         }
@@ -75,6 +76,11 @@ internal sealed partial class Host
     /// <summary>The "meeting" command: starts recording a meeting, or stops and keeps it.</summary>
     private void ToggleMeeting()
     {
+        if (_meetingStarting)
+        {
+            return;
+        }
+
         if (_meeting is not null)
         {
             _ = FinishMeetingAsync();
@@ -93,6 +99,7 @@ internal sealed partial class Host
 
     private async Task StartMeetingAsync()
     {
+        _meetingStarting = true;
         try
         {
             var model = SpeechModel ?? throw new SpeechException("Add a speech model in Settings to record a meeting.");
@@ -112,9 +119,10 @@ internal sealed partial class Host
                 MeetingAudioPath(_meetingId));
             try
             {
-                session.Start(speakerPath is null ? null : speaker!.Id, speakerPath);
+                // Reaching the devices and loading the speaker model take seconds, so the window must not wait for them.
+                await Task.Run(() => session.Start(speakerPath is null ? null : speaker!.Id, speakerPath));
             }
-            catch (SpeechException)
+            catch
             {
                 session.Dispose();
                 throw;
@@ -130,10 +138,14 @@ internal sealed partial class Host
             Log.Write("Meeting", ex);
             ShowHud(ex.Message, undo: false);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DllNotFoundException or BadImageFormatException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DllNotFoundException or BadImageFormatException or InvalidOperationException)
         {
             Log.Write("Meeting", ex);
             ShowHud("Yank couldn’t start the meeting.", undo: false);
+        }
+        finally
+        {
+            _meetingStarting = false;
         }
     }
 
@@ -223,7 +235,7 @@ internal sealed partial class Host
                 File.Delete(path);
             }
         }
-        catch (IOException ex)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             Log.Write("Meeting", ex);
         }
