@@ -2,10 +2,48 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { Injectable, effect, inject, signal } from '@angular/core';
-import { SPEECH_LANGUAGE_AUTO, Sentence } from '../models/saved.models';
+import { Sentence } from '../models/saved.models';
 import { AuthService } from './auth.service';
 
 const SAVE_DELAY_MS = 2_000;
+/** How much of a page the language guess reads. */
+const LANGUAGE_SAMPLE_CHARS = 1_000;
+/** The least sure a language guess may be to pick a voice by it. */
+const LANGUAGE_MIN_CONFIDENCE = 0.5;
+
+interface LanguageGuess {
+  readonly detectedLanguage: string | null;
+  readonly confidence: number;
+}
+
+interface LanguageDetectorLike {
+  detect(text: string): Promise<readonly LanguageGuess[]>;
+}
+
+interface LanguageDetectorFactory {
+  create(): Promise<LanguageDetectorLike>;
+}
+
+/** The browser's built-in language detector, where it has one. It is not in every browser. */
+function isLanguageDetectorFactory(value: unknown): value is LanguageDetectorFactory {
+  return typeof value === 'function' && 'create' in value && typeof value.create === 'function';
+}
+
+/** The language a text is written in, as a tag such as "tr", or null when the browser cannot tell. */
+export async function languageOfText(text: string): Promise<string | null> {
+  const factory: unknown = Reflect.get(globalThis, 'LanguageDetector');
+  if (!isLanguageDetectorFactory(factory)) {
+    return null;
+  }
+  try {
+    const detector = await factory.create();
+    const [best] = await detector.detect(text.slice(0, LANGUAGE_SAMPLE_CHARS));
+    return best !== undefined && best.detectedLanguage !== null && best.confidence >= LANGUAGE_MIN_CONFIDENCE ? best.detectedLanguage : null;
+  } catch (err) {
+    console.warn('Could not tell the language of the page.', err);
+    return null;
+  }
+}
 
 export type ReadAloudState = 'idle' | 'playing' | 'paused';
 
@@ -13,7 +51,8 @@ export interface ReadAloudSession {
   readonly itemId: string;
   readonly sentences: readonly Sentence[];
   readonly startIndex: number;
-  readonly language: string;
+  /** The language of the text as a tag, or null to use the browser's own voice. */
+  readonly language: string | null;
   /** Called with the sentence to continue from, shortly after it changes and when reading stops. */
   readonly onProgress: (index: number) => Promise<void>;
 }
@@ -77,6 +116,8 @@ export class ReadAloudService {
     }
     this.run += 1;
     window.speechSynthesis.cancel();
+    // Some browsers keep the queue paused after a cancel, so the next start would show playing and stay silent.
+    window.speechSynthesis.resume();
     this.flush();
     this.session = null;
     this.itemId.set(null);
@@ -118,8 +159,8 @@ export class ReadAloudService {
     window.speechSynthesis.speak(utterance);
   }
 
-  private voiceFor(language: string): SpeechSynthesisVoice | null {
-    if (language === SPEECH_LANGUAGE_AUTO) {
+  private voiceFor(language: string | null): SpeechSynthesisVoice | null {
+    if (language === null) {
       return null;
     }
     const wanted = language.toLowerCase();

@@ -74,13 +74,6 @@ type recoveryBody struct {
 	Blob    string `json:"blob"`
 }
 
-// rotateRecoveryBody is what a rotation changes of the recovery data: the new chain sealed to the same recovery
-// seal key, and the mac of the record under the new data key.
-type rotateRecoveryBody struct {
-	Mac  string `json:"mac"`
-	Blob string `json:"blob"`
-}
-
 type rotateWrapBody struct {
 	ID      string `json:"id"`
 	WrapKey string `json:"wrapKey"`
@@ -93,7 +86,7 @@ type rotateRequest struct {
 	To        int                `json:"to"`
 	Remove    string             `json:"remove"`
 	Authority string             `json:"authority"`
-	Recovery  rotateRecoveryBody `json:"recovery"`
+	Recovery  recoveryBody       `json:"recovery"`
 
 	// Sender is the entry of the rotating device, which every wrap carries to its receiver.
 	Sender wrapSenderBody   `json:"sender"`
@@ -102,6 +95,13 @@ type rotateRequest struct {
 }
 
 type setRecoveryRequest = recoveryBody
+
+// replaceRecoveryRequest is new recovery data plus the epoch of the chain it seals, so a device that missed a
+// rotation cannot put an old chain back.
+type replaceRecoveryRequest struct {
+	recoveryBody
+	Epoch *int `json:"epoch"`
+}
 
 type wrapKeyRequest struct {
 	WrapKey string `json:"wrapKey"`
@@ -274,12 +274,12 @@ func (s *Server) setRecovery(w http.ResponseWriter, r *http.Request, a *account)
 
 // replaceRecovery swaps the recovery data for new data made with a new recovery key. The account key does not change.
 func (s *Server) replaceRecovery(w http.ResponseWriter, r *http.Request, a *account) {
-	input, ok := decodeJSON[setRecoveryRequest](w, r, s.cfg.MaxJSONBytes)
+	input, ok := decodeJSON[replaceRecoveryRequest](w, r, s.cfg.MaxJSONBytes)
 	if !ok {
 		return
 	}
-	record, valid := decodeRecovery(input)
-	if !valid {
+	record, valid := decodeRecovery(input.recoveryBody)
+	if !valid || input.Epoch == nil {
 		fail(w, http.StatusBadRequest, "bad-request")
 		return
 	}
@@ -292,6 +292,14 @@ func (s *Server) replaceRecovery(w http.ResponseWriter, r *http.Request, a *acco
 	previous := a.state.Recovery
 	if previous == nil {
 		fail(w, http.StatusNotFound, "not-found")
+		return
+	}
+	if *input.Epoch != a.state.Epoch {
+		fail(w, http.StatusConflict, "epoch-mismatch")
+		return
+	}
+	if !s.recoveryHandleFree(record.Handle, a.id) {
+		fail(w, http.StatusConflict, "exists")
 		return
 	}
 	if err := s.recoveries.set(record.Handle, a.id); err != nil {
@@ -444,11 +452,10 @@ func (s *Server) rotate(w http.ResponseWriter, r *http.Request, c caller) {
 		return
 	}
 	authority, authorityOK := decodeFixed(input.Authority, x25519KeySize)
-	recoveryMac, recoveryMacOK := decodeFixed(input.Recovery.Mac, deviceMacSize)
-	recoveryBlob, recoveryBlobOK := decodeBinary(input.Recovery.Blob)
+	recovery, recoveryOK := decodeRecovery(input.Recovery)
 	sender, senderOK := decodeSender(input.Sender)
-	if !authorityOK || !acceptableInboxKey(authority) || !recoveryMacOK || !recoveryBlobOK || len(recoveryBlob) == 0 ||
-		len(recoveryBlob) > maxRecoveryBlob || !senderOK || len(input.Wraps) > maxGrants || len(input.Drop) > maxGrants {
+	if !authorityOK || !acceptableInboxKey(authority) || !recoveryOK || !senderOK || len(input.Wraps) > maxGrants ||
+		len(input.Drop) > maxGrants {
 		fail(w, http.StatusBadRequest, "bad-request")
 		return
 	}
@@ -496,11 +503,22 @@ func (s *Server) rotate(w http.ResponseWriter, r *http.Request, c caller) {
 		fail(w, http.StatusBadRequest, "bad-request")
 		return
 	}
+	// Every rotation removes a device, and a removed device may still hold the recovery key, so a rotation always
+	// brings a new one: its handle and keys must differ from the current ones.
+	if subtle.ConstantTimeCompare(recovery.Handle, current.Handle) == 1 || subtle.ConstantTimeCompare(recovery.Key, current.Key) == 1 ||
+		subtle.ConstantTimeCompare(recovery.SealKey, current.SealKey) == 1 {
+		fail(w, http.StatusBadRequest, "bad-request")
+		return
+	}
+	if !s.recoveryHandleFree(recovery.Handle, a.id) {
+		fail(w, http.StatusConflict, "exists")
+		return
+	}
 	state := a.state
 	state.Epoch = input.To
 	state.AuthorityKey = authority
-	state.Recovery = &recoveryRecord{Handle: current.Handle, Key: current.Key, SealKey: current.SealKey, Mac: recoveryMac,
-		Blob: recoveryBlob}
+	state.Recovery = recovery
+	state.RecoverySetAt = now
 	state.Devices = make([]approvedDevice, 0, len(a.state.Devices))
 	var ended [][32]byte
 	for _, device := range a.state.Devices {
@@ -519,11 +537,29 @@ func (s *Server) rotate(w http.ResponseWriter, r *http.Request, c caller) {
 			return
 		}
 	}
-	if err := a.saveState(state); err != nil {
+	// The new handle is indexed before the state is saved. A save that fails leaves an index entry that recovery
+	// ignores, because a fetch also compares the handle with the account's current recovery data.
+	if err := s.recoveries.set(recovery.Handle, a.id); err != nil {
 		storeError(w, err)
 		return
 	}
+	if err := a.saveState(state); err != nil {
+		if cleanup := s.recoveries.remove(recovery.Handle); cleanup != nil {
+			s.logger.Print("recovery index cleanup failed")
+		}
+		storeError(w, err)
+		return
+	}
+	if err := s.recoveries.remove(current.Handle); err != nil {
+		s.logger.Print("recovery index cleanup failed")
+	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// recoveryHandleFree reports whether a recovery handle is unused or already points at this account.
+func (s *Server) recoveryHandleFree(handle []byte, accountID string) bool {
+	owner, taken := s.recoveries.lookup(handle)
+	return !taken || owner == accountID
 }
 
 type rotationPlan struct {
