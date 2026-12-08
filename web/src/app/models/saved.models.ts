@@ -378,7 +378,7 @@ export interface Sentence {
 
 const SENTENCE_END_MARKS = new Set(['.', '!', '?', '\u2026']);
 const CJK_END_MARKS = new Set(['\u3002', '\uff01', '\uff1f']);
-const CLOSING_MARKS = new Set(['\u201d', '\u2019', '"', "'", ')', ']', '\u00bb']);
+const CLOSING_MARKS = new Set(['\u201d', '\u2019', '"', "'", ')', ']', '\u00bb', '\u300d', '\u300f', '\uff09', '\u3011', '\u3015', '\u300b']);
 const PARAGRAPH_BREAK = /\n[ \t]*\n\s*/;
 const LINE_BREAK = /[ \t]*\n[ \t]*/g;
 const WHITESPACE = /\s/;

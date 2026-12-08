@@ -17,7 +17,7 @@ struct ReaderText {
     private static let wordsPerMinute = 220
     private static let endMarks: Set<Character> = [".", "!", "?", "…"]
     private static let cjkEndMarks: Set<Character> = ["。", "！", "？"]
-    private static let closingMarks: Set<Character> = ["”", "’", "\"", "'", ")", "]", "»"]
+    private static let closingMarks: Set<Character> = ["”", "’", "\"", "'", ")", "]", "»", "」", "』", "）", "】", "〕", "》"]
     private static let lineSpaces = CharacterSet(charactersIn: " \t")
 
     let paragraphs: [Paragraph]
