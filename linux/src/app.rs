@@ -63,6 +63,7 @@ const KEY_CHAIN_CHECK_SECONDS: u64 = 60;
 /// The value of `sync_stopped` once the server no longer knows the account.
 const ACCOUNT_GONE: &str = "gone";
 const NOT_CONNECTED_MESSAGE: &str = "Connect to a sync server first";
+const CONNECTING_STOPPED: &str = "Connecting stopped. Try again.";
 const PRUNE_MIN_DELAY_MS: u64 = 1_000;
 const CLIP_DELETE_RETRY_DELAY: Duration = Duration::from_secs(1);
 const PRUNE_MAX_DELAY_MS: u64 = 3_600_000;
@@ -857,6 +858,12 @@ impl AppContext {
         settings.sync_mode == SyncMode::SelfHosted && !settings.sync_account_id_hex.is_empty()
     }
 
+    /// The devices and recovery key of the account last synced with, which no other account may show.
+    fn forget_account_listings(&self) {
+        *self.server_devices.borrow_mut() = None;
+        *self.unsaved_recovery.borrow_mut() = None;
+    }
+
     pub fn active_sync_scope(&self) -> Option<String> {
         self.sync_session
             .borrow()
@@ -1004,7 +1011,9 @@ impl AppContext {
         worker
     }
 
-    pub fn disconnect_sync(&self) {
+    /// Stops syncing and leaves the account. The server is told in the background; `on_done` runs when it has
+    /// answered and this computer has forgotten the account.
+    pub fn disconnect_sync<F: FnOnce() + 'static>(&self, on_done: F) {
         self.enrollment_reserved.set(false);
         let old_server = self
             .sync_session
@@ -1030,24 +1039,38 @@ impl AppContext {
             ACCOUNT_GONE
         );
 
-        if let Some(worker) = self.stop_sync_worker()
-            && let Err(err) = self.runtime.block_on(worker)
-            && !err.is_cancelled()
-        {
-            eprintln!("yank: sync worker stopped unexpectedly during disconnect");
-        }
-        if !server_ended {
-            if let Some(session) = revoke_session {
-                self.runtime.block_on(session.revoke_own_grant());
-            } else {
-                let server = old_server.clone().unwrap_or_default();
-                let account = old_account.clone().unwrap_or_default();
-                self.runtime
-                    .block_on(crate::sync::revoke_on_disconnect(&server, &account, None));
-            }
-        }
+        let worker = self.stop_sync_worker();
+        let revoke_server = old_server.clone().unwrap_or_default();
+        let revoke_account = old_account.clone().unwrap_or_default();
+        let this = self.clone();
+        self.run_background(
+            async move {
+                if let Some(worker) = worker
+                    && let Err(err) = worker.await
+                    && !err.is_cancelled()
+                {
+                    eprintln!("yank: sync worker stopped unexpectedly during disconnect");
+                }
+                if server_ended {
+                    return;
+                }
+                if let Some(session) = revoke_session {
+                    session.revoke_own_grant().await;
+                } else {
+                    crate::sync::revoke_on_disconnect(&revoke_server, &revoke_account, None).await;
+                }
+            },
+            move |()| {
+                this.forget_sync_account(old_server, old_account);
+                on_done();
+            },
+        );
+    }
+
+    fn forget_sync_account(&self, old_server: Option<String>, old_account: Option<String>) {
         *self.sync_session.borrow_mut() = None;
         *self.sync_persistence.borrow_mut() = None;
+        self.forget_account_listings();
         self.sync_notice.set(None);
         let removed_account = old_account.clone().unwrap_or_default();
         let epoch = secret_store::begin_account_removal(&removed_account);
@@ -1104,7 +1127,12 @@ impl AppContext {
                 glib::ControlFlow::Break
             }
             Err(tokio::sync::oneshot::error::TryRecvError::Empty) => glib::ControlFlow::Continue,
-            Err(_) => glib::ControlFlow::Break,
+            Err(_) => {
+                if let Some(cb) = cb_opt.take() {
+                    cb(Err(CONNECTING_STOPPED.to_string()));
+                }
+                glib::ControlFlow::Break
+            }
         });
     }
 
@@ -1366,7 +1394,12 @@ impl AppContext {
                 glib::ControlFlow::Break
             }
             Err(tokio::sync::oneshot::error::TryRecvError::Empty) => glib::ControlFlow::Continue,
-            Err(_) => glib::ControlFlow::Break,
+            Err(_) => {
+                if let Some(cb) = cb_opt.take() {
+                    cb(Err(CONNECTING_STOPPED.to_string()));
+                }
+                glib::ControlFlow::Break
+            }
         });
     }
 
@@ -1488,7 +1521,13 @@ impl AppContext {
                 glib::ControlFlow::Break
             }
             Err(tokio::sync::oneshot::error::TryRecvError::Empty) => glib::ControlFlow::Continue,
-            Err(_) => glib::ControlFlow::Break,
+            Err(_) => {
+                let _ = this.pairing_join_task.borrow_mut().take();
+                if let Some(cb) = res_cb.take() {
+                    cb(Err(CONNECTING_STOPPED.to_string()));
+                }
+                glib::ControlFlow::Break
+            }
         });
     }
 
@@ -1929,6 +1968,7 @@ impl AppContext {
         drop(self.stop_sync_worker());
         self.sync_notice.set(None);
         if switched {
+            self.forget_account_listings();
             self.refresh_clip_history();
         }
 
@@ -2560,7 +2600,17 @@ async fn run_sync_worker(
                         .iter()
                         .map(|d| (d.id_hex.clone(), d.name.clone(), d.platform.clone(), d.changed_at))
                         .collect();
+                    // The synced settings go in first. If they cannot be stored the bookmark stays put, and the
+                    // settings record comes again on the next pass.
                     match Storage::open(&db_path).and_then(|mut store| {
+                        if let Some(remote) = &outcome.retention {
+                            store.store_remote_keep_for(
+                                &scope,
+                                &remote.json,
+                                remote.position,
+                                remote.days.map(|days| (days, remote.updated_at)),
+                            )?;
+                        }
                         store.apply_pull_batch(
                             &scope,
                             &outcome.clips,
@@ -2576,18 +2626,6 @@ async fn run_sync_worker(
                         Ok((u, d)) => {
                             total_updated += u;
                             total_deleted += d;
-                            if let Some(remote) = &outcome.retention
-                                && let Err(err) = Storage::open(&db_path).and_then(|store| {
-                                    store.store_remote_keep_for(
-                                        &scope,
-                                        &remote.json,
-                                        remote.position,
-                                        remote.days.map(|days| (days, remote.updated_at)),
-                                    )
-                                })
-                            {
-                                eprintln!("yank: could not store the synced Keep clips for choice: {err}");
-                            }
                         }
                         Err(err) => {
                             eprintln!("yank: failed to commit pulled sync batch: {err}");

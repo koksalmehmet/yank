@@ -61,13 +61,15 @@ fn model_group(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::Prefer
     group.add(&download_row);
     {
         let ctx = ctx.clone();
-        let dialog = dialog.clone();
+        let dialog = dialog.downgrade();
         model_row.connect_selected_notify(move |row| {
             let Some(model) = speech::models().get(row.selected() as usize) else {
                 return;
             };
             if !ctx.set_synced_field(SPEECH_MODEL, serde_json::Value::from(model.id)) {
-                dialog.add_toast(adw::Toast::new(SAVE_FAILED));
+                if let Some(dialog) = dialog.upgrade() {
+                    dialog.add_toast(adw::Toast::new(SAVE_FAILED));
+                }
                 return;
             }
             chosen.set(model.file);
@@ -88,12 +90,14 @@ fn model_group(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::Prefer
         .build();
     {
         let ctx = ctx.clone();
-        let dialog = dialog.clone();
+        let dialog = dialog.downgrade();
         language_row.connect_selected_notify(move |row| {
             let Some(tag) = tags.get(row.selected() as usize) else {
                 return;
             };
-            if !ctx.set_synced_field(SPEECH_LANGUAGE, serde_json::Value::from(*tag)) {
+            if !ctx.set_synced_field(SPEECH_LANGUAGE, serde_json::Value::from(*tag))
+                && let Some(dialog) = dialog.upgrade()
+            {
                 dialog.add_toast(adw::Toast::new(SAVE_FAILED));
             }
         });
@@ -139,7 +143,7 @@ pub fn download_row(
 
     {
         let ctx = ctx.clone();
-        let dialog = dialog.clone();
+        let dialog = dialog.downgrade();
         let refresh = refresh.clone();
         let row = row.clone();
         button.connect_clicked(move |_| {
@@ -167,7 +171,9 @@ pub fn download_row(
             ctx.download_speech_file(file, progress, move |outcome| {
                 finished.set(true);
                 busy.set(false);
-                if let Err(message) = outcome {
+                if let Err(message) = outcome
+                    && let Some(dialog) = dialog.upgrade()
+                {
                     dialog.add_toast(adw::Toast::new(&message));
                 }
                 refresh();
@@ -288,11 +294,14 @@ fn editor_row(
         .build();
     row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
     let ctx = ctx.clone();
-    let dialog = dialog.clone();
+    let dialog = dialog.downgrade();
     let initial = initial.to_string();
     let title = title.to_string();
     let row_inner = row.clone();
     row.connect_activated(move |_| {
+        let Some(dialog) = dialog.upgrade() else {
+            return;
+        };
         let sheet = adw::Dialog::builder()
             .title(title.as_str())
             .content_width(EDITOR_WIDTH)
@@ -326,7 +335,7 @@ fn editor_row(
         let ctx = ctx.clone();
         let toast_target = dialog.clone();
         let row = row_inner.clone();
-        let sheet_inner = sheet.clone();
+        let sheet_inner = sheet.downgrade();
         save.connect_clicked(move |_| {
             let buffer = view.buffer();
             let (start, end) = buffer.bounds();
@@ -336,7 +345,9 @@ fn editor_row(
                 return;
             }
             row.set_subtitle(&count_label(text.lines().filter(|line| !line.trim().is_empty()).count()));
-            sheet_inner.close();
+            if let Some(sheet) = sheet_inner.upgrade() {
+                sheet.close();
+            }
         });
         sheet.present(Some(&dialog));
     });

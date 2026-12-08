@@ -4,6 +4,7 @@
 //! The `notices` collection: short messages between a person's own devices (docs/SYNC-ITEMS.md, "Notices").
 //! A notice never changes after it is written, so it has no field clocks.
 
+use crate::sync::models::to_millis;
 use serde_json::{Map, Value};
 
 pub const TYPE_KEEP_AWAKE: &str = "keep-awake";
@@ -18,9 +19,6 @@ const ALERT_LIFETIME_MS: i64 = 24 * 60 * 60 * 1000;
 const TYPED_TEXT_LIFETIME_MS: i64 = 5 * 60 * 1000;
 /// How far ahead of this clock a notice's creation time may be before it is not trusted.
 const CLOCK_SKEW_MS: i64 = 30 * 1000;
-/// A date below this is in seconds, not milliseconds (docs/SYNC-ITEMS.md).
-const SECONDS_BELOW: i64 = 100_000_000_000;
-const MILLISECONDS_PER_SECOND: i64 = 1000;
 
 const KEY_NOTICE: &str = "notice";
 const KEY_DELETED_AT: &str = "deletedAt";
@@ -163,7 +161,7 @@ impl NoticeEntry {
             if object.contains_key(KEY_NOTICE) {
                 return Err("a notice is both live and deleted".to_string());
             }
-            let at_ms = deleted_at.as_i64().ok_or("the deletion time is not a number")?;
+            let at_ms = deleted_at.as_i64().map(to_millis).ok_or("the deletion time is not a number")?;
             return Ok(Self::Deleted {
                 id: id.to_string(),
                 at_ms,
@@ -217,12 +215,6 @@ fn take_time(fields: &mut Map<String, Value>, key: &str) -> Result<i64, String> 
     fields
         .remove(key)
         .and_then(|value| value.as_i64())
-        .map(|time| {
-            if time < SECONDS_BELOW {
-                time.saturating_mul(MILLISECONDS_PER_SECOND)
-            } else {
-                time
-            }
-        })
+        .map(to_millis)
         .ok_or_else(|| format!("the notice's {key} is not a time"))
 }

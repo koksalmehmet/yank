@@ -2,8 +2,37 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use crate::sync::crypto::FileDescriptor;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
+
+/// A date below this is in seconds, not milliseconds (docs/SYNC-ITEMS.md).
+const SECONDS_BELOW: i64 = 100_000_000_000;
+const MILLISECONDS_PER_SECOND: i64 = 1000;
+
+/// A date from a record, in milliseconds. A writer that stored seconds is read correctly.
+pub fn to_millis(time: i64) -> i64 {
+    if time < SECONDS_BELOW {
+        time.saturating_mul(MILLISECONDS_PER_SECOND)
+    } else {
+        time
+    }
+}
+
+/// For `deserialize_with` on a date field.
+fn millis<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
+    i64::deserialize(deserializer).map(to_millis)
+}
+
+/// For `deserialize_with` on an optional date field. Add `default` beside it.
+fn millis_option<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<i64>, D::Error> {
+    Option::<i64>::deserialize(deserializer).map(|time| time.map(to_millis))
+}
+
+/// For `deserialize_with` on a device record's change time.
+fn millis_unsigned<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    let time = i64::deserialize(deserializer)?;
+    Ok(u64::try_from(to_millis(time)).unwrap_or(0))
+}
 
 /// A shared link opens once and expires after this many days.
 pub const SHARE_LINK_DAYS: i64 = 7;
@@ -324,8 +353,11 @@ pub struct RecordEnvelope {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipAnnotationClocks {
+    #[serde(deserialize_with = "millis")]
     pub pinned_at: i64,
+    #[serde(deserialize_with = "millis")]
     pub bookmarked_at: i64,
+    #[serde(deserialize_with = "millis")]
     pub tags_at: i64,
 }
 
@@ -334,6 +366,7 @@ pub struct ClipAnnotationClocks {
 pub struct ClipSourceWire {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub address: Option<String>,
+    #[serde(deserialize_with = "millis")]
     pub changed_at: i64,
 }
 
@@ -342,6 +375,7 @@ pub struct ClipSourceWire {
 pub struct LiveClipWire {
     #[serde(rename = "type")]
     pub clip_type: String,
+    #[serde(deserialize_with = "millis")]
     pub timestamp: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_app: Option<String>,
@@ -373,8 +407,9 @@ pub struct LiveClipWire {
     pub ai_tags: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ai_title: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "millis_option")]
     pub ai_enriched_at: Option<i64>,
+    #[serde(deserialize_with = "millis")]
     pub modified_at: i64,
     #[serde(default)]
     pub device_origin: String,
@@ -389,7 +424,7 @@ pub struct LiveClipWire {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipWire {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "millis_option")]
     pub deleted_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clip: Option<LiveClipWire>,
@@ -399,12 +434,14 @@ pub struct ClipWire {
 #[serde(rename_all = "camelCase")]
 pub struct SnippetFieldWire<T> {
     pub value: T,
+    #[serde(deserialize_with = "millis")]
     pub changed_at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SnippetWire {
+    #[serde(deserialize_with = "millis")]
     pub created_at: i64,
     pub name: SnippetFieldWire<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -427,6 +464,7 @@ pub struct SettingsWire {
     pub retention_minutes: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retention_days: Option<i64>,
+    #[serde(deserialize_with = "millis")]
     pub updated_at: i64,
 }
 
@@ -434,6 +472,7 @@ pub struct SettingsWire {
 #[serde(rename_all = "camelCase")]
 pub struct DeviceField<T> {
     pub value: T,
+    #[serde(deserialize_with = "millis_unsigned")]
     pub changed_at: u64,
 }
 

@@ -6,6 +6,7 @@
 //! survives a merge unchanged.
 
 use crate::sync::fields::Field;
+use crate::sync::models::to_millis;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -518,6 +519,7 @@ impl SavedRecord {
         let created_at_ms = saved
             .get(KEY_CREATED_AT)
             .and_then(Value::as_i64)
+            .map(to_millis)
             .ok_or("the saved item has no creation time")?;
         let mut fields = BTreeMap::new();
         let mut attributes = BTreeMap::new();
@@ -533,6 +535,7 @@ impl SavedRecord {
             let changed_at = body
                 .get(KEY_CHANGED_AT)
                 .and_then(Value::as_i64)
+                .map(to_millis)
                 .ok_or_else(|| format!("the change time of {key} is not a number"))?;
             fields.insert(
                 key.clone(),

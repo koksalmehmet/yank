@@ -132,14 +132,16 @@ pub fn digest_group(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::P
 
     let write = {
         let ctx = ctx.clone();
-        let dialog = dialog.clone();
+        let dialog = dialog.downgrade();
         let enabled = enabled.clone();
         let hour = hour.clone();
         let minute = minute.clone();
         Rc::new(move || {
             let minutes = hour.value() as i64 * MINUTES_PER_HOUR + minute.value() as i64;
             let value = serde_json::json!({ "enabled": enabled.is_active(), "minutes": minutes });
-            if !ctx.set_synced_field(DIGEST, value) {
+            if !ctx.set_synced_field(DIGEST, value)
+                && let Some(dialog) = dialog.upgrade()
+            {
                 dialog.add_toast(adw::Toast::new(SAVE_FAILED));
             }
         })
