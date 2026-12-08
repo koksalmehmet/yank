@@ -113,7 +113,7 @@ public sealed class KeyChainSync
     /// Removes one device by moving the account to a new key and a new recovery key. Every remaining device with a verified wrap
     /// key gets the new chain; the others are dropped and must pair again. Nothing is uploaded until every step has checked.
     /// The new recovery key goes to <paramref name="keepRecovery"/> before the rotation is sent, because a removed device may hold the
-    /// old one. After the rotation the one that matches the server stays kept and the others are dropped by <paramref name="discardRecovery"/>.
+    /// old one. When the removal fails, the key that matches the server stays kept and <paramref name="discardRecovery"/> drops the rest.
     /// An account without recovery data first gets a first recovery key, which the rotation needs and then replaces.
     /// </summary>
     public async Task<RotationResult> RemoveDeviceAsync(string removedId, byte[]? earlierRecovery, Action<byte[]> keepRecovery, Action discardRecovery, CancellationToken cancellationToken)
