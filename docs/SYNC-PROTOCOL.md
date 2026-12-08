@@ -962,7 +962,7 @@ The server takes a configured list of allowed web client origins (`webOrigins` /
 apps, inbox and the share-link API keep working. When allowed origins are configured, the
 server answers CORS (`Access-Control-Allow-Origin` set to the exact matched origin, with
 credentials off, so tokens travel only in headers) exclusively for origins in that list and
-refuses requests from any other `Origin` with 403 `forbidden`, except account creation and inbox posts, which carry their own credentials (the browser extension posts from its own extension origin). A browser is allowed to send
+refuses requests from any other `Origin` with 403 `forbidden`, except account creation and inbox posts from a browser extension (`chrome-extension://` or `moz-extension://` origin), which carry their own credentials. An inbox post from any other `Origin` answers 403. A browser is allowed to send
 `Authorization`, `DPoP` and `Yank-OIDC`. On success and on error, a CORS answer exposes
 `DPoP-Nonce` and `WWW-Authenticate` through `Access-Control-Expose-Headers`.
 
@@ -1536,7 +1536,7 @@ the nonce limit carries `Retry-After` and no `DPoP-Nonce`; every other answer ca
 `{"handle","kind":"clip"|"notice"|"wake","payload"}` asks the relay to
 notify one device. `payload` is present only for `clip` and `notice`. The server passes it on unchanged and
 stores no handle: the device that sends a clip or makes a change reads the phone's handle from
-the encrypted list of devices and asks. Answers 202, or the relay's own error status.
+the encrypted list of devices and asks. Answers 202, or 400, 404 or 413 as the relay does, 429 when the relay asks to slow down, and 502 `bad-gateway` for any other relay answer.
 
 **Inbox key.** `PUT /v1/inbox/key` with `{"record"}`, the inbox key record (Appendix C) in unpadded
 base64url. Answers 204. A record this document does not accept answers 400. Once the account has
