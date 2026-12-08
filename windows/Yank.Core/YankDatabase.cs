@@ -220,9 +220,13 @@ public sealed class YankDatabase : IDisposable
     private readonly SqliteConnection _connection;
     private readonly object _gate = new();
 
+    /// <summary>Where the content of saved items is kept, next to the database.</summary>
+    public string SavedFilesDirectory { get; }
+
     public YankDatabase(string path)
     {
         var directory = Path.GetDirectoryName(path);
+        SavedFilesDirectory = Path.Combine(string.IsNullOrEmpty(directory) ? "." : directory, "saved");
         if (!string.IsNullOrEmpty(directory))
         {
             Directory.CreateDirectory(directory);
@@ -801,6 +805,14 @@ public sealed class YankDatabase : IDisposable
             }
 
             return ids;
+        }
+    }
+
+    public void AddFileRemoval(string scope, string fileId)
+    {
+        lock (_gate)
+        {
+            AddFileRemovalUnlocked(scope, fileId);
         }
     }
 

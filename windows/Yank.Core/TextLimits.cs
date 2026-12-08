@@ -24,6 +24,25 @@ public static class TextLimits
         return text[..end];
     }
 
+    /// <summary>The start of the text that takes at most the given number of bytes as UTF-8, cut between characters.</summary>
+    public static string CutToBytes(string text, int limit)
+    {
+        var bytes = 0;
+        var end = 0;
+        foreach (var rune in text.EnumerateRunes())
+        {
+            bytes += rune.Utf8SequenceLength;
+            if (bytes > limit)
+            {
+                break;
+            }
+
+            end += rune.Utf16SequenceLength;
+        }
+
+        return text[..end];
+    }
+
     /// <summary>The text without its last character, cut between characters.</summary>
     public static string DropLast(string text) =>
         text.Length == 0 ? text : text[..^(text.Length > 1 && char.IsLowSurrogate(text[^1]) ? 2 : 1)];
