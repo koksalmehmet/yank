@@ -82,10 +82,10 @@ fun SpeechScreen(
     settings: YankSettings,
     settingsStore: SettingsStore,
     models: SpeechModelStore,
+    learned: LearnedWords,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
-    val learned = remember { LearnedWords(context) }
     val typingLanguages = remember { TypingLanguages(context) }
     var enabledLanguages by remember { mutableStateOf(typingLanguages.enabled()) }
     val scope = rememberCoroutineScope()

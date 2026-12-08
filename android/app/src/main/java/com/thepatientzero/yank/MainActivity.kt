@@ -302,6 +302,7 @@ class MainActivity : FragmentActivity() {
                                         settings = settings,
                                         settingsStore = app.settingsStore,
                                         models = app.speech.models,
+                                        learned = app.learnedWords,
                                         onBack = { navController.popBackStack() },
                                     )
                                 }
