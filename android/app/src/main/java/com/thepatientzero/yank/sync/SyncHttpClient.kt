@@ -530,7 +530,7 @@ class SyncHttpClient(
     /**
      * Downloads the sealed file to [destFile]. When [destFile] already holds the first part of the same file, only the rest is
      * asked for (a Range request), so a large download that broke off carries on where it stopped. The part is kept when the
-     * connection fails and removed when the server refuses or the data is too big.
+     * connection fails and removed when the file is gone from the server or the data is too big.
      */
     suspend fun downloadFileTo(
         serverAddress: String,
@@ -559,6 +559,7 @@ class SyncHttpClient(
                         continue
                     }
                     if (status != 200 && status != STATUS_PARTIAL_CONTENT) {
+                        if (status == STATUS_NOT_FOUND) destFile.delete()
                         val errorBody = connection.errorStream?.use { readBounded(it, MAX_ERROR_BODY_BYTES) } ?: ByteArray(0)
                         throw parseError(status, errorBody)
                     }
@@ -1685,6 +1686,7 @@ class SyncHttpClient(
         private const val RANGE_HEADER = "Range"
         private const val CONTENT_RANGE_HEADER = "Content-Range"
         private const val STATUS_PARTIAL_CONTENT = 206
+        private const val STATUS_NOT_FOUND = 404
         private const val STATUS_RANGE_NOT_SATISFIABLE = 416
         private const val MAX_CONTROL_RESPONSE_BYTES = 16L * 1024L * 1024L
         private const val MAX_ERROR_BODY_BYTES = 2L * 1024L * 1024L
