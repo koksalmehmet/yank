@@ -73,8 +73,6 @@ internal sealed partial class Host
         }
     }
 
-    public IReadOnlyList<RunningProgram> RunningAgents => Programs.RunningAgents();
-
     private void ShowAwakeSettings()
     {
         HidePanels();
