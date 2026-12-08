@@ -17,7 +17,7 @@ pub mod secret_store;
 use crate::config::RetentionDays;
 use crate::storage::{
     ClipItem, ClipKind, DirtyNotice, PulledSaved, SavedKind, StoredSaved, SnippetItem, Storage, SyncRetryRecord,
-    snippet_differs_from_remote,
+    now_millis, snippet_differs_from_remote,
 };
 use crate::sync::notices::NoticeEntry;
 use crate::sync::saved::{
@@ -39,7 +39,7 @@ use crate::sync::models::{
     AccountMarker, ClipAnnotationClocks, ClipSourceWire, ClipWire, DeviceField, DeviceRecordWire,
     BROWSER_SAVE_TOKEN_NAME, EMAIL_TOKEN_KIND, EMAIL_TOKEN_NAME, InboxToken, LiveClipWire, RecordEnvelope, RemoteRecord,
     SHARE_LINK_DAYS, ServerDeviceList, ServerInfo, SettingsWire, SnippetFieldWire, SnippetWire,
-    WEBHOOK_TOKEN_KIND, WEBHOOK_TOKEN_NAME,
+    WEBHOOK_TOKEN_KIND, WEBHOOK_TOKEN_NAME, to_millis,
 };
 use crate::sync::secret_store::SecretStoreError;
 use base64::{
@@ -902,7 +902,7 @@ impl SyncSession {
         &self,
         request_hash: Option<&[u8; KEY_SIZE]>,
     ) -> Result<u64, SyncError> {
-        let now = now_unix_seconds();
+        let now = u64::try_from(now_millis()).unwrap_or(0);
         let id_hex = hex::encode(self.device_id);
         let id_b64 = BASE64_STANDARD.encode(self.device_id);
         let req_hash_b64 = request_hash.map(|h| BASE64_STANDARD.encode(h));
@@ -974,12 +974,7 @@ impl SyncSession {
                     if let Some(current) = conflict_record {
                         base_position = Some(current.position);
                         if let Some(incumbent) = self.decode_device_wire(&current) {
-                            device = merge_device_wire(
-                                &incumbent,
-                                &device,
-                                now_unix_seconds(),
-                                req_hash_b64.as_deref(),
-                            );
+                            device = merge_device_wire(&incumbent, &device, now, req_hash_b64.as_deref());
                         }
                     } else {
                         base_position = None;
@@ -2722,7 +2717,8 @@ impl SyncSession {
             let remote_stamp = remote_item
                 .as_ref()
                 .and_then(|item| item.get("updatedAt"))
-                .and_then(serde_json::Value::as_i64);
+                .and_then(serde_json::Value::as_i64)
+                .map(to_millis);
             let retention_days = chosen_days.filter(|_| remote_stamp.is_none_or(|stamp| stamp < chosen_at));
             let changed_fields = local_fields.newer_than(remote_item.as_ref());
             if retention_days.is_none() && changed_fields.is_empty() {

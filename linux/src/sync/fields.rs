@@ -4,6 +4,7 @@
 //! The settings that sync as fields of their own beside the retention choice
 //! (docs/SYNC-ITEMS.md, "Settings fields beyond retention"). Each key keeps a value and the time it changed.
 
+use crate::sync::models::to_millis;
 use serde::{Deserialize, Serialize};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
@@ -105,7 +106,7 @@ impl Field {
     /// A field object `{"value", "changedAt"}`. Anything else is not a field.
     pub fn parse(raw: &Value) -> Option<Self> {
         let object = raw.as_object()?;
-        let changed_at = object.get("changedAt")?.as_i64()?;
+        let changed_at = to_millis(object.get("changedAt")?.as_i64()?);
         Some(Self {
             value: object.get("value").cloned().unwrap_or(Value::Null),
             changed_at,
