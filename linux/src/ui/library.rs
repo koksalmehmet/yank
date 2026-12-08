@@ -220,6 +220,9 @@ pub fn reader(ctx: &AppContext, id: &str, actions: &DetailActions) -> Option<Det
         });
     }
     footer.append(&open);
+    if !text.is_empty() && crate::read_aloud::is_available() {
+        footer.append(&read_aloud_button(ctx, record.id.clone()));
+    }
     widget.append(&footer);
 
     Some(DetailView {
@@ -227,6 +230,25 @@ pub fn reader(ctx: &AppContext, id: &str, actions: &DetailActions) -> Option<Det
         flush: Rc::new(|| {}),
         focus: view.upcast(),
     })
+}
+
+/// Starts reading the page aloud from where it stopped, and stops it.
+fn read_aloud_button(ctx: &AppContext, id: String) -> gtk4::Button {
+    const READ: &str = "Read aloud";
+    const STOP: &str = "Stop reading";
+    let button = gtk4::Button::with_label(if ctx.is_reading_page(&id) { STOP } else { READ });
+    button.add_css_class("flat");
+    let ctx = ctx.clone();
+    button.connect_clicked(move |button| {
+        if ctx.is_reading_page(&id) {
+            ctx.stop_reading();
+            button.set_label(READ);
+        } else {
+            ctx.read_page_aloud(&id);
+            button.set_label(STOP);
+        }
+    });
+    button
 }
 
 /// The group chooser: the groups there are, and a box for a new one.

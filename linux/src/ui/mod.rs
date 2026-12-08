@@ -6,6 +6,7 @@ pub mod first_run;
 pub mod library;
 pub mod panel;
 pub mod preferences;
+pub mod speech;
 
 use crate::theme::animations_enabled;
 use gtk4::cairo;

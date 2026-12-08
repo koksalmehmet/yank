@@ -160,6 +160,10 @@ pub struct Settings {
     pub agent_executables: std::collections::BTreeMap<String, String>,
     /// The folder the last hand-off to an agent started in.
     pub hand_off_folder: String,
+    /// Whether this computer types what a paired phone sends it. Off until the person turns it on, and never synced.
+    pub phones_may_type: bool,
+    /// What the RemoteDesktop portal gave for typing, so that it does not ask again.
+    pub typing_restore_token: String,
     /// Set when an existing settings file cannot be read. A later save must not replace it.
     #[serde(skip, default)]
     persist_blocked: bool,
@@ -211,6 +215,8 @@ impl Default for Settings {
             agent_search_path: String::new(),
             agent_executables: std::collections::BTreeMap::new(),
             hand_off_folder: String::new(),
+            phones_may_type: false,
+            typing_restore_token: String::new(),
             persist_blocked: false,
         }
     }

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 mod agent_cli;
+mod audio;
 mod app;
 mod capture;
 mod cards;
@@ -13,11 +14,15 @@ mod launcher_engine;
 mod library_ai;
 mod link_clean;
 mod portal;
+mod read_aloud;
 mod readable;
 mod source_watch;
+mod speech;
+mod speech_text;
 mod storage;
 mod sync;
 mod theme;
+mod typing;
 mod ui;
 mod wayland_clipboard;
 mod window_layout;

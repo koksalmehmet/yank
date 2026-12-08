@@ -17,6 +17,8 @@ pub const CLEAN_LINKS: &str = "cleanLinks";
 pub const SPEECH_MODEL: &str = "speechModel";
 pub const SPEECH_LANGUAGE: &str = "speechLanguage";
 pub const DIGEST: &str = "digest";
+/// The `speechLanguage` value that lets the engine pick the language.
+pub const AUTO_LANGUAGE: &str = "auto";
 
 /// Every key of the settings record that is a field of its own, as this build knows them.
 pub const FIELD_KEYS: [&str; 8] = [
@@ -212,6 +214,27 @@ impl SyncedFields {
 
     pub fn clean_links(&self) -> bool {
         self.typed::<bool>(CLEAN_LINKS).unwrap_or(false)
+    }
+
+    pub fn speech_model(&self) -> Option<String> {
+        self.typed(SPEECH_MODEL)
+    }
+
+    /// A language tag for the engine, or `None` for "auto" and when none was chosen.
+    pub fn speech_language(&self) -> Option<String> {
+        self.typed::<String>(SPEECH_LANGUAGE).filter(|tag| tag != AUTO_LANGUAGE)
+    }
+
+    pub fn vocabulary(&self) -> Vec<VocabularyEntry> {
+        self.typed(VOCABULARY).unwrap_or_default()
+    }
+
+    pub fn replacements(&self) -> Vec<WordReplacement> {
+        self.typed(REPLACEMENTS).unwrap_or_default()
+    }
+
+    pub fn app_styles(&self) -> Vec<AppStyle> {
+        self.typed(APP_STYLES).unwrap_or_default()
     }
 
     fn typed<T: DeserializeOwned>(&self, key: &str) -> Option<T> {

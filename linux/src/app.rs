@@ -49,6 +49,8 @@ mod ask;
 mod hand_off;
 mod library;
 mod library_ai;
+mod read_aloud;
+mod voice;
 
 const SYNC_POLL_WAIT_SECONDS: u64 = 20;
 const SYNC_RECONNECT_BACKOFF_SECONDS: u64 = 5;
@@ -258,6 +260,8 @@ pub struct AppContext {
     pub sync_session: Rc<RefCell<Option<SyncSession>>>,
     pub sync_persistence: Rc<RefCell<Option<SyncPersistence>>>,
     sync_notice: Rc<Cell<Option<SyncNotice>>>,
+    speech: Rc<RefCell<voice::SpeechState>>,
+    reading: Rc<RefCell<Option<read_aloud::Reading>>>,
     server_devices: Rc<RefCell<Option<(ServerDeviceList, ServerInfo)>>>,
     unsaved_recovery: Rc<RefCell<Option<String>>>,
     /// The requests that set up or replace recovery data. While one is in flight, or a device list was fetched
@@ -446,6 +450,8 @@ impl AppContext {
             CommandId::NewSavedItem => self.open_save_dialog(None),
             CommandId::NewNote => self.open_new_note(),
             CommandId::Save => self.save_selection(),
+            CommandId::PasteLastDictation => self.paste_last_dictation(),
+            CommandId::ReadAloud => self.toggle_read_selection(),
             CommandId::CleanLink => self.clean_link_on_clipboard(),
             CommandId::PasteSeveral => {
                 self.show_panel();
@@ -2947,6 +2953,8 @@ pub fn run_application() -> glib::ExitCode {
             sync_session: Rc::new(RefCell::new(None)),
             sync_persistence: Rc::new(RefCell::new(None)),
             sync_notice: Rc::new(Cell::new(None)),
+            speech: Rc::new(RefCell::new(voice::SpeechState::default())),
+            reading: Rc::new(RefCell::new(None)),
             server_devices: Rc::new(RefCell::new(None)),
             unsaved_recovery: Rc::new(RefCell::new(None)),
             recovery_requests: Arc::new(RecoveryActivity::default()),
@@ -3076,9 +3084,14 @@ pub fn run_application() -> glib::ExitCode {
                     match event {
                         PortalEvent::ShortcutActivated(id) => {
                             if id == SHORTCUT_ID_PANEL {
-                                ctx_p.toggle_panel();
+                                ctx_p.panel_key_pressed();
                             } else if id == SHORTCUT_ID_SAVE {
                                 ctx_p.run_command(CommandId::Save);
+                            }
+                        }
+                        PortalEvent::ShortcutDeactivated(id) => {
+                            if id == SHORTCUT_ID_PANEL {
+                                ctx_p.panel_key_released();
                             }
                         }
                         PortalEvent::ShortcutsStatus(status) => {
@@ -3119,6 +3132,7 @@ pub fn run_application() -> glib::ExitCode {
                                 continue;
                             }
                             ctx_s.adopt_synced_retention();
+                            ctx_s.deliver_typed_text();
                             if updated > 0 || deleted > 0 || inbox > 0 || library_changed {
                                 ctx_s.schedule_next_prune();
                                 ctx_s.refresh_clip_history();
