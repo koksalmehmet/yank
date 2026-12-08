@@ -13,12 +13,12 @@ struct SettingsDigestSection: View {
 
     var body: some View {
         Group {
-            YankSettingsToggle("digest.enabled", title: "Daily digest", isOn: Binding(
+            YankSettingsToggle(.digestOn, isOn: Binding(
                 get: { digest.enabled },
                 set: { settings.setDigest(DigestSetting(enabled: $0, minutes: digest.minutes)) }
             ))
             if digest.enabled {
-                YankSettingsRow("digest.time", title: "Show it from") {
+                YankSettingsRow(.digestTime) {
                     DatePicker("Show it from", selection: time, displayedComponents: .hourAndMinute)
                         .labelsHidden()
                 }

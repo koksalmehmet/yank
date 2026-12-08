@@ -43,7 +43,7 @@ struct SettingsAppStyles: View {
                     }
                 }
             }
-            YankSettingsRow("speech.appStyles", title: "Writing style for an app") {
+            YankSettingsRow(.appStyles) {
                 Menu("Add an app") {
                     ForEach(openApps) { app in
                         Button(app.name) {

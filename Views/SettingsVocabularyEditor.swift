@@ -45,7 +45,7 @@ struct SettingsVocabularyEditor: View {
                     .onSubmit(save)
                 }
             }
-            YankSettingsRow("speech.vocabulary", title: "Words to spell right") {
+            YankSettingsRow(.speechVocabulary) {
                 Button("Add") { drafts.append(Draft(term: "", soundsLike: "")) }
                     .accessibilityLabel("Add a word to spell right")
             }
