@@ -170,7 +170,6 @@ class YankInputMethodService :
     private var typingVisible by mutableStateOf(true)
 
     @Volatile
-    @Volatile
     private var lexicon: TypingLexicon? = null
     private var lexiconJob: Job? = null
     private val typingLanguages: TypingLanguages by lazy { TypingLanguages(this) }

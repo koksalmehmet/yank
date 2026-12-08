@@ -74,11 +74,11 @@ class ReadAloud(context: Context, private val onSentence: (Int) -> Unit) {
 
     @Synchronized
     private fun onEngineReady(status: Int) {
-        val tts = engine ?: return
         if (status != TextToSpeech.SUCCESS) {
             fail("This phone has no speech engine to read with.")
             return
         }
+        val tts = engine ?: return
         val language = tts.setLanguage(Locale.getDefault())
         if (language == TextToSpeech.LANG_MISSING_DATA || language == TextToSpeech.LANG_NOT_SUPPORTED) {
             fail("No voice for your language is installed. Add one in the phone's text-to-speech settings.")

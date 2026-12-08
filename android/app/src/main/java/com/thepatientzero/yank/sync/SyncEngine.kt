@@ -4133,8 +4133,15 @@ class SyncEngine(
         }
 
         /** Whether [left] sorts after [right] by its UTF-8 bytes, the tie-break of every record merge. */
-        fun utf8Greater(left: String, right: String): Boolean =
-            java.util.Arrays.compareUnsigned(left.toByteArray(Charsets.UTF_8), right.toByteArray(Charsets.UTF_8)) > 0
+        fun utf8Greater(left: String, right: String): Boolean {
+            val a = left.toByteArray(Charsets.UTF_8)
+            val b = right.toByteArray(Charsets.UTF_8)
+            for (i in 0 until minOf(a.size, b.size)) {
+                val difference = (a[i].toInt() and BYTE_MASK) - (b[i].toInt() and BYTE_MASK)
+                if (difference != 0) return difference > 0
+            }
+            return a.size > b.size
+        }
 
         fun canonicalJson(element: JsonElement): String {
             return when (element) {
