@@ -57,9 +57,21 @@ internal sealed partial class Host
         {
             _holdTimer?.Stop();
             _holdSpent = true;
+            if (!Native.IsKeyDown(PanelKey.Key))
+            {
+                // The key went up unseen, as it does while an elevated window has the focus, so the hold is over.
+                EndHold();
+                return;
+            }
+
             StartDictation();
         };
         _holdTimer.Start();
+        if (!Native.IsKeyDown(PanelKey.Key))
+        {
+            EndHold();
+        }
+
         return true;
     }
 
