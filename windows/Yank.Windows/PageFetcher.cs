@@ -22,6 +22,7 @@ internal static partial class PageFetcher
     private const int MetaScanBytes = 4096;
     private const int MinParagraphCharacters = 40;
     private const int RequestTimeoutSeconds = 20;
+    private const int PageDeadlineSeconds = 30;
     private const int PatternTimeoutMilliseconds = 5000;
     private const string UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Yank";
     private const string AcceptedTypes = "text/html,application/xhtml+xml";
@@ -39,7 +40,10 @@ internal static partial class PageFetcher
     {
         try
         {
-            var html = await DownloadAsync(address, cancellationToken).ConfigureAwait(false);
+            // The request timeout ends once the headers arrive, so a server that trickles the body needs this limit on the whole page.
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(TimeSpan.FromSeconds(PageDeadlineSeconds));
+            var html = await DownloadAsync(address, deadline.Token).ConfigureAwait(false);
             return html is null ? null : Extract(html);
         }
         catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or UriFormatException or IOException or RegexMatchTimeoutException)
@@ -58,7 +62,7 @@ internal static partial class PageFetcher
             titleMatch = TitleTag().Match(html);
         }
 
-        var title = titleMatch.Success ? PlainText(titleMatch.Groups[1].Value) : "";
+        var title = titleMatch.Success ? PlainText(titleMatch.Groups["title"].Value) : "";
         var cleaned = BlocksToDrop().Replace(Comments().Replace(html, ""), "");
         var container = Article().Matches(cleaned).Select(static match => match.Groups[1].Value).MaxBy(static value => value.Length)
             ?? (Main().Match(cleaned) is { Success: true } main ? main.Groups[1].Value : null)
@@ -173,10 +177,10 @@ internal static partial class PageFetcher
     [GeneratedRegex(@"<[^>]+>", RegexOptions.CultureInvariant, PatternTimeoutMilliseconds)]
     private static partial Regex Tag();
 
-    [GeneratedRegex(@"<title\b[^>]*>(.*?)</title\s*>", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.CultureInvariant, PatternTimeoutMilliseconds)]
+    [GeneratedRegex(@"<title\b[^>]*>(?<title>.*?)</title\s*>", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.CultureInvariant, PatternTimeoutMilliseconds)]
     private static partial Regex TitleTag();
 
-    [GeneratedRegex("<meta\\b[^>]*property\\s*=\\s*[\"']og:title[\"'][^>]*content\\s*=\\s*[\"']([^\"']*)[\"'][^>]*>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, PatternTimeoutMilliseconds)]
+    [GeneratedRegex("<meta\\b[^>]*property\\s*=\\s*[\"']og:title[\"'][^>]*content\\s*=\\s*(?:\"(?<title>[^\"]*)\"|'(?<title>[^']*)')[^>]*>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, PatternTimeoutMilliseconds)]
     private static partial Regex OgTitle();
 
     [GeneratedRegex("<meta\\b[^>]*charset\\s*=\\s*[\"']?([A-Za-z0-9_\\-]+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, PatternTimeoutMilliseconds)]
