@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { Component, ViewEncapsulation, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
-import { SavedMeeting, SavedTodo, TranscriptSegment, todoDetail } from '../models/saved.models';
+import { SavedMeeting, SavedTodo, TranscriptSegment, YOUR_SPEAKER_ID, todoDetail } from '../models/saved.models';
 import { ClipboardService } from '../services/clipboard.service';
 import { SavedRecordsService } from '../services/saved-records.service';
 import { writeFailureMessage } from '../services/sync-http';
@@ -114,6 +114,9 @@ export class SavedMeetingComponent {
     return minutes === null ? `${day} · meeting` : `${day} · meeting · ${minutes} min`;
   });
 
+  /** The names this person's own speaker goes by in the open meeting. */
+  private readonly youNames = computed(() => this.meeting().speakers.filter((speaker) => speaker.id === YOUR_SPEAKER_ID).map((speaker) => speaker.name));
+
   /** The open meeting's id; unlike the meeting itself it does not change when the meeting is updated. */
   private readonly meetingId = computed(() => this.meeting().id);
 
@@ -130,7 +133,7 @@ export class SavedMeetingComponent {
   }
 
   detail(todo: SavedTodo): string | null {
-    return todoDetail(todo);
+    return todoDetail(todo, this.meeting().startedAt, this.youNames());
   }
 
   speakerName(id: string): string {
@@ -189,7 +192,7 @@ export class SavedMeetingComponent {
   async copyNotes(): Promise<void> {
     const meeting = this.meeting();
     const wordsOf = (todo: SavedTodo): string => {
-      const words = todoDetail(todo);
+      const words = todoDetail(todo, meeting.startedAt, this.youNames());
       return words === null ? '' : ` (${words})`;
     };
     const lines: string[] = [meeting.name];

@@ -7,6 +7,17 @@ import { ChatMessage, ProviderService } from './provider.service';
 const CHUNK_CHARS = 12_000;
 const SUMMARY_WORDS = 120;
 const GROUP_NAME_MAX_CHARS = 64;
+/** What a reply says when a to-do has no owner. */
+const NO_OWNER_WORDS: ReadonlySet<string> = new Set(['', 'nothing', 'none', 'no one', '-']);
+
+/** The owner a reply names, or null when it is empty or says nobody. */
+function ownerOf(value: unknown): string | null {
+  if (typeof value !== 'string') {
+    return null;
+  }
+  const owner = value.trim();
+  return NO_OWNER_WORDS.has(owner.toLowerCase()) ? null : owner;
+}
 const GROUP_SAMPLE_CHARS = 4_000;
 
 const DATA_RULE =
@@ -118,7 +129,7 @@ export class LibraryAiService {
       for (const entry of parsed.todos) {
         const todo = entry as { text?: unknown; owner?: unknown };
         if (typeof todo.text === 'string' && todo.text.trim().length > 0) {
-          todos.push({ text: todo.text.trim(), owner: typeof todo.owner === 'string' && todo.owner.trim() ? todo.owner.trim() : null });
+          todos.push({ text: todo.text.trim(), owner: ownerOf(todo.owner) });
         }
       }
     }
