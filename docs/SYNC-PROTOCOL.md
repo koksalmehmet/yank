@@ -323,7 +323,7 @@ come from it, and the newest 15 others (see "The chain slides" below). Until the
   A reader tries the newest data key first and then each older one, so a chain of one key behaves as before.
   Old records stay under their keys; nothing is re-encrypted.
 - The **recovery key** `R` is a separate random 20-byte secret, shown to the person once as the same
-  36-character code as before, and **never stored on a device**. It does not change when a device is removed.
+  36-character code as before, and **never stored on a device**. It changes every time a device is removed, because a removed device may still hold it.
   `prk = Extract(salt = "yank-sync/1/recovery", ikm = R)` gives a *recovery handle* (16 bytes), an X25519 *recovery
   seal key pair* and an X25519 *recovery authority key pair* (Appendix C). The server stores the handle, the two public
   keys, a **recovery mac** and a **recovery blob**: the whole key chain sealed to the recovery seal public key with
@@ -401,8 +401,12 @@ come from it, and the newest 15 others (see "The chain slides" below). Until the
   old chain, fetches its wrap with `GET /v1/devices/self/wrap`, signs in with the new authority key, uploads the new
   chain with `PUT /v1/web/passkeys/{id}/seed` and acknowledges the wrap. A wrapped seed holds a chain of up to 16 keys.
   A browser whose passkey has no PRF output never has a seed to unwrap, and pairs again as it does at every launch.
-- Removing a device does not change the recovery key, so the person is asked to save nothing. A new account makes its
-  recovery key `R` when it is made, uploads the recovery data with `POST /v1/recovery`, and shows `R` once.
+- Removing a device also replaces the recovery key. The rotating device makes a new `R`, keeps it in the seed vault
+  entry for an unconfirmed recovery key before it sends the rotation, sends the new recovery data inside the rotation,
+  and shows the new `R` once after the server accepts it. The old recovery key stops working at that moment. After a
+  crash or a 409 `epoch-mismatch`, the device keeps the unconfirmed key only if its handle is the server's current
+  handle, and deletes it otherwise. A new account makes its recovery key `R` when it is made, uploads the recovery data
+  with `POST /v1/recovery`, and shows `R` once.
 - The one place a device holds `R` is the seed vault entry of a recovery key the person has not yet confirmed saving,
   so that setup can be resumed; it is deleted on confirmation and never sent anywhere. A rotating device also keeps
   the new chain in a vault entry until it sees the server at the new epoch with its own entry carrying the new mac;
@@ -415,8 +419,10 @@ come from it, and the newest 15 others (see "The chain slides" below). Until the
   under a key of that chain.
 - **A new recovery key without a rotation.** `POST /v1/recovery/replace` swaps the recovery data for data made with a
   new recovery key and leaves the account key alone. The old recovery key stops working. The server records when the
-  recovery data was last set (account creation or a replacement, not a rotation); `GET /v1/devices` returns it as
-  `recoverySetAt`.
+  recovery data was last set (account creation, a replacement or a rotation); `GET /v1/devices` returns it as
+  `recoverySetAt`. The request carries the epoch of the chain the blob seals, and the server refuses it with 409
+  `epoch-mismatch` when that is not the account's epoch, so a device that missed a rotation cannot put an old chain
+  back. Such a device collects the new key first and tries again.
 - Senders skip any device that the encrypted device list names but that `GET /v1/devices` does not list, once
   the account is gated. An entry of the encrypted list cannot be deleted, so this is what stops a removed
   device from receiving push wakes. A device in the encrypted list is matched to its server entry by the hash of
@@ -1511,10 +1517,11 @@ the nonce limit carries `Retry-After` and no `DPoP-Nonce`; every other answer ca
   `F("yank-sync/1/device-ref", device id)` in base64url, names the device in the encrypted device list; the server
   keeps it only if the device has none yet.
 - `POST /v1/recovery` with `{"handle","key","sealKey","mac","blob"}` stores the first recovery data of an account that has none, turns
-  the gate on, and answers 204, or 409 `exists`. `POST /v1/recovery/replace` takes the same body, replaces existing recovery data and
-  answers 204, or 404 `not-found` when there is none.
+  the gate on, and answers 204, or 409 `exists`. `POST /v1/recovery/replace` takes the same body plus `"epoch"`, the epoch of the chain the blob seals,
+  replaces existing recovery data and answers 204, 404 `not-found` when there is none, or 409 `epoch-mismatch` when
+  `epoch` is not the account's epoch. Both answer 409 `exists` when the handle belongs to another account.
 - `POST /v1/account/rotate` (scope `account`, app) switches the account's key as described in section 5:
-  `{"from":e,"to":e+1,"remove":id or "","authority":pk,"recovery":{"mac","blob"},
+  `{"from":e,"to":e+1,"remove":id or "","authority":pk,"recovery":{"handle","key","sealKey","mac","blob"},
   "sender":{"thumbprint","wrapKey","macs":[min(e+2,16)-1 macs],"name","kind"},"wraps":[{"id","wrapKey","mac","wrapped"}],
   "drop":[ids]}` answers 204 (`e` is the account's epoch, the number of rotations so far, as `GET /v1/devices` returns
   it; there is no upper limit), 409 `epoch-mismatch`,
@@ -2036,7 +2043,7 @@ the rotating device sends the request, it makes every record that opens only und
 under the newest data key of `chain` instead (section 5, "The chain slides"). The server never sees a chain: it
 checks `macs` has `min(e1 + 1, 16) − 1` entries, that `to` is `from + 1`, and nothing more.
 
-*Recovery data.* `R` is the 20-byte recovery key. It never changes at a rotation:
+*Recovery data.* `R` is the 20-byte recovery key. Every rotation brings a new one:
 
 ```
 prk_R          = Extract(salt = "yank-sync/1/recovery", ikm = R)
@@ -2051,8 +2058,10 @@ blob           = sender public ‖ seal(chain, to = seal public, from = (fresh s
 ```
 
 The server stores `handle`, `authority public`, `seal public`, `recovery mac` and `blob`. At a rotation the rotating
-device first checks the stored `recovery mac` under its own data key, then sends a new `blob` of `chain1` sealed to the
-same `seal public` and a new `recovery mac` under the newest data key of `chain1`. The person's device opens a blob with `seal private`
+device first checks the stored `recovery mac` under its own data key, then makes a new `R` and sends the whole new
+recovery data: its `handle`, `authority public`, `seal public`, a `blob` of `chain1` sealed to the new `seal public`, and
+a `recovery mac` under the newest data key of `chain1`. The server refuses a rotation whose handle or either public key
+equals the current one. The person's device opens a blob with `seal private`
 and the `sender public` that leads it.
 
 *Passkey-wrapped chain.* `prfSalt` is 32 random bytes, `nonce` 12 random bytes, `credential id` the raw bytes the
