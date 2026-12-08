@@ -21,6 +21,9 @@ internal sealed class Library
     /// <summary>The agent the person chose to ask, or empty when none is chosen.</summary>
     public string AskAgent { get; init; } = "";
 
+    /// <summary>How many coding agents are running, for the Keep awake row. Zero when none is or it is not known yet.</summary>
+    public int AgentSessions { get; init; }
+
     /// <summary>How many minutes each saved page takes to read, by the item's id, for the pages measured so far.</summary>
     public IReadOnlyDictionary<string, int> PageMinutes { get; init; } = new Dictionary<string, int>();
 
@@ -63,6 +66,7 @@ internal static class PanelSearch
     public const string SectionSaved = "Saved";
     public const string SectionMorning = "This morning";
     public const string SectionAppsAndFiles = "Apps and files";
+    public const string SectionKeepAwake = "Keep awake";
     public const string SectionCommands = "Commands";
 
     private const int SearchableNoteCharacters = 2000;
@@ -95,7 +99,7 @@ internal static class PanelSearch
             result.Add(CalcEntry(query, formatted));
         }
 
-        var order = new List<string> { SectionRecent, SectionSaved, SectionAppsAndFiles, SectionCommands };
+        var order = new List<string> { SectionRecent, SectionSaved, SectionAppsAndFiles, SectionKeepAwake, SectionCommands };
         if (entries.Count > 0)
         {
             var lead = SectionOf(entries[0]);
@@ -162,6 +166,7 @@ internal static class PanelSearch
         ResultGroup.Clips => entry.Pinned ? SectionSaved : SectionRecent,
         ResultGroup.Snippets => SectionSaved,
         ResultGroup.Files or ResultGroup.Applications => SectionAppsAndFiles,
+        _ when entry.Kind == EntryKind.Command && CommandCatalog.IsKeepAwake(entry.Payload) => SectionKeepAwake,
         _ => SectionCommands,
     };
 
@@ -436,6 +441,9 @@ internal static class PanelSearch
         return !item.IsFileClip ? words : words.Length > 0 ? Ago(item.CreatedAt) + " · " + words : Ago(item.CreatedAt);
     }
 
+    private static string AgentSessionsWords(int sessions) =>
+        sessions == 0 ? "" : sessions.ToString(CultureInfo.InvariantCulture) + (sessions == 1 ? " session" : " sessions");
+
     private static Entry FromApp(Library library, IndexedApp app)
     {
         var usage = Use(library, "app:" + app.Path);
@@ -460,11 +468,12 @@ internal static class PanelSearch
             Id = "command:" + command.Id,
             Kind = EntryKind.Command,
             Group = ResultGroup.Commands,
-            Title = command.Title,
-            Detail = command.Shortcut,
+            Title = command.PanelTitle ?? command.Title,
+            Detail = command.Id == CommandCatalog.KeepAwakeForAgentsId ? AgentSessionsWords(library.AgentSessions) : command.Shortcut,
+            Verb = CommandCatalog.IsKeepAwake(command.Id) && command.Id != CommandCatalog.AllowSleepId ? "Start" : "",
             Icon = RowIcon.Command,
             Payload = command.Id,
-            Keywords = command.Keywords,
+            Keywords = command.PanelTitle is null ? command.Keywords : command.Keywords.Prepend(command.Title).ToArray(),
             Usage = usage?.Weight ?? 0,
             LastUsed = usage?.LastUsed ?? 0,
         };

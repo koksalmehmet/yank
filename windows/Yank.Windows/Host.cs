@@ -248,6 +248,7 @@ internal sealed partial class Host
         }
 
         _panel.Show();
+        _ = RefreshAgentSessionsAsync();
     }
 
     public void ShowSettings()
@@ -3330,6 +3331,7 @@ internal sealed partial class Host
             DeviceNames = DeviceNamesById(),
             LocalDevice = SyncCrypto.Hex(Database.DeviceId()),
             AskAgent = AskAgentTitle,
+            AgentSessions = _agentSessions,
             Digest = Lock.IsLocked ? null : DigestForPanel(),
         };
     }

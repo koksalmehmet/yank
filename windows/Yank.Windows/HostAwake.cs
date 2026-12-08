@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
+using System.ComponentModel;
 using System.Globalization;
 using System.Text.Json.Nodes;
 using Microsoft.UI.Xaml;
@@ -23,6 +24,9 @@ internal sealed partial class Host
     private DispatcherTimer? _watchTimer;
     private AwakeWatch? _watch;
     private bool _sampling;
+    /// <summary>How many coding agents ran when the panel last opened, for the Keep awake row.</summary>
+    private int _agentSessions;
+    private int _countingAgents;
     private DispatcherTimer? _heatTimer;
 
     private string _awakeBase = "";
@@ -40,6 +44,33 @@ internal sealed partial class Host
     {
         LidClosedWorks = Database.GetSetting(KeyAwakeLid) == "1";
         TellPhoneWhenAwakeEnds = Database.GetSetting(KeyAwakeTellPhone) == "1";
+    }
+
+    /// <summary>Counts the running coding agents off the window's thread, and tells the panel when the count changed.</summary>
+    private async Task RefreshAgentSessionsAsync()
+    {
+        if (Interlocked.CompareExchange(ref _countingAgents, 1, 0) != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            var count = await Task.Run(static () => Programs.RunningAgents().Count);
+            if (count != _agentSessions)
+            {
+                _agentSessions = count;
+                Changed?.Invoke();
+            }
+        }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
+        {
+            Log.Write("Programs", ex);
+        }
+        finally
+        {
+            Volatile.Write(ref _countingAgents, 0);
+        }
     }
 
     public void SetLidClosedWorks(bool enabled)

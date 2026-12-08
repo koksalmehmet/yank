@@ -3,7 +3,8 @@
 
 namespace Yank.Core;
 
-public sealed record YankCommand(string Id, string Title, IReadOnlyList<string> Keywords, string Shortcut);
+/// <summary>A command. <paramref name="PanelTitle"/> is the short name the panel shows under a heading that already says what the group is.</summary>
+public sealed record YankCommand(string Id, string Title, IReadOnlyList<string> Keywords, string Shortcut, string? PanelTitle = null);
 
 public static class CommandCatalog
 {
@@ -32,13 +33,13 @@ public static class CommandCatalog
         new("dictate", "Dictate", ["dictate", "voice", "speak", "talk", "microphone", "type"], ""),
         new("pasteLastDictation", "Paste last dictation", ["paste", "dictate", "dictation", "voice", "again"], ""),
         new("translate", "Translate", ["translate", "language"], ""),
-        new("awakeOneHour", "Keep awake for 1 hour", ["awake", "sleep", "caffeinate"], ""),
-        new("awakeThreeHours", "Keep awake for 3 hours", ["awake", "sleep", "caffeinate"], ""),
-        new("awakeIndefinitely", "Keep awake until turned off", ["awake", "sleep", "caffeinate"], ""),
-        new("keepAwakeForAgents", "Keep awake while an agent runs", ["awake", "sleep", "agent", "claude", "codex", "caffeinate"], ""),
-        new("keepAwakeUntilCommandEnds", "Keep awake until a command ends…", ["awake", "sleep", "command", "program", "wait", "caffeinate"], ""),
+        new(KeepAwakeForAgentsId, "Keep awake while an agent runs", ["awake", "sleep", "agent", "claude", "codex", "caffeinate"], "", "While Claude Code runs"),
+        new("keepAwakeUntilCommandEnds", "Keep awake until a command ends…", ["awake", "sleep", "command", "program", "wait", "caffeinate"], "", "Until a command ends…"),
+        new("awakeOneHour", "Keep awake for 1 hour", ["awake", "sleep", "caffeinate"], "", "For 1 hour"),
+        new("awakeThreeHours", "Keep awake for 3 hours", ["awake", "sleep", "caffeinate"], "", "For 3 hours"),
+        new("awakeIndefinitely", "Keep awake until turned off", ["awake", "sleep", "caffeinate"], "", "Until turned off"),
+        new(AllowSleepId, "Allow sleep", ["awake", "sleep"], ""),
         new("handOffToAgent", "Hand off to agent", ["agent", "claude", "codex", "hand off", "send", "terminal"], ""),
-        new("allowSleep", "Allow sleep", ["awake", "sleep"], ""),
         new("leftHalf", "Left half", ["window", "snap", "layout", "left", "half"], ""),
         new("rightHalf", "Right half", ["window", "snap", "layout", "right", "half"], ""),
         new("topHalf", "Top half", ["window", "snap", "layout", "top", "half"], ""),
@@ -58,7 +59,16 @@ public static class CommandCatalog
         new(RestoreWindowId, "Restore window", ["window", "layout", "undo", "back"], ""),
     ];
 
+    public const string KeepAwakeForAgentsId = "keepAwakeForAgents";
+    public const string AllowSleepId = "allowSleep";
+
+    private static readonly HashSet<string> KeepAwakeIds =
+        [KeepAwakeForAgentsId, "keepAwakeUntilCommandEnds", "awakeOneHour", "awakeThreeHours", "awakeIndefinitely", AllowSleepId];
+
     public static IReadOnlyList<YankCommand> Searchable => All;
+
+    /// <summary>Whether the panel files the command under "Keep awake".</summary>
+    public static bool IsKeepAwake(string id) => KeepAwakeIds.Contains(id);
 
     public static YankCommand? Find(string id)
     {

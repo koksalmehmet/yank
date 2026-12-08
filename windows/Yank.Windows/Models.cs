@@ -40,6 +40,9 @@ internal sealed class Entry
     public required ResultGroup Group { get; init; }
     public required string Title { get; init; }
     public string Detail { get; init; } = "";
+
+    /// <summary>The word beside Enter under the selected row, when it is not the one the kind gives.</summary>
+    public string Verb { get; init; } = "";
     public RowIcon Icon { get; init; } = RowIcon.Shell;
     public string Swatch { get; init; } = "";
     public string Keyword { get; init; } = "";
