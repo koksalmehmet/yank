@@ -103,10 +103,40 @@ class SpeechRuntime(
             }
             val language = settings.speechLanguage.takeIf { it != YankSettings.SPEECH_LANGUAGE_AUTO && model.languages.isNotEmpty() }
             val terms = settings.vocabulary.map { EngineTerm(it.term, it.soundsLike) }
-            val heard = open.transcribe(samples, count, language, terms, job)
+            val heard = transcribeInPieces(open, samples, count, language, terms, job)
             scheduleRelease()
             if (heard == null) Outcome.Failed(SpeechFailure.Unusable) else Outcome.Done(heard)
         }
+    }
+
+    /**
+     * The engine takes about half a minute of speech at a time, so a longer stretch is cut at quiet moments and the pieces are
+     * joined. Null when a piece failed.
+     */
+    private fun transcribeInPieces(
+        engine: SpeechEngine.Transcriber,
+        samples: FloatArray,
+        count: Int,
+        language: String?,
+        terms: List<EngineTerm>,
+        job: Long,
+    ): Heard? {
+        val pieceSamples = PcmFile.PIECE_SECONDS * SPEECH_SAMPLE_RATE
+        if (count <= pieceSamples) return engine.transcribe(samples, count, language, terms, job)
+        val texts = mutableListOf<String>()
+        val words = mutableListOf<HeardWord>()
+        var start = 0
+        while (start < count) {
+            val piece = minOf(count - start, pieceSamples)
+            val chunk = samples.copyOfRange(start, start + piece)
+            val used = if (start + piece >= count) piece else PcmFile.quietCut(chunk)
+            val heard = engine.transcribe(chunk, used, language, terms, job) ?: return null
+            if (heard.text.isNotBlank()) texts += heard.text.trim()
+            val offsetMs = start.toLong() * MS_PER_SECOND / SPEECH_SAMPLE_RATE
+            heard.words.mapTo(words) { it.copy(startMs = it.startMs + offsetMs, endMs = it.endMs + offsetMs) }
+            start += used
+        }
+        return Heard(texts.joinToString(" "), words)
     }
 
     private sealed interface Opened {

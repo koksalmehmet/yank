@@ -149,18 +149,20 @@ Java_com_thepatientzero_yank_speech_SpeechEngine_decode(JNIEnv *env, jobject, jl
         vocabularyExt.sounds_like_term = spellingTerm.empty() ? nullptr : spellingTerm.data();
         vocabularyExt.n_sounds_like = static_cast<int32_t>(spelled.size());
 
+        auto model = transcribe_get_model(session);
         transcribe_run_params params;
         transcribe_run_params_init(&params);
-        params.vocabulary = words.empty() ? nullptr : words.data();
-        params.n_vocabulary = static_cast<int32_t>(words.size());
-        if (!words.empty() && !spelled.empty() && transcribe_model_accepts_ext_kind(transcribe_get_model(session),
-                                                                                  TRANSCRIBE_EXT_SLOT_RUN,
-                                                                                  TRANSCRIBE_EXT_KIND_PARAKEET_VOCABULARY)) {
-            params.family = &vocabularyExt.ext;
+        // The custom words only go to a model that takes them.
+        if (!words.empty() && transcribe_model_supports(model, TRANSCRIBE_FEATURE_VOCABULARY)) {
+            params.vocabulary = words.data();
+            params.n_vocabulary = static_cast<int32_t>(words.size());
+            if (!spelled.empty() &&
+                transcribe_model_accepts_ext_kind(model, TRANSCRIBE_EXT_SLOT_RUN, TRANSCRIBE_EXT_KIND_PARAKEET_VOCABULARY)) {
+                params.family = &vocabularyExt.ext;
+            }
         }
         if (!languageHint.empty()) params.language = languageHint.c_str();
-        // Each word's start and end: the text is the same with or without them, and they cost no measurable time.
-        params.timestamps = TRANSCRIBE_TIMESTAMPS_WORD;
+        // The default asks for the finest timestamps the model can give: each word for Parakeet, each sentence for Whisper.
 
         struct AbortGuard {
             transcribe_session *s;
@@ -179,6 +181,18 @@ Java_com_thepatientzero_yank_speech_SpeechEngine_decode(JNIEnv *env, jobject, jl
             transcribe_word_init(&word);
             if (transcribe_get_word(session, i, &word) != TRANSCRIBE_OK || !word.text) continue;
             bytes += '\n' + std::to_string(word.t0_ms) + '\t' + std::to_string(word.t1_ms) + '\t' + word.text;
+        }
+        if (nWords == 0) {
+            // A model that gives no word times (Whisper) gives each sentence's times instead.
+            const int nSegments = transcribe_n_segments(session);
+            for (int i = 0; i < nSegments; ++i) {
+                transcribe_segment segment;
+                transcribe_segment_init(&segment);
+                if (transcribe_get_segment(session, i, &segment) != TRANSCRIBE_OK || !segment.text) continue;
+                std::string line(segment.text);
+                for (char &ch : line) if (ch == '\n' || ch == '\t') ch = ' ';
+                bytes += '\n' + std::to_string(segment.t0_ms) + '\t' + std::to_string(segment.t1_ms) + '\t' + line;
+            }
         }
         // JNI's modified UTF-8 is not standard UTF-8, so the text goes out as bytes.
         auto result = env->NewByteArray(static_cast<jsize>(bytes.size()));

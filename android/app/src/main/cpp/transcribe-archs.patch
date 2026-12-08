@@ -1,11 +1,11 @@
 --- a/src/transcribe-arch.cpp
 +++ b/src/transcribe-arch.cpp
-@@ -120,20 +120,12 @@
+@@ -120,20 +120,13 @@
          return nullptr;
      }
  
-+    // Yank for Android: Parakeet (dictation, meetings), Sortformer (speaker labels) and Silero VAD only, so the linker
-+    // drops every other family's code.
++    // Yank for Android: Parakeet (dictation, meetings), Whisper (many languages), Sortformer (speaker labels) and Silero VAD
++    // only, so the linker drops every other family's code.
      static const Arch * const k_archs[] = {
 -        &parakeet::arch,     &cohere::arch,
 -        &canary::arch,       &qwen3_asr::arch,
@@ -21,6 +21,7 @@
 -        &sava::arch,         &nemotron3_diar::arch,
 -        &cohere_v2::arch,
 +        &parakeet::arch,
++        &whisper::arch,
 +        &sortformer::arch,
 +        &silero_vad::arch,
      };
