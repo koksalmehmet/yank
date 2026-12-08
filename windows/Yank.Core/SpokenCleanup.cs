@@ -68,12 +68,16 @@ public static class SpokenCleanup
         }
 
         text = SpaceBeforeMark.Replace(text, "$1");
-        text = MarkWithoutSpace.Replace(text, "$1 ");
+        var spaced = text;
+        text = MarkWithoutSpace.Replace(spaced, match => IsInsideNumber(spaced, match.Index) ? match.Value : match.Value + " ");
         text = Spaces.Replace(text, " ").Replace(" \n", "\n", StringComparison.Ordinal).Replace("\n ", "\n", StringComparison.Ordinal).Trim();
         text = SentenceStart.Replace(text, static match => match.Groups[1].Value + match.Groups[2].Value.ToUpperInvariant());
         text = ApplyReplacements(text, replacements);
         return style == CasualStyle ? text.TrimEnd('.') : text;
     }
+
+    /// <summary>True when the mark at <paramref name="index"/> has a digit on both sides, as in 10:30 or 1,000. The pattern guarantees a character after it.</summary>
+    private static bool IsInsideNumber(string text, int index) => index > 0 && char.IsDigit(text[index - 1]) && char.IsDigit(text[index + 1]);
 
     /// <summary>Swaps each whole word or phrase the person listed, ignoring case in the word that was heard.</summary>
     public static string ApplyReplacements(string text, IReadOnlyList<WordReplacement> replacements)
