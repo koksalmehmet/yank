@@ -8,10 +8,48 @@ namespace Yank.Windows;
 /// <summary>UI Automation, the public accessibility interface of Windows: only the calls Yank makes, declared in the order the interfaces list them.</summary>
 internal static class UiAutomation
 {
+    private const int ControlTypePropertyId = 30003;
+    private const int NamePropertyId = 30005;
+    private const int ClassNamePropertyId = 30012;
     private const int IsPasswordPropertyId = 30019;
+    private const int EditControlTypeId = 50004;
+    private const string TerminalWord = "terminal";
+    private static readonly string[] TerminalClasses = ["ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "PseudoConsoleWindow", "TermControl", "mintty", "VirtualConsoleClass"];
     private static readonly Guid AutomationClass = new("ff48dba4-60ef-4201-aa87-54103eef594e");
 
     public static IUIAutomation Create() => (IUIAutomation)Activator.CreateInstance(Type.GetTypeFromCLSID(AutomationClass, throwOnError: true)!)!;
+
+    /// <summary>
+    /// Whether the control that has the keyboard focus is a terminal: a console window, or the text box of a terminal inside another
+    /// program, such as an editor's terminal pane. Ctrl+C stops what is running in one. False when Windows does not say.
+    /// </summary>
+    public static bool FocusIsTerminal()
+    {
+        try
+        {
+            if (Create().GetFocusedElement(out var focused) < 0)
+            {
+                return false;
+            }
+
+            if (TerminalClasses.Contains(TextOf(focused, ClassNamePropertyId), StringComparer.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            return focused.GetCurrentPropertyValue(ControlTypePropertyId, out var type) >= 0
+                && type is EditControlTypeId
+                && TextOf(focused, NamePropertyId).Contains(TerminalWord, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is COMException or InvalidCastException or InvalidOperationException)
+        {
+            Log.Write("UiAutomation", ex);
+            return false;
+        }
+    }
+
+    private static string TextOf(IUIAutomationElement element, int propertyId) =>
+        element.GetCurrentPropertyValue(propertyId, out var value) >= 0 && value is string text ? text : "";
 
     /// <summary>Whether the control that has the keyboard focus is a password box. False when Windows does not say.</summary>
     public static bool FocusIsPassword()
