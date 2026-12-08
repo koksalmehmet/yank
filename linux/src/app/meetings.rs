@@ -9,7 +9,7 @@ use crate::agent_cli;
 use crate::audio;
 use crate::calendar;
 use crate::library_ai::{self, MeetingNotes};
-use crate::meeting::{self, Finished, Line, Session, Transcribing};
+use crate::meeting::{self, Finished, Line, MILLIS_PER_SECOND, Session, Transcribing};
 use crate::sync::crypto::random_bytes;
 use crate::speech;
 use crate::sync::saved::{
@@ -33,7 +33,6 @@ const NOT_TRANSCRIBED: &str = "Not transcribed";
 const MAX_SUMMARY_CHARS: usize = 16 * 1024;
 const MAX_DECISIONS: usize = 200;
 const MAX_TODOS: usize = 200;
-const MILLIS_PER_SECOND: i64 = 1000;
 const MEETING_DAY_FORMAT: &str = "%A %Y-%m-%d";
 const DUE_YEAR_DIGITS: usize = 4;
 const DUE_PART_DIGITS: usize = 2;

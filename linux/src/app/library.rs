@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::atspi;
+use crate::meeting::MILLIS_PER_SECOND;
 use crate::readable;
 use crate::storage::StoredSaved;
 use crate::sync::saved::{
@@ -33,7 +34,6 @@ const OPENABLE_EXTENSIONS: [&str; 25] = [
 const ANY_EXECUTE_PERMISSION: u32 = 0o111;
 const ALREADY_SAVED: &str = "Already in Saved";
 const NOTHING_SELECTED: &str = "Select some text first";
-const MILLIS_PER_SECOND: i64 = 1000;
 
 /// What a page gave: its title, and its text when it has some a person can read.
 struct FetchedPage {

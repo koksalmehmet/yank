@@ -5,13 +5,13 @@
 //! rows at the top of the panel.
 
 use crate::app::AppContext;
+use crate::digest::MINUTES_PER_HOUR;
 use crate::sync::fields::DIGEST;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use std::rc::Rc;
 
-const MINUTES_PER_HOUR: i64 = 60;
 const LAST_HOUR: f64 = 23.0;
 const LAST_MINUTE: f64 = 59.0;
 const SAVE_FAILED: &str = "Could not save the setting";

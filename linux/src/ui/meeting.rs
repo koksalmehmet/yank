@@ -6,7 +6,7 @@
 
 use super::library::{DETAIL_SPACING, DetailActions, DetailView, TEXT_MARGIN, VIEW_HEIGHT, header, title_entry, wire_rename};
 use crate::app::AppContext;
-use crate::meeting::{self, Line};
+use crate::meeting::{self, DAY_AND_MONTH, Line, MILLIS_PER_SECOND, WEEKDAY, format_local};
 use crate::sync::saved::{SavedRecord, Todo};
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -22,11 +22,8 @@ const NOTES_DONE: &str = "Notes written";
 const NOTES_NOTE: &str = "Written on this computer";
 const SHOW_TRANSCRIPT: &str = "Show transcript";
 const SHOW_NOTES: &str = "Show notes";
-const MILLIS_PER_SECOND: i64 = 1000;
 const SECONDS_PER_MINUTE: i64 = 60;
 const SPEAKER_WIDTH_CHARS: i32 = 7;
-const WEEKDAY: &str = "%a";
-const DAY_AND_MONTH: &str = "%-d %b";
 /// A due day this many days after the meeting or sooner shows as a weekday.
 const MAX_WEEKDAY_DAYS_AFTER: i64 = 6;
 const OWNER_AND_DUE_SEPARATOR: &str = " · ";
@@ -200,10 +197,7 @@ fn todo_detail(todo: &Todo, record: &SavedRecord) -> Option<String> {
     let due = todo.due.and_then(|due| {
         let days = meeting::days_after_meeting(record.meeting_began_ms(), due)?;
         let format = if (0..=MAX_WEEKDAY_DAYS_AFTER).contains(&days) { WEEKDAY } else { DAY_AND_MONTH };
-        glib::DateTime::from_unix_local(due / MILLIS_PER_SECOND)
-            .ok()
-            .and_then(|day| day.format(format).ok())
-            .map(|day| day.to_string())
+        Some(format_local(due, format)).filter(|day| !day.is_empty())
     });
     let parts: Vec<String> = owner.into_iter().chain(due).collect();
     (!parts.is_empty()).then(|| parts.join(OWNER_AND_DUE_SEPARATOR))

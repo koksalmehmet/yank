@@ -8,8 +8,8 @@ use super::*;
 use crate::ui::program_picker::choose_program;
 
 const NO_PROGRAMS: &str = "No running programs found";
-const MINUTES_PER_HOUR: u64 = 60;
-const ONE_HOUR: Duration = Duration::from_secs(MINUTES_PER_HOUR * SECONDS_PER_MINUTE);
+const SECONDS_PER_HOUR: u64 = 60 * SECONDS_PER_MINUTE;
+const ONE_HOUR: Duration = Duration::from_secs(SECONDS_PER_HOUR);
 
 /// A hold that is running: the computer is awake until `task` ends or is stopped.
 pub(super) struct AwakeHold {

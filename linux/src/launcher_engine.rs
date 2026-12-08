@@ -4,10 +4,10 @@
 use crate::commands::{COMMAND_CATALOGUE, CommandId};
 use crate::config::{AppSortOrder, Settings};
 use crate::digest::Digest;
+use crate::meeting::{DAY_AND_MONTH, MILLIS_PER_SECOND, WEEKDAY, format_local};
 use crate::storage::{ClipItem, ClipKind, ItemUsage, SnippetItem, format_compact_age};
 use crate::sync::saved::{KIND_FILE, KIND_MEETING, KIND_NOTE, KIND_PAGE, SavedRecord};
 use gtk4::gio;
-use gtk4::glib;
 use gtk4::prelude::*;
 use std::collections::HashMap;
 use std::fs;
@@ -21,11 +21,8 @@ const KEYWORD_PREFIX: char = ';';
 const QUERY_BLANK: &str = "{query}";
 const KEYWORD_MATCH_SCORE: i32 = 1500;
 const CALCULATOR_SCORE: i32 = 1200;
-const MILLIS_PER_SECOND: i64 = 1000;
 const MILLIS_PER_MINUTE: i64 = 60 * MILLIS_PER_SECOND;
-const DAY_AND_MONTH: &str = "%-d %b";
 const CLOCK_TIME: &str = "%H:%M";
-const WEEKDAY: &str = "%a";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResultGroup {
@@ -275,14 +272,6 @@ fn clock_time(at_ms: i64) -> String {
 /// A moment's day of the week, as "Thu".
 fn weekday(at_ms: i64) -> String {
     format_local(at_ms, WEEKDAY)
-}
-
-fn format_local(at_ms: i64, format: &str) -> String {
-    glib::DateTime::from_unix_local(at_ms / MILLIS_PER_SECOND)
-        .ok()
-        .and_then(|time| time.format(format).ok())
-        .map(|text| text.to_string())
-        .unwrap_or_default()
 }
 
 /// Whether Saved shows the record: a note, a page, or a file the person saved.

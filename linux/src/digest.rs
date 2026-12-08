@@ -8,6 +8,7 @@
 use crate::sync::notices::{Notice, TYPE_KEEP_AWAKE};
 use crate::sync::saved::{KIND_MEETING, KIND_NOTE, KIND_PAGE, SavedRecord};
 
+pub const MINUTES_PER_HOUR: i64 = 60;
 const MILLIS_PER_DAY: i64 = 24 * 60 * 60 * 1000;
 /// Things touched more recently than this are still in mind, so they are not brought back.
 const RESURFACE_AFTER_DAYS: i64 = 3;

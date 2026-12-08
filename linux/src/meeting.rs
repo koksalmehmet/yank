@@ -24,7 +24,7 @@ pub const MAX_SPEAKERS: usize = 16;
 const MEETINGS_DIRECTORY: &str = "meetings";
 const YOU_FILE: &str = "you.wav";
 const THEM_FILE: &str = "them.wav";
-const MILLIS_PER_SECOND: i64 = 1000;
+pub const MILLIS_PER_SECOND: i64 = 1000;
 const SAMPLES_PER_MILLI: i64 = SAMPLE_RATE as i64 / MILLIS_PER_SECOND;
 const SAMPLES_PER_SECOND: usize = SAMPLE_RATE as usize;
 /// A pause is looked for once this much audio waits, and a cut is forced at the longer one.
@@ -39,6 +39,19 @@ const WORKER_TICK: Duration = Duration::from_secs(1);
 const MIN_FINAL_SECONDS_TENTH: usize = 5;
 /// A longer meeting is not told apart by speaker: the audio is too much to hold in memory at once.
 const MAX_DIARIZE_MINUTES: usize = 90;
+
+/// A day of the week as "Thu", and a day as "4 Dec", in the formats of `format_local`.
+pub const WEEKDAY: &str = "%a";
+pub const DAY_AND_MONTH: &str = "%-d %b";
+
+/// A moment, in milliseconds since 1970, written in local time in a `glib::DateTime` format. Empty when it cannot be.
+pub fn format_local(at_ms: i64, format: &str) -> String {
+    glib::DateTime::from_unix_local(at_ms / MILLIS_PER_SECOND)
+        .ok()
+        .and_then(|time| time.format(format).ok())
+        .map(|text| text.to_string())
+        .unwrap_or_default()
+}
 
 /// The hour a due day is stored at, so that no time zone moves it to another day.
 const DUE_HOUR: i32 = 12;
