@@ -267,6 +267,7 @@ internal sealed class PanelReader
         _meta.Text = meeting ? "" : content.Meta;
         _meta.Visibility = _meta.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         _hint.Text = meeting ? MeetingHint : ResumeHint;
+        _hint.Visibility = meeting || (content.StartIndex > 0 && content.StartIndex < _sentenceCounts.Sum()) ? Visibility.Visible : Visibility.Collapsed;
         _summarise.Visibility = content.CanSummarise ? Visibility.Visible : Visibility.Collapsed;
         _readAloud.Visibility = content.CanReadAloud ? Visibility.Visible : Visibility.Collapsed;
         _transcript.Visibility = content.Notes is { Transcript.Count: > 0 } ? Visibility.Visible : Visibility.Collapsed;
