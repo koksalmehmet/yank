@@ -20,6 +20,7 @@ struct LauncherView: View {
     let onTranslated: @MainActor @Sendable () -> Void
     let onReplaceTone: () -> Void
     let onCopyTone: () -> Void
+    let onCopyAgentAnswer: (String) -> Void
     let onRunDoPlan: () -> Void
     let onCloseDoPlan: () -> Void
     let onMakeTool: () -> Void
@@ -58,6 +59,9 @@ struct LauncherView: View {
                 toneCard(tone)
             } else if let open = model.draft {
                 draftEditor(open)
+            } else if let answer = model.agentAnswer {
+                LauncherAgentCardView(answer: answer, maxHeight: model.maxContentHeight,
+                                      onCopy: onCopyAgentAnswer, onAskAgain: model.askAgain)
             } else {
                 searchField
                 VStack(spacing: 0) {
@@ -152,6 +156,9 @@ struct LauncherView: View {
         }
         .onChange(of: model.toneCard != nil) { _, hasTone in
             if hasTone { focusedSearchRequest = nil } else { focusSearch() }
+        }
+        .onChange(of: model.agentAnswer != nil) { _, hasAnswer in
+            if hasAnswer { focusedSearchRequest = nil } else { focusSearch() }
         }
         .onChange(of: model.draft != nil) { _, hasDraft in
             if !hasDraft { focusSearch() }
@@ -489,8 +496,8 @@ private struct HistorySourceFade: ViewModifier {
 }
 
     private var showsFooter: Bool {
-        model.footerMeter != nil || model.toneCard != nil || model.draft != nil
-            || !model.markedClipIDs.isEmpty
+        model.agentAnswer == nil
+            && (model.footerMeter != nil || model.toneCard != nil || model.draft != nil || !model.markedClipIDs.isEmpty)
     }
 
     private var footer: some View {

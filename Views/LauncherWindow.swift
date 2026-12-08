@@ -246,6 +246,7 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
             onTranslated: { [weak self] in self?.showFeedback(.init(message: "Translated")) },
             onReplaceTone: { [weak self] in self?.replaceToneSelection() },
             onCopyTone: { [weak self] in self?.copyToneSelection() },
+            onCopyAgentAnswer: { [weak self] text in self?.copyAgentAnswer(text) },
             onRunDoPlan: { [weak self] in self?.runDoPlan() },
             onCloseDoPlan: { [weak self] in self?.dismiss() },
             onMakeTool: { [weak self] in self?.makeToolFromPlan() },
@@ -671,6 +672,13 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
                 return true
             }
             return false
+        }
+        if model.agentAnswer != nil {
+            if modifiers.isEmpty, key == kVK_Escape {
+                _ = model.dismissAIResult()
+                return true
+            }
+            return isReturn
         }
         if pressTask != nil {
             if isReturn, modifiers.isEmpty { return true }
@@ -1312,6 +1320,13 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
         } else {
             showFeedback(.init(message: "Could not copy"))
         }
+    }
+
+    private func copyAgentAnswer(_ text: String) {
+        let undo = LauncherCopyUndo(pasteboard: .general)
+        let copied = PasteController.copyTextToClipboard(text) != nil
+        dismiss()
+        showFeedback(copied ? .init(message: "Copied", undo: undo?.afterCopy()) : .init(message: "Could not copy"))
     }
 
     private func grabScreenText(for item: LauncherItem) {

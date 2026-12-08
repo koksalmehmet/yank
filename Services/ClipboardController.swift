@@ -47,7 +47,6 @@ final class ClipboardController {
     private var typedTextReceiver: TypedTextReceiver?
     private var meetingPanel: MeetingPanelPresenter?
     private var commandKeys: CommandKeys?
-    private let agentCards = AgentCardPresenter()
     private var cloudSync: CloudKitSyncService?
     private(set) weak var launcherModel: LauncherModel?
     private var serverSync: ServerSyncController? { dependencies.appStatus.serverSync }
@@ -229,7 +228,6 @@ final class ClipboardController {
             showHistoryClip: { [weak self] id in self?.openPanel(focusing: id) }
         )
         launcherModel = launcher
-        launcher.presentAgentCard = { [agentCards] card in agentCards.show(card) }
         launcher.noticeStore = noticeStore
         if let savedLibrary {
             let panel = SavedPanelPresenter(library: savedLibrary, settings: dependencies.settings.launcherAI,
@@ -339,7 +337,6 @@ final class ClipboardController {
         commandKeys?.unregister()
         commandKeys = nil
         featureCommands?.keepAwakeForAgents.stop()
-        agentCards.close()
         savedPanel?.close()
         savedPanel = nil
         featureCommands = nil

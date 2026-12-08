@@ -518,6 +518,9 @@ final class LauncherModel {
     @ObservationIgnored private var aiExcludedClips: LauncherClipExclusions?
     @ObservationIgnored private var oneTimeCodeSourceNames: Set<String>?
     private var aiResult: (title: String, source: LauncherCommand.ID, value: LauncherAIResult)?
+    /// The agent's answer as a card, shown in place of the results with the question above it.
+    private(set) var agentAnswer: AgentAnswer?
+    @ObservationIgnored private var askAgainAction: (@MainActor () -> Void)?
     private(set) var doPlan: YankPlanPresentation?
     private(set) var doPlanUndoing = false
     @ObservationIgnored private var doPlanningTask: Task<Void, Never>?
@@ -587,8 +590,6 @@ final class LauncherModel {
     }
     /// Opens a Saved item in the reader, or in its own app for a file.
     var openSavedItem: (@MainActor (SavedRecord) -> Void)?
-    /// Shows an agent's answer as a card.
-    var presentAgentCard: (@MainActor (AgentCard) -> Void)?
     var hideForColourSample: (@MainActor () -> Void)?
     var onToolRunInvalidated: (@MainActor () -> Void)?
     private let settings: SettingsManager
@@ -924,7 +925,7 @@ final class LauncherModel {
             refresh(resetSelection: true)
         case .askAI:
             rememberWorkedOn(input.text, origin: .selectionAction, sourceApp: input.appName, sourceBundleID: input.bundleID)
-            startAI(for: item, title: command.title) {
+            startAI(for: item, title: command.title, question: LauncherSelectionText.preview(input.text)) {
                 .init(instructions: "Answer the selected text as a question or request.", text: input.text)
             }
         }
@@ -1144,7 +1145,7 @@ final class LauncherModel {
             guard !question.isEmpty, aiEnabled else { return true }
             let instructions = settings.launcherAI.answersAsCards
                 ? AgentCLIProvider.cardInstructions : "Answer the question directly."
-            startAI(for: item, title: action.title) {
+            startAI(for: item, title: action.title, question: question) {
                 .init(instructions: instructions, text: question)
             }
             return true
@@ -1175,8 +1176,9 @@ final class LauncherModel {
         return true
     }
 
+    /// `question` is what the answer card shows above the answer; it is the action's title when there is none.
     private func startAI(
-        for source: LauncherItem, title: String,
+        for source: LauncherItem, title: String, question: String? = nil,
         request: @escaping @MainActor () async throws -> LauncherAIRequest
     ) {
         cancelAI()
@@ -1188,6 +1190,7 @@ final class LauncherModel {
         let provider = Result { try settings.launcherAI.makeProvider() }
         aiHiddenCount = 0
         aiMeter = nil
+        let started = ContinuousClock.now
         aiTask = Task { [weak self] in
             guard let self else { return }
             defer { if !Task.isCancelled { aiTask = nil } }
@@ -1216,8 +1219,16 @@ final class LauncherModel {
                 }
                 if provider.answersAsCards {
                     let card = AgentCard.parse(text)
-                    if case .text = card.body {} else { presentAgentCard?(card) }
                     updateAI(.ready(card.plainText))
+                    if case .text = card.body {} else if let agent = (provider as? AgentCLIProvider)?.agent {
+                        agentAnswer = AgentAnswer(
+                            card: card, question: question ?? title, agent: agent.title,
+                            seconds: Int((started.duration(to: .now) / .seconds(1)).rounded())
+                        )
+                        askAgainAction = { [weak self] in
+                            self?.startAI(for: source, title: title, question: question, request: request)
+                        }
+                    }
                 } else {
                     updateAI(.ready(text))
                 }
@@ -1238,6 +1249,11 @@ final class LauncherModel {
         refresh(resetSelection: false)
     }
 
+    /// Asks the agent the same thing again, replacing the answer on screen.
+    func askAgain() {
+        askAgainAction?()
+    }
+
     func dismissAIResult() -> Bool {
         guard let source = aiResult?.source else { return false }
         cancelAI()
@@ -1250,6 +1266,8 @@ final class LauncherModel {
         aiTask?.cancel()
         aiTask = nil
         aiResult = nil
+        agentAnswer = nil
+        askAgainAction = nil
         aiHiddenCount = 0
         aiMeter = nil
     }
