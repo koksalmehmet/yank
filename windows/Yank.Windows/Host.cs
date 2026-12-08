@@ -817,7 +817,7 @@ internal sealed partial class Host
                 AllowSleep();
                 break;
             case "keepAwakeForAgents":
-                KeepAwakeForAgents();
+                _ = KeepAwakeForAgentsAsync();
                 break;
             case "keepAwakeUntilCommandEnds":
                 ShowAwakeSettings();

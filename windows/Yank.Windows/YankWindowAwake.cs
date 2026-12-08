@@ -22,6 +22,7 @@ internal sealed partial class YankWindow
     public void ShowAwakeSettings()
     {
         _place = Place.Awake;
+        _awakePrograms = null;
         _connecting = false;
         _arming = false;
         ShowSettings();
@@ -30,9 +31,10 @@ internal sealed partial class YankWindow
     private async Task ListAwakeProgramsAsync()
     {
         _awakeListing = true;
+        IReadOnlyList<RunningProgram> running;
         try
         {
-            _awakePrograms = await Task.Run(() => Programs.Running());
+            running = await Task.Run(() => Programs.Running());
         }
         finally
         {
@@ -41,6 +43,7 @@ internal sealed partial class YankWindow
 
         if (_place == Place.Awake)
         {
+            _awakePrograms = running;
             RefreshSettingsContent(activate: false);
         }
     }
