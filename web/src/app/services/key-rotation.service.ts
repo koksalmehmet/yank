@@ -123,7 +123,8 @@ export class KeyRotationService {
 
   /**
    * Collects a new key another device sent and makes sure the server holds this browser's wrap key. Unless `force` is
-   * set it runs at most every 15 seconds. Resolves true only when this run adopted a newer data key.
+   * set it runs at most every 15 seconds. Resolves true when this run adopted a newer data key, or when the account has
+   * a newer key that has not reached this browser yet.
    */
   maintain(force = false): Promise<boolean> {
     if (this.running) {
@@ -159,9 +160,13 @@ export class KeyRotationService {
       if (!current) {
         return false;
       }
-      await this.registerWrapKey(current);
+      const registered = await this.registerWrapKey(current);
       // A newer key was adopted when the data key changed since this run started, so records sealed under it can be pulled.
-      return !equalBytes(current.session.keys.dataKey, signed.session.keys.dataKey);
+      if (!equalBytes(current.session.keys.dataKey, signed.session.keys.dataKey)) {
+        return true;
+      }
+      // Otherwise a newer key may still be on its way when this browser's own entry is not made under the key it holds.
+      return !(await this.holdsNewestKey(current, registered));
     } catch (err) {
       console.warn('Could not check for a new account key.', err);
       return false;
@@ -305,11 +310,18 @@ export class KeyRotationService {
     signed: Signed,
     registered: { readonly pair: WrapKeys; readonly list: DeviceList }
   ): Promise<void> {
-    const own = registered.list.devices.find((device) => device.current);
-    const thumbprint = await this.grants.deviceKeyThumbprint(signed.headers.serverOrigin);
-    if (!(await entryVouchedBy(signed.session.keys, own, thumbprint, registered.pair.publicKeyBytes))) {
+    if (!(await this.holdsNewestKey(signed, registered))) {
       throw new Error(CATCHING_UP_MESSAGE);
     }
+  }
+
+  private async holdsNewestKey(
+    signed: Signed,
+    registered: { readonly pair: WrapKeys; readonly list: DeviceList }
+  ): Promise<boolean> {
+    const own = registered.list.devices.find((device) => device.current);
+    const thumbprint = await this.grants.deviceKeyThumbprint(signed.headers.serverOrigin);
+    return entryVouchedBy(signed.session.keys, own, thumbprint, registered.pair.publicKeyBytes);
   }
 
   /** Settles an interrupted rotation, collects a newer key and registers this browser's wrap key. */
