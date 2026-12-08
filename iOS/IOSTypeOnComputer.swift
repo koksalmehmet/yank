@@ -40,7 +40,10 @@ extension IOSAppRuntime {
               send(text, to: computer) else { return nil }
         if !isForeground {
             do {
-                _ = try await serverSync.syncForPush()
+                guard try await serverSync.syncForPush() != nil else {
+                    clipStoreLog.error("The sync was not available to send a typed-text notice from the background.")
+                    return nil
+                }
             } catch {
                 clipStoreLog.error("Could not sync a typed-text notice from the background.")
                 return nil
