@@ -17,6 +17,7 @@ struct InboxClipMaker: SyncInboxClipMaking {
     func makeClips(_ item: SyncInboxText) throws(SyncError) -> [SyncInboxClip] {
         let when = item.receivedAt
         let source = sourceLabel(for: item)
+        if let save = item.save { return [try makeSaved(item, as: save)] }
         if item.kind != "email" {
             return [try makeTextClip(id: item.id, text: item.text, source: source, when: when)]
         }
@@ -72,6 +73,29 @@ struct InboxClipMaker: SyncInboxClipMaking {
         }
         return clips
     }
+
+    /// A page or a note the browser extension saved. A page carries its readable text as one `page.txt`
+    /// attachment, kept only when it fits what a Saved page holds.
+    private func makeSaved(_ item: SyncInboxText, as save: String) throws(SyncError) -> SyncInboxClip {
+        let uuid = try UUID(syncBytes: item.id)
+        let record: SavedRecord
+        var textFile: Data?
+        if save == "page" {
+            let address = item.text.lowercased()
+            guard address.hasPrefix("https://") || address.hasPrefix("http://") else { throw .invalidPayload }
+            let attachment = item.attachments.first { $0.name == Self.pageTextName }
+            if let data = attachment?.data, data.count <= SavedRecord.maxPageTextBytes { textFile = data }
+            record = SavedRecord.page(id: uuid, address: item.text, title: item.title ?? "", hasText: textFile != nil,
+                                      now: item.receivedAt)
+        } else {
+            let text = String(item.text.prefix(SavedRecord.maxNoteBytes))
+            record = SavedRecord.note(id: uuid, text: text, now: item.receivedAt)
+        }
+        let json = try encodeItem(SavedCollectionAdapter.object(record))
+        return SyncInboxClip(id: item.id, item: json, textFile: textFile, collection: .saved)
+    }
+
+    private static let pageTextName = "page.txt"
 
     private func sourceLabel(for item: SyncInboxText) -> String {
         if item.kind == "email" {

@@ -34,6 +34,14 @@ enum AccessibilityAttributes {
         attribute(element, name) as? String
     }
 
+    static func urlAttribute(_ element: AXUIElement, _ name: CFString) -> URL? {
+        attribute(element, name) as? URL
+    }
+
+    static func children(of element: AXUIElement) -> [AXUIElement] {
+        attribute(element, kAXChildrenAttribute as CFString) as? [AXUIElement] ?? []
+    }
+
     static func domClasses(of element: AXUIElement) -> [String] {
         attribute(element, "AXDOMClassList" as CFString) as? [String] ?? []
     }

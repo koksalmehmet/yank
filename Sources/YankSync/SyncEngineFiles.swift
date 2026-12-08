@@ -4,6 +4,10 @@
 import Foundation
 
 extension SyncEngine {
+    private static let downloadRangeBytes: UInt64 = 8 * 1024 * 1024
+    private static let partialFolderName = "partial"
+    private static let partialLifetime: TimeInterval = 7 * 24 * 60 * 60
+
     private struct LocalFile {
         let url: URL
         let content: SyncFileContent
@@ -29,18 +33,7 @@ extension SyncEngine {
         let sealed = folder.appendingPathComponent("sealed")
         let plain = folder.appendingPathComponent("plain")
         try checkCancellation()
-        do { try await client.getFile(keys, id: descriptor.id, to: sealed) }
-        catch {
-            try checkCancellation()
-            switch error {
-            case .unauthorized, .forbidden, .invalidGrant, .invalidDPoP, .dpopNonce,
-                 .oidcRequired, .accountUnknown,
-                 .rateLimited, .cancelled, .notFound, .tooLarge:
-                throw .http(error)
-            default:
-                throw .fileDownload(error)
-            }
-        }
+        try await downloadSealed(descriptor, totalBytes: size, to: sealed, folder: folder)
         try checkCancellation()
         do {
             try SyncDisk.emptyFile(plain)
@@ -59,6 +52,79 @@ extension SyncEngine {
         try checkCancellation()
         do { try await adapter.receiveFile(at: plain, recordID: id.id, name: name, content: content) }
         catch { throw .adapter(error) }
+    }
+
+    /// Downloads the sealed file. A big file comes in ranges and is kept as it grows, so a download that stops
+    /// carries on from the bytes already here the next time.
+    private func downloadSealed(_ descriptor: SyncFileDescriptor, totalBytes: UInt64, to sealed: URL,
+                                folder: URL) async throws(SyncEngineError) {
+        guard totalBytes > Self.downloadRangeBytes else {
+            try await fetchSealed(descriptor.id, to: sealed)
+            return
+        }
+        let partial = try partialDownload(for: descriptor.id)
+        var have = (try? FileManager.default.attributesOfItem(atPath: partial.path)[.size] as? UInt64) ?? 0
+        if have > totalBytes {
+            try? FileManager.default.removeItem(at: partial)
+            have = 0
+        }
+        if have == 0 {
+            do { try SyncDisk.emptyFile(partial) } catch { throw .file(.inputOutput) }
+        }
+        let piece = folder.appendingPathComponent("range")
+        while have < totalBytes {
+            try checkCancellation()
+            let last = min(have + Self.downloadRangeBytes, totalBytes) - 1
+            try await fetchSealed(descriptor.id, to: piece, range: .bytes(have...last))
+            do {
+                let bytes = try Data(contentsOf: piece, options: .mappedIfSafe)
+                guard UInt64(bytes.count) == last - have + 1 else { throw SyncHTTPError.invalidResponse }
+                let handle = try FileHandle(forWritingTo: partial)
+                defer { try? handle.close() }
+                try handle.seekToEnd()
+                try handle.write(contentsOf: bytes)
+                try FileManager.default.removeItem(at: piece)
+                have = last + 1
+            } catch let error as SyncHTTPError {
+                throw .fileDownload(error)
+            } catch { throw .file(.inputOutput) }
+        }
+        do { try FileManager.default.moveItem(at: partial, to: sealed) }
+        catch { throw .file(.inputOutput) }
+    }
+
+    private func fetchSealed(_ id: Data, to file: URL, range: SyncFileRange? = nil) async throws(SyncEngineError) {
+        do { try await client.getFile(keys, id: id, to: file, range: range) }
+        catch {
+            try checkCancellation()
+            switch error {
+            case .unauthorized, .forbidden, .invalidGrant, .invalidDPoP, .dpopNonce,
+                 .oidcRequired, .accountUnknown,
+                 .rateLimited, .cancelled, .notFound, .tooLarge:
+                throw .http(error)
+            default:
+                throw .fileDownload(error)
+            }
+        }
+    }
+
+    private func partialDownload(for id: Data) throws(SyncEngineError) -> URL {
+        let folder = state.stagingDirectory.appendingPathComponent(Self.partialFolderName, isDirectory: true)
+        try createStagingFolder(folder)
+        return folder.appendingPathComponent(Wire.hex(id))
+    }
+
+    /// Forgets half-finished downloads that nothing has carried on for a week.
+    func prunePartialDownloads(now: Date = Date()) {
+        let folder = state.stagingDirectory.appendingPathComponent(Self.partialFolderName, isDirectory: true)
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        for file in files {
+            let changed = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            if let changed, now.timeIntervalSince(changed) > Self.partialLifetime {
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
     }
 
     func pushItem(_ original: SyncLocalItem, id: SyncRecordID, adapter: any SyncCollectionAdapter,
@@ -416,6 +482,7 @@ extension SyncEngine {
                 }
             }
         } catch { throw .state(.inputOutput) }
+        prunePartialDownloads()
     }
 
     private func makeStagingFolder() throws(SyncEngineError) -> URL {

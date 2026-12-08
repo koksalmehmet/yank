@@ -48,3 +48,47 @@ struct SyncTurnOffEmailSheet: View {
         }
     }
 }
+
+struct SyncBrowserSaveKeySheet: View {
+    let key: String
+    let close: () -> Void
+
+    var body: some View {
+        SyncSheet(title: "Save from the browser") {
+            Text("Shown once. Paste it into the extension’s options.")
+                .foregroundStyle(.secondary)
+            SyncCopyRow(label: "Send key for the browser extension", value: key)
+            HStack {
+                Spacer()
+                Button("Done", action: close)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+    }
+}
+
+struct SyncTurnOffBrowserSaveSheet: View {
+    static let title = "Turn off saving from the browser?"
+
+    let busy: Bool
+    let cancel: () -> Void
+    let confirm: () -> Void
+
+    var body: some View {
+        SyncSheet(title: Self.title) {
+            Text("The send key in the extension stops working straight away.")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button("Cancel", action: cancel)
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(busy)
+                Button(busy ? "Turning off…" : "Turn off", action: confirm)
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(busy)
+            }
+        }
+    }
+}

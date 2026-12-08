@@ -37,7 +37,8 @@ final class CommandKeys {
         layout(.maximize, kVK_Return),
         layout(.center, kVK_ANSI_C),
         layout(.nextDisplay, kVK_ANSI_N),
-        Assignment(name: YankCommandID.restoreWindow.rawValue, keyCode: kVK_Delete, modifiers: controlOption)
+        Assignment(name: YankCommandID.restoreWindow.rawValue, keyCode: kVK_Delete, modifiers: controlOption),
+        Assignment(name: YankCommandID.save.rawValue, keyCode: kVK_ANSI_S, modifiers: controlOption)
     ]
 
     private static func layout(_ placement: LauncherWindowPlacement, _ keyCode: Int) -> Assignment {

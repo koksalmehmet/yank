@@ -250,6 +250,7 @@ struct LauncherItem: Identifiable {
     var kind: String {
         if case .setting = content { return "Yank setting" }
         if id.provider == "ai" { return "AI" }
+        if id.provider == SavedLauncherItems.provider { return "Saved" }
         if case let .integration(integration, _) = content { return integration.kind }
         if isDeveloperResult { return "Developer" }
         if let prefix = LauncherPrefix(rawValue: id.provider) { return prefix.kindLabel }
@@ -331,19 +332,26 @@ struct LauncherStartResults {
     private static let savedLimit = 5
 
     let recent: [LauncherItem]
+    let backToday: [LauncherItem]
     let saved: [LauncherItem]
 
     var sections: [(title: String, rows: [LauncherItem])] {
-        [("Recent", recent), ("Saved", saved)]
+        [("Recent", recent), ("Back today", backToday), ("Saved", saved)]
     }
 
-    init(items: [LauncherItem]) {
+    init(items: [LauncherItem], backToday ids: Set<UUID> = []) {
+        backToday = items.filter { item in
+            SavedLauncherItems.recordID(of: item.id).map(ids.contains) ?? false
+        }
         let library = items.filter { item in
+            if SavedLauncherItems.recordID(of: item.id) != nil { return true }
             switch item.content {
-            case .saved: true
-            case let .clip(clip): clip.isPinned
-            default: false
+            case .saved: return true
+            case let .clip(clip): return clip.isPinned
+            default: return false
             }
+        }.filter { item in
+            SavedLauncherItems.recordID(of: item.id).map { !ids.contains($0) } ?? true
         }.sorted { $0.command.title.localizedStandardCompare($1.command.title) == .orderedAscending }
         saved = Array(library.prefix(Self.savedLimit))
         recent = Array(items.filter { item in
@@ -496,6 +504,7 @@ final class LauncherModel {
     @ObservationIgnored private var historyTask: Task<Void, Never>?
     @ObservationIgnored private var historySettingObserver: NSObjectProtocol?
     @ObservationIgnored private var sharedLibrariesObserver: NSObjectProtocol?
+    @ObservationIgnored private var savedObserver: NSObjectProtocol?
     @ObservationIgnored private var syncFinishedObserver: NSObjectProtocol?
     @ObservationIgnored private var lastMigratedSync: Date?
     @ObservationIgnored private var aiSelection: LauncherSourceSelection?
@@ -559,6 +568,14 @@ final class LauncherModel {
         }
     }
     var presentLauncher: (@MainActor () -> Void)?
+    /// The saved pages brought back in this opening of the panel.
+    private var backTodayIDs: Set<UUID> = []
+    /// The Saved items the launcher can find. Setting it lists them.
+    var savedLibrary: SavedLibrary? {
+        didSet { refreshSavedItems() }
+    }
+    /// Opens a Saved item in the reader, or in its own app for a file.
+    var openSavedItem: (@MainActor (SavedRecord) -> Void)?
     /// Shows an agent's answer as a card.
     var presentAgentCard: (@MainActor (AgentCard) -> Void)?
     var hideForColourSample: (@MainActor () -> Void)?
@@ -825,22 +842,10 @@ final class LauncherModel {
     }
 
     private func selectedText(in app: NSRunningApplication?, captureRange: Bool = false) -> LauncherSourceSelection? {
-        guard let app, !app.isTerminated, let bundleID = app.bundleIdentifier,
-              app.processIdentifier != NSRunningApplication.current.processIdentifier,
-              !settings.excludedBundleIDs.contains(bundleID), AXIsProcessTrusted(),
-              let target = CaretLauncherTarget.application(pid: app.processIdentifier),
-              let field = AccessibilityAttributes.elementAttribute(target, kAXFocusedUIElementAttribute as CFString),
-              CaretLauncherTarget.setMessagingTimeout(for: field)
-        else { return nil }
-        var subrole: CFTypeRef?
-        let status = AXUIElementCopyAttributeValue(field, kAXSubroleAttribute as CFString, &subrole)
-        guard status == .attributeUnsupported || status == .noValue ||
-                (status == .success && (subrole as? String) != kAXSecureTextFieldSubrole),
-              let text = AccessibilityAttributes.stringAttribute(field, kAXSelectedTextAttribute as CFString),
-              !text.allSatisfy(\.isWhitespace) else { return nil }
-        let range = captureRange ? LauncherSourceSelection.selectedRange(in: field) : nil
+        guard let app, let read = SelectionReader.read(in: app, excluding: settings.excludedBundleIDs) else { return nil }
+        let range = captureRange ? LauncherSourceSelection.selectedRange(in: read.field) : nil
         return LauncherSourceSelection(
-            bundleID: bundleID, appName: app.localizedName, text: text, field: field, range: range
+            bundleID: read.bundleID, appName: app.localizedName, text: read.text, field: read.field, range: range
         )
     }
 
@@ -1314,6 +1319,13 @@ final class LauncherModel {
                 }
             }
         }
+        if savedObserver == nil {
+            savedObserver = NotificationCenter.default.addObserver(
+                forName: .yankSavedChanged, object: nil, queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in self?.refreshSavedItems() }
+            }
+        }
         toolLibrary.start { [weak self] in self?.refreshToolCommands() }
         replaceCommands(of: YankCommandCatalog.yankProvider, with: yankCommands, refreshResults: false)
         refreshBuiltInCommands()
@@ -1413,6 +1425,10 @@ final class LauncherModel {
         if let sharedLibrariesObserver {
             NotificationCenter.default.removeObserver(sharedLibrariesObserver)
             self.sharedLibrariesObserver = nil
+        }
+        if let savedObserver {
+            NotificationCenter.default.removeObserver(savedObserver)
+            self.savedObserver = nil
         }
         runningAppObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
         runningAppObservers.removeAll()
@@ -1550,6 +1566,8 @@ final class LauncherModel {
         startIntegrations()
         #endif
         followsTopHit = true
+        refreshSavedItems(refreshResults: false)
+        backTodayIDs = Set(SavedResurfacing().takeDue(from: savedLibrary?.store.records ?? []).map(\.id))
         if query.isEmpty {
             refresh(resetSelection: true)
         } else {
@@ -2298,6 +2316,9 @@ final class LauncherModel {
                let command = YankCommandID(rawValue: item.id.name) {
                 runYankCommand(command)
                 complete(true)
+            } else if let saved = SavedLauncherItems.recordID(of: item.id) {
+                if let record = savedLibrary?.store.record(id: saved) { openSavedItem?(record) }
+                complete(true)
             } else if item.id.provider == LauncherSystemCommand.provider {
                 Task { onFeedback(await runSystemCommand(item.id, action: action)) }
             } else if item.id.provider == LauncherWindowSwitcher.provider, action == .open {
@@ -2550,6 +2571,12 @@ final class LauncherModel {
         recordUse(of: item.id, action: action)
     }
 
+    private func refreshSavedItems(refreshResults: Bool = true) {
+        let records = savedLibrary?.store.records ?? []
+        let items = SavedLauncherItems.items(records, filesStayHere: settings.syncRoute != .yourServer)
+        replaceCommands(of: SavedLauncherItems.provider, with: items, refreshResults: refreshResults && isOpen)
+    }
+
     private func refreshWindowProviders() {
         let enabled = isToolEnabled(.windows)
         replaceCommands(of: LauncherWindows.provider, with: enabled ? LauncherWindows.items : [], refreshResults: false)
@@ -2575,7 +2602,7 @@ final class LauncherModel {
         let ranked = rankedItems()
         headings = [:]
         if showsStart {
-            let start = LauncherStartResults(items: ranked)
+            let start = LauncherStartResults(items: ranked, backToday: backTodayIDs)
             results = start.sections.flatMap { section in
                 if let first = section.rows.first { headings[first.id] = section.title }
                 return section.rows

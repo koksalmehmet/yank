@@ -175,12 +175,13 @@ public final class SavedCollectionAdapter: SyncCollectionAdapter {
         let deletion = try versions(record)[SavedField.deleted.rawValue]
         let isNewDeletion = record.isDeleted && entry?.settled[SavedField.deleted.rawValue] != deletion
         let extras = isNewDeletion ? [:] : entry?.extras ?? [:]
-        let json = try encodeItem(object(record).addingUnknown(extras))
+        let json = try encodeItem(Self.object(record).addingUnknown(extras))
         return try SyncLocalItem(id: id, json: json, fileNames: Set(record.fileNames.map(\.rawValue)),
                                  newestChange: record.newestChange)
     }
 
-    private func object(_ record: SavedRecord) throws(SyncError) -> ItemObject {
+    /// The record as the `saved` item the envelope carries.
+    nonisolated static func object(_ record: SavedRecord) throws(SyncError) -> ItemObject {
         var saved = record.attributes
         saved["kind"] = .string(record.kindName)
         saved["createdAt"] = .integer(try ItemTime(record.createdAt).milliseconds)
