@@ -13,6 +13,7 @@ internal sealed partial class Host
     private const string KeyPendingChain = "sync.pendingChain";
     private const string KeyPendingRecoveryPrefix = "sync.pendingRecovery.";
     private const string WindowsPlatform = "windows";
+    private const string SyncCatchingUp = "Sync is catching up. Try again in a moment.";
     private const int DigitGroupSize = 3;
 
     /// <summary>
@@ -35,9 +36,6 @@ internal sealed partial class Host
 
     /// <summary>The names of the devices that answered this PC's pairing code and wait to be picked.</summary>
     public IReadOnlyList<string> OfferGuests => _hellos.Select(static hello => hello.Name).ToList();
-
-    /// <summary>True while the server holds no recovery data, so removing a device makes the account's recovery key first.</summary>
-    public bool RemovalMakesRecoveryKey => _serverDevices is { Recovery: false };
 
     /// <summary>True when the account has a recovery key of its own, so a new one ends the old one.</summary>
     public bool HasOwnRecoveryKey => _serverDevices is { RecoveryData: not null };
@@ -223,7 +221,7 @@ internal sealed partial class Host
         return ReferenceEquals(chain.Keys, client.Keys) ? null : chain.Keys;
     }
 
-    /// <summary>Removes one device. The account moves to a new key, so the removed device cannot sign in again.</summary>
+    /// <summary>Removes one device. The account moves to a new key and a new recovery key, so the removed device cannot sign in again, with a key or with the old recovery key. The new recovery key is shown once, as "Make a new one…" shows it.</summary>
     public void RemoveDevice(string id, string name)
     {
         if (_client is not { } client || _engine is not { } engine || _keys is not { } keys || SyncBusy || !RequireUnlocked(SyncLockedMessage))
@@ -239,7 +237,7 @@ internal sealed partial class Host
             var chain = NewKeyChain(client, engine);
             try
             {
-                var result = await chain.RemoveDeviceAsync(id, recovery => KeepPendingRecovery(keys.AccountId, recovery), () => DiscardPendingRecovery(keys.AccountId), CancellationToken.None).ConfigureAwait(false);
+                var result = await chain.RemoveDeviceAsync(id, PendingRecovery(keys.AccountId), recovery => KeepPendingRecovery(keys.AccountId, recovery), () => DiscardPendingRecovery(keys.AccountId), CancellationToken.None).ConfigureAwait(false);
                 await RunOnUiAsync(() =>
                 {
                     AdoptKeys(result.Keys);
@@ -287,7 +285,7 @@ internal sealed partial class Host
             var chain = NewKeyChain(client, engine);
             try
             {
-                await chain.NewRecoveryKeyAsync(recovery => KeepPendingRecovery(keys.AccountId, recovery), CancellationToken.None).ConfigureAwait(false);
+                await chain.NewRecoveryKeyAsync(PendingRecovery(keys.AccountId), recovery => KeepPendingRecovery(keys.AccountId, recovery), () => DiscardPendingRecovery(keys.AccountId), CancellationToken.None).ConfigureAwait(false);
                 await RunOnUiAsync(() =>
                 {
                     if (!ReferenceEquals(chain.Keys, client.Keys))
@@ -587,11 +585,55 @@ internal sealed partial class Host
         _ = SendOfferTwoAsync(offer, activeKeys, hello, token);
     }
 
-    private async Task SendOfferTwoAsync(PairingOffer offer, AccountKeys activeKeys, PairingHello hello, CancellationToken token)
+    /// <summary>
+    /// Collects any newer account key and checks that this PC holds the newest one before it approves a device: a stale chain would give
+    /// the new device keys the account no longer accepts. Returns the keys to approve with.
+    /// </summary>
+    private async Task<AccountKeys> CurrentKeysForApprovalAsync(AccountKeys held, CancellationToken token)
+    {
+        if (_client is not { } client || _engine is not { } engine)
+        {
+            return held;
+        }
+
+        await _keyChainGate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            if (!(await client.Info(token).ConfigureAwait(false)).RotatesKeys)
+            {
+                return held;
+            }
+
+            var chain = NewKeyChain(client, engine);
+            AccountKeys current;
+            try
+            {
+                current = await chain.EnsureCurrentAsync(token).ConfigureAwait(false);
+            }
+            catch (KeyChainException ex) when (ex.Failure == KeyChainFailure.EpochMismatch)
+            {
+                throw new InvalidOperationException(SyncCatchingUp, ex);
+            }
+
+            if (!ReferenceEquals(current, client.Keys))
+            {
+                _queue.TryEnqueue(() => AdoptKeys(current));
+            }
+
+            return current;
+        }
+        finally
+        {
+            _keyChainGate.Release();
+        }
+    }
+
+    private async Task SendOfferTwoAsync(PairingOffer offer, AccountKeys heldKeys, PairingHello hello, CancellationToken token)
     {
         SyncClient? client = null;
         try
         {
+            var activeKeys = await CurrentKeysForApprovalAsync(heldKeys, token).ConfigureAwait(false);
             client = OpenAccountClient(offer.ServerAddress, activeKeys);
             var keys = Pairing.KeysFor(offer.Commitment);
             var now = NowSeconds();

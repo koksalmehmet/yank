@@ -22,8 +22,11 @@ internal sealed partial class Host
     private const string AudioExtension = ".wav";
     private const string SpeakerPrefix = "S";
     private const string MeetingToast = "meeting";
+    private const string NotTranscribed = "Not transcribed";
 
     private MeetingSession? _meeting;
+    private MeetingSession? _finishingMeeting;
+    private MeetingLiveWindow? _meetingLive;
     private bool _meetingStarting;
     private string _meetingId = "";
     private string _meetingTitle = "";
@@ -130,7 +133,9 @@ internal sealed partial class Host
 
             _meeting = session;
             _meetingStartedAt = started;
-            _hud.ShowStatus("Recording the meeting · run Meeting again to stop");
+            var live = _meetingLive ??= new MeetingLiveWindow(this, ToggleMeeting);
+            session.Heard += segments => _queue.TryEnqueue(() => live.Add(segments));
+            live.Open(_meetingTitle, started);
             Changed?.Invoke();
         }
         catch (SpeechException ex)
@@ -157,6 +162,8 @@ internal sealed partial class Host
         }
 
         _meeting = null;
+        _finishingMeeting = session;
+        _meetingLive?.Close();
         _hud.ShowStatus("Writing up the meeting…");
         var id = _meetingId;
         var title = _meetingTitle;
@@ -172,9 +179,7 @@ internal sealed partial class Host
                 return;
             }
 
-            var speakers = result.Segments.Where(static segment => segment.Speaker is not null).Select(static segment => SpeakerPrefix + segment.Speaker!.Value.ToString(CultureInfo.InvariantCulture))
-                .Distinct(StringComparer.Ordinal).Select(static label => new SavedSpeaker(label, "Speaker " + label[SpeakerPrefix.Length..])).ToArray();
-            var record = SavedItems.SaveMeeting(id, title, startedAt, endedAt, speakers, TranscriptJson(result.Segments));
+            var record = SavedItems.SaveMeeting(id, title, startedAt, endedAt, SpeakersOf(result.Segments), TranscriptJson(result.Segments));
             ArmUndo("Saved the meeting", UndoScope.Snippet, () =>
             {
                 SavedItems.Delete(record.Id);
@@ -189,8 +194,48 @@ internal sealed partial class Host
         }
         finally
         {
+            _finishingMeeting = null;
             session.Dispose();
             Changed?.Invoke();
+        }
+    }
+
+    /// <summary>The speakers a transcript names, each by its number and its name: "You", "Them", or "Speaker 1" and so on.</summary>
+    private static SavedSpeaker[] SpeakersOf(IReadOnlyList<SpokenSegment> segments) =>
+        segments.Where(static segment => segment.Speaker is not null).Select(static segment => segment.Speaker!.Value).Distinct().Order()
+            .Select(static number => new SavedSpeaker(SpeakerPrefix + number.ToString(CultureInfo.InvariantCulture), MeetingSession.SpeakerName(number))).ToArray();
+
+    /// <summary>
+    /// Keeps the meeting that is running, or is being written up, when the app quits, with what was written down so far, or marked "Not transcribed" when nothing
+    /// was. The audio file is finished, so the recording is never lost.
+    /// </summary>
+    private void KeepMeetingForQuit()
+    {
+        if ((_meeting ?? _finishingMeeting) is not { } session)
+        {
+            return;
+        }
+
+        _meeting = null;
+        _finishingMeeting = null;
+        _meetingLive?.Close();
+        try
+        {
+            var result = session.StopForQuit();
+            var transcript = result.Segments.Count == 0 ? "" : TranscriptJson(result.Segments);
+            var record = SavedItems.SaveMeeting(_meetingId, _meetingTitle, _meetingStartedAt, NowMillis(), SpeakersOf(result.Segments), transcript);
+            if (result.Segments.Count == 0)
+            {
+                SavedItems.SetMeetingNotes(record.Id, NotTranscribed, [], []);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or ObjectDisposedException)
+        {
+            Log.Write("Meeting", ex);
+        }
+        finally
+        {
+            session.Dispose();
         }
     }
 
@@ -305,7 +350,7 @@ internal sealed partial class Host
         return lines;
     }
 
-    private static string ClockOf(TimeSpan time) =>
+    internal static string ClockOf(TimeSpan time) =>
         time.TotalHours >= 1
             ? time.ToString(@"h\:mm\:ss", CultureInfo.InvariantCulture)
             : time.ToString(@"m\:ss", CultureInfo.InvariantCulture);

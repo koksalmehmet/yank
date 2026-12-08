@@ -248,6 +248,7 @@ internal sealed partial class Host
         }
 
         _panel.Show();
+        _ = RefreshAgentSessionsAsync();
     }
 
     public void ShowSettings()
@@ -1471,6 +1472,7 @@ internal sealed partial class Host
                     if (ex is AccountUnknownException)
                     {
                         _serverEndedAccount = true;
+                        WipeKeyChain();
                     }
 
                     if (!Quitting)
@@ -1481,6 +1483,15 @@ internal sealed partial class Host
                 });
             }
         });
+    }
+
+    /// <summary>The account no longer lists this PC, so the keys it held are of no use: they are deleted now, not when the person disconnects.</summary>
+    private void WipeKeyChain()
+    {
+        Database.DeleteSetting(KeyProtected);
+        Database.DeleteSetting(KeyPendingChain);
+        Database.DeleteSetting(KeyWrapSecret);
+        ClearPendingRecovery();
     }
 
     public void RecoverySaved()
@@ -3317,17 +3328,20 @@ internal sealed partial class Host
             usage[row.Key] = row;
         }
 
+        var items = SavedSnapshot();
         return new Library
         {
             Clips = Lock.IsLocked ? [] : Database.ListLiveClips(),
             Snippets = Lock.IsLocked ? [] : Database.ListSnippets(),
-            Items = SavedSnapshot(),
+            Items = items,
+            PageMinutes = PageMinutes(items),
             Apps = _apps,
             Files = _files,
             Usage = usage,
             DeviceNames = DeviceNamesById(),
             LocalDevice = SyncCrypto.Hex(Database.DeviceId()),
             AskAgent = AskAgentTitle,
+            AgentSessions = _agentSessions,
             Digest = Lock.IsLocked ? null : DigestForPanel(),
         };
     }
@@ -3364,7 +3378,7 @@ internal sealed partial class Host
         return false;
     }
 
-    private bool IsOurs(nint hwnd) => hwnd == Chrome.Handle(_anchor) || hwnd == Chrome.Handle(_panel.Window) || hwnd == Chrome.Handle(_menu.Window) || hwnd == Chrome.Handle(_yank.Window) || hwnd == Chrome.Handle(_picker.Window) || hwnd == Chrome.Handle(_agentCard.Window) || (_note is not null && hwnd == Chrome.Handle(_note.Window));
+    private bool IsOurs(nint hwnd) => hwnd == Chrome.Handle(_anchor) || hwnd == Chrome.Handle(_panel.Window) || hwnd == Chrome.Handle(_menu.Window) || hwnd == Chrome.Handle(_yank.Window) || hwnd == Chrome.Handle(_picker.Window) || hwnd == Chrome.Handle(_agentCard.Window) || (_meetingLive is not null && hwnd == Chrome.Handle(_meetingLive.Window)) || (_note is not null && hwnd == Chrome.Handle(_note.Window));
 
     private void Suppress() => _suppressUntil = Environment.TickCount64 + Metrics.ClipboardSuppressMilliseconds;
 

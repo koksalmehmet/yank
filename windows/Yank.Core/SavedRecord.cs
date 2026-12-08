@@ -93,7 +93,7 @@ public sealed class SavedRecord
 
     public string Kind => Attribute(KindKey) ?? "";
 
-    public long CreatedAt => LongAttribute(CreatedKey) ?? 0;
+    public long CreatedAt => Timestamps.ToMilliseconds(LongAttribute(CreatedKey) ?? 0);
 
     /// <summary>True for a kind this build shows. Any other kind is kept and shown nowhere.</summary>
     public bool IsKnownKind => Kinds.Contains(Kind);
@@ -125,9 +125,9 @@ public sealed class SavedRecord
     public bool HasText => Bool(HasTextKey) ?? false;
 
     // Meeting
-    public long? StartedAt => Long(StartedKey);
+    public long? StartedAt => Timestamps.ToMilliseconds(Long(StartedKey));
 
-    public long? EndedAt => Long(EndedKey);
+    public long? EndedAt => Timestamps.ToMilliseconds(Long(EndedKey));
 
     public string Summary => Text(SummaryKey) ?? "";
 
@@ -147,7 +147,7 @@ public sealed class SavedRecord
     public IReadOnlyList<SavedTodo> Todos => ListOf(TodosKey)
         .OfType<JsonObject>()
         .Select(static todo => Str(todo, "id") is { } id
-            ? new SavedTodo(id, Str(todo, "text") ?? "", todo["done"] is JsonValue done && done.TryGetValue<bool>(out var finished) && finished, Str(todo, "owner"), NumberOf(todo["due"]))
+            ? new SavedTodo(id, Str(todo, "text") ?? "", todo["done"] is JsonValue done && done.TryGetValue<bool>(out var finished) && finished, Str(todo, "owner"), Timestamps.ToMilliseconds(NumberOf(todo["due"])))
             : null)
         .OfType<SavedTodo>()
         .ToArray();

@@ -139,12 +139,15 @@ internal sealed class SpeechEngine : IDisposable
         }
     }
 
-    /// <summary>Writes down the next stretch of a meeting. <paramref name="startMs"/> is where the chunk begins in the recording.</summary>
-    public IReadOnlyList<SpokenSegment> TranscribeChunk(float[] pcm, long startMs, string modelId, string modelPath, string? language, IReadOnlyList<VocabularyTerm> vocabulary)
+    /// <summary>
+    /// Writes down the next stretch of a meeting. <paramref name="startMs"/> is where the chunk begins in the recording. Only the
+    /// stretches of one source are fed to the speaker model, so <paramref name="tellSpeakers"/> says whether this one is.
+    /// </summary>
+    public IReadOnlyList<SpokenSegment> TranscribeChunk(float[] pcm, long startMs, string modelId, string modelPath, string? language, IReadOnlyList<VocabularyTerm> vocabulary, bool tellSpeakers)
     {
         lock (_gate)
         {
-            if (_meetingStream != IntPtr.Zero)
+            if (tellSpeakers && _meetingStream != IntPtr.Zero)
             {
                 if (TranscribeNative.transcribe_diarize_stream_feed(_meetingStream, pcm, pcm.Length) != TranscribeNative.StatusOk)
                 {
@@ -171,7 +174,7 @@ internal sealed class SpeechEngine : IDisposable
             {
                 var start = startMs + piece.StartMs;
                 var end = startMs + Math.Max(piece.EndMs, piece.StartMs);
-                return new SpokenSegment(SpeakerAt(start, end), start, end, piece.Text);
+                return new SpokenSegment(tellSpeakers ? SpeakerAt(start, end) : null, start, end, piece.Text);
             }).ToArray();
         }
     }

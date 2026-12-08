@@ -269,10 +269,16 @@ public sealed partial class SyncEngine
         }
 
         var part = Saved.Files.PartPath(id, name, sha);
+        var info = await _client.Info(cancellationToken).ConfigureAwait(false);
+        if (descriptor.Length > (ulong)info.MaxFileBytes || SyncCrypto.FileSealedSize((long)descriptor.Length) > info.MaxFileBytes)
+        {
+            throw new InvalidOperationException("This file is larger than your server allows.");
+        }
+
         var sealedLength = SyncCrypto.FileSealedSize((long)descriptor.Length);
         if (!File.Exists(part) || new FileInfo(part).Length != sealedLength)
         {
-            if (!await _client.DownloadFile(descriptor.IdHex, part, cancellationToken).ConfigureAwait(false))
+            if (!await _client.DownloadFile(descriptor.IdHex, part, sealedLength, cancellationToken).ConfigureAwait(false))
             {
                 throw new InvalidOperationException("Your server no longer has this file.");
             }

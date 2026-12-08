@@ -47,6 +47,7 @@ internal static class Native
     public const int VkShift = 0x10;
     public const int VkSpace = 0x20;
     public const int VkReturn = 0x0D;
+    public const int VkEscape = 0x1B;
     public const int VkV = 0x56;
     public const int VkC = 0x43;
     private const uint KeyEventUnicode = 0x0004;

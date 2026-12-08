@@ -86,7 +86,7 @@ internal sealed class RowView : Grid
         AutomationProperties.SetItemStatus(this, selected ? "Selected" : "");
     }
 
-    private static string VerbFor(Entry entry) => entry.Kind switch
+    private static string VerbFor(Entry entry) => entry.Verb.Length > 0 ? entry.Verb : entry.Kind switch
     {
         EntryKind.Clip or EntryKind.Snippet or EntryKind.Calculation => "Paste",
         EntryKind.Command => "Run",

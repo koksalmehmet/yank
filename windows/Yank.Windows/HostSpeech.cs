@@ -121,12 +121,18 @@ internal sealed partial class Host
 
     public void CancelSpeechDownload() => _downloadCancel?.Cancel();
 
-    public void RemoveSpeechModel(SpeechModelEntry entry)
+    public void RemoveSpeechModel(SpeechModelEntry entry) => _ = RemoveSpeechModelAsync(entry);
+
+    /// <summary>Letting go of the engine waits for a transcription that is running, so it is done off the window's thread.</summary>
+    private async Task RemoveSpeechModelAsync(SpeechModelEntry entry)
     {
-        Engine.Unload();
         try
         {
-            SpeechModels.Remove(entry);
+            await Task.Run(() =>
+            {
+                Engine.Unload();
+                SpeechModels.Remove(entry);
+            });
         }
         catch (IOException ex)
         {

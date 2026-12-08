@@ -691,10 +691,9 @@ internal sealed partial class YankWindow
             var remove = new MenuFlyoutItem { Text = "Remove" };
             remove.Click += async (_, _) =>
             {
-                var warning = _host.RemovalMakesRecoveryKey ? "\nYank also makes your recovery key. Save it when it appears." : "";
                 var pairAgain = _host.DevicesToPairAgain(device.Id);
                 var pairAgainLine = pairAgain.Count == 0 ? "" : $"\n{Host.JoinNames(pairAgain)} will need to pair again.";
-                if (await ConfirmDestructiveAsync($"Remove {device.Name}?", "It stops syncing. Your other devices keep working." + warning + pairAgainLine, "Remove"))
+                if (await ConfirmDestructiveAsync($"Remove {device.Name}?", "It stops syncing. Your other devices keep working." + pairAgainLine, "Remove"))
                 {
                     _host.RemoveDevice(device.Id, device.Name);
                 }
@@ -810,7 +809,7 @@ internal sealed partial class YankWindow
                     _ = _host.SetAppLockEnabledAsync(value, Chrome.Handle(_window));
                 }
             }),
-            ToggleRow("Morning digest", _host.DigestEnabled, _host.SetDigestEnabled),
+            ToggleRow("Daily digest", _host.DigestEnabled, _host.SetDigestEnabled),
         };
         if (_host.DigestEnabled)
         {

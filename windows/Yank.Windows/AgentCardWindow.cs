@@ -113,8 +113,8 @@ internal sealed class AgentCardWindow
         AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level1);
         content.Children.Add(heading);
         var sections = new StackPanel { Spacing = Space.Lg };
-        AddDigestSection(sections, "Finished overnight", digest.Overnight);
-        AddDigestSection(sections, "To do", digest.Todos.Select(static todo => todo.Text + " · " + todo.MeetingName).ToArray());
+        AddDigestSection(sections, "Agents", digest.Runs.Select(static run => run.Title + " · " + PanelSearch.DigestTime(run.At)).ToArray());
+        AddDigestSection(sections, "To do", digest.Meetings.SelectMany(static meeting => meeting.Todos.Select(todo => todo + " · " + meeting.Name)).ToArray());
         AddDigestSection(sections, "Saved yesterday", digest.Recent);
         content.Children.Add(new ScrollViewer { Content = sections, MaxHeight = CardHeight - 140 });
         Present(content);

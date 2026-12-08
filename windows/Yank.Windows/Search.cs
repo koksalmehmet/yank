@@ -21,6 +21,12 @@ internal sealed class Library
     /// <summary>The agent the person chose to ask, or empty when none is chosen.</summary>
     public string AskAgent { get; init; } = "";
 
+    /// <summary>How many coding agents are running, for the Keep awake row. Zero when none is or it is not known yet.</summary>
+    public int AgentSessions { get; init; }
+
+    /// <summary>How many minutes each saved page takes to read, by the item's id, for the pages measured so far.</summary>
+    public IReadOnlyDictionary<string, int> PageMinutes { get; init; } = new Dictionary<string, int>();
+
     /// <summary>The morning digest while it has not been dismissed, or null.</summary>
     public DigestCard? Digest { get; init; }
 }
@@ -60,6 +66,7 @@ internal static class PanelSearch
     public const string SectionSaved = "Saved";
     public const string SectionMorning = "This morning";
     public const string SectionAppsAndFiles = "Apps and files";
+    public const string SectionKeepAwake = "Keep awake";
     public const string SectionCommands = "Commands";
 
     private const int SearchableNoteCharacters = 2000;
@@ -92,7 +99,7 @@ internal static class PanelSearch
             result.Add(CalcEntry(query, formatted));
         }
 
-        var order = new List<string> { SectionRecent, SectionSaved, SectionAppsAndFiles, SectionCommands };
+        var order = new List<string> { SectionRecent, SectionSaved, SectionAppsAndFiles, SectionKeepAwake, SectionCommands };
         if (entries.Count > 0)
         {
             var lead = SectionOf(entries[0]);
@@ -159,6 +166,7 @@ internal static class PanelSearch
         ResultGroup.Clips => entry.Pinned ? SectionSaved : SectionRecent,
         ResultGroup.Snippets => SectionSaved,
         ResultGroup.Files or ResultGroup.Applications => SectionAppsAndFiles,
+        _ when entry.Kind == EntryKind.Command && CommandCatalog.IsKeepAwake(entry.Payload) => SectionKeepAwake,
         _ => SectionCommands,
     };
 
@@ -240,18 +248,26 @@ internal static class PanelSearch
         Payload = query,
     };
 
-    /// <summary>The digest as rows: each agent run that ended overnight, and the open to-dos of each meeting.</summary>
+    /// <summary>The digest as rows, worded as on the Mac: each agent run that ended in the last day with its time, then the meetings with open to-dos with their day.</summary>
     private static List<Entry> DigestEntries(DigestCard digest)
     {
-        var rows = digest.Overnight.Select((line, index) => DigestRow("overnight:" + index.ToString(CultureInfo.InvariantCulture), line, "Finished overnight")).ToList();
-        foreach (var meeting in digest.Todos.GroupBy(static todo => todo.MeetingName))
+        var rows = digest.Runs.Select((run, index) => DigestRow("overnight:" + index.ToString(CultureInfo.InvariantCulture), run.Title, DigestTime(run.At))).ToList();
+        foreach (var meeting in digest.Meetings)
         {
-            var count = meeting.Count();
-            rows.Add(DigestRow("todos:" + meeting.Key, count.ToString(CultureInfo.InvariantCulture) + (count == 1 ? " open to-do" : " open to-dos"), meeting.Key));
+            var count = meeting.Todos.Count;
+            var noun = count == 1 ? "open to-do" : "open to-dos";
+            var name = meeting.Name.Length > 0 ? meeting.Name : "a meeting";
+            rows.Add(DigestRow("todos:" + meeting.Name + ":" + meeting.When.ToString(CultureInfo.InvariantCulture), count.ToString(CultureInfo.InvariantCulture) + " " + noun + " for you from " + name, DigestDay(meeting.When)));
         }
 
         return rows;
     }
+
+    internal static string DigestTime(long milliseconds) =>
+        DateTimeOffset.FromUnixTimeMilliseconds(milliseconds).LocalDateTime.ToString("t", CultureInfo.CurrentCulture);
+
+    private static string DigestDay(long milliseconds) =>
+        DateTimeOffset.FromUnixTimeMilliseconds(milliseconds).LocalDateTime.ToString("ddd", CultureInfo.CurrentCulture);
 
     private static Entry DigestRow(string id, string title, string detail) => new()
     {
@@ -403,7 +419,7 @@ internal static class PanelSearch
             Kind = EntryKind.Saved,
             Group = item.IsFileClip ? ResultGroup.Clips : ResultGroup.Snippets,
             Title = item.DisplayName,
-            Detail = SavedMeta(item),
+            Detail = SavedMeta(library, item),
             Icon = item.Kind switch
             {
                 SavedRecord.KindPage => RowIcon.Link,
@@ -418,44 +434,15 @@ internal static class PanelSearch
         };
     }
 
-    /// <summary>What a saved item is, where it is filed, and the one fact that tells it from its neighbours.</summary>
-    private static string SavedMeta(SavedRecord item)
+    /// <summary>The words under a saved item's name, as on the Mac. A file clip, which sits with the recent clips, also says how long ago it came.</summary>
+    private static string SavedMeta(Library library, SavedRecord item)
     {
-        var parts = new List<string>
-        {
-            item.Kind switch
-            {
-                SavedRecord.KindPage => "Page",
-                SavedRecord.KindFile => "File",
-                SavedRecord.KindMeeting => "Meeting",
-                _ => "Note",
-            },
-        };
-        if (item.Group is { } group)
-        {
-            parts.Add(group);
-        }
-
-        if (item.IsFileClip)
-        {
-            parts.Add(Ago(item.CreatedAt));
-        }
-
-        switch (item.Kind)
-        {
-            case SavedRecord.KindPage:
-                parts.Add("saved " + DateTimeOffset.FromUnixTimeMilliseconds(item.CreatedAt).LocalDateTime.ToString("d MMM", CultureInfo.CurrentCulture));
-                break;
-            case SavedRecord.KindFile when item.Size is long size:
-                parts.Add(FileSizes.Format(size));
-                break;
-            case SavedRecord.KindMeeting when item.StartedAt is long started && item.EndedAt is long ended && ended > started:
-                parts.Add(Math.Max(1, (int)Math.Round(TimeSpan.FromMilliseconds(ended - started).TotalMinutes)).ToString(CultureInfo.InvariantCulture) + " min");
-                break;
-        }
-
-        return string.Join(" · ", parts);
+        var words = SavedWords.Detail(item, library.PageMinutes.TryGetValue(item.Id, out var minutes) ? minutes : null);
+        return !item.IsFileClip ? words : words.Length > 0 ? Ago(item.CreatedAt) + " · " + words : Ago(item.CreatedAt);
     }
+
+    private static string AgentSessionsWords(int sessions) =>
+        sessions == 0 ? "" : sessions.ToString(CultureInfo.InvariantCulture) + (sessions == 1 ? " session" : " sessions");
 
     private static Entry FromApp(Library library, IndexedApp app)
     {
@@ -481,11 +468,12 @@ internal static class PanelSearch
             Id = "command:" + command.Id,
             Kind = EntryKind.Command,
             Group = ResultGroup.Commands,
-            Title = command.Title,
-            Detail = command.Shortcut,
+            Title = command.PanelTitle ?? command.Title,
+            Detail = command.Id == CommandCatalog.KeepAwakeForAgentsId ? AgentSessionsWords(library.AgentSessions) : command.Shortcut,
+            Verb = CommandCatalog.IsKeepAwake(command.Id) && command.Id != CommandCatalog.AllowSleepId ? "Start" : "",
             Icon = RowIcon.Command,
             Payload = command.Id,
-            Keywords = command.Keywords,
+            Keywords = command.PanelTitle is null ? command.Keywords : command.Keywords.Prepend(command.Title).ToArray(),
             Usage = usage?.Weight ?? 0,
             LastUsed = usage?.LastUsed ?? 0,
         };

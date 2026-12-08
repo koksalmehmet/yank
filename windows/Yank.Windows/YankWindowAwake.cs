@@ -66,7 +66,7 @@ internal sealed partial class YankWindow
         }
 
         rows.Add(ToggleRow("Keep working with the lid closed, on power", _host.LidClosedWorks, _host.SetLidClosedWorks));
-        rows.Add(ToggleRow("Tell my phone when it ends or stalls", _host.TellPhoneWhenAwakeEnds, _host.SetTellPhoneWhenAwakeEnds));
+        rows.Add(ToggleRow("Tell my iPhone when it ends or stalls", _host.TellPhoneWhenAwakeEnds, _host.SetTellPhoneWhenAwakeEnds));
         group.Children.Add(Form(rows));
         return group;
     }

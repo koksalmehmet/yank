@@ -20,8 +20,7 @@ public sealed record RotationRequest(
     int To,
     string Remove,
     string Authority,
-    string RecoveryMac,
-    string RecoveryBlob,
+    RecoveryUpload Recovery,
     WrapSender Sender,
     IReadOnlyList<RotationWrap> Wraps,
     IReadOnlyList<string> Drop);
@@ -80,15 +79,26 @@ public sealed partial class SyncClient
         await Expect(response, HttpStatusCode.NoContent, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>Stores the first recovery data, or with <paramref name="replace"/> swaps existing data for data made with a new recovery key.</summary>
-    public async Task PutRecovery(RecoveryUpload upload, bool replace, CancellationToken cancellationToken)
+    private static string RecoveryJson(RecoveryUpload upload) =>
+        "{\"handle\":" + ProtocolJson.String(upload.Handle)
+        + ",\"key\":" + ProtocolJson.String(upload.Key)
+        + ",\"sealKey\":" + ProtocolJson.String(upload.SealKey)
+        + ",\"mac\":" + ProtocolJson.String(upload.Mac)
+        + ",\"blob\":" + ProtocolJson.String(upload.Blob) + "}";
+
+    /// <summary>Stores the first recovery data of an account.</summary>
+    public async Task PutRecovery(RecoveryUpload upload, CancellationToken cancellationToken)
     {
-        var json = "{\"handle\":" + ProtocolJson.String(upload.Handle)
-            + ",\"key\":" + ProtocolJson.String(upload.Key)
-            + ",\"sealKey\":" + ProtocolJson.String(upload.SealKey)
-            + ",\"mac\":" + ProtocolJson.String(upload.Mac)
-            + ",\"blob\":" + ProtocolJson.String(upload.Blob) + "}";
-        using var response = await Send(HttpMethod.Post, replace ? "/v1/recovery/replace" : "/v1/recovery", Json(json), true, cancellationToken).ConfigureAwait(false);
+        using var response = await Send(HttpMethod.Post, "/v1/recovery", Json(RecoveryJson(upload)), true, cancellationToken).ConfigureAwait(false);
+        await Expect(response, HttpStatusCode.NoContent, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Swaps the account's recovery data for data made with a new recovery key. <paramref name="epoch"/> is the account epoch whose key chain the blob seals.</summary>
+    public async Task ReplaceRecovery(RecoveryUpload upload, int epoch, CancellationToken cancellationToken)
+    {
+        var json = RecoveryJson(upload);
+        var withEpoch = json[..^1] + ",\"epoch\":" + epoch.ToString(System.Globalization.CultureInfo.InvariantCulture) + "}";
+        using var response = await Send(HttpMethod.Post, "/v1/recovery/replace", Json(withEpoch), true, cancellationToken).ConfigureAwait(false);
         await Expect(response, HttpStatusCode.NoContent, cancellationToken).ConfigureAwait(false);
     }
 
@@ -100,8 +110,7 @@ public sealed partial class SyncClient
             .Append(",\"to\":").Append(request.To.ToString(System.Globalization.CultureInfo.InvariantCulture))
             .Append(",\"remove\":").Append(ProtocolJson.String(request.Remove))
             .Append(",\"authority\":").Append(ProtocolJson.String(request.Authority))
-            .Append(",\"recovery\":{\"mac\":").Append(ProtocolJson.String(request.RecoveryMac))
-            .Append(",\"blob\":").Append(ProtocolJson.String(request.RecoveryBlob)).Append('}')
+            .Append(",\"recovery\":").Append(RecoveryJson(request.Recovery))
             .Append(",\"sender\":{\"thumbprint\":").Append(ProtocolJson.String(request.Sender.Thumbprint))
             .Append(",\"wrapKey\":").Append(ProtocolJson.String(request.Sender.WrapKey))
             .Append(",\"macs\":").Append(StringArray(request.Sender.Macs))

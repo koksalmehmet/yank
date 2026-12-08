@@ -5,6 +5,7 @@ using System.Text.RegularExpressions;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Documents;
 using Windows.Foundation;
 using Windows.System;
 
@@ -94,35 +95,54 @@ internal static partial class ReaderText
 internal sealed class PanelReader
 {
     private const double ParagraphSpacing = 12;
+    private const double SectionSpacing = Space.Sm;
     private const double ReadingLineHeight = 22;
     private const double LineScrollStep = 48;
     private const string ResumeHint = "Opens where you left off";
+    private const string MeetingHint = "Written on this PC";
     private const string Name = "Reader";
     private const string ReadAloudLabel = "Read aloud";
-    private const string StopLabel = "Stop";
+    private const string StopLabel = "Stop reading";
+    private const string ShowTranscriptLabel = "Show transcript";
+    private const string ShowNotesLabel = "Show notes";
+    private const string BackGlyph = "\uE76B";
+    private const string PlayGlyph = "\uE768";
+    private const string StopGlyph = "\uE71A";
+    private const string MoreGlyph = "\uE712";
+    private const string TodoOpenGlyph = "\uE739";
+    private const string TodoDoneGlyph = "\uE73A";
+    private const string TitleNoteSeparator = " · ";
 
     private readonly Border _root;
+    private readonly Grid _header;
     private readonly TextBlock _title = Widgets.Text("", TypeScale.Title, semibold: true);
+    private readonly TextBlock _trailing = Widgets.Text("", TypeScale.Control, secondary: true);
     private readonly TextBlock _meta = Widgets.Text("", TypeScale.Caption, secondary: true);
-    private readonly TextBlock _resume = Widgets.Text(ResumeHint, TypeScale.Caption, secondary: true);
+    private readonly TextBlock _hint = Widgets.Text(ResumeHint, TypeScale.Caption, secondary: true);
     private readonly StackPanel _paragraphs = new() { Spacing = ParagraphSpacing };
     private readonly ScrollViewer _scroll;
     private readonly StackPanel _actions = new() { Orientation = Orientation.Horizontal, Spacing = Space.Md, HorizontalAlignment = HorizontalAlignment.Right };
     private readonly Button _summarise = Widgets.Quiet("Summarise");
-    private readonly Button _openPage = Widgets.Quiet("Open page");
     private readonly Button _readAloud = Widgets.Quiet(ReadAloudLabel);
+    private readonly Button _transcript = Widgets.Quiet(ShowTranscriptLabel);
+    private readonly Button _copyNotes = Widgets.Quiet("Copy notes");
+    private readonly Button _more = new();
+    private readonly MenuFlyoutItem _openOriginal = new() { Text = "Open original" };
+    private readonly MenuFlyoutItem _suggestGroup = new() { Text = "Suggest a group" };
     private ReaderContent? _content;
     private int[] _sentenceCounts = [];
     private int _startParagraph;
+    private bool _showsTranscript;
 
-    public PanelReader(Action<ReaderContent> summarise, Action<string> openAddress, Action<ReaderContent> readAloud)
+    public PanelReader(Action<ReaderContent> summarise, Action<string> openAddress, Action<ReaderContent> readAloud, Action back, Action<string> suggestGroup, Action<string> copy)
     {
         _title.TextTrimming = TextTrimming.CharacterEllipsis;
         AutomationProperties.SetHeadingLevel(_title, AutomationHeadingLevel.Level1);
         _scroll = new ScrollViewer { Content = _paragraphs, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(0, 0, Space.Lg, 0) };
         AutomationProperties.SetName(_summarise, "Summarise");
-        AutomationProperties.SetName(_openPage, "Open page");
-        AutomationProperties.SetName(_readAloud, ReadAloudLabel);
+        AutomationProperties.SetName(_transcript, ShowTranscriptLabel);
+        AutomationProperties.SetName(_copyNotes, "Copy notes");
+        SetReading(false);
         _readAloud.Click += (_, _) =>
         {
             if (_content is { } content)
@@ -137,33 +157,81 @@ internal sealed class PanelReader
                 summarise(content);
             }
         };
-        _openPage.Click += (_, _) =>
+        _transcript.Click += (_, _) =>
+        {
+            _showsTranscript = !_showsTranscript;
+            ShowMeeting();
+        };
+        _copyNotes.Click += (_, _) =>
+        {
+            if (_content?.Notes is { } notes)
+            {
+                copy(notes.NotesText);
+            }
+        };
+        _openOriginal.Click += (_, _) =>
         {
             if (_content?.Address is { } address)
             {
                 openAddress(address);
             }
         };
+        _suggestGroup.Click += (_, _) =>
+        {
+            if (_content is { } content)
+            {
+                suggestGroup(content.Id);
+            }
+        };
+        _more.Content = new TextBlock { Text = MoreGlyph, FontFamily = Theme.Icons, FontSize = TypeScale.Body, Foreground = Theme.Ink };
+        _more.Background = Theme.Group;
+        _more.BorderThickness = new Thickness(0);
+        _more.CornerRadius = new CornerRadius(Radius.Xs);
+        _more.Height = Metrics.ControlHeight;
+        _more.Padding = new Thickness(Space.Md, 0, Space.Md, 0);
+        _more.Flyout = new MenuFlyout { Items = { _suggestGroup, _openOriginal } };
+        AutomationProperties.SetName(_more, "More");
 
+        _actions.Children.Add(_transcript);
+        _actions.Children.Add(_copyNotes);
         _actions.Children.Add(_readAloud);
         _actions.Children.Add(_summarise);
-        _actions.Children.Add(_openPage);
+        _actions.Children.Add(_more);
 
         var footer = new Grid();
         footer.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        footer.Children.Add(_resume);
+        footer.Children.Add(_hint);
         Grid.SetColumn(_actions, 1);
         footer.Children.Add(_actions);
 
-        var layout = new Grid { Padding = new Thickness(Space.Xl) };
+        var backButton = new Button
+        {
+            Content = new TextBlock { Text = BackGlyph, FontFamily = Theme.Icons, FontSize = TypeScale.Title, Foreground = Theme.Secondary },
+            Background = Theme.Transparent,
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(Space.Xs, Space.Xs, Space.Md, Space.Xs),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        AutomationProperties.SetName(backButton, "Back");
+        backButton.Click += (_, _) => back();
+        _trailing.Margin = new Thickness(Space.Md, 0, 0, 0);
+        _header = new Grid { Background = Theme.Panel, Visibility = Visibility.Collapsed };
+        _header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        _header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        _header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        _header.Children.Add(backButton);
+        Grid.SetColumn(_title, 1);
+        _header.Children.Add(_title);
+        Grid.SetColumn(_trailing, 2);
+        _header.Children.Add(_trailing);
+
+        var layout = new Grid { Padding = new Thickness(Space.Xl, 0, Space.Xl, Space.Xl) };
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        var header = new StackPanel { Spacing = Space.Xxs };
-        header.Children.Add(_title);
-        header.Children.Add(_meta);
-        layout.Children.Add(header);
+        _meta.Margin = new Thickness(Space.Xs, Space.Md, 0, 0);
+        layout.Children.Add(_meta);
         Grid.SetRow(_scroll, 1);
         _scroll.Margin = new Thickness(0, Space.Lg, 0, Space.Lg);
         layout.Children.Add(_scroll);
@@ -176,6 +244,9 @@ internal sealed class PanelReader
 
     public UIElement Element => _root;
 
+    /// <summary>The back arrow and the title, which the panel puts over its search field while the reader is open.</summary>
+    public UIElement Header => _header;
+
     public bool IsOpen => _root.Visibility == Visibility.Visible;
 
     /// <summary>The item the reader shows, or null when it is closed.</summary>
@@ -185,30 +256,41 @@ internal sealed class PanelReader
     {
         _content = content;
         _sentenceCounts = content.Paragraphs.Select(static paragraph => Math.Max(1, ReaderText.Sentences(paragraph).Count)).ToArray();
+        var meeting = content.Notes is not null;
         _title.Text = content.Title;
-        _meta.Text = content.Meta;
-        _meta.Visibility = content.Meta.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        _resume.Visibility = content.StartIndex > 0 && content.StartIndex < _sentenceCounts.Sum() ? Visibility.Visible : Visibility.Collapsed;
+        if (meeting && content.Meta.Length > 0)
+        {
+            _title.Inlines.Add(new Run { Text = TitleNoteSeparator + content.Meta, Foreground = Theme.Secondary, FontWeight = Microsoft.UI.Text.FontWeights.Normal });
+        }
+
+        _trailing.Text = content.Trailing;
+        _meta.Text = meeting ? "" : content.Meta;
+        _meta.Visibility = _meta.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        _hint.Text = meeting ? MeetingHint : ResumeHint;
         _summarise.Visibility = content.CanSummarise ? Visibility.Visible : Visibility.Collapsed;
-        _openPage.Visibility = content.Address is null ? Visibility.Collapsed : Visibility.Visible;
         _readAloud.Visibility = content.CanReadAloud ? Visibility.Visible : Visibility.Collapsed;
+        _transcript.Visibility = content.Notes is { Transcript.Count: > 0 } ? Visibility.Visible : Visibility.Collapsed;
+        _copyNotes.Visibility = meeting ? Visibility.Visible : Visibility.Collapsed;
+        _copyNotes.IsEnabled = content.Notes is { NotesText.Length: > 0 };
+        _openOriginal.Visibility = content.Address is null ? Visibility.Collapsed : Visibility.Visible;
+        _suggestGroup.Visibility = !meeting && content.CanSummarise ? Visibility.Visible : Visibility.Collapsed;
+        _more.Visibility = content.Address is not null || _suggestGroup.Visibility == Visibility.Visible ? Visibility.Visible : Visibility.Collapsed;
         SetReading(false);
+        _header.Visibility = Visibility.Visible;
+        _root.Visibility = Visibility.Visible;
+        if (content.Notes is { } notes)
+        {
+            _showsTranscript = notes.IsEmpty && notes.Transcript.Count > 0;
+            ShowMeeting();
+            return;
+        }
+
         _paragraphs.Children.Clear();
         foreach (var paragraph in content.Paragraphs)
         {
-            _paragraphs.Children.Add(new TextBlock
-            {
-                Text = paragraph,
-                FontFamily = Theme.Sans,
-                FontSize = TypeScale.Input,
-                LineHeight = ReadingLineHeight,
-                Foreground = Theme.Ink,
-                TextWrapping = TextWrapping.Wrap,
-                IsTextSelectionEnabled = true,
-            });
+            _paragraphs.Children.Add(ReadingText(paragraph));
         }
 
-        _root.Visibility = Visibility.Visible;
         _scroll.ChangeView(null, 0, null, true);
         _startParagraph = ParagraphOf(content.StartIndex);
         if (_startParagraph > 0)
@@ -217,11 +299,97 @@ internal sealed class PanelReader
         }
     }
 
-    /// <summary>Shows Stop while the open item is being read aloud, and Read aloud otherwise.</summary>
+    /// <summary>Shows Stop reading while the open item is being read aloud, and Read aloud otherwise.</summary>
     public void SetReading(bool reading)
     {
-        _readAloud.Content = Widgets.Text(reading ? StopLabel : ReadAloudLabel, TypeScale.Body);
+        var label = Widgets.Text(reading ? StopLabel : ReadAloudLabel, TypeScale.Body);
+        var glyph = new TextBlock { Text = reading ? StopGlyph : PlayGlyph, FontFamily = Theme.Icons, FontSize = TypeScale.Body, Foreground = Theme.Ink, VerticalAlignment = VerticalAlignment.Center };
+        var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Space.Sm };
+        content.Children.Add(glyph);
+        content.Children.Add(label);
+        _readAloud.Content = content;
         AutomationProperties.SetName(_readAloud, reading ? StopLabel : ReadAloudLabel);
+    }
+
+    private static TextBlock ReadingText(string text) => new()
+    {
+        Text = text,
+        FontFamily = Theme.Sans,
+        FontSize = TypeScale.Input,
+        LineHeight = ReadingLineHeight,
+        Foreground = Theme.Ink,
+        TextWrapping = TextWrapping.Wrap,
+        IsTextSelectionEnabled = true,
+    };
+
+    /// <summary>Draws a meeting: its notes in sections, or its transcript.</summary>
+    private void ShowMeeting()
+    {
+        if (_content?.Notes is not { } notes)
+        {
+            return;
+        }
+
+        _transcript.Content = Widgets.Text(_showsTranscript ? ShowNotesLabel : ShowTranscriptLabel, TypeScale.Body);
+        AutomationProperties.SetName(_transcript, _showsTranscript ? ShowNotesLabel : ShowTranscriptLabel);
+        _paragraphs.Children.Clear();
+        if (_showsTranscript)
+        {
+            foreach (var line in notes.Transcript)
+            {
+                _paragraphs.Children.Add(ReadingText(line));
+            }
+        }
+        else
+        {
+            AddSection("Summary", notes.Summary.Length > 0 ? new UIElement[] { ReadingText(notes.Summary) } : Array.Empty<UIElement>());
+            AddSection("Decisions", notes.Decisions.Select(ReadingText).ToArray());
+            AddSection("To-dos", notes.Todos.Select(TodoRow).ToArray());
+        }
+
+        _scroll.ChangeView(null, 0, null, true);
+    }
+
+    private void AddSection(string title, IReadOnlyList<UIElement> body)
+    {
+        if (body.Count == 0)
+        {
+            return;
+        }
+
+        var section = new StackPanel { Spacing = SectionSpacing };
+        var heading = Widgets.Text(title, TypeScale.Control, secondary: true, semibold: true);
+        AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level2);
+        section.Children.Add(heading);
+        foreach (var item in body)
+        {
+            section.Children.Add(item);
+        }
+
+        _paragraphs.Children.Add(section);
+    }
+
+    /// <summary>A to-do: its box, its words, and who it is for and the day it is due, such as "You · Fri".</summary>
+    private static Grid TodoRow(ReaderTodo todo)
+    {
+        var row = new Grid { ColumnSpacing = Space.Md };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var box = new TextBlock { Text = todo.Done ? TodoDoneGlyph : TodoOpenGlyph, FontFamily = Theme.Icons, FontSize = TypeScale.Input, Foreground = Theme.Secondary, VerticalAlignment = VerticalAlignment.Center };
+        var text = ReadingText(todo.Text);
+        Grid.SetColumn(text, 1);
+        row.Children.Add(box);
+        row.Children.Add(text);
+        if (todo.Detail.Length > 0)
+        {
+            var detail = Widgets.Text(todo.Detail, TypeScale.Body, secondary: true);
+            Grid.SetColumn(detail, 2);
+            row.Children.Add(detail);
+        }
+
+        AutomationProperties.SetName(row, (todo.Done ? "Done: " : "To do: ") + todo.Text + (todo.Detail.Length > 0 ? ", " + todo.Detail : ""));
+        return row;
     }
 
     /// <summary>Closes the reader and returns the sentence at the top, so the next visit can start there.</summary>
@@ -234,6 +402,7 @@ internal sealed class PanelReader
 
         var index = SentenceOf(TopParagraph());
         _root.Visibility = Visibility.Collapsed;
+        _header.Visibility = Visibility.Collapsed;
         _paragraphs.LayoutUpdated -= ScrollToStart;
         _paragraphs.Children.Clear();
         _content = null;

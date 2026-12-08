@@ -121,7 +121,9 @@ internal sealed class PanelWindow
         _previewText.VerticalAlignment = VerticalAlignment.Top;
         _preview = BuildPreview();
         _preview.Visibility = Visibility.Collapsed;
-        _reader = new PanelReader(content => _host.SummariseSaved(content.Id), _host.OpenAddress, _host.ToggleReadAloud);
+        _reader = new PanelReader(content => _host.SummariseSaved(content.Id), _host.OpenAddress, _host.ToggleReadAloud, CloseReader, _host.SuggestGroup, CopyNotes);
+        Grid.SetColumnSpan(_reader.Header, 2);
+        field.Children.Add(_reader.Header);
         _host.ReadingChanged += () => _reader.SetReading(_reader.Content is { } shown && _host.IsReadingAloud(shown.Id));
         _host.ReadRequested += entry =>
         {
@@ -519,6 +521,12 @@ internal sealed class PanelWindow
         _resultsScroll.Visibility = _results.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         Fit();
         _query.Focus(FocusState.Programmatic);
+    }
+
+    private void CopyNotes(string notes)
+    {
+        _host.CopyText(notes, false);
+        _host.ShowHud("Notes copied.", undo: false);
     }
 
     private void CopyPath(Entry entry)
