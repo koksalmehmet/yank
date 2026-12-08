@@ -1252,7 +1252,7 @@ class SyncEngine(
             vault.updateLastSyncedAt(syncedAt)
             val listing = loadDeviceEntries(config)
             serverEndedAccount = false
-            vault.clearRetired()
+            if (vault.isRetired()) vault.clearRetired()
             val notices = ArrayList<String>(2)
             if (reportedUnopenable) notices.add(InboxNeedsAnotherDeviceException.MESSAGE)
             if (serverOutOfSpace) notices.add(OUT_OF_SPACE_MESSAGE)
@@ -2664,16 +2664,19 @@ class SyncEngine(
         if (save == "note") return InboxSaveRequest(isNote = true, text = text, title = "", pageText = null)
         val address = text.trim()
         if (address.characterCount() > SavedRecord.MAX_ADDRESS_CHARACTERS || !SavedRecord.isWebAddress(address)) return null
-        val pageText = attachments.firstOrNull()?.let { attachment ->
-            val fields = attachment as? JsonObject ?: return null
-            if (jsonStringOrNull(fields, "name") != PAGE_TEXT_ATTACHMENT) return null
-            val bytes = try {
-                SyncCrypto.base64UrlDecode(jsonStringOrNull(fields, "data").orEmpty())
-            } catch (_: SyncCryptoException) {
-                return null
+        // Readable text that is not the page text file, cannot be read or is too big is left out: the page is kept by
+        // its address alone.
+        val pageText = (attachments.firstOrNull() as? JsonObject)
+            ?.takeIf { jsonStringOrNull(it, "name") == PAGE_TEXT_ATTACHMENT }
+            ?.let { fields ->
+                try {
+                    SyncCrypto.base64UrlDecode(jsonStringOrNull(fields, "data").orEmpty())
+                } catch (_: SyncCryptoException) {
+                    null
+                }
             }
-            if (bytes.size <= SavedRecord.MAX_PAGE_TEXT_BYTES) String(bytes, Charsets.UTF_8) else null
-        }
+            ?.takeIf { it.size <= SavedRecord.MAX_PAGE_TEXT_BYTES }
+            ?.toString(Charsets.UTF_8)
         return InboxSaveRequest(isNote = false, text = address, title = jsonStringOrNull(obj, "title").orEmpty(), pageText = pageText)
     }
 

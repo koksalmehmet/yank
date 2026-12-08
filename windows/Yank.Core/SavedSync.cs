@@ -60,11 +60,6 @@ public sealed partial class SyncEngine
 
         if (plain.Save == SyncClient.InboxSaveNote)
         {
-            if (plain.Attachments.Count > 0)
-            {
-                throw new UnimportableInboxItemException("A note to save cannot carry an attachment.");
-            }
-
             return Saved.ImportNote(id, plain.Text, whenMs) ? InboxOutcome.Created : InboxOutcome.Already;
         }
 
@@ -73,15 +68,12 @@ public sealed partial class SyncEngine
             throw new UnimportableInboxItemException("The page to save has no web address that fits.");
         }
 
+        // Readable text that is not the page text file, or is too big, is left out: the page is kept by its address alone.
         string? text = null;
-        if (plain.Attachments.Count == 1)
+        if (plain.Attachments.Count == 1
+            && plain.Attachments[0] is { Name: PageTextAttachment } readable
+            && readable.Data.Length <= SavedRecord.MaxPageTextBytes)
         {
-            var readable = plain.Attachments[0];
-            if (readable.Name != PageTextAttachment || readable.Data.Length > SavedRecord.MaxPageTextBytes)
-            {
-                throw new UnimportableInboxItemException("The page's readable text is not the page text file, or it is too big.");
-            }
-
             text = Encoding.UTF8.GetString(readable.Data);
         }
 
