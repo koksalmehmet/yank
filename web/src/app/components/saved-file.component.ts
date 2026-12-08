@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { Component, ViewEncapsulation, effect, inject, input, output, signal, untracked } from '@angular/core';
+import { Component, OnDestroy, ViewEncapsulation, effect, inject, input, output, signal, untracked } from '@angular/core';
 import { SavedFile } from '../models/saved.models';
 import { formatByteSize } from '../models/sync.models';
 import { SavedRecordsService } from '../services/saved-records.service';
@@ -51,7 +51,7 @@ const PERCENT = 100;
     </dl>
   `,
 })
-export class SavedFileComponent {
+export class SavedFileComponent implements OnDestroy {
   private readonly saved = inject(SavedRecordsService);
 
   readonly file = input.required<SavedFile>();
@@ -67,9 +67,15 @@ export class SavedFileComponent {
       void this.file().id;
       untracked(() => {
         this.abort?.abort();
+        this.abort = null;
+        this.downloading.set(false);
         this.error.set(null);
       });
     });
+  }
+
+  ngOnDestroy(): void {
+    this.abort?.abort();
   }
 
   size(): string {
@@ -96,6 +102,9 @@ export class SavedFileComponent {
         (done, total) => this.percent.set(total === 0 ? PERCENT : Math.floor((done / total) * PERCENT)),
         abort.signal
       );
+      if (abort.signal.aborted) {
+        return;
+      }
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
@@ -108,7 +117,10 @@ export class SavedFileComponent {
         this.error.set('Could not download this file. Try again.');
       }
     } finally {
-      this.downloading.set(false);
+      if (this.abort === abort) {
+        this.abort = null;
+        this.downloading.set(false);
+      }
     }
   }
 }
