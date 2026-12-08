@@ -23,6 +23,7 @@ import com.thepatientzero.yank.data.PendingFileRemovalEntity
 import com.thepatientzero.yank.data.QuicklinkEntity
 import com.thepatientzero.yank.data.RetentionPeriod
 import com.thepatientzero.yank.data.SavedFields
+import com.thepatientzero.yank.data.SavedRecord
 import com.thepatientzero.yank.data.SavedFileStore
 import com.thepatientzero.yank.data.SettingsStore
 import com.thepatientzero.yank.data.SnippetEntity
@@ -2449,6 +2450,7 @@ class SyncEngine(
             return InboxImportOutcome.NEEDS_ANOTHER_DEVICE
         }
         val obj = json.parseToJsonElement(String(plain, Charsets.UTF_8)).jsonObject
+        if (obj["save"].let { it != null && it !is JsonNull }) return importInboxSave(config, info, wire, obj)
         val clips = buildInboxClips(itemIdBytes, wire.receivedAt, obj, wire.source, wire.kind)
         if (clips.isEmpty()) {
             Log.w(TAG, "Inbox item ${wire.id} could not be imported and was left queued")
@@ -2564,6 +2566,74 @@ class SyncEngine(
             }
         }
         return if (anyCreated) InboxImportOutcome.IMPORTED else InboxImportOutcome.ALREADY_PRESENT
+    }
+
+    /**
+     * Imports a webhook item that carries `save` into Saved instead of the clips, as `docs/SYNC-PROTOCOL.md` section 10 says:
+     * a `page` (the address, the title, and the readable text as a `page.txt` attachment) or a `note`. The Saved record takes
+     * the inbox item's id. The inbox item is deleted only once the record is on the server, so a failed upload leaves it queued.
+     */
+    private suspend fun importInboxSave(
+        config: StoredSyncConfig,
+        info: ServerInfo,
+        wire: InboxItemWire,
+        obj: JsonObject,
+    ): InboxImportOutcome {
+        val kind = wire.kind?.trim()?.takeIf { it.isNotEmpty() } ?: jsonStringOrNull(obj, "kind").orEmpty()
+        val save = jsonStringOrNull(obj, "save")
+        val text = jsonStringOrNull(obj, "text").orEmpty()
+        val attachments = (obj["attachments"] as? JsonArray)?.toList().orEmpty()
+        val invalid = obj["v"]?.jsonPrimitive?.intOrNull != 1 || kind == "agent" || kind == "email" || text.isBlank() ||
+            (save != "page" && save != "note") || (save == "note" && attachments.isNotEmpty()) || attachments.size > 1
+        if (invalid) {
+            Log.w(TAG, "Inbox item ${wire.id} asks to be saved in a way this build refuses; left queued")
+            return InboxImportOutcome.SKIPPED
+        }
+        val saved = repository.saved
+        var local = saved.get(wire.id)
+        if (local == null) {
+            local = if (save == "note") {
+                saved.createNote(cutToBytes(text, SavedRecord.MAX_NOTE_BYTES), id = wire.id)
+            } else {
+                val address = text.trim()
+                if (address.length > SavedRecord.MAX_ADDRESS_CHARACTERS) return InboxImportOutcome.SKIPPED
+                if (saved.existingPage(address) != null) return InboxImportOutcome.ALREADY_PRESENT
+                val pageText = attachments.firstOrNull()?.let { attachment ->
+                    val fields = attachment as? JsonObject ?: return InboxImportOutcome.SKIPPED
+                    if (jsonStringOrNull(fields, "name") != PAGE_TEXT_ATTACHMENT) return InboxImportOutcome.SKIPPED
+                    val bytes = try {
+                        SyncCrypto.base64UrlDecode(jsonStringOrNull(fields, "data").orEmpty())
+                    } catch (_: IllegalArgumentException) {
+                        return InboxImportOutcome.SKIPPED
+                    }
+                    if (bytes.size <= SavedRecord.MAX_PAGE_TEXT_BYTES) String(bytes, Charsets.UTF_8) else null
+                }
+                saved.savePage(address, jsonStringOrNull(obj, "title").orEmpty(), pageText, id = wire.id)
+            }
+            if (local == null) return InboxImportOutcome.SKIPPED
+        }
+        if (!local.dirty) return InboxImportOutcome.ALREADY_PRESENT
+        savedSync.pushDirty(config, info)
+        val after = saved.get(wire.id)
+        return if (after != null && !after.dirty) InboxImportOutcome.IMPORTED else InboxImportOutcome.SKIPPED
+    }
+
+    private fun cutToBytes(text: String, maxBytes: Int): String {
+        var bytes = 0
+        var index = 0
+        while (index < text.length) {
+            val codePoint = text.codePointAt(index)
+            val size = when {
+                codePoint < ONE_BYTE_LIMIT -> 1
+                codePoint < TWO_BYTE_LIMIT -> 2
+                codePoint < THREE_BYTE_LIMIT -> 3
+                else -> 4
+            }
+            if (bytes + size > maxBytes) break
+            bytes += size
+            index += Character.charCount(codePoint)
+        }
+        return text.substring(0, index)
     }
 
     private fun buildInboxClips(
@@ -4036,6 +4106,10 @@ class SyncEngine(
         private const val MAX_IMAGE_BLOB_BYTES = 32L * 1024L * 1024L
         private const val MAX_TEXT_BLOB_BYTES = 16L * 1024L * 1024L
         private const val INBOX_TEXT_LIMIT_BYTES = 1 shl 20
+        private const val PAGE_TEXT_ATTACHMENT = "page.txt"
+        private const val ONE_BYTE_LIMIT = 0x80
+        private const val TWO_BYTE_LIMIT = 0x800
+        private const val THREE_BYTE_LIMIT = 0x10000
         private const val INBOX_TITLE_LIMIT_BYTES = 1024
         private const val INBOX_NAME_LIMIT_BYTES = 64
         private const val INBOX_SENDER_LIMIT_BYTES = 256
