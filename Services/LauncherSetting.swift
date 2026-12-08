@@ -9,6 +9,9 @@ enum LauncherSetting: String, CaseIterable {
     case autoClear, cleanLinks, awakeLidClosed, awakeTellPhone
     case ai, aiHideSecrets, aiAddress, aiModel, aiKey, aiRemoveKeys, translateTo, askHistory, mcpAgents
     case openFolder, integrations
+    case aiServiceKind, aiAgent, aiFindAgents
+    case dictateOnHold, speechModel, speechLanguage, speechSpeakers, speechVocabulary, speechSwaps, appStyles
+    case phonesType, digestOn, digestTime
     case recoveryKey, syncStatus, waitingClips, addDevice, removeDevice, openWeb, paste
 
     /// The settings the four Settings pages still show.
@@ -17,6 +20,9 @@ enum LauncherSetting: String, CaseIterable {
         .expire, .apps, .capture, .forgetPrivateClips, .clearHistory, .forgetApp, .forgetTimeRange,
         .autoClear, .cleanLinks, .awakeLidClosed, .awakeTellPhone,
         .ai, .aiHideSecrets, .aiAddress, .aiModel, .aiKey, .aiRemoveKeys, .translateTo, .askHistory, .mcpAgents,
+        .aiServiceKind, .aiAgent, .aiFindAgents,
+        .dictateOnHold, .speechModel, .speechLanguage, .speechSpeakers, .speechVocabulary, .speechSwaps, .appStyles,
+        .phonesType, .digestOn, .digestTime,
         .addDevice, .removeDevice, .recoveryKey, .syncStatus,
     ]
 
@@ -62,6 +68,19 @@ enum LauncherSetting: String, CaseIterable {
         case .mcpAgents: "Let AI agents on this Mac use Yank"
         case .appLock: "Require Touch ID"
         case .appLockTimeout: "Require after"
+        case .aiServiceKind: "Talks to"
+        case .aiAgent: "Agent"
+        case .aiFindAgents: "Find your agents again"
+        case .dictateOnHold: "Hold the Yank key to dictate"
+        case .speechModel: "Speech model"
+        case .speechLanguage: "Speech language"
+        case .speechSpeakers: "Tell speakers apart in meetings"
+        case .speechVocabulary: "Words to spell right"
+        case .speechSwaps: "Words to swap"
+        case .appStyles: "Writing style for an app"
+        case .phonesType: "Let my phones type here"
+        case .digestOn: "Daily digest"
+        case .digestTime: "Show it from"
         }
     }
 
@@ -103,6 +122,19 @@ enum LauncherSetting: String, CaseIterable {
         case .mcpAgents: ["mcp", "agent", "agents", "claude", "local server"]
         case .appLock: ["lock", "Touch ID", "Face ID", "biometric", "password", "privacy", "security"]
         case .appLockTimeout: ["lock", "Touch ID", "Face ID", "biometric", "password", "timeout", "idle", "after"]
+        case .aiServiceKind: ["ai", "provider", "own service", "agent", "claude code", "codex"]
+        case .aiAgent: ["ai", "claude code", "codex", "provider"]
+        case .aiFindAgents: ["ai", "claude code", "codex", "locate", "scan"]
+        case .dictateOnHold: ["dictation", "speech", "voice", "microphone", "talk", "hold", "type by voice"]
+        case .speechModel: ["dictation", "speech", "voice", "download", "parakeet", "whisper", "transcribe"]
+        case .speechLanguage: ["dictation", "speech", "voice", "language", "transcribe"]
+        case .speechSpeakers: ["meeting", "speakers", "diarize", "who spoke", "labels", "transcript"]
+        case .speechVocabulary: ["dictation", "speech", "vocabulary", "names", "terms", "sounds like", "spelling"]
+        case .speechSwaps: ["dictation", "speech", "replace", "replacements", "swap words"]
+        case .appStyles: ["dictation", "speech", "tone", "formal", "casual", "concise", "word for word", "per app"]
+        case .phonesType: ["type on computer", "iphone", "phone", "keyboard", "dictation", "remote"]
+        case .digestOn: ["morning", "digest", "summary", "this morning", "daily"]
+        case .digestTime: ["morning", "digest", "time", "daily"]
         }
     }
 
@@ -116,7 +148,9 @@ enum LauncherSetting: String, CaseIterable {
         case .recoveryKey, .syncStatus, .waitingClips, .addDevice, .removeDevice, .openWeb:
             .devices
         case .ai, .aiHideSecrets, .aiAddress, .aiModel, .aiKey, .aiRemoveKeys, .translateTo, .askHistory, .mcpAgents,
-             .integrations, .openFolder, .awakeLidClosed, .awakeTellPhone:
+             .integrations, .openFolder, .awakeLidClosed, .awakeTellPhone, .aiServiceKind, .aiAgent, .aiFindAgents,
+             .dictateOnHold, .speechModel, .speechLanguage, .speechSpeakers, .speechVocabulary, .speechSwaps, .appStyles,
+             .phonesType, .digestOn, .digestTime:
             .commands
         }
     }

@@ -65,7 +65,7 @@ struct SettingsAISection: View {
 
     @ViewBuilder
     private var serviceFields: some View {
-        YankSettingsRow("ai.serviceKind", title: "Talks to") {
+        YankSettingsRow(.aiServiceKind) {
             Picker("Talks to", selection: $settings.serviceKind) {
                 ForEach(LauncherAISettings.ServiceKind.allCases, id: \.self) { Text($0.title).tag($0) }
             }
@@ -85,7 +85,7 @@ struct SettingsAISection: View {
             if found.isEmpty {
                 note("No Claude Code or Codex was found on this Mac.")
             } else {
-                YankSettingsRow("ai.agent", title: "Agent") {
+                YankSettingsRow(.aiAgent) {
                     Picker("Agent", selection: $settings.agent) {
                         ForEach(found, id: \.self) { Text($0.title).tag($0) }
                     }
@@ -93,7 +93,7 @@ struct SettingsAISection: View {
                     .fixedSize()
                 }
             }
-            YankSettingsRow("ai.findAgents", title: "Find your agents again") {
+            YankSettingsRow(.aiFindAgents) {
                 Button("Find") { Task { await settings.findAgents() } }
             }
             if settings.provider == .ownService {

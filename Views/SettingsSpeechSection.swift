@@ -17,7 +17,7 @@ struct SettingsSpeechSection: View {
 
     var body: some View {
         Group {
-            YankSettingsToggle("speech.hold", title: "Hold the Yank key to dictate", isOn: saved(\.dictateOnHold, in: settings))
+            YankSettingsToggle(.dictateOnHold, isOn: saved(\.dictateOnHold, in: settings))
             if let speech {
                 modelRow(speech)
                 if case let .failed(message)? = speech.chosen.flatMap({ speech.activity[$0.id] }) {
@@ -30,19 +30,19 @@ struct SettingsSpeechSection: View {
             ForEach(replacements.indices, id: \.self) { index in
                 replacementRow(index)
             }
-            YankSettingsRow("speech.addReplacement", title: "Words to swap") {
+            YankSettingsRow(.speechSwaps) {
                 Button("Add") { replacements.append(WordReplacement(from: "", to: "")) }
                     .accessibilityLabel("Add a word to swap")
             }
             SettingsAppStyles(settings: settings)
-            YankSettingsToggle("speech.phones", title: "Let my phones type here", isOn: saved(\.phonesMayType, in: settings))
+            YankSettingsToggle(.phonesType, isOn: saved(\.phonesMayType, in: settings))
         }
         .onAppear(perform: load)
         .onDisappear(perform: saveReplacements)
     }
 
     private func modelRow(_ speech: SpeechLibrary) -> some View {
-        YankSettingsRow("speech.model", title: "Speech model") {
+        YankSettingsRow(.speechModel) {
             HStack(spacing: Space.md) {
                 Picker("Speech model", selection: Binding(
                     get: { speech.chosen?.id ?? "" },
@@ -85,7 +85,7 @@ struct SettingsSpeechSection: View {
     }
 
     private func languageRow(_ speech: SpeechLibrary) -> some View {
-        YankSettingsRow("speech.language", title: "Speech language") {
+        YankSettingsRow(.speechLanguage) {
             Picker("Speech language", selection: Binding(
                 get: { speech.language ?? SpeechLibrary.automaticLanguage },
                 set: { settings.setSpeechLanguage($0) }
@@ -101,7 +101,7 @@ struct SettingsSpeechSection: View {
     @ViewBuilder
     private func speakerRow(_ speech: SpeechLibrary) -> some View {
         if let entry = speech.speakerEntry {
-            YankSettingsRow("speech.speakers", title: "Tell speakers apart in meetings") {
+            YankSettingsRow(.speechSpeakers) {
                 HStack(spacing: Space.md) {
                     Text("\(entry.name) · \(Self.size(entry.bytes))")
                         .foregroundStyle(.secondary)
