@@ -9,7 +9,7 @@ import YankSync
 
 struct InboxClipMaker: SyncInboxClipMaking {
     private static let pageTextName = "page.txt"
-    private static let maxTitleBytes = 256
+    private static let maxTitleCharacters = 256
 
     /// Where the Saved items this device holds are read, so a page or note that is already saved is not saved twice.
     private let saved: SavedCollectionAdapter?
@@ -86,7 +86,7 @@ struct InboxClipMaker: SyncInboxClipMaking {
 
     /// A page or a note the browser extension saved, or nil when this device already has it: a page whose address
     /// is saved, or a note with the same text as a live note. A page carries its readable text as one `page.txt`
-    /// attachment, kept only when it fits what a Saved page holds. Text and titles are cut by UTF-8 bytes.
+    /// attachment, kept only when it fits what a Saved page holds. A note's text is cut by UTF-8 bytes and a title by Unicode scalar values.
     private func makeSaved(_ item: SyncInboxText, as save: String) async throws(SyncError) -> SyncInboxClip? {
         let uuid = try UUID(syncBytes: item.id)
         let existing = await saved?.liveRecords() ?? []
@@ -99,7 +99,7 @@ struct InboxClipMaker: SyncInboxClipMaking {
             let attachment = item.attachments.first { $0.name == Self.pageTextName }
             if let data = attachment?.data, data.count <= SavedRecord.maxPageTextBytes { textFile = data }
             record = SavedRecord.page(id: uuid, address: item.text,
-                                      title: (item.title ?? "").prefix(utf8Bytes: Self.maxTitleBytes),
+                                      title: (item.title ?? "").prefix(scalars: Self.maxTitleCharacters),
                                       hasText: textFile != nil, now: item.receivedAt)
         } else {
             let text = item.text.prefix(utf8Bytes: SavedRecord.maxNoteBytes)

@@ -49,7 +49,7 @@ enum IOSReadableText {
         for pattern in candidates {
             if let found = firstMatch(pattern, in: html) {
                 let title = collapseSpaces(decode(found))
-                if !title.isEmpty { return String(title.prefix(256)) }
+                if !title.isEmpty { return title.prefix(scalars: 256) }
             }
         }
         return ""
