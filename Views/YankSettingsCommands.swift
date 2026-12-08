@@ -23,6 +23,8 @@ struct YankSettingsCommands: View {
             YankSettingsToggle("tool.ai", title: "Do: plans that act on files and apps", isOn: toolBinding([.ai]))
             YankSettingsToggle("tool.commands", title: "Grab text, Pick colour, Keep awake",
                                isOn: toolBinding(Self.toolsTogether))
+            YankSettingsToggle(.awakeLidClosed, isOn: saved(\.awakeLidClosed, in: settings))
+            YankSettingsToggle(.awakeTellPhone, isOn: saved(\.awakeTellPhone, in: settings))
             YankSettingsToggle("tool.files", title: "Search files", isOn: toolBinding([.files]))
             SettingsAgentsSection(settings: settings, mcpServer: model.status.mcpServer)
         }

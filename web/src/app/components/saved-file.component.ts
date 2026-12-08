@@ -1,0 +1,114 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
+import { Component, ViewEncapsulation, effect, inject, input, output, signal, untracked } from '@angular/core';
+import { SavedFile } from '../models/saved.models';
+import { formatByteSize } from '../models/sync.models';
+import { SavedRecordsService } from '../services/saved-records.service';
+import { SavedMoreComponent } from './saved-more.component';
+
+const REVOKE_DELAY_MS = 60_000;
+const PERCENT = 100;
+
+/** A saved file: its facts and a Download that opens it a few chunks at a time, resuming a request that fails. */
+@Component({
+  selector: 'yank-saved-file',
+  standalone: true,
+  imports: [SavedMoreComponent],
+  encapsulation: ViewEncapsulation.None,
+  template: `
+    <div class="preview-head">
+      <p class="preview-source">{{ file().group ?? 'Saved' }} · file</p>
+      <h2 tabindex="-1">{{ file().name }}</h2>
+      <div class="actions">
+        <button type="button" class="btn primary" [disabled]="downloading()" (click)="download()">
+          {{ downloading() ? 'Downloading ' + percent() + '%' : 'Download' }}
+        </button>
+        @if (downloading()) {
+          <button type="button" class="btn" (click)="cancel()">Cancel</button>
+        }
+        <yank-saved-more [entry]="file()" (removed)="removed.emit()" />
+      </div>
+    </div>
+
+    @if (error(); as message) {
+      <p class="error-text" role="alert">{{ message }}</p>
+    }
+
+    <dl class="preview-facts">
+      <div>
+        <dt class="fact-label">Name</dt>
+        <dd class="fact-val">{{ file().fileName }}</dd>
+      </div>
+      <div>
+        <dt class="fact-label">Size</dt>
+        <dd class="fact-val">{{ size() }}</dd>
+      </div>
+      <div>
+        <dt class="fact-label">Type</dt>
+        <dd class="fact-val">{{ file().mime }}</dd>
+      </div>
+    </dl>
+  `,
+})
+export class SavedFileComponent {
+  private readonly saved = inject(SavedRecordsService);
+
+  readonly file = input.required<SavedFile>();
+  readonly removed = output<void>();
+
+  readonly downloading = signal(false);
+  readonly percent = signal(0);
+  readonly error = signal<string | null>(null);
+  private abort: AbortController | null = null;
+
+  constructor() {
+    effect(() => {
+      void this.file().id;
+      untracked(() => {
+        this.abort?.abort();
+        this.error.set(null);
+      });
+    });
+  }
+
+  size(): string {
+    return formatByteSize(this.file().size);
+  }
+
+  cancel(): void {
+    this.abort?.abort();
+  }
+
+  async download(): Promise<void> {
+    if (this.downloading()) {
+      return;
+    }
+    const file = this.file();
+    this.abort = new AbortController();
+    const abort = this.abort;
+    this.downloading.set(true);
+    this.percent.set(0);
+    this.error.set(null);
+    try {
+      const blob = await this.saved.downloadFile(
+        file,
+        (done, total) => this.percent.set(total === 0 ? PERCENT : Math.floor((done / total) * PERCENT)),
+        abort.signal
+      );
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = file.fileName;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), REVOKE_DELAY_MS);
+    } catch (err) {
+      if (!abort.signal.aborted) {
+        console.warn('Could not download the file.', err);
+        this.error.set('Could not download this file. Try again.');
+      }
+    } finally {
+      this.downloading.set(false);
+    }
+  }
+}

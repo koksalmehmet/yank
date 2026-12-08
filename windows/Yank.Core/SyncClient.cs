@@ -13,6 +13,10 @@ namespace Yank.Core;
 
 public class SyncException : Exception
 {
+    public const int QuotaExceededStatus = 413;
+    public const string QuotaExceededCode = "quota-exceeded";
+    public const string QuotaExceededMessage = "Your server is out of space.";
+
     public SyncException(int status, string code, string message, StoredRecord? conflictRecord = null) : base(message)
     {
         Status = status;
@@ -46,6 +50,7 @@ public sealed record ServerInfo(IReadOnlyList<int> Versions, long MaxRecordBytes
     private const string KeyRotationFeature = "key-rotation";
     private const string PairingTwoFeature = "pairing-2";
     private const string DevicesFeature = "devices";
+    private const string NoticePushFeature = "notice-push";
 
     /// <summary>A server without this feature never rotates the account key, so devices cannot be removed one by one.</summary>
     public bool RotatesKeys => Features.Contains(KeyRotationFeature);
@@ -54,6 +59,9 @@ public sealed record ServerInfo(IReadOnlyList<int> Versions, long MaxRecordBytes
     public bool PairsWithoutTyping => Features.Contains(PairingTwoFeature);
 
     public bool ListsDevices => Features.Contains(DevicesFeature);
+
+    /// <summary>A server without this feature does not relay sealed alerts to phones.</summary>
+    public bool PushesNotices => Features.Contains(NoticePushFeature);
 }
 
 /// <summary>A device signed in to the account on the server. The wrap key and its mac let a later key change reach the device.</summary>
@@ -231,6 +239,15 @@ public sealed partial class SyncClient : IDisposable
         var json = "{\"record\":" + ProtocolJson.String(SyncCrypto.Base64Url(_keys.InboxRecord())) + "}";
         using var response = await Send(HttpMethod.Put, "/v1/inbox/key", Json(json), true, cancellationToken).ConfigureAwait(false);
         await Expect(response, HttpStatusCode.NoContent, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Asks the relay, through the server, to show a sealed notice on the phone that owns the handle.</summary>
+    public async Task PushNotice(byte[] handle, byte[] payload, CancellationToken cancellationToken)
+    {
+        var json = "{\"handle\":" + ProtocolJson.String(SyncCrypto.Base64Url(handle))
+            + ",\"kind\":\"notice\",\"payload\":" + ProtocolJson.String(SyncCrypto.Base64Url(payload)) + "}";
+        using var response = await Send(HttpMethod.Post, "/v1/push", Json(json), true, cancellationToken).ConfigureAwait(false);
+        await Expect(response, HttpStatusCode.Accepted, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<InboxPage> ListInbox(string? after, CancellationToken cancellationToken)
@@ -692,6 +709,11 @@ public sealed partial class SyncClient : IDisposable
         if ((int)response.StatusCode == 401 && code == "oidc-required")
         {
             throw new OidcRequiredException();
+        }
+
+        if ((int)response.StatusCode == SyncException.QuotaExceededStatus && code == SyncException.QuotaExceededCode)
+        {
+            throw new SyncException(SyncException.QuotaExceededStatus, code, SyncException.QuotaExceededMessage);
         }
 
         throw new SyncException((int)response.StatusCode, code, "The server answered " + (int)response.StatusCode + " " + code + ".", conflictRecord);

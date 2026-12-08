@@ -214,6 +214,10 @@ list.yank-list > row:selected label.yank-row-secondary {{
   color: {secondary_selected};
 }}
 
+list.yank-list > row.yank-marked {{
+  box-shadow: inset 3px 0 0 {accent_color};
+}}
+
 .yank-row-title {{
   font-size: {t_input};
 }}

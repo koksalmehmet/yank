@@ -16,6 +16,8 @@ extension YankSyncState {
         if showICloudAdd { return "iPhone, iPad or another Mac" }
         if showTurnOffEmail { return SyncTurnOffEmailSheet.title }
         if emailKeys != nil { return "Send to Yank by email" }
+        if showTurnOffBrowserSave { return SyncTurnOffBrowserSaveSheet.title }
+        if browserSaveKey != nil { return "Save from the browser" }
         if showNewLibrary { return "New group" }
         if showJoinLibrary, let controller, case .active = controller.accountStatus { return "Join group" }
         if let invite = libraryInviteLink { return "Invite to \(invite.libraryName)" }
@@ -72,6 +74,14 @@ extension YankSyncSettings {
             )
         } else if let keys = state.emailKeys {
             SyncEmailKeysSheet(keys: keys, close: { state.emailKeys = nil })
+        } else if state.showTurnOffBrowserSave, let controller = syncController {
+            SyncTurnOffBrowserSaveSheet(
+                busy: state.browserSaveSwitching,
+                cancel: { state.showTurnOffBrowserSave = false },
+                confirm: { turnOffBrowserSave(controller) }
+            )
+        } else if let key = state.browserSaveKey {
+            SyncBrowserSaveKeySheet(key: key, close: { state.browserSaveKey = nil })
         } else if state.showNewLibrary, let controller = syncController {
             SyncNewLibrarySheet(
                 create: { name in await controller.createSharedLibrary(name: name) != nil },

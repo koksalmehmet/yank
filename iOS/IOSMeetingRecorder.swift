@@ -1,0 +1,400 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
+import AVFoundation
+import Observation
+
+/// Where a meeting's audio is kept: on this phone only, until the person deletes it. The transcript and notes
+/// are what sync.
+enum IOSMeetingAudio {
+    private static let folderName = "MeetingAudio"
+
+    static func url(for id: UUID) -> URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent(folderName, isDirectory: true).appendingPathComponent("\(id.uuidString).pcm")
+    }
+
+    static func exists(_ id: UUID) -> Bool {
+        url(for: id).map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+    }
+
+    static func delete(_ id: UUID) {
+        guard let url = url(for: id), FileManager.default.fileExists(atPath: url.path) else { return }
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch {
+            clipStoreLog.error("Could not delete a meeting recording.")
+        }
+    }
+
+    /// Creates the file for a new recording in a folder the backup leaves out.
+    static func create(_ id: UUID) throws -> FileHandle {
+        guard let url = url(for: id) else { throw CocoaError(.fileWriteNoPermission) }
+        let folder = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        var excluded = folder
+        var attributes = URLResourceValues()
+        attributes.isExcludedFromBackup = true
+        try excluded.setResourceValues(attributes)
+        guard FileManager.default.createFile(
+            atPath: url.path, contents: nil,
+            attributes: [.posixPermissions: 0o600, .protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
+        ) else { throw CocoaError(.fileWriteUnknown) }
+        return try FileHandle(forWritingTo: url)
+    }
+}
+
+/// Takes the microphone's samples on the audio thread, keeps them in the recording file as 16-bit audio, and
+/// hands the engine a chunk each time enough has been heard.
+final class IOSMeetingAudioSink: @unchecked Sendable {
+    struct Chunk: Sendable {
+        let startMs: Int64
+        let samples: [Float]
+    }
+
+    private static let int16Scale: Float = 32_767
+    private static let minimumTailSamples = IOSSpeechEngine.sampleRate / 2
+
+    private let lock = NSLock()
+    private let handle: FileHandle
+    private let chunkSamples: Int
+    private let continuation: AsyncStream<Chunk>.Continuation
+    private var buffer: [Float] = []
+    private var emitted = 0
+    private var writeFailed = false
+
+    init(handle: FileHandle, chunkSeconds: Int, continuation: AsyncStream<Chunk>.Continuation) {
+        self.handle = handle
+        chunkSamples = chunkSeconds * IOSSpeechEngine.sampleRate
+        self.continuation = continuation
+    }
+
+    /// Whether the recording file could not be written, as when the phone is full.
+    var didFailToWrite: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return writeFailed
+    }
+
+    func accept(_ samples: [Float]) {
+        lock.lock()
+        defer { lock.unlock() }
+        let pcm = samples.map { Int16(max(-1, min(1, $0)) * Self.int16Scale) }
+        do {
+            try handle.write(contentsOf: pcm.withUnsafeBytes { Data($0) })
+        } catch {
+            writeFailed = true
+        }
+        buffer.append(contentsOf: samples)
+        while buffer.count >= chunkSamples {
+            emit(Array(buffer.prefix(chunkSamples)))
+            buffer.removeFirst(chunkSamples)
+        }
+    }
+
+    /// Sends what is left, closes the file and ends the chunk stream.
+    func finish() {
+        lock.lock()
+        defer { lock.unlock() }
+        if buffer.count >= Self.minimumTailSamples { emit(buffer) }
+        buffer = []
+        do {
+            try handle.close()
+        } catch {
+            writeFailed = true
+        }
+        continuation.finish()
+    }
+
+    private func emit(_ samples: [Float]) {
+        let start = Int64(emitted) * 1_000 / Int64(IOSSpeechEngine.sampleRate)
+        emitted += samples.count
+        continuation.yield(Chunk(startMs: start, samples: samples))
+    }
+}
+
+/// A meeting being recorded: the microphone, a live transcript with speakers, and notes at the end.
+@MainActor
+@Observable
+final class IOSMeetingRecorder {
+    enum Phase: Equatable {
+        case idle
+        case recording
+        case writing
+    }
+
+    struct Line: Identifiable, Equatable {
+        let id = UUID()
+        let speaker: Int?
+        let startMs: Int64
+        let text: String
+    }
+
+    private static let chunkSeconds = 15
+    private static let tapBufferFrames: AVAudioFrameCount = 4_096
+    private static let maxTranscriptBytes = 8 * 1_024 * 1_024
+    private static let transcriptSlackBytes = 4_096
+
+    private(set) var phase: Phase = .idle
+    private(set) var lines: [Line] = []
+    private(set) var startedAt: Date?
+    private(set) var title = ""
+    private(set) var message: String?
+    /// The meeting that was just written up, for the screen to open.
+    private(set) var finishedID: UUID?
+
+    @ObservationIgnored private let saved: IOSSavedStore
+    @ObservationIgnored private let settings: IOSSettings
+    @ObservationIgnored private let dictation: IOSDictationSession
+    @ObservationIgnored private let engine = IOSSpeechEngine()
+    @ObservationIgnored private let capture = IOSPCMCapture()
+    @ObservationIgnored private let audio = AVAudioEngine()
+    @ObservationIgnored private let activity = IOSMicrophoneActivityController()
+    @ObservationIgnored private var sink: IOSMeetingAudioSink?
+    @ObservationIgnored private var consumer: Task<[SpokenSegment], Never>?
+    @ObservationIgnored private var recordID: UUID?
+    @ObservationIgnored private var hasSpeakerModel = false
+
+    init(saved: IOSSavedStore, settings: IOSSettings, dictation: IOSDictationSession) {
+        self.saved = saved
+        self.settings = settings
+        self.dictation = dictation
+    }
+
+    // MARK: Starting
+
+    /// Starts recording a meeting called `name`. Returns whether it started; `message` says why not.
+    func start(name: String, group: String?) async -> Bool {
+        guard phase == .idle else { return false }
+        message = nil
+        finishedID = nil
+        guard await AVAudioApplication.requestRecordPermission() else {
+            message = "Allow the microphone in Settings to record."
+            return false
+        }
+        let models = IOSSpeechModels.installed()
+        let fields = settings.syncedFields
+        guard let transcriber = fields.speechModel.flatMap({ id in models.first { $0.id == id && $0.transcribes } })
+            ?? models.first(where: \.transcribes) else {
+            message = IOSSpeechError.noModel.message
+            return false
+        }
+        let speakerModel = models.first(where: \.separatesSpeakers)?.id
+        dictation.shutDown()
+        var created: UUID?
+        do {
+            try saved.loadIfNeeded()
+            try await engine.beginMeeting(speakerModel: speakerModel)
+            let now = IOSSavedStore.now()
+            let record = SavedRecord.meeting(
+                name: name, startedAt: now, group: group, now: now,
+                deviceOrigin: DeviceIdentity.current, deviceName: IOSDeviceWords.name
+            )
+            try saved.save(record)
+            created = record.id
+            try beginRecording(record, transcriber: transcriber.id, fields: fields)
+        } catch {
+            clipStoreLog.error("Could not start recording a meeting.")
+            message = (error as? IOSSpeechError)?.message ?? "Yank couldn’t start recording."
+            await engine.unload()
+            if let created {
+                IOSMeetingAudio.delete(created)
+                do {
+                    _ = try saved.delete(id: created)
+                } catch {
+                    clipStoreLog.error("Could not remove a meeting that did not start.")
+                }
+            }
+            return false
+        }
+        hasSpeakerModel = speakerModel != nil
+        return true
+    }
+
+    private func beginRecording(_ record: SavedRecord, transcriber: String, fields: SyncedSettingFields) throws {
+        let handle = try IOSMeetingAudio.create(record.id)
+        let (stream, continuation) = AsyncStream.makeStream(of: IOSMeetingAudioSink.Chunk.self)
+        let sink = IOSMeetingAudioSink(handle: handle, chunkSeconds: Self.chunkSeconds, continuation: continuation)
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playAndRecord, mode: .default, options: [.mixWithOthers])
+        try session.setActive(true)
+        let format = audio.inputNode.outputFormat(forBus: 0)
+        guard capture.prepare(input: format) else { throw CocoaError(.fileReadUnknown) }
+        capture.attach(to: audio.inputNode, format: format, frames: Self.tapBufferFrames)
+        audio.prepare()
+        try audio.start()
+        capture.begin(sink: { sink.accept($0) })
+        self.sink = sink
+        recordID = record.id
+        title = record.name
+        lines = []
+        startedAt = record.startedAt
+        phase = .recording
+        let engine = engine
+        let language = IOSSpeechSettings.languageHint(fields.speechLanguage)
+        let vocabulary = (fields.vocabulary ?? []).map(\.term)
+        consumer = Task { [weak self] in
+            var segments: [SpokenSegment] = []
+            for await chunk in stream {
+                do throws(IOSSpeechError) {
+                    let heard = try await engine.transcribeChunk(
+                        chunk.samples, startMs: chunk.startMs, model: transcriber, language: language,
+                        vocabulary: vocabulary
+                    )
+                    segments += heard
+                    self?.show(heard)
+                } catch {
+                    clipStoreLog.error("The speech engine could not write a stretch of a meeting down.")
+                }
+            }
+            return segments
+        }
+        showActivity(.recording)
+        Task { await MicrophoneCommandBus.shared.register { [weak self] _ in await self?.stop() } }
+    }
+
+    private func show(_ heard: [SpokenSegment]) {
+        lines += heard.map { Line(speaker: $0.speaker, startMs: $0.startMs, text: $0.text) }
+    }
+
+    private func showActivity(_ phase: Phase) {
+        activity.show(.meeting, state: MicrophoneActivityAttributes.ContentState(
+            stage: phase == .writing ? .writing : .listening, startedAt: startedAt ?? Date(), destination: nil
+        ))
+    }
+
+    // MARK: Finishing
+
+    /// Stops recording and writes the meeting up: the transcript, who said what, and notes.
+    func stop() async {
+        guard phase == .recording, let id = recordID, let sink, let consumer else { return }
+        phase = .writing
+        showActivity(.writing)
+        audio.inputNode.removeTap(onBus: 0)
+        audio.stop()
+        capture.discard()
+        sink.finish()
+        let writeFailed = sink.didFailToWrite
+        var segments = await consumer.value
+        let turns = await engine.endMeeting()
+        if !turns.isEmpty { segments = Self.relabelled(segments, with: turns) }
+        await engine.unload()
+        self.sink = nil
+        self.consumer = nil
+        teardownSession()
+        await write(segments: segments, id: id, hasSpeakers: hasSpeakerModel)
+        if writeFailed { message = "The phone ran out of space, so part of the recording is missing." }
+        recordID = nil
+        finishedID = id
+        phase = .idle
+    }
+
+    /// Stops recording and throws the meeting away.
+    func discard() async {
+        guard phase == .recording, let id = recordID, let sink, let consumer else { return }
+        audio.inputNode.removeTap(onBus: 0)
+        audio.stop()
+        capture.discard()
+        sink.finish()
+        _ = await consumer.value
+        _ = await engine.endMeeting()
+        await engine.unload()
+        self.sink = nil
+        self.consumer = nil
+        teardownSession()
+        IOSMeetingAudio.delete(id)
+        do {
+            _ = try saved.delete(id: id)
+        } catch {
+            clipStoreLog.error("Could not remove a meeting that was discarded.")
+        }
+        recordID = nil
+        phase = .idle
+    }
+
+    private func teardownSession() {
+        activity.end()
+        Task { await MicrophoneCommandBus.shared.register(nil) }
+        do {
+            try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        } catch {
+            clipStoreLog.error("Could not release the audio session after a meeting.")
+        }
+    }
+
+    /// Gives every segment the speaker whose final turn overlaps it the most.
+    private static func relabelled(_ segments: [SpokenSegment], with turns: [SpokenSegment]) -> [SpokenSegment] {
+        segments.map { segment in
+            var best: (speaker: Int, overlap: Int64)?
+            for turn in turns {
+                guard let speaker = turn.speaker else { continue }
+                let overlap = min(segment.endMs, turn.endMs) - max(segment.startMs, turn.startMs)
+                if overlap > (best?.overlap ?? 0) { best = (speaker, overlap) }
+            }
+            return SpokenSegment(speaker: best?.speaker ?? segment.speaker, startMs: segment.startMs,
+                                 endMs: segment.endMs, text: segment.text)
+        }
+    }
+
+    private struct TranscriptFile: Encodable {
+        struct Segment: Encodable {
+            let speaker: String
+            let start: Int64
+            let end: Int64
+            let text: String
+        }
+
+        let segments: [Segment]
+    }
+
+    private func write(segments: [SpokenSegment], id: UUID, hasSpeakers: Bool) async {
+        let spoken = segments.filter { !$0.text.isEmpty }
+        var written: [TranscriptFile.Segment] = []
+        var bytes = Self.transcriptSlackBytes
+        for segment in spoken {
+            bytes += segment.text.utf8.count + 80
+            if bytes > Self.maxTranscriptBytes { break }
+            written.append(.init(speaker: "S\(segment.speaker ?? 1)", start: segment.startMs, end: segment.endMs,
+                                 text: segment.text))
+        }
+        let speakerIDs = hasSpeakers
+            ? Set(written.map(\.speaker)).sorted { (Int($0.dropFirst()) ?? 0) < (Int($1.dropFirst()) ?? 0) } : []
+        let plain = written.map { piece in
+            hasSpeakers ? "\(Self.speakerName(piece.speaker)): \(piece.text)" : piece.text
+        }.joined(separator: "\n")
+        var notes: IOSMeetingNotes?
+        if !plain.isEmpty, IOSLibraryAI.isAvailable {
+            do throws(IOSLibraryAIError) {
+                notes = try await IOSLibraryAI.meetingNotes(from: plain)
+            } catch {
+                message = "Yank couldn’t write the notes. The transcript is saved."
+            }
+        } else if !plain.isEmpty {
+            message = "Notes need Apple Intelligence on this iPhone. The transcript is saved."
+        }
+        do {
+            if !written.isEmpty {
+                try saved.writeFile(try JSONEncoder().encode(TranscriptFile(segments: written)), id: id, name: .transcript)
+            }
+            try saved.update(id: id) { record, now in
+                record.setEnded(now, now: now)
+                record.setSpeakers(speakerIDs.map { SavedSpeaker(id: $0, name: Self.speakerName($0)) }, now: now)
+                if !written.isEmpty { record.set(.hasTranscript, .boolean(true), now: now) }
+                if let notes {
+                    record.set(.summary, .string(notes.summary), now: now)
+                    record.setDecisions(notes.decisions, now: now)
+                    record.setTodos(notes.todos, now: now)
+                }
+            }
+        } catch {
+            clipStoreLog.error("Could not save a written-up meeting.")
+            message = "Yank couldn’t save the meeting."
+        }
+    }
+
+    /// "S2" as "Speaker 2".
+    static func speakerName(_ id: String) -> String {
+        "Speaker \(id.dropFirst())"
+    }
+}

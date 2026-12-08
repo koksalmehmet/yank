@@ -35,10 +35,17 @@
 	<true/>
 	<key>NSCameraUsageDescription</key>
 	<string>Yank uses the camera to scan the pairing code shown on your other device.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Yank reads your calendar to name a meeting you record after the event that is on now.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Yank listens while you dictate or record a meeting. Speech is turned into text on this iPhone.</string>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Yank uses Face ID to unlock your clipboard history, snippets, and recovery key.</string>
 	<key>UIBackgroundModes</key>
 	<array>
+		<string>audio</string>
 		<string>remote-notification</string>
 	</array>
 	<key>UILaunchScreen</key>

@@ -223,8 +223,8 @@ final class YankAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                             willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
         let content = notification.request.content
-        let isFallbackBody = content.body == PushKeychain.fallback
-        guard content.userInfo[PushKeychain.openKey] != nil || isFallbackBody else { return [] }
+        let isFallbackBody = PushKeychain.isFallbackBody(content.body)
+        guard PushKeychain.carriesMessage(content.userInfo) || isFallbackBody else { return [] }
         return await MainActor.run {
             guard !Self.usesFixture else { return [] }
             let runtime = IOSAppRuntime.shared

@@ -164,7 +164,7 @@ final class YankActionsExecution {
              .forgetMemoryApp, .forgetMemoryToday, .forgetMemoryLastWeek, .forgetMemoryRange,
              .packContext, .askScreen, .save, .note, .dictate, .pasteLastDictation, .readAloud, .captureArea,
              .readQR, .restoreWindow, .keepAwakeForAgents, .handOffToAgent, .pasteSeveral, .cleanLink,
-             .meeting, .digest:
+             .meeting, .digest, .pastePlainText, .emptyClipboardLater:
             throw YankPlanError("The model requested an unknown action.")
         }
         return .none

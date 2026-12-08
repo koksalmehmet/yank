@@ -162,7 +162,7 @@ struct IOSPairingScanner: View {
     }
 }
 
-private struct PairingCameraView: UIViewControllerRepresentable {
+struct PairingCameraView: UIViewControllerRepresentable {
     let recognized: (String?) -> Void
     let unavailable: () -> Void
 

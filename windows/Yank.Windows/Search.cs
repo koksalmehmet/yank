@@ -16,6 +16,9 @@ internal sealed class Library
     public required IReadOnlyDictionary<string, UsageRecord> Usage { get; init; }
     public required IReadOnlyDictionary<string, string> DeviceNames { get; init; }
     public required string LocalDevice { get; init; }
+
+    /// <summary>The agent the person chose to ask, or empty when none is chosen.</summary>
+    public string AskAgent { get; init; } = "";
 }
 
 internal static class SavedText
@@ -96,6 +99,11 @@ internal static class PanelSearch
             var matched = entries.Where(entry => SectionOf(entry) == section).Take(Metrics.GroupCap).ToList();
             if (section == SectionCommands)
             {
+                if (library.AskAgent.Length > 0)
+                {
+                    matched.Add(Ask(library.AskAgent, query));
+                }
+
                 matched.Add(Web(query));
             }
 
@@ -196,6 +204,17 @@ internal static class PanelSearch
         Detail = expression,
         Icon = RowIcon.Command,
         Payload = formatted,
+    };
+
+    private static Entry Ask(string agent, string query) => new()
+    {
+        Id = "ask:" + query,
+        Kind = EntryKind.Ask,
+        Group = ResultGroup.Commands,
+        Title = "Ask " + agent + " “" + query + "”",
+        Detail = "Sent to " + agent + " on this PC",
+        Icon = RowIcon.Command,
+        Payload = query,
     };
 
     private static Entry Web(string query) => new()

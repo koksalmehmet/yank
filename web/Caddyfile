@@ -14,7 +14,7 @@
 		Referrer-Policy "no-referrer"
 		Cross-Origin-Opener-Policy "same-origin-allow-popups"
 		Cross-Origin-Resource-Policy "same-origin"
-		Permissions-Policy "camera=(), geolocation=(), microphone=()"
+		Permissions-Policy "camera=(), geolocation=(), microphone=(self)"
 		-Server
 	}
 

@@ -30,6 +30,8 @@ const EMPTY_MESSAGE: &str = "Copy something. It shows up here.";
 /// How many characters of a clip's title the delete toast shows.
 const TOAST_TITLE_CHARS: usize = 40;
 const PAUSED_MESSAGE: &str = "Paused. New copies are not kept.";
+const MARKED_CLASS: &str = "yank-marked";
+const MARK_TEXT_ONLY_MESSAGE: &str = "Only text clips can be pasted together";
 
 /// A clip's title cut to what the delete toast shows.
 fn short_title(title: &str) -> String {
@@ -64,6 +66,8 @@ pub struct PanelWindow {
     row_hints: Rc<RefCell<Vec<Option<gtk4::Box>>>>,
     apps_cache: Rc<RefCell<Vec<DesktopAppEntry>>>,
     pending_undo: Rc<RefCell<PendingClipUndo>>,
+    /// The clips marked for "Paste several", in the order they were marked.
+    marks: Rc<RefCell<Vec<String>>>,
     ctx: AppContext,
 }
 
@@ -160,6 +164,7 @@ impl PanelWindow {
             row_hints: Rc::new(RefCell::new(Vec::new())),
             apps_cache: Rc::new(RefCell::new(load_desktop_apps())),
             pending_undo: Rc::new(RefCell::new(PendingClipUndo::default())),
+            marks: Rc::new(RefCell::new(Vec::new())),
             ctx,
         };
         this.wire_events();
@@ -171,7 +176,9 @@ impl PanelWindow {
     }
 
     pub fn show(&self) {
+        self.ctx.note_front_window();
         self.close_popover();
+        self.marks.borrow_mut().clear();
         self.entry.set_text("");
         self.ctx.capture_clipboard_now();
         self.refresh();
@@ -283,6 +290,11 @@ impl PanelWindow {
             return glib::Propagation::Stop;
         }
 
+        if ctrl && key == gdk::Key::space {
+            self.toggle_mark();
+            return glib::Propagation::Stop;
+        }
+
         if key == gdk::Key::space && !focused_widget_is_button(&self.window) && entry_empty {
             if self.active_popover.borrow().is_some() {
                 self.close_popover();
@@ -326,7 +338,9 @@ impl PanelWindow {
                 if focused_widget_is_button(&self.window) {
                     return glib::Propagation::Proceed;
                 }
-                if let Some(item_idx) = self.selected_item_index() {
+                if !self.marks.borrow().is_empty() {
+                    self.paste_marked();
+                } else if let Some(item_idx) = self.selected_item_index() {
                     self.activate_item(item_idx, shift);
                 }
                 glib::Propagation::Stop
@@ -414,6 +428,9 @@ impl PanelWindow {
             }
 
             let (row, hint) = build_row(item, can_paste);
+            if Self::clip_id_of(item).is_some_and(|id| self.marks.borrow().iter().any(|marked| marked == id)) {
+                row.add_css_class(MARKED_CLASS);
+            }
             if first_selectable.is_none() {
                 first_selectable = Some(row.clone());
             }
@@ -587,7 +604,9 @@ impl PanelWindow {
             }
             LauncherAction::RunCommand { command } => {
                 self.ctx.run_command(command);
-                self.window.set_visible(false);
+                if !command.keeps_panel_open() {
+                    self.window.set_visible(false);
+                }
             }
             LauncherAction::OpenAddress { url } => {
                 if let Err(err) = gtk4::gio::AppInfo::launch_default_for_uri(&url, gtk4::gio::AppLaunchContext::NONE) {
@@ -597,6 +616,45 @@ impl PanelWindow {
                 self.window.set_visible(false);
             }
         }
+    }
+
+    /// Marks or unmarks the selected text clip for "Paste several".
+    fn toggle_mark(&self) {
+        let (Some(row), Some((_, item))) = (self.list_box.selected_row(), self.selected_item()) else {
+            return;
+        };
+        let Some(clip_id) = Self::clip_id_of(&item) else {
+            return;
+        };
+        let is_text = matches!(&item.action, LauncherAction::PasteClip { text: Some(_), .. });
+        if !is_text {
+            self.show_toast(MARK_TEXT_ONLY_MESSAGE);
+            return;
+        }
+        let mut marks = self.marks.borrow_mut();
+        if let Some(position) = marks.iter().position(|marked| marked == clip_id) {
+            marks.remove(position);
+            row.remove_css_class(MARKED_CLASS);
+        } else {
+            marks.push(clip_id.to_string());
+            row.add_css_class(MARKED_CLASS);
+        }
+        drop(marks);
+        self.move_selection(1);
+    }
+
+    /// Pastes the marked clips as one text, one clip to a line, in the order they were marked.
+    fn paste_marked(&self) {
+        let ids = std::mem::take(&mut *self.marks.borrow_mut());
+        let texts: Vec<String> = ids
+            .iter()
+            .filter_map(|id| self.full_clip(id))
+            .filter_map(|clip| clip.text_content)
+            .collect();
+        if texts.is_empty() {
+            return;
+        }
+        self.paste_text(&texts.join("\n"));
     }
 
     fn paste_clip(&self, clip: &ClipItem, plain: bool) {

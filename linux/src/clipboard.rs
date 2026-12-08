@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const KDE_PASSWORD_HINT_MIME: &str = "x-kde-passwordManagerHint";
 const MAX_IMAGE_CAPTURE_BYTES: usize = 16 * 1024 * 1024;
@@ -23,6 +23,8 @@ const IMAGE_FINGERPRINT_EDGE: u32 = 8;
 // Wayland and GDK can each encode the same copy, and the second encoding arrives immediately.
 const IMAGE_IGNORE_REENCODE_WINDOW: Duration = Duration::from_millis(500);
 const FOCUS_RESULT_POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// A clipboard change this soon after Yank emptied the clipboard is that change, not a new copy.
+const OWN_CLEAR_ECHO_WINDOW: Duration = Duration::from_millis(500);
 
 const CONCEALED_MIMES: &[&str] = &[
     "org.nspasteboard.ConcealedType",
@@ -152,6 +154,19 @@ struct ClipboardMonitorState {
     next_capture_token: u64,
     pending_captures: HashMap<u64, PendingCapture>,
     listeners: Vec<ClipListener>,
+    /// The countdown that empties the clipboard after a copy, when the person chose one.
+    auto_clear_timer: Option<glib::SourceId>,
+    /// When Yank last emptied the clipboard itself.
+    own_clear_at: Option<Instant>,
+}
+
+/// What cleaning the link on the clipboard did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CleanLinkOutcome {
+    Cleaned,
+    /// The clipboard holds no link, or its link has no tracking.
+    NothingToClean,
+    Failed,
 }
 
 impl Default for ClipboardMonitor {
@@ -175,6 +190,8 @@ impl ClipboardMonitor {
                 next_capture_token: 0,
                 pending_captures: HashMap::new(),
                 listeners: Vec::new(),
+                auto_clear_timer: None,
+                own_clear_at: None,
             })),
         }
     }
@@ -231,6 +248,7 @@ impl ClipboardMonitor {
                                 ClipboardCaptureCapability::WaylandFocusOnly { reason };
                         }
                         WaylandClipboardEvent::Text { text, focus } => {
+                            monitor_wl.note_copy(&storage_wl);
                             if !settings_wl.borrow().capture_paused {
                                 monitor_wl.capture_with_focus(
                                     storage_wl.clone(),
@@ -241,6 +259,7 @@ impl ClipboardMonitor {
                             }
                         }
                         WaylandClipboardEvent::Image { bytes, focus } => {
+                            monitor_wl.note_copy(&storage_wl);
                             if !settings_wl.borrow().capture_paused {
                                 monitor_wl.capture_with_focus(
                                     storage_wl.clone(),
@@ -261,8 +280,79 @@ impl ClipboardMonitor {
         let clipboard = display.clipboard();
         let monitor = self.clone();
         clipboard.connect_changed(move |_| {
+            monitor.note_copy(&storage);
             monitor.capture_now(&storage, &settings);
         });
+    }
+
+    /// Starts the countdown that empties the clipboard after a copy, when the person chose one. A newer copy
+    /// starts it again.
+    fn note_copy(&self, storage: &Rc<RefCell<Storage>>) {
+        {
+            let mut state = self.inner.borrow_mut();
+            let echo_of_own_clear = state
+                .own_clear_at
+                .take()
+                .is_some_and(|at| at.elapsed() < OWN_CLEAR_ECHO_WINDOW);
+            if echo_of_own_clear {
+                return;
+            }
+            if let Some(timer) = state.auto_clear_timer.take() {
+                timer.remove();
+            }
+        }
+        let Some(seconds) = storage.borrow().synced_fields().auto_clear_seconds() else {
+            return;
+        };
+        let monitor = self.clone();
+        let timer = glib::timeout_add_local_once(Duration::from_secs(u64::from(seconds)), move || {
+            monitor.empty_clipboard();
+        });
+        self.inner.borrow_mut().auto_clear_timer = Some(timer);
+    }
+
+    fn empty_clipboard(&self) {
+        let Some(display) = gdk::Display::default() else {
+            return;
+        };
+        {
+            let mut state = self.inner.borrow_mut();
+            state.auto_clear_timer = None;
+            state.own_clear_at = Some(Instant::now());
+            state.last_written_text = Some(String::new());
+        }
+        // A Wayland compositor lets an app set the selection only while it has focus. wl-copy does not need it.
+        if display.backend().is_wayland() && command_available("wl-copy") {
+            match std::process::Command::new("wl-copy").arg("--clear").status() {
+                Ok(status) if status.success() => return,
+                Ok(status) => eprintln!("yank: wl-copy could not empty the clipboard ({status})"),
+                Err(err) => eprintln!("yank: could not run wl-copy: {err}"),
+            }
+        }
+        display.clipboard().set_text("");
+    }
+
+    /// Replaces the link on the clipboard by the same link without tracking.
+    pub fn clean_link_on_clipboard<F: FnOnce(CleanLinkOutcome) + 'static>(&self, done: F) {
+        let Some(display) = gdk::Display::default() else {
+            done(CleanLinkOutcome::Failed);
+            return;
+        };
+        let monitor = self.clone();
+        display
+            .clipboard()
+            .read_text_async(gio::Cancellable::NONE, move |result| match result {
+                Ok(Some(text)) => match crate::link_clean::clean(text.as_str()) {
+                    Some(clean) if monitor.copy_text(&clean) => done(CleanLinkOutcome::Cleaned),
+                    Some(_) => done(CleanLinkOutcome::Failed),
+                    None => done(CleanLinkOutcome::NothingToClean),
+                },
+                Ok(None) => done(CleanLinkOutcome::NothingToClean),
+                Err(err) => {
+                    eprintln!("yank: could not read the clipboard: {err}");
+                    done(CleanLinkOutcome::Failed);
+                }
+            });
     }
 
     pub fn capture_now(
@@ -519,10 +609,19 @@ impl ClipboardMonitor {
         } else {
             None
         };
+        // The history keeps the link as it was copied; the clipboard gets the clean one.
+        let clean_link = if storage.borrow().synced_fields().clean_links() {
+            crate::link_clean::clean(&text)
+        } else {
+            None
+        };
         let clip = ClipItem::new_text(text, source_app, settings_snap.device_name);
         if let Err(err) = storage.borrow().upsert_clip(&clip) {
             eprintln!("yank: failed to save captured clip: {err}");
             return;
+        }
+        if let Some(clean) = clean_link {
+            self.copy_text(&clean);
         }
         self.notify(&clip);
     }
@@ -658,6 +757,20 @@ impl ClipboardMonitor {
             return true;
         }
         false
+    }
+
+    /// Keeps a clip that Yank made itself, such as a capture, and puts it on the clipboard. The watcher does not
+    /// capture it a second time.
+    pub fn keep_own_clip(&self, clip: &ClipItem, storage: &Rc<RefCell<Storage>>) -> bool {
+        if let Err(err) = storage.borrow().upsert_clip(clip) {
+            eprintln!("yank: failed to save a clip made by Yank: {err}");
+            return false;
+        }
+        if !self.copy_clip(clip, false) {
+            eprintln!("yank: could not put a clip made by Yank on the clipboard");
+        }
+        self.notify(clip);
+        true
     }
 
     fn notify(&self, clip: &ClipItem) {

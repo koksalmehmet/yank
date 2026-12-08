@@ -48,6 +48,9 @@ internal static class Native
     public const int VkSpace = 0x20;
     public const int VkReturn = 0x0D;
     public const int VkV = 0x56;
+    public const int VkLeftWin = 0x5B;
+    public const int VkRightWin = 0x5C;
+    private const int KeyDownBit = 0x8000;
     public const int VkOemComma = 0xBC;
     public const uint KeyEventKeyUp = 0x0002;
     public const uint InputKeyboard = 1;
@@ -390,7 +393,28 @@ internal static class Native
         }
     }
 
+    /// <summary>Lets go of Shift, Alt and Windows if they are held, so a shortcut that used them does not change the keystroke sent next.</summary>
+    public static void ReleaseModifiers()
+    {
+        var released = new List<INPUT>();
+        foreach (var key in new[] { VkShift, VkMenu, VkLeftWin, VkRightWin })
+        {
+            if ((GetAsyncKeyState(key) & KeyDownBit) != 0)
+            {
+                released.Add(Key(key, true));
+            }
+        }
+
+        if (released.Count > 0 && SendInput((uint)released.Count, released.ToArray(), Marshal.SizeOf<INPUT>()) != released.Count)
+        {
+            throw new InvalidOperationException("The held keys could not be released (" + Marshal.GetLastWin32Error() + ").");
+        }
+    }
+
     public static uint ClipboardSequence() => GetClipboardSequenceNumber();
+
+    /// <summary>Empties the clipboard.</summary>
+    public static void ClearClipboard(nint owner) => WriteClipboard(owner, []);
 
     public static bool ClipboardExcluded(nint owner)
     {

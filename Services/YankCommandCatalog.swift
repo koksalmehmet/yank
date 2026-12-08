@@ -57,6 +57,8 @@ enum YankCommandID: String, Sendable {
     case cleanLink
     case meeting
     case digest
+    case pastePlainText
+    case emptyClipboardLater
 }
 
 struct YankCommand: Sendable, Identifiable {
@@ -796,8 +798,8 @@ enum YankCommandCatalog {
         ),
         .init(
             .cleanLink,
-            "Clean link",
-            "link.badge.plus",
+            "Clean link on clipboard",
+            "link",
             keywords: ["link", "clean", "tracking", "utm", "url"],
             tool: .launcher,
             launcher: YankCommand.Row(provider: yankProvider, name: "cleanLink", kind: .yank)
@@ -809,6 +811,23 @@ enum YankCommandCatalog {
             keywords: ["meeting", "transcribe", "notes", "record", "call", "summary"],
             tool: .launcher,
             launcher: YankCommand.Row(provider: yankProvider, name: "meeting", kind: .yank)
+        ),
+        .init(
+            .pastePlainText,
+            "Paste as plain text",
+            "text.alignleft",
+            keywords: ["paste", "plain", "text", "format", "unformatted", "clean"],
+            tool: .launcher,
+            shortcut: .fixed("⌥⇧⌘V"),
+            launcher: YankCommand.Row(provider: yankProvider, name: "pastePlainText", kind: .yank)
+        ),
+        .init(
+            .emptyClipboardLater,
+            "Empty the clipboard in 1 minute",
+            "clock",
+            keywords: ["clear", "clipboard", "empty", "wipe", "erase", "timer", "password"],
+            tool: .launcher,
+            launcher: YankCommand.Row(provider: yankProvider, name: "emptyClipboardLater", kind: .yank)
         ),
         .init(
             .digest,

@@ -1,0 +1,94 @@
+// SPDX-FileCopyrightText: 2026 koksalmehmet
+// SPDX-License-Identifier: AGPL-3.0-only
+
+import Foundation
+import UniformTypeIdentifiers
+
+/// Files that became clips: dropped on the menu bar icon or the panel, or moved here from the old file shelf.
+/// A file clip is a Saved record of kind file, with the file copied into Yank's folder. Unless the person keeps
+/// it, "Keep clips for" deletes it like any other clip.
+@MainActor
+final class FileClips {
+    private static let dropOrigin = "shelf"
+    private static let minutesToSeconds: TimeInterval = 60
+
+    private struct LegacyShelfItem: Decodable {
+        let id: UUID
+        let url: URL
+        let isOwned: Bool
+    }
+
+    private let library: SavedLibrary
+    private let clips: ClipboardStore
+    private let shelfDirectory: URL
+
+    init(library: SavedLibrary, clips: ClipboardStore, applicationSupport: URL) {
+        self.library = library
+        self.clips = clips
+        shelfDirectory = applicationSupport.appendingPathComponent("Yank/Shelf", isDirectory: true)
+    }
+
+    /// Takes each regular file into history as a file clip. Returns whether any was taken.
+    func add(_ urls: [URL]) async -> Bool {
+        var added = false
+        for url in ClipboardWatcher.droppableFiles(urls) {
+            do {
+                added = try await library.takeFile(url, kept: false, origin: Self.dropOrigin) != nil || added
+            } catch {
+                Log.store.warning("Could not take a dropped file into history.")
+            }
+        }
+        return added
+    }
+
+    /// Moves what the old file shelf held into clips, once. A file the shelf copied stays as a kept file clip.
+    /// A file it only pointed at becomes a clip with its path. The shelf folder goes to the Trash only after
+    /// every copy matches its original.
+    func migrateShelf() async {
+        let index = shelfDirectory.appendingPathComponent("items.json")
+        guard FileManager.default.fileExists(atPath: index.path) else { return }
+        let items: [LegacyShelfItem]
+        do {
+            items = try JSONDecoder().decode([LegacyShelfItem].self, from: Data(contentsOf: index))
+        } catch {
+            Log.store.error("Could not read the old file shelf.")
+            return
+        }
+        var complete = true
+        for item in items {
+            do {
+                if item.isOwned {
+                    guard FileManager.default.fileExists(atPath: item.url.path) else { continue }
+                    guard try await library.takeFile(item.url, id: item.id, kept: true, origin: Self.dropOrigin) != nil else {
+                        complete = false
+                        continue
+                    }
+                } else if !clips.add(ClipboardItem.text(item.url.path)) {
+                    complete = false
+                }
+            } catch {
+                Log.store.error("Could not move a shelf file into a clip.")
+                complete = false
+            }
+        }
+        guard complete else { return }
+        do {
+            try FileManager.default.trashItem(at: shelfDirectory, resultingItemURL: nil)
+        } catch {
+            Log.store.error("Could not move the old file shelf to the Trash.")
+        }
+    }
+
+    /// Deletes the file clips that are older than the "Keep clips for" window. Forever keeps them all.
+    func removeExpired(keepingMinutes: Int, now: Date = Date()) {
+        guard keepingMinutes > 0 else { return }
+        let cutoff = now.addingTimeInterval(-TimeInterval(keepingMinutes) * Self.minutesToSeconds)
+        for record in library.store.records where record.kind == .file && !record.isKept && record.createdAt < cutoff {
+            do {
+                _ = try library.store.delete(id: record.id)
+            } catch {
+                Log.store.warning("Could not delete an old file clip.")
+            }
+        }
+    }
+}
