@@ -358,7 +358,11 @@ extension SyncAccountCoordinator {
                 throw SyncAccountError.http(.epochMismatch)
             }
             if list.recoveryData == nil {
-                _ = try await uploadNewRecoveryKey(access, epoch: list.epoch)
+                do { _ = try await uploadNewRecoveryKey(access, epoch: list.epoch) }
+                catch SyncHTTPError.exists {
+                    // Another device stored the first recovery data meanwhile: carry on with the server's.
+                    try await vault.delete(for: slotID(.nextRecovery, owner: access.account.id))
+                }
                 list = try await access.client.listDevices(access.keys)
             }
             guard list.recoveryData != nil else { throw SyncAccountError.recoverySetupNeeded }

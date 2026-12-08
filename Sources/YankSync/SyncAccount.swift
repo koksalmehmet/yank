@@ -490,7 +490,7 @@ public actor SyncAccountCoordinator {
             else { stored = try await vault.load(for: account.id) }
             guard let seed = stored else {
                 // A retired device has no key chain on purpose: it only has to pair again.
-                if let retired = try await state(for: account.id).retirement { throw SyncAccountError.needsPairingAgain(retired) }
+                if let retired = try await self.state(for: account.id).retirement { throw SyncAccountError.needsPairingAgain(retired) }
                 throw SyncAccountError.missingSeed
             }
             let keys = try sync.accountKeys(seed: seed)
@@ -564,10 +564,17 @@ public actor SyncAccountCoordinator {
     }
 
     /// A device that learned it was removed has no use for the account's key chain, so the chain leaves the vault at
-    /// once, and with it the key that could still read what the account sends.
+    /// once, and with it the key that could still read what the account sends. The recovery key it never saved and
+    /// the secret of its wrap key are dead after the rotation, so they leave too.
     func wipeRetiredChain(of account: SyncLocalAccount) async throws(SyncAccountError) {
-        do { try await vault.delete(for: account.id) }
-        catch { throw .wrap(error) }
+        do {
+            try await vault.delete(for: account.id)
+            try await vault.delete(for: slotID(.pendingRecovery, owner: account.id))
+            try await vault.delete(for: slotID(.nextRecovery, owner: account.id))
+            let thumbprint = try await client(at: SyncServerAddress(account.address)).deviceThumbprint()
+            try await vault.delete(for: slotID(.wrapSecret, owner: thumbprint))
+            if journal.recoveryUnconfirmed { try save { $0.recoveryUnconfirmed = false } }
+        } catch { throw .wrap(error) }
     }
 
     func finishRetirement() async throws(SyncAccountError) {
