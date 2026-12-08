@@ -89,8 +89,7 @@ export class ReadAloudService {
       return;
     }
     if (index >= session.sentences.length) {
-      this.sentenceIndex.set(0);
-      this.queueSave(0);
+      // A finished page keeps the sentence count, so every device knows it was read to the end.
       this.stop();
       return;
     }

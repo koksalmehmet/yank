@@ -57,7 +57,7 @@ function paragraphsOf(sentences: readonly Sentence[]): readonly Paragraph[] {
           } @else {
             <button type="button" class="btn primary" (click)="startReading()">
               <yank-icon name="play" />
-              {{ page().readIndex > 0 ? 'Continue reading' : 'Read aloud' }}
+              {{ page().readIndex > 0 && page().readIndex < sentences().length ? 'Continue reading' : 'Read aloud' }}
             </button>
           }
           @if (isReading()) {
