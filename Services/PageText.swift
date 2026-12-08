@@ -82,6 +82,8 @@ nonisolated enum PageText {
     private static let lessThan = UInt8(ascii: "<")
     private static let greaterThan = UInt8(ascii: ">")
     private static let slash = UInt8(ascii: "/")
+    private static let exclamation = UInt8(ascii: "!")
+    private static let question = UInt8(ascii: "?")
     private static let commentStart = Array("<!--".utf8)
     private static let commentEnd = Array("-->".utf8)
 
@@ -138,6 +140,14 @@ nonisolated enum PageText {
                 index += 1
             }
             return bytes.count
+        }
+
+        /// The index just after a "<!DOCTYPE ...>" or "<?xml ...?>" that starts at `start`. Nil when there is none.
+        mutating func declarationEnd(at start: Int) -> Int? {
+            guard start + 1 < bytes.count,
+                  bytes[start + 1] == PageText.exclamation || bytes[start + 1] == PageText.question,
+                  let close = greaterThan(from: start + 2) else { return nil }
+            return close + 1
         }
 
         func startsComment(at start: Int) -> Bool {
@@ -227,6 +237,8 @@ nonisolated enum PageText {
             text += bytes[index..<open]
             if reader.startsComment(at: open) {
                 index = reader.commentEnd(from: open)
+            } else if let end = reader.declarationEnd(at: open) {
+                index = end
             } else if let tag = reader.tag(at: open) {
                 if breaks.contains(tag.name) { text.append(UInt8(ascii: "\n")) }
                 index = tag.end

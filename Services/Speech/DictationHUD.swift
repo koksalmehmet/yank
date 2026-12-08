@@ -18,7 +18,7 @@ final class DictationHUDModel {
 
     static let barCount = 20
 
-    var phase: Phase = .listening
+    var phase: Phase = .listening(holding: false)
     var levels = [Float](repeating: 0, count: DictationHUDModel.barCount)
 
     func push(level: Float) {
