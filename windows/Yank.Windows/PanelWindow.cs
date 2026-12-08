@@ -194,7 +194,7 @@ internal sealed class PanelWindow
                 && !_host.Lock.IsAuthenticating
                 && Environment.TickCount64 - _shownAt >= Metrics.DeactivateGraceMilliseconds)
             {
-                Hide();
+                Hide(keepReading: _reader.Content is { } shown && _host.IsReadingAloud(shown.Id));
             }
         };
         _window.AppWindow.Closing += (_, args) =>
@@ -235,14 +235,19 @@ internal sealed class PanelWindow
         Fade(true, null);
     }
 
-    public void Hide()
+    /// <summary>Hides the panel. With <paramref name="keepReading"/>, an item being read aloud keeps being read; the reader closes when the panel next opens.</summary>
+    public void Hide(bool keepReading = false)
     {
         if (!_open)
         {
             return;
         }
 
-        CloseReader();
+        if (!keepReading)
+        {
+            CloseReader();
+        }
+
         _open = false;
         _saving = null;
         _results.Clear();
@@ -481,14 +486,14 @@ internal sealed class PanelWindow
     private async Task ReadAsync(Entry entry)
     {
         var content = await _host.ReaderFor(entry);
-        if (content is null)
+        if (!_open || _sheet.Visibility == Visibility.Visible)
         {
-            _host.Activate(entry, false, false);
             return;
         }
 
-        if (!_open)
+        if (content is null)
         {
+            _host.Activate(entry, false, false);
             return;
         }
 

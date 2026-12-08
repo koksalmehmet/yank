@@ -46,15 +46,16 @@ internal sealed partial class Host
     /// <summary>The agents a hand-off can go to, which are the ones whose command was found.</summary>
     public IReadOnlyList<AgentTool> HandOffAgents => AgentTool.All.Where(AgentFound).ToArray();
 
-    public void ChooseHandOffFolder() => _ = PickHandOffFolderAsync();
+    /// <summary>Asks for the folder, with the picker owned by the window whose handle is <paramref name="owner"/>.</summary>
+    public void ChooseHandOffFolder(nint owner) => _ = PickHandOffFolderAsync(owner);
 
-    private async Task<string?> PickHandOffFolderAsync()
+    private async Task<string?> PickHandOffFolderAsync(nint owner)
     {
         try
         {
             var picker = new FolderPicker { SuggestedStartLocation = PickerLocationId.DocumentsLibrary };
             picker.FileTypeFilter.Add("*");
-            WinRT.Interop.InitializeWithWindow.Initialize(picker, Chrome.Handle(_anchor));
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, owner);
             var folder = await picker.PickSingleFolderAsync();
             if (folder is null)
             {
@@ -115,7 +116,7 @@ internal sealed partial class Host
                 return;
             }
 
-            var folder = HandOffFolder.Length > 0 ? HandOffFolder : await PickHandOffFolderAsync();
+            var folder = HandOffFolder.Length > 0 ? HandOffFolder : await PickHandOffFolderAsync(Chrome.Handle(_anchor));
             if (folder is null)
             {
                 return;

@@ -37,7 +37,7 @@ internal sealed partial class YankWindow
         control.Children.Add(Widgets.Text(folder.Length == 0 ? "None" : Path.GetFileName(folder.TrimEnd(Path.DirectorySeparatorChar)), TypeScale.Input, secondary: true));
         var choose = Widgets.Quiet("Choose…");
         AutomationProperties.SetName(choose, "Folder for hand-offs");
-        choose.Click += (_, _) => _host.ChooseHandOffFolder();
+        choose.Click += (_, _) => _host.ChooseHandOffFolder(Chrome.Handle(_window));
         control.Children.Add(choose);
         return Row("Folder for hand-offs", control);
     }

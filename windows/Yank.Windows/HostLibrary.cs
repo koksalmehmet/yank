@@ -118,13 +118,13 @@ internal sealed partial class Host
         }
 
         Lock.RecordActivity();
-        Database.NoteUse(entry.Id, NowSeconds());
         try
         {
             switch (record.Kind)
             {
                 case SavedRecord.KindPage:
                 {
+                    Database.NoteUse(entry.Id, NowSeconds());
                     var text = record.HasText ? await ReadSavedTextAsync(record, SavedRecord.FileText).ConfigureAwait(true) : "";
                     var paragraphs = ReaderText.Paragraphs(text);
                     if (paragraphs.Count == 0)
@@ -137,6 +137,7 @@ internal sealed partial class Host
 
                 case SavedRecord.KindMeeting:
                 {
+                    Database.NoteUse(entry.Id, NowSeconds());
                     var notes = MeetingParagraphs(record).Concat(await TranscriptLinesAsync(record).ConfigureAwait(true)).ToArray();
                     return new ReaderContent(record.Id, record.DisplayName, MeetingMeta(record), notes, 0, null, CanAskAgent, CanReadAloud: false);
                 }
