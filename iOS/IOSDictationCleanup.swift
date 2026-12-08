@@ -4,7 +4,8 @@
 import Foundation
 
 /// Tidies dictated text with fixed rules: fillers out, spoken punctuation in, spacing and capitals fixed, then
-/// the person's own replacements.
+/// the person's own replacements. The filler words and spoken marks are English, so they are only looked for when
+/// the text is.
 enum IOSDictationCleanup {
     private static let fillers = ["um", "uh", "erm", "uhm", "hmm"]
     private static let spokenMarks: [(words: String, mark: String)] = [
@@ -14,17 +15,19 @@ enum IOSDictationCleanup {
     ]
     private static let sentenceEnders: Set<Character> = [".", "!", "?"]
 
-    static func clean(_ text: String, replacements: [WordReplacement]) -> String {
+    static func clean(_ text: String, replacements: [WordReplacement], english: Bool) -> String {
         var result = text
-        for filler in fillers {
-            result = result.replacingOccurrences(
-                of: "\\b\(filler)\\b[,.]?\\s*", with: "", options: [.regularExpression, .caseInsensitive]
-            )
-        }
-        for (words, mark) in spokenMarks {
-            result = result.replacingOccurrences(
-                of: "\\s*[,.]?\\s*\\b\(words)\\b[,.]?", with: mark, options: [.regularExpression, .caseInsensitive]
-            )
+        if english {
+            for filler in fillers {
+                result = result.replacingOccurrences(
+                    of: "\\b\(filler)\\b[,.]?\\s*", with: "", options: [.regularExpression, .caseInsensitive]
+                )
+            }
+            for (words, mark) in spokenMarks {
+                result = result.replacingOccurrences(
+                    of: "\\s*[,.]?\\s*\\b\(words)\\b[,.]?", with: mark, options: [.regularExpression, .caseInsensitive]
+                )
+            }
         }
         for replacement in replacements where !replacement.from.isEmpty {
             result = result.replacingOccurrences(

@@ -4,7 +4,8 @@
 import Foundation
 
 /// Rule-based clean-up of dictated text: fillers out, spoken punctuation in, spacing and capitals fixed, then the
-/// person's word replacements. No model is involved, so it works the same everywhere.
+/// person's word replacements. No model is involved, so it works the same everywhere. The filler words and spoken
+/// marks are English, so they are only looked for when the text is.
 nonisolated enum DictationCleanup {
     private static let fillers = ["um", "uh", "uhm", "er", "erm", "hmm", "you know", "i mean"]
     private static let concise = ["basically", "actually", "literally", "really"]
@@ -14,9 +15,9 @@ nonisolated enum DictationCleanup {
         ("new line", "\n")
     ]
 
-    static func clean(_ text: String, style: WritingStyle, replacements: [WordReplacement]) -> String {
+    static func clean(_ text: String, style: WritingStyle, replacements: [WordReplacement], english: Bool) -> String {
         var result = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if style != .verbatim {
+        if style != .verbatim, english {
             result = removing(fillers, from: result)
             if style == .concise { result = removing(concise, from: result) }
             result = speakingPunctuation(result)

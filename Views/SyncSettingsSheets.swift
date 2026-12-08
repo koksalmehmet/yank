@@ -531,8 +531,8 @@ struct SyncCopyRow: View {
     }
 
     private func copy() {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(value, forType: .string)
+        // The value is a token or a key, so it stays out of clipboard history and clears itself.
+        guard SyncRecoveryKeyPasteboard.copy(value) != nil else { return }
         copied = true
         Feedback.emit(.capture, allowsSound: false)
     }

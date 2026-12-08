@@ -11,6 +11,8 @@ final class Dictation {
     private static let escapeKeyCode: UInt16 = 53
     /// Shorter than this is a slip of the key, not speech.
     private static let minimumSamples = Int(AudioCapture.sampleRate * 0.4)
+    /// A dictation that runs this long ends by itself, in case the key's release never arrives.
+    private static let longestDictation: Duration = .seconds(120)
 
     private let settings: SettingsManager
     private let speech: SpeechLibrary
@@ -23,6 +25,7 @@ final class Dictation {
     private var escape: Any?
     private var target: NSRunningApplication?
     private var lastText: String?
+    private var limit: Task<Void, Never>?
 
     init(settings: SettingsManager, speech: SpeechLibrary, clips: ClipboardStore,
          axPermission: AccessibilityPermission) {
@@ -72,6 +75,11 @@ final class Dictation {
         listening = true
         hud.show(.listening(holding: holding))
         watchEscape()
+        limit = Task { [weak self] in
+            do { try await Task.sleep(for: Self.longestDictation) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.finish()
+        }
     }
 
     /// The key came up: write what was said.
@@ -84,13 +92,14 @@ final class Dictation {
         }
         hud.show(.writing)
         let vocabulary = settings.speechVocabulary
-        let language = speech.language
+        let language = speech.languageHint(forModel: model)
         let style = settings.writingStyle(forApp: target?.bundleIdentifier)
         let replacements = settings.wordReplacements
         Task { [weak self, engine = speech.engine] in
             do throws(SpeechError) {
                 let raw = try await engine.transcribe(heard, model: model, language: language, vocabulary: vocabulary).text
-                self?.insert(DictationCleanup.clean(raw, style: style, replacements: replacements))
+                let english = SpokenLanguage.isEnglish(hint: language, text: raw)
+                self?.insert(DictationCleanup.clean(raw, style: style, replacements: replacements, english: english))
             } catch {
                 self?.hud.show(.message(error.message))
             }
@@ -125,6 +134,8 @@ final class Dictation {
 
     private func stopListening() -> [Float] {
         listening = false
+        limit?.cancel()
+        limit = nil
         if let escape { NSEvent.removeMonitor(escape) }
         escape = nil
         return capture.stop()

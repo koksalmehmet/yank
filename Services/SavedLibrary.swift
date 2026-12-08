@@ -16,9 +16,12 @@ final class SavedLibrary {
     /// The server takes files up to this size, so a bigger file is not taken in.
     static let maxFileBytes: UInt64 = 256 * 1_024 * 1_024
 
-    /// File types that run code when they are opened. Yank shows these in Finder and does not open them.
-    private static let runnableExtensions: Set<String> = [
-        "command", "terminal", "tool", "app", "workflow", "scpt", "sh", "pkg"
+    /// The only file types Yank opens: pictures, documents without macros, sound and video, as on Windows and Linux.
+    /// Any other type, which includes every type that can start a program or run a script when opened, is shown in
+    /// Finder.
+    private static let openableExtensions: Set<String> = [
+        "png", "jpg", "jpeg", "gif", "bmp", "webp", "heic", "tif", "tiff", "pdf", "txt", "md", "csv", "docx", "xlsx",
+        "pptx", "mp3", "m4a", "wav", "flac", "ogg", "mp4", "mov", "mkv", "webm"
     ]
 
     /// What saving did: the item that now holds it, and whether it was added or already there.
@@ -132,9 +135,9 @@ final class SavedLibrary {
         return target
     }
 
-    /// Whether opening this file would run it, as a script or an app does.
-    static func runsWhenOpened(_ file: URL) -> Bool {
-        runnableExtensions.contains(file.pathExtension.lowercased())
+    /// Whether Yank may open this file itself. Any other file is only shown in Finder.
+    static func opensDirectly(_ file: URL) -> Bool {
+        openableExtensions.contains(file.pathExtension.lowercased())
     }
 
     /// A file name that stays in its folder: the last part of the synced name, without leading dots.
