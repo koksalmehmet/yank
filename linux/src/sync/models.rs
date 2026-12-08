@@ -39,6 +39,7 @@ pub const EMAIL_TOKEN_KIND: &str = "email";
 pub const EMAIL_TOKEN_NAME: &str = "Email";
 pub const WEBHOOK_TOKEN_KIND: &str = "webhook";
 pub const WEBHOOK_TOKEN_NAME: &str = "Send to Yank by email";
+pub const BROWSER_SAVE_TOKEN_NAME: &str = "Save from the browser";
 
 /// One named token that lets something send into this account's inbox.
 #[derive(Debug, Clone, Deserialize)]
@@ -49,9 +50,15 @@ pub struct InboxToken {
 }
 
 impl InboxToken {
-    /// The "Send to Yank by email" switch makes and removes its own two tokens. Every other token is the person's.
+    /// The "Send to Yank by email" and "Save from the browser" switches make and remove their own tokens. Every other
+    /// token is the person's.
     pub fn is_other(&self) -> bool {
-        !self.is_email_switch_token()
+        !self.is_email_switch_token() && !self.is_browser_save_token()
+    }
+
+    /// The "Save from the browser" switch owns the one webhook token with its name.
+    pub fn is_browser_save_token(&self) -> bool {
+        self.kind == WEBHOOK_TOKEN_KIND && self.name == BROWSER_SAVE_TOKEN_NAME
     }
 
     pub fn is_email_switch_token(&self) -> bool {

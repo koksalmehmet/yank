@@ -16,8 +16,10 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Client, Method, redirect::Policy};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use tokio::io::AsyncReadExt;
 use std::collections::HashMap;
 use std::fmt;
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -26,12 +28,19 @@ static FLIGHT_IDS: AtomicU64 = AtomicU64::new(1);
 
 const REQUEST_TIMEOUT_SECONDS: u64 = 45;
 const CONNECT_TIMEOUT_SECONDS: u64 = 10;
+/// A large file may take a long time on a slow link; the timeout of one transfer is much longer.
+const FILE_TRANSFER_TIMEOUT_SECONDS: u64 = 30 * 60;
+const FILE_BODY_PIECE: usize = 1 << 20;
 const REFRESH_WINDOW_SECONDS: u64 = 30;
 const MAX_RETRY_AFTER_SECONDS: u64 = 60;
 const MAX_EXPIRES_IN_SECONDS: i64 = 86_400;
 const FORM_CONTENT_TYPE: &str = "application/x-www-form-urlencoded";
 const DEVICE_NOT_APPROVED_CODE: &str = "device-not-approved";
 const CONFLICT_STATUS: u16 = 409;
+const PAYLOAD_TOO_LARGE_STATUS: u16 = 413;
+const QUOTA_EXCEEDED_CODE: &str = "quota-exceeded";
+/// What the person is told when the account is full on their server.
+pub const OUT_OF_SPACE_MESSAGE: &str = "Your server is out of space.";
 const RECOVERY_FLAG: &str = "1";
 const AUTHORITY_GRANT: &str = "urn:yank:params:oauth:grant-type:authority";
 
@@ -123,6 +132,17 @@ impl SyncApiError {
         }
     }
 
+    /// The account is full: the server refused a write with `quota-exceeded`, not one item that is too large.
+    pub fn is_out_of_space(&self) -> bool {
+        match self {
+            Self::Status { status, code, .. } => {
+                *status == PAYLOAD_TOO_LARGE_STATUS && code == QUOTA_EXCEEDED_CODE
+            }
+            Self::Accepted(err) => err.is_out_of_space(),
+            _ => false,
+        }
+    }
+
     pub fn is_invalid_grant(&self) -> bool {
         match self {
             Self::Status { status: 400, code, .. } if code == "invalid_grant" => true,
@@ -139,6 +159,11 @@ impl fmt::Display for SyncApiError {
             Self::Http(err) => write!(f, "network error: {}", err.as_ref()),
             Self::Status { status: 403, code, .. } if code == DEVICE_NOT_APPROVED_CODE => {
                 f.write_str("This computer isn't approved yet. Approve it on a device you already use.")
+            }
+            Self::Status { status, code, .. }
+                if *status == PAYLOAD_TOO_LARGE_STATUS && code == QUOTA_EXCEEDED_CODE =>
+            {
+                f.write_str(OUT_OF_SPACE_MESSAGE)
             }
             Self::Status { status, code, .. } => match key_change_message(*status, code) {
                 Some(message) => f.write_str(message),
@@ -622,6 +647,42 @@ impl SyncClient {
         ensure_success(&raw)
     }
 
+    /// Uploads a sealed file from disk, read in pieces. An answer of 200 means the server held the same bytes.
+    pub async fn put_file_from(
+        &self,
+        keys: &AccountKeys,
+        file_id_hex: &str,
+        sealed: &Path,
+        length: u64,
+    ) -> Result<(), SyncApiError> {
+        self.file_request(
+            Method::PUT,
+            keys,
+            &format!("/v1/files/{file_id_hex}"),
+            vec![("Content-Type", "application/octet-stream".to_string())],
+            Some((sealed, length)),
+        )
+        .await
+        .map(drop)
+    }
+
+    /// A sealed file from byte `from` on, to be read as a stream. The answer is 206 when the server honoured
+    /// the range and 200 when it sent the whole file.
+    pub async fn get_file_from(
+        &self,
+        keys: &AccountKeys,
+        file_id_hex: &str,
+        from: u64,
+    ) -> Result<reqwest::Response, SyncApiError> {
+        let headers = if from == 0 {
+            Vec::new()
+        } else {
+            vec![("Range", format!("bytes={from}-"))]
+        };
+        self.file_request(Method::GET, keys, &format!("/v1/files/{file_id_hex}"), headers, None)
+            .await
+    }
+
     pub async fn get_file(
         &self,
         keys: &AccountKeys,
@@ -728,6 +789,27 @@ impl SyncClient {
             return Err(SyncApiError::Decode("The new token was missing a field.".to_string()));
         }
         Ok(issued)
+    }
+
+    /// Asks the relay, through the server, to show a sealed alert on one phone.
+    pub async fn push_notice(&self, keys: &AccountKeys, handle: &str, payload: &[u8]) -> Result<(), SyncApiError> {
+        let body = serde_json::to_vec(&serde_json::json!({
+            "handle": handle,
+            "kind": "notice",
+            "payload": URL_SAFE_NO_PAD.encode(payload),
+        }))
+        .map_err(|err| SyncApiError::Decode(err.to_string()))?;
+        let raw = self
+            .account_request(
+                Method::POST,
+                keys,
+                "/v1/push",
+                None,
+                vec![("Content-Type", "application/json".to_string())],
+                Some(body),
+            )
+            .await?;
+        ensure_success(&raw)
     }
 
     pub async fn delete_inbox_token(&self, keys: &AccountKeys, id: &str) -> Result<(), SyncApiError> {
@@ -1443,6 +1525,20 @@ impl SyncClient {
         headers: Vec<(&'static str, String)>,
         body: Option<Vec<u8>>,
     ) -> Result<RawResponse, SyncApiError> {
+        let mut request = self.request_builder(method, path, query, headers).await?;
+        if let Some(bytes) = body {
+            request = request.body(bytes);
+        }
+        raw_response(request.send().await?).await
+    }
+
+    async fn request_builder(
+        &self,
+        method: Method,
+        path: &str,
+        query: Option<&str>,
+        headers: Vec<(&'static str, String)>,
+    ) -> Result<reqwest::RequestBuilder, SyncApiError> {
         require_path(path)?;
         let url = match query {
             Some(value) if !value.is_empty() => format!("{}{path}?{value}", self.state.base_url),
@@ -1467,24 +1563,98 @@ impl SyncClient {
                 .map_err(|_| SyncApiError::Decode("invalid request header".to_string()))?;
             header_map.insert(header_name, header_value);
         }
-        let mut request = self.state.http.request(method, url).headers(header_map);
-        if let Some(bytes) = body {
-            request = request.body(bytes);
-        }
-        let response = request.send().await?;
-        let status = response.status().as_u16();
-        let content_type = header_text(&response, "content-type");
-        let dpop_nonce = header_text(&response, "dpop-nonce");
-        let retry_after = header_text(&response, "retry-after");
-        let body = response.bytes().await?.to_vec();
-        Ok(RawResponse {
-            status,
-            body,
-            content_type,
-            dpop_nonce,
-            retry_after,
-        })
+        Ok(self.state.http.request(method, url).headers(header_map))
     }
+
+    /// One request of a file transfer. The body, when there is one, is read from `upload` in pieces. A response
+    /// that is not a success is turned into its error; a success is handed back unread, to be streamed.
+    async fn file_request(
+        &self,
+        method: Method,
+        keys: &AccountKeys,
+        path: &str,
+        headers: Vec<(&'static str, String)>,
+        upload: Option<(&Path, u64)>,
+    ) -> Result<reqwest::Response, SyncApiError> {
+        let token = self.token_for(keys, None).await?;
+        let mut response = self
+            .file_attempt(method.clone(), path, &token, headers.clone(), upload)
+            .await?;
+        if response.status().as_u16() == 401 {
+            let err = error_from_raw(&raw_response(response).await?);
+            if matches!(err, SyncApiError::OidcRequired | SyncApiError::Unreachable) || is_invalid_dpop(&err) {
+                return Err(err);
+            }
+            let next = self.token_for(keys, Some(token.as_str())).await?;
+            if next == token {
+                return Err(err);
+            }
+            response = self.file_attempt(method, path, &next, headers, upload).await?;
+        }
+        if response.status().is_success() {
+            Ok(response)
+        } else {
+            Err(error_from_raw(&raw_response(response).await?))
+        }
+    }
+
+    async fn file_attempt(
+        &self,
+        method: Method,
+        path: &str,
+        token: &str,
+        mut headers: Vec<(&'static str, String)>,
+        upload: Option<(&Path, u64)>,
+    ) -> Result<reqwest::Response, SyncApiError> {
+        let proof = self.dpop(method.as_str(), path, Some(token), None).await?;
+        headers.push(("Authorization", format!("DPoP {token}")));
+        headers.push(("DPoP", proof));
+        let mut request = self
+            .request_builder(method, path, None, headers)
+            .await?
+            .timeout(Duration::from_secs(FILE_TRANSFER_TIMEOUT_SECONDS));
+        if let Some((file, length)) = upload {
+            let source = tokio::fs::File::open(file)
+                .await
+                .map_err(|err| SyncApiError::Decode(format!("could not read the file to send: {err}")))?;
+            request = request
+                .header(reqwest::header::CONTENT_LENGTH, length)
+                .body(reqwest::Body::wrap_stream(file_pieces(source)));
+        }
+        Ok(request.send().await?)
+    }
+}
+
+/// A file read in pieces for a request body.
+fn file_pieces(
+    source: tokio::fs::File,
+) -> impl futures_util::Stream<Item = Result<Vec<u8>, std::io::Error>> + Send + 'static {
+    futures_util::stream::unfold(source, |mut source| async move {
+        let mut piece = vec![0u8; FILE_BODY_PIECE];
+        match source.read(&mut piece).await {
+            Ok(0) => None,
+            Ok(read) => {
+                piece.truncate(read);
+                Some((Ok(piece), source))
+            }
+            Err(err) => Some((Err(err), source)),
+        }
+    })
+}
+
+async fn raw_response(response: reqwest::Response) -> Result<RawResponse, SyncApiError> {
+    let status = response.status().as_u16();
+    let content_type = header_text(&response, "content-type");
+    let dpop_nonce = header_text(&response, "dpop-nonce");
+    let retry_after = header_text(&response, "retry-after");
+    let body = response.bytes().await?.to_vec();
+    Ok(RawResponse {
+        status,
+        body,
+        content_type,
+        dpop_nonce,
+        retry_after,
+    })
 }
 
 fn media_type(content_type: Option<&str>) -> Option<&str> {

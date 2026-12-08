@@ -8,6 +8,8 @@ use crate::launcher_engine::{
     query_panel,
 };
 use crate::storage::{ClipItem, ClipKind, now_millis};
+use crate::sync::saved::{FileOrigin, KIND_FILE, KIND_NOTE, KIND_PAGE, SavedRecord};
+use crate::ui::library::{self, DetailActions, DetailView};
 use crate::ui::{clamped_window_width, color_swatch_widget, focused_widget_is_button, key_cap_group};
 use gtk4::gdk;
 use gtk4::glib;
@@ -30,6 +32,12 @@ const EMPTY_MESSAGE: &str = "Copy something. It shows up here.";
 /// How many characters of a clip's title the delete toast shows.
 const TOAST_TITLE_CHARS: usize = 40;
 const PAUSED_MESSAGE: &str = "Paused. New copies are not kept.";
+const MARKED_CLASS: &str = "yank-marked";
+const MARK_TEXT_ONLY_MESSAGE: &str = "Only text clips can be pasted together";
+const LIST_PAGE: &str = "list";
+const DETAIL_PAGE: &str = "detail";
+const UNDO_TOAST_SECONDS: u32 = 8;
+const ITEM_GONE_MESSAGE: &str = "That item is no longer in Saved";
 
 /// A clip's title cut to what the delete toast shows.
 fn short_title(title: &str) -> String {
@@ -52,6 +60,11 @@ struct PendingClipUndo {
 pub struct PanelWindow {
     window: adw::ApplicationWindow,
     toast_overlay: adw::ToastOverlay,
+    search_bar: gtk4::Box,
+    stack: gtk4::Stack,
+    detail_host: gtk4::Box,
+    /// Keeps what the open detail view holds, while one is open.
+    detail_flush: Rc<RefCell<Option<Rc<dyn Fn()>>>>,
     entry: gtk4::Entry,
     paused_banner: gtk4::Box,
     empty_label: gtk4::Label,
@@ -64,6 +77,8 @@ pub struct PanelWindow {
     row_hints: Rc<RefCell<Vec<Option<gtk4::Box>>>>,
     apps_cache: Rc<RefCell<Vec<DesktopAppEntry>>>,
     pending_undo: Rc<RefCell<PendingClipUndo>>,
+    /// The clips marked for "Paste several", in the order they were marked.
+    marks: Rc<RefCell<Vec<String>>>,
     ctx: AppContext,
 }
 
@@ -133,14 +148,41 @@ impl PanelWindow {
             .max_content_height(RESULTS_MAX_HEIGHT)
             .child(&list_box)
             .build();
-        panel.append(&scrolled);
+
+        let list_page = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        list_page.append(&scrolled);
 
         let empty_label = gtk4::Label::new(Some(EMPTY_MESSAGE));
         empty_label.add_css_class("yank-row-secondary");
         empty_label.set_margin_top(24);
         empty_label.set_margin_bottom(24);
         empty_label.set_visible(false);
-        panel.append(&empty_label);
+        list_page.append(&empty_label);
+
+        let detail_host = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        let stack = gtk4::Stack::new();
+        stack.set_hhomogeneous(false);
+        stack.set_vhomogeneous(false);
+        stack.add_named(&list_page, Some(LIST_PAGE));
+        stack.add_named(&detail_host, Some(DETAIL_PAGE));
+        panel.append(&stack);
+
+        // Files dropped on the panel become file clips.
+        let drop = gtk4::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
+        {
+            let ctx = ctx.clone();
+            drop.connect_drop(move |_, value, _, _| {
+                let Ok(files) = value.get::<gdk::FileList>() else {
+                    return false;
+                };
+                let paths: Vec<_> = files.files().into_iter().filter_map(|file| file.path()).collect();
+                for path in &paths {
+                    ctx.save_file(path, FileOrigin::Shelf, false);
+                }
+                !paths.is_empty()
+            });
+        }
+        panel.add_controller(drop);
 
         toast_overlay.set_child(Some(&panel));
         window.set_content(Some(&toast_overlay));
@@ -148,6 +190,10 @@ impl PanelWindow {
         let this = Self {
             window,
             toast_overlay,
+            search_bar,
+            stack,
+            detail_host,
+            detail_flush: Rc::new(RefCell::new(None)),
             entry,
             paused_banner,
             empty_label,
@@ -160,6 +206,7 @@ impl PanelWindow {
             row_hints: Rc::new(RefCell::new(Vec::new())),
             apps_cache: Rc::new(RefCell::new(load_desktop_apps())),
             pending_undo: Rc::new(RefCell::new(PendingClipUndo::default())),
+            marks: Rc::new(RefCell::new(Vec::new())),
             ctx,
         };
         this.wire_events();
@@ -171,7 +218,10 @@ impl PanelWindow {
     }
 
     pub fn show(&self) {
+        self.ctx.note_front_window();
+        self.leave_detail(false);
         self.close_popover();
+        self.marks.borrow_mut().clear();
         self.entry.set_text("");
         self.ctx.capture_clipboard_now();
         self.refresh();
@@ -195,6 +245,15 @@ impl PanelWindow {
         self.toast_overlay.add_toast(toast);
     }
 
+    /// A toast that offers to undo what was just done.
+    fn show_undo_toast(&self, title: &str, undo: impl Fn() + 'static) {
+        let toast = adw::Toast::new(title);
+        toast.set_timeout(UNDO_TOAST_SECONDS);
+        toast.set_button_label(Some("Undo"));
+        toast.connect_button_clicked(move |_| undo());
+        self.toast_overlay.add_toast(toast);
+    }
+
     pub fn refresh_if_visible(&self) {
         if self.window.is_visible() {
             self.refresh();
@@ -210,6 +269,13 @@ impl PanelWindow {
         self.window.connect_is_active_notify(move |w| {
             if w.is_active() {
                 this.ctx.capture_clipboard_now();
+            }
+        });
+
+        let this = self.clone();
+        self.window.connect_visible_notify(move |window| {
+            if !window.is_visible() {
+                this.leave_detail(false);
             }
         });
 
@@ -244,6 +310,14 @@ impl PanelWindow {
         let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
         let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
         let entry_empty = self.entry.text().is_empty();
+
+        if self.detail_flush.borrow().is_some() {
+            if key == gdk::Key::Escape {
+                self.leave_detail(true);
+                return glib::Propagation::Stop;
+            }
+            return glib::Propagation::Proceed;
+        }
 
         if key == gdk::Key::Escape {
             if self.active_popover.borrow().is_some() {
@@ -280,6 +354,11 @@ impl PanelWindow {
             && let Some(item_idx) = self.recent_clip_item_for_number(number)
         {
             self.activate_item(item_idx, shift);
+            return glib::Propagation::Stop;
+        }
+
+        if ctrl && key == gdk::Key::space {
+            self.toggle_mark();
             return glib::Propagation::Stop;
         }
 
@@ -326,7 +405,9 @@ impl PanelWindow {
                 if focused_widget_is_button(&self.window) {
                     return glib::Propagation::Proceed;
                 }
-                if let Some(item_idx) = self.selected_item_index() {
+                if !self.marks.borrow().is_empty() {
+                    self.paste_marked();
+                } else if let Some(item_idx) = self.selected_item_index() {
                     self.activate_item(item_idx, shift);
                 }
                 glib::Propagation::Stop
@@ -357,6 +438,10 @@ impl PanelWindow {
             eprintln!("yank: could not read Saved items: {err}");
             Vec::new()
         });
+        let saved = storage.live_saved().unwrap_or_else(|err| {
+            eprintln!("yank: could not read the library: {err}");
+            Vec::new()
+        });
         let usage = storage.list_usage().unwrap_or_else(|err| {
             eprintln!("yank: could not read usage: {err}");
             Vec::new()
@@ -370,6 +455,7 @@ impl PanelWindow {
             &self.apps_cache.borrow(),
             &clips,
             &snippets,
+            &saved,
             &usage,
             &local_device,
         );
@@ -414,6 +500,12 @@ impl PanelWindow {
             }
 
             let (row, hint) = build_row(item, can_paste);
+            if let LauncherAction::OpenSaved { id } = &item.action {
+                self.attach_file_drag(&row, id);
+            }
+            if Self::clip_id_of(item).is_some_and(|id| self.marks.borrow().iter().any(|marked| marked == id)) {
+                row.add_css_class(MARKED_CLASS);
+            }
             if first_selectable.is_none() {
                 first_selectable = Some(row.clone());
             }
@@ -437,6 +529,20 @@ impl PanelWindow {
         if let Some(first) = first_selectable {
             self.list_box.select_row(Some(&first));
         }
+    }
+
+    /// Lets a saved file be dragged out of its row into a file manager or another program.
+    fn attach_file_drag(&self, row: &gtk4::ListBoxRow, id: &str) {
+        let source = gtk4::DragSource::new();
+        source.set_actions(gdk::DragAction::COPY);
+        let ctx = self.ctx.clone();
+        let id = id.to_string();
+        source.connect_prepare(move |_, _, _| {
+            let path = ctx.exported_saved_file(&id)?;
+            let files = gdk::FileList::from_array(&[gtk4::gio::File::for_path(path)]);
+            Some(gdk::ContentProvider::for_value(&files.to_value()))
+        });
+        row.add_controller(source);
     }
 
     fn item_index_for_row(&self, row_index: i32) -> Option<usize> {
@@ -521,6 +627,10 @@ impl PanelWindow {
         item.item_key.strip_prefix("snippet:")
     }
 
+    fn saved_id_of(item: &LauncherItem) -> Option<&str> {
+        item.item_key.strip_prefix("saved:")
+    }
+
     fn full_clip(&self, clip_id: &str) -> Option<ClipItem> {
         match self.ctx.storage.borrow().get_clip(clip_id) {
             Ok(Some(clip)) => Some(clip),
@@ -578,6 +688,7 @@ impl PanelWindow {
                 }
             }
             LauncherAction::CopySnippet { content, .. } => self.paste_text(&content),
+            LauncherAction::OpenSaved { id } => self.open_saved(&id),
             LauncherAction::CopyText { text, feedback } => {
                 if self.ctx.clipboard.copy_text(&text) {
                     self.show_toast(&feedback);
@@ -587,7 +698,9 @@ impl PanelWindow {
             }
             LauncherAction::RunCommand { command } => {
                 self.ctx.run_command(command);
-                self.window.set_visible(false);
+                if !command.keeps_panel_open() {
+                    self.window.set_visible(false);
+                }
             }
             LauncherAction::OpenAddress { url } => {
                 if let Err(err) = gtk4::gio::AppInfo::launch_default_for_uri(&url, gtk4::gio::AppLaunchContext::NONE) {
@@ -597,6 +710,123 @@ impl PanelWindow {
                 self.window.set_visible(false);
             }
         }
+    }
+
+    /// Opens an item of Saved: a note to edit, a page to read, a file in its own program.
+    fn open_saved(&self, id: &str) {
+        let Some(stored) = self.ctx.saved_record(id) else {
+            self.show_toast(ITEM_GONE_MESSAGE);
+            return;
+        };
+        match stored.record.kind.as_str() {
+            KIND_NOTE => self.show_detail(library::note_editor(&self.ctx, Some(id.to_string()), &self.detail_actions())),
+            KIND_PAGE if stored.record.has_text() => match library::reader(&self.ctx, id, &self.detail_actions()) {
+                Some(view) => self.show_detail(view),
+                None => self.show_toast(ITEM_GONE_MESSAGE),
+            },
+            KIND_PAGE => {
+                let address = stored.record.address().unwrap_or_default();
+                match gtk4::gio::AppInfo::launch_default_for_uri(&address, gtk4::gio::AppLaunchContext::NONE) {
+                    Ok(()) => self.window.set_visible(false),
+                    Err(err) => self.show_toast(&format!("Could not open the browser: {err}")),
+                }
+            }
+            KIND_FILE => {
+                self.ctx.open_saved_file(id);
+                self.window.set_visible(false);
+            }
+            _ => {}
+        }
+    }
+
+    /// The panel opens on an empty note.
+    pub fn open_new_note(&self) {
+        self.show();
+        self.show_detail(library::note_editor(&self.ctx, None, &self.detail_actions()));
+    }
+
+    fn detail_actions(&self) -> DetailActions {
+        let back = self.clone();
+        let deleted = self.clone();
+        DetailActions {
+            back: Rc::new(move || back.leave_detail(true)),
+            deleted: Rc::new(move |original| {
+                deleted.leave_detail(true);
+                deleted.offer_undo_of_delete(original);
+            }),
+        }
+    }
+
+    /// Puts a note or a page where the list was.
+    fn show_detail(&self, view: DetailView) {
+        self.close_popover();
+        self.clear_detail();
+        self.detail_host.append(&view.widget);
+        *self.detail_flush.borrow_mut() = Some(view.flush);
+        self.search_bar.set_visible(false);
+        self.stack.set_visible_child_name(DETAIL_PAGE);
+        view.focus.grab_focus();
+    }
+
+    fn clear_detail(&self) {
+        while let Some(child) = self.detail_host.first_child() {
+            self.detail_host.remove(&child);
+        }
+    }
+
+    /// Goes back to the list, keeping what was written.
+    fn leave_detail(&self, show_list: bool) {
+        let flush = self.detail_flush.borrow_mut().take();
+        let Some(flush) = flush else {
+            return;
+        };
+        flush();
+        self.clear_detail();
+        self.search_bar.set_visible(true);
+        self.stack.set_visible_child_name(LIST_PAGE);
+        if show_list {
+            self.rebuild_results();
+            self.entry.grab_focus();
+        }
+    }
+
+    /// Marks or unmarks the selected text clip for "Paste several".
+    fn toggle_mark(&self) {
+        let (Some(row), Some((_, item))) = (self.list_box.selected_row(), self.selected_item()) else {
+            return;
+        };
+        let Some(clip_id) = Self::clip_id_of(&item) else {
+            return;
+        };
+        let is_text = matches!(&item.action, LauncherAction::PasteClip { text: Some(_), .. });
+        if !is_text {
+            self.show_toast(MARK_TEXT_ONLY_MESSAGE);
+            return;
+        }
+        let mut marks = self.marks.borrow_mut();
+        if let Some(position) = marks.iter().position(|marked| marked == clip_id) {
+            marks.remove(position);
+            row.remove_css_class(MARKED_CLASS);
+        } else {
+            marks.push(clip_id.to_string());
+            row.add_css_class(MARKED_CLASS);
+        }
+        drop(marks);
+        self.move_selection(1);
+    }
+
+    /// Pastes the marked clips as one text, one clip to a line, in the order they were marked.
+    fn paste_marked(&self) {
+        let ids = std::mem::take(&mut *self.marks.borrow_mut());
+        let texts: Vec<String> = ids
+            .iter()
+            .filter_map(|id| self.full_clip(id))
+            .filter_map(|clip| clip.text_content)
+            .collect();
+        if texts.is_empty() {
+            return;
+        }
+        self.paste_text(&texts.join("\n"));
     }
 
     fn paste_clip(&self, clip: &ClipItem, plain: bool) {
@@ -641,6 +871,13 @@ impl PanelWindow {
                 .is_some_and(|clip| self.ctx.clipboard.copy_clip(&clip, false)),
             LauncherAction::CopySnippet { content, .. } => self.ctx.clipboard.copy_text(content),
             LauncherAction::OpenFile { path } => self.ctx.clipboard.copy_text(&path.display().to_string()),
+            LauncherAction::OpenSaved { id } => match self.ctx.saved_record(id) {
+                Some(stored) => self.ctx.clipboard.copy_text(&Self::copyable_text(&self.ctx, &stored.record)),
+                None => {
+                    self.show_toast(ITEM_GONE_MESSAGE);
+                    return;
+                }
+            },
             _ => return,
         };
         self.show_toast(if copied { "Copied" } else { "Could not copy" });
@@ -692,6 +929,34 @@ impl PanelWindow {
             self.delete_clip_with_undo(clip_id, &item.title);
         } else if let Some(snippet_id) = Self::snippet_id_of(&item) {
             self.delete_snippet(snippet_id);
+        } else if let Some(saved_id) = Self::saved_id_of(&item) {
+            self.delete_saved(saved_id);
+        }
+    }
+
+    /// Takes an item out of Saved, and offers to bring it back.
+    fn delete_saved(&self, id: &str) {
+        if let Some(original) = self.ctx.delete_saved_item(id) {
+            self.offer_undo_of_delete(original);
+            self.rebuild_results();
+        }
+    }
+
+    fn offer_undo_of_delete(&self, original: SavedRecord) {
+        let ctx = self.ctx.clone();
+        let title = format!("Deleted “{}”", short_title(&original.name()));
+        self.show_undo_toast(&title, move || ctx.restore_saved_item(&original));
+    }
+
+    /// What copying an item of Saved puts on the clipboard.
+    fn copyable_text(ctx: &AppContext, record: &SavedRecord) -> String {
+        match record.kind.as_str() {
+            KIND_NOTE => record.text(),
+            KIND_PAGE => record.address().unwrap_or_default(),
+            _ => ctx
+                .exported_saved_file(&record.id)
+                .map(|path| path.display().to_string())
+                .unwrap_or_default(),
         }
     }
 
@@ -787,6 +1052,26 @@ impl PanelWindow {
         self.toast_overlay.add_toast(toast);
     }
 
+    /// The group chooser for an item, under its row.
+    fn open_group_popover(&self, row: &gtk4::ListBoxRow, id: &str) {
+        let popover = gtk4::Popover::new();
+        popover.add_css_class("yank-action-popover");
+        popover.set_has_arrow(false);
+        popover.set_position(gtk4::PositionType::Bottom);
+        popover.set_halign(gtk4::Align::End);
+        popover.set_parent(row);
+        let this = self.clone();
+        popover.set_child(Some(&library::group_chooser(
+            &self.ctx,
+            id,
+            Rc::new(move || {
+                this.close_popover();
+                this.rebuild_results();
+            }),
+        )));
+        self.present_popover(popover);
+    }
+
     fn close_popover(&self) {
         let pop = self.active_popover.borrow_mut().take();
         if let Some(pop) = pop {
@@ -858,18 +1143,12 @@ impl PanelWindow {
                     picture.set_height_request(PREVIEW_MAX_HEIGHT);
                     body.append(&picture);
                 } else if let Some(text) = text {
-                    let view = gtk4::TextView::builder()
-                        .editable(false)
-                        .cursor_visible(false)
-                        .wrap_mode(gtk4::WrapMode::WordChar)
-                        .build();
-                    view.buffer().set_text(text);
-                    let scroll = gtk4::ScrolledWindow::builder()
-                        .max_content_height(PREVIEW_MAX_HEIGHT)
-                        .propagate_natural_height(true)
-                        .child(&view)
-                        .build();
-                    body.append(&scroll);
+                    body.append(&text_preview(text));
+                }
+            }
+            LauncherAction::OpenSaved { id } => {
+                if let Some(stored) = self.ctx.saved_record(id).filter(|stored| stored.record.kind == KIND_NOTE) {
+                    body.append(&text_preview(&stored.record.text()));
                 }
             }
             LauncherAction::CopySnippet { content, .. } => {
@@ -957,11 +1236,19 @@ impl PanelWindow {
 
         if matches!(
             item.action,
-            LauncherAction::PasteClip { .. } | LauncherAction::CopySnippet { .. } | LauncherAction::OpenFile { .. }
+            LauncherAction::PasteClip { .. }
+                | LauncherAction::CopySnippet { .. }
+                | LauncherAction::OpenFile { .. }
+                | LauncherAction::OpenSaved { .. }
         ) {
             let this = self.clone();
             let copy_item = item.clone();
-            let label = if matches!(item.action, LauncherAction::OpenFile { .. }) {
+            let saved_kind = Self::saved_id_of(&item)
+                .and_then(|id| self.ctx.saved_record(id))
+                .map(|stored| stored.record.kind);
+            let label = if matches!(item.action, LauncherAction::OpenFile { .. })
+                || saved_kind.as_deref() == Some(KIND_FILE)
+            {
                 "Copy path"
             } else {
                 "Copy"
@@ -994,6 +1281,58 @@ impl PanelWindow {
                     this.ctx.open_save_dialog(Some((name.clone(), body.clone())));
                 }),
             ));
+        }
+
+        if let Some(clip_id) = Self::clip_id_of(&item) {
+            let this = self.clone();
+            let clip_id = clip_id.to_string();
+            entries.push((
+                "emblem-documents-symbolic",
+                "Save to library".to_string(),
+                &[],
+                false,
+                Box::new(move || {
+                    this.close_popover();
+                    if let Some(clip) = this.full_clip(&clip_id) {
+                        this.ctx.save_clip(&clip);
+                    }
+                }),
+            ));
+        }
+
+        if let Some(saved_id) = Self::saved_id_of(&item) {
+            let this = self.clone();
+            let id = saved_id.to_string();
+            let row_for_group = row.clone();
+            entries.push((
+                "folder-symbolic",
+                "Group…".to_string(),
+                &[],
+                false,
+                Box::new(move || {
+                    this.close_popover();
+                    this.open_group_popover(&row_for_group, &id);
+                }),
+            ));
+            let is_file_clip = self
+                .ctx
+                .saved_record(saved_id)
+                .is_some_and(|stored| stored.record.kind == KIND_FILE && !stored.record.is_kept());
+            if is_file_clip {
+                let this = self.clone();
+                let id = saved_id.to_string();
+                entries.push((
+                    "document-save-symbolic",
+                    "Save".to_string(),
+                    &[],
+                    false,
+                    Box::new(move || {
+                        this.close_popover();
+                        this.ctx.save_file_clip(&id);
+                        this.rebuild_results();
+                    }),
+                ));
+            }
         }
 
         if item.saved && (Self::clip_id_of(&item).is_some() || Self::snippet_id_of(&item).is_some()) {
@@ -1030,7 +1369,10 @@ impl PanelWindow {
             ));
         }
 
-        if Self::clip_id_of(&item).is_some() || Self::snippet_id_of(&item).is_some() {
+        if Self::clip_id_of(&item).is_some()
+            || Self::snippet_id_of(&item).is_some()
+            || Self::saved_id_of(&item).is_some()
+        {
             let this = self.clone();
             entries.push((
                 "user-trash-symbolic",
@@ -1106,6 +1448,21 @@ impl PanelWindow {
         self.present_popover(popover);
         search_entry.grab_focus();
     }
+}
+
+/// A scrolling view of some text, for the preview.
+fn text_preview(text: &str) -> gtk4::ScrolledWindow {
+    let view = gtk4::TextView::builder()
+        .editable(false)
+        .cursor_visible(false)
+        .wrap_mode(gtk4::WrapMode::WordChar)
+        .build();
+    view.buffer().set_text(text);
+    gtk4::ScrolledWindow::builder()
+        .max_content_height(PREVIEW_MAX_HEIGHT)
+        .propagate_natural_height(true)
+        .child(&view)
+        .build()
 }
 
 fn build_row(item: &LauncherItem, can_paste: bool) -> (gtk4::ListBoxRow, gtk4::Box) {

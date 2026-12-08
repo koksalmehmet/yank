@@ -11,18 +11,25 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const KDE_PASSWORD_HINT_MIME: &str = "x-kde-passwordManagerHint";
+const URI_LIST_MIME: &str = "text/uri-list";
+const GNOME_COPIED_FILES_MIME: &str = "x-special/gnome-copied-files";
+/// How many files of one copy are kept.
+const MAX_FILES_PER_COPY: usize = 10;
 const MAX_IMAGE_CAPTURE_BYTES: usize = 16 * 1024 * 1024;
 const MIN_NON_SHORT_CHARS: usize = 2;
 const IMAGE_FINGERPRINT_EDGE: u32 = 8;
 // Wayland and GDK can each encode the same copy, and the second encoding arrives immediately.
 const IMAGE_IGNORE_REENCODE_WINDOW: Duration = Duration::from_millis(500);
 const FOCUS_RESULT_POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// A clipboard change this soon after Yank emptied the clipboard is that change, not a new copy.
+const OWN_CLEAR_ECHO_WINDOW: Duration = Duration::from_millis(500);
 
 const CONCEALED_MIMES: &[&str] = &[
     "org.nspasteboard.ConcealedType",
@@ -33,6 +40,7 @@ const CONCEALED_MIMES: &[&str] = &[
 ];
 
 type ClipListener = Box<dyn Fn(&ClipItem)>;
+type FilesListener = Box<dyn Fn(Vec<PathBuf>)>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClipboardCaptureCapability {
@@ -139,6 +147,8 @@ enum CaptureBody {
     ReadClipboard,
     Text(String),
     Image(Vec<u8>),
+    /// Addresses of files, as a file manager offered them.
+    Files(Vec<String>),
 }
 
 struct ClipboardMonitorState {
@@ -152,6 +162,20 @@ struct ClipboardMonitorState {
     next_capture_token: u64,
     pending_captures: HashMap<u64, PendingCapture>,
     listeners: Vec<ClipListener>,
+    file_listeners: Vec<FilesListener>,
+    /// The countdown that empties the clipboard after a copy, when the person chose one.
+    auto_clear_timer: Option<glib::SourceId>,
+    /// When Yank last emptied the clipboard itself.
+    own_clear_at: Option<Instant>,
+}
+
+/// What cleaning the link on the clipboard did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CleanLinkOutcome {
+    Cleaned,
+    /// The clipboard holds no link, or its link has no tracking.
+    NothingToClean,
+    Failed,
 }
 
 impl Default for ClipboardMonitor {
@@ -175,6 +199,9 @@ impl ClipboardMonitor {
                 next_capture_token: 0,
                 pending_captures: HashMap::new(),
                 listeners: Vec::new(),
+                file_listeners: Vec::new(),
+                auto_clear_timer: None,
+                own_clear_at: None,
             })),
         }
     }
@@ -189,6 +216,11 @@ impl ClipboardMonitor {
 
     pub fn on_clip_captured<F: Fn(&ClipItem) + 'static>(&self, callback: F) {
         self.inner.borrow_mut().listeners.push(Box::new(callback));
+    }
+
+    /// Calls `callback` with the files of a copy made in a file manager.
+    pub fn on_files_copied<F: Fn(Vec<PathBuf>) + 'static>(&self, callback: F) {
+        self.inner.borrow_mut().file_listeners.push(Box::new(callback));
     }
 
     pub fn set_ignore_next(&self) {
@@ -231,6 +263,7 @@ impl ClipboardMonitor {
                                 ClipboardCaptureCapability::WaylandFocusOnly { reason };
                         }
                         WaylandClipboardEvent::Text { text, focus } => {
+                            monitor_wl.note_copy(&storage_wl);
                             if !settings_wl.borrow().capture_paused {
                                 monitor_wl.capture_with_focus(
                                     storage_wl.clone(),
@@ -240,7 +273,19 @@ impl ClipboardMonitor {
                                 );
                             }
                         }
+                        WaylandClipboardEvent::Files { uris, focus } => {
+                            monitor_wl.note_copy(&storage_wl);
+                            if !settings_wl.borrow().capture_paused {
+                                monitor_wl.capture_with_focus(
+                                    storage_wl.clone(),
+                                    settings_wl.clone(),
+                                    CaptureBody::Files(uris),
+                                    focus,
+                                );
+                            }
+                        }
                         WaylandClipboardEvent::Image { bytes, focus } => {
+                            monitor_wl.note_copy(&storage_wl);
                             if !settings_wl.borrow().capture_paused {
                                 monitor_wl.capture_with_focus(
                                     storage_wl.clone(),
@@ -261,8 +306,79 @@ impl ClipboardMonitor {
         let clipboard = display.clipboard();
         let monitor = self.clone();
         clipboard.connect_changed(move |_| {
+            monitor.note_copy(&storage);
             monitor.capture_now(&storage, &settings);
         });
+    }
+
+    /// Starts the countdown that empties the clipboard after a copy, when the person chose one. A newer copy
+    /// starts it again.
+    fn note_copy(&self, storage: &Rc<RefCell<Storage>>) {
+        {
+            let mut state = self.inner.borrow_mut();
+            let echo_of_own_clear = state
+                .own_clear_at
+                .take()
+                .is_some_and(|at| at.elapsed() < OWN_CLEAR_ECHO_WINDOW);
+            if echo_of_own_clear {
+                return;
+            }
+            if let Some(timer) = state.auto_clear_timer.take() {
+                timer.remove();
+            }
+        }
+        let Some(seconds) = storage.borrow().synced_fields().auto_clear_seconds() else {
+            return;
+        };
+        let monitor = self.clone();
+        let timer = glib::timeout_add_local_once(Duration::from_secs(u64::from(seconds)), move || {
+            monitor.empty_clipboard();
+        });
+        self.inner.borrow_mut().auto_clear_timer = Some(timer);
+    }
+
+    fn empty_clipboard(&self) {
+        let Some(display) = gdk::Display::default() else {
+            return;
+        };
+        {
+            let mut state = self.inner.borrow_mut();
+            state.auto_clear_timer = None;
+            state.own_clear_at = Some(Instant::now());
+            state.last_written_text = Some(String::new());
+        }
+        // A Wayland compositor lets an app set the selection only while it has focus. wl-copy does not need it.
+        if display.backend().is_wayland() && command_available("wl-copy") {
+            match std::process::Command::new("wl-copy").arg("--clear").status() {
+                Ok(status) if status.success() => return,
+                Ok(status) => eprintln!("yank: wl-copy could not empty the clipboard ({status})"),
+                Err(err) => eprintln!("yank: could not run wl-copy: {err}"),
+            }
+        }
+        display.clipboard().set_text("");
+    }
+
+    /// Replaces the link on the clipboard by the same link without tracking.
+    pub fn clean_link_on_clipboard<F: FnOnce(CleanLinkOutcome) + 'static>(&self, done: F) {
+        let Some(display) = gdk::Display::default() else {
+            done(CleanLinkOutcome::Failed);
+            return;
+        };
+        let monitor = self.clone();
+        display
+            .clipboard()
+            .read_text_async(gio::Cancellable::NONE, move |result| match result {
+                Ok(Some(text)) => match crate::link_clean::clean(text.as_str()) {
+                    Some(clean) if monitor.copy_text(&clean) => done(CleanLinkOutcome::Cleaned),
+                    Some(_) => done(CleanLinkOutcome::Failed),
+                    None => done(CleanLinkOutcome::NothingToClean),
+                },
+                Ok(None) => done(CleanLinkOutcome::NothingToClean),
+                Err(err) => {
+                    eprintln!("yank: could not read the clipboard: {err}");
+                    done(CleanLinkOutcome::Failed);
+                }
+            });
     }
 
     pub fn capture_now(
@@ -374,6 +490,17 @@ impl ClipboardMonitor {
             CaptureBody::Image(bytes) => {
                 self.finish_capture_image(bytes, source, &storage, &settings);
             }
+            CaptureBody::Files(uris) => {
+                let paths: Vec<PathBuf> = uris
+                    .iter()
+                    .filter_map(|uri| gio::File::for_uri(uri).path())
+                    .filter(|path| path.is_file())
+                    .take(MAX_FILES_PER_COPY)
+                    .collect();
+                if !paths.is_empty() {
+                    self.notify_files(paths);
+                }
+            }
         }
     }
 
@@ -433,6 +560,49 @@ impl ClipboardMonitor {
     }
 
     fn read_payload(
+        &self,
+        clipboard: &gdk::Clipboard,
+        source: SourceIdentity,
+        storage: &Rc<RefCell<Storage>>,
+        settings: &Rc<RefCell<Settings>>,
+    ) {
+        let formats = clipboard.formats();
+        if formats.contain_mime_type(URI_LIST_MIME) || formats.contain_mime_type(GNOME_COPIED_FILES_MIME) {
+            let monitor = self.clone();
+            let storage = storage.clone();
+            let settings = settings.clone();
+            let clipboard_again = clipboard.clone();
+            clipboard.read_value_async(
+                gdk::FileList::static_type(),
+                glib::Priority::DEFAULT,
+                gio::Cancellable::NONE,
+                move |res| {
+                    let paths: Vec<PathBuf> = res
+                        .ok()
+                        .and_then(|value| value.get::<gdk::FileList>().ok())
+                        .map(|list| {
+                            list.files()
+                                .into_iter()
+                                .filter_map(|file| file.path())
+                                .filter(|path| path.is_file())
+                                .take(MAX_FILES_PER_COPY)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if paths.is_empty() {
+                        // Not files this computer can read, so the copy is whatever else it holds.
+                        monitor.read_image_or_text(&clipboard_again, source, &storage, &settings);
+                    } else if !is_source_excluded(&source, &settings.borrow().excluded_apps) {
+                        monitor.notify_files(paths);
+                    }
+                },
+            );
+            return;
+        }
+        self.read_image_or_text(clipboard, source, storage, settings);
+    }
+
+    fn read_image_or_text(
         &self,
         clipboard: &gdk::Clipboard,
         source: SourceIdentity,
@@ -519,10 +689,19 @@ impl ClipboardMonitor {
         } else {
             None
         };
+        // The history keeps the link as it was copied; the clipboard gets the clean one.
+        let clean_link = if storage.borrow().synced_fields().clean_links() {
+            crate::link_clean::clean(&text)
+        } else {
+            None
+        };
         let clip = ClipItem::new_text(text, source_app, settings_snap.device_name);
         if let Err(err) = storage.borrow().upsert_clip(&clip) {
             eprintln!("yank: failed to save captured clip: {err}");
             return;
+        }
+        if let Some(clean) = clean_link {
+            self.copy_text(&clean);
         }
         self.notify(&clip);
     }
@@ -658,6 +837,27 @@ impl ClipboardMonitor {
             return true;
         }
         false
+    }
+
+    /// Keeps a clip that Yank made itself, such as a capture, and puts it on the clipboard. The watcher does not
+    /// capture it a second time.
+    pub fn keep_own_clip(&self, clip: &ClipItem, storage: &Rc<RefCell<Storage>>) -> bool {
+        if let Err(err) = storage.borrow().upsert_clip(clip) {
+            eprintln!("yank: failed to save a clip made by Yank: {err}");
+            return false;
+        }
+        if !self.copy_clip(clip, false) {
+            eprintln!("yank: could not put a clip made by Yank on the clipboard");
+        }
+        self.notify(clip);
+        true
+    }
+
+    fn notify_files(&self, paths: Vec<PathBuf>) {
+        let state = self.inner.borrow();
+        for listener in &state.file_listeners {
+            listener(paths.clone());
+        }
     }
 
     fn notify(&self, clip: &ClipItem) {

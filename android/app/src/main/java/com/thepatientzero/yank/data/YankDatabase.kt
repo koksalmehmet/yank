@@ -224,6 +224,73 @@ interface PendingFileRemovalDao {
     suspend fun deleteForAccount(accountId: String)
 }
 
+@Dao
+interface SavedItemDao {
+    @Query("SELECT * FROM saved_items WHERE deleted = 0 ORDER BY updatedAtMs DESC")
+    fun observeLive(): Flow<List<SavedItemEntity>>
+
+    @Query("SELECT * FROM saved_items WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): SavedItemEntity?
+
+    @Query("SELECT * FROM saved_items WHERE id = :id LIMIT 1")
+    fun observeById(id: String): Flow<SavedItemEntity?>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: SavedItemEntity)
+
+    @Query("SELECT * FROM saved_items WHERE deleted = 0")
+    suspend fun getAllLive(): List<SavedItemEntity>
+
+    @Query("SELECT * FROM saved_items WHERE syncAccountId = :accountId AND dirty = 1")
+    suspend fun getDirtyForAccount(accountId: String): List<SavedItemEntity>
+
+    /** A live page of the same address, for the rule that saving an address again changes nothing new. */
+    @Query("SELECT * FROM saved_items WHERE deleted = 0 AND kind = 'page' AND address = :address LIMIT 1")
+    suspend fun findLivePage(address: String): SavedItemEntity?
+
+    /** A live file with the same content, for the rule that a file that is already saved is not saved twice. */
+    @Query("SELECT * FROM saved_items WHERE deleted = 0 AND kind = 'file' AND sha256 = :sha256 LIMIT 1")
+    suspend fun findLiveFile(sha256: String): SavedItemEntity?
+
+    /** Live file clips made before [cutoffMs]: the ones "Keep clips for" deletes. */
+    @Query("SELECT * FROM saved_items WHERE deleted = 0 AND kind = 'file' AND kept = 0 AND createdAtMs < :cutoffMs")
+    suspend fun getFileClipsOlderThan(cutoffMs: Long): List<SavedItemEntity>
+
+    @Query("SELECT COUNT(*) FROM saved_items WHERE deleted = 0 AND kind = 'file' AND kept = 0 AND createdAtMs < :cutoffMs")
+    suspend fun countFileClipsOlderThan(cutoffMs: Long): Int
+
+    /** Gives the items made without an account to [accountId], to be uploaded. */
+    @Query("UPDATE saved_items SET syncAccountId = :accountId, syncPosition = 0, dirty = 1 WHERE syncAccountId = ''")
+    suspend fun adoptLocal(accountId: String)
+
+    /** Keeps every item of an account on this phone as an item of no account; the next connection sends or matches it. */
+    @Query("UPDATE saved_items SET syncAccountId = '', syncPosition = 0, dirty = 1, filesJson = NULL WHERE syncAccountId = :accountId")
+    suspend fun detachFromAccount(accountId: String)
+}
+
+@Dao
+interface NoticeDao {
+    @Query("SELECT * FROM notices WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): NoticeEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(notice: NoticeEntity)
+
+    @Query("SELECT * FROM notices WHERE syncAccountId = :accountId AND dirty = 1")
+    suspend fun getDirtyForAccount(accountId: String): List<NoticeEntity>
+
+    /** Live notices that have not run out at [nowMs], newest first. */
+    @Query("SELECT * FROM notices WHERE syncAccountId = :accountId AND deletedAtMs IS NULL AND expiresAtMs > :nowMs ORDER BY createdAtMs DESC")
+    suspend fun getUnexpired(accountId: String, nowMs: Long): List<NoticeEntity>
+
+    /** Live notices that have run out, for the deletion every device does. */
+    @Query("SELECT * FROM notices WHERE syncAccountId = :accountId AND deletedAtMs IS NULL AND expiresAtMs <= :nowMs")
+    suspend fun getExpired(accountId: String, nowMs: Long): List<NoticeEntity>
+
+    @Query("DELETE FROM notices WHERE syncAccountId = :accountId")
+    suspend fun deleteForAccount(accountId: String)
+}
+
 @Database(
     entities = [
         ClipEntity::class,
@@ -232,8 +299,10 @@ interface PendingFileRemovalDao {
         SyncDeviceEntity::class,
         StagedUploadEntity::class,
         PendingFileRemovalEntity::class,
+        SavedItemEntity::class,
+        NoticeEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = true,
 )
 abstract class YankDatabase : RoomDatabase() {
@@ -243,6 +312,8 @@ abstract class YankDatabase : RoomDatabase() {
     abstract fun syncDeviceDao(): SyncDeviceDao
     abstract fun stagedUploadDao(): StagedUploadDao
     abstract fun pendingFileRemovalDao(): PendingFileRemovalDao
+    abstract fun savedItemDao(): SavedItemDao
+    abstract fun noticeDao(): NoticeDao
 
     companion object {
         const val DATABASE_NAME = "yank.db"
@@ -371,13 +442,69 @@ abstract class YankDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Adds the `saved` and `notices` collections: notes, pages, meetings and files of Saved, and the short messages
+         * between a person's own devices. Only new tables; every existing row stays.
+         */
+        val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS saved_items (
+                        id TEXT NOT NULL,
+                        syncAccountId TEXT NOT NULL,
+                        kind TEXT NOT NULL,
+                        name TEXT NOT NULL,
+                        groupName TEXT,
+                        keyword TEXT,
+                        deleted INTEGER NOT NULL,
+                        createdAtMs INTEGER NOT NULL,
+                        updatedAtMs INTEGER NOT NULL,
+                        address TEXT,
+                        sha256 TEXT,
+                        kept INTEGER NOT NULL,
+                        itemJson TEXT NOT NULL,
+                        filesJson TEXT,
+                        syncPosition INTEGER NOT NULL,
+                        dirty INTEGER NOT NULL,
+                        PRIMARY KEY(id)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_saved_items_syncAccountId_deleted_kind ON saved_items(syncAccountId, deleted, kind)")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS notices (
+                        id TEXT NOT NULL,
+                        syncAccountId TEXT NOT NULL,
+                        deletedAtMs INTEGER,
+                        type TEXT NOT NULL,
+                        fromDevice TEXT NOT NULL,
+                        toDevice TEXT,
+                        createdAtMs INTEGER NOT NULL,
+                        expiresAtMs INTEGER NOT NULL,
+                        title TEXT,
+                        body TEXT,
+                        text TEXT,
+                        detailJson TEXT,
+                        syncPosition INTEGER NOT NULL,
+                        dirty INTEGER NOT NULL,
+                        shown INTEGER NOT NULL,
+                        PRIMARY KEY(id)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_notices_syncAccountId_expiresAtMs ON notices(syncAccountId, expiresAtMs)")
+            }
+        }
+
         fun create(context: Context): YankDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
                 YankDatabase::class.java,
                 DATABASE_NAME,
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .build()
         }
     }

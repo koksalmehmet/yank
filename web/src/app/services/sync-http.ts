@@ -45,6 +45,13 @@ export class ApiError extends Error {
   }
 }
 
+export const OUT_OF_SPACE_MESSAGE = 'Your server is out of space.';
+
+/** The words for a failed write: a full account says so, anything else uses the caller's own line. */
+export function writeFailureMessage(err: unknown, fallback: string): string {
+  return err instanceof ApiError && err.status === 413 && err.code === 'quota-exceeded' ? OUT_OF_SPACE_MESSAGE : fallback;
+}
+
 export function formBody(fields: readonly (readonly [string, string])[]): string {
   return fields.map(([name, value]) => `${encodeURIComponent(name)}=${encodeURIComponent(value)}`).join('&');
 }

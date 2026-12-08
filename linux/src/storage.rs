@@ -3,11 +3,19 @@
 
 use crate::config::{ensure_private_dir, set_private_file_permissions};
 use crate::sync::crypto::{FileDescriptor, ID_SIZE, random_bytes};
+use crate::sync::notices::NoticeEntry;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::collections::{BTreeMap, HashSet};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+mod notices_store;
+mod saved_store;
+mod synced_fields;
+
+pub use notices_store::DirtyNotice;
+pub use saved_store::{LocalFile, PulledSaved, StoredSaved, copy_blob};
 
 const MERGE_BUMP_MS: i64 = 10;
 const SQLITE_BUSY_TIMEOUT_MS: i64 = 5000;
@@ -765,6 +773,8 @@ pub struct ClaimedPairingOffer {
 
 pub struct Storage {
     conn: Connection,
+    /// Where the files of Saved records are kept.
+    files_dir: PathBuf,
 }
 
 impl Storage {
@@ -902,12 +912,19 @@ impl Storage {
                 request_hash_hex TEXT NOT NULL,
                 response_b64 TEXT NOT NULL
             );
+            {notices_schema}
+            {saved_schema}
             ",
+            notices_schema = notices_store::SCHEMA,
+            saved_schema = saved_store::SCHEMA,
         ))?;
 
         migrate_schema(&conn)?;
         restrict_sqlite_sidecar_files(path);
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            files_dir: Self::saved_files_dir_for(path),
+        })
     }
 
     pub fn upsert_clip(&self, clip: &ClipItem) -> Result<(), rusqlite::Error> {
@@ -1506,7 +1523,7 @@ impl Storage {
             self.set_sync_state("keepfor:days", &days.to_string())?;
             self.set_sync_state("keepfor:chosen_at", &updated_at.to_string())?;
         }
-        Ok(())
+        self.merge_remote_fields(json)
     }
 
     fn sync_state_value(&self, key: &str) -> Option<String> {
@@ -1699,6 +1716,8 @@ impl Storage {
         clips: &[ClipItem],
         snippets: &[SnippetItem],
         devices: &[(String, String, String, u64)],
+        notices: &[(NoticeEntry, u64)],
+        saved: &[PulledSaved],
         failed_retries: &[SyncRetryRecord],
         resolved_retries: &[(String, String)],
         next_bookmark: Option<u64>,
@@ -1751,6 +1770,9 @@ impl Storage {
                 params![id_hex, name, platform, *changed_at as i64, scope],
             )?;
         }
+
+        notices_store::apply_remote_notices(&tx, scope, notices)?;
+        saved_store::apply_remote_saved(&tx, scope, saved)?;
 
         for retry in failed_retries {
             tx.execute(

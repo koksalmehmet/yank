@@ -16,6 +16,9 @@ final class IOSAppRuntime {
     let library: IOSLauncherLibraryStore
     let saved: IOSSavedStore
     let notices: IOSNoticeStore
+    let dictation: IOSDictationSession
+    let meeting: IOSMeetingRecorder
+    let calls = IOSCallWatcher()
     private var libraryLoad: Task<Void, Never>?
     let serverSync: ServerSyncController?
     let serverSyncStorageError: SyncError?
@@ -69,6 +72,9 @@ final class IOSAppRuntime {
         let notices = IOSNoticeStore(container: appGroup?.container)
         self.saved = saved
         self.notices = notices
+        let dictation = IOSDictationSession(settings: settings)
+        self.dictation = dictation
+        self.meeting = IOSMeetingRecorder(saved: saved, settings: settings, dictation: dictation)
         self.syncController = IOSCloudSyncController(store: store, settings: settings, library: library)
         if let appGroup {
             do throws(SyncError) {
@@ -116,6 +122,9 @@ final class IOSAppRuntime {
                 self?.recoverProtectedStorage()
             }
         }
+        dictation.sendToComputer = { [weak self] text, computer in
+            await self?.sendInBackground(text, toComputerID: computer)
+        }
         YankControlActionBridge.shared.registerSaveClipboardHandler { [weak self] in
             guard let self else { return .deniedOrFailed }
             return await self.saveClipboardExplicitly()
@@ -135,13 +144,38 @@ final class IOSAppRuntime {
         guard active != isForeground else { return }
         isForeground = active
         if active {
+            Task {
+                await importSharedSaves()
+                refreshDigest()
+            }
+            publishDictationDestinations()
             serverWakeTask?.cancel()
             if didSettleSettings { push.retryPendingRevocations() }
             startServerSync()
         } else {
+            refreshDigest()
             serverTask?.cancel()
             serverStartID = nil
             serverSync?.suspend()
+        }
+    }
+
+    /// Sets up the morning card for the next time it is due. It runs in a short background task so it still
+    /// finishes when the app is being left.
+    func refreshDigest() {
+        let scheduler = IOSDigestScheduler(saved: saved, notices: notices, settings: settings)
+        let background = UIApplication.shared.beginBackgroundTask(withName: "Daily card")
+        Task {
+            await scheduler.refresh()
+            if background != .invalid { UIApplication.shared.endBackgroundTask(background) }
+        }
+    }
+
+    /// Imports the pages and files the share sheet left for Saved.
+    private func importSharedSaves() async {
+        guard let inbox = AppGroupContainer.live()?.savedInbox else { return }
+        if await IOSPageSaver(store: saved).importQueued(from: inbox) > 0 {
+            settings.recordSuccessfulCaptureMethods(from: ["Share"])
         }
     }
 
@@ -451,7 +485,7 @@ final class IOSAppRuntime {
         await libraryLoad?.value
         do { try await store.prepareSourcesForCloudSync() }
         catch { clipStoreLog.error("Could not prepare clip sources.") }
-        do { try notices.deleteExpired(now: Date()) }
+        do { try notices.deleteExpired(now: IOSSavedStore.now()) }
         catch { clipStoreLog.error("Could not delete expired notices.") }
     }
 

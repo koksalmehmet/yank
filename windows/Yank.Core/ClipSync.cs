@@ -15,6 +15,8 @@ public static class ClipSync
     public const string Quicklinks = "quicklinks";
     public const string Settings = "settings";
     public const string Devices = "devices";
+    public const string Notices = "notices";
+    public const string Saved = SavedRecord.Collection;
     public const string Account = "account";
     public static readonly byte[] FixedId = new byte[SyncCrypto.IdSize];
 
@@ -1390,9 +1392,13 @@ public sealed partial class SyncEngine
             }
         }
 
+        ExpireNotices();
+        pushed += await PushJsonRecordsAsync(info, issues, cancellationToken).ConfigureAwait(false);
+        pushed += await PushSavedAsync(info, issues, cancellationToken).ConfigureAwait(false);
+
         try
         {
-            if (await PushRetentionAsync(info, cancellationToken).ConfigureAwait(false))
+            if (await PushSettingsAsync(info, cancellationToken).ConfigureAwait(false))
             {
                 pushed++;
             }
@@ -1417,7 +1423,7 @@ public sealed partial class SyncEngine
             var page = await _client.ListRecords(cursor, cancellationToken).ConfigureAwait(false);
             foreach (var entry in page.Records)
             {
-                if (entry.Collection is not (ClipSync.Clips or ClipSync.Snippets or ClipSync.Quicklinks or ClipSync.Settings or ClipSync.Devices))
+                if (entry.Collection is not (ClipSync.Clips or ClipSync.Snippets or ClipSync.Quicklinks or ClipSync.Settings or ClipSync.Devices or ClipSync.Notices or ClipSync.Saved))
                 {
                     continue;
                 }
@@ -1480,7 +1486,7 @@ public sealed partial class SyncEngine
 
             foreach (var record in page.Records)
             {
-                if (record.Collection is not (ClipSync.Clips or ClipSync.Snippets or ClipSync.Quicklinks or ClipSync.Settings or ClipSync.Devices))
+                if (record.Collection is not (ClipSync.Clips or ClipSync.Snippets or ClipSync.Quicklinks or ClipSync.Settings or ClipSync.Devices or ClipSync.Notices or ClipSync.Saved))
                 {
                     continue;
                 }
@@ -2328,6 +2334,18 @@ public sealed partial class SyncEngine
         if (record.Collection == ClipSync.Devices)
         {
             TryStoreRemoteDevice(record);
+            return true;
+        }
+
+        if (JsonCollections.ContainsKey(record.Collection))
+        {
+            ApplyRemoteJsonRecord(record);
+            return true;
+        }
+
+        if (record.Collection == ClipSync.Saved)
+        {
+            ApplyRemoteSavedRecord(record);
             return true;
         }
 

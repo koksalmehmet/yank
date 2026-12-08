@@ -60,6 +60,9 @@ class ClipRepository(
         Build.MODEL?.takeIf { it.isNotBlank() },
     ).joinToString(" ").ifBlank { "Android" }
 
+    /** The notes, pages, meetings and files of Saved. */
+    val saved = SavedRepository(context, database, activeAccountProvider, ::stagingDirectory, deviceName)
+
     fun observeLiveClips(): Flow<List<ClipEntity>> = clipDao.observeLiveClips()
 
     fun observeLiveSnippets(): Flow<List<SnippetEntity>> = snippetDao.observeAllLiveSnippets()
@@ -553,6 +556,7 @@ class ClipRepository(
             }
             syncedDelete to collectUnreferencedFiles(candidateImages, candidateTexts)
         }
+        saved.deleteAllFileClips()
         deleteFiles(filesToDelete)
         anySyncedDelete
     }
@@ -694,7 +698,7 @@ class ClipRepository(
     suspend fun countClipsOlderThan(retention: RetentionPeriod): Int = withContext(Dispatchers.IO) {
         if (retention.days <= 0) return@withContext 0
         val cutoffMs = System.currentTimeMillis() - retention.days.toLong() * MILLIS_PER_DAY
-        clipDao.getClipsOlderThan(cutoffMs).count { !isProtected(it) }
+        clipDao.getClipsOlderThan(cutoffMs).count { !isProtected(it) } + saved.countFileClipsOlderThan(cutoffMs)
     }
 
     suspend fun pruneHistory(retention: RetentionPeriod): Boolean = withContext(Dispatchers.IO) {
@@ -720,6 +724,9 @@ class ClipRepository(
             }
         } catch (_: UnreadableClipTagsException) {
             return@withContext false
+        }
+        if (retention.days > 0) {
+            saved.pruneFileClips(System.currentTimeMillis() - retention.days.toLong() * MILLIS_PER_DAY)
         }
         deleteFiles(filesToDelete)
         true

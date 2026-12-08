@@ -214,6 +214,10 @@ list.yank-list > row:selected label.yank-row-secondary {{
   color: {secondary_selected};
 }}
 
+list.yank-list > row.yank-marked {{
+  box-shadow: inset 3px 0 0 {accent_color};
+}}
+
 .yank-row-title {{
   font-size: {t_input};
 }}
@@ -238,6 +242,39 @@ list.yank-list > row:selected label.yank-row-secondary {{
   min-height: 34px;
   padding: {s_xs}px {s_xl}px;
   border-top: 1px solid {rule};
+  color: {secondary};
+  font-size: {t_control};
+}}
+
+.yank-detail-header {{
+  min-height: 52px;
+  padding: 0 {s_xl}px;
+  border-bottom: 1px solid {rule};
+}}
+
+entry.yank-detail-title {{
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  outline: none;
+  font-size: {t_stat};
+  font-weight: 400;
+  padding: 0;
+  min-height: 44px;
+}}
+
+.yank-note-text,
+.yank-note-text text {{
+  background: transparent;
+  font-size: {t_input};
+}}
+
+.yank-reader-text {{
+  font-size: {t_input};
+  line-height: 1.55;
+}}
+
+.yank-reader-meta {{
   color: {secondary};
   font-size: {t_control};
 }}

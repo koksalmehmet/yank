@@ -44,7 +44,8 @@ struct HistoryView: View {
     @State var appliedQuery = ""
     @State private var searchDebounceTask: Task<Void, Never>?
     @State private var showSettings = false
-    @State private var showQRReader = false
+    @State private var addition: IOSAddition?
+    @State private var readAloud = IOSReadAloud()
     @State private var syncSettingsRequest = 0
 
     @State private var editor: SavedDraft?
@@ -221,9 +222,10 @@ struct HistoryView: View {
             UIAccessibility.post(notification: .announcement, argument: outcome.bannerMessage)
             showCapsule(outcome.bannerMessage, symbol: outcome.bannerSymbol, isError: outcome.isError)
         }
-        .fullScreenCover(isPresented: $showQRReader) {
-            IOSQRCodeReader(read: saveQRCode, close: { showQRReader = false })
-        }
+        .modifier(IOSAdditionsModifier(
+            addition: $addition, history: store, saved: syncRuntime?.saved, meeting: syncRuntime?.meeting, calls: syncRuntime?.calls,
+            announce: { showCapsule($0, symbol: $1 ? "exclamationmark.triangle" : "checkmark", isError: $1) }
+        ))
         .sheet(isPresented: $showSettings) {
             SettingsView(
                 store: store,
@@ -261,12 +263,7 @@ struct HistoryView: View {
                 .accessibilityAddTraits(.isHeader)
         }
         ToolbarItem(placement: .topBarTrailing) {
-            Menu {
-                Button { showQRReader = true } label: { Label("Read QR code", systemImage: "qrcode.viewfinder") }
-            } label: {
-                Image(systemName: "plus")
-            }
-            .accessibilityLabel("Add")
+            IOSAddMenu(addition: $addition)
         }
         ToolbarItem(placement: .topBarTrailing) {
             Button {
@@ -289,11 +286,15 @@ struct HistoryView: View {
         case .recent:
             recentContent
         case .saved:
-            if let library = syncRuntime?.library {
+            if let library = syncRuntime?.library, let saved = syncRuntime?.saved, let notices = syncRuntime?.notices {
                 SavedListView(
                     library: library,
+                    saved: saved,
+                    notices: notices,
+                    settings: settings,
                     history: store,
                     query: appliedQuery,
+                    filesStayLocal: settings.syncRoute != .yourServer,
                     announce: { showCapsule($0, symbol: $1 ? "exclamationmark.triangle" : "checkmark", isError: $1) },
                     editor: $editor
                 )
@@ -419,6 +420,22 @@ struct HistoryView: View {
                 Label("Share link", systemImage: "square.and.arrow.up")
             }
         }
+        if let text = item.snippetClipboardText {
+            Button {
+                toggleReadAloud(text)
+            } label: {
+                Label(readAloud.state == .idle ? "Read aloud" : "Stop reading", systemImage: "speaker.wave.2")
+            }
+        }
+        if let text = item.snippetClipboardText, text.count <= Notice.maxTypedTextCharacters, let runtime = syncRuntime {
+            ForEach(runtime.serverSync?.computers ?? [], id: \.id) { computer in
+                Button {
+                    sendClip(text, to: computer, using: runtime)
+                } label: {
+                    Label("Send to \(computer.name.value)", systemImage: "arrow.up.forward.app")
+                }
+            }
+        }
         Divider()
         Button(role: .destructive) {
             stageDelete([item])
@@ -455,6 +472,24 @@ struct HistoryView: View {
         }
     }
 
+    private func toggleReadAloud(_ text: String) {
+        if readAloud.state == .idle {
+            readAloud.play(ReaderText(text).paragraphs.flatMap(\.sentences), from: 0) { _ in }
+        } else {
+            readAloud.stop()
+        }
+    }
+
+    private func sendClip(_ text: String, to computer: SyncDeviceRecord, using runtime: IOSAppRuntime) {
+        if runtime.send(text, to: computer) {
+            IOSMotion.lightImpact(enabled: settings.hapticsEnabled)
+            showCapsule("Sent to \(computer.name.value)", symbol: "arrow.up.forward.app")
+        } else {
+            IOSMotion.warningFeedback(enabled: settings.hapticsEnabled)
+            showCapsule("Yank couldn’t send this.", symbol: "exclamationmark.triangle", isError: true)
+        }
+    }
+
     private func copyClip(_ item: ClipboardItem) {
         Task { @MainActor in
             let result = await store.copyToPasteboard(item)
@@ -476,17 +511,6 @@ struct HistoryView: View {
                 return
             }
             editor = SavedDraft(content: text)
-        }
-    }
-
-    private func saveQRCode(_ text: String) {
-        showQRReader = false
-        Task {
-            if await store.addClip(text: text, source: "QR code") {
-                showCapsule("QR code saved", symbol: "qrcode")
-            } else {
-                showCapsule("Yank couldn’t save the code.", symbol: "exclamationmark.triangle", isError: true)
-            }
         }
     }
 

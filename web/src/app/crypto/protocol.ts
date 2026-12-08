@@ -1169,6 +1169,8 @@ export interface OpenedInboxItem {
   readonly sender?: string;
   readonly source?: string;
   readonly kind?: string;
+  /** Set by the browser extension: the item is a page or a note to save, not a clip. */
+  readonly save?: 'page' | 'note';
   readonly receivedAt: number;
   readonly attachments: readonly OpenedInboxAttachment[];
 }
@@ -1205,6 +1207,7 @@ export async function openInboxItem(
     readonly sender?: unknown;
     readonly source?: unknown;
     readonly kind?: unknown;
+    readonly save?: unknown;
     readonly receivedAt?: unknown;
     readonly attachments?: unknown;
   };
@@ -1233,6 +1236,7 @@ export async function openInboxItem(
     sender: typeof parsed.sender === 'string' ? parsed.sender : undefined,
     source: typeof parsed.source === 'string' ? parsed.source : undefined,
     kind: typeof parsed.kind === 'string' ? parsed.kind : undefined,
+    save: parsed.save === 'page' || parsed.save === 'note' ? parsed.save : undefined,
     receivedAt: parsed.receivedAt,
     attachments,
   };

@@ -28,6 +28,7 @@ internal sealed partial class Host
     private const int PairingMinutes = 10;
     private const int ShareDefaultDays = 7;
     private const int BgraBytesPerPixel = 4;
+    private const int PanelHideSettleMilliseconds = 150;
     private const string KeyWelcome = "welcome.done";
     private const string KeyPanel = "hotkey.launcher";
     private const string KeyPanelMigrated = "hotkey.panelMigrated";
@@ -69,6 +70,7 @@ internal sealed partial class Host
     private MenuWindow _menu = null!;
     private YankWindow _yank = null!;
     private PickerWindow _picker = null!;
+    private AgentCardWindow _agentCard = null!;
     private Window _anchor = null!;
     private UISettings _ui = null!;
     private readonly CngDeviceKeyStore _deviceKeys = new();
@@ -82,8 +84,6 @@ internal sealed partial class Host
     private readonly object _pendingSeedGate = new();
     private PairingOffer? _offer;
     private CancellationTokenSource? _pairing;
-    private DispatcherTimer? _awakeTimer;
-    private TimeSpan? _awakeFor;
     private Action? _undo;
     private UndoScope _undoScope;
     private const int ToastTitleChars = 40;
@@ -174,10 +174,13 @@ internal sealed partial class Host
         _hud = new HudWindow();
         _hud.Expired += DropUndo;
         _notifier = new Notifier(this, _queue);
+        RestoreLeftoverLid();
+        CleanSavedLeftovers();
         _panel = new PanelWindow(this);
         _menu = new MenuWindow(this);
         _yank = new YankWindow(this);
         _picker = new PickerWindow(this);
+        _agentCard = new AgentCardWindow(this);
         _hook = new MessageHook(Chrome.Handle(_anchor), this, _queue);
         Lock.Changed += () =>
         {
@@ -317,6 +320,7 @@ internal sealed partial class Host
         _panel.Hide();
         _menu.Hide();
         _picker.Hide();
+        _agentCard.Hide();
     }
 
     public void FinishWelcome()
@@ -377,6 +381,14 @@ internal sealed partial class Host
         else if (id == HotkeySettings)
         {
             ShowSettings();
+        }
+        else if (id == HotkeyPastePlain)
+        {
+            Run("pastePlain");
+        }
+        else if (id == HotkeySaveToLibrary)
+        {
+            Run("saveToLibrary");
         }
     }
 
@@ -460,10 +472,10 @@ internal sealed partial class Host
         _pairing?.Cancel();
         _syncCts?.Cancel();
         _debounce.Stop();
-        _awakeTimer?.Stop();
         Lock.Stop();
-        Native.SetThreadExecutionState(Native.EsContinuous);
-        foreach (var id in new[] { HotkeyPanel, HotkeySettings })
+        EndAwake();
+        FlushNote();
+        foreach (var id in new[] { HotkeyPanel, HotkeySettings, HotkeyPastePlain, HotkeySaveToLibrary })
         {
             Native.UnregisterHotKey(_hook.Handle, id);
         }
@@ -516,6 +528,11 @@ internal sealed partial class Host
             return Database.FindSnippet(entry.Payload) is { Deleted: false } snippet ? snippet.Body : "";
         }
 
+        if (entry.Kind == EntryKind.Saved)
+        {
+            return SavedPreview(entry.Payload);
+        }
+
         if (entry.Kind != EntryKind.Clip || Database.FindClip(entry.Payload) is not { Deleted: false } clip)
         {
             return "";
@@ -539,7 +556,7 @@ internal sealed partial class Host
                 return;
             }
 
-            if (Lock.IsLocked && entry.Kind is EntryKind.Clip or EntryKind.Snippet)
+            if (Lock.IsLocked && entry.Kind is EntryKind.Clip or EntryKind.Snippet or EntryKind.Saved)
             {
                 _ = Lock.UnlockAsync(ActiveUnlockWindowHandle(), "Unlock Yank to view your clips");
                 return;
@@ -575,6 +592,9 @@ internal sealed partial class Host
                     }
 
                     return;
+                case EntryKind.Saved:
+                    OpenSaved(entry.Payload, reveal);
+                    return;
                 case EntryKind.Calculation:
                     PasteText(entry.Payload);
                     return;
@@ -596,6 +616,9 @@ internal sealed partial class Host
                     return;
                 case EntryKind.Command:
                     Run(entry.Payload, _panelQuery);
+                    return;
+                case EntryKind.Ask:
+                    AskAgent(entry.Payload);
                     return;
                 case EntryKind.Web:
                     Open("https://www.bing.com/search?q=" + Uri.EscapeDataString(entry.Payload));
@@ -639,7 +662,7 @@ internal sealed partial class Host
             actions.Add(new RowAction { Title = "Paste", Accelerator = "Enter", Run = () => Activate(entry, false, false) });
             actions.Add(new RowAction { Title = "Paste as plain text", Accelerator = "Shift+Enter", Run = () => Activate(entry, false, true) });
         }
-        else
+        else if (entry.Kind != EntryKind.Saved)
         {
             actions.Add(new RowAction { Title = "Open", Accelerator = "Enter", Run = () => Activate(entry, false, false) });
         }
@@ -674,9 +697,23 @@ internal sealed partial class Host
             actions.Add(new RowAction { Title = "Copy path", Accelerator = "Ctrl+Shift+C", Run = () => CopyText(path, false) });
         }
 
+        if (clip is not null)
+        {
+            foreach (var agent in HandOffAgents)
+            {
+                var target = agent;
+                actions.Add(new RowAction { Title = "Send to " + target.Title, Run = () => HandOff(clip, target) });
+            }
+        }
+
         if (entry.Kind is EntryKind.Clip or EntryKind.Snippet)
         {
             actions.Add(new RowAction { Title = "Delete", Accelerator = "Shift+Del", Danger = true, Run = () => DeleteEntry(entry) });
+        }
+
+        if (entry.Kind == EntryKind.Saved)
+        {
+            AddSavedActions(actions, entry, save);
         }
 
         return actions;
@@ -702,11 +739,29 @@ internal sealed partial class Host
             case CommandCatalog.SequenceId:
                 PasteSequence();
                 break;
+            case "pastePlain":
+                PastePlainText();
+                break;
+            case "cleanLink":
+                CleanLinkOnClipboard();
+                break;
+            case "emptyClipboardSoon":
+                EmptyClipboardSoon();
+                break;
+            case "captureArea":
+                CaptureArea();
+                break;
             case "grabText":
                 GrabText();
                 break;
             case "pickColour":
                 PickColour();
+                break;
+            case "newNote":
+                NewNote();
+                break;
+            case "saveToLibrary":
+                SaveToLibrary();
                 break;
             case "translate":
                 TranslateText(query.Trim());
@@ -723,8 +778,18 @@ internal sealed partial class Host
             case "allowSleep":
                 AllowSleep();
                 break;
+            case "keepAwakeForAgents":
+                KeepAwakeForAgents();
+                break;
+            case "keepAwakeUntilCommand":
+                ShowAwakeSettings();
+                break;
             default:
-                ShowHud("That command is not available.", undo: false);
+                if (!TryRunLayout(commandId))
+                {
+                    ShowHud("That command is not available.", undo: false);
+                }
+
                 break;
         }
     }
@@ -746,6 +811,11 @@ internal sealed partial class Host
             _pendingDeletedClips.Add(snapshot);
             _lastDeletedTitle = ShortTitle(entry.Title);
             ArmPendingDeletionUndo();
+        }
+        else if (entry.Kind == EntryKind.Saved)
+        {
+            DeleteSaved(entry);
+            return;
         }
         else if (entry.Kind == EntryKind.Snippet)
         {
@@ -1061,7 +1131,8 @@ internal sealed partial class Host
             return;
         }
 
-        var pruned = Database.PruneOlderThan(NowMillis() - RetentionDays * 86_400_000L, ActiveScope);
+        var cutoff = NowMillis() - RetentionDays * 86_400_000L;
+        var pruned = Database.PruneOlderThan(cutoff, ActiveScope) + SavedItems.DeleteExpiredFileClips(cutoff);
         if (pruned > 0)
         {
             ScheduleSync();
@@ -1752,7 +1823,14 @@ internal sealed partial class Host
 
     public void OnClipboard()
     {
-        if (Quitting || Environment.TickCount64 < _suppressUntil)
+        if (Quitting)
+        {
+            return;
+        }
+
+        // Every change counts, whether another app or Yank made it, so the clipboard is emptied after the chosen time.
+        ArmClipboardClear(AutoClearSeconds);
+        if (Environment.TickCount64 < _suppressUntil)
         {
             return;
         }
@@ -1891,6 +1969,7 @@ internal sealed partial class Host
                 if (!string.IsNullOrEmpty(text))
                 {
                     StoreText(source, text);
+                    CleanCopiedLink(text, sequence);
                 }
             }
         }
@@ -2103,33 +2182,73 @@ internal sealed partial class Host
 
     private void GrabText()
     {
-        var hwnd = _pasteTarget;
         HidePanels();
-        _ = GrabAsync(hwnd);
+        _ = GrabAsync();
     }
 
-    private async Task GrabAsync(nint hwnd)
+    private async Task GrabAsync()
     {
         try
         {
-            var text = await ScreenText.Read(hwnd);
-            _queue.TryEnqueue(() =>
+            if (await PickAreaAsync() is not { } area)
             {
-                if (text.Trim().Length == 0)
-                {
-                    ShowHud("No text was found.", undo: false);
-                    return;
-                }
+                return;
+            }
 
-                StoreText("", text);
-                PasteText(text);
-            });
+            var text = await ScreenText.Read(area.Bgra, area.Width, area.Height);
+            if (text.Trim().Length == 0)
+            {
+                ShowHud("No text was found.", undo: false);
+                return;
+            }
+
+            StoreText("", text);
+            PasteText(text);
         }
         catch (Exception ex)
         {
             Log.Write("Grab", ex);
-            _queue.TryEnqueue(() => ShowHud(ex.Message, undo: false));
+            ShowHud(ex.Message, undo: false);
         }
+    }
+
+    private void CaptureArea()
+    {
+        HidePanels();
+        _ = CaptureAreaAsync();
+    }
+
+    private async Task CaptureAreaAsync()
+    {
+        try
+        {
+            if (await PickAreaAsync() is not { } area)
+            {
+                return;
+            }
+
+            var png = await ScreenCapture.EncodePngAsync(area.Bgra, area.Width, area.Height);
+            if (png.Length > Metrics.MaxImageBytes)
+            {
+                ShowHud("That capture is larger than " + (Metrics.MaxImageBytes / (1024 * 1024)).ToString(CultureInfo.InvariantCulture) + " MB, so Yank left it out.", undo: false);
+                return;
+            }
+
+            RememberImageClip("", png);
+            ShowHud("Saved to your clips", undo: false);
+        }
+        catch (Exception ex)
+        {
+            Log.Write("Capture", ex);
+            ShowHud(ex.Message, undo: false);
+        }
+    }
+
+    /// <summary>Lets the panels finish hiding, then asks the person to drag over part of the screen.</summary>
+    private static async Task<CapturedArea?> PickAreaAsync()
+    {
+        await Task.Delay(PanelHideSettleMilliseconds);
+        return await AreaPicker.Pick();
     }
 
     private void PickColour()
@@ -2165,35 +2284,6 @@ internal sealed partial class Host
             Log.Write("Translate", ex);
             _queue.TryEnqueue(() => ShowHud(ex.Message, undo: false));
         }
-    }
-
-    private void KeepAwake(TimeSpan? duration)
-    {
-        Native.SetThreadExecutionState(Native.EsContinuous | Native.EsSystemRequired | Native.EsDisplayRequired);
-        _awakeFor = duration;
-        _awakeTimer?.Stop();
-        if (duration is null)
-        {
-            ShowHud("Awake until turned off.", undo: false);
-            return;
-        }
-
-        _awakeTimer = new DispatcherTimer { Interval = duration.Value };
-        _awakeTimer.Tick += (_, _) =>
-        {
-            _awakeTimer?.Stop();
-            Native.SetThreadExecutionState(Native.EsContinuous);
-            _notifier.Show("Awake ended", [new ToastAction { Title = "Keep awake", Id = "awake" }, new ToastAction { Title = "Allow sleep", Id = "sleep" }]);
-        };
-        _awakeTimer.Start();
-        ShowHud("Awake.", undo: false);
-    }
-
-    private void AllowSleep()
-    {
-        _awakeTimer?.Stop();
-        Native.SetThreadExecutionState(Native.EsContinuous);
-        ShowHud("Sleep is allowed.", undo: false);
     }
 
     private async Task CreateAccountAsync(string inviteLink)
@@ -2832,6 +2922,8 @@ internal sealed partial class Host
         Paused = Database.GetSetting(KeyPaused) == "1";
         StartWithWindows = Database.GetSetting(KeyStartup) == "1";
         ForgetSecrets = Database.GetSetting(KeyForgetSecrets) != "0";
+        LoadAwakeSettings();
+        LoadAgentSettings();
         ShowInTray = Database.GetSetting(KeyShowInTray) != "0";
         LoadRetention();
 
@@ -2980,6 +3072,16 @@ internal sealed partial class Host
         if (!TryRegister(HotkeySettings, HotkeyGesture.SettingsDefault))
         {
             Log.Write("Hotkey", new InvalidOperationException("Ctrl+, is already in use."));
+        }
+
+        if (!TryRegister(HotkeyPastePlain, HotkeyGesture.PastePlainDefault))
+        {
+            Log.Write("Hotkey", new InvalidOperationException(HotkeyGesture.PastePlainDefault.Text + " is already in use."));
+        }
+
+        if (!TryRegister(HotkeySaveToLibrary, HotkeyGesture.SaveDefault))
+        {
+            Log.Write("Hotkey", new InvalidOperationException(HotkeyGesture.SaveDefault.Text + " is already in use."));
         }
     }
 
@@ -3140,11 +3242,13 @@ internal sealed partial class Host
         {
             Clips = Lock.IsLocked ? [] : Database.ListLiveClips(),
             Snippets = Lock.IsLocked ? [] : Database.ListSnippets(),
+            Items = SavedSnapshot(),
             Apps = _apps,
             Files = _files,
             Usage = usage,
             DeviceNames = DeviceNamesById(),
             LocalDevice = SyncCrypto.Hex(Database.DeviceId()),
+            AskAgent = AskAgentTitle,
         };
     }
 
@@ -3180,7 +3284,7 @@ internal sealed partial class Host
         return false;
     }
 
-    private bool IsOurs(nint hwnd) => hwnd == Chrome.Handle(_anchor) || hwnd == Chrome.Handle(_panel.Window) || hwnd == Chrome.Handle(_menu.Window) || hwnd == Chrome.Handle(_yank.Window) || hwnd == Chrome.Handle(_picker.Window);
+    private bool IsOurs(nint hwnd) => hwnd == Chrome.Handle(_anchor) || hwnd == Chrome.Handle(_panel.Window) || hwnd == Chrome.Handle(_menu.Window) || hwnd == Chrome.Handle(_yank.Window) || hwnd == Chrome.Handle(_picker.Window) || hwnd == Chrome.Handle(_agentCard.Window) || (_note is not null && hwnd == Chrome.Handle(_note.Window));
 
     private void Suppress() => _suppressUntil = Environment.TickCount64 + Metrics.ClipboardSuppressMilliseconds;
 

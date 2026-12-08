@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
+use crate::agent_cli::AgentCli;
 use crate::app::{
     AddDeviceProgress, AppContext, JoinStep, ListedDevice, PairingApproval, RecoverySummary, SyncNotice,
     SyncPersistence,
@@ -9,6 +10,7 @@ use crate::commands::{COMMAND_CATALOGUE, CommandId, PreferencesPageId};
 use crate::config::{PANEL_COMMAND, RetentionDays};
 use crate::storage::now_millis;
 use crate::sync::crypto::{PairingHello, PairingOffer};
+use crate::sync::fields::{AUTO_CLEAR_SECONDS, CLEAN_LINKS};
 use crate::sync::links::{SyncLink, pairing_link, parse_link, parse_recovery_note, recovery_note};
 use crate::sync::models::InboxToken;
 use crate::sync::{EmailKeys, now_unix_seconds};
@@ -25,6 +27,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
+const SAVE_SETTING_FAILED: &str = "Could not save the setting";
+/// What "Empty the clipboard after" offers, in seconds. Zero is off.
+const AUTO_CLEAR_CHOICES: [u32; 5] = [0, 30, 60, 300, 3_600];
 const SETTINGS_WIDTH: i32 = 740;
 const SETTINGS_HEIGHT: i32 = 520;
 const WAITING_FOR_DEVICE: &str = "Waiting for the other device";
@@ -49,6 +54,9 @@ const SEPARATE_KEY_ACTION: &str = "Set up";
 const EMAIL_ON_FAILED: &str = "Could not turn this on. Try again.";
 const EMAIL_OFF_FAILED: &str = "Could not turn this off. Try again.";
 const EMAIL_OFF_TITLE: &str = "Turn off sending by email?";
+const BROWSER_SWITCH_TITLE: &str = "Save from the browser";
+const BROWSER_OFF_TITLE: &str = "Turn off saving from the browser?";
+const BROWSER_OFF_BODY: &str = "The send key in the extension stops working straight away.";
 const EMAIL_OFF_BODY: &str = "The email address and the webhook address stop working straight away.";
 /// Yank never keeps what a password manager marks as secret, so the row only says so.
 const FORGET_SECRETS_TITLE: &str = "Forget passwords and one-time codes";
@@ -150,6 +158,19 @@ fn build_general_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
     yank_key_row.add_suffix(&copy_command);
     keys_group.add(&yank_key_row);
 
+    let save_trigger = portal_status.trigger(SHORTCUT_ID_SAVE);
+    let save_key_row = adw::ActionRow::builder()
+        .title("Save key")
+        .subtitle(if save_trigger.is_some() { "Saves what is selected" } else { "Set in system keyboard shortcuts" })
+        .build();
+    if let Some(trigger) = save_trigger {
+        let tokens = trigger_tokens(trigger);
+        if !tokens.is_empty() {
+            save_key_row.add_suffix(&key_cap_group(&tokens));
+        }
+    }
+    keys_group.add(&save_key_row);
+
     let setup_row = adw::ButtonRow::builder().title("Change key…").build();
     {
         let ctx_f = ctx.clone();
@@ -189,8 +210,105 @@ fn build_general_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
     }
     startup_group.add(&tray_row);
     page.add(&startup_group);
+    page.add(&build_keep_awake_group(ctx));
+    page.add(&build_agent_group(ctx, dialog));
 
     page
+}
+
+/// The agent Yank may ask for answers. Yank runs the person's own command and stores no key for it.
+fn build_agent_group(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder().title("AI").build();
+    let choices: [Option<AgentCli>; 3] = [None, Some(AgentCli::ClaudeCode), Some(AgentCli::Codex)];
+    let labels: Vec<&str> = choices.iter().map(|choice| choice.map_or("Off", AgentCli::title)).collect();
+    let current = AgentCli::from_program(&ctx.settings.borrow().ai_agent);
+    let row = adw::ComboRow::builder()
+        .title("Ask your own agent")
+        .model(&gtk4::StringList::new(&labels))
+        .selected(choices.iter().position(|choice| *choice == current).unwrap_or(0) as u32)
+        .build();
+    let settled = Rc::new(Cell::new(row.selected()));
+    let reverting = Rc::new(Cell::new(false));
+    {
+        let ctx_c = ctx.clone();
+        let dlg = dialog.clone();
+        row.connect_selected_notify(move |row| {
+            if reverting.get() {
+                return;
+            }
+            let Some(choice) = choices.get(row.selected() as usize).copied() else {
+                return;
+            };
+            let (row, settled, reverting, dlg, ctx_c) =
+                (row.clone(), settled.clone(), reverting.clone(), dlg.clone(), ctx_c.clone());
+            glib::spawn_future_local(async move {
+                if ctx_c.choose_agent(choice).await {
+                    settled.set(row.selected());
+                    return;
+                }
+                if let Some(agent) = choice {
+                    dlg.add_toast(adw::Toast::new(&format!("{} was not found on this computer", agent.title())));
+                }
+                reverting.set(true);
+                row.set_selected(settled.get());
+                reverting.set(false);
+            });
+        });
+    }
+    group.add(&row);
+    group
+}
+
+/// The choices for "Keep awake for agents", which is started from the panel.
+fn build_keep_awake_group(ctx: &AppContext) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder().title("Keep awake").build();
+
+    let lid_row = adw::SwitchRow::builder()
+        .title("Keep working with the lid closed, on power")
+        .active(ctx.settings.borrow().keep_awake_lid_closed)
+        .build();
+    {
+        let ctx_s = ctx.clone();
+        lid_row.connect_active_notify(move |row| {
+            ctx_s.update_settings(|s| s.keep_awake_lid_closed = row.is_active());
+        });
+    }
+    group.add(&lid_row);
+
+    let phone_row = adw::SwitchRow::builder()
+        .title("Tell my iPhone when it ends or stalls")
+        .active(ctx.settings.borrow().keep_awake_tell_phone)
+        .build();
+    {
+        let ctx_s = ctx.clone();
+        phone_row.connect_active_notify(move |row| {
+            ctx_s.update_settings(|s| s.keep_awake_tell_phone = row.is_active());
+        });
+    }
+    group.add(&phone_row);
+
+    let programs_row = adw::EntryRow::builder()
+        .title("Also watch for")
+        .text(ctx.settings.borrow().keep_awake_programs.join(", "))
+        .show_apply_button(true)
+        .build();
+    {
+        let ctx_s = ctx.clone();
+        programs_row.connect_apply(move |row| {
+            let programs = program_names(row.text().as_str());
+            ctx_s.update_settings(|s| s.keep_awake_programs = programs);
+        });
+    }
+    group.add(&programs_row);
+    group
+}
+
+/// Program file names from what the person typed, separated by commas or spaces.
+fn program_names(text: &str) -> Vec<String> {
+    text.split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|name| !name.is_empty() && !name.contains('/'))
+        .map(str::to_string)
+        .collect()
 }
 
 fn build_history_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::PreferencesPage {
@@ -355,8 +473,68 @@ fn build_history_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
     }
     group.add(&clear_row);
     page.add(&group);
+    page.add(&build_clipboard_group(ctx, dialog));
 
     page
+}
+
+fn auto_clear_label(seconds: u32) -> String {
+    match seconds {
+        0 => "Never".to_string(),
+        60 => "1 minute".to_string(),
+        3_600 => "1 hour".to_string(),
+        s if s % 60 == 0 => format!("{} minutes", s / 60),
+        s => format!("{s} seconds"),
+    }
+}
+
+fn build_clipboard_group(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::new();
+
+    // A time chosen on another device that this list lacks stays in the list, so it shows as chosen.
+    let current = ctx.storage.borrow().synced_fields().auto_clear_seconds().unwrap_or(0);
+    let mut choices = AUTO_CLEAR_CHOICES.to_vec();
+    if !choices.contains(&current) {
+        choices.push(current);
+        choices.sort_unstable();
+    }
+    let labels: Vec<String> = choices.iter().map(|seconds| auto_clear_label(*seconds)).collect();
+    let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let selected = choices.iter().position(|seconds| *seconds == current).unwrap_or(0);
+    let clear_row = adw::ComboRow::builder()
+        .title("Empty the clipboard after")
+        .model(&gtk4::StringList::new(&label_refs))
+        .selected(selected as u32)
+        .build();
+    {
+        let ctx_c = ctx.clone();
+        let dlg = dialog.clone();
+        clear_row.connect_selected_notify(move |row| {
+            let Some(seconds) = choices.get(row.selected() as usize) else {
+                return;
+            };
+            if !ctx_c.set_synced_field(AUTO_CLEAR_SECONDS, serde_json::Value::from(*seconds)) {
+                dlg.add_toast(adw::Toast::new(SAVE_SETTING_FAILED));
+            }
+        });
+    }
+    group.add(&clear_row);
+
+    let clean_row = adw::SwitchRow::builder()
+        .title("Clean links when copied")
+        .active(ctx.storage.borrow().synced_fields().clean_links())
+        .build();
+    {
+        let ctx_c = ctx.clone();
+        let dlg = dialog.clone();
+        clean_row.connect_active_notify(move |row| {
+            if !ctx_c.set_synced_field(CLEAN_LINKS, serde_json::Value::from(row.is_active())) {
+                dlg.add_toast(adw::Toast::new(SAVE_SETTING_FAILED));
+            }
+        });
+    }
+    group.add(&clean_row);
+    group
 }
 
 fn build_commands_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::PreferencesPage {
@@ -364,7 +542,9 @@ fn build_commands_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw
     let group = adw::PreferencesGroup::new();
     for spec in COMMAND_CATALOGUE
         .iter()
-        .filter(|spec| !COMMANDS_WITH_OWN_CONTROL.contains(&spec.id))
+        .filter(|spec| spec.id.is_available(&ctx.settings.borrow())
+                && !spec.id.acts_on_front_window()
+                && !COMMANDS_WITH_OWN_CONTROL.contains(&spec.id))
     {
         let row = adw::ActionRow::builder().title(spec.title).build();
         let run = gtk4::Button::with_label("Run");
@@ -912,6 +1092,7 @@ fn platform_label(raw: &str) -> &str {
 struct TokenRows {
     email_group: adw::PreferencesGroup,
     switch: adw::SwitchRow,
+    browser_switch: adw::SwitchRow,
     others: adw::PreferencesGroup,
     rows: Rc<RefCell<Vec<adw::ActionRow>>>,
     /// Set while the switch is moved by code, so that it does not count as a choice.
@@ -924,6 +1105,12 @@ impl TokenRows {
         self.switch.set_active(on);
         self.quiet.set(false);
     }
+
+    fn set_browser_switch(&self, on: bool) {
+        self.quiet.set(true);
+        self.browser_switch.set_active(on);
+        self.quiet.set(false);
+    }
 }
 
 /// Builds the token rows on the page. Returns what reads the tokens again.
@@ -931,12 +1118,15 @@ fn build_tokens_group(ctx: &AppContext, dialog: &adw::PreferencesDialog, page: &
     let switch = adw::SwitchRow::builder().title(EMAIL_SWITCH_TITLE).build();
     let email_group = adw::PreferencesGroup::builder().visible(false).build();
     email_group.add(&switch);
+    let browser_switch = adw::SwitchRow::builder().title(BROWSER_SWITCH_TITLE).build();
+    email_group.add(&browser_switch);
     page.add(&email_group);
     let others = adw::PreferencesGroup::builder().title("Other tokens").visible(false).build();
     page.add(&others);
     let ui = TokenRows {
         email_group,
         switch: switch.clone(),
+        browser_switch: browser_switch.clone(),
         others,
         rows: Rc::new(RefCell::new(Vec::new())),
         quiet: Rc::new(Cell::new(false)),
@@ -972,9 +1162,67 @@ fn build_tokens_group(ctx: &AppContext, dialog: &adw::PreferencesDialog, page: &
         });
     }
 
+    {
+        let ctx = ctx.clone();
+        let dialog = dialog.clone();
+        let ui = ui.clone();
+        browser_switch.connect_active_notify(move |row| {
+            if ui.quiet.get() {
+                return;
+            }
+            if row.is_active() {
+                row.set_sensitive(false);
+                let ctx_done = ctx.clone();
+                let dialog_done = dialog.clone();
+                let ui_done = ui.clone();
+                ctx.turn_on_browser_save(move |res| {
+                    match res {
+                        Some(send_key) => show_browser_key_sheet(&dialog_done, &ctx_done, &send_key),
+                        None => {
+                            ui_done.set_browser_switch(false);
+                            dialog_done.add_toast(adw::Toast::new(EMAIL_ON_FAILED));
+                        }
+                    }
+                    read_inbox_tokens(&ctx_done, &dialog_done, &ui_done);
+                });
+            } else {
+                confirm_browser_off(&dialog, &ctx, &ui);
+            }
+        });
+    }
+
     let ctx = ctx.clone();
     let dialog = dialog.clone();
     Rc::new(move || read_inbox_tokens(&ctx, &dialog, &ui))
+}
+
+fn confirm_browser_off(dialog: &adw::PreferencesDialog, ctx: &AppContext, ui: &TokenRows) {
+    let alert = adw::AlertDialog::new(Some(BROWSER_OFF_TITLE), Some(BROWSER_OFF_BODY));
+    alert.add_response("cancel", "Cancel");
+    alert.add_response("off", "Turn off");
+    alert.set_response_appearance("off", adw::ResponseAppearance::Destructive);
+    alert.set_default_response(Some("cancel"));
+    alert.set_close_response("cancel");
+    let ctx_c = ctx.clone();
+    let dialog_c = dialog.clone();
+    let ui_c = ui.clone();
+    alert.connect_response(None, move |_dlg, response| {
+        if response != "off" {
+            ui_c.set_browser_switch(true);
+            return;
+        }
+        ui_c.browser_switch.set_sensitive(false);
+        let ctx_done = ctx_c.clone();
+        let dialog_done = dialog_c.clone();
+        let ui_done = ui_c.clone();
+        ctx_c.turn_off_browser_save(move |turned_off| {
+            if !turned_off {
+                dialog_done.add_toast(adw::Toast::new(EMAIL_OFF_FAILED));
+            }
+            read_inbox_tokens(&ctx_done, &dialog_done, &ui_done);
+        });
+    });
+    alert.present(Some(dialog));
 }
 
 fn confirm_email_off(dialog: &adw::PreferencesDialog, ctx: &AppContext, ui: &TokenRows) {
@@ -1017,11 +1265,13 @@ fn read_inbox_tokens(ctx: &AppContext, dialog: &adw::PreferencesDialog, ui: &Tok
     let ui = ui.clone();
     ctx.list_inbox_tokens(move |tokens| {
         ui.switch.set_sensitive(true);
+        ui.browser_switch.set_sensitive(true);
         let Some(tokens) = tokens else {
             return;
         };
         ui.email_group.set_visible(true);
         ui.set_switch(tokens.iter().any(InboxToken::is_email_switch_token));
+        ui.set_browser_switch(tokens.iter().any(InboxToken::is_browser_save_token));
         for row in ui.rows.borrow_mut().drain(..) {
             ui.others.remove(&row);
         }
@@ -1073,6 +1323,40 @@ fn show_email_keys_sheet(parent: &adw::PreferencesDialog, ctx: &AppContext, keys
     bx.append(&copy_field(ctx, "Email intake URL (POST message/rfc822)", &keys.address));
     bx.append(&copy_field(ctx, "Email bearer token (YANK_EMAIL_TOKEN)", &keys.email_token));
     bx.append(&copy_field(ctx, "Webhook send key (YANK_SEND_KEY)", &keys.send_key));
+
+    let done = gtk4::Button::with_label("Done");
+    done.add_css_class("suggested-action");
+    done.add_css_class("yank-primary-btn");
+    done.set_halign(gtk4::Align::End);
+    {
+        let sheet = sheet.clone();
+        done.connect_clicked(move |_| {
+            sheet.close();
+        });
+    }
+    bx.append(&done);
+
+    let wrapper = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    wrapper.append(&adw::HeaderBar::new());
+    wrapper.append(&bx);
+    sheet.set_child(Some(&wrapper));
+    sheet.present(Some(parent));
+}
+
+/// Shows the send key of "Save from the browser" once. It is kept nowhere on this computer.
+fn show_browser_key_sheet(parent: &adw::PreferencesDialog, ctx: &AppContext, send_key: &str) {
+    let sheet = adw::Dialog::builder().title(BROWSER_SWITCH_TITLE).content_width(480).build();
+    let bx = gtk4::Box::new(gtk4::Orientation::Vertical, 16);
+    bx.set_margin_top(20);
+    bx.set_margin_bottom(20);
+    bx.set_margin_start(24);
+    bx.set_margin_end(24);
+
+    let note = gtk4::Label::new(Some("Shown once. Paste it into the extension's options."));
+    note.add_css_class("yank-row-secondary");
+    note.set_xalign(0.0);
+    bx.append(&note);
+    bx.append(&copy_field(ctx, "Send key for the browser extension", send_key));
 
     let done = gtk4::Button::with_label("Done");
     done.add_css_class("suggested-action");

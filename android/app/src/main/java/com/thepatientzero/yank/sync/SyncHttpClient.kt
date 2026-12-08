@@ -527,6 +527,11 @@ class SyncHttpClient(
         }
     }
 
+    /**
+     * Downloads the sealed file to [destFile]. When [destFile] already holds the first part of the same file, only the rest is
+     * asked for (a Range request), so a large download that broke off carries on where it stopped. The part is kept when the
+     * connection fails and removed when the server refuses or the data is too big.
+     */
     suspend fun downloadFileTo(
         serverAddress: String,
         keys: AccountKeys,
@@ -535,33 +540,47 @@ class SyncHttpClient(
         maxBytes: Long,
     ) = withAccountAttempt(serverAddress, "GET", "/v1/files/$fileIdHex", keys) { headers ->
         withContext(Dispatchers.IO) {
-            val connection = openConnection(
-                method = "GET",
-                url = "$serverAddress/v1/files/$fileIdHex",
-                headers = headers,
-                readTimeoutMs = FILE_TRANSFER_TIMEOUT_MS,
-            )
-            try {
-                val status = connection.responseCode
-                if (status != 200) {
-                    val errorBody = connection.errorStream?.use { readBounded(it, MAX_ERROR_BODY_BYTES) } ?: ByteArray(0)
-                    throw parseError(status, errorBody)
-                }
-                if (isHtmlContentType(connection.contentType)) throw IOException(UNREACHABLE)
-                val declaredLength = connection.contentLengthLong
-                if (declaredLength > maxBytes) {
-                    throw SyncHttpException(statusCode = 413, errorCode = "too-large")
-                }
-                var total = 0L
+            var restarted = false
+            while (true) {
+                val have = destFile.takeIf { it.isFile }?.length() ?: 0L
+                val resumeFrom = have.takeIf { it in 1 until maxBytes } ?: 0L
+                val requestHeaders = if (resumeFrom > 0L) headers + (RANGE_HEADER to "bytes=$resumeFrom-") else headers
+                val connection = openConnection(
+                    method = "GET",
+                    url = "$serverAddress/v1/files/$fileIdHex",
+                    headers = requestHeaders,
+                    readTimeoutMs = FILE_TRANSFER_TIMEOUT_MS,
+                )
                 try {
+                    val status = connection.responseCode
+                    if (status == STATUS_RANGE_NOT_SATISFIABLE && resumeFrom > 0L && !restarted) {
+                        destFile.delete()
+                        restarted = true
+                        continue
+                    }
+                    if (status != 200 && status != STATUS_PARTIAL_CONTENT) {
+                        val errorBody = connection.errorStream?.use { readBounded(it, MAX_ERROR_BODY_BYTES) } ?: ByteArray(0)
+                        throw parseError(status, errorBody)
+                    }
+                    if (isHtmlContentType(connection.contentType)) throw IOException(UNREACHABLE)
+                    val appending = status == STATUS_PARTIAL_CONTENT && resumeFrom > 0L &&
+                        connection.getHeaderField(CONTENT_RANGE_HEADER)?.startsWith("bytes $resumeFrom-") == true
+                    val already = if (appending) resumeFrom else 0L
+                    val declaredLength = connection.contentLengthLong
+                    if (declaredLength >= 0L && already + declaredLength > maxBytes) {
+                        destFile.delete()
+                        throw SyncHttpException(statusCode = 413, errorCode = "too-large")
+                    }
+                    var total = already
                     connection.inputStream.use { input ->
-                        FileOutputStream(destFile).use { output ->
+                        FileOutputStream(destFile, appending).use { output ->
                             val buffer = ByteArray(STREAM_BUFFER_SIZE)
                             while (true) {
                                 val read = input.read(buffer)
                                 if (read <= 0) break
                                 total += read
                                 if (total > maxBytes) {
+                                    destFile.delete()
                                     throw SyncHttpException(statusCode = 413, errorCode = "too-large")
                                 }
                                 output.write(buffer, 0, read)
@@ -569,12 +588,10 @@ class SyncHttpClient(
                             output.fd.sync()
                         }
                     }
-                } catch (error: Exception) {
-                    destFile.delete()
-                    throw error
+                    return@withContext
+                } finally {
+                    connection.disconnect()
                 }
-            } finally {
-                connection.disconnect()
             }
         }
     }
@@ -1665,6 +1682,10 @@ class SyncHttpClient(
         private const val REVOKE_TIMEOUT_MS = 5_000
         private const val FILE_TRANSFER_TIMEOUT_MS = 60_000
         private const val STREAM_BUFFER_SIZE = 32 * 1024
+        private const val RANGE_HEADER = "Range"
+        private const val CONTENT_RANGE_HEADER = "Content-Range"
+        private const val STATUS_PARTIAL_CONTENT = 206
+        private const val STATUS_RANGE_NOT_SATISFIABLE = 416
         private const val MAX_CONTROL_RESPONSE_BYTES = 16L * 1024L * 1024L
         private const val MAX_ERROR_BODY_BYTES = 2L * 1024L * 1024L
         private const val THUMBPRINT_HEX_LENGTH = SyncCrypto.KEY_LENGTH * 2

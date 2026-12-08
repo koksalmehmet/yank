@@ -7,10 +7,10 @@ import { AuthService } from '../services/auth.service';
 import { ClipboardService } from '../services/clipboard.service';
 import { composeSendKey } from '../services/send-key';
 import { AccountAuth, SyncApiService } from '../services/sync-api.service';
+import { EMAIL_WEBHOOK_TOKEN_NAME, isBrowserSaveToken, isEmailSwitchWebhook } from './inbox-token-names';
 import { ModalDialogDirective } from './modal-dialog.directive';
 
 const EMAIL_TOKEN_NAME = 'Email';
-const WEBHOOK_TOKEN_NAME = 'Send to Yank by email';
 const EMAIL_ADDRESS_LABEL = 'Email intake URL (POST message/rfc822)';
 const EMAIL_TOKEN_LABEL = 'Email bearer token (YANK_EMAIL_TOKEN)';
 const WEBHOOK_KEY_LABEL = 'Webhook send key (YANK_SEND_KEY)';
@@ -25,14 +25,9 @@ function isEmailToken(token: InboxToken): boolean {
   return token.kind === 'email';
 }
 
-/** The webhook token the switch made; other webhook tokens belong to the person. */
-function isSwitchWebhook(token: InboxToken): boolean {
-  return token.kind === 'webhook' && token.name === WEBHOOK_TOKEN_NAME;
-}
-
 /** A token the switch owns: the email token and the webhook token it made. */
 function isSwitchToken(token: InboxToken): boolean {
-  return isEmailToken(token) || isSwitchWebhook(token);
+  return isEmailToken(token) || isEmailSwitchWebhook(token);
 }
 
 /** The "Send to Yank by email" switch: one email token and one webhook token behind a single control. */
@@ -136,8 +131,8 @@ export class InboxSwitchComponent implements OnInit {
   readonly copyError = signal<string | null>(null);
 
   readonly on = computed(() => this.tokens().some(isEmailToken));
-  /** Tokens made some other way, kept here so they can still be revoked. */
-  readonly others = computed(() => this.tokens().filter((token) => !isSwitchToken(token)));
+  /** Tokens made some other way, kept here so they can still be revoked. The browser switch owns its own token. */
+  readonly others = computed(() => this.tokens().filter((token) => !isSwitchToken(token) && !isBrowserSaveToken(token)));
 
   ngOnInit(): void {
     void this.refresh();
@@ -255,13 +250,13 @@ export class InboxSwitchComponent implements OnInit {
     try {
       const email = await this.api.createInboxToken(headers, EMAIL_TOKEN_NAME, 'email');
       madeIds.push(email.id);
-      const webhook = await this.api.createInboxToken(headers, WEBHOOK_TOKEN_NAME, 'webhook');
+      const webhook = await this.api.createInboxToken(headers, EMAIL_WEBHOOK_TOKEN_NAME, 'webhook');
       madeIds.push(webhook.id);
       const sendKey = await composeSendKey({
         serverOrigin: headers.serverOrigin,
         accountHeader: session.keys.accountHeader,
         token: webhook.token,
-        name: WEBHOOK_TOKEN_NAME,
+        name: EMAIL_WEBHOOK_TOKEN_NAME,
         kind: 'webhook',
         inboxKey: session.keys.inboxKey,
       });

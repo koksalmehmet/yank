@@ -13,6 +13,10 @@ namespace Yank.Core;
 
 public class SyncException : Exception
 {
+    public const int QuotaExceededStatus = 413;
+    public const string QuotaExceededCode = "quota-exceeded";
+    public const string QuotaExceededMessage = "Your server is out of space.";
+
     public SyncException(int status, string code, string message, StoredRecord? conflictRecord = null) : base(message)
     {
         Status = status;
@@ -46,6 +50,7 @@ public sealed record ServerInfo(IReadOnlyList<int> Versions, long MaxRecordBytes
     private const string KeyRotationFeature = "key-rotation";
     private const string PairingTwoFeature = "pairing-2";
     private const string DevicesFeature = "devices";
+    private const string NoticePushFeature = "notice-push";
 
     /// <summary>A server without this feature never rotates the account key, so devices cannot be removed one by one.</summary>
     public bool RotatesKeys => Features.Contains(KeyRotationFeature);
@@ -54,6 +59,9 @@ public sealed record ServerInfo(IReadOnlyList<int> Versions, long MaxRecordBytes
     public bool PairsWithoutTyping => Features.Contains(PairingTwoFeature);
 
     public bool ListsDevices => Features.Contains(DevicesFeature);
+
+    /// <summary>A server without this feature does not relay sealed alerts to phones.</summary>
+    public bool PushesNotices => Features.Contains(NoticePushFeature);
 }
 
 /// <summary>A device signed in to the account on the server. The wrap key and its mac let a later key change reach the device.</summary>
@@ -110,6 +118,7 @@ public sealed partial class SyncClient : IDisposable
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
 
     private readonly HttpClient _http;
+    private readonly HttpClient _fileHttp;
     private readonly bool _ownsClient;
     private readonly string _origin;
     private readonly Func<string, IReadOnlyList<SyncRequestHeader>>? _requestHeaders;
@@ -152,11 +161,15 @@ public sealed partial class SyncClient : IDisposable
         {
             var handler = new SocketsHttpHandler { AllowAutoRedirect = false };
             _http = new HttpClient(handler) { BaseAddress = new Uri(_origin), Timeout = TimeSpan.FromMinutes(2) };
+
+            // A large file can take longer than any fixed time on a slow link, so its transfers have no overall limit.
+            _fileHttp = new HttpClient(handler, disposeHandler: false) { BaseAddress = new Uri(_origin), Timeout = Timeout.InfiniteTimeSpan };
             _ownsClient = true;
         }
         else
         {
             _http = http;
+            _fileHttp = http;
             _ownsClient = false;
         }
     }
@@ -231,6 +244,15 @@ public sealed partial class SyncClient : IDisposable
         var json = "{\"record\":" + ProtocolJson.String(SyncCrypto.Base64Url(_keys.InboxRecord())) + "}";
         using var response = await Send(HttpMethod.Put, "/v1/inbox/key", Json(json), true, cancellationToken).ConfigureAwait(false);
         await Expect(response, HttpStatusCode.NoContent, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Asks the relay, through the server, to show a sealed notice on the phone that owns the handle.</summary>
+    public async Task PushNotice(byte[] handle, byte[] payload, CancellationToken cancellationToken)
+    {
+        var json = "{\"handle\":" + ProtocolJson.String(SyncCrypto.Base64Url(handle))
+            + ",\"kind\":\"notice\",\"payload\":" + ProtocolJson.String(SyncCrypto.Base64Url(payload)) + "}";
+        using var response = await Send(HttpMethod.Post, "/v1/push", Json(json), true, cancellationToken).ConfigureAwait(false);
+        await Expect(response, HttpStatusCode.Accepted, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<InboxPage> ListInbox(string? after, CancellationToken cancellationToken)
@@ -481,6 +503,60 @@ public sealed partial class SyncClient : IDisposable
         await Throw(response, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>Uploads a sealed file from a stream, in one request. A failed upload starts again.</summary>
+    public async Task PutFileStream(string idHex, Func<Stream> openSealed, long sealedLength, CancellationToken cancellationToken)
+    {
+        using var response = await SendStreamed(HttpMethod.Put, "/v1/files/" + idHex, openSealed, sealedLength, cancellationToken).ConfigureAwait(false);
+        if (response.StatusCode is HttpStatusCode.Created or HttpStatusCode.OK)
+        {
+            return;
+        }
+
+        await Throw(response, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Downloads a sealed file into a part file, continuing from what is already there with a Range request. Returns false when
+    /// the server has no such file.
+    /// </summary>
+    public async Task<bool> DownloadFile(string idHex, string partPath, CancellationToken cancellationToken)
+    {
+        var have = File.Exists(partPath) ? new FileInfo(partPath).Length : 0;
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            using var response = await Send(HttpMethod.Get, "/v1/files/" + idHex, null, true, cancellationToken, request =>
+            {
+                if (have > 0)
+                {
+                    request.Headers.Range = new RangeHeaderValue(have, null);
+                }
+            }, files: true).ConfigureAwait(false);
+            if (response.StatusCode == HttpStatusCode.NotFound)
+            {
+                return false;
+            }
+
+            if (response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable && have > 0)
+            {
+                File.Delete(partPath);
+                have = 0;
+                continue;
+            }
+
+            if (response.StatusCode is not (HttpStatusCode.OK or HttpStatusCode.PartialContent))
+            {
+                await Throw(response, cancellationToken).ConfigureAwait(false);
+            }
+
+            var resumed = response.StatusCode == HttpStatusCode.PartialContent;
+            await using var destination = new FileStream(partPath, resumed ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.None);
+            await response.Content.CopyToAsync(destination, cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+
+        throw new SyncException(416, "bad-request", "The server could not continue the download.");
+    }
+
     public async Task<byte[]?> GetFile(string idHex, CancellationToken cancellationToken)
     {
         using var response = await Send(HttpMethod.Get, "/v1/files/" + idHex, null, true, cancellationToken).ConfigureAwait(false);
@@ -530,11 +606,12 @@ public sealed partial class SyncClient : IDisposable
     {
         if (_ownsClient)
         {
+            _fileHttp.Dispose();
             _http.Dispose();
         }
     }
 
-    private async Task<HttpResponseMessage> Send(HttpMethod method, string path, HttpContent? content, bool authorize, CancellationToken cancellationToken, Action<HttpRequestMessage>? prepare = null)
+    private async Task<HttpResponseMessage> Send(HttpMethod method, string path, HttpContent? content, bool authorize, CancellationToken cancellationToken, Action<HttpRequestMessage>? prepare = null, bool files = false)
     {
         if (!authorize)
         {
@@ -546,7 +623,7 @@ public sealed partial class SyncClient : IDisposable
         RequireStores();
         var payload = await Buffer(content, cancellationToken).ConfigureAwait(false);
         var token = await AccessToken(null, cancellationToken).ConfigureAwait(false);
-        var response = await SendProof(method, path, payload, token, false, prepare, cancellationToken).ConfigureAwait(false);
+        var response = await SendProof(method, path, payload, token, false, prepare, cancellationToken, files).ConfigureAwait(false);
         if (response.StatusCode != HttpStatusCode.Unauthorized)
         {
             return response;
@@ -566,10 +643,10 @@ public sealed partial class SyncClient : IDisposable
 
         response.Dispose();
         var refreshed = await AccessToken(token, cancellationToken).ConfigureAwait(false);
-        return await SendProof(method, path, payload, refreshed, false, prepare, cancellationToken).ConfigureAwait(false);
+        return await SendProof(method, path, payload, refreshed, false, prepare, cancellationToken, files).ConfigureAwait(false);
     }
 
-    private async Task<HttpResponseMessage> SendRequest(HttpRequestMessage request, CancellationToken cancellationToken, bool nonceRoute = false)
+    private async Task<HttpResponseMessage> SendRequest(HttpRequestMessage request, CancellationToken cancellationToken, bool nonceRoute = false, bool files = false)
     {
         if (_requestHeaders is not null)
         {
@@ -591,7 +668,9 @@ public sealed partial class SyncClient : IDisposable
             }
         }
 
-        var response = await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        var response = files
+            ? await _fileHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false)
+            : await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
         try
         {
             var mediaType = response.Content.Headers.ContentType?.MediaType;
@@ -692,6 +771,11 @@ public sealed partial class SyncClient : IDisposable
         if ((int)response.StatusCode == 401 && code == "oidc-required")
         {
             throw new OidcRequiredException();
+        }
+
+        if ((int)response.StatusCode == SyncException.QuotaExceededStatus && code == SyncException.QuotaExceededCode)
+        {
+            throw new SyncException(SyncException.QuotaExceededStatus, code, SyncException.QuotaExceededMessage);
         }
 
         throw new SyncException((int)response.StatusCode, code, "The server answered " + (int)response.StatusCode + " " + code + ".", conflictRecord);
@@ -968,7 +1052,7 @@ public sealed partial class SyncClient : IDisposable
         return response;
     }
 
-    private async Task<HttpResponseMessage> SendProof(HttpMethod method, string path, BufferedBody? body, string? token, bool nonceRoute, Action<HttpRequestMessage>? prepare, CancellationToken cancellationToken)
+    private async Task<HttpResponseMessage> SendProof(HttpMethod method, string path, BufferedBody? body, string? token, bool nonceRoute, Action<HttpRequestMessage>? prepare, CancellationToken cancellationToken, bool files = false)
     {
         using var request = new HttpRequestMessage(method, path);
         prepare?.Invoke(request);
@@ -984,7 +1068,46 @@ public sealed partial class SyncClient : IDisposable
             request.Content = content;
         }
 
-        return await SendRequest(request, cancellationToken).ConfigureAwait(false);
+        return await SendRequest(request, cancellationToken, files: files).ConfigureAwait(false);
+    }
+
+    /// <summary>Sends a body that is too large to hold in memory. The body is opened again for each attempt.</summary>
+    private async Task<HttpResponseMessage> SendStreamed(HttpMethod method, string path, Func<Stream> openBody, long length, CancellationToken cancellationToken)
+    {
+        RequireStores();
+        var token = await AccessToken(null, cancellationToken).ConfigureAwait(false);
+        var response = await SendStreamProof(method, path, openBody, length, token, cancellationToken).ConfigureAwait(false);
+        if (response.StatusCode != HttpStatusCode.Unauthorized)
+        {
+            return response;
+        }
+
+        var code = await ErrorCode(response, cancellationToken).ConfigureAwait(false);
+        if (code == "oidc-required")
+        {
+            response.Dispose();
+            throw new OidcRequiredException();
+        }
+
+        if (code == "invalid_dpop_proof")
+        {
+            return response;
+        }
+
+        response.Dispose();
+        var refreshed = await AccessToken(token, cancellationToken).ConfigureAwait(false);
+        return await SendStreamProof(method, path, openBody, length, refreshed, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<HttpResponseMessage> SendStreamProof(HttpMethod method, string path, Func<Stream> openBody, long length, string? token, CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(method, path);
+        AddProof(request, path, token, false);
+        var content = new StreamContent(openBody());
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+        content.Headers.ContentLength = length;
+        request.Content = content;
+        return await SendRequest(request, cancellationToken, files: true).ConfigureAwait(false);
     }
 
     private void AddProof(HttpRequestMessage request, string path, string? token, bool nonceRoute)

@@ -50,6 +50,18 @@ TDT-CTC 110M are NVIDIA models under Creative Commons Attribution 4.0 (CC-BY-4.0
   https://huggingface.co/handy-computer
   Original models: https://huggingface.co/nvidia
 
+Keyboard and dictation hand-off
+-------------------------------
+The iPhone keyboard's shift and capitalisation rules, its way of opening the app from a keyboard, and the
+design of the warm dictation session and its Live Activity are adapted from Hex:
+  https://github.com/anomalyco/hex
+  Copyright (c) 2026 Christopher Langton
+  Licensed under the MIT License; the licence text is at the end of this file.
+
+The Android keyboard's layouts, swipe approach and word data for seven languages also come from Hex. The
+word data is built from further sources (Google Books Ngram, SCOWL, Hunspell dictionaries and others), each
+credited with its licence in android/app/src/main/assets/licenses/typing-credits.txt.
+
 Assets
 ------
 Interface sound effects are derived from Kenney's Interface Sounds pack:
@@ -67,6 +79,31 @@ MIT License
 
 Copyright (c) 2026 Samir Patil
 Copyright (c) 2026 koksalmehmet
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+MIT License (Hex)
+-----------------
+
+MIT License
+
+Copyright (c) 2026 Christopher Langton
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

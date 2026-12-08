@@ -151,6 +151,8 @@ pub struct AccountKeys {
     pub data_key: [u8; KEY_SIZE],
     pub inbox_key: [u8; KEY_SIZE],
     pub xwing_seed: [u8; KEY_SIZE],
+    /// Seals the alerts sent to phones. It comes from the first key of the chain and never leaves the devices.
+    pub push_key: [u8; KEY_SIZE],
     /// The data keys of earlier epochs, newest first. They still open the records written under them.
     pub retired_data_keys: Vec<[u8; KEY_SIZE]>,
 }
@@ -448,6 +450,8 @@ pub struct InboxAttachment {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InboxPlaintext {
+    /// What the sender asked for beyond a clip, when this build knows it.
+    pub save: Option<InboxSave>,
     pub text: String,
     pub title: Option<String>,
     pub sender: Option<String>,
@@ -455,6 +459,15 @@ pub struct InboxPlaintext {
     pub kind: String,
     pub received_at: i64,
     pub attachments: Vec<InboxAttachment>,
+}
+
+/// What a sealed inbox item asks to become in Saved, instead of a clip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InboxSave {
+    /// `text` is the page's address, `title` its title, and an attachment may hold its readable text.
+    Page,
+    /// `text` is the text of a note.
+    Note,
 }
 
 #[derive(serde::Deserialize)]
@@ -481,6 +494,8 @@ struct RawInboxBody {
     received_at: i64,
     #[serde(default)]
     attachments: Option<Vec<RawInboxAttachment>>,
+    #[serde(default)]
+    save: Option<String>,
 }
 
 pub fn random_bytes<const N: usize>() -> [u8; N] {
@@ -893,6 +908,7 @@ fn derive_seed_keys(seed: &[u8]) -> Result<AccountKeys, CryptoError> {
     let data_key_vec = hkdf_expand(&prk, &frame(&[b"yank-sync/1/data-key"]), KEY_SIZE)?;
     let inbox_key_vec = hkdf_expand(&prk, &frame(&[b"yank-sync/1/inbox-key"]), KEY_SIZE)?;
     let xwing_seed_vec = hkdf_expand(&prk, &frame(&[b"yank-sync/1/inbox-xwing-seed"]), KEY_SIZE)?;
+    let push_key_vec = hkdf_expand(&prk, &frame(&[b"yank-sync/1/push-key"]), KEY_SIZE)?;
 
     Ok(AccountKeys {
         seed: slice_to_array(seed)?,
@@ -902,6 +918,7 @@ fn derive_seed_keys(seed: &[u8]) -> Result<AccountKeys, CryptoError> {
         data_key: slice_to_array(&data_key_vec)?,
         inbox_key: slice_to_array(&inbox_key_vec)?,
         xwing_seed: slice_to_array(&xwing_seed_vec)?,
+        push_key: slice_to_array(&push_key_vec)?,
         retired_data_keys: Vec::new(),
     })
 }
@@ -1096,6 +1113,70 @@ pub fn seal_record(
     })
 }
 
+/// The most a sealed push payload may hold, before it is written as base64url.
+const PUSH_PAYLOAD_LIMIT: usize = 2048;
+const PUSH_VERSION: u8 = 1;
+const PUSH_NOTICE_KIND: &str = "notice";
+pub const PUSH_TITLE_CHARS: usize = 64;
+pub const PUSH_BODY_CHARS: usize = 240;
+
+/// An alert for a phone, before it is sealed.
+pub struct PushNotice<'a> {
+    /// `keep-awake` or `meeting`.
+    pub type_name: &'a str,
+    pub title: &'a str,
+    pub body: &'a str,
+    /// The record of the same alert in the `notices` collection.
+    pub notice: Option<[u8; ID_SIZE]>,
+    /// In seconds since 1970, at most a day ahead.
+    pub expires: u64,
+}
+
+/// Seals an alert for one phone (docs/SYNC-PROTOCOL.md, "A notice sent to a phone"). The title and body are
+/// cut to their limits and the body is cut further, between characters, until the payload fits.
+pub fn seal_push_notice(
+    notice: &PushNotice<'_>,
+    account_id: &[u8; ID_SIZE],
+    device_id: &[u8; ID_SIZE],
+    push_key: &[u8; KEY_SIZE],
+) -> Result<Vec<u8>, CryptoError> {
+    let message_id = random_bytes::<ID_SIZE>();
+    let salt = random_bytes::<KEY_SIZE>();
+    let title: String = notice.title.chars().take(PUSH_TITLE_CHARS).collect();
+    let mut body: String = notice.body.chars().take(PUSH_BODY_CHARS).collect();
+    let budget = PUSH_PAYLOAD_LIMIT - (1 + KEY_SIZE + TAG_SIZE);
+    let encoded = loop {
+        let mut fields = serde_json::Map::new();
+        fields.insert("id".to_string(), URL_SAFE_NO_PAD.encode(message_id).into());
+        fields.insert("kind".to_string(), PUSH_NOTICE_KIND.into());
+        fields.insert("type".to_string(), notice.type_name.into());
+        fields.insert("title".to_string(), title.clone().into());
+        fields.insert("body".to_string(), body.clone().into());
+        if let Some(record) = notice.notice {
+            fields.insert("notice".to_string(), URL_SAFE_NO_PAD.encode(record).into());
+        }
+        fields.insert("expires".to_string(), notice.expires.into());
+        let json = serde_json::to_vec(&serde_json::Value::Object(fields)).map_err(|_| CryptoError::InvalidLength)?;
+        if json.len() <= budget {
+            break json;
+        }
+        if body.pop().is_none() {
+            return Err(CryptoError::InvalidLength);
+        }
+    };
+    let info = frame(&[b"yank-sync/1/push", device_id]);
+    let okm = hkdf_derive(&salt, push_key, &info, RECORD_OKM_LEN)?;
+    let key: [u8; KEY_SIZE] = slice_to_array(&okm[..KEY_SIZE])?;
+    let nonce: [u8; NONCE_SIZE] = slice_to_array(&okm[KEY_SIZE..RECORD_OKM_LEN])?;
+    let aad = frame(&[b"yank-sync/1/push-aad", account_id, device_id, &salt]);
+    let sealed = aes_gcm_seal(&key, &nonce, &encoded, &aad)?;
+    let mut payload = Vec::with_capacity(1 + KEY_SIZE + sealed.len());
+    payload.push(PUSH_VERSION);
+    payload.extend_from_slice(&salt);
+    payload.extend_from_slice(&sealed);
+    Ok(payload)
+}
+
 /// Opens a record with the newest data key that fits, so records written before a key change still open.
 pub fn open_record_for_account(
     write_salt: &[u8; KEY_SIZE],
@@ -1172,83 +1253,216 @@ fn file_chunk_nonce(index: u64, is_final: bool) -> [u8; NONCE_SIZE] {
     nonce
 }
 
-pub fn seal_file(plain: &[u8]) -> Result<(Vec<u8>, FileDescriptor), CryptoError> {
-    let file_id = random_bytes::<ID_SIZE>();
-    let file_key = random_bytes::<KEY_SIZE>();
-    let chunks = file_chunk_count(plain.len());
-    let aad = frame(&[b"yank-sync/1/file-chunk", &file_id]);
-    let mut stored = Vec::with_capacity(1 + plain.len() + chunks * TAG_SIZE);
-    stored.push(PROTOCOL_VERSION);
-    for i in 0..chunks {
-        let start = i * FILE_CHUNK_SIZE;
-        let end = (start + FILE_CHUNK_SIZE).min(plain.len());
-        let nonce = file_chunk_nonce(i as u64, i + 1 == chunks);
-        let sealed = aes_gcm_seal(&file_key, &nonce, &plain[start..end], &aad)?;
-        stored.extend_from_slice(&sealed);
+fn file_chunk_aad(file_id: &[u8; ID_SIZE]) -> Vec<u8> {
+    frame(&[b"yank-sync/1/file-chunk", file_id])
+}
+
+/// Seals a file piece by piece, so a large file never sits in memory whole. Pieces are a whole number of
+/// chunks, except the last, and together they are exactly the length given first.
+pub struct FileSealer {
+    file_id: [u8; ID_SIZE],
+    file_key: [u8; KEY_SIZE],
+    aad: Vec<u8>,
+    length: usize,
+    chunks: usize,
+    index: usize,
+    started: bool,
+    hasher: Sha256,
+}
+
+impl FileSealer {
+    pub fn new(length: usize) -> Self {
+        let file_id = random_bytes::<ID_SIZE>();
+        Self {
+            file_id,
+            file_key: random_bytes::<KEY_SIZE>(),
+            aad: file_chunk_aad(&file_id),
+            length,
+            chunks: file_chunk_count(length),
+            index: 0,
+            started: false,
+            hasher: Sha256::new(),
+        }
     }
-    let digest = sha256(plain);
-    let descriptor = FileDescriptor {
-        id: URL_SAFE_NO_PAD.encode(file_id),
-        key: URL_SAFE_NO_PAD.encode(file_key),
-        length: plain.len(),
-        chunks,
-        sha256: URL_SAFE_NO_PAD.encode(digest),
-    };
-    Ok((stored, descriptor))
+
+    /// The sealed bytes of the next piece. The first piece starts with the protocol version byte.
+    pub fn seal(&mut self, piece: &[u8]) -> Result<Vec<u8>, CryptoError> {
+        let slices: Vec<&[u8]> = if piece.is_empty() {
+            if self.length != 0 {
+                return Err(CryptoError::InvalidLength);
+            }
+            vec![piece]
+        } else {
+            piece.chunks(FILE_CHUNK_SIZE).collect()
+        };
+        if self.index + slices.len() > self.chunks {
+            return Err(CryptoError::InvalidLength);
+        }
+        let mut sealed = Vec::with_capacity(1 + piece.len() + slices.len() * TAG_SIZE);
+        if !self.started {
+            sealed.push(PROTOCOL_VERSION);
+            self.started = true;
+        }
+        for slice in slices {
+            let is_final = self.index + 1 == self.chunks;
+            if !is_final && slice.len() != FILE_CHUNK_SIZE {
+                return Err(CryptoError::InvalidLength);
+            }
+            let nonce = file_chunk_nonce(self.index as u64, is_final);
+            sealed.extend_from_slice(&aes_gcm_seal(&self.file_key, &nonce, slice, &self.aad)?);
+            self.index += 1;
+        }
+        self.hasher.update(piece);
+        Ok(sealed)
+    }
+
+    /// How the sealed file is held, once every piece is sealed.
+    pub fn finish(self) -> Result<FileDescriptor, CryptoError> {
+        if self.index != self.chunks {
+            return Err(CryptoError::InvalidLength);
+        }
+        Ok(FileDescriptor {
+            id: URL_SAFE_NO_PAD.encode(self.file_id),
+            key: URL_SAFE_NO_PAD.encode(self.file_key),
+            length: self.length,
+            chunks: self.chunks,
+            sha256: URL_SAFE_NO_PAD.encode(self.hasher.finalize()),
+        })
+    }
+}
+
+/// Opens a sealed file as its bytes arrive, so a large download never sits in memory whole.
+pub struct FileOpener {
+    file_key: [u8; KEY_SIZE],
+    aad: Vec<u8>,
+    length: usize,
+    chunks: usize,
+    index: usize,
+    expects_version: bool,
+    expected_hash: [u8; KEY_SIZE],
+    hasher: Sha256,
+    pending: Vec<u8>,
+}
+
+impl FileOpener {
+    pub fn new(descriptor: &FileDescriptor) -> Result<Self, CryptoError> {
+        if descriptor.chunks != file_chunk_count(descriptor.length) {
+            return Err(CryptoError::InvalidLength);
+        }
+        let file_id: [u8; ID_SIZE] = slice_to_array(
+            &URL_SAFE_NO_PAD
+                .decode(&descriptor.id)
+                .map_err(|_| CryptoError::InvalidLength)?,
+        )?;
+        let file_key: [u8; KEY_SIZE] = slice_to_array(
+            &URL_SAFE_NO_PAD
+                .decode(&descriptor.key)
+                .map_err(|_| CryptoError::InvalidLength)?,
+        )?;
+        let expected_hash: [u8; KEY_SIZE] = slice_to_array(
+            &URL_SAFE_NO_PAD
+                .decode(&descriptor.sha256)
+                .map_err(|_| CryptoError::InvalidLength)?,
+        )?;
+        Ok(Self {
+            file_key,
+            aad: file_chunk_aad(&file_id),
+            length: descriptor.length,
+            chunks: descriptor.chunks,
+            index: 0,
+            expects_version: true,
+            expected_hash,
+            hasher: Sha256::new(),
+            pending: Vec::new(),
+        })
+    }
+
+    /// Carries on after bytes that were opened before: `plain` is whole chunks that follow the ones already
+    /// taken, never reaching the last chunk. Call it again for each next piece.
+    pub fn resume(&mut self, plain: &[u8]) -> Result<(), CryptoError> {
+        let done = plain.len() / FILE_CHUNK_SIZE;
+        if plain.len() % FILE_CHUNK_SIZE != 0 || self.index + done + 1 > self.chunks || !self.pending.is_empty() {
+            return Err(CryptoError::InvalidLength);
+        }
+        self.hasher.update(plain);
+        self.index += done;
+        self.expects_version = self.index == 0;
+        Ok(())
+    }
+
+    /// Where in the sealed bytes the next chunk begins.
+    pub fn sealed_offset(&self) -> u64 {
+        if self.index == 0 && self.expects_version {
+            0
+        } else {
+            1 + (self.index * (FILE_CHUNK_SIZE + TAG_SIZE)) as u64
+        }
+    }
+
+    /// Takes the next sealed bytes and returns the bytes of every chunk that is now complete.
+    pub fn push(&mut self, sealed: &[u8]) -> Result<Vec<u8>, CryptoError> {
+        self.pending.extend_from_slice(sealed);
+        if self.expects_version {
+            let Some(version) = self.pending.first().copied() else {
+                return Ok(Vec::new());
+            };
+            if version != PROTOCOL_VERSION {
+                return Err(CryptoError::InvalidVersion);
+            }
+            self.pending.drain(..1);
+            self.expects_version = false;
+        }
+        let mut opened = Vec::new();
+        while self.index < self.chunks {
+            let is_final = self.index + 1 == self.chunks;
+            let plain_len = if is_final {
+                self.length - self.index * FILE_CHUNK_SIZE
+            } else {
+                FILE_CHUNK_SIZE
+            };
+            let sealed_len = plain_len + TAG_SIZE;
+            if self.pending.len() < sealed_len {
+                break;
+            }
+            let nonce = file_chunk_nonce(self.index as u64, is_final);
+            let plain = aes_gcm_open(&self.file_key, &nonce, &self.pending[..sealed_len], &self.aad)?;
+            if plain.len() != plain_len {
+                return Err(CryptoError::InvalidLength);
+            }
+            self.hasher.update(&plain);
+            opened.extend_from_slice(&plain);
+            self.pending.drain(..sealed_len);
+            self.index += 1;
+        }
+        if self.index == self.chunks && !self.pending.is_empty() {
+            return Err(CryptoError::InvalidLength);
+        }
+        Ok(opened)
+    }
+
+    /// Checks that every chunk came and that the file has the hash its record names.
+    pub fn finish(self) -> Result<(), CryptoError> {
+        if self.index != self.chunks || !self.pending.is_empty() {
+            return Err(CryptoError::InvalidLength);
+        }
+        if self.hasher.finalize().as_slice() != &self.expected_hash[..] {
+            return Err(CryptoError::HashMismatch);
+        }
+        Ok(())
+    }
+}
+
+pub fn seal_file(plain: &[u8]) -> Result<(Vec<u8>, FileDescriptor), CryptoError> {
+    let mut sealer = FileSealer::new(plain.len());
+    let stored = sealer.seal(plain)?;
+    Ok((stored, sealer.finish()?))
 }
 
 pub fn open_file(stored: &[u8], descriptor: &FileDescriptor) -> Result<Vec<u8>, CryptoError> {
-    if stored.is_empty() || stored[0] != PROTOCOL_VERSION {
-        return Err(CryptoError::InvalidVersion);
-    }
-    if descriptor.chunks != file_chunk_count(descriptor.length) {
-        return Err(CryptoError::InvalidLength);
-    }
-    let file_id: [u8; ID_SIZE] = slice_to_array(
-        &URL_SAFE_NO_PAD
-            .decode(&descriptor.id)
-            .map_err(|_| CryptoError::InvalidLength)?,
-    )?;
-    let file_key: [u8; KEY_SIZE] = slice_to_array(
-        &URL_SAFE_NO_PAD
-            .decode(&descriptor.key)
-            .map_err(|_| CryptoError::InvalidLength)?,
-    )?;
-    let expected_hash: [u8; KEY_SIZE] = slice_to_array(
-        &URL_SAFE_NO_PAD
-            .decode(&descriptor.sha256)
-            .map_err(|_| CryptoError::InvalidLength)?,
-    )?;
-    let aad = frame(&[b"yank-sync/1/file-chunk", &file_id]);
-    let mut output = Vec::with_capacity(descriptor.length);
-    let mut read_offset = 1usize;
-    for i in 0..descriptor.chunks {
-        let remaining = descriptor.length - output.len();
-        let plain_len = remaining.min(FILE_CHUNK_SIZE);
-        let cipher_len = plain_len + TAG_SIZE;
-        if read_offset + cipher_len > stored.len() {
-            return Err(CryptoError::InvalidLength);
-        }
-        let nonce = file_chunk_nonce(i as u64, i + 1 == descriptor.chunks);
-        let chunk_plain = aes_gcm_open(
-            &file_key,
-            &nonce,
-            &stored[read_offset..read_offset + cipher_len],
-            &aad,
-        )?;
-        if chunk_plain.len() != plain_len {
-            return Err(CryptoError::InvalidLength);
-        }
-        output.extend_from_slice(&chunk_plain);
-        read_offset += cipher_len;
-    }
-    if read_offset != stored.len() || output.len() != descriptor.length {
-        return Err(CryptoError::InvalidLength);
-    }
-    if sha256(&output) != expected_hash {
-        return Err(CryptoError::HashMismatch);
-    }
-    Ok(output)
+    let mut opener = FileOpener::new(descriptor)?;
+    let plain = opener.push(stored)?;
+    opener.finish()?;
+    Ok(plain)
 }
 
 fn hpke_labeled_extract(suite_id: &[u8], salt: &[u8], label: &[u8], ikm: &[u8]) -> [u8; KEY_SIZE] {
@@ -1507,7 +1721,15 @@ pub fn open_inbox_item(
         }
     }
 
+    // A request this build does not know is imported as a clip, as before.
+    let save = match body.save.as_deref() {
+        Some("page") => Some(InboxSave::Page),
+        Some("note") => Some(InboxSave::Note),
+        _ => None,
+    };
+
     Ok(InboxPlaintext {
+        save,
         text: body.text,
         title: body.title,
         sender: body.sender,

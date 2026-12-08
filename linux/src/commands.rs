@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
+use crate::config::Settings;
+use crate::window_layout::Placement;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CommandId {
     OpenPreferences,
@@ -9,8 +12,46 @@ pub enum CommandId {
     TogglePauseCapture,
     IgnoreNextCopy,
     NewSavedItem,
+    /// Opens a plain note in the panel.
+    NewNote,
+    /// Saves what is selected: a web address as a page, other text as a note.
+    Save,
+    CleanLink,
+    PasteSeveral,
+    CaptureArea,
+    GrabText,
+    PickColour,
+    KeepAwakeForAgents,
+    /// Asks the agent the person chose, and shows its answer as a card.
+    Ask,
+    HandOffToAgent,
+    /// Moves the window that was in front when Yank opened. Only on X11.
+    Layout(Placement),
+    RestoreWindow,
     ClearClipboardHistory,
     Quit,
+}
+
+impl CommandId {
+    /// Whether this computer can run the command. A command it cannot run is not shown anywhere.
+    pub fn is_available(self, settings: &Settings) -> bool {
+        match self {
+            Self::Ask => crate::agent_cli::chosen(settings).is_some(),
+            Self::GrabText => crate::capture::text_recognition_available(),
+            Self::Layout(_) | Self::RestoreWindow => crate::window_layout::available(),
+            _ => true,
+        }
+    }
+
+    /// Commands that show a window of their own over the panel, which stays open until they are done.
+    pub fn keeps_panel_open(self) -> bool {
+        matches!(self, Self::PasteSeveral | Self::Ask | Self::HandOffToAgent | Self::NewNote)
+    }
+
+    /// Commands that act on the window behind Yank's own, so they belong in the panel only.
+    pub fn acts_on_front_window(self) -> bool {
+        matches!(self, Self::Layout(_) | Self::RestoreWindow)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +118,168 @@ pub const COMMAND_CATALOGUE: &[CommandSpec] = &[
         title: "New Saved item",
         icon_name: "document-new-symbolic",
         keywords: &["saved", "snippet", "template", "text", "create", "keyword"],
+    },
+    CommandSpec {
+        id: CommandId::NewNote,
+        title: "New note",
+        icon_name: "document-edit-symbolic",
+        keywords: &["note", "write", "jot", "text", "saved", "scratchpad"],
+    },
+    CommandSpec {
+        id: CommandId::Save,
+        title: "Save",
+        icon_name: "document-save-symbolic",
+        keywords: &["save", "selection", "page", "link", "library", "read later"],
+    },
+    CommandSpec {
+        id: CommandId::PasteSeveral,
+        title: "Paste several",
+        icon_name: "edit-paste-symbolic",
+        keywords: &["paste", "several", "multiple", "stack", "sequence", "clips"],
+    },
+    CommandSpec {
+        id: CommandId::CleanLink,
+        title: "Clean link",
+        icon_name: "insert-link-symbolic",
+        keywords: &["link", "clean", "tracking", "utm", "url"],
+    },
+    CommandSpec {
+        id: CommandId::KeepAwakeForAgents,
+        title: "Keep awake for agents",
+        icon_name: "system-suspend-symbolic",
+        keywords: &["awake", "agent", "claude", "codex", "sleep", "caffeinate", "lid"],
+    },
+    CommandSpec {
+        id: CommandId::Ask,
+        title: "Ask your agent",
+        icon_name: "dialog-question-symbolic",
+        keywords: &["ask", "agent", "claude", "codex", "question", "answer", "table"],
+    },
+    CommandSpec {
+        id: CommandId::HandOffToAgent,
+        title: "Hand off to agent",
+        icon_name: "utilities-terminal-symbolic",
+        keywords: &["agent", "claude", "codex", "hand off", "send", "terminal"],
+    },
+    CommandSpec {
+        id: CommandId::CaptureArea,
+        title: "Capture area",
+        icon_name: "applets-screenshooter-symbolic",
+        keywords: &["screenshot", "capture", "area", "region", "snip", "screen"],
+    },
+    CommandSpec {
+        id: CommandId::GrabText,
+        title: "Grab text",
+        icon_name: "insert-text-symbolic",
+        keywords: &["ocr", "text", "screen", "capture", "copy text"],
+    },
+    CommandSpec {
+        id: CommandId::PickColour,
+        title: "Pick colour",
+        icon_name: "color-select-symbolic",
+        keywords: &["color", "colour", "eyedropper", "hex", "picker"],
+    },
+    CommandSpec {
+        id: CommandId::Layout(Placement::LeftHalf),
+        title: "Left half",
+        icon_name: "view-restore-symbolic",
+        keywords: &["left", "half", "snap", "window"],
+    },
+    CommandSpec {
+        id: CommandId::Layout(Placement::RightHalf),
+        title: "Right half",
+        icon_name: "view-restore-symbolic",
+        keywords: &["right", "half", "snap", "window"],
+    },
+    CommandSpec {
+        id: CommandId::Layout(Placement::TopHalf),
+        title: "Top half",
+        icon_name: "view-restore-symbolic",
+        keywords: &["top", "half", "snap", "window"],
+    },
+    CommandSpec {
+        id: CommandId::Layout(Placement::BottomHalf),
+        title: "Bottom half",
+        icon_name: "view-restore-symbolic",
+        keywords: &["bottom", "half", "snap", "window"],
+    },
+    CommandSpec {
+        id: CommandId::Layout(Placement::TopLeft),
+        title: "Top left",
+        icon_name: "view-restore-symbolic",
+        keywords: &["top", "left", "quarter", "corner", "window"],
+    },
+    CommandSpec {
+        id: CommandId::Layout(Placement::TopRight),
+        title: "Top right",
+        icon_name: "view-restore-symbolic",
+        keywords: &["top", "right", "quarter", "corner", "window"],
+    },
+    CommandSpec {
+        id: CommandId::Layout(Placement::BottomLeft),
+        title: "Bottom left",
+        icon_name: "view-restore-symbolic",
+        keywords: &["bottom", "left", "quarter", "corner", "window"],
+    },
+    CommandSpec {
+        id: CommandId::Layout(Placement::BottomRight),
+        title: "Bottom right",
+        icon_name: "view-restore-symbolic",
+        keywords: &["bottom", "right", "quarter", "corner", "window"],
+    },
+    CommandSpec {
+        id: CommandId::Layout(Placement::LeftThird),
+        title: "Left third",
+        icon_name: "view-restore-symbolic",
+        keywords: &["left", "third", "window"],
+    },
+    CommandSpec {
+        id: CommandId::Layout(Placement::CentreThird),
+        title: "Center third",
+        icon_name: "view-restore-symbolic",
+        keywords: &["center", "centre", "middle", "third", "window"],
+    },
+    CommandSpec {
+        id: CommandId::Layout(Placement::RightThird),
+        title: "Right third",
+        icon_name: "view-restore-symbolic",
+        keywords: &["right", "third", "window"],
+    },
+    CommandSpec {
+        id: CommandId::Layout(Placement::LeftTwoThirds),
+        title: "Left two thirds",
+        icon_name: "view-restore-symbolic",
+        keywords: &["left", "two thirds", "window"],
+    },
+    CommandSpec {
+        id: CommandId::Layout(Placement::RightTwoThirds),
+        title: "Right two thirds",
+        icon_name: "view-restore-symbolic",
+        keywords: &["right", "two thirds", "window"],
+    },
+    CommandSpec {
+        id: CommandId::Layout(Placement::Maximise),
+        title: "Maximize",
+        icon_name: "view-restore-symbolic",
+        keywords: &["maximize", "maximise", "full", "fill", "window"],
+    },
+    CommandSpec {
+        id: CommandId::Layout(Placement::Centre),
+        title: "Center",
+        icon_name: "view-restore-symbolic",
+        keywords: &["center", "centre", "middle", "window"],
+    },
+    CommandSpec {
+        id: CommandId::Layout(Placement::NextDisplay),
+        title: "Next display",
+        icon_name: "view-restore-symbolic",
+        keywords: &["display", "monitor", "screen", "move", "next", "window"],
+    },
+    CommandSpec {
+        id: CommandId::RestoreWindow,
+        title: "Restore window",
+        icon_name: "edit-undo-symbolic",
+        keywords: &["restore", "window", "previous", "undo", "size", "layout"],
     },
     CommandSpec {
         id: CommandId::OpenPreferences,
