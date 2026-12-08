@@ -51,7 +51,6 @@ pub fn note_editor(ctx: &AppContext, id: Option<String>, actions: &DetailActions
     let name = existing.as_ref().map_or_else(|| NEW_NOTE_TITLE.to_string(), |stored| stored.record.name());
 
     let title = title_entry(&name);
-    let header = header(ctx, &id, &title, actions);
 
     let view = gtk4::TextView::builder()
         .wrap_mode(gtk4::WrapMode::WordChar)
@@ -66,6 +65,7 @@ pub fn note_editor(ctx: &AppContext, id: Option<String>, actions: &DetailActions
     view.update_property(&[gtk4::accessible::Property::Label("Note")]);
     let buffer = view.buffer();
     buffer.set_text(&text);
+    let header = header(ctx, &id, &title, actions, Some(&buffer));
 
     let scroller = gtk4::ScrolledWindow::builder()
         .min_content_height(VIEW_HEIGHT)
@@ -153,7 +153,7 @@ pub fn reader(ctx: &AppContext, id: &str, actions: &DetailActions) -> Option<Det
     let record = &stored.record;
     let id = Rc::new(RefCell::new(Some(id.to_string())));
     let title = title_entry(&record.name());
-    let header = header(ctx, &id, &title, actions);
+    let header = header(ctx, &id, &title, actions, None);
     wire_rename(ctx, &id, &title);
 
     let text = ctx.saved_page_text(&record.id).unwrap_or_default();
@@ -343,12 +343,14 @@ pub(super) fn wire_rename(ctx: &AppContext, id: &Rc<RefCell<Option<String>>>, ti
     title.add_controller(focus);
 }
 
-/// Back, the name, the group and delete.
+/// Back, the name, the group and delete. `unsaved` is the text of a new note that is not kept yet: delete empties
+/// it, so leaving does not keep it.
 pub(super) fn header(
     ctx: &AppContext,
     id: &Rc<RefCell<Option<String>>>,
     title: &gtk4::Entry,
     actions: &DetailActions,
+    unsaved: Option<&gtk4::TextBuffer>,
 ) -> gtk4::Box {
     let header = gtk4::Box::new(gtk4::Orientation::Horizontal, DETAIL_SPACING);
     header.add_css_class("yank-detail-header");
@@ -409,6 +411,7 @@ pub(super) fn header(
         let ctx = ctx.clone();
         let id = id.clone();
         let actions = actions.clone();
+        let unsaved = unsaved.cloned();
         delete.connect_clicked(move |_| {
             let current = id.borrow().clone();
             match current {
@@ -417,7 +420,12 @@ pub(super) fn header(
                         (actions.deleted)(original);
                     }
                 }
-                None => (actions.back)(),
+                None => {
+                    if let Some(buffer) = &unsaved {
+                        buffer.set_text("");
+                    }
+                    (actions.back)();
+                }
             }
         });
     }

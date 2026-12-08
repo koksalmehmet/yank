@@ -116,7 +116,7 @@ pub fn meeting_view(ctx: &AppContext, id: &str, actions: &DetailActions) -> Opti
     let stored = ctx.saved_record(id)?;
     let shared_id = Rc::new(RefCell::new(Some(id.to_string())));
     let title = title_entry(&stored.record.name());
-    let header = header(ctx, &shared_id, &title, actions);
+    let header = header(ctx, &shared_id, &title, actions, None);
     wire_rename(ctx, &shared_id, &title);
 
     let widget = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
