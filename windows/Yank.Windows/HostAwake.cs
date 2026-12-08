@@ -115,10 +115,10 @@ internal sealed partial class Host
         ShowHud("Sleep is allowed.", undo: false);
     }
 
-    private void KeepAwakeForAgents()
+    private async Task KeepAwakeForAgentsAsync()
     {
         HidePanels();
-        var agents = Programs.RunningAgents();
+        var agents = await Task.Run(() => Programs.RunningAgents());
         if (agents.Count == 0)
         {
             ShowHud("No agent is running", undo: false);

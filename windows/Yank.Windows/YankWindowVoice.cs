@@ -198,14 +198,20 @@ internal sealed partial class YankWindow
         var problem = Widgets.Text("", TypeScale.Body, secondary: true);
         problem.TextWrapping = TextWrapping.Wrap;
         problem.Visibility = Visibility.Collapsed;
+        var saved = text;
         box.LostFocus += (_, _) =>
         {
-            if (box.Text.Trim() == text.Trim())
+            if (box.Text.Trim() == saved.Trim())
             {
                 return;
             }
 
             var error = save(box.Text);
+            if (error is null)
+            {
+                saved = box.Text;
+            }
+
             problem.Text = error ?? "";
             problem.Visibility = error is null ? Visibility.Collapsed : Visibility.Visible;
         };

@@ -18,7 +18,7 @@ internal static partial class ReaderText
 {
     private const string Terminators = ".!?…";
     private const string FullWidthTerminators = "。！？";
-    private const string Closers = "”’\"')]»";
+    private const string Closers = "”’\"')]»」』）】〕》";
 
     /// <summary>The paragraphs of a text: a blank line splits them, and a single line break inside one is a space.</summary>
     public static IReadOnlyList<string> Paragraphs(string text) =>
@@ -28,8 +28,9 @@ internal static partial class ReaderText
             .ToArray();
 
     /// <summary>
-    /// The sentences of a paragraph. One ends after full stops, question marks, exclamation marks or ellipses and any closing quotes or
-    /// brackets that follow, when a space or the paragraph's end comes next. It ends right after the full-width marks 。！？ whatever follows.
+    /// The sentences of a paragraph. One ends after a run of full stops, question marks, exclamation marks, ellipses or the full-width
+    /// marks 。！？ and any closing quotes or brackets that follow. A run that holds a full-width mark ends the sentence whatever comes
+    /// next; any other run does so only when a space or the paragraph's end comes next.
     /// </summary>
     public static IReadOnlyList<string> Sentences(string paragraph)
     {
