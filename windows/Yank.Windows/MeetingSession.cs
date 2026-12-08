@@ -215,13 +215,22 @@ internal sealed class MeetingSession : IDisposable
     {
         lock (_gate)
         {
-            pending.AddRange(samples);
-            lane.Buffer.AddRange(samples);
-            lane.Received += samples.Length;
-            if (lane.Microphone && !_clock.IsRunning)
+            if (!_clock.IsRunning)
             {
                 _clock.Start();
             }
+            else if (lane.Microphone && lane.Received == 0)
+            {
+                // The speakers began first, so the microphone starts with silence for as long as the clock has run, and the two stay in step.
+                var lead = new float[_clock.ElapsedMilliseconds * SpeechEngine.SampleRate / 1000];
+                pending.AddRange(lead);
+                lane.Buffer.AddRange(lead);
+                lane.Received += lead.Length;
+            }
+
+            pending.AddRange(samples);
+            lane.Buffer.AddRange(samples);
+            lane.Received += samples.Length;
         }
     }
 

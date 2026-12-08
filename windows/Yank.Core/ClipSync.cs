@@ -1130,7 +1130,6 @@ public sealed partial class SyncEngine
     private const long InventoryIntervalSeconds = 7 * 24 * 60 * 60;
     private const int MaxConflictAttempts = 3;
     private const int InboxFileIdAttempts = 2;
-    private const int TooLargeStatus = 413;
     private const string RichFileName = "rich";
 
     private readonly YankDatabase _database;
@@ -1862,10 +1861,10 @@ public sealed partial class SyncEngine
                         issues.Add(InboxNeedsAnotherDeviceException.Notice);
                     }
                 }
-                catch (Exception ex) when (ex is UnimportableInboxItemException or SyncException { Status: TooLargeStatus })
+                catch (Exception ex) when (ex is UnimportableInboxItemException or SyncException { Status: SyncException.TooLargeStatus, Code: SyncException.TooLargeCode })
                 {
                     // An item this build can never import is no use to anyone, so it is removed from the server; waiting would only repeat the failure.
-                    // Every other failure keeps the item queued, because it may pass.
+                    // Every other failure keeps the item queued, because it may pass; a full account (quota-exceeded) clears when space is freed.
                     _onError?.Invoke("Inbox", new InvalidOperationException("Inbox " + item.Id[..Math.Min(8, item.Id.Length)] + " cannot be imported and was deleted: " + ex.Message, ex));
                     await SafeDeleteInboxAsync(item.Id, cancellationToken).ConfigureAwait(false);
                 }
@@ -1971,7 +1970,7 @@ public sealed partial class SyncEngine
         var clipsToWrite = BuildInboxClips(itemIdBytes, plain, source, whenMs);
         if (clipsToWrite.Count == 0)
         {
-            return InboxOutcome.Skipped;
+            throw new UnimportableInboxItemException("The item has nothing to make a clip from.");
         }
 
         var anyCreated = false;

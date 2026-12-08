@@ -38,7 +38,7 @@ object SavedContent {
     /** The first line of [text] as a name, at most [NAME_LIMIT] characters. */
     fun nameFor(text: String): String {
         val line = text.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
-        return if (line.length > NAME_LIMIT) line.take(NAME_LIMIT - 1) + "…" else line
+        return if (line.characterCount() > NAME_LIMIT) line.takeCharacters(NAME_LIMIT - 1) + "…" else line
     }
 
     /** A keyword as it is stored: without the leading ";" and without outer blanks. */

@@ -326,6 +326,11 @@ class SyncSeedVault(context: Context) {
         prefs.edit().putBoolean(KEY_RETIRED, true).commit()
     }
 
+    /** Called when an authenticated sync works again, so a server that came back is no longer shown as having removed this device. */
+    fun clearRetired() {
+        prefs.edit().remove(KEY_RETIRED).commit()
+    }
+
     /** The recovery key kept until the person confirms saving it, or null. Unlike the config, it never falls back to the account key. */
     fun loadStoredRecovery(): ByteArray? = loadSealed(KEY_SEALED_PENDING_RECOVERY, SyncCrypto.SEED_LENGTH)
 
