@@ -361,7 +361,7 @@ impl SavedRecord {
         match self.fields.get_mut(key) {
             Some(current) if current.value == value => {}
             Some(current) => {
-                current.changed_at = now_ms.max(current.changed_at + 1);
+                current.changed_at = now_ms.max(current.changed_at.saturating_add(1));
                 current.value = value;
             }
             None => self.put(key, value, now_ms),
@@ -402,7 +402,7 @@ impl SavedRecord {
         let changed_at = self
             .fields
             .get(DELETED)
-            .map_or(now_ms, |current| now_ms.max(current.changed_at + 1));
+            .map_or(now_ms, |current| now_ms.max(current.changed_at.saturating_add(1)));
         self.fields.insert(
             DELETED.to_string(),
             Field {
@@ -418,7 +418,7 @@ impl SavedRecord {
         let changed_at = self
             .fields
             .get(DELETED)
-            .map_or(now_ms, |current| now_ms.max(current.changed_at + 1));
+            .map_or(now_ms, |current| now_ms.max(current.changed_at.saturating_add(1)));
         self.fields.insert(
             DELETED.to_string(),
             Field {

@@ -14,6 +14,13 @@ const MAX_BODY_CHARS: usize = 240;
 const MAX_TYPED_TEXT_CHARS: usize = 4_096;
 /// How long an alert stays valid.
 const ALERT_LIFETIME_MS: i64 = 24 * 60 * 60 * 1000;
+/// How long text sent for typing stays valid, and how old it may be when it is typed.
+const TYPED_TEXT_LIFETIME_MS: i64 = 5 * 60 * 1000;
+/// How far ahead of this clock a notice's creation time may be before it is not trusted.
+const CLOCK_SKEW_MS: i64 = 30 * 1000;
+/// A date below this is in seconds, not milliseconds (docs/SYNC-ITEMS.md).
+const SECONDS_BELOW: i64 = 100_000_000_000;
+const MILLISECONDS_PER_SECOND: i64 = 1000;
 
 const KEY_NOTICE: &str = "notice";
 const KEY_DELETED_AT: &str = "deletedAt";
@@ -71,9 +78,18 @@ impl Notice {
         self.expires_at_ms <= now_ms
     }
 
-    /// Whether the device with this id acts on the notice.
+    /// Whether the notice names the device with this id. A notice with no receiver names none.
     pub fn is_addressed_to(&self, device_id_hex: &str) -> bool {
-        self.to.as_deref().is_none_or(|to| to == device_id_hex)
+        self.to.as_deref() == Some(device_id_hex)
+    }
+
+    /// Whether text sent for typing is fresh enough to type: made no more than 5 minutes ago, not in the
+    /// future, and valid for no more than 5 minutes after it was made.
+    pub fn is_fresh_typed_text(&self, now_ms: i64) -> bool {
+        self.created_at_ms <= now_ms.saturating_add(CLOCK_SKEW_MS)
+            && now_ms.saturating_sub(self.created_at_ms) <= TYPED_TEXT_LIFETIME_MS
+            && self.expires_at_ms <= self.created_at_ms.saturating_add(TYPED_TEXT_LIFETIME_MS)
+            && !self.is_expired(now_ms)
     }
 }
 
@@ -201,5 +217,12 @@ fn take_time(fields: &mut Map<String, Value>, key: &str) -> Result<i64, String> 
     fields
         .remove(key)
         .and_then(|value| value.as_i64())
+        .map(|time| {
+            if time < SECONDS_BELOW {
+                time.saturating_mul(MILLISECONDS_PER_SECOND)
+            } else {
+                time
+            }
+        })
         .ok_or_else(|| format!("the notice's {key} is not a time"))
 }

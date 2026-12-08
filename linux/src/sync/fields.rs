@@ -176,7 +176,7 @@ impl SyncedFields {
         }
         let changed_at = match self.fields.get(key) {
             Some(current) if current.value == value => return Ok(()),
-            Some(current) => now_ms.max(current.changed_at + 1),
+            Some(current) => now_ms.max(current.changed_at.saturating_add(1)),
             None => now_ms,
         };
         self.fields.insert(key.to_string(), Field { value, changed_at });

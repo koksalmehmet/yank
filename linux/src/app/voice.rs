@@ -258,7 +258,7 @@ impl AppContext {
             Ok(notices) => notices
                 .into_iter()
                 .filter(|notice| {
-                    notice.type_name == TYPE_TYPED_TEXT && !notice.is_expired(now) && notice.is_addressed_to(&device)
+                    notice.type_name == TYPE_TYPED_TEXT && notice.is_fresh_typed_text(now) && notice.is_addressed_to(&device)
                 })
                 .collect(),
             Err(err) => {
@@ -276,7 +276,7 @@ impl AppContext {
                 eprintln!("yank: could not delete a notice: {err}");
                 continue;
             }
-            texts.extend(notice.text.clone());
+            texts.extend(notice.text.as_deref().map(without_control_characters));
         }
         self.wake_sync();
         let text = texts.join(" ");
@@ -294,6 +294,12 @@ impl AppContext {
     ) {
         self.run_background(speech::download_model(file, progress), on_done);
     }
+}
+
+/// The text with every control character removed except tabs and line breaks, so that text from a phone can
+/// not press keys on this computer.
+fn without_control_characters(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control() || matches!(c, '\t' | '\n')).collect()
 }
 
 /// The writing style for the app that had the focus: the person's entry for it, or the default.
