@@ -398,6 +398,14 @@ internal sealed class MeetingSession : IDisposable
     /// <summary>Fills in the audio file's header, which is written last because its sizes are not known before.</summary>
     private void FinishWav()
     {
+        lock (_gate)
+        {
+            WriteWavHeader();
+        }
+    }
+
+    private void WriteWavHeader()
+    {
         if (_wav is null)
         {
             return;
