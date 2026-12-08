@@ -359,7 +359,7 @@ private fun NoteScreen(item: SavedItemEntity?, saved: SavedRepository, onBack: (
     BackHandler { leave() }
 
     val context = LocalContext.current
-    val reader = remember { ReadAloud(context) { } }
+    val reader = remember { ReadAloud(context) { _, _ -> } }
     DisposableEffect(Unit) { onDispose { reader.shutdown() } }
     val readState by reader.state.collectAsState()
     val reading = readState is ReadAloudState.Speaking || readState == ReadAloudState.Starting
@@ -420,14 +420,15 @@ private fun PageScreen(item: SavedItemEntity, saved: SavedRepository, syncEngine
     val address = record?.address
     var spoken by remember(item.id) { mutableIntStateOf(record?.readIndex ?: 0) }
     val reader = remember(item.id) {
-        ReadAloud(context) { index ->
+        ReadAloud(context) { index, total ->
             spoken = index
-            if (index == 0) scope.launch { saved.setReadIndex(item.id, 0) }
+            if (index >= total) scope.launch { saved.setReadIndex(item.id, index) }
         }
     }
     DisposableEffect(item.id) { onDispose { reader.shutdown() } }
     val readState by reader.state.collectAsState()
     val reading = readState is ReadAloudState.Speaking || readState == ReadAloudState.Starting
+    val sentenceCount = remember(body) { body?.let { ReadAloud.split(it).size } ?: 0 }
     val provider = (context.applicationContext as YankApplication).aiProvider
     val providerConfig by provider.config.collectAsState()
     val ai = remember(provider) { LibraryAi(provider) }
@@ -514,7 +515,7 @@ private fun PageScreen(item: SavedItemEntity, saved: SavedRepository, syncEngine
     val menu = rememberCommonItemMenu(item, saved, "this page", onBack) { dismiss ->
         DropdownMenuItem(text = { Text("Fetch the page again") }, onClick = { dismiss(); refresh() })
         body?.let { text ->
-            if (spoken > 0) DropdownMenuItem(text = { Text("Read from the start") }, onClick = { dismiss(); spoken = 0; reader.play(text, 0) })
+            if (spoken in 1 until sentenceCount) DropdownMenuItem(text = { Text("Read from the start") }, onClick = { dismiss(); spoken = 0; reader.play(text, 0) })
             DropdownMenuItem(text = { Text("Copy the text") }, onClick = { dismiss(); copyText(context, text) })
         }
         address?.let { url -> DropdownMenuItem(text = { Text("Share the link") }, onClick = { dismiss(); shareText(context, url) }) }
@@ -570,7 +571,7 @@ private fun PageScreen(item: SavedItemEntity, saved: SavedRepository, syncEngine
             }
             if (!text.isNullOrBlank()) {
                 ReaderFooter(
-                    resumes = spoken > 0 && !reading,
+                    resumes = spoken in 1 until sentenceCount && !reading,
                     reading = reading,
                     failure = (readState as? ReadAloudState.Failed)?.message,
                     canUseAi = canUseAi,
