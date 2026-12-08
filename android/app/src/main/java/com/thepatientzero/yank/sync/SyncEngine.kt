@@ -4065,6 +4065,7 @@ class SyncEngine(
         private const val REMOVAL_NEEDS_NEWER_SERVER = "This server cannot change the account key. Update it to remove a device."
         private const val DEVICE_CLOCK_SECONDS_LIMIT = 100_000_000_000L
         private const val MILLIS_PER_SECOND = 1000L
+        private const val BYTE_MASK = 0xFF
         private const val PLATFORM_ANDROID = "android"
         private const val PAIRING_2_RESPONSES = 2
         private const val SCANNED_CODE_ON_NEW_DEVICE = "Scan this code with Yank on a device that is already set up."
