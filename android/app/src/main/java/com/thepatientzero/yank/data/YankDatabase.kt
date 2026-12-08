@@ -244,6 +244,9 @@ interface SavedItemDao {
     @Query("SELECT * FROM saved_items WHERE syncAccountId = :accountId AND dirty = 1")
     suspend fun getDirtyForAccount(accountId: String): List<SavedItemEntity>
 
+    @Query("SELECT COUNT(*) FROM saved_items WHERE deleted = 0 AND keyword = :keyword COLLATE NOCASE")
+    suspend fun countLiveWithKeyword(keyword: String): Int
+
     /** A live page of the same address, for the rule that saving an address again changes nothing new. */
     @Query("SELECT * FROM saved_items WHERE deleted = 0 AND kind = 'page' AND address = :address LIMIT 1")
     suspend fun findLivePage(address: String): SavedItemEntity?
