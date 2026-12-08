@@ -275,6 +275,7 @@ targets:
     deploymentTarget: "17.0"
     sources:
       - Sources/YankCore/ClipboardItem.swift
+      - Sources/YankCore/ClipExpiration.swift
       - Sources/YankCore/AppLockPolicy.swift
       - Sources/YankCore/ClipboardSearchIndex.swift
       - Sources/YankCore/ContentClassifier.swift
@@ -328,6 +329,7 @@ targets:
     deploymentTarget: "17.0"
     sources:
       - Sources/YankCore/ClipboardItem.swift
+      - Sources/YankCore/ClipExpiration.swift
       - Sources/YankCore/AppLockPolicy.swift
       - Sources/YankCore/ClipboardSearchIndex.swift
       - Sources/YankCore/ContentClassifier.swift

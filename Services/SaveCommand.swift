@@ -45,7 +45,7 @@ final class SaveCommand {
             case let .selection(text): report([try library.saveNote(text)])
             case let .page(address): report([try await library.savePage(address)])
             case let .files(urls):
-                var outcomes: [SavedLibrary.Outcome] = []
+                var outcomes: [SavedLibrary.Result] = []
                 for url in urls {
                     if let outcome = try await library.takeFile(url, kept: true, origin: Self.keyOrigin) {
                         outcomes.append(outcome)
@@ -108,7 +108,7 @@ final class SaveCommand {
         webAddressPrefixes.contains { text.lowercased().hasPrefix($0) }
     }
 
-    private func report(_ outcomes: [SavedLibrary.Outcome]) {
+    private func report(_ outcomes: [SavedLibrary.Result]) {
         let label = outcomes.count > 1 ? "\(outcomes.count) files" : "“\(outcomes[0].record.name)”"
         let added = outcomes.filter(\.isNew).map(\.record.id)
         guard !added.isEmpty else {
