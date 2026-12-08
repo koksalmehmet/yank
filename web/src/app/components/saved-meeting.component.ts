@@ -114,9 +114,12 @@ export class SavedMeetingComponent {
     return minutes === null ? `${day} · meeting` : `${day} · meeting · ${minutes} min`;
   });
 
+  /** The open meeting's id; unlike the meeting itself it does not change when the meeting is updated. */
+  private readonly meetingId = computed(() => this.meeting().id);
+
   constructor() {
     effect(() => {
-      void this.meeting().id;
+      this.meetingId();
       untracked(() => {
         this.transcriptOpen.set(false);
         this.transcriptLoading.set(false);
