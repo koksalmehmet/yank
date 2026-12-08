@@ -29,11 +29,14 @@ const COPIED_LABEL_MS = 1500;
         role="switch"
         aria-labelledby="browser-save-label"
         [attr.aria-checked]="on()"
-        [disabled]="loading() || busy()"
+        [disabled]="loading() || loadFailed() || busy()"
         (click)="toggle()"></button>
     </div>
     @if (error(); as message) {
       <p class="error-text fr-error" role="alert">{{ message }}</p>
+    }
+    @if (loadFailed()) {
+      <button type="button" class="link-btn" (click)="retry()">Retry</button>
     }
 
     @if (offOpen()) {
@@ -84,6 +87,8 @@ export class BrowserSaveSwitchComponent implements OnInit {
   readonly sendKeyLabel = SEND_KEY_LABEL;
   readonly tokens = signal<readonly InboxToken[]>([]);
   readonly loading = signal(true);
+  /** The list of tokens could not be read, so whether the switch is on is not known; the switch waits for a Retry. */
+  readonly loadFailed = signal(false);
   readonly busy = signal(false);
   readonly error = signal<string | null>(null);
   readonly offOpen = signal(false);
@@ -94,6 +99,11 @@ export class BrowserSaveSwitchComponent implements OnInit {
   readonly on = computed(() => this.tokens().some(isBrowserSaveToken));
 
   ngOnInit(): void {
+    void this.refresh();
+  }
+
+  retry(): void {
+    this.error.set(null);
     void this.refresh();
   }
 
@@ -166,8 +176,10 @@ export class BrowserSaveSwitchComponent implements OnInit {
     }
     try {
       this.tokens.set(await this.api.listInboxTokens(headers));
+      this.loadFailed.set(false);
     } catch (err) {
       console.warn('Could not load inbox tokens.', err);
+      this.loadFailed.set(true);
       this.error.set('Could not load this setting.');
     } finally {
       this.loading.set(false);
@@ -177,7 +189,11 @@ export class BrowserSaveSwitchComponent implements OnInit {
   private async turnOn(): Promise<void> {
     const headers = this.auth.authHeaders;
     const session = this.auth.session();
-    if (!headers || !session || session.serverOrigin !== headers.serverOrigin || this.busy()) {
+    if (this.busy()) {
+      return;
+    }
+    if (!headers || !session || session.serverOrigin !== headers.serverOrigin) {
+      this.error.set('Could not turn this on. Sign in again.');
       return;
     }
     this.busy.set(true);

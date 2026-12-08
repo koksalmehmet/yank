@@ -7,7 +7,7 @@ import { SegmentRecorder, canRecordAudio, microphoneErrorMessage, stopStream } f
 import { ProviderService } from './provider.service';
 import { SettingsSyncService } from './settings-sync.service';
 
-export type DictationState = 'idle' | 'listening' | 'writing';
+export type DictationState = 'idle' | 'starting' | 'listening' | 'writing';
 
 function escapePattern(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -39,22 +39,45 @@ export class SpeechInputService {
   private stream: MediaStream | null = null;
   private recorder: SegmentRecorder | null = null;
   private recorded: Blob | null = null;
+  /** Counts starts and cancels, so a microphone that arrives after a cancel is released at once. */
+  private attempt = 0;
 
-  /** Starts listening. */
+  /** Starts listening. A second call while one is starting or running does nothing. */
   async begin(): Promise<void> {
     if (this.state() !== 'idle') {
       return;
     }
+    this.state.set('starting');
+    this.attempt += 1;
+    const attempt = this.attempt;
     this.error.set(null);
+    let stream: MediaStream;
     try {
-      this.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     } catch (err) {
-      this.error.set(microphoneErrorMessage(err));
+      if (attempt === this.attempt) {
+        this.error.set(microphoneErrorMessage(err));
+        this.state.set('idle');
+      }
       return;
     }
+    if (attempt !== this.attempt) {
+      stopStream(stream);
+      return;
+    }
+    const recorder = new SegmentRecorder(stream, null, (audio) => (this.recorded = audio), Date.now());
+    try {
+      recorder.start();
+    } catch (err) {
+      console.warn('Could not start dictation.', err);
+      stopStream(stream);
+      this.error.set('Could not start the microphone.');
+      this.state.set('idle');
+      return;
+    }
+    this.stream = stream;
+    this.recorder = recorder;
     this.recorded = null;
-    this.recorder = new SegmentRecorder(this.stream, null, (audio) => (this.recorded = audio), Date.now());
-    this.recorder.start();
     this.state.set('listening');
   }
 
@@ -92,8 +115,13 @@ export class SpeechInputService {
     }
   }
 
-  /** Stops listening and throws the recording away. */
+  /** Stops listening and throws the recording away. Text already on its way back is left to finish. */
   async cancel(): Promise<void> {
+    if (this.state() === 'writing') {
+      return;
+    }
+    this.attempt += 1;
+    this.error.set(null);
     const recorder = this.recorder;
     const stream = this.stream;
     this.recorder = null;

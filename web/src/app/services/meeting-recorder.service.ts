@@ -8,8 +8,9 @@ import { AuthService } from './auth.service';
 import { SegmentRecorder, canRecordAudio, microphoneErrorMessage, stopStream } from './audio-capture';
 import { LibraryAiService } from './library-ai.service';
 import { ProviderService } from './provider.service';
-import { SavedRecordsService } from './saved-records.service';
+import { SavedFormError, SavedRecordsService } from './saved-records.service';
 import { SettingsSyncService } from './settings-sync.service';
+import { writeFailureMessage } from './sync-http';
 import { applyReplacements } from './speech-input.service';
 
 const SEGMENT_MS = 20_000;
@@ -18,7 +19,8 @@ const TODO_ID_BYTES = 8;
 const YOU: SavedSpeaker = { id: 'S1', name: 'You' };
 const THEM: SavedSpeaker = { id: 'S2', name: 'Them' };
 
-export type MeetingPhase = 'idle' | 'recording' | 'writing';
+/** `unsaved`: the recording has ended but could not be saved yet; its transcript is kept for another try. */
+export type MeetingPhase = 'idle' | 'recording' | 'writing' | 'unsaved';
 
 interface Lane {
   readonly speaker: SavedSpeaker;
@@ -34,7 +36,8 @@ function defaultMeetingName(startedAt: number): string {
 /**
  * Records a meeting in this browser. The microphone is "You". A shared tab's sound, when the person picks one, is
  * "Them". Each lane goes to the provider in short pieces so the transcript grows while the meeting runs.
- * The audio is never kept: only the transcript and the notes are saved.
+ * The audio is never kept: only the transcript and the notes are saved. The meeting is saved with its transcript
+ * first and the notes are added after, so a failed note-writing step never costs the recording.
  */
 @Injectable({ providedIn: 'root' })
 export class MeetingRecorderService {
@@ -48,7 +51,12 @@ export class MeetingRecorderService {
   readonly phase = signal<MeetingPhase>('idle');
   readonly segments = signal<readonly TranscriptSegment[]>([]);
   readonly elapsedSeconds = signal(0);
+  /** What went wrong while starting or while recording; shown in the Start dialog and the live pane. */
   readonly error = signal<string | null>(null);
+  /** How the last recording ended, when the person needs to know: nothing said, not saved, or no notes. */
+  readonly notice = signal<string | null>(null);
+  /** True from pressing Start until the recording runs or fails to start. */
+  readonly starting = signal(false);
   readonly hasCallAudio = signal(false);
 
   private lanes: Lane[] = [];
@@ -56,10 +64,13 @@ export class MeetingRecorderService {
   private clock: ReturnType<typeof setInterval> | null = null;
   private pending = new Set<Promise<void>>();
   private failed = false;
+  private endedAt = 0;
+  /** Counts recordings, so a transcription that finishes after its recording was thrown away is ignored. */
+  private recording = 0;
 
   constructor() {
     effect(() => {
-      if (!this.auth.session() && this.phase() === 'recording') {
+      if (!this.auth.session() && (this.phase() === 'recording' || this.phase() === 'unsaved')) {
         void this.discard();
       }
     });
@@ -67,10 +78,20 @@ export class MeetingRecorderService {
 
   /** Starts recording. `withCallAudio` asks the browser for a tab whose sound is the other side of a call. */
   async start(withCallAudio: boolean): Promise<void> {
-    if (this.phase() !== 'idle') {
+    if (this.phase() !== 'idle' || this.starting()) {
       return;
     }
+    this.starting.set(true);
+    try {
+      await this.begin(withCallAudio);
+    } finally {
+      this.starting.set(false);
+    }
+  }
+
+  private async begin(withCallAudio: boolean): Promise<void> {
     this.error.set(null);
+    this.notice.set(null);
     this.segments.set([]);
     this.failed = false;
     let mic: MediaStream;
@@ -90,44 +111,100 @@ export class MeetingRecorderService {
         return;
       }
     }
+    this.recording += 1;
     this.startedAt = Date.now();
-    this.lanes = [this.lane(YOU, mic)];
-    if (call) {
-      this.lanes.push(this.lane(THEM, call));
+    try {
+      this.lanes = [this.lane(YOU, mic)];
+      if (call) {
+        this.lanes.push(this.lane(THEM, call));
+      }
+      for (const lane of this.lanes) {
+        lane.recorder.start();
+      }
+    } catch (err) {
+      console.warn('Could not start recording.', err);
+      await this.stopLanes();
+      this.error.set('Could not start recording.');
+      return;
     }
     this.hasCallAudio.set(call !== null);
-    for (const lane of this.lanes) {
-      lane.recorder.start();
-    }
     this.elapsedSeconds.set(0);
     this.clock = setInterval(() => this.elapsedSeconds.set(Math.floor((Date.now() - this.startedAt) / 1000)), CLOCK_TICK_MS);
     this.phase.set('recording');
   }
 
-  /** Stops, writes the notes and saves the meeting. Resolves with the saved meeting, or null when nothing was said. */
+  /**
+   * Stops, saves the meeting with its transcript and then adds the notes. Resolves with the saved meeting, or null
+   * when nothing was said or the meeting could not be saved yet (see `retry`).
+   */
   async finish(): Promise<SavedMeeting | null> {
     if (this.phase() !== 'recording') {
       return null;
     }
     this.phase.set('writing');
-    const endedAt = Date.now();
+    this.endedAt = Date.now();
     await this.stopLanes();
     await Promise.all([...this.pending]);
+    if (this.segments().length === 0) {
+      this.notice.set(this.failed ? this.error() : 'Nothing was said.');
+      this.phase.set('idle');
+      return null;
+    }
+    return this.save();
+  }
+
+  /** Tries again to save a recording that could not be saved. */
+  async retry(): Promise<SavedMeeting | null> {
+    if (this.phase() !== 'unsaved') {
+      return null;
+    }
+    this.phase.set('writing');
+    return this.save();
+  }
+
+  /** Stops and throws the recording away. */
+  async discard(): Promise<void> {
+    this.recording += 1;
+    await this.stopLanes();
+    this.segments.set([]);
+    this.notice.set(null);
+    this.phase.set('idle');
+  }
+
+  private async save(): Promise<SavedMeeting | null> {
     const segments = [...this.segments()];
+    const speakers = this.hasCallAudio() ? [YOU, THEM] : [YOU];
+    let meeting: SavedMeeting;
     try {
-      if (segments.length === 0) {
-        this.error.set(this.failed ? this.error() : 'Nothing was said.');
-        return null;
-      }
-      const speakers = this.hasCallAudio() ? [YOU, THEM] : [YOU];
-      const notes = this.provider.canChat()
-        ? await this.writeNotes(segments, speakers)
-        : { summary: '', decisions: [], todos: [] };
-      return await this.saved.saveMeeting({
+      meeting = await this.saved.saveMeeting({
         name: defaultMeetingName(this.startedAt),
         startedAt: this.startedAt,
-        endedAt,
+        endedAt: this.endedAt,
         speakers,
+        summary: '',
+        decisions: [],
+        todos: [],
+        segments,
+      });
+    } catch (err) {
+      console.warn('Could not save the meeting.', err);
+      this.notice.set(err instanceof SavedFormError ? err.message : writeFailureMessage(err, 'Could not save the meeting.'));
+      this.phase.set('unsaved');
+      return null;
+    }
+    this.segments.set([]);
+    this.notice.set(null);
+    if (this.provider.canChat()) {
+      await this.addNotes(meeting, segments, speakers);
+    }
+    this.phase.set('idle');
+    return meeting;
+  }
+
+  private async addNotes(meeting: SavedMeeting, segments: readonly TranscriptSegment[], speakers: readonly SavedSpeaker[]): Promise<void> {
+    try {
+      const notes = await this.writeNotes(segments, speakers);
+      await this.saved.setMeetingNotes(meeting, {
         summary: notes.summary,
         decisions: notes.decisions,
         todos: notes.todos.map((todo) => ({
@@ -137,23 +214,11 @@ export class MeetingRecorderService {
           owner: todo.owner,
           due: null,
         })),
-        segments,
       });
     } catch (err) {
-      console.warn('Could not save the meeting.', err);
-      this.error.set(err instanceof Error ? err.message : 'Could not save the meeting.');
-      return null;
-    } finally {
-      this.segments.set([]);
-      this.phase.set('idle');
+      console.warn('Could not write the meeting notes.', err);
+      this.notice.set('The notes could not be written.');
     }
-  }
-
-  /** Stops and throws the recording away. */
-  async discard(): Promise<void> {
-    await this.stopLanes();
-    this.segments.set([]);
-    this.phase.set('idle');
   }
 
   private lane(speaker: SavedSpeaker, stream: MediaStream): Lane {
@@ -192,12 +257,16 @@ export class MeetingRecorderService {
 
   private transcribeSegment(speaker: SavedSpeaker, audio: Blob, offsetMs: number): void {
     const view = this.settings.view();
+    const recording = this.recording;
     const job: Promise<void> = this.provider
       .transcribe(audio, {
         language: view.speechLanguage === SPEECH_LANGUAGE_AUTO ? null : view.speechLanguage,
         vocabulary: view.vocabulary.map((entry) => entry.term),
       })
       .then((text) => {
+        if (recording !== this.recording) {
+          return;
+        }
         const cleaned = applyReplacements(text, view.replacements).trim();
         if (cleaned.length > 0) {
           const segment: TranscriptSegment = { speaker: speaker.id, start: offsetMs, end: Math.min(Date.now() - this.startedAt, offsetMs + SEGMENT_MS), text: cleaned };
@@ -206,6 +275,9 @@ export class MeetingRecorderService {
       })
       .catch((err: unknown) => {
         console.warn('Could not transcribe part of the meeting.', err);
+        if (recording !== this.recording) {
+          return;
+        }
         this.failed = true;
         this.error.set(err instanceof Error ? err.message : 'Could not transcribe part of the meeting.');
       })
