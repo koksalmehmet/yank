@@ -20,6 +20,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Syncs the `saved` collection: notes, pages, meetings and files. The record shape is `docs/SYNC-ITEMS.md`, "Saved items".
@@ -36,8 +37,15 @@ internal class SavedCollectionSync(
     private val pendingFileRemovalDao = database.pendingFileRemovalDao()
     private val json = Json { ignoreUnknownKeys = true }
 
+    /** The server position of each record this build could not read, so it is fetched once and not again until the server changes it. */
+    private val unreadable = ConcurrentHashMap<String, Long>()
+
+    private fun unreadableKey(accountId: String, idHex: String) = "$accountId/$idHex"
+
     /** True when the server holds a newer copy of the record than this phone does, or this phone has none. */
     suspend fun needsFetch(config: StoredSyncConfig, entry: RecordInventoryEntry): Boolean {
+        val skipped = unreadable[unreadableKey(config.accountIdHex, entry.id)]
+        if (skipped != null && skipped >= entry.position) return false
         val local = dao.getById(entry.id) ?: return true
         return local.syncAccountId != config.accountIdHex || local.syncPosition < entry.position
     }
@@ -57,10 +65,12 @@ internal class SavedCollectionSync(
         val remote = (item["saved"] as? JsonObject)?.let { SavedRecord.fromItem(idHex, it) }
         if (remote == null) {
             Log.w(TAG, "Ignoring a malformed saved record $idHex")
+            unreadable[unreadableKey(config.accountIdHex, idHex)] = position
             return true
         }
         if (remote.isKnownKind && !filesObj.keys.all { it in remote.fileNames }) {
             Log.w(TAG, "Ignoring saved record $idHex: it names a file its kind does not carry")
+            unreadable[unreadableKey(config.accountIdHex, idHex)] = position
             return true
         }
         val accountId = config.accountIdHex
