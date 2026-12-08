@@ -10,8 +10,8 @@ internal sealed record MeetingResult(IReadOnlyList<SpokenSegment> Segments, long
 
 /// <summary>
 /// One recorded meeting. It listens to the microphone and to what the speakers play, mixes them into the audio file on this computer,
-/// and writes each one's speech down separately a stretch at a time, cutting at pauses: the microphone is "You" (or the people in the
-/// room, with the speaker model) and what the speakers play is "Them". Nothing leaves the computer.
+/// and writes each one's speech down separately a stretch at a time, cutting at pauses: the microphone is "You" and what the speakers
+/// play is "Them", or the people the speaker model tells apart in it. Nothing leaves the computer.
 /// </summary>
 internal sealed class MeetingSession : IDisposable
 {
@@ -337,15 +337,15 @@ internal sealed class MeetingSession : IDisposable
         }
     }
 
-    /// <summary>The number a stretch is written with: the person the speaker model heard on the microphone, else you, or them for what the speakers played.</summary>
+    /// <summary>The number a stretch is written with: you for the microphone, else the person the speaker model heard in what the speakers played, or them.</summary>
     private static int SpeakerOf(SpokenSegment segment, bool microphone)
     {
-        if (!microphone)
+        if (microphone)
         {
-            return Them;
+            return You;
         }
 
-        return segment.Speaker is { } room ? room + RoomSpeakerOffset : You;
+        return segment.Speaker is { } other ? other + RoomSpeakerOffset : Them;
     }
 
     private async Task WriteDownAsync()
@@ -356,7 +356,7 @@ internal sealed class MeetingSession : IDisposable
             {
                 try
                 {
-                    var segments = _engine.TranscribeChunk(pcm, startMs, _modelId, _modelPath, _language, _vocabulary, tellSpeakers: microphone)
+                    var segments = _engine.TranscribeChunk(pcm, startMs, _modelId, _modelPath, _language, _vocabulary, tellSpeakers: !microphone)
                         .Select(segment => segment with { Speaker = SpeakerOf(segment, microphone) })
                         .ToArray();
                     lock (_gate)
@@ -437,14 +437,14 @@ internal sealed class MeetingSession : IDisposable
     }
 
     /// <summary>
-    /// The final speaker turns are more exact than the ones heard live, so each stretch of the microphone takes the person whose turn overlaps it most.
-    /// What the speakers played stays "Them". The result is in the order the words were said.
+    /// The final speaker turns are more exact than the ones heard live, so each stretch of what the speakers played takes the person whose turn
+    /// overlaps it most. The microphone stays "You". The result is in the order the words were said.
     /// </summary>
     private static IReadOnlyList<SpokenSegment> Relabel(IReadOnlyList<(SpokenSegment Segment, bool Microphone)> heard, IReadOnlyList<SpokenSegment> turns)
     {
         return heard.Select(item =>
         {
-            if (!item.Microphone || turns.Count == 0)
+            if (item.Microphone || turns.Count == 0)
             {
                 return item.Segment;
             }
@@ -454,10 +454,10 @@ internal sealed class MeetingSession : IDisposable
             foreach (var turn in turns)
             {
                 var overlap = Math.Min(item.Segment.EndMs, turn.EndMs) - Math.Max(item.Segment.StartMs, turn.StartMs);
-                if (overlap > bestOverlap && turn.Speaker is int room)
+                if (overlap > bestOverlap && turn.Speaker is { } other)
                 {
                     bestOverlap = overlap;
-                    best = room + RoomSpeakerOffset;
+                    best = other + RoomSpeakerOffset;
                 }
             }
 
