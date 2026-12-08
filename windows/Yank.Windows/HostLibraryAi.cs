@@ -64,7 +64,7 @@ internal sealed partial class Host
             };
             if (record.Kind == SavedRecord.KindMeeting && text.Trim().Length > 0)
             {
-                SummariseMeeting(record.Id, record.DisplayName, text);
+                WriteMeetingNotes(record.Id, record.DisplayName, text, record.StartedAt ?? record.CreatedAt);
                 return;
             }
 

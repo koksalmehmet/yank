@@ -10,7 +10,13 @@ namespace Yank.Core;
 public sealed record SavedSpeaker(string Id, string Name);
 
 /// <summary>One action item of a meeting. Due is milliseconds since 1970.</summary>
-public sealed record SavedTodo(string Id, string Text, bool Done, string? Owner, long? Due);
+public sealed record SavedTodo(string Id, string Text, bool Done, string? Owner, long? Due)
+{
+    /// <summary>A to-do id is 8 to 32 characters. This one is 12 random hex digits, the same rule every client uses.</summary>
+    private const int IdBytes = 6;
+
+    public static string NewId() => Convert.ToHexString(RandomNumberGenerator.GetBytes(IdBytes)).ToLowerInvariant();
+}
 
 /// <summary>
 /// One Saved item that is a note, a page, a meeting or a file; text and link items stay snippets and quicklinks. The shape is

@@ -355,33 +355,41 @@ internal sealed partial class Host
             ? time.ToString(@"h\:mm\:ss", CultureInfo.InvariantCulture)
             : time.ToString(@"m\:ss", CultureInfo.InvariantCulture);
 
-    /// <summary>Asks the agent for the summary of a meeting's transcript and keeps the answer as the meeting's summary, with Undo.</summary>
-    private void SummariseMeeting(string id, string title, string transcript) =>
+    /// <summary>
+    /// Asks the agent for the notes of a meeting's transcript, as the Mac does, and keeps its summary, decisions and to-dos on the meeting.
+    /// A long transcript is condensed part by part first.
+    /// </summary>
+    private void WriteMeetingNotes(string id, string title, string transcript, long meetingMs) =>
         StartAgent("Summarise “" + ShortTitle(title) + "”", async (tool, command, token) =>
         {
             var chunks = Chunks(transcript);
-            var parts = new List<string>(chunks.Count);
-            foreach (var chunk in chunks)
+            var material = transcript;
+            if (chunks.Count > 1)
             {
-                var answer = await AgentProvider.AskAsync(tool, command, SummaryRequest(title, chunk, whole: chunks.Count == 1), token).ConfigureAwait(false);
-                parts.Add(AgentCard.Parse(answer).PlainText);
+                var parts = new List<string>(chunks.Count);
+                foreach (var chunk in chunks)
+                {
+                    var answer = await AgentProvider.AskAsync(tool, command, SummaryRequest(title, chunk, whole: false), token).ConfigureAwait(false);
+                    parts.Add(AgentCard.Parse(answer).PlainText);
+                }
+
+                material = string.Join("\n\n", parts);
             }
 
-            var summary = chunks.Count == 1
-                ? parts[0]
-                : AgentCard.Parse(await AgentProvider.AskAsync(tool, command, SummaryRequest(title, string.Join("\n\n", parts), whole: true), token).ConfigureAwait(false)).PlainText;
-            _queue.TryEnqueue(() => KeepMeetingSummary(id, summary));
-            return summary;
+            var reply = await AgentProvider.AskAsync(tool, command, NotesReply.Instructions(meetingMs) + "\nTitle: " + title + "\n" + Fenced(material), token).ConfigureAwait(false);
+            var notes = NotesReply.Parse(AgentCard.Parse(reply).PlainText, meetingMs);
+            _queue.TryEnqueue(() => KeepMeetingNotes(id, notes));
+            return notes.Summary;
         });
 
-    private void KeepMeetingSummary(string id, string summary)
+    private void KeepMeetingNotes(string id, WrittenNotes notes)
     {
-        if (SavedItems.Find(id) is not { IsDeleted: false, Kind: SavedRecord.KindMeeting } record)
+        if (SavedItems.Find(id) is not { IsDeleted: false, Kind: SavedRecord.KindMeeting })
         {
             return;
         }
 
-        SavedItems.SetMeetingNotes(id, summary, record.Decisions, record.Todos);
+        SavedItems.SetMeetingNotes(id, notes.Summary, notes.Decisions, notes.Todos);
         AfterLocalChange();
     }
 }
