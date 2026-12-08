@@ -61,8 +61,21 @@ internal static class LidPolicy
         }
         catch (InvalidOperationException)
         {
-            Marker(() => File.Delete(MarkerPath));
+            UndoFailedEngage();
             throw;
+        }
+    }
+
+    /// <summary>Puts the lid action back after a change that failed half way. When that fails too, the note stays so the next restore tries again.</summary>
+    private static void UndoFailedEngage()
+    {
+        try
+        {
+            Restore();
+        }
+        catch (InvalidOperationException)
+        {
+            // The note file stays, so the next Restore tries again; the caller reports the first failure.
         }
     }
 

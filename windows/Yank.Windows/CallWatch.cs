@@ -14,7 +14,8 @@ internal static class CallWatch
     private const int ERoleConsole = 0;
     private const int ClsctxAll = 23;
     private const int SessionActive = 1;
-    private const string MeetTitleWord = "Meet";
+    private const string MeetTitlePrefix = "Meet - ";
+    private const string MeetAddress = "meet.google.com";
 
     private static readonly Guid SessionManagerId = new("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F");
 
@@ -107,14 +108,14 @@ internal static class CallWatch
         return Browsers.Contains(name, StringComparer.OrdinalIgnoreCase) && ShowsMeet(name) ? "Meet" : null;
     }
 
-    /// <summary>Whether a window of this browser has Meet in its title. A browser's sound often comes from a helper without a window, so every process of that name is asked.</summary>
+    /// <summary>Whether a window of this browser has the title of a Google Meet page: "Meet - " first, or the meet.google.com address. A browser's sound often comes from a helper without a window, so every process of that name is asked.</summary>
     private static bool ShowsMeet(string browser)
     {
         foreach (var process in Process.GetProcessesByName(browser))
         {
             try
             {
-                if (process.MainWindowTitle.Contains(MeetTitleWord, StringComparison.Ordinal))
+                if (IsMeetTitle(process.MainWindowTitle))
                 {
                     return true;
                 }
@@ -131,6 +132,9 @@ internal static class CallWatch
 
         return false;
     }
+
+    private static bool IsMeetTitle(string title) =>
+        title.StartsWith(MeetTitlePrefix, StringComparison.Ordinal) || title.Contains(MeetAddress, StringComparison.OrdinalIgnoreCase);
 
     [ComImport]
     [Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F")]
