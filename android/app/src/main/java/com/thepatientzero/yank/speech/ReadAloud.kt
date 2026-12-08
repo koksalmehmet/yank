@@ -116,11 +116,6 @@ class ReadAloud(context: Context, private val onSentence: (index: Int, total: In
             return
         }
         val tts = engine ?: return
-        val language = tts.setLanguage(Locale.getDefault())
-        if (language == TextToSpeech.LANG_MISSING_DATA || language == TextToSpeech.LANG_NOT_SUPPORTED) {
-            fail("No voice for your language is installed. Add one in the phone's text-to-speech settings.")
-            return
-        }
         tts.setOnUtteranceProgressListener(
             object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) = progress(utteranceId, finished = false)
@@ -145,7 +140,11 @@ class ReadAloud(context: Context, private val onSentence: (index: Int, total: In
         val (parts, start, language) = reading
         sentences = parts
         tts.stop()
-        if (language == null || tts.setLanguage(language) < TextToSpeech.LANG_AVAILABLE) tts.setLanguage(Locale.getDefault())
+        val textVoice = language != null && tts.setLanguage(language) >= TextToSpeech.LANG_AVAILABLE
+        if (!textVoice && tts.setLanguage(Locale.getDefault()) < TextToSpeech.LANG_AVAILABLE) {
+            report("No voice for your language is installed. Add one in the phone's text-to-speech settings.")
+            return
+        }
         for (index in start until parts.size) {
             val pieces = speakable(parts[index])
             pieces.forEachIndexed { piece, text ->

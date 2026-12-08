@@ -89,6 +89,7 @@ import com.thepatientzero.yank.data.ClipTimeGroup
 import com.thepatientzero.yank.data.PendingDeleteController
 import com.thepatientzero.yank.data.QuicklinkEntity
 import com.thepatientzero.yank.data.SavedContent
+import com.thepatientzero.yank.data.SavedFileStore
 import com.thepatientzero.yank.data.SavedItemEntity
 import com.thepatientzero.yank.data.SavedRecord
 import com.thepatientzero.yank.data.SavedRowWords
@@ -182,8 +183,8 @@ private fun libraryIcon(item: SavedItemEntity) = when (item.kind) {
 }
 
 /** What the library row shows at its right edge: the words every client uses for a Saved item, such as "note" or "saved 7 Nov". */
-private fun libraryTrailing(context: Context, item: SavedItemEntity): String =
-    item.record()?.let { SavedRowWords.detail(context, it) }.orEmpty()
+private fun libraryTrailing(context: Context, item: SavedItemEntity, files: SavedFileStore): String =
+    item.record()?.let { SavedRowWords.detail(context, it, files) }.orEmpty()
 
 private fun libraryMatches(item: SavedItemEntity, needle: String): Boolean =
     item.name.lowercase().contains(needle) ||
@@ -728,7 +729,7 @@ fun ClipsScreen(
                                         leading = { ClipGlyph(libraryIcon(row.item)) },
                                         title = row.title,
                                         titleMono = false,
-                                        trailing = remember(row.item.itemJson) { libraryTrailing(context, row.item) },
+                                        trailing = remember(row.item) { libraryTrailing(context, row.item, repository.saved.files) },
                                         trailingMono = false,
                                         showDivider = showDivider,
                                         onClick = { onOpenSaved(row.item.id) },

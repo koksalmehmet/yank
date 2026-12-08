@@ -8,6 +8,7 @@ import android.text.format.DateFormat
 import android.text.format.Formatter
 import java.time.Instant
 import java.time.ZoneId
+import java.time.chrono.IsoChronology
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 import java.time.temporal.ChronoUnit
@@ -17,16 +18,23 @@ import java.util.Locale
 object SavedRowWords {
     private const val DAY_SKELETON = "dMMM"
     private const val MS_PER_MINUTE = 60_000L
+    private const val NOT_DOWNLOADED = "Not downloaded"
 
     /** A due day this close after the meeting is shown as a weekday; a later one as a date. */
     private const val WEEKDAY_WINDOW_DAYS = 6L
 
-    /** The words for [record], or null for a kind this build does not show. A file with no size has none. */
-    fun detail(context: Context, record: SavedRecord): String? = when (record.kind) {
+    /**
+     * The words for [record], or null for a kind this build does not show. A file shows its size, and "Not downloaded" while
+     * its content is not in [files] on this phone; a file with neither has none.
+     */
+    fun detail(context: Context, record: SavedRecord, files: SavedFileStore): String? = when (record.kind) {
         SavedRecord.KIND_NOTE -> "note"
         SavedRecord.KIND_PAGE -> "saved ${day(record.createdAtMs)}"
         SavedRecord.KIND_MEETING -> meeting(record)
-        SavedRecord.KIND_FILE -> record.size?.let { Formatter.formatShortFileSize(context, it) }
+        SavedRecord.KIND_FILE -> listOfNotNull(
+            record.size?.let { Formatter.formatShortFileSize(context, it) },
+            NOT_DOWNLOADED.takeUnless { files.exists(record.id, SavedRecord.FILE_CONTENT) },
+        ).joinToString(" · ").ifEmpty { null }
         else -> null
     }
 
@@ -53,6 +61,7 @@ object SavedRowWords {
     private fun day(ms: Long): String {
         val locale = Locale.getDefault()
         val formatter = DateTimeFormatter.ofPattern(DateFormat.getBestDateTimePattern(locale, DAY_SKELETON), locale)
+            .withChronology(IsoChronology.INSTANCE)
         return formatter.format(Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()))
     }
 }
