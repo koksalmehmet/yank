@@ -11,14 +11,23 @@ const removeButton = document.getElementById('remove');
 const statusLine = document.getElementById('status');
 const errorLine = document.getElementById('error');
 
+/** The address the extension was allowed to reach for a send key. */
+function originPattern(key) {
+  return `${key.server}/*`;
+}
+
+async function storedKey() {
+  const stored = await api.storage.local.get(STORAGE_KEY);
+  return stored[STORAGE_KEY] ?? null;
+}
+
 function showConnected(key) {
   statusLine.textContent = key === null ? '' : `Saving to ${new URL(key.server).host}.`;
   removeButton.hidden = key === null;
 }
 
 async function load() {
-  const stored = await api.storage.local.get(STORAGE_KEY);
-  showConnected(stored[STORAGE_KEY] ?? null);
+  showConnected(await storedKey());
 }
 
 form.addEventListener('submit', async (event) => {
@@ -33,12 +42,16 @@ form.addEventListener('submit', async (event) => {
   }
   saveButton.disabled = true;
   try {
-    const granted = await api.permissions.request({ origins: [`${key.server}/*`] });
+    const granted = await api.permissions.request({ origins: [originPattern(key)] });
     if (!granted) {
       errorLine.textContent = `Allow the extension to reach ${new URL(key.server).host}, or it cannot save.`;
       return;
     }
+    const previous = await storedKey();
     await api.storage.local.set({ [STORAGE_KEY]: key });
+    if (previous !== null && previous.server !== key.server) {
+      await api.permissions.remove({ origins: [originPattern(previous)] });
+    }
     keyInput.value = '';
     showConnected(key);
   } catch (err) {
@@ -52,7 +65,11 @@ form.addEventListener('submit', async (event) => {
 removeButton.addEventListener('click', async () => {
   errorLine.textContent = '';
   try {
+    const previous = await storedKey();
     await api.storage.local.remove(STORAGE_KEY);
+    if (previous !== null) {
+      await api.permissions.remove({ origins: [originPattern(previous)] });
+    }
     showConnected(null);
   } catch (err) {
     console.warn('Could not remove the send key.', err);
