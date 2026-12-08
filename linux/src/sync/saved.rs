@@ -373,6 +373,11 @@ impl SavedRecord {
         self.kind == KIND_FILE && !self.is_kept()
     }
 
+    /// A file clip that "Keep clips for" deletes. One a shelf drop made is exempt.
+    pub fn expires_with_clips(&self) -> bool {
+        self.is_file_clip() && self.origin().as_deref() != Some(FileOrigin::Shelf.wire())
+    }
+
     /// The files this record carries now. A deleted record names none.
     pub fn file_names(&self) -> Vec<&'static str> {
         if self.is_deleted() {
