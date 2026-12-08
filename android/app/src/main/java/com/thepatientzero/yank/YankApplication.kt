@@ -4,6 +4,7 @@
 package com.thepatientzero.yank
 
 import android.app.Application
+import com.thepatientzero.yank.data.AiProvider
 import com.thepatientzero.yank.data.ClipRepository
 import com.thepatientzero.yank.data.PendingDeleteController
 import com.thepatientzero.yank.data.SettingsStore
@@ -45,6 +46,8 @@ class YankApplication : Application() {
         private set
     lateinit var meetings: MeetingRecorder
         private set
+    lateinit var aiProvider: AiProvider
+        private set
     lateinit var digest: DigestBuilder
         private set
     lateinit var digestDismissal: DigestDismissal
@@ -61,6 +64,7 @@ class YankApplication : Application() {
         pendingDeleteController = PendingDeleteController(clipRepository, syncEngine, applicationScope)
         speech = SpeechRuntime(this, settingsStore, SpeechModelStore(this), applicationScope)
         meetings = MeetingRecorder(this, speech, clipRepository.saved, applicationScope)
+        aiProvider = AiProvider(this)
         digest = DigestBuilder(database, syncVault)
         digestDismissal = DigestDismissal(this)
         applicationScope.launch {

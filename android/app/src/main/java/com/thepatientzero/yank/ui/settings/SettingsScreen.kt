@@ -37,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -55,6 +56,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.thepatientzero.yank.BuildConfig
+import com.thepatientzero.yank.data.AiProvider
 import com.thepatientzero.yank.data.ClipRepository
 import com.thepatientzero.yank.data.PendingDeleteController
 import com.thepatientzero.yank.data.RetentionPeriod
@@ -121,6 +123,7 @@ fun SettingsScreen(
     pendingDeleteController: PendingDeleteController,
     syncEngine: SyncEngine,
     syncState: SyncUiState,
+    aiProvider: AiProvider,
     onBack: () -> Unit,
     onOpenDevices: () -> Unit,
     onOpenSpeech: () -> Unit,
@@ -137,6 +140,8 @@ fun SettingsScreen(
     var showRetentionDialog by remember { mutableStateOf(false) }
     var showClearDialog by remember { mutableStateOf(false) }
     var showAutoClearDialog by remember { mutableStateOf(false) }
+    var showProviderDialog by remember { mutableStateOf(false) }
+    val providerConfig by aiProvider.config.collectAsState()
     var noticesOn by remember { mutableStateOf(NoticeNotifier.canNotify(context)) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { noticesOn = NoticeNotifier.canNotify(context) }
 
@@ -313,6 +318,13 @@ fun SettingsScreen(
                         subtitle = "Record, write down and save a meeting. The audio stays on this phone.",
                         showChevron = true,
                         onClick = onOpenMeetings,
+                    )
+                    GroupRow(
+                        title = "Your provider",
+                        subtitle = "Summarise and ask about a saved page with your own service.",
+                        value = providerConfig.endpoint?.host?.takeIf { providerConfig.isReady } ?: "Off",
+                        showChevron = true,
+                        onClick = { showProviderDialog = true },
                     )
                     GroupRow(
                         title = "Daily digest",
@@ -508,6 +520,8 @@ fun SettingsScreen(
             },
         )
     }
+
+    if (showProviderDialog) ProviderDialog(aiProvider) { showProviderDialog = false }
 
     if (showAutoClearDialog) {
         AlertDialog(
