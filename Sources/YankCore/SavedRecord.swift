@@ -204,7 +204,7 @@ public struct SavedRecord: Equatable, Sendable, Identifiable {
                             deviceOrigin: String? = nil, deviceName: String? = nil) -> Self {
         var record = Self(id: id, kind: .file, name: fileName, group: group, keyword: nil, now: now,
                           deviceOrigin: deviceOrigin, deviceName: deviceName)
-        record.attributes["fileName"] = .string(String(fileName.prefix(255)))
+        record.attributes["fileName"] = .string(fileName.prefix(scalars: 255))
         record.attributes["type"] = .string(mimeType.isEmpty ? "application/octet-stream" : mimeType)
         record.attributes["size"] = .integer(Int64(clamping: size))
         record.attributes["sha256"] = .string(sha256)
@@ -217,7 +217,7 @@ public struct SavedRecord: Equatable, Sendable, Identifiable {
     public static func derivedName(from text: String) -> String {
         let line = text.split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty }
-        return line.map { String($0.prefix(maxNameCharacters)) } ?? "Note"
+        return line.map { $0.prefix(scalars: maxNameCharacters) } ?? "Note"
     }
 
     // MARK: Changes
@@ -261,7 +261,7 @@ public struct SavedRecord: Equatable, Sendable, Identifiable {
     }
 
     public mutating func setDecisions(_ decisions: [String], now: Date) {
-        if let value = Self.json(Array(decisions.prefix(200).map { String($0.prefix(1_024)) })) {
+        if let value = Self.json(Array(decisions.prefix(200).map { $0.prefix(scalars: 1_024) })) {
             set(.decisions, value, now: now)
         }
     }
@@ -425,6 +425,14 @@ public protocol SavedSyncStore: AnyObject {
 }
 
 extension String {
+    /// The length the sync format counts in "characters": Unicode scalar values (code points), not grapheme clusters.
+    public var scalarCount: Int { unicodeScalars.count }
+
+    /// The first `limit` Unicode scalar values, as the sync format counts characters.
+    public func prefix(scalars limit: Int) -> String {
+        String(String.UnicodeScalarView(unicodeScalars.prefix(limit)))
+    }
+
     /// The start of the string that fits in `limit` UTF-8 bytes, cut between two characters.
     public func prefix(utf8Bytes limit: Int) -> String {
         var used = 0

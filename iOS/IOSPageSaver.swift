@@ -33,13 +33,13 @@ struct IOSPageSaver {
     /// The address as it is kept: web scheme and host in lower case, no fragment. Nil when it is not a web address.
     static func normalized(_ text: String) -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count <= maxAddressCharacters, var parts = URLComponents(string: trimmed),
+        guard trimmed.scalarCount <= maxAddressCharacters, var parts = URLComponents(string: trimmed),
               let scheme = parts.scheme?.lowercased(), scheme == "http" || scheme == "https",
               let host = parts.host?.lowercased(), !host.isEmpty else { return nil }
         parts.scheme = scheme
         parts.host = host
         parts.fragment = nil
-        guard let result = parts.string, result.count <= maxAddressCharacters else { return nil }
+        guard let result = parts.string, result.scalarCount <= maxAddressCharacters else { return nil }
         return result
     }
 

@@ -194,31 +194,31 @@ public struct SyncedSettingFields: Equatable, Sendable {
 
     private static func valid(vocabulary: [SpeechVocabularyEntry]) -> Bool {
         vocabulary.count <= maxVocabulary && vocabulary.allSatisfy { entry in
-            termLength.contains(entry.term.count)
+            termLength.contains(entry.term.scalarCount)
                 && (entry.soundsLike ?? []).count <= maxSoundsLike
-                && (entry.soundsLike ?? []).allSatisfy { soundsLikeLength.contains($0.count) }
+                && (entry.soundsLike ?? []).allSatisfy { soundsLikeLength.contains($0.scalarCount) }
         }
     }
 
     private static func valid(replacements: [WordReplacement]) -> Bool {
         replacements.count <= maxReplacements
-            && replacements.allSatisfy { fromLength.contains($0.from.count) && $0.to.count <= maxTo }
+            && replacements.allSatisfy { fromLength.contains($0.from.scalarCount) && $0.to.scalarCount <= maxTo }
     }
 
     private static func valid(appStyles: [AppStyle]) -> Bool {
         appStyles.count <= maxAppStyles && appStyles.allSatisfy {
-            !$0.platform.isEmpty && appLength.contains($0.app.count) && $0.name.count <= maxStyleName
+            !$0.platform.isEmpty && appLength.contains($0.app.scalarCount) && $0.name.scalarCount <= maxStyleName
         }
     }
 
     private static func valid(model: String) -> Bool {
-        modelLength.contains(model.count) && model.unicodeScalars.allSatisfy {
+        modelLength.contains(model.scalarCount) && model.unicodeScalars.allSatisfy {
             ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "." || $0 == "_" || $0 == "-"
         }
     }
 
     private static func valid(language: String) -> Bool {
-        !language.isEmpty && language.count <= maxLanguage
+        !language.isEmpty && language.scalarCount <= maxLanguage
     }
 
     private func decoded<T: Decodable>(_ key: Key, as type: T.Type) -> T? {

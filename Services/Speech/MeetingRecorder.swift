@@ -373,7 +373,7 @@ final class MeetingRecorder {
         ))
         let timed = events.filter { !$0.isAllDay && $0.endDate > date && $0.startDate <= soon }
         let closest = timed.min { abs($0.startDate.timeIntervalSince(date)) < abs($1.startDate.timeIntervalSince(date)) }
-        return closest?.title.flatMap { $0.isEmpty ? nil : String($0.prefix(SavedRecord.maxNameCharacters)) }
+        return closest?.title.flatMap { $0.isEmpty ? nil : $0.prefix(scalars: SavedRecord.maxNameCharacters) }
     }
 
     private func closeTracks() {

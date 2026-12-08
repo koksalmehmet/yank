@@ -38,7 +38,7 @@ struct IOSSavedInbox: Sendable {
     }
 
     func enqueue(page address: String) throws -> Entry {
-        guard address.count <= 2_048, URL(string: address)?.host != nil else { throw Error.invalidAddress }
+        guard address.unicodeScalars.count <= 2_048, URL(string: address)?.host != nil else { throw Error.invalidAddress }
         let entry = Entry(id: UUID(), createdAt: Date(), kind: .page, address: address, fileName: nil, mimeType: nil)
         try write(entry)
         return entry

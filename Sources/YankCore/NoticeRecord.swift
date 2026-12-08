@@ -55,9 +55,9 @@ public struct Notice: Equatable, Sendable, Identifiable {
         self.to = to
         self.createdAt = createdAt
         self.expires = expires
-        self.title = title.map { String($0.prefix(Self.maxTitleCharacters)) }
-        self.body = body.map { String($0.prefix(Self.maxBodyCharacters)) }
-        self.text = text.map { String($0.prefix(Self.maxTypedTextCharacters)) }
+        self.title = title.map { $0.prefix(scalars: Self.maxTitleCharacters) }
+        self.body = body.map { $0.prefix(scalars: Self.maxBodyCharacters) }
+        self.text = text.map { $0.prefix(scalars: Self.maxTypedTextCharacters) }
         self.detail = detail
         self.unknown = unknown
     }
