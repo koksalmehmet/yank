@@ -73,8 +73,10 @@ struct IOSMeetingStartView: View {
     }
 }
 
-/// The meeting in progress: the time, the live transcript with who is speaking, and the button that ends it.
+/// The meeting in progress: its name, who is speaking and when, and the button that ends it.
 struct IOSMeetingRecordingView: View {
+    private static let recordingDotSize: CGFloat = 8
+
     let recorder: IOSMeetingRecorder
     @State private var confirmingDiscard = false
 
@@ -83,20 +85,26 @@ struct IOSMeetingRecordingView: View {
             header
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: Space.xl) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(recorder.lines) { line in
                             VStack(alignment: .leading, spacing: Space.xs) {
-                                Text(label(for: line))
-                                    .font(.yank(.footnote, weight: .semibold))
-                                    .foregroundStyle(.secondary)
+                                HStack {
+                                    Text(speakerName(of: line)).fontWeight(.semibold)
+                                    Spacer()
+                                    Text(clockText(milliseconds: line.startMs)).monospacedDigit()
+                                }
+                                .font(.yank(.footnote))
+                                .foregroundStyle(.secondary)
                                 Text(line.text).font(.yank(.body))
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, Space.xl)
+                            .padding(.vertical, Space.lg)
                             .id(line.id)
                             .accessibilityElement(children: .combine)
+                            Divider()
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(Space.xl)
                 }
                 .onChange(of: recorder.lines.count) {
                     if let last = recorder.lines.last { withAnimation { proxy.scrollTo(last.id, anchor: .bottom) } }
@@ -111,22 +119,22 @@ struct IOSMeetingRecordingView: View {
     }
 
     private var header: some View {
-        VStack(spacing: Space.xs) {
-            if let started = recorder.startedAt {
-                TimelineView(.periodic(from: started, by: 1)) { context in
-                    Text(clockText(milliseconds: Int64(context.date.timeIntervalSince(started) * 1_000)))
-                        .font(.yank(.title, weight: .semibold))
-                        .monospacedDigit()
+        HStack {
+            Text(recorder.title).font(.yank(.headline)).lineLimit(1)
+            Spacer()
+            if recorder.phase == .writing {
+                Text("Writing notes…").font(.yank(.footnote)).foregroundStyle(.secondary)
+            } else {
+                HStack(spacing: Space.sm) {
+                    Circle().fill(Color.red).frame(width: Self.recordingDotSize, height: Self.recordingDotSize)
+                    Text("Recording").font(.yank(.footnote)).foregroundStyle(.secondary)
                 }
+                .accessibilityElement(children: .combine)
             }
-            Text(recorder.title).font(.yank(.headline))
-            Label(recorder.phase == .writing ? "Writing notes…" : "Recording", systemImage: "mic.fill")
-                .font(.yank(.footnote))
-                .foregroundStyle(.secondary)
         }
-        .padding(.top, Space.xxxl)
-        .frame(maxWidth: .infinity)
-        .accessibilityElement(children: .combine)
+        .padding(.horizontal, Space.xl)
+        .padding(.vertical, Space.lg)
+        .overlay(alignment: .bottom) { Divider() }
     }
 
     private var footer: some View {
@@ -134,7 +142,7 @@ struct IOSMeetingRecordingView: View {
             Button {
                 Task { await recorder.stop() }
             } label: {
-                Text("Stop and write notes").frame(maxWidth: .infinity)
+                Label("Stop and write notes", systemImage: "stop.fill").frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
@@ -145,10 +153,8 @@ struct IOSMeetingRecordingView: View {
         .padding(Space.xl)
     }
 
-    private func label(for line: IOSMeetingRecorder.Line) -> String {
-        let time = clockText(milliseconds: line.startMs)
-        guard let speaker = line.speaker else { return time }
-        return "Speaker \(speaker) · \(time)"
+    private func speakerName(of line: IOSMeetingRecorder.Line) -> String {
+        line.speaker.map { "Speaker \($0)" } ?? ""
     }
 }
 
