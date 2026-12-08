@@ -1969,7 +1969,7 @@ fn show_add_device_sheet(
     {
         let ctx_cp = ctx.clone();
         let offer_ref = current_offer.clone();
-        let parent_t = parent.clone();
+        let parent_t = parent.downgrade();
         copy_code_btn.connect_clicked(move |btn| {
             let code = offer_ref.borrow().pairing_code.clone();
             if ctx_cp.clipboard.copy_sensitive_text(&code) {
@@ -1978,8 +1978,8 @@ fn show_add_device_sheet(
                 glib::timeout_add_local_once(Duration::from_secs(2), move || {
                     btn_reset.set_label("Copy");
                 });
-            } else {
-                parent_t.add_toast(adw::Toast::new("Could not copy pairing code"));
+            } else if let Some(parent) = parent_t.upgrade() {
+                parent.add_toast(adw::Toast::new("Could not copy pairing code"));
             }
         });
     }
@@ -1992,7 +1992,7 @@ fn show_add_device_sheet(
     {
         let ctx_cp = ctx.clone();
         let offer_ref = current_offer.clone();
-        let parent_t = parent.clone();
+        let parent_t = parent.downgrade();
         copy_link_btn.connect_clicked(move |btn| {
             let link = {
                 let offer = offer_ref.borrow();
@@ -2004,8 +2004,8 @@ fn show_add_device_sheet(
                 glib::timeout_add_local_once(Duration::from_secs(2), move || {
                     btn_reset.set_label("Copy link");
                 });
-            } else {
-                parent_t.add_toast(adw::Toast::new("Could not copy link"));
+            } else if let Some(parent) = parent_t.upgrade() {
+                parent.add_toast(adw::Toast::new("Could not copy link"));
             }
         });
     }
@@ -2045,9 +2045,11 @@ fn show_add_device_sheet(
 
     let cancel_btn = gtk4::Button::with_label("Cancel");
     {
-        let sheet_c = sheet.clone();
+        let sheet_c = sheet.downgrade();
         cancel_btn.connect_clicked(move |_| {
-            sheet_c.close();
+            if let Some(sheet) = sheet_c.upgrade() {
+                sheet.close();
+            }
         });
     }
     setup.append(&cancel_btn);
@@ -2072,9 +2074,11 @@ fn show_add_device_sheet(
     check_actions.set_homogeneous(true);
     let dont_add_btn = gtk4::Button::with_label("Don’t add");
     {
-        let sheet_c = sheet.clone();
+        let sheet_c = sheet.downgrade();
         dont_add_btn.connect_clicked(move |_| {
-            sheet_c.close();
+            if let Some(sheet) = sheet_c.upgrade() {
+                sheet.close();
+            }
         });
     }
     let add_picked_btn = gtk4::Button::with_label("Add device");
@@ -2296,6 +2300,9 @@ fn show_add_device_sheet(
     let first_offer = current_offer.borrow().clone();
     load_offer(first_offer);
 
+    // These handlers reach their own widgets again through the closures they hold. They are cut when the sheet
+    // closes, so that the widgets can be freed.
+    let mut handlers: Vec<(gtk4::Widget, glib::SignalHandlerId)> = Vec::new();
     {
         let ctx_l = ctx.clone();
         let load_l = load_offer.clone();
@@ -2317,29 +2324,38 @@ fn show_add_device_sheet(
             }
         });
         let on_enter = use_link.clone();
-        widgets
-            .link_entry
-            .connect_activate(move |entry| on_enter(&entry.text(), true));
-        widgets
-            .link_entry
-            .connect_changed(move |entry| use_link(&entry.text(), false));
+        handlers.push((
+            widgets.link_entry.clone().upcast(),
+            widgets
+                .link_entry
+                .connect_activate(move |entry| on_enter(&entry.text(), true)),
+        ));
+        handlers.push((
+            widgets.link_entry.clone().upcast(),
+            widgets
+                .link_entry
+                .connect_changed(move |entry| use_link(&entry.text(), false)),
+        ));
     }
 
     {
         let ctx_n = ctx.clone();
         let load_n = load_offer.clone();
         let state_n = widgets.state.clone();
-        widgets.new_code.connect_clicked(move |_| {
-            let load_fresh = load_n.clone();
-            let state_err = state_n.clone();
-            ctx_n.start_add_device_offer(move |res| match res {
-                Ok(fresh) => load_fresh(fresh),
-                Err(err) => {
-                    state_err.set_text(&err);
-                    state_err.set_visible(true);
-                }
-            });
-        });
+        handlers.push((
+            widgets.new_code.clone().upcast(),
+            widgets.new_code.connect_clicked(move |_| {
+                let load_fresh = load_n.clone();
+                let state_err = state_n.clone();
+                ctx_n.start_add_device_offer(move |res| match res {
+                    Ok(fresh) => load_fresh(fresh),
+                    Err(err) => {
+                        state_err.set_text(&err);
+                        state_err.set_visible(true);
+                    }
+                });
+            }),
+        ));
     }
 
     {
@@ -2362,8 +2378,8 @@ fn show_add_device_sheet(
     let start_approval: Rc<dyn Fn(PairingApproval)> = {
         let ctx_a = ctx.clone();
         let offer_ref = current_offer;
-        let sheet_c = sheet.clone();
-        let parent_t = parent.clone();
+        let sheet_c = sheet.downgrade();
+        let parent_t = parent.downgrade();
         let w = widgets.clone();
         let abort_ref = abort_slot;
         let paired_cb = on_paired;
@@ -2401,8 +2417,12 @@ fn show_add_device_sheet(
                 AddDeviceProgress::Paired(_) => {
                     let _ = abort_done.borrow_mut().take();
                     on_paired_cb();
-                    sheet_done.close();
-                    parent_done.add_toast(adw::Toast::new("Device added"));
+                    if let Some(sheet) = sheet_done.upgrade() {
+                        sheet.close();
+                    }
+                    if let Some(parent) = parent_done.upgrade() {
+                        parent.add_toast(adw::Toast::new("Device added"));
+                    }
                 }
                 AddDeviceProgress::Failed(err) => {
                     let _ = abort_done.borrow_mut().take();
@@ -2410,7 +2430,9 @@ fn show_add_device_sheet(
                     w_cb.add_picked.set_sensitive(true);
                     w_cb.state.set_text(&err);
                     w_cb.state.set_visible(true);
-                    parent_done.add_toast(adw::Toast::new(&format!("Pairing failed: {err}")));
+                    if let Some(parent) = parent_done.upgrade() {
+                        parent.add_toast(adw::Toast::new(&format!("Pairing failed: {err}")));
+                    }
                 }
             });
             *abort_ref.borrow_mut() = handle;
@@ -2420,22 +2442,39 @@ fn show_add_device_sheet(
     {
         let approve_typed = start_approval.clone();
         let entry_c = widgets.confirm_entry.clone();
-        widgets.approve.connect_clicked(move |_| {
-            let typed = entry_c.text().trim().to_string();
-            if typed.is_empty() {
-                return;
-            }
-            approve_typed(PairingApproval::Typed(typed));
-        });
+        handlers.push((
+            widgets.approve.clone().upcast(),
+            widgets.approve.connect_clicked(move |_| {
+                let typed = entry_c.text().trim().to_string();
+                if typed.is_empty() {
+                    return;
+                }
+                approve_typed(PairingApproval::Typed(typed));
+            }),
+        ));
     }
 
     {
         let approve_picked = start_approval;
         let state = hellos;
-        widgets.add_picked.connect_clicked(move |_| {
-            if let Some(hello) = state.picked.borrow().clone() {
-                approve_picked(PairingApproval::Hello(Box::new(hello)));
+        handlers.push((
+            widgets.add_picked.clone().upcast(),
+            widgets.add_picked.connect_clicked(move |_| {
+                if let Some(hello) = state.picked.borrow().clone() {
+                    approve_picked(PairingApproval::Hello(Box::new(hello)));
+                }
+            }),
+        ));
+    }
+
+    {
+        let handlers = RefCell::new(handlers);
+        let candidates = widgets.candidates.clone();
+        sheet.connect_closed(move |_| {
+            for (widget, id) in handlers.take() {
+                widget.disconnect(id);
             }
+            candidates.remove_all();
         });
     }
 

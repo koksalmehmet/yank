@@ -337,8 +337,12 @@ pub(super) fn wire_rename(ctx: &AppContext, id: &Rc<RefCell<Option<String>>>, ti
     });
     let focus = gtk4::EventControllerFocus::new();
     focus.connect_leave({
-        let title = title.clone();
-        move |_| rename(&title)
+        let title = title.downgrade();
+        move |_| {
+            if let Some(title) = title.upgrade() {
+                rename(&title);
+            }
+        }
     });
     title.add_controller(focus);
 }
@@ -376,13 +380,17 @@ pub(super) fn header(
     {
         let ctx = ctx.clone();
         let id = id.clone();
-        let popover_inner = popover.clone();
-        popover.connect_show(move |_| {
+        popover.connect_show(move |popover| {
             let current = id.borrow().clone();
             let content = match current {
                 Some(id) => {
-                    let close = popover_inner.clone();
-                    group_chooser(&ctx, &id, Rc::new(move || close.popdown())).upcast::<gtk4::Widget>()
+                    let close = popover.downgrade();
+                    group_chooser(&ctx, &id, Rc::new(move || {
+                        if let Some(popover) = close.upgrade() {
+                            popover.popdown();
+                        }
+                    }))
+                    .upcast::<gtk4::Widget>()
                 }
                 None => {
                     let hint = gtk4::Label::new(Some("Write something first."));
@@ -394,7 +402,7 @@ pub(super) fn header(
                     hint.upcast()
                 }
             };
-            popover_inner.set_child(Some(&content));
+            popover.set_child(Some(&content));
         });
     }
     group.set_popover(Some(&popover));
