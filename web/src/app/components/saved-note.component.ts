@@ -5,7 +5,7 @@ import { Component, ElementRef, OnDestroy, ViewEncapsulation, computed, effect, 
 import { SavedNote } from '../models/saved.models';
 import { AuthService } from '../services/auth.service';
 import { ClipboardService } from '../services/clipboard.service';
-import { NEW_NOTE_KEY, SavedFormError, SavedRecordsService } from '../services/saved-records.service';
+import { SavedFormError, SavedRecordsService } from '../services/saved-records.service';
 import { SpeechInputService } from '../services/speech-input.service';
 import { writeFailureMessage } from '../services/sync-http';
 import { IconComponent } from './icon.component';
@@ -76,6 +76,8 @@ export class SavedNoteComponent implements OnDestroy {
 
   readonly note = input<SavedNote | null>(null);
   readonly group = input<string | null>(null);
+  /** The id a new note is created with, so its unsaved text has its own key. Not used once `note` is set. */
+  readonly draftId = input<string | null>(null);
   readonly created = output<SavedNote>();
   readonly removed = output<void>();
 
@@ -102,14 +104,14 @@ export class SavedNoteComponent implements OnDestroy {
   constructor() {
     effect(() => {
       const note = this.note();
+      const id = note?.id ?? this.draftId();
       untracked(() => {
-        const id = note?.id ?? null;
         const text = note?.text ?? '';
         const changed = id !== this.baseId;
         if (changed) {
           this.leave();
         }
-        const kept = changed ? this.saved.unsavedNotes().get(id ?? NEW_NOTE_KEY) : undefined;
+        const kept = changed ? (id === null ? undefined : this.saved.unsavedNotes().get(id)) : undefined;
         if (kept) {
           this.draft.set(kept.text);
           this.error.set(kept.message);
@@ -146,9 +148,9 @@ export class SavedNoteComponent implements OnDestroy {
         this.base.set(text);
         this.saved.clearUnsavedNote(current.id);
       } else {
-        const created = await this.saved.createNote(text, this.group());
+        const created = await this.saved.createNote(text, this.group(), this.draftId() ?? undefined);
         this.base.set(text);
-        this.saved.clearUnsavedNote(NEW_NOTE_KEY);
+        this.saved.clearUnsavedNote(created.id);
         this.created.emit(created);
       }
     } catch (err) {
@@ -197,9 +199,14 @@ export class SavedNoteComponent implements OnDestroy {
     if (!this.dirty() || this.busy() || !this.auth.session()) {
       return;
     }
-    const key = this.baseNote?.id ?? NEW_NOTE_KEY;
+    const key = this.baseId;
+    if (key === null || key === undefined) {
+      return;
+    }
     const text = this.draft();
-    const write: Promise<unknown> = this.baseNote ? this.saved.updateNoteText(this.baseNote, text) : this.saved.createNote(text, this.group());
+    const write: Promise<unknown> = this.baseNote
+      ? this.saved.updateNoteText(this.baseNote, text)
+      : this.saved.createNote(text, this.group(), key);
     write.then(
       () => this.saved.clearUnsavedNote(key),
       (err: unknown) => {

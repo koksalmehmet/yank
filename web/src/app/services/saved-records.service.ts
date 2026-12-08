@@ -49,9 +49,6 @@ import { SyncApiService } from './sync-api.service';
 /** Something the person must fix in a save form; its message is meant to be shown as it is. */
 export class SavedFormError extends Error {}
 
-/** Where the draft of a note that has no id yet is kept. */
-export const NEW_NOTE_KEY = 'new';
-
 /** Note text the person wrote but that could not be saved as they left it. */
 export interface UnsavedNote {
   readonly text: string;
@@ -94,7 +91,7 @@ export class SavedRecordsService implements CollectionSink {
   private readonly positions = new Map<string, number>();
   private readonly pageTexts = new Map<string, string>();
 
-  /** Note text that could not be saved as the person left it, by note id (`NEW_NOTE_KEY` for a note not yet saved). */
+  /** Note text that could not be saved as the person left it, by note id; a note not yet saved has the id it will be created with. */
   readonly unsavedNotes = signal<ReadonlyMap<string, UnsavedNote>>(new Map());
   /** The newest failure of such a save, for the page to show until it is dismissed. */
   readonly backgroundError = signal<{ readonly message: string; readonly noteKey: string } | null>(null);

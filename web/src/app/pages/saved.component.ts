@@ -37,13 +37,15 @@ import { LibraryStoreService } from '../services/library-store.service';
 import { MeetingRecorderService } from '../services/meeting-recorder.service';
 import { PageFetchService } from '../services/page-fetch.service';
 import { ProviderService } from '../services/provider.service';
-import { NEW_NOTE_KEY, SavedFormError, SavedRecordsService } from '../services/saved-records.service';
+import { hexEncode, randomBytes } from '../crypto/bytes';
+import { SavedFormError, SavedRecordsService } from '../services/saved-records.service';
 import { writeFailureMessage } from '../services/sync-http';
 
 const UNGROUPED_NAME = 'Saved';
 const BACK_TODAY_NAME = 'Back today';
 const LIVE_KEY = 'live';
 const NARROW_VIEWPORT_PX = 768;
+const NOTE_ID_BYTES = 16;
 
 type RowKind = SavedKind | SavedRecordEntry['kind'];
 
@@ -246,7 +248,7 @@ interface SavedSection {
           @if (showLive()) {
             <yank-meeting-live />
           } @else if (draftOpen()) {
-            <yank-saved-note [note]="null" [group]="null" (created)="onNoteCreated($event)" />
+            <yank-saved-note [note]="null" [group]="null" [draftId]="draftId()" (created)="onNoteCreated($event)" />
           } @else if (selectedNote(); as note) {
             <yank-saved-note [note]="note" (removed)="onRemoved()" />
           } @else if (selectedPage(); as page) {
@@ -368,6 +370,8 @@ export class SavedComponent implements OnInit {
   readonly liveKey = LIVE_KEY;
   readonly addMenuOpen = signal(false);
   readonly draftOpen = signal(false);
+  /** The id the open new note will be created with. */
+  readonly draftId = signal<string | null>(null);
   readonly statusLine = signal<string | null>(null);
   readonly actionError = signal<string | null>(null);
   readonly linkDialogOpen = signal(false);
@@ -699,7 +703,9 @@ export class SavedComponent implements OnInit {
     return ROW_ICONS[kind];
   }
 
-  openDraft(): void {
+  /** Opens a new note. Giving an id reopens the draft of a new note whose text could not be saved. */
+  openDraft(id: string = hexEncode(randomBytes(NOTE_ID_BYTES))): void {
+    this.draftId.set(id);
     this.draftOpen.set(true);
     this.selectedKey.set(null);
     this.addMenuOpen.set(false);
@@ -709,14 +715,12 @@ export class SavedComponent implements OnInit {
   /** Opens a note whose text could not be saved; the editor restores the text and shows the error. */
   openUnsavedNote(key: string): void {
     this.records.backgroundError.set(null);
-    if (key === NEW_NOTE_KEY) {
-      this.openDraft();
-      return;
-    }
     this.query.set('');
     const row = this.flatRows().find((item) => item.key === `saved:${key}`);
     if (row) {
       this.selectRow(row, true);
+    } else {
+      this.openDraft(key);
     }
   }
 
