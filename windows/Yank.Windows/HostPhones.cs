@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
+using Microsoft.Data.Sqlite;
+
 namespace Yank.Windows;
 
 /// <summary>
@@ -17,6 +19,7 @@ internal sealed partial class Host
     private int _serverMaxWaitSeconds;
     private bool? _phonesMayType;
     private Task? _phoneWatch;
+    private readonly SemaphoreSlim _phoneTyping = new(1, 1);
 
     /// <summary>Whether phones may type on this computer. Not synced.</summary>
     public bool PhonesMayType => _phonesMayType ??= Database.GetSetting(KeyPhonesType) == "1";
@@ -68,29 +71,65 @@ internal sealed partial class Host
         }, token);
     }
 
-    /// <summary>Types each text a phone sent to this computer, oldest first, then deletes the notice.</summary>
+    /// <summary>Types each text a phone sent to this computer, oldest first. A notice is deleted before its text is typed, so it is typed once at most.</summary>
     private void TypePhoneText()
     {
-        if (!PhonesMayType || _engine is not { } engine)
+        if (PhonesMayType && _engine is { } engine)
         {
-            return;
-        }
-
-        var own = SyncCrypto.Hex(engine.DeviceId);
-        foreach (var notice in engine.LiveNotices(NowMillis()).Where(item => item.Type == Notice.TypedText && item.To == own && item.Text is { Length: > 0 }).OrderBy(static item => item.CreatedAt))
-        {
-            try
-            {
-                Native.ReleaseModifiers();
-                Native.TypeText(notice.Text!);
-            }
-            catch (InvalidOperationException ex)
-            {
-                Log.Write("PhoneType", ex);
-                ShowHud("Yank couldn’t type what your phone sent.", undo: false);
-            }
-
-            engine.DeleteNotice(notice.Id);
+            _ = TypePhoneTextAsync(engine);
         }
     }
+
+    private async Task TypePhoneTextAsync(SyncEngine engine)
+    {
+        await _phoneTyping.WaitAsync();
+        try
+        {
+            var own = SyncCrypto.Hex(engine.DeviceId);
+            var now = NowMillis();
+            foreach (var notice in engine.LiveNotices(now).Where(item => item.Type == Notice.TypedText && item.To == own).OrderBy(static item => item.CreatedAt))
+            {
+                try
+                {
+                    engine.DeleteNotice(notice.Id);
+                }
+                catch (SqliteException ex)
+                {
+                    Log.Write("PhoneType", ex);
+                    ShowHud("Yank couldn’t clear what your phone sent, so it did not type it.", undo: false);
+                    continue;
+                }
+
+                if (!notice.IsFreshTypedText(now) || notice.Text is not { Length: > 0 } text)
+                {
+                    continue;
+                }
+
+                if (await Task.Run(() => UiAutomation.FocusIsPassword()))
+                {
+                    ShowHud("Yank did not type your phone’s text into a password box.", undo: false);
+                    continue;
+                }
+
+                try
+                {
+                    Native.ReleaseModifiers();
+                    Native.TypeText(WithoutControlCharacters(text));
+                }
+                catch (InvalidOperationException ex)
+                {
+                    Log.Write("PhoneType", ex);
+                    ShowHud("Yank couldn’t type what your phone sent.", undo: false);
+                }
+            }
+        }
+        finally
+        {
+            _phoneTyping.Release();
+        }
+    }
+
+    /// <summary>What a phone sent without the keys it could press: tabs and new lines stay, and every other control character goes.</summary>
+    private static string WithoutControlCharacters(string text) =>
+        string.Concat(text.Where(static character => !char.IsControl(character) || character is '\t' or '\n'));
 }
