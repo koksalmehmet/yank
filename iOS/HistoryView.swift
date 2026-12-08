@@ -286,10 +286,12 @@ struct HistoryView: View {
         case .recent:
             recentContent
         case .saved:
-            if let library = syncRuntime?.library, let saved = syncRuntime?.saved {
+            if let library = syncRuntime?.library, let saved = syncRuntime?.saved, let notices = syncRuntime?.notices {
                 SavedListView(
                     library: library,
                     saved: saved,
+                    notices: notices,
+                    settings: settings,
                     history: store,
                     query: appliedQuery,
                     filesStayLocal: settings.syncRoute != .yourServer,
