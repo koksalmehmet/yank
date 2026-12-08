@@ -100,11 +100,13 @@ final class FileClips {
         sweep = nil
     }
 
-    /// Deletes the file clips that are older than the "Keep clips for" window. Forever keeps them all.
+    /// Deletes the file clips that are older than the "Keep clips for" window. Forever keeps them all. A file dropped on
+    /// the file shelf is exempt on every device.
     private func removeExpired(keepingMinutes: Int, now: Date = Date()) {
         guard keepingMinutes > 0 else { return }
         let cutoff = now.addingTimeInterval(-TimeInterval(keepingMinutes) * Self.minutesToSeconds)
-        for record in library.store.records where record.kind == .file && !record.isKept && record.createdAt < cutoff {
+        for record in library.store.records where record.kind == .file && !record.isKept && record.origin != Self.dropOrigin
+            && record.createdAt < cutoff {
             do {
                 _ = try library.store.delete(id: record.id)
             } catch {

@@ -304,17 +304,22 @@ class SavedRepository(
 
     // Retention
 
-    /** How many file clips "Keep clips for" would delete with this window. Saved files stay. */
-    suspend fun countFileClipsOlderThan(cutoffMs: Long): Int = withContext(Dispatchers.IO) { dao.countFileClipsOlderThan(cutoffMs) }
+    /** How many file clips "Keep clips for" would delete with this window. Saved files and shelf drops stay. */
+    suspend fun countFileClipsOlderThan(cutoffMs: Long): Int = withContext(Dispatchers.IO) {
+        dao.getFileClipsOlderThan(cutoffMs).count { expires(it) }
+    }
 
-    /** Deletes the file clips older than [cutoffMs]. Saved files stay. */
+    /** Deletes the file clips older than [cutoffMs]. Saved files and shelf drops stay. */
     suspend fun pruneFileClips(cutoffMs: Long) {
         withContext(Dispatchers.IO) {
             database.withTransaction {
-                for (clip in dao.getFileClipsOlderThan(cutoffMs)) remove(clip)
+                for (clip in dao.getFileClipsOlderThan(cutoffMs)) if (expires(clip)) remove(clip)
             }
         }
     }
+
+    /** A file dropped on a computer's file shelf is exempt from "Keep clips for" on every device. */
+    private fun expires(clip: SavedItemEntity): Boolean = clip.record()?.origin != SHELF_ORIGIN
 
     /** Deletes every file clip, as when the person clears the history. Saved files stay. */
     suspend fun deleteAllFileClips() {
@@ -338,5 +343,6 @@ class SavedRepository(
         const val TOO_LARGE_MESSAGE = "This file is larger than 250 MB, the most Yank can keep."
         const val DEFAULT_FILE_NAME = "File"
         const val COPY_BUFFER_BYTES = 64 * 1024
+        const val SHELF_ORIGIN = "shelf"
     }
 }

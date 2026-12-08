@@ -233,7 +233,7 @@ not a clip type, because older Windows builds reject unknown clip types.
 | `type` | String, the MIME type, or `application/octet-stream` | None |
 | `size` | Integer, bytes | None |
 | `sha256` | String, 64 lowercase hex digits of the unsealed file | None |
-| `kept` | Field, Boolean. True is a Saved file that stays. False is a file clip that "Keep clips for" deletes | `kept.changedAt` |
+| `kept` | Field, Boolean. True is a Saved file that stays. False is a file clip that "Keep clips for" deletes, except one whose `origin` is `shelf`, which stays until the person deletes it | `kept.changedAt` |
 | `origin` | Optional string: `shelf`, `copy`, `share` or `save` | None |
 
 | File name in `files` | Present when | Unsealed bytes | Maximum |

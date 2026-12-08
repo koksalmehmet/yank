@@ -259,9 +259,6 @@ interface SavedItemDao {
     @Query("SELECT * FROM saved_items WHERE deleted = 0 AND kind = 'file' AND kept = 0 AND createdAtMs < :cutoffMs")
     suspend fun getFileClipsOlderThan(cutoffMs: Long): List<SavedItemEntity>
 
-    @Query("SELECT COUNT(*) FROM saved_items WHERE deleted = 0 AND kind = 'file' AND kept = 0 AND createdAtMs < :cutoffMs")
-    suspend fun countFileClipsOlderThan(cutoffMs: Long): Int
-
     /** Gives the items made without an account to [accountId], to be uploaded. */
     @Query("UPDATE saved_items SET syncAccountId = :accountId, syncPosition = 0, dirty = 1 WHERE syncAccountId = ''")
     suspend fun adoptLocal(accountId: String)
