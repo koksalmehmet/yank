@@ -38,6 +38,15 @@ pub(super) struct ActiveMeeting {
     session: Session,
     id: String,
     started_ms: i64,
+    /// The title of the calendar event the meeting started in, once it has been looked up.
+    title: Option<String>,
+}
+
+/// What the live view shows of the meeting being recorded.
+pub struct LiveMeeting {
+    pub name: String,
+    pub started_ms: i64,
+    pub lines: Vec<Line>,
 }
 
 impl AppContext {
@@ -116,12 +125,16 @@ impl AppContext {
         self.speech.borrow().meeting.is_some()
     }
 
-    /// What has been said in the meeting being recorded, or `None` when none is.
-    pub fn live_meeting_lines(&self) -> Option<Vec<Line>> {
+    /// The meeting being recorded and what has been said in it, or `None` when none is.
+    pub fn live_meeting(&self) -> Option<LiveMeeting> {
         let state = self.speech.borrow();
         let active = state.meeting.as_ref()?;
         let lines = active.session.live.lock().map(|lines| lines.clone()).unwrap_or_default();
-        Some(lines)
+        let name = active
+            .title
+            .clone()
+            .unwrap_or_else(|| meeting_name(active.started_ms));
+        Some(LiveMeeting { name, started_ms: active.started_ms, lines })
     }
 
     /// The Record a meeting command: starts a meeting, or ends the one that is being recorded.
@@ -157,11 +170,15 @@ impl AppContext {
                 return;
             }
         };
+        let started_ms = now_millis();
         self.speech.borrow_mut().meeting = Some(ActiveMeeting {
             session,
-            id,
-            started_ms: now_millis(),
+            id: id.clone(),
+            started_ms,
+            title: None,
         });
+        let ctx = self.clone();
+        self.run_background(calendar::event_title_at(started_ms), move |title| ctx.note_meeting_title(&id, title));
         self.app.withdraw_notification(CALL_NOTIFICATION);
         let note = gio::Notification::new("Yank is recording");
         note.set_body(Some("Your microphone and the sound of this computer are being recorded."));
@@ -173,17 +190,30 @@ impl AppContext {
         }
     }
 
+    /// Remembers the calendar event's title for the meeting being recorded, so that the live view and the saved
+    /// meeting carry the same name.
+    fn note_meeting_title(&self, id: &str, title: Option<String>) {
+        if let Some(active) = self.speech.borrow_mut().meeting.as_mut()
+            && active.id == id
+        {
+            active.title = title.map(|title| title.chars().take(MAX_NAME_CHARS).collect());
+        }
+    }
+
     fn stop_meeting(&self) {
         let Some(active) = self.speech.borrow_mut().meeting.take() else {
             return;
         };
         self.app.withdraw_notification(RECORDING_NOTIFICATION);
         self.tell("Writing down the meeting");
-        let ActiveMeeting { session, id, started_ms } = active;
+        let ActiveMeeting { session, id, started_ms, title: known_title } = active;
         let ctx = self.clone();
         self.run_background(
             async move {
-                let title = calendar::event_title_at(started_ms).await;
+                let title = match known_title {
+                    Some(title) => Some(title),
+                    None => calendar::event_title_at(started_ms).await,
+                };
                 let work = tokio::task::spawn_blocking(move || {
                     let Finished { lines, dir } = session.stop();
                     meeting::tell_speakers_apart(&dir, lines)
@@ -271,6 +301,18 @@ impl AppContext {
                 Vec::new()
             }
         }
+    }
+
+    /// Who said what in a meeting, in order, each line with its speaker's name.
+    pub fn named_meeting_lines(&self, id: &str) -> Vec<(String, Line)> {
+        let Some(stored) = self.saved_record(id) else {
+            return Vec::new();
+        };
+        let speakers = stored.record.speakers();
+        self.meeting_lines(id)
+            .into_iter()
+            .map(|line| (name_of(&speakers, &line.speaker), line))
+            .collect()
     }
 
     /// What was said in a meeting, one turn to a line, with the speakers' names.

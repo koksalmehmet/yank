@@ -7,8 +7,8 @@ use super::*;
 use crate::clipboard::PASTE_DELAY_MS;
 use crate::storage::ClipKind;
 
-/// How long the clipboard stays when the person chose no time to empty it after a copy.
-const DEFAULT_EMPTY_SECONDS: u32 = 60;
+/// How long the clipboard stays after "Empty the clipboard in 1 minute".
+const EMPTY_LATER_SECONDS: u64 = 60;
 const NO_CLIP_YET: &str = "There is no clip to paste yet";
 const NEWEST_IS_PICTURE: &str = "The newest clip is a picture, not text";
 const NEWEST_NOT_READ: &str = "Could not read the newest clip";
@@ -51,15 +51,9 @@ impl AppContext {
         }
     }
 
-    /// Empties the clipboard after the time the person chose for it, or a minute when they chose none.
+    /// Empties the clipboard in a minute.
     pub(super) fn empty_clipboard_later(&self) {
-        let seconds = self
-            .storage
-            .borrow()
-            .synced_fields()
-            .auto_clear_seconds()
-            .unwrap_or(DEFAULT_EMPTY_SECONDS);
-        self.clipboard.empty_after(Duration::from_secs(u64::from(seconds)));
-        self.tell(&format!("The clipboard will be emptied in {seconds} seconds"));
+        self.clipboard.empty_after(Duration::from_secs(EMPTY_LATER_SECONDS));
+        self.tell("The clipboard will be emptied in 1 minute");
     }
 }

@@ -24,6 +24,7 @@ const STALE_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 const MAX_CLIPBOARD_PROMPT_BYTES: usize = 100 * 1024;
 const PROMPT_INTRO: &str = "I copied this on my computer. Read it, then ask me what I want done with it.";
 const NOTHING_TO_HAND_OFF: &str = "Nothing on the clipboard to hand off";
+const CLIPBOARD_IS_PRIVATE: &str = "The clipboard holds something private, so Yank did not hand it off";
 const NO_AGENTS: &str = "No Claude Code or Codex found on this computer";
 const NO_TERMINAL: &str = "No terminal found to start the agent in";
 const FOLDER_TITLE: &str = "Choose a folder for the session";
@@ -82,7 +83,7 @@ impl AppContext {
     }
 
     async fn run_hand_off(&self) -> Result<(), String> {
-        let copied = self.read_copied().await;
+        let copied = self.read_copied().await?;
         if copied.text.is_none() && copied.picture_png.is_none() {
             return Err(NOTHING_TO_HAND_OFF.to_string());
         }
@@ -106,11 +107,14 @@ impl AppContext {
         started.inspect_err(|message| eprintln!("yank: could not hand off to {}: {message}", agent.title()))
     }
 
-    async fn read_copied(&self) -> Copied {
+    async fn read_copied(&self) -> Result<Copied, String> {
         let Some(display) = gdk::Display::default() else {
-            return Copied { text: None, picture_png: None };
+            return Ok(Copied { text: None, picture_png: None });
         };
         let clipboard = display.clipboard();
+        if crate::clipboard::holds_private_content(&clipboard).await {
+            return Err(CLIPBOARD_IS_PRIVATE.to_string());
+        }
         let text = match clipboard.read_text_future().await {
             Ok(text) => text.map(|text| text.to_string()).filter(|text| !text.is_empty()),
             Err(_) => None,
@@ -119,7 +123,7 @@ impl AppContext {
             Ok(Some(texture)) => Some(texture.save_to_png_bytes().to_vec()),
             Ok(None) | Err(_) => None,
         };
-        Copied { text, picture_png }
+        Ok(Copied { text, picture_png })
     }
 
     /// Where the agents' commands are: as remembered, or, when nothing is remembered or `refresh` is set, as the

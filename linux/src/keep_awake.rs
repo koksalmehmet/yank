@@ -79,6 +79,15 @@ pub enum Event {
     LidFailed,
     /// The program the computer was held awake for has ended.
     ProgramEnded { name: String },
+    /// The time the computer was held awake for has passed.
+    TimeUp,
+}
+
+/// What a hold on the computer waits for before it lets go.
+pub enum Until {
+    TurnedOff,
+    ProgramEnds(Program),
+    After(Duration),
 }
 
 pub struct Options {
@@ -145,8 +154,8 @@ pub async fn watch(options: Options, events: UnboundedSender<Event>) {
     }
 }
 
-/// Keeps the computer awake until the task is stopped, or, with a program, until that program ends.
-pub async fn hold(until: Option<Program>, events: UnboundedSender<Event>) {
+/// Keeps the computer awake until the task is stopped, the program ends or the time passes.
+pub async fn hold(until: Until, events: UnboundedSender<Event>) {
     let connection = match Connection::system().await {
         Ok(connection) => connection,
         Err(err) => {
@@ -163,14 +172,19 @@ pub async fn hold(until: Option<Program>, events: UnboundedSender<Event>) {
             return;
         }
     };
-    let Some(program) = until else {
-        std::future::pending::<()>().await;
-        return;
-    };
-    while is_running(&program) {
-        tokio::time::sleep(POLL_INTERVAL).await;
+    match until {
+        Until::TurnedOff => std::future::pending::<()>().await,
+        Until::ProgramEnds(program) => {
+            while is_running(&program) {
+                tokio::time::sleep(POLL_INTERVAL).await;
+            }
+            let _ = events.send(Event::ProgramEnded { name: program.name });
+        }
+        Until::After(span) => {
+            tokio::time::sleep(span).await;
+            let _ = events.send(Event::TimeUp);
+        }
     }
-    let _ = events.send(Event::ProgramEnded { name: program.name });
 }
 
 /// Whether the program is still the one that was picked, and not a later program with the same pid.
@@ -178,6 +192,15 @@ fn is_running(program: &Program) -> bool {
     stat_after_name(&Path::new("/proc").join(program.pid.to_string()))
         .and_then(|stat| start_ticks(&stat))
         .is_some_and(|started| started == program.started_at_ticks)
+}
+
+/// How many coding agents are running now.
+pub fn agent_sessions() -> usize {
+    let agents = watched_programs(&[]);
+    running_processes()
+        .iter()
+        .filter(|entry| agents.iter().any(|agent| is_program(entry, &agent.program)))
+        .count()
 }
 
 /// The programs running as this person that can be waited for, by name.

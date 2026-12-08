@@ -28,7 +28,7 @@ pub enum CommandId {
     ReadAloud,
     /// Records a meeting, or ends the one being recorded.
     RecordMeeting,
-    /// Opens today's digest card.
+    /// Shows the "This morning" rows at the top of the panel.
     Digest,
     CleanLink,
     PasteSeveral,
@@ -36,6 +36,8 @@ pub enum CommandId {
     GrabText,
     PickColour,
     KeepAwakeForAgents,
+    /// Keeps the computer awake for an hour.
+    AwakeOneHour,
     /// Keeps the computer awake until a program the person picks ends.
     KeepAwakeUntilCommandEnds,
     /// Keeps the computer awake until the person turns it off.
@@ -76,6 +78,7 @@ impl CommandId {
             Self::PickColour => "pickColour",
             Self::KeepAwakeForAgents => "keepAwakeForAgents",
             Self::KeepAwakeUntilCommandEnds => "keepAwakeUntilCommandEnds",
+            Self::AwakeOneHour => "awakeOneHour",
             Self::AwakeIndefinitely => "awakeIndefinitely",
             Self::Ask => "ask",
             Self::HandOffToAgent => "handOffToAgent",
@@ -83,6 +86,18 @@ impl CommandId {
             Self::RestoreWindow => "restoreWindow",
             Self::ClearClipboardHistory => "clearHistory",
             Self::Quit => "quit",
+        }
+    }
+
+    /// The words the panel's Keep awake group uses for this command, which are shorter than its name elsewhere
+    /// because the group's heading says what they are about.
+    pub fn keep_awake_row_title(self) -> Option<&'static str> {
+        match self {
+            Self::KeepAwakeForAgents => Some("While Claude Code runs"),
+            Self::KeepAwakeUntilCommandEnds => Some("Until a command ends…"),
+            Self::AwakeOneHour => Some("For 1 hour"),
+            Self::AwakeIndefinitely => Some("Until turned off"),
+            _ => None,
         }
     }
 
@@ -216,7 +231,7 @@ pub const COMMAND_CATALOGUE: &[CommandSpec] = &[
     },
     CommandSpec {
         id: CommandId::EmptyClipboardLater,
-        title: "Empty the clipboard later",
+        title: "Empty the clipboard in 1 minute",
         icon_name: "alarm-symbolic",
         keywords: &["clear", "clipboard", "empty", "wipe", "erase", "timer", "password"],
     },
@@ -234,9 +249,9 @@ pub const COMMAND_CATALOGUE: &[CommandSpec] = &[
     },
     CommandSpec {
         id: CommandId::Digest,
-        title: "Today's digest",
+        title: "Show daily digest",
         icon_name: "x-office-calendar-symbolic",
-        keywords: &["digest", "today", "morning", "summary", "to-do", "agent"],
+        keywords: &["digest", "daily", "today", "morning", "this morning", "summary", "to-do", "agent"],
     },
     CommandSpec {
         id: CommandId::PasteSeveral,
@@ -246,7 +261,7 @@ pub const COMMAND_CATALOGUE: &[CommandSpec] = &[
     },
     CommandSpec {
         id: CommandId::CleanLink,
-        title: "Clean link",
+        title: "Clean link on clipboard",
         icon_name: "insert-link-symbolic",
         keywords: &["link", "clean", "tracking", "utm", "url"],
     },
@@ -254,13 +269,19 @@ pub const COMMAND_CATALOGUE: &[CommandSpec] = &[
         id: CommandId::KeepAwakeForAgents,
         title: "Keep awake for agents",
         icon_name: "system-suspend-symbolic",
-        keywords: &["awake", "agent", "claude", "codex", "sleep", "caffeinate", "lid"],
+        keywords: &["keep awake", "awake", "agent", "claude", "codex", "sleep", "caffeinate", "lid"],
     },
     CommandSpec {
         id: CommandId::KeepAwakeUntilCommandEnds,
         title: "Keep awake until a command ends…",
         icon_name: "utilities-terminal-symbolic",
-        keywords: &["awake", "command", "process", "build", "sleep", "caffeinate", "until", "ends"],
+        keywords: &["keep awake", "awake", "command", "process", "build", "sleep", "caffeinate", "until", "ends"],
+    },
+    CommandSpec {
+        id: CommandId::AwakeOneHour,
+        title: "Keep awake for 1 hour",
+        icon_name: "system-suspend-symbolic",
+        keywords: &["keep awake", "awake", "hour", "sleep", "caffeinate"],
     },
     CommandSpec {
         id: CommandId::AwakeIndefinitely,
