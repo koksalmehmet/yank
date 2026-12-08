@@ -425,11 +425,8 @@ internal sealed partial class YankWindow
         page.Margin = new Thickness(PagePadding, Space.Xl, 0, PagePadding);
         _scroll.Content = page;
         _filledPlace = _place;
-        if (keptOffset > 0)
-        {
-            _scroll.UpdateLayout();
-            _scroll.ChangeView(null, keptOffset, null, true);
-        }
+        _scroll.UpdateLayout();
+        _scroll.ChangeView(null, keptOffset, null, true);
     }
 
     private void UpdateCountdownTimer()
