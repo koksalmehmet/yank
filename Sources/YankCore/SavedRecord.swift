@@ -407,8 +407,9 @@ private func canonicalText(_ value: ItemJSON) -> String {
 public protocol SavedSyncStore: AnyObject {
     var savedForSync: [SavedRecord] { get }
     func replaceSavedForSync(_ records: [SavedRecord]) throws
-    /// Whether the store holds the unsealed file with exactly this length and hash.
-    func hasSavedFile(id: UUID, name: SavedRecord.FileName, length: UInt64, sha256: Data) -> Bool
+    /// Whether the store holds the unsealed file with exactly this length and hash. A large file is read off the
+    /// main actor.
+    func hasSavedFile(id: UUID, name: SavedRecord.FileName, length: UInt64, sha256: Data) async -> Bool
     /// Takes ownership of a downloaded, verified file.
     func receiveSavedFile(at file: URL, id: UUID, name: SavedRecord.FileName) throws
     /// The unsealed file to upload. Throws when the store does not have it.

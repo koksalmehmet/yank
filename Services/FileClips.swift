@@ -11,6 +11,7 @@ import UniformTypeIdentifiers
 final class FileClips {
     private static let dropOrigin = "shelf"
     private static let minutesToSeconds: TimeInterval = 60
+    private static let sweepInterval: Duration = .seconds(60)
 
     private struct LegacyShelfItem: Decodable {
         let id: UUID
@@ -21,6 +22,7 @@ final class FileClips {
     private let library: SavedLibrary
     private let clips: ClipboardStore
     private let shelfDirectory: URL
+    private var sweep: Task<Void, Never>?
 
     init(library: SavedLibrary, clips: ClipboardStore, applicationSupport: URL) {
         self.library = library
@@ -79,8 +81,27 @@ final class FileClips {
         }
     }
 
+    /// Deletes the expired file clips now and then once a minute, reading "Keep clips for" each time, so a change
+    /// to it applies at once and a long-running Yank keeps expiring. Nothing expires while history waits for the
+    /// synced settings, as for the other clips.
+    func startExpiring(keepingMinutes: @escaping @MainActor () -> Int) {
+        sweep?.cancel()
+        sweep = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                if !clips.isRetentionHeldForSettings { removeExpired(keepingMinutes: keepingMinutes()) }
+                do { try await Task.sleep(for: Self.sweepInterval) } catch { return }
+            }
+        }
+    }
+
+    func stopExpiring() {
+        sweep?.cancel()
+        sweep = nil
+    }
+
     /// Deletes the file clips that are older than the "Keep clips for" window. Forever keeps them all.
-    func removeExpired(keepingMinutes: Int, now: Date = Date()) {
+    private func removeExpired(keepingMinutes: Int, now: Date = Date()) {
         guard keepingMinutes > 0 else { return }
         let cutoff = now.addingTimeInterval(-TimeInterval(keepingMinutes) * Self.minutesToSeconds)
         for record in library.store.records where record.kind == .file && !record.isKept && record.createdAt < cutoff {

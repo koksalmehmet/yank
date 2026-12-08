@@ -6,7 +6,8 @@ import OSLog
 
 /// A crisp tap under the finger for each key, played straight through Core Haptics the way Hex's key ticks are
 /// (Hex, MIT, see NOTICE). One transient pattern is built once and replayed. The system allows keyboard haptics
-/// only with Full Access, so `isEnabled` is set only when the keyboard has it.
+/// only with Full Access, so `isEnabled` is set only when the keyboard has it. Core Haptics calls its handlers on
+/// its own queue, so each handler is `@Sendable` and hops to the main actor before it touches the engine state.
 @MainActor
 final class KeyboardKeyHaptics {
     static let shared = KeyboardKeyHaptics()
@@ -29,7 +30,7 @@ final class KeyboardKeyHaptics {
     func prepare() {
         guard isEnabled, supportsHaptics, buildIfNeeded(), needsStart, let engine else { return }
         needsStart = false
-        engine.start { [weak self] error in
+        engine.start { @Sendable [weak self] error in
             guard error != nil else { return }
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.needsStart = true } }
         }
@@ -77,10 +78,10 @@ final class KeyboardKeyHaptics {
             let created = try CHHapticEngine()
             created.playsHapticsOnly = true
             created.isAutoShutdownEnabled = true
-            created.stoppedHandler = { [weak self] _ in
+            created.stoppedHandler = { @Sendable [weak self] _ in
                 DispatchQueue.main.async { MainActor.assumeIsolated { self?.needsStart = true } }
             }
-            created.resetHandler = { [weak self] in
+            created.resetHandler = { @Sendable [weak self] in
                 DispatchQueue.main.async { MainActor.assumeIsolated { self?.tearDown() } }
             }
             let event = CHHapticEvent(

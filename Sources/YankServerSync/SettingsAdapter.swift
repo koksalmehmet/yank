@@ -56,7 +56,7 @@ public final class SettingsAdapter: SyncCollectionAdapter {
             base = known.addingUnknown(extras)
             newest = local.updatedAt.date
         }
-        let merged = SyncedSettingFields.reconcile(try parseFields(in: remote ?? [:]), store.syncedFields)
+        let merged = SyncedSettingFields.reconcile(parseFields(in: remote ?? [:]), store.syncedFields)
         var item: ItemObject
         if let base {
             item = base
@@ -100,7 +100,7 @@ public final class SettingsAdapter: SyncCollectionAdapter {
                 adopted = settings
             }
             let object = try decodeItem(ItemObject.self, item.json)
-            let remoteFields = try parseFields(in: object)
+            let remoteFields = parseFields(in: object)
             let localFields = adoptedFields ?? store.syncedFields
             let settled = SyncedSettingFields.reconcile(localFields, remoteFields)
             if settled != localFields { adoptedFields = settled }
@@ -210,11 +210,14 @@ public final class SettingsAdapter: SyncCollectionAdapter {
 
     private static let fieldPrefix = "field."
 
-    private func parseFields(in object: ItemObject) throws(SyncError) -> SyncedSettingFields {
+    /// A field whose change time is not a time cannot be ordered, so it is skipped and the other fields still
+    /// sync, as the rule for a value of the wrong type says.
+    private func parseFields(in object: ItemObject) -> SyncedSettingFields {
         var result: [String: LauncherField<ItemJSON>] = [:]
         for key in SyncedSettingFields.Key.allCases.map(\.rawValue) {
             guard case .object(let body)? = object[key], let clock = body["changedAt"] else { continue }
-            let time = try decodeItem(ItemTime.self, encodeItem(clock))
+            let time: ItemTime
+            do { time = try decodeItem(ItemTime.self, encodeItem(clock)) } catch { continue }
             result[key] = .init(value: body["value"] ?? .null, changedAt: time.date)
         }
         return SyncedSettingFields(result)

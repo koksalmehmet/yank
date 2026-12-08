@@ -25,7 +25,7 @@ final class LidClosedAwake {
     var needsCleanup: Bool { FileManager.default.fileExists(atPath: marker.path) }
 
     /// Writes the marker, then asks for the password and sets the setting. `false` when the person declined
-    /// or the Mac refused; nothing is left changed then.
+    /// or the Mac refused, or the run ended while the prompt was open; nothing is left changed then.
     func begin() async -> Bool {
         guard !isOn, onPower() else { return false }
         do {
@@ -48,6 +48,8 @@ final class LidClosedAwake {
             removeMarker()
             return false
         }
+        // `end()` ran while the password prompt was open. The run is over, and the helper puts the setting back.
+        guard FileManager.default.fileExists(atPath: marker.path) else { return false }
         isOn = true
         thermalTask = Task { [weak self] in
             while !Task.isCancelled {

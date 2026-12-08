@@ -9,6 +9,8 @@ struct IOSDigestSettings: View {
     var runtime: IOSAppRuntime?
     @State private var problem: String?
 
+    private static let notificationsOff = "Notifications are off for Yank, so the card shows only in Saved. Allow them in Settings."
+
     private var digest: DigestSetting { settings.syncedFields.digest }
 
     var body: some View {
@@ -35,8 +37,9 @@ struct IOSDigestSettings: View {
 
     private func setEnabled(_ enabled: Bool) {
         Task {
-            if enabled { _ = await IOSDigestScheduler.requestPermission() }
+            let allowed = enabled ? await IOSDigestScheduler.requestPermission() : true
             save(DigestSetting(enabled: enabled, minutes: digest.minutes))
+            if !allowed, problem == nil { problem = Self.notificationsOff }
         }
     }
 

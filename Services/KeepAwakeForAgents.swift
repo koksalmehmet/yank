@@ -52,7 +52,8 @@ final class KeepAwakeForAgents {
         if settings.awakeLidClosed {
             Task { [weak self] in
                 guard let self, await lid.begin() else {
-                    self?.say("Could not keep working with the lid closed")
+                    // Nothing to report when the run ended while the password prompt was open.
+                    if self?.isOn == true { self?.say("Could not keep working with the lid closed") }
                     return
                 }
             }

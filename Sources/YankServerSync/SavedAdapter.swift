@@ -98,12 +98,12 @@ public final class SavedCollectionAdapter: SyncCollectionAdapter {
         try metadata.save(entries)
     }
 
-    public func hasFile(recordID: Data, name: String, content: SyncFileContent) throws(SyncError) -> Bool {
+    public func hasFile(recordID: Data, name: String, content: SyncFileContent) async throws(SyncError) -> Bool {
         // A file name this build does not know belongs to a kind it cannot show, so there is nothing to fetch.
         guard let file = SavedRecord.FileName(rawValue: name) else { return true }
         guard content.length <= Self.maxBytes(file) else { throw .invalidFileDescriptor }
-        return store.hasSavedFile(id: try UUID(syncBytes: recordID), name: file, length: content.length,
-                                  sha256: content.sha256)
+        return await store.hasSavedFile(id: try UUID(syncBytes: recordID), name: file, length: content.length,
+                                        sha256: content.sha256)
     }
 
     public func receiveFile(at file: URL, recordID: Data, name: String, content: SyncFileContent)

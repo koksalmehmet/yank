@@ -127,6 +127,14 @@ final class MeetingPanelPresenter {
         show()
     }
 
+    var isRecording: Bool { recorder.isRecording }
+
+    /// Ends the call that is being recorded because the app is quitting, and keeps it in Saved.
+    func finishForQuit() async {
+        await recorder.finishForQuit()
+        close()
+    }
+
     private func stop() async {
         let meeting = await recorder.stop()
         close()

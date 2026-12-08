@@ -283,7 +283,7 @@ struct IOSSyncSettingsPage: View {
         }
         .task(id: server.accountStatus) { await server.refreshInboxTokens() }
 
-        let otherTokens = server.inboxTokens.filter { !EmailSwitch.owns($0) }
+        let otherTokens = server.inboxTokens.filter { !EmailSwitch.owns($0) && !BrowserSaveSwitch.owns($0) }
         if !otherTokens.isEmpty {
             Section("Other tokens") {
                 ForEach(otherTokens) { token in
