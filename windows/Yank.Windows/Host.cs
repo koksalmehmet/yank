@@ -628,6 +628,10 @@ internal sealed partial class Host
                 case EntryKind.Ask:
                     AskAgent(entry.Payload);
                     return;
+                case EntryKind.Digest:
+                    DismissDigest();
+                    ShowDigestCard(BuildDigest());
+                    return;
                 case EntryKind.AskLibrary:
                     _ = AskLibraryAsync(entry.Payload);
                     return;
@@ -725,6 +729,11 @@ internal sealed partial class Host
         if (entry.Kind == EntryKind.Saved)
         {
             AddSavedActions(actions, entry, save);
+        }
+
+        if (entry.Kind == EntryKind.Digest)
+        {
+            actions.Add(new RowAction { Title = "Dismiss", Run = DismissDigest });
         }
 
         return actions;
@@ -3278,6 +3287,7 @@ internal sealed partial class Host
             DeviceNames = DeviceNamesById(),
             LocalDevice = SyncCrypto.Hex(Database.DeviceId()),
             AskAgent = AskAgentTitle,
+            Digest = Lock.IsLocked ? null : DigestForPanel(),
         };
     }
 

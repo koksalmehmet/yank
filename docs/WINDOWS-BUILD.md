@@ -51,7 +51,7 @@ Run `Yank.exe` from that folder. Keep the folder intact: the executable loads th
 
 ## Speech engine
 
-Dictation and meetings use transcribe.cpp, pinned at the commit in `docs/transcribe-cpp/README.md`. Build it for Windows x64 as a shared library, then copy `transcribe.dll` and every backend module it needs (the `ggml-*.dll` files) into `windows\Yank.Windows\Native`. The build copies them next to `Yank.exe`. Without them Yank runs, and Settings, Voice says the speech engine was not found. Models are downloaded from the list in `windows\Yank.Core\speech-models.json`, which is a copy of `docs/speech-models.json`: change both together.
+Dictation and meetings use transcribe.cpp, pinned at the commit in `docs/transcribe-cpp/README.md`. Build it for Windows x64 as a shared library, then copy `transcribe.dll` and every backend module it needs (the `ggml-*.dll` files) into `windows\Yank.Windows\Native`. The build copies them next to `Yank.exe`. Without them Yank runs, and Settings, Voice says the speech engine was not found. Models are downloaded from the list in `docs/speech-models.json`, which the build embeds.
 
 ## First checks on Windows
 

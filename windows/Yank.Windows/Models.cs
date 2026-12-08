@@ -16,6 +16,7 @@ internal enum EntryKind
     Calculation,
     Ask,
     AskLibrary,
+    Digest,
     Saved,
 }
 

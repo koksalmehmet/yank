@@ -11,6 +11,7 @@ namespace Yank.Windows;
 internal sealed partial class Host
 {
     private const string KeyAwakeLid = "awake.lid";
+    private const int HeatCheckSeconds = 30;
     private const string KeyAwakeTellPhone = "awake.tellPhone";
     private const string AwakeFinished = "finished";
     private const string AwakeStalled = "stalled";
@@ -22,6 +23,7 @@ internal sealed partial class Host
     private DispatcherTimer? _watchTimer;
     private AwakeWatch? _watch;
     private bool _sampling;
+    private DispatcherTimer? _heatTimer;
 
     private string _awakeBase = "";
 
@@ -248,6 +250,7 @@ internal sealed partial class Host
         _watchTimer?.Stop();
         _watch = null;
         Native.SetThreadExecutionState(Native.EsContinuous);
+        StopHeatWatch();
         try
         {
             LidPolicy.Restore();
@@ -268,6 +271,46 @@ internal sealed partial class Host
         }
     }
 
+    /// <summary>While the lid may stay closed, checks every so often that the computer is not hot or on battery saver, and lets the lid close it down when it is.</summary>
+    private void StartHeatWatch()
+    {
+        if (_heatTimer is not null)
+        {
+            return;
+        }
+
+        _heatTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(HeatCheckSeconds) };
+        _heatTimer.Tick += (_, _) => ReleaseLidUnderPressure();
+        _heatTimer.Start();
+    }
+
+    private void StopHeatWatch()
+    {
+        _heatTimer?.Stop();
+        _heatTimer = null;
+    }
+
+    private void ReleaseLidUnderPressure()
+    {
+        if (!LidPolicy.IsEngaged || HeatGuard.Pressure() is not { } reason)
+        {
+            return;
+        }
+
+        StopHeatWatch();
+        try
+        {
+            LidPolicy.Restore();
+        }
+        catch (InvalidOperationException ex)
+        {
+            Log.Write("Lid", ex);
+        }
+
+        _notifier.Show("Closing the lid will sleep this PC again: " + reason + ".", []);
+        Changed?.Invoke();
+    }
+
     private void ApplyLidPolicy()
     {
         try
@@ -275,9 +318,11 @@ internal sealed partial class Host
             if (LidClosedWorks)
             {
                 LidPolicy.Engage();
+                StartHeatWatch();
             }
             else
             {
+                StopHeatWatch();
                 LidPolicy.Restore();
             }
         }

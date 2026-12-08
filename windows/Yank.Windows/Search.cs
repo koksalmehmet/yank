@@ -20,6 +20,9 @@ internal sealed class Library
 
     /// <summary>The agent the person chose to ask, or empty when none is chosen.</summary>
     public string AskAgent { get; init; } = "";
+
+    /// <summary>The morning digest while it has not been dismissed, or null.</summary>
+    public DigestCard? Digest { get; init; }
 }
 
 internal static class SavedText
@@ -55,6 +58,7 @@ internal static class PanelSearch
 
     public const string SectionRecent = "Recent";
     public const string SectionSaved = "Saved";
+    public const string SectionMorning = "This morning";
     public const string SectionAppsAndFiles = "Apps and files";
     public const string SectionCommands = "Commands";
 
@@ -122,6 +126,11 @@ internal static class PanelSearch
     private static IReadOnlyList<Entry> Empty(Library library)
     {
         var result = new List<Entry>();
+        if (library.Digest is { } digest)
+        {
+            Stamp(result, DigestEntries(digest), SectionMorning);
+        }
+
         var recent = library.Clips
             .Where(clip => !clip.Pinned)
             .Select(clip => (When: clip.Changed, Entry: FromClip(library, clip)))
@@ -229,6 +238,29 @@ internal static class PanelSearch
         Detail = "Sent to " + agent + " on this PC",
         Icon = RowIcon.Command,
         Payload = query,
+    };
+
+    /// <summary>The digest as rows: each agent run that ended overnight, and the open to-dos of each meeting.</summary>
+    private static List<Entry> DigestEntries(DigestCard digest)
+    {
+        var rows = digest.Overnight.Select((line, index) => DigestRow("overnight:" + index.ToString(CultureInfo.InvariantCulture), line, "Finished overnight")).ToList();
+        foreach (var meeting in digest.Todos.GroupBy(static todo => todo.MeetingName))
+        {
+            var count = meeting.Count();
+            rows.Add(DigestRow("todos:" + meeting.Key, count.ToString(CultureInfo.InvariantCulture) + (count == 1 ? " open to-do" : " open to-dos"), meeting.Key));
+        }
+
+        return rows;
+    }
+
+    private static Entry DigestRow(string id, string title, string detail) => new()
+    {
+        Id = "digest:" + id,
+        Kind = EntryKind.Digest,
+        Group = ResultGroup.Commands,
+        Title = title,
+        Detail = detail,
+        Icon = RowIcon.Text,
     };
 
     private static Entry AskLibrary(string agent, string query) => new()
