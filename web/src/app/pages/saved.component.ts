@@ -37,7 +37,7 @@ import { LibraryStoreService } from '../services/library-store.service';
 import { MeetingRecorderService } from '../services/meeting-recorder.service';
 import { PageFetchService } from '../services/page-fetch.service';
 import { ProviderService } from '../services/provider.service';
-import { SavedFormError, SavedRecordsService } from '../services/saved-records.service';
+import { NEW_NOTE_KEY, SavedFormError, SavedRecordsService } from '../services/saved-records.service';
 import { writeFailureMessage } from '../services/sync-http';
 
 const UNGROUPED_NAME = 'Saved';
@@ -152,9 +152,10 @@ interface SavedSection {
               <button type="button" class="link-btn" aria-label="Dismiss error" (click)="actionError.set(null)">Dismiss</button>
             </div>
           }
-          @if (records.backgroundError(); as message) {
+          @if (records.backgroundError(); as failure) {
             <div class="sync-banner" role="alert">
-              <span class="error-text">{{ message }}</span>
+              <span class="error-text">{{ failure.message }}</span>
+              <button type="button" class="link-btn" (click)="openUnsavedNote(failure.noteKey)">Open note</button>
               <button type="button" class="link-btn" aria-label="Dismiss error" (click)="records.backgroundError.set(null)">Dismiss</button>
             </div>
           }
@@ -703,6 +704,20 @@ export class SavedComponent implements OnInit {
     this.selectedKey.set(null);
     this.addMenuOpen.set(false);
     this.openPreviewOnNarrow();
+  }
+
+  /** Opens a note whose text could not be saved; the editor restores the text and shows the error. */
+  openUnsavedNote(key: string): void {
+    this.records.backgroundError.set(null);
+    if (key === NEW_NOTE_KEY) {
+      this.openDraft();
+      return;
+    }
+    this.query.set('');
+    const row = this.flatRows().find((item) => item.key === `saved:${key}`);
+    if (row) {
+      this.selectRow(row, true);
+    }
   }
 
   selectLive(): void {

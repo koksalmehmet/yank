@@ -5,7 +5,7 @@ import { Component, ElementRef, OnDestroy, ViewEncapsulation, computed, effect, 
 import { SavedNote } from '../models/saved.models';
 import { AuthService } from '../services/auth.service';
 import { ClipboardService } from '../services/clipboard.service';
-import { SavedFormError, SavedRecordsService } from '../services/saved-records.service';
+import { NEW_NOTE_KEY, SavedFormError, SavedRecordsService } from '../services/saved-records.service';
 import { SpeechInputService } from '../services/speech-input.service';
 import { writeFailureMessage } from '../services/sync-http';
 import { IconComponent } from './icon.component';
@@ -86,7 +86,8 @@ export class SavedNoteComponent implements OnDestroy {
   readonly copied = signal(false);
   readonly error = signal<string | null>(null);
   private readonly base = signal('');
-  private baseId: string | null = null;
+  /** `undefined` until the first note arrives, so that one counts as a change too. */
+  private baseId: string | null | undefined = undefined;
   private baseNote: SavedNote | null = null;
 
   readonly dirty = computed(() => this.draft() !== this.base() && this.draft().trim().length > 0);
@@ -104,10 +105,15 @@ export class SavedNoteComponent implements OnDestroy {
       untracked(() => {
         const id = note?.id ?? null;
         const text = note?.text ?? '';
-        if (id !== this.baseId) {
+        const changed = id !== this.baseId;
+        if (changed) {
           this.leave();
         }
-        if (id !== this.baseId || this.draft() === this.base()) {
+        const kept = changed ? this.saved.unsavedNotes().get(id ?? NEW_NOTE_KEY) : undefined;
+        if (kept) {
+          this.draft.set(kept.text);
+          this.error.set(kept.message);
+        } else if (changed || this.draft() === this.base()) {
           this.draft.set(text);
           this.error.set(null);
         }
@@ -138,9 +144,11 @@ export class SavedNoteComponent implements OnDestroy {
       if (current) {
         await this.saved.updateNoteText(current, text);
         this.base.set(text);
+        this.saved.clearUnsavedNote(current.id);
       } else {
         const created = await this.saved.createNote(text, this.group());
         this.base.set(text);
+        this.saved.clearUnsavedNote(NEW_NOTE_KEY);
         this.created.emit(created);
       }
     } catch (err) {
@@ -183,20 +191,22 @@ export class SavedNoteComponent implements OnDestroy {
     this.draft.set(`${current.slice(0, start)}${spacer}${text}${current.slice(end)}`);
   }
 
-  /** Called as the person leaves this note: stops dictation and saves text typed but not yet saved. */
+  /** Called as the person leaves this note: stops dictation and saves text typed but not yet saved, keeping it if that fails. */
   private leave(): void {
     void this.speech.cancel();
     if (!this.dirty() || this.busy() || !this.auth.session()) {
       return;
     }
-    const write: Promise<unknown> = this.baseNote
-      ? this.saved.updateNoteText(this.baseNote, this.draft())
-      : this.saved.createNote(this.draft(), this.group());
-    write.catch((err: unknown) => {
-      console.warn('Could not save the note when leaving it.', err);
-      this.saved.backgroundError.set(
-        err instanceof SavedFormError ? err.message : writeFailureMessage(err, 'Could not save the note you were writing.')
-      );
-    });
+    const key = this.baseNote?.id ?? NEW_NOTE_KEY;
+    const text = this.draft();
+    const write: Promise<unknown> = this.baseNote ? this.saved.updateNoteText(this.baseNote, text) : this.saved.createNote(text, this.group());
+    write.then(
+      () => this.saved.clearUnsavedNote(key),
+      (err: unknown) => {
+        console.warn('Could not save the note when leaving it.', err);
+        const message = err instanceof SavedFormError ? err.message : writeFailureMessage(err, 'Could not save this note. Try again.');
+        this.saved.keepUnsavedNote(key, { text, message });
+      }
+    );
   }
 }

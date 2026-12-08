@@ -49,6 +49,15 @@ import { SyncApiService } from './sync-api.service';
 /** Something the person must fix in a save form; its message is meant to be shown as it is. */
 export class SavedFormError extends Error {}
 
+/** Where the draft of a note that has no id yet is kept. */
+export const NEW_NOTE_KEY = 'new';
+
+/** Note text the person wrote but that could not be saved as they left it. */
+export interface UnsavedNote {
+  readonly text: string;
+  readonly message: string;
+}
+
 /** The written part of a meeting: what the notes say. */
 export interface MeetingNoteContent {
   readonly summary: string;
@@ -85,8 +94,10 @@ export class SavedRecordsService implements CollectionSink {
   private readonly positions = new Map<string, number>();
   private readonly pageTexts = new Map<string, string>();
 
-  /** A write the person did not wait for (a note saved as they left it) that failed; the page shows it. */
-  readonly backgroundError = signal<string | null>(null);
+  /** Note text that could not be saved as the person left it, by note id (`NEW_NOTE_KEY` for a note not yet saved). */
+  readonly unsavedNotes = signal<ReadonlyMap<string, UnsavedNote>>(new Map());
+  /** The newest failure of such a save, for the page to show until it is dismissed. */
+  readonly backgroundError = signal<{ readonly message: string; readonly noteKey: string } | null>(null);
 
   /** Live items, newest first. */
   readonly items = computed<readonly SavedRecordEntry[]>(() =>
@@ -119,6 +130,7 @@ export class SavedRecordsService implements CollectionSink {
 
   reset(): void {
     this.backgroundError.set(null);
+    this.unsavedNotes.set(new Map());
     this.entries.set(new Map());
     this.positions.clear();
     this.pageTexts.clear();
@@ -126,6 +138,25 @@ export class SavedRecordsService implements CollectionSink {
 
   find(id: string): SavedRecordEntry | null {
     return this.entries().get(id) ?? null;
+  }
+
+  keepUnsavedNote(key: string, note: UnsavedNote): void {
+    this.unsavedNotes.update((all) => new Map(all).set(key, note));
+    this.backgroundError.set({ message: note.message, noteKey: key });
+  }
+
+  clearUnsavedNote(key: string): void {
+    if (!this.unsavedNotes().has(key)) {
+      return;
+    }
+    this.unsavedNotes.update((all) => {
+      const next = new Map(all);
+      next.delete(key);
+      return next;
+    });
+    if (this.backgroundError()?.noteKey === key) {
+      this.backgroundError.set(null);
+    }
   }
 
   async createNote(text: string, group: string | null, idHex?: string): Promise<SavedNote> {
