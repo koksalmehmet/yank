@@ -148,6 +148,7 @@ final class KeyboardTypingView: UIView {
     private let suggestionButtons = (0..<3).map { _ in UIButton(type: .system) }
     private let micButton = UIButton(type: .system)
     private let dictationBar = UIStackView()
+    private let typeOnPanel = KeyboardTypeOnPanel()
     private let waveform = WaveformView()
     private let dictationLabel = UILabel()
     private let destinationButton = UIButton(type: .system)
@@ -162,7 +163,7 @@ final class KeyboardTypingView: UIView {
         super.init(frame: .zero)
         buildStrip()
         buildPlane()
-        let root = UIStackView(arrangedSubviews: [strip, dictationBar, planeStack])
+        let root = UIStackView(arrangedSubviews: [strip, dictationBar, typeOnPanel, planeStack])
         root.axis = .vertical
         root.spacing = Metric.rowSpacing
         root.translatesAutoresizingMaskIntoConstraints = false
@@ -242,7 +243,13 @@ final class KeyboardTypingView: UIView {
         dictationLabel.textColor = .secondaryLabel
         dictationLabel.textAlignment = .center
         dictationLabel.numberOfLines = 0
-        destinationButton.showsMenuAsPrimaryAction = true
+        destinationButton.accessibilityLabel = "Type on"
+        destinationButton.addAction(UIAction { [weak self] _ in self?.openTypeOn() }, for: .touchUpInside)
+        typeOnPanel.choose = { [weak self] id in
+            self?.typeOnShown = false
+            self?.actions.chooseDestination(id)
+        }
+        typeOnPanel.done = { [weak self] in self?.closeTypeOn() }
         var stop = UIButton.Configuration.filled()
         stop.title = "Stop"
         stop.cornerStyle = .capsule
@@ -255,6 +262,7 @@ final class KeyboardTypingView: UIView {
         dictationBar.addArrangedSubview(placed(stopButton, at: .center))
         let panelHeight = Metric.stripHeight + Metric.rowCount * Metric.keyHeight + Metric.rowCount * Metric.rowSpacing
         dictationBar.heightAnchor.constraint(equalToConstant: panelHeight).isActive = true
+        typeOnPanel.heightAnchor.constraint(equalToConstant: panelHeight).isActive = true
     }
 
     private enum Placement { case leading, center }
@@ -287,7 +295,11 @@ final class KeyboardTypingView: UIView {
         case .idle: (false, "")
         }
         let showsNotice = !active && !text.isEmpty
-        dictationBar.isHidden = !active
+        shown = (status, destinations, destinationID, destinationName)
+        if !active { typeOnShown = false }
+        dictationBar.isHidden = !active || typeOnShown
+        typeOnPanel.isHidden = !typeOnShown
+        typeOnPanel.show(destinations: destinations, selectedID: destinationID)
         strip.isHidden = active
         planeStack.isHidden = active
         surface.isHidden = active
@@ -305,19 +317,6 @@ final class KeyboardTypingView: UIView {
         configuration.attributedTitle = label
         configuration.contentInsets = .zero
         destinationButton.configuration = configuration
-        destinationButton.menu = UIMenu(title: "Type on", children: [
-            UIAction(title: "This iPhone", image: UIImage(systemName: "iphone"),
-                     state: destinationID == nil ? .on : .off) { [weak self] _ in
-                self?.actions.chooseDestination(nil)
-            }
-        ] + destinations.map { destination in
-            UIAction(title: destination.name, subtitle: destination.reachable ? nil : "Can’t reach it",
-                     image: UIImage(systemName: destination.symbol ?? "desktopcomputer"),
-                     attributes: destination.reachable ? [] : .disabled,
-                     state: destinationID == destination.id ? .on : .off) { [weak self] _ in
-                self?.actions.chooseDestination(destination.id)
-            }
-        })
         if showsNotice {
             suggestionButtons.forEach { $0.isHidden = true }
             noticeLabelText = text
@@ -329,6 +328,22 @@ final class KeyboardTypingView: UIView {
     }
 
     private var noticeLabelText: String?
+    private var typeOnShown = false
+    /// What the dictation panel was last told, so the "Type on" list can open and close without a new status.
+    private var shown: (status: KeyboardDictationClient.Status, destinations: [DictationDestination],
+                        destinationID: String?, destinationName: String?) = (.idle, [], nil, nil)
+
+    private func openTypeOn() {
+        typeOnShown = true
+        showDictation(shown.status, destinations: shown.destinations, destinationID: shown.destinationID,
+                      destinationName: shown.destinationName)
+    }
+
+    private func closeTypeOn() {
+        typeOnShown = false
+        showDictation(shown.status, destinations: shown.destinations, destinationID: shown.destinationID,
+                      destinationName: shown.destinationName)
+    }
 
     /// Moves the waveform with how loud the microphone hears, 0 to 1.
     func showLevel(_ level: Float) {
