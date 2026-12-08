@@ -13,11 +13,13 @@ namespace Yank.Windows;
 internal sealed partial class Host
 {
     private const string KeyDigestShownDay = "digestShownDay";
+    private const string KeyDigestDismissedDay = "digestDismissedDay";
     private const int DigestCheckSeconds = 60;
     private const int DigestLateMinutes = 240;
     private const string DigestDayFormat = "yyyy-MM-dd";
 
     private DispatcherTimer? _digestTimer;
+    private string _digestDismissedDay = "";
 
     public bool DigestEnabled => Synced.Digest.Enabled;
 
@@ -61,6 +63,34 @@ internal sealed partial class Host
         {
             ShowDigestCard(card);
         }
+    }
+
+    private static string TodayKey() => DateTime.Now.ToString(DigestDayFormat, CultureInfo.InvariantCulture);
+
+    /// <summary>The digest for the top of the panel: from the chosen time each day until it is opened or dismissed. Null when there is nothing to show.</summary>
+    private DigestCard? DigestForPanel()
+    {
+        var setting = Synced.Digest;
+        if (!setting.Enabled || (int)DateTime.Now.TimeOfDay.TotalMinutes < setting.Minutes)
+        {
+            return null;
+        }
+
+        _digestDismissedDay = _digestDismissedDay.Length > 0 ? _digestDismissedDay : Database.GetSetting(KeyDigestDismissedDay) ?? "";
+        if (_digestDismissedDay == TodayKey())
+        {
+            return null;
+        }
+
+        var card = BuildDigest();
+        return card.IsEmpty ? null : card;
+    }
+
+    private void DismissDigest()
+    {
+        _digestDismissedDay = TodayKey();
+        Database.SetSetting(KeyDigestDismissedDay, _digestDismissedDay);
+        Changed?.Invoke();
     }
 
     /// <summary>The "digest" command: shows the digest now.</summary>
