@@ -7,6 +7,8 @@ import android.content.Context
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
+import com.google.mlkit.nl.languageid.LanguageIdentification
+import com.google.mlkit.nl.languageid.LanguageIdentifier
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,7 +24,8 @@ sealed interface ReadAloudState {
 
 /**
  * Reads a text aloud with the phone's own voice, one sentence at a time, split by the one rule every platform shares (see
- * [split]). [onSentence] is told each sentence's index as it starts and the number of sentences, and with the number of
+ * [split]). The voice is the one for the language of the text, found on the phone; when the text's language is unclear or has
+ * no voice installed, it is the phone's own language. [onSentence] is told each sentence's index as it starts and the number of sentences, and with the number of
  * sentences as the index when the text has been read to the end, so the place can be kept and picked up again later.
  */
 class ReadAloud(context: Context, private val onSentence: (index: Int, total: Int) -> Unit) {
@@ -32,7 +35,9 @@ class ReadAloud(context: Context, private val onSentence: (index: Int, total: In
     private var engine: TextToSpeech? = null
     private var ready = false
     private var failed: String? = null
-    private var pending: Pair<List<String>, Int>? = null
+    private var pending: Reading? = null
+    private var request = 0
+    private val identifier: LanguageIdentifier = LanguageIdentification.getClient()
     private var sentences: List<String> = emptyList()
 
     init {
@@ -49,16 +54,32 @@ class ReadAloud(context: Context, private val onSentence: (index: Int, total: In
             mutableState.value = ReadAloudState.Failed(it)
             return
         }
-        if (!ready) {
-            pending = parts to start
-            mutableState.value = ReadAloudState.Starting
+        mutableState.value = ReadAloudState.Starting
+        val mine = ++request
+        identifier.identifyLanguage(text.take(LANGUAGE_SAMPLE_CHARS)).addOnCompleteListener { task ->
+            val tag = task.takeIf { it.isSuccessful }?.result?.takeIf { it != LanguageIdentifier.UNDETERMINED_LANGUAGE_TAG }
+            begin(mine, Reading(parts, start, tag?.let(Locale::forLanguageTag)))
+        }
+    }
+
+    /** Speaks [reading] once the language is known, unless the person stopped or started another reading meanwhile. */
+    @Synchronized
+    private fun begin(mine: Int, reading: Reading) {
+        if (mine != request) return
+        failed?.let {
+            mutableState.value = ReadAloudState.Failed(it)
             return
         }
-        speak(parts, start)
+        if (!ready) {
+            pending = reading
+            return
+        }
+        speak(reading)
     }
 
     @Synchronized
     fun stop() {
+        request++
         pending = null
         engine?.stop()
         if (mutableState.value !is ReadAloudState.Failed) mutableState.value = ReadAloudState.Idle
@@ -66,6 +87,8 @@ class ReadAloud(context: Context, private val onSentence: (index: Int, total: In
 
     @Synchronized
     fun shutdown() {
+        request++
+        identifier.close()
         pending = null
         engine?.stop()
         engine?.shutdown()
@@ -98,16 +121,18 @@ class ReadAloud(context: Context, private val onSentence: (index: Int, total: In
             },
         )
         ready = true
-        pending?.let { (parts, start) ->
+        pending?.let {
             pending = null
-            speak(parts, start)
+            speak(it)
         }
     }
 
-    private fun speak(parts: List<String>, start: Int) {
+    private fun speak(reading: Reading) {
         val tts = engine ?: return
+        val (parts, start, language) = reading
         sentences = parts
         tts.stop()
+        if (language == null || tts.setLanguage(language) < TextToSpeech.LANG_AVAILABLE) tts.setLanguage(Locale.getDefault())
         for (index in start until parts.size) {
             val pieces = speakable(parts[index])
             pieces.forEachIndexed { piece, text ->
@@ -143,12 +168,16 @@ class ReadAloud(context: Context, private val onSentence: (index: Int, total: In
         mutableState.value = ReadAloudState.Failed(message)
     }
 
+    /** What to read: the sentences, the one to start at, and the language found in the text, if any. */
+    private data class Reading(val sentences: List<String>, val start: Int, val language: Locale?)
+
     private fun utteranceId(index: Int, piece: Int, pieces: Int) = "$UTTERANCE_PREFIX$index-$piece-$pieces"
 
     companion object {
         private const val TAG = "YankReadAloud"
         private const val UTTERANCE_PREFIX = "yank-"
         private const val UTTERANCE_FIELDS = 3
+        private const val LANGUAGE_SAMPLE_CHARS = 1_000
         private const val ENDS = ".!?…"
         private const val CJK_ENDS = "。！？"
         private const val CLOSERS = "”’\"')]»」』）】〕》"
