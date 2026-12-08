@@ -20,6 +20,12 @@ public final class SavedCollectionAdapter: SyncCollectionAdapter {
         metadata = try SyncMetadata(directory: metadataDirectory, collection: .saved)
     }
 
+    /// The Saved items that are not deleted, as this device holds them now. The inbox importer checks them so an
+    /// item that is already saved is not saved twice.
+    public func liveRecords() -> [SavedRecord] {
+        store.savedForSync.filter { !$0.isDeleted }
+    }
+
     public func localItems() throws(SyncError) -> [SyncLocalItem] {
         var items: [SyncLocalItem] = []
         for record in store.savedForSync {

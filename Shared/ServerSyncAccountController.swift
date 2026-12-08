@@ -517,8 +517,11 @@ final class ServerSyncController {
         if let memory {
             adapters.append(try MemoryCollectionAdapter(store: memory, metadataDirectory: metadata))
         }
+        var savedAdapter: SavedCollectionAdapter?
         if let saved {
-            adapters.append(try SavedCollectionAdapter(store: saved, metadataDirectory: metadata))
+            let adapter = try SavedCollectionAdapter(store: saved, metadataDirectory: metadata)
+            adapters.append(adapter)
+            savedAdapter = adapter
         }
         if let notices {
             adapters.append(try NoticesCollectionAdapter(store: notices, metadataDirectory: metadata))
@@ -526,7 +529,7 @@ final class ServerSyncController {
         let sharedLibraries = try SharedLibrariesAdapter(store: sharedLibraryStore, metadataDirectory: metadata)
         let coordinator = try SyncAccountCoordinator(
             directory: accountDirectory, sync: YankSync(primitives: AppleSyncPrimitives()), vault: vault,
-            adapters: adapters + [sharedLibraries], inboxClips: InboxClipMaker(),
+            adapters: adapters + [sharedLibraries], inboxClips: InboxClipMaker(saved: savedAdapter),
             deviceKeys: deviceKeys, grants: grants, requestHeaders: requestHeaders
         )
         let runtime = AccountRuntime(coordinator: coordinator, clips: clips, launcher: launcher, memory: memory,

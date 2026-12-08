@@ -64,13 +64,14 @@ public struct SyncInboxClip: Sendable {
 }
 
 public protocol SyncInboxClipMaking: Sendable {
-    func makeClip(_ item: SyncInboxText) throws(SyncError) -> SyncInboxClip
-    func makeClips(_ item: SyncInboxText) throws(SyncError) -> [SyncInboxClip]
+    func makeClip(_ item: SyncInboxText) async throws(SyncError) -> SyncInboxClip
+    /// The records one inbox item becomes. None means the item is already here and is only removed from the inbox.
+    func makeClips(_ item: SyncInboxText) async throws(SyncError) -> [SyncInboxClip]
 }
 
 public extension SyncInboxClipMaking {
-    func makeClips(_ item: SyncInboxText) throws(SyncError) -> [SyncInboxClip] {
-        [try makeClip(item)]
+    func makeClips(_ item: SyncInboxText) async throws(SyncError) -> [SyncInboxClip] {
+        [try await makeClip(item)]
     }
 }
 
