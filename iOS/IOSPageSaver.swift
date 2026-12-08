@@ -98,6 +98,12 @@ struct IOSPageSaver {
                     } catch {
                         if error != .invalidAddress, try keepAddressOnly(address) { imported += 1 }
                     }
+                case .note:
+                    let text = try String(contentsOf: inbox.payloadURL(for: entry), encoding: .utf8)
+                    try store.loadIfNeeded()
+                    try store.save(.note(text: text, now: IOSSavedStore.now(), deviceOrigin: DeviceIdentity.current,
+                                         deviceName: IOSDeviceWords.name))
+                    imported += 1
                 case .file:
                     _ = try store.addFile(
                         at: inbox.payloadURL(for: entry), fileName: entry.fileName ?? "File",

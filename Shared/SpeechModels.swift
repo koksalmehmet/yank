@@ -286,6 +286,8 @@ struct SpeechModelStore: Sendable {
 /// One download from start to finish: it writes to a partial file as the bytes arrive and hashes them on the
 /// way, so the checksum costs no second pass over a file of hundreds of megabytes.
 private final class SpeechDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private static let progressStep: Int64 = 1_048_576
+
     private let destination: URL
     private let expectedBytes: Int64
     private let onProgress: @Sendable (Int64) -> Void
@@ -295,6 +297,7 @@ private final class SpeechDownload: NSObject, URLSessionDataDelegate, @unchecked
     private var handle: FileHandle?
     private var hasher = SHA256()
     private var received: Int64 = 0
+    private var reported: Int64 = 0
     private var failure: SpeechModelError?
 
     init(destination: URL, expectedBytes: Int64, onProgress: @escaping @Sendable (Int64) -> Void) {
@@ -363,7 +366,10 @@ private final class SpeechDownload: NSObject, URLSessionDataDelegate, @unchecked
         }
         hasher.update(data: data)
         received += Int64(data.count)
-        onProgress(received)
+        if received - reported >= Self.progressStep || received == expectedBytes {
+            reported = received
+            onProgress(received)
+        }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {

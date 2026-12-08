@@ -223,7 +223,7 @@ struct HistoryView: View {
             showCapsule(outcome.bannerMessage, symbol: outcome.bannerSymbol, isError: outcome.isError)
         }
         .modifier(IOSAdditionsModifier(
-            addition: $addition, history: store, saved: syncRuntime?.saved, meeting: syncRuntime?.meeting,
+            addition: $addition, history: store, saved: syncRuntime?.saved, meeting: syncRuntime?.meeting, calls: syncRuntime?.calls,
             announce: { showCapsule($0, symbol: $1 ? "exclamationmark.triangle" : "checkmark", isError: $1) }
         ))
         .sheet(isPresented: $showSettings) {
@@ -286,10 +286,12 @@ struct HistoryView: View {
         case .recent:
             recentContent
         case .saved:
-            if let library = syncRuntime?.library, let saved = syncRuntime?.saved {
+            if let library = syncRuntime?.library, let saved = syncRuntime?.saved, let notices = syncRuntime?.notices {
                 SavedListView(
                     library: library,
                     saved: saved,
+                    notices: notices,
+                    settings: settings,
                     history: store,
                     query: appliedQuery,
                     filesStayLocal: settings.syncRoute != .yourServer,

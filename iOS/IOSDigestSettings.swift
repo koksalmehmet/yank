@@ -50,3 +50,28 @@ struct IOSDigestSettings: View {
         }
     }
 }
+
+/// The morning card at the top of Saved: what the phone knows that is worth a look today.
+struct IOSDigestCard: View {
+    let digest: IOSDailyDigest
+    let hide: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.md) {
+            HStack {
+                Text("Today").font(.yank(.headline, weight: .semibold))
+                Spacer()
+                Button("Hide for today", action: hide)
+                    .font(.yank(.footnote))
+                    .buttonStyle(.borderless)
+            }
+            ForEach(digest.lines, id: \.self) { line in
+                Text(line).font(.yank(.subheadline)).foregroundStyle(.secondary)
+            }
+        }
+        .padding(Space.xl)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: Radius.lg, style: .continuous))
+        .accessibilityElement(children: .contain)
+    }
+}

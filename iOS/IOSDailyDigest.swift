@@ -10,7 +10,7 @@ struct IOSDailyDigest: Equatable, Sendable {
     private static let maxRevisit = 3
     private static let minimumAgeForRevisit: TimeInterval = 3 * 24 * 60 * 60
     private static let maxTodoNames = 2
-    private static let secondsPerDay: TimeInterval = 24 * 60 * 60
+    static let secondsPerDay: TimeInterval = 24 * 60 * 60
     private static let minutesPerHour = 60
 
     let finishedRuns: Int
@@ -46,7 +46,10 @@ struct IOSDailyDigest: Equatable, Sendable {
         return IOSDailyDigest(finishedRuns: finished, stalledRuns: stalled, openTodos: todos, revisit: revisit)
     }
 
-    var body: String {
+    var body: String { lines.joined(separator: ". ") }
+
+    /// One short sentence per thing worth knowing.
+    var lines: [String] {
         var parts: [String] = []
         if finishedRuns > 0 { parts.append(finishedRuns == 1 ? "1 agent run finished" : "\(finishedRuns) agent runs finished") }
         if stalledRuns > 0 { parts.append(stalledRuns == 1 ? "1 agent run stalled" : "\(stalledRuns) agent runs stalled") }
@@ -55,7 +58,7 @@ struct IOSDailyDigest: Equatable, Sendable {
             parts.append(openTodos.count == 1 ? "To do: \(names)" : "\(openTodos.count) to-dos open, including \(names)")
         }
         if let first = revisit.first { parts.append("Come back to \(first)") }
-        return parts.joined(separator: ". ")
+        return parts
     }
 }
 

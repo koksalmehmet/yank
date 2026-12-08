@@ -18,6 +18,7 @@ final class IOSAppRuntime {
     let notices: IOSNoticeStore
     let dictation: IOSDictationSession
     let meeting: IOSMeetingRecorder
+    let calls = IOSCallWatcher()
     private var libraryLoad: Task<Void, Never>?
     let serverSync: ServerSyncController?
     let serverSyncStorageError: SyncError?

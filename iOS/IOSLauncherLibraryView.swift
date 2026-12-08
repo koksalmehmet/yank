@@ -8,6 +8,8 @@ import SwiftUI
 struct SavedListView: View {
     let library: IOSLauncherLibraryStore
     let saved: IOSSavedStore
+    let notices: IOSNoticeStore
+    let settings: IOSSettings
     let history: ClipStore
     let query: String
     /// Files stay on this phone when the account does not sync them to a server.
@@ -22,6 +24,8 @@ struct SavedListView: View {
     @State private var newName = ""
     @State private var deletion: Deletion?
     @State private var loadFailed = false
+    @State private var digest: IOSDailyDigest?
+    @AppStorage("yank.digestHiddenDay") private var digestHiddenDay = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openURL) private var openURL
 
@@ -78,6 +82,12 @@ struct SavedListView: View {
                 }
             } else {
                 List {
+                    if query.isEmpty, let digest, !digest.isEmpty, digestHiddenDay != Self.today {
+                        IOSDigestCard(digest: digest) { digestHiddenDay = Self.today }
+                            .listRowInsets(EdgeInsets(top: Space.lg, leading: Space.xl, bottom: Space.lg, trailing: Space.xl))
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+                    }
                     ForEach(shown) { section in
                         Section {
                             ForEach(section.entries) { entry in
@@ -118,7 +128,10 @@ struct SavedListView: View {
             Button("Save") { if let renaming { rename(renaming) } }
             Button("Cancel", role: .cancel) {}
         }
-        .task { load() }
+        .task {
+            load()
+            refreshDigest()
+        }
         .task(id: deletion?.id) {
             guard let deleted = deletion?.id else { return }
             do {
@@ -131,6 +144,26 @@ struct SavedListView: View {
                 saved.pruneDeletedFiles()
             }
         }
+    }
+
+    private static var today: Int {
+        Int(Date().timeIntervalSince1970 / IOSDailyDigest.secondsPerDay)
+    }
+
+    /// The morning card, built from what is saved now. It shows here as well as in the notification.
+    private func refreshDigest() {
+        guard settings.syncedFields.digest.enabled else {
+            digest = nil
+            return
+        }
+        do {
+            try notices.loadIfNeeded()
+        } catch {
+            clipStoreLog.error("Could not read what the daily card is built from.")
+            digest = nil
+            return
+        }
+        digest = IOSDailyDigest.build(records: saved.savedForSync, notices: notices.noticesForSync, now: Date())
     }
 
     @ViewBuilder private func destinationView(_ destination: Presented) -> some View {

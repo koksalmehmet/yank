@@ -128,6 +128,8 @@ final class KeyboardTypingEngine {
     private let checker = UITextChecker()
     private var lastSpaceAt: TimeInterval?
     private var correction: Correction?
+    /// The word a swipe just wrote, then the other words it might have been, while they are still on screen.
+    private var swipeOptions: [String]?
 
     private(set) var shift = ShiftStateMachine()
 
@@ -171,6 +173,7 @@ final class KeyboardTypingEngine {
     // MARK: Typing
 
     func type(_ text: String, now: TimeInterval) {
+        swipeOptions = nil
         if text.count == 1, let character = text.first, !Self.wordCharacters(character) {
             fixWord(followedBy: text)
         } else {
@@ -183,6 +186,7 @@ final class KeyboardTypingEngine {
     }
 
     func space(now: TimeInterval) {
+        swipeOptions = nil
         let proxy = proxy()
         if correctsWords, AutoCapitalization.replacesDoubleSpace(
             before: proxy.documentContextBeforeInput, lastSpaceAt: lastSpaceAt, now: now
@@ -199,6 +203,7 @@ final class KeyboardTypingEngine {
     }
 
     func returnKey() {
+        swipeOptions = nil
         fixWord(followedBy: "\n")
         proxy().insertText("\n")
         lastSpaceAt = nil
@@ -206,6 +211,7 @@ final class KeyboardTypingEngine {
     }
 
     func deleteBackward() {
+        swipeOptions = nil
         let proxy = proxy()
         if let correction, proxy.documentContextBeforeInput?.hasSuffix(correction.replacement + correction.separator) == true {
             for _ in 0..<(correction.replacement.count + correction.separator.count) { proxy.deleteBackward() }
@@ -221,6 +227,7 @@ final class KeyboardTypingEngine {
 
     /// Puts dictated or suggested text in, with a space before it when the words around it need one.
     func insertPhrase(_ text: String) {
+        swipeOptions = nil
         let proxy = proxy()
         if let last = proxy.documentContextBeforeInput?.last, !last.isWhitespace, !"([{\"'".contains(last) {
             proxy.insertText(" ")
@@ -230,6 +237,38 @@ final class KeyboardTypingEngine {
         lastSpaceAt = nil
         shift.didType()
         refreshCapitalization()
+    }
+
+    // MARK: Swipe
+
+    /// Whether a swipe across the keys may type here: not in a password field.
+    var allowsSwipe: Bool {
+        proxy().isSecureTextEntry != true
+    }
+
+    /// Words that start with `prefix`, most common first, and the prefix itself when it is a word.
+    func completions(for prefix: String) -> [String] {
+        let range = NSRange(location: 0, length: prefix.utf16.count)
+        var words = checker.completions(forPartialWordRange: range, in: prefix, language: language) ?? []
+        let missed = checker.rangeOfMisspelledWord(in: prefix, range: range, startingAt: 0, wrap: false, language: language)
+        if missed.location == NSNotFound { words.insert(prefix, at: 0) }
+        return words
+    }
+
+    /// Types the best word a swipe read, with a space after it. The other words stay on offer in the suggestions.
+    func insertSwiped(_ words: [String]) {
+        guard !words.isEmpty else { return }
+        let proxy = proxy()
+        let options = words.map { shift.isUppercase ? $0.prefix(1).uppercased() + $0.dropFirst() : $0 }
+        if let last = proxy.documentContextBeforeInput?.last, !last.isWhitespace, !"([{\"'".contains(last) {
+            proxy.insertText(" ")
+        }
+        proxy.insertText(options[0] + " ")
+        correction = nil
+        lastSpaceAt = nil
+        shift.didType()
+        refreshCapitalization()
+        swipeOptions = options
     }
 
     // MARK: Words
@@ -242,6 +281,10 @@ final class KeyboardTypingEngine {
 
     /// Words to offer for the one being typed, most likely first.
     func suggestions() -> [String] {
+        if let options = swipeOptions, let word = options.first,
+           proxy().documentContextBeforeInput?.hasSuffix(word + " ") == true {
+            return options
+        }
         guard correctsWords, let word = currentWord() else { return [] }
         let range = NSRange(location: 0, length: word.utf16.count)
         var found: [String] = []
@@ -258,6 +301,13 @@ final class KeyboardTypingEngine {
     /// Replaces the word being typed with a suggestion and a space.
     func apply(suggestion: String) {
         let proxy = proxy()
+        if let options = swipeOptions, let word = options.first,
+           proxy.documentContextBeforeInput?.hasSuffix(word + " ") == true {
+            for _ in 0..<(word.count + 1) { proxy.deleteBackward() }
+            proxy.insertText(suggestion + " ")
+            swipeOptions = [suggestion] + options.filter { $0 != suggestion }
+            return
+        }
         if let word = currentWord() {
             for _ in 0..<word.count { proxy.deleteBackward() }
         }
