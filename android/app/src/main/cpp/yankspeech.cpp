@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <atomic>
+#include <mutex>
 #include <new>
 #include <string>
 #include <vector>
@@ -18,8 +19,11 @@
 #include "transcribe/diarize.h"
 #include "transcribe/parakeet.h"
 
-// The job the person discarded, by the number Kotlin gave it. transcribe.cpp asks before each stretch it decodes.
-static std::atomic<jlong> abandoned{0};
+// The jobs the person discarded, by the numbers Kotlin gave them. transcribe.cpp asks before each stretch it decodes. Only the
+// latest few are kept: a job number is never used again, and a job is long finished by the time this many have come after it.
+static std::mutex abandonedLock;
+static std::vector<jlong> abandoned;
+constexpr size_t kMaxAbandoned = 64;
 // Why the last load failed, so the app can tell running out of memory from a file that cannot be used.
 static std::atomic<int> failure{TRANSCRIBE_OK};
 
@@ -33,6 +37,59 @@ struct Diarizer {
     transcribe_diarize_session *session = nullptr;
 };
 
+bool isAbandoned(jlong job) {
+    std::lock_guard<std::mutex> hold(abandonedLock);
+    return std::find(abandoned.begin(), abandoned.end(), job) != abandoned.end();
+}
+
+void abandon(jlong job) {
+    std::lock_guard<std::mutex> hold(abandonedLock);
+    abandoned.push_back(job);
+    if (abandoned.size() > kMaxAbandoned) abandoned.erase(abandoned.begin());
+}
+
+// A Java string as standard UTF-8. GetStringUTFChars gives JNI's modified UTF-8, which writes a character outside the basic
+// plane (an emoji) as two 3-byte surrogates that the engine cannot read, so the UTF-16 units are converted here. A lone
+// surrogate becomes U+FFFD. Empty when the JVM could not give the characters; it then has an exception pending.
+std::string toUtf8(JNIEnv *env, jstring text) {
+    const jsize length = env->GetStringLength(text);
+    const jchar *units = env->GetStringChars(text, nullptr);
+    if (!units) return {};
+    struct Release {
+        JNIEnv *env;
+        jstring text;
+        const jchar *units;
+        ~Release() { env->ReleaseStringChars(text, units); }
+    } release{env, text, units};
+    std::string out;
+    out.reserve(static_cast<size_t>(length) * 3);
+    for (jsize i = 0; i < length; ++i) {
+        uint32_t code = units[i];
+        if (code >= 0xD800 && code <= 0xDBFF && i + 1 < length && units[i + 1] >= 0xDC00 && units[i + 1] <= 0xDFFF) {
+            code = 0x10000 + ((code - 0xD800) << 10) + (units[i + 1] - 0xDC00);
+            ++i;
+        } else if (code >= 0xD800 && code <= 0xDFFF) {
+            code = 0xFFFD;
+        }
+        if (code < 0x80) {
+            out += static_cast<char>(code);
+        } else if (code < 0x800) {
+            out += static_cast<char>(0xC0 | (code >> 6));
+            out += static_cast<char>(0x80 | (code & 0x3F));
+        } else if (code < 0x10000) {
+            out += static_cast<char>(0xE0 | (code >> 12));
+            out += static_cast<char>(0x80 | ((code >> 6) & 0x3F));
+            out += static_cast<char>(0x80 | (code & 0x3F));
+        } else {
+            out += static_cast<char>(0xF0 | (code >> 18));
+            out += static_cast<char>(0x80 | ((code >> 12) & 0x3F));
+            out += static_cast<char>(0x80 | ((code >> 6) & 0x3F));
+            out += static_cast<char>(0x80 | (code & 0x3F));
+        }
+    }
+    return out;
+}
+
 // Copies a Java string array into UTF-8 strings. Returns false when the JVM has an exception pending.
 bool readStrings(JNIEnv *env, jobjectArray array, std::vector<std::string> &out) {
     const jsize n = array ? env->GetArrayLength(array) : 0;
@@ -42,13 +99,7 @@ bool readStrings(JNIEnv *env, jobjectArray array, std::vector<std::string> &out)
             out.emplace_back();
             continue;
         }
-        const char *chars = env->GetStringUTFChars(item, nullptr);
-        if (chars) {
-            out.emplace_back(chars);
-            env->ReleaseStringUTFChars(item, chars);
-        } else {
-            out.emplace_back();
-        }
+        out.push_back(toUtf8(env, item));
         env->DeleteLocalRef(item);
         if (env->ExceptionCheck()) return false;
     }
@@ -112,7 +163,7 @@ Java_com_thepatientzero_yank_speech_SpeechEngine_free(JNIEnv *, jobject, jlong h
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_thepatientzero_yank_speech_SpeechEngine_abort(JNIEnv *, jobject, jlong job) { abandoned.store(job); }
+Java_com_thepatientzero_yank_speech_SpeechEngine_abort(JNIEnv *, jobject, jlong job) { abandon(job); }
 
 // Returns UTF-8 bytes: the text on the first line, then one "start\tend\tword" line (milliseconds) per word. Null when
 // the run failed or was abandoned. `soundsLike[i]` is a spelling that belongs to the term `soundsLikeTerm[i]`.
@@ -135,8 +186,8 @@ Java_com_thepatientzero_yank_speech_SpeechEngine_decode(JNIEnv *env, jobject, jl
         }
         std::string languageHint;
         if (language) {
-            const char *chars = env->GetStringUTFChars(language, nullptr);
-            if (chars) { languageHint = chars; env->ReleaseStringUTFChars(language, chars); }
+            languageHint = toUtf8(env, language);
+            if (env->ExceptionCheck()) return nullptr;
         }
 
         std::vector<const char *> words;
@@ -169,7 +220,7 @@ Java_com_thepatientzero_yank_speech_SpeechEngine_decode(JNIEnv *env, jobject, jl
             transcribe_session *s;
             ~AbortGuard() { transcribe_set_abort_callback(s, nullptr, nullptr); }
         } clearAbort{session};
-        transcribe_set_abort_callback(session, [](void *mine) { return abandoned.load() == *static_cast<const jlong *>(mine); }, &job);
+        transcribe_set_abort_callback(session, [](void *mine) { return isAbandoned(*static_cast<const jlong *>(mine)); }, &job);
 
         if (transcribe_run(session, pcm.data(), count, &params) != TRANSCRIBE_OK) return nullptr;
         const char *text = transcribe_full_text(session);
@@ -268,7 +319,7 @@ Java_com_thepatientzero_yank_speech_SpeechEngine_diarizeFile(JNIEnv *env, jobjec
                 transcribe_diarize_stream_reset(s);
             }
         } clearAbort{diarizer->session};
-        transcribe_diarize_set_abort_callback(diarizer->session, [](void *mine) { return abandoned.load() == *static_cast<const jlong *>(mine); }, &job);
+        transcribe_diarize_set_abort_callback(diarizer->session, [](void *mine) { return isAbandoned(*static_cast<const jlong *>(mine)); }, &job);
         transcribe_diarize_params params;
         transcribe_diarize_params_init(&params);
         if (transcribe_diarize_stream_begin(diarizer->session, &params) != TRANSCRIBE_OK) return nullptr;
