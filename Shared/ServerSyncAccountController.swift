@@ -58,7 +58,7 @@ final class ServerSyncController {
     var acceptsActions: Bool { lifecycle.canRun }
     var canEditRequestHeaders: Bool { requestHeaders != nil }
     private(set) var setupIssue: ServerSyncSetupIssue?
-    private(set) var actionError: String?
+    var actionError: String?
     private(set) var pairingOffer: SyncPairingCodePresentation?
     private(set) var pairingConfirmation: SyncPairingConfirmationPresentation?
     /// Pairing 2: the six digits the host also shows.
