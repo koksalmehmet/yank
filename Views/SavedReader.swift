@@ -264,9 +264,8 @@ struct SavedReaderView: View {
                     if let summary = model.summary {
                         Text(summary)
                             .font(.system(size: TypeScale.body))
-                            .padding(Space.md)
-                            .background(Color.yankSubtleFill, in: RoundedRectangle(cornerRadius: Radius.md))
                             .textSelection(.enabled)
+                        Divider()
                     }
                     if model.page.paragraphs.isEmpty {
                         Text("This page has no text to show. Open the original to read it.")
@@ -299,8 +298,9 @@ struct SavedReaderView: View {
 
     private var pageSubtitle: String {
         let host = model.record.address.flatMap { URL(string: $0)?.host } ?? ""
+        let reading = model.page.paragraphs.isEmpty ? "" : "\(model.page.minutesToRead) min read"
         let saved = model.record.createdAt.formatted(.dateTime.day().month(.abbreviated))
-        return [host, "saved \(saved)"].filter { !$0.isEmpty }.joined(separator: " · ")
+        return [host, reading, "saved \(saved)"].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     @ViewBuilder
