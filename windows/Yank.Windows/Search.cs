@@ -104,6 +104,10 @@ internal static class PanelSearch
                 if (library.AskAgent.Length > 0)
                 {
                     matched.Add(Ask(library.AskAgent, query));
+                    if (library.Items.Any(static item => !item.IsFileClip && item.Kind != SavedRecord.KindFile))
+                    {
+                        matched.Add(AskLibrary(library.AskAgent, query));
+                    }
                 }
 
                 matched.Add(Web(query));
@@ -223,6 +227,17 @@ internal static class PanelSearch
         Group = ResultGroup.Commands,
         Title = "Ask " + agent + " “" + query + "”",
         Detail = "Sent to " + agent + " on this PC",
+        Icon = RowIcon.Command,
+        Payload = query,
+    };
+
+    private static Entry AskLibrary(string agent, string query) => new()
+    {
+        Id = "askLibrary:" + query,
+        Kind = EntryKind.AskLibrary,
+        Group = ResultGroup.Commands,
+        Title = "Ask my library “" + query + "”",
+        Detail = "The best matches in Saved go to " + agent + " on this PC",
         Icon = RowIcon.Command,
         Payload = query,
     };

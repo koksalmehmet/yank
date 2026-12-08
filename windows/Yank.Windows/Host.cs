@@ -628,6 +628,9 @@ internal sealed partial class Host
                 case EntryKind.Ask:
                     AskAgent(entry.Payload);
                     return;
+                case EntryKind.AskLibrary:
+                    _ = AskLibraryAsync(entry.Payload);
+                    return;
                 case EntryKind.Web:
                     Open("https://www.bing.com/search?q=" + Uri.EscapeDataString(entry.Payload));
                     HidePanels();

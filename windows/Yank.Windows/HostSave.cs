@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
+using System.Runtime.InteropServices;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage;
+using Windows.Storage.Streams;
 using Yank.Core;
 
 namespace Yank.Windows;
@@ -29,11 +31,22 @@ internal sealed partial class Host
         _ = SaveSelectionAsync(target);
     }
 
+    /// <summary>What the clipboard held before Yank copied the selection. Disposing it puts that back, and the change is not recorded as a clip.</summary>
+    private sealed class SelectionCopy(Host host, DataPackageView? content, DataPackage? before) : IDisposable
+    {
+        /// <summary>What was copied, or null when nothing was selected and the caller asked not to be told.</summary>
+        public DataPackageView? Content { get; } = content;
+
+        public void Dispose() => host.RestoreClipboard(before);
+    }
+
     /// <summary>
     /// Copies what is selected in the window by pressing Ctrl+C there, and returns what landed on the clipboard. Returns null, after
-    /// saying why, when nothing was copied. Consoles are left alone, because Ctrl+C stops what is running in them.
+    /// saying why, when nothing was copied. Consoles are left alone, because Ctrl+C stops what is running in them. The clipboard is
+    /// put back as it was when the returned copy is disposed, and neither change is kept as a clip. With <paramref name="reportEmpty"/>
+    /// off, a selection that is empty comes back as a copy with no content instead of a message.
     /// </summary>
-    private async Task<DataPackageView?> CopySelectionAsync(nint target)
+    private async Task<SelectionCopy?> CopySelectionAsync(nint target, bool reportEmpty = true)
     {
         if (ConsoleProgram.Contains(Path.GetFileNameWithoutExtension(Native.ExecutableOf(target))))
         {
@@ -42,8 +55,9 @@ internal sealed partial class Host
         }
 
         Native.ReleaseModifiers();
+        var previous = await SnapshotClipboardAsync();
         var before = Native.ClipboardSequence();
-        Suppress();
+        _suppressUntil = Environment.TickCount64 + CopyWaitMilliseconds + ClipboardSettleMilliseconds + Metrics.ClipboardSuppressMilliseconds;
         if (!Native.CopyKeystroke(target))
         {
             ShowHud("Yank could not reach that window.", undo: false);
@@ -55,23 +69,120 @@ internal sealed partial class Host
         {
             if (Environment.TickCount64 > deadline)
             {
-                ShowHud("Nothing is selected.", undo: false);
-                return null;
+                if (reportEmpty)
+                {
+                    ShowHud("Nothing is selected.", undo: false);
+                    return null;
+                }
+
+                return new SelectionCopy(this, null, null);
             }
 
             await Task.Delay(CopyPollMilliseconds);
         }
 
         await Task.Delay(ClipboardSettleMilliseconds);
-        return Clipboard.GetContent();
+        return new SelectionCopy(this, Clipboard.GetContent(), previous);
+    }
+
+    /// <summary>
+    /// Reads the clipboard into a copy that does not depend on the program that put it there. Null when it holds something Yank cannot
+    /// carry (so it is left alone), and a package with nothing in it when the clipboard was empty.
+    /// </summary>
+    private static async Task<DataPackage?> SnapshotClipboardAsync()
+    {
+        try
+        {
+            var view = Clipboard.GetContent();
+            var package = new DataPackage();
+            var carried = false;
+            if (view.Contains(StandardDataFormats.StorageItems))
+            {
+                package.SetStorageItems(await view.GetStorageItemsAsync());
+                carried = true;
+            }
+
+            if (view.Contains(StandardDataFormats.Text))
+            {
+                package.SetText(await view.GetTextAsync());
+                carried = true;
+            }
+
+            if (view.Contains(StandardDataFormats.Html))
+            {
+                package.SetHtmlFormat(await view.GetHtmlFormatAsync());
+                carried = true;
+            }
+
+            if (view.Contains(StandardDataFormats.Rtf))
+            {
+                package.SetRtf(await view.GetRtfAsync());
+                carried = true;
+            }
+
+            if (view.Contains(StandardDataFormats.Bitmap))
+            {
+                var picture = new InMemoryRandomAccessStream();
+                using (var source = await (await view.GetBitmapAsync()).OpenReadAsync())
+                {
+                    await RandomAccessStream.CopyAsync(source, picture);
+                }
+
+                picture.Seek(0);
+                package.SetBitmap(RandomAccessStreamReference.CreateFromStream(picture));
+                carried = true;
+            }
+
+            return carried || view.AvailableFormats.Count == 0 ? package : null;
+        }
+        catch (Exception ex) when (ex is COMException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            Log.Write("Clipboard", ex);
+            return null;
+        }
+    }
+
+    /// <summary>Puts the clipboard back as <see cref="SnapshotClipboardAsync"/> read it, without Yank keeping that as a clip.</summary>
+    private void RestoreClipboard(DataPackage? before)
+    {
+        if (before is null)
+        {
+            return;
+        }
+
+        Suppress();
+        try
+        {
+            if (before.GetView().AvailableFormats.Count == 0)
+            {
+                Clipboard.Clear();
+            }
+            else
+            {
+                Clipboard.SetContent(before);
+                Clipboard.Flush();
+            }
+        }
+        catch (Exception ex) when (ex is COMException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            Log.Write("Clipboard", ex);
+        }
     }
 
     private async Task SaveSelectionAsync(nint target)
     {
         try
         {
-            if (await CopySelectionAsync(target) is not { } content)
+            var inBrowser = BrowserPage.IsBrowser(target);
+            if (await CopySelectionAsync(target, reportEmpty: !inBrowser) is not { } copy)
             {
+                return;
+            }
+
+            using var restoreWhenDone = copy;
+            if (copy.Content is not { } content)
+            {
+                await SaveBrowserPageAsync(target);
                 return;
             }
 
@@ -99,6 +210,30 @@ internal sealed partial class Host
             Log.Write("Save", ex);
             ShowHud(ex.Message, undo: false);
         }
+    }
+
+    /// <summary>With nothing selected in a browser, the page it shows is kept: its address and title, which the browser's window gives.</summary>
+    private async Task SaveBrowserPageAsync(nint target)
+    {
+        if (await BrowserPage.ReadAsync(target) is not { } page)
+        {
+            ShowHud("Nothing is selected.", undo: false);
+            return;
+        }
+
+        if (SavedItems.All().Any(item => item.Kind == SavedRecord.KindPage && string.Equals(item.Address, page.Address, StringComparison.Ordinal)))
+        {
+            ShowHud("Already saved", undo: false);
+            return;
+        }
+
+        var record = SavedItems.SavePage(page.Address, page.Title, "");
+        ArmUndo("Saved “" + ShortTitle(record.DisplayName) + "”", UndoScope.Snippet, () =>
+        {
+            SavedItems.Delete(record.Id);
+            AfterLocalChange();
+        });
+        AfterLocalChange();
     }
 
     private async Task SaveFilesAsync(IReadOnlyList<string> paths)

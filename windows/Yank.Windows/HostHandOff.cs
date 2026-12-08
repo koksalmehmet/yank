@@ -20,7 +20,7 @@ internal sealed partial class Host
     private const string HandOffFolderName = "handoff";
     private const string HandOffScriptName = "hand-off.ps1";
     private const int HandOffTextLimit = 20_000;
-    private const string HandOffIntro = "I copied this on my PC. Read it, then ask me what I want done with it.";
+    private const string HandOffIntro = "From Yank: I copied this on my PC. Read it, then ask me what I want done with it.";
     private const char TerminalSeparator = ';';
     private static readonly TimeSpan HandOffStale = TimeSpan.FromHours(24);
 

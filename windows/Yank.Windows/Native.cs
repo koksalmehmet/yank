@@ -107,6 +107,25 @@ internal static class Native
     [DllImport("user32.dll")]
     public static extern nint GetForegroundWindow();
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "GetWindowTextW")]
+    private static extern int GetWindowText(nint hwnd, [Out] char[] text, int maxCount);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowTextLengthW")]
+    private static extern int GetWindowTextLength(nint hwnd);
+
+    /// <summary>The title of a window, or empty when it has none.</summary>
+    public static string WindowTitle(nint hwnd)
+    {
+        var length = GetWindowTextLength(hwnd);
+        if (length <= 0)
+        {
+            return "";
+        }
+
+        var buffer = new char[length + 1];
+        return new string(buffer, 0, Math.Max(0, GetWindowText(hwnd, buffer, buffer.Length)));
+    }
+
     [DllImport("user32.dll")]
     public static extern uint GetWindowThreadProcessId(nint hwnd, out uint processId);
 

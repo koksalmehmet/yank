@@ -42,7 +42,7 @@ public sealed record SpeechModelEntry(
     public bool Understands(string language) => Languages is null || Languages.Contains(language, StringComparer.OrdinalIgnoreCase);
 }
 
-/// <summary>The list of speech models Yank can download, carried from docs/speech-models.json.</summary>
+/// <summary>The list of speech models Yank can download, embedded from docs/speech-models.json.</summary>
 public sealed class SpeechCatalogue
 {
     private const string ResourceName = "speech-models.json";
