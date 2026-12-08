@@ -18,8 +18,7 @@ internal static partial class ReaderText
 {
     private const string Terminators = ".!?…";
     private const string FullWidthTerminators = "。！？";
-    private const string Closers = "”’\"')]»";
-    private const string FullWidthClosers = "」』）】〕》";
+    private const string Closers = "”’\"')]»」』）】〕》";
 
     /// <summary>The paragraphs of a text: a blank line splits them, and a single line break inside one is a space.</summary>
     public static IReadOnlyList<string> Paragraphs(string text) =>
@@ -29,9 +28,9 @@ internal static partial class ReaderText
             .ToArray();
 
     /// <summary>
-    /// The sentences of a paragraph. One ends after full stops, question marks, exclamation marks or ellipses and any closing quotes or
-    /// brackets that follow, when a space or the paragraph's end comes next. It also ends after the full-width marks 。！？ and any
-    /// closing corner or full-width brackets that follow, whether or not a space comes next.
+    /// The sentences of a paragraph. One ends after a run of full stops, question marks, exclamation marks, ellipses or the full-width
+    /// marks 。！？ and any closing quotes or brackets that follow. A run that holds a full-width mark ends the sentence whatever comes
+    /// next; any other run does so only when a space or the paragraph's end comes next.
     /// </summary>
     public static IReadOnlyList<string> Sentences(string paragraph)
     {
@@ -40,22 +39,21 @@ internal static partial class ReaderText
         var index = 0;
         while (index < paragraph.Length)
         {
-            var fullWidth = FullWidthTerminators.Contains(paragraph[index], StringComparison.Ordinal);
-            if (!fullWidth && !Terminators.Contains(paragraph[index], StringComparison.Ordinal))
+            if (!IsEndMark(paragraph[index]))
             {
                 index++;
                 continue;
             }
 
             var end = index;
-            var marks = fullWidth ? FullWidthTerminators : Terminators;
-            var closers = fullWidth ? FullWidthClosers : Closers;
-            while (end < paragraph.Length && marks.Contains(paragraph[end], StringComparison.Ordinal))
+            var fullWidth = false;
+            while (end < paragraph.Length && IsEndMark(paragraph[end]))
             {
+                fullWidth |= FullWidthTerminators.Contains(paragraph[end], StringComparison.Ordinal);
                 end++;
             }
 
-            while (end < paragraph.Length && closers.Contains(paragraph[end], StringComparison.Ordinal))
+            while (end < paragraph.Length && Closers.Contains(paragraph[end], StringComparison.Ordinal))
             {
                 end++;
             }
@@ -72,6 +70,9 @@ internal static partial class ReaderText
         AddSentence(sentences, paragraph[start..]);
         return sentences;
     }
+
+    private static bool IsEndMark(char mark) =>
+        Terminators.Contains(mark, StringComparison.Ordinal) || FullWidthTerminators.Contains(mark, StringComparison.Ordinal);
 
     private static void AddSentence(List<string> sentences, string text)
     {
