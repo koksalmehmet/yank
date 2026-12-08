@@ -452,7 +452,7 @@ impl AppContext {
                 id: hex::encode(random_bytes::<TODO_ID_BYTES>()),
                 text: todo.text.chars().take(MAX_LINE_CHARS).collect(),
                 done: false,
-                owner: todo.owner.filter(|owner| has_owner(owner)),
+                owner: todo.owner.filter(|owner| has_owner(owner)).map(|owner| owner.trim().to_string()),
                 due: todo.due.as_deref().and_then(|due| due_millis(due, started_ms)),
             })
             .collect();
