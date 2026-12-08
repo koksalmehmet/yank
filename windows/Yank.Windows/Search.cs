@@ -11,6 +11,7 @@ internal sealed class Library
 {
     public required IReadOnlyList<ClipSummary> Clips { get; init; }
     public required IReadOnlyList<SnippetRecord> Snippets { get; init; }
+    public required IReadOnlyList<SavedRecord> Items { get; init; }
     public required IReadOnlyList<IndexedApp> Apps { get; init; }
     public required IReadOnlyList<IndexedFile> Files { get; init; }
     public required IReadOnlyDictionary<string, UsageRecord> Usage { get; init; }
@@ -57,6 +58,7 @@ internal static class PanelSearch
     public const string SectionAppsAndFiles = "Apps and files";
     public const string SectionCommands = "Commands";
 
+    private const int SearchableNoteCharacters = 2000;
     private const int ShortHexDigits = 3;
     private const int SecondsPerMinute = 60;
     private const int SecondsPerHour = 3600;
@@ -128,8 +130,9 @@ internal static class PanelSearch
             .OrderByDescending(clip => clip.Changed)
             .Select(clip => FromClip(library, clip))
             .Concat(library.Snippets
-                .OrderBy(snippet => snippet.Name, StringComparer.CurrentCultureIgnoreCase)
-                .Select(snippet => FromSnippet(library, snippet, "")))
+                .Select(snippet => FromSnippet(library, snippet, ""))
+                .Concat(library.Items.Select(item => FromSaved(library, item)))
+                .OrderBy(entry => entry.Title, StringComparer.CurrentCultureIgnoreCase))
             .Take(Metrics.EmptySaved)
             .ToList();
         Stamp(result, saved, SectionSaved);
@@ -169,6 +172,11 @@ internal static class PanelSearch
         foreach (var snippet in library.Snippets)
         {
             items.Add(FromSnippet(library, snippet, ""));
+        }
+
+        foreach (var item in library.Items)
+        {
+            items.Add(FromSaved(library, item));
         }
 
         foreach (var app in library.Apps)
@@ -237,12 +245,17 @@ internal static class PanelSearch
         }
 
         var snippet = library.Snippets.FirstOrDefault(item => item.Keyword.Length > 0 && string.Equals(item.Keyword, parts[0], StringComparison.OrdinalIgnoreCase));
-        if (snippet is null)
+        var saved = snippet is null
+            ? library.Items.FirstOrDefault(item => item.Keyword is { Length: > 0 } keyword && string.Equals(keyword, parts[0], StringComparison.OrdinalIgnoreCase))
+            : null;
+        var entry = snippet is not null
+            ? FromSnippet(library, snippet, parts.Length > 1 ? parts[1] : "")
+            : saved is not null ? FromSaved(library, saved) : null;
+        if (entry is null)
         {
             return;
         }
 
-        var entry = FromSnippet(library, snippet, parts.Length > 1 ? parts[1] : "");
         entries.RemoveAll(existing => existing.Id == entry.Id);
         entries.Insert(0, entry);
     }
@@ -330,6 +343,64 @@ internal static class PanelSearch
             Usage = usage?.Weight ?? 0,
             LastUsed = usage?.LastUsed ?? 0,
         };
+    }
+
+    private static Entry FromSaved(Library library, SavedRecord item)
+    {
+        var usage = Use(library, "saved:" + item.Id);
+        return new Entry
+        {
+            Id = "saved:" + item.Id,
+            Kind = EntryKind.Saved,
+            Group = ResultGroup.Snippets,
+            Title = item.DisplayName,
+            Detail = SavedMeta(item),
+            Icon = item.Kind switch
+            {
+                SavedRecord.KindPage => RowIcon.Link,
+                SavedRecord.KindFile => RowIcon.File,
+                _ => RowIcon.Text,
+            },
+            Keyword = item.Keyword is { Length: > 0 } keyword ? ";" + keyword : "",
+            Payload = item.Id,
+            Keywords = [item.Keyword ?? "", item.Group ?? "", item.Address ?? "", item.FileName ?? "", TextLimits.Cut(item.NoteText, SearchableNoteCharacters)],
+            Usage = usage?.Weight ?? 0,
+            LastUsed = usage?.LastUsed ?? item.NewestChange,
+        };
+    }
+
+    /// <summary>What a saved item is, where it is filed, and the one fact that tells it from its neighbours.</summary>
+    private static string SavedMeta(SavedRecord item)
+    {
+        var parts = new List<string>
+        {
+            item.Kind switch
+            {
+                SavedRecord.KindPage => "Page",
+                SavedRecord.KindFile => "File",
+                SavedRecord.KindMeeting => "Meeting",
+                _ => "Note",
+            },
+        };
+        if (item.Group is { } group)
+        {
+            parts.Add(group);
+        }
+
+        switch (item.Kind)
+        {
+            case SavedRecord.KindPage:
+                parts.Add("saved " + DateTimeOffset.FromUnixTimeMilliseconds(item.CreatedAt).LocalDateTime.ToString("d MMM", CultureInfo.CurrentCulture));
+                break;
+            case SavedRecord.KindFile when item.Size is long size:
+                parts.Add(FileSizes.Format(size));
+                break;
+            case SavedRecord.KindMeeting when item.StartedAt is long started && item.EndedAt is long ended && ended > started:
+                parts.Add(Math.Max(1, (int)Math.Round(TimeSpan.FromMilliseconds(ended - started).TotalMinutes)).ToString(CultureInfo.InvariantCulture) + " min");
+                break;
+        }
+
+        return string.Join(" · ", parts);
     }
 
     private static Entry FromApp(Library library, IndexedApp app)
