@@ -42,16 +42,25 @@ enum IOSSpeechModels {
     }
 
     static func installed() -> [IOSSpeechModel] {
-        guard let directory,
-              let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return [] }
+        guard let directory else { return [] }
+        let names: [String]
+        do {
+            names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        } catch {
+            return []
+        }
         return names.filter { $0.hasSuffix(".\(fileExtension)") }.sorted().compactMap { name in
             let url = directory.appendingPathComponent(name)
-            guard let model = try? Model(path: url.path, options: ModelOptions(metadataOnly: true)),
-                  let bytes = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int64
-            else { return nil }
-            return IOSSpeechModel(id: id(forFileName: name), fileName: name, bytes: bytes,
-                                  transcribes: model.roles.contains(.asr),
-                                  separatesSpeakers: model.roles.contains(.diarize))
+            do {
+                let model = try Model(path: url.path, options: ModelOptions(metadataOnly: true))
+                let bytes = try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64 ?? 0
+                return IOSSpeechModel(id: id(forFileName: name), fileName: name, bytes: bytes,
+                                      transcribes: model.roles.contains(.asr),
+                                      separatesSpeakers: model.roles.contains(.diarize))
+            } catch {
+                clipStoreLog.error("Could not read the header of a speech model file.")
+                return nil
+            }
         }
     }
 
