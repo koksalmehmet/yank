@@ -11,14 +11,14 @@ use crate::launcher_engine::{
 use crate::storage::{ClipItem, ClipKind, now_millis};
 use crate::sync::saved::{FileOrigin, KIND_FILE, KIND_MEETING, KIND_NOTE, KIND_PAGE, SavedRecord};
 use crate::ui::library::{self, DetailActions, DetailView};
-use crate::ui::{digest, meeting};
+use crate::ui::meeting;
 use crate::ui::{clamped_window_width, color_swatch_widget, focused_widget_is_button, key_cap_group};
 use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -39,6 +39,7 @@ const LIST_PAGE: &str = "list";
 const DETAIL_PAGE: &str = "detail";
 const UNDO_TOAST_SECONDS: u32 = 8;
 const ITEM_GONE_MESSAGE: &str = "That item is no longer in Saved";
+const NOTHING_THIS_MORNING: &str = "Nothing to come back to today.";
 
 /// A clip's title cut to what the delete toast shows.
 fn short_title(title: &str) -> String {
@@ -80,6 +81,8 @@ pub struct PanelWindow {
     pending_undo: Rc<RefCell<PendingClipUndo>>,
     /// The clips marked for "Paste several", in the order they were marked.
     marks: Rc<RefCell<Vec<String>>>,
+    /// Whether the "This morning" rows were asked for, so they show whatever the time of day.
+    digest_asked_for: Rc<Cell<bool>>,
     ctx: AppContext,
 }
 
@@ -208,6 +211,7 @@ impl PanelWindow {
             apps_cache: Rc::new(RefCell::new(load_desktop_apps())),
             pending_undo: Rc::new(RefCell::new(PendingClipUndo::default())),
             marks: Rc::new(RefCell::new(Vec::new())),
+            digest_asked_for: Rc::new(Cell::new(false)),
             ctx,
         };
         this.wire_events();
@@ -219,6 +223,11 @@ impl PanelWindow {
     }
 
     pub fn show(&self) {
+        self.show_with_digest(false);
+    }
+
+    fn show_with_digest(&self, asked_for: bool) {
+        self.digest_asked_for.set(asked_for);
         self.ctx.note_front_window();
         self.leave_detail(false);
         self.close_popover();
@@ -450,6 +459,11 @@ impl PanelWindow {
         drop(storage);
         let local_device = settings.device_name.clone();
 
+        let morning = if trimmed.is_empty() {
+            self.ctx.digest_for_panel(self.digest_asked_for.get())
+        } else {
+            None
+        };
         let results = query_panel(
             &query,
             &settings,
@@ -460,6 +474,7 @@ impl PanelWindow {
             &usage,
             &local_device,
             &PanelLive {
+                morning: morning.as_ref(),
                 agent_watch: &|| AgentWatch {
                     on: self.ctx.is_keeping_agents_awake(),
                     sessions: crate::keep_awake::agent_sessions(),
@@ -750,12 +765,12 @@ impl PanelWindow {
         }
     }
 
-    /// The panel opens on today's digest. Its items open in place.
+    /// The panel opens with the "This morning" rows at the top, whatever the time of day.
     pub fn open_digest(&self) {
-        self.show();
-        let panel = self.clone();
-        let open: Rc<dyn Fn(&str)> = Rc::new(move |id| panel.open_saved(id));
-        self.show_detail(digest::digest_view(&self.ctx, &self.detail_actions(), open));
+        self.show_with_digest(true);
+        if self.ctx.build_digest().is_empty() {
+            self.show_toast(NOTHING_THIS_MORNING);
+        }
     }
 
     /// The panel opens on the meeting being recorded.

@@ -3,6 +3,7 @@
 
 use crate::commands::{COMMAND_CATALOGUE, CommandId};
 use crate::config::{AppSortOrder, Settings};
+use crate::digest::Digest;
 use crate::storage::{ClipItem, ClipKind, ItemUsage, SnippetItem, format_compact_age};
 use crate::sync::saved::{KIND_FILE, KIND_MEETING, KIND_NOTE, KIND_PAGE, SavedRecord};
 use gtk4::gio;
@@ -23,9 +24,12 @@ const CALCULATOR_SCORE: i32 = 1200;
 const MILLIS_PER_SECOND: i64 = 1000;
 const MILLIS_PER_MINUTE: i64 = 60 * MILLIS_PER_SECOND;
 const DAY_AND_MONTH: &str = "%-d %b";
+const CLOCK_TIME: &str = "%H:%M";
+const WEEKDAY: &str = "%a";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResultGroup {
+    Morning,
     Recent,
     Saved,
     Clips,
@@ -40,6 +44,7 @@ pub enum ResultGroup {
 impl ResultGroup {
     pub fn title(self) -> &'static str {
         match self {
+            Self::Morning => "This morning",
             Self::Recent => "Recent",
             Self::Saved => "Saved",
             Self::Clips => "Clips",
@@ -127,6 +132,8 @@ pub fn load_desktop_apps() -> Vec<DesktopAppEntry> {
 
 /// What the panel asks the computer about while it builds the rows.
 pub struct PanelLive<'a> {
+    /// The daily digest, when the panel is to show it above the recent clips.
+    pub morning: Option<&'a Digest>,
     /// Whether Keep awake for agents is on and how many agents run. Asked only when its row is among the results.
     pub agent_watch: &'a dyn Fn() -> AgentWatch,
 }
@@ -150,7 +157,7 @@ pub fn query_panel(
 ) -> Vec<LauncherItem> {
     let query = raw_query.trim();
     if query.is_empty() {
-        return build_default_results(clips, snippets, saved, local_device);
+        return build_default_results(clips, snippets, saved, local_device, live.morning);
     }
     let usage_map: HashMap<&str, &ItemUsage> = usage_rows
         .iter()
@@ -164,7 +171,12 @@ fn build_default_results(
     snippets: &[SnippetItem],
     saved_records: &[SavedRecord],
     local_device: &str,
+    morning: Option<&Digest>,
 ) -> Vec<LauncherItem> {
+    let mut top_rows = morning.map(|digest| morning_rows(digest, saved_records)).unwrap_or_default();
+    let brought_back: Vec<&str> = morning
+        .map(|digest| digest.resurfaced.iter().map(|item| item.id.as_str()).collect())
+        .unwrap_or_default();
     // File clips are clips, so they sit among the recent ones by the time they were made.
     let mut recent: Vec<(i64, LauncherItem)> = clips
         .iter()
@@ -178,9 +190,14 @@ fn build_default_results(
         )
         .collect();
     recent.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
-    let mut out: Vec<LauncherItem> = recent.into_iter().take(MAX_RECENT).map(|(_, item)| item).collect();
+    let mut out: Vec<LauncherItem> = Vec::new();
+    out.append(&mut top_rows);
+    out.extend(recent.into_iter().take(MAX_RECENT).map(|(_, item)| item));
 
-    let mut library: Vec<&SavedRecord> = saved_records.iter().filter(|record| is_saved_record(record)).collect();
+    let mut library: Vec<&SavedRecord> = saved_records
+        .iter()
+        .filter(|record| is_saved_record(record) && !brought_back.contains(&record.id.as_str()))
+        .collect();
     library.sort_by_key(|record| std::cmp::Reverse(record.newest_change_ms()));
     let mut saved: Vec<LauncherItem> = library
         .into_iter()
@@ -196,6 +213,76 @@ fn build_default_results(
     saved.truncate(MAX_SAVED);
     out.extend(saved);
     out
+}
+
+/// The rows of the daily digest: the agent runs that ended, the meetings with to-dos for the person, then what is
+/// brought back from Saved.
+fn morning_rows(digest: &Digest, saved: &[SavedRecord]) -> Vec<LauncherItem> {
+    let runs = digest.runs.iter().map(|run| LauncherItem {
+        item_key: format!("digest:run:{}", run.at_ms),
+        group: ResultGroup::Morning,
+        title: run.title.clone(),
+        secondary: clock_time(run.at_ms),
+        title_mono: false,
+        secondary_mono: false,
+        icon: RowIcon::Named(if run.finished { "emblem-ok-symbolic" } else { "dialog-warning-symbolic" }.to_string()),
+        action: LauncherAction::CopyText {
+            text: [run.title.as_str(), run.body.as_str()]
+                .iter()
+                .filter(|part| !part.is_empty())
+                .copied()
+                .collect::<Vec<_>>()
+                .join("\n"),
+            feedback: "Copied".to_string(),
+        },
+        score: 0,
+        primary_verb: "Open",
+        saved: false,
+    });
+    let meetings = digest.meetings.iter().map(|meeting| {
+        let noun = if meeting.open == 1 { "open to-do" } else { "open to-dos" };
+        LauncherItem {
+            item_key: format!("digest:meeting:{}", meeting.meeting_id),
+            group: ResultGroup::Morning,
+            title: format!(
+                "{} {noun} for you from {}",
+                meeting.open,
+                meeting.meeting.as_deref().unwrap_or("a meeting")
+            ),
+            secondary: weekday(meeting.at_ms),
+            title_mono: false,
+            secondary_mono: false,
+            icon: RowIcon::Named("system-users-symbolic".to_string()),
+            action: LauncherAction::OpenSaved { id: meeting.meeting_id.clone() },
+            score: 0,
+            primary_verb: "Open",
+            saved: false,
+        }
+    });
+    let brought_back = digest
+        .resurfaced
+        .iter()
+        .filter_map(|item| saved.iter().find(|record| record.id == item.id))
+        .map(|record| saved_to_item(record, ResultGroup::Morning, 0));
+    runs.chain(meetings).chain(brought_back).collect()
+}
+
+/// A moment as "03:12".
+fn clock_time(at_ms: i64) -> String {
+    format_local(at_ms, CLOCK_TIME)
+}
+
+/// A moment's day of the week, as "Thu".
+fn weekday(at_ms: i64) -> String {
+    format_local(at_ms, WEEKDAY)
+}
+
+fn format_local(at_ms: i64, format: &str) -> String {
+    glib::DateTime::from_unix_local(at_ms / MILLIS_PER_SECOND)
+        .ok()
+        .and_then(|time| time.format(format).ok())
+        .map(|text| text.to_string())
+        .unwrap_or_default()
 }
 
 /// Whether Saved shows the record: a note, a page, or a file the person saved.
@@ -652,11 +739,7 @@ fn saved_row_words(record: &SavedRecord) -> String {
 
 /// A day as "7 Nov".
 fn day_and_month(at_ms: i64) -> String {
-    glib::DateTime::from_unix_local(at_ms / MILLIS_PER_SECOND)
-        .ok()
-        .and_then(|time| time.format(DAY_AND_MONTH).ok())
-        .map(|text| text.to_string())
-        .unwrap_or_default()
+    format_local(at_ms, DAY_AND_MONTH)
 }
 
 /// A size as a person reads it: "812 KB", "2.4 MB".
