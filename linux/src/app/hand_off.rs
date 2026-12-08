@@ -20,6 +20,8 @@ const HAND_OFF_DIRECTORY: &str = "yank-hand-off";
 const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
 const PRIVATE_FILE_MODE: u32 = 0o600;
 const STALE_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+/// The most clipboard text that goes into the prompt. Linux limits one argument to 128 KiB, and the prompt is one.
+const MAX_CLIPBOARD_PROMPT_BYTES: usize = 100 * 1024;
 const PROMPT_INTRO: &str = "I copied this on my computer. Read it, then ask me what I want done with it.";
 const NOTHING_TO_HAND_OFF: &str = "Nothing on the clipboard to hand off";
 const NO_AGENTS: &str = "No Claude Code or Codex found on this computer";
@@ -176,7 +178,11 @@ impl AppContext {
         let mut prompt = String::from(PROMPT_INTRO);
         if let Some(text) = &copied.text {
             prompt.push_str("\n\nClipboard:\n\n");
-            prompt.push_str(text);
+            let shown = &text[..crate::sync::saved::floor_char_boundary(text, MAX_CLIPBOARD_PROMPT_BYTES)];
+            prompt.push_str(shown);
+            if shown.len() < text.len() {
+                prompt.push_str("\n\n[The clipboard text was too long and is cut here.]");
+            }
             if let Some(app) = self.source_of_latest_clip(text) {
                 prompt.push_str(&format!("\n\nI copied it in {app}."));
             }
