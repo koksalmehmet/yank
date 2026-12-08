@@ -12,11 +12,13 @@ use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use transcribe_cpp::{Feature, Model, ParakeetVocabularyOptions, RunExtension, RunOptions, VadOptions};
 
 const MODELS_DIRECTORY: &str = "speech-models";
 const PARTIAL_EXTENSION: &str = "part";
+/// How much of a partial file is read at a time to hash it.
+const PARTIAL_READ_BYTES: usize = 64 * 1024;
 const HUB: &str = "https://huggingface.co";
 /// Audio shorter than this has nothing to transcribe.
 const MIN_SAMPLES: usize = 4_000;
@@ -253,7 +255,8 @@ pub fn size_label(bytes: u64) -> String {
 }
 
 /// Fetches a file into the models folder. `progress` counts the bytes written. The file appears under its own name
-/// only once its size and hash are right.
+/// only once its size and hash are right. A download that broke off leaves what it got, and the next try goes on
+/// from there.
 pub async fn download(file: ModelFile, progress: Arc<AtomicU64>) -> Result<(), String> {
     let destination = file.path();
     let Some(folder) = destination.parent() else {
@@ -264,19 +267,19 @@ pub async fn download(file: ModelFile, progress: Arc<AtomicU64>) -> Result<(), S
         "Could not prepare the folder for the model".to_string()
     })?;
     let partial = destination.with_extension(PARTIAL_EXTENSION);
-    let result = fetch(file, &partial, &progress).await;
-    match result {
+    match fetch(file, &partial, &progress).await {
         Ok(()) => tokio::fs::rename(&partial, &destination).await.map_err(|err| {
             eprintln!("yank: could not keep the model: {err}");
             "Could not keep the model".to_string()
         }),
-        Err(message) => {
-            if let Err(err) = tokio::fs::remove_file(&partial).await
+        Err(failure) => {
+            if !failure.keep_partial
+                && let Err(err) = tokio::fs::remove_file(&partial).await
                 && err.kind() != std::io::ErrorKind::NotFound
             {
                 eprintln!("yank: could not remove a partial model: {err}");
             }
-            Err(message)
+            Err(failure.message)
         }
     }
 }
@@ -291,44 +294,118 @@ pub async fn download_model(file: ModelFile, progress: Arc<AtomicU64>) -> Result
     download(detector, Arc::new(AtomicU64::new(0))).await
 }
 
-async fn fetch(file: ModelFile, partial: &std::path::Path, progress: &AtomicU64) -> Result<(), String> {
-    let response = reqwest::get(file.url()).await.map_err(|err| {
-        eprintln!("yank: could not reach the model's host: {err}");
-        "Could not reach the model's host".to_string()
-    })?;
-    if !response.status().is_success() {
-        eprintln!("yank: the model's host answered {}", response.status());
-        return Err("The model's host did not give the model".to_string());
+/// Why a download stopped, and whether what it got so far is worth keeping for the next try.
+struct FetchFailure {
+    message: String,
+    keep_partial: bool,
+}
+
+impl FetchFailure {
+    /// The download stopped, and what it got is still good.
+    fn interrupted(message: &str) -> Self {
+        Self { message: message.to_string(), keep_partial: true }
     }
-    let mut out = tokio::fs::File::create(partial).await.map_err(|err| {
-        eprintln!("yank: could not start the model file: {err}");
-        "Could not write the model".to_string()
-    })?;
-    let mut hasher = Sha256::new();
-    let mut written: u64 = 0;
-    let mut stream = response.bytes_stream();
-    while let Some(piece) = stream.next().await {
-        let piece = piece.map_err(|err| {
-            eprintln!("yank: the model download broke off: {err}");
-            "The download broke off".to_string()
-        })?;
-        written += piece.len() as u64;
-        if written > file.bytes {
-            return Err("The model is bigger than it should be".to_string());
+
+    /// What it got is wrong, so the next try starts again.
+    fn spoiled(message: &str) -> Self {
+        Self { message: message.to_string(), keep_partial: false }
+    }
+}
+
+/// Feeds what an earlier try left in `partial` to `hasher` and returns how many bytes that was. A partial that is
+/// longer than the model is thrown away.
+async fn read_partial(partial: &std::path::Path, limit: u64, hasher: &mut Sha256) -> Result<u64, FetchFailure> {
+    let mut existing = match tokio::fs::File::open(partial).await {
+        Ok(existing) => existing,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(err) => {
+            eprintln!("yank: could not read the partial model: {err}");
+            return Err(FetchFailure::spoiled("Could not read the part of the model that was fetched"));
         }
-        hasher.update(&piece);
-        out.write_all(&piece).await.map_err(|err| {
-            eprintln!("yank: could not write the model: {err}");
-            "Could not write the model".to_string()
+    };
+    let mut buffer = vec![0u8; PARTIAL_READ_BYTES];
+    let mut held: u64 = 0;
+    loop {
+        let read = existing.read(&mut buffer).await.map_err(|err| {
+            eprintln!("yank: could not read the partial model: {err}");
+            FetchFailure::spoiled("Could not read the part of the model that was fetched")
         })?;
-        progress.store(written, Ordering::Relaxed);
+        if read == 0 {
+            break;
+        }
+        held += read as u64;
+        if held > limit {
+            return Err(FetchFailure::spoiled("The model is bigger than it should be"));
+        }
+        hasher.update(&buffer[..read]);
     }
-    out.flush().await.map_err(|err| {
-        eprintln!("yank: could not finish the model file: {err}");
-        "Could not write the model".to_string()
-    })?;
-    if written != file.bytes || hex::encode(hasher.finalize()) != file.sha256 {
-        return Err("The model did not match its checksum".to_string());
+    Ok(held)
+}
+
+async fn fetch(file: ModelFile, partial: &std::path::Path, progress: &AtomicU64) -> Result<(), FetchFailure> {
+    let mut hasher = Sha256::new();
+    let mut written = read_partial(partial, file.bytes, &mut hasher).await?;
+    progress.store(written, Ordering::Relaxed);
+    if written < file.bytes {
+        let mut request = reqwest::Client::new().get(file.url());
+        if written > 0 {
+            request = request.header(reqwest::header::RANGE, format!("bytes={written}-"));
+        }
+        let response = request.send().await.map_err(|err| {
+            eprintln!("yank: could not reach the model's host: {err}");
+            FetchFailure::interrupted("Could not reach the model's host")
+        })?;
+        let status = response.status();
+        if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+            return Err(FetchFailure::spoiled("The model's host could not go on from where the download stopped"));
+        }
+        if !status.is_success() {
+            eprintln!("yank: the model's host answered {status}");
+            return Err(FetchFailure::interrupted("The model's host did not give the model"));
+        }
+        let resuming = status == reqwest::StatusCode::PARTIAL_CONTENT && written > 0;
+        if !resuming {
+            hasher = Sha256::new();
+            written = 0;
+        }
+        let mut out = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .append(resuming)
+            .truncate(!resuming)
+            .open(partial)
+            .await
+            .map_err(|err| {
+                eprintln!("yank: could not start the model file: {err}");
+                FetchFailure::interrupted("Could not write the model")
+            })?;
+        let mut stream = response.bytes_stream();
+        while let Some(piece) = stream.next().await {
+            let piece = piece.map_err(|err| {
+                eprintln!("yank: the model download broke off: {err}");
+                FetchFailure::interrupted("The download broke off")
+            })?;
+            written += piece.len() as u64;
+            if written > file.bytes {
+                return Err(FetchFailure::spoiled("The model is bigger than it should be"));
+            }
+            hasher.update(&piece);
+            out.write_all(&piece).await.map_err(|err| {
+                eprintln!("yank: could not write the model: {err}");
+                FetchFailure::interrupted("Could not write the model")
+            })?;
+            progress.store(written, Ordering::Relaxed);
+        }
+        out.flush().await.map_err(|err| {
+            eprintln!("yank: could not finish the model file: {err}");
+            FetchFailure::interrupted("Could not write the model")
+        })?;
+    }
+    if written != file.bytes {
+        return Err(FetchFailure::interrupted("The download broke off"));
+    }
+    if hex::encode(hasher.finalize()) != file.sha256 {
+        return Err(FetchFailure::spoiled("The model did not match its checksum"));
     }
     Ok(())
 }
