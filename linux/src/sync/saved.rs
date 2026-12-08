@@ -53,6 +53,7 @@ pub const MAX_TRANSCRIPT_BYTES: u64 = 8 * 1024 * 1024;
 pub const MAX_NAME_CHARS: usize = 80;
 const MAX_DEVICE_NAME_BYTES: usize = 64;
 const MAX_FILE_NAME_CHARS: usize = 255;
+const MAX_ADDRESS_BYTES: usize = 2048;
 const DEFAULT_NOTE_NAME: &str = "Note";
 const DEFAULT_MIME_TYPE: &str = "application/octet-stream";
 
@@ -321,6 +322,11 @@ impl SavedRecord {
     /// A Saved file stays. A file clip is deleted by "Keep clips for".
     pub fn is_kept(&self) -> bool {
         self.bool_field(KEPT).unwrap_or(false)
+    }
+
+    /// A file kept as a clip, not saved.
+    pub fn is_file_clip(&self) -> bool {
+        self.kind == KIND_FILE && !self.is_kept()
     }
 
     /// The files this record carries now. A deleted record names none.
@@ -598,6 +604,13 @@ pub fn derived_name(text: &str) -> String {
             || DEFAULT_NOTE_NAME.to_string(),
             |line| line.chars().take(MAX_NAME_CHARS).collect(),
         )
+}
+
+/// An http or https address of the length a page record allows.
+pub fn is_web_address(address: &str) -> bool {
+    address.len() <= MAX_ADDRESS_BYTES
+        && (address.starts_with("https://") || address.starts_with("http://"))
+        && !address.contains(char::is_whitespace)
 }
 
 /// A group name with its edges trimmed, or none when nothing is left.

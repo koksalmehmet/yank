@@ -4,10 +4,13 @@
 use ashpd::desktop::background::Background;
 use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut};
 use futures_util::StreamExt;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use zbus::{Connection, interface};
 
 pub const SHORTCUT_ID_PANEL: &str = "yank-panel";
+pub const SHORTCUT_ID_SAVE: &str = "yank-save";
+const SAVE_SHORTCUT_TRIGGER: &str = "CTRL+ALT+s";
 const SNI_WATCHER_BUS: &str = "org.kde.StatusNotifierWatcher";
 const SNI_WATCHER_PATH: &str = "/StatusNotifierWatcher";
 const SNI_WATCHER_IFACE: &str = "org.kde.StatusNotifierWatcher";
@@ -16,16 +19,21 @@ const SNI_ITEM_PATH: &str = "/StatusNotifierItem";
 #[derive(Debug, Clone)]
 pub enum PortalShortcutsStatus {
     Checking,
-    Ready { panel_trigger: Option<String> },
+    /// The keys the system gave each shortcut, by the shortcut's id. A shortcut it gave none is missing.
+    Ready { triggers: HashMap<String, String> },
     Unavailable,
 }
 
 impl PortalShortcutsStatus {
-    pub fn panel_trigger(&self) -> Option<&str> {
+    pub fn trigger(&self, shortcut_id: &str) -> Option<&str> {
         match self {
-            Self::Ready { panel_trigger } => panel_trigger.as_deref(),
+            Self::Ready { triggers } => triggers.get(shortcut_id).map(String::as_str),
             _ => None,
         }
+    }
+
+    pub fn panel_trigger(&self) -> Option<&str> {
+        self.trigger(SHORTCUT_ID_PANEL)
     }
 }
 
@@ -101,8 +109,10 @@ async fn run_global_shortcuts(
     };
 
     let panel_xdg = to_xdg_trigger(&panel_pref);
-    let shortcuts = [NewShortcut::new(SHORTCUT_ID_PANEL, "Open Yank")
-        .preferred_trigger(Some(panel_xdg.as_str()))];
+    let shortcuts = [
+        NewShortcut::new(SHORTCUT_ID_PANEL, "Open Yank").preferred_trigger(Some(panel_xdg.as_str())),
+        NewShortcut::new(SHORTCUT_ID_SAVE, "Save to Yank").preferred_trigger(Some(SAVE_SHORTCUT_TRIGGER)),
+    ];
 
     match proxy
         .bind_shortcuts(&session, &shortcuts, None, Default::default())
@@ -110,15 +120,13 @@ async fn run_global_shortcuts(
     {
         Ok(req) => match req.response() {
             Ok(bound) => {
-                let panel_trigger = bound
+                let triggers: HashMap<String, String> = bound
                     .shortcuts()
                     .iter()
-                    .find(|sc| sc.id() == SHORTCUT_ID_PANEL)
-                    .map(|sc| sc.trigger_description().trim().to_string())
-                    .filter(|desc| !desc.is_empty());
-                let _ = tx.send(PortalEvent::ShortcutsStatus(PortalShortcutsStatus::Ready {
-                    panel_trigger,
-                }));
+                    .map(|sc| (sc.id().to_string(), sc.trigger_description().trim().to_string()))
+                    .filter(|(_, description)| !description.is_empty())
+                    .collect();
+                let _ = tx.send(PortalEvent::ShortcutsStatus(PortalShortcutsStatus::Ready { triggers }));
             }
             Err(_) => {
                 let _ = tx.send(PortalEvent::ShortcutsStatus(

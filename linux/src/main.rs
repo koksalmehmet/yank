@@ -12,6 +12,7 @@ mod keep_awake;
 mod launcher_engine;
 mod link_clean;
 mod portal;
+mod readable;
 mod source_watch;
 mod storage;
 mod sync;

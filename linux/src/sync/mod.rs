@@ -21,13 +21,14 @@ use crate::storage::{
 };
 use crate::sync::notices::NoticeEntry;
 use crate::sync::saved::{
-    FILE_CONTENT, FILE_TEXT, FILE_TRANSCRIPT, MAX_PAGE_TEXT_BYTES, MAX_TRANSCRIPT_BYTES, SavedRecord,
+    FILE_CONTENT, FILE_TEXT, FILE_TRANSCRIPT, KIND_NOTE, KIND_PAGE, MAX_NOTE_BYTES, MAX_PAGE_TEXT_BYTES,
+    MAX_TRANSCRIPT_BYTES, SavedRecord, is_web_address,
 };
 use crate::sync::client::{SyncApiError, SyncClient};
 use crate::sync::crypto::{
     AccountKeys, CryptoError, FILE_CHUNK_SIZE, FIXED_RECORD_ID, FIXED_RECORD_ID_HEX, FileDescriptor, FileOpener,
     FileSealer, ID_SIZE,
-    InboxPlaintext, KEY_SIZE, OpenedPairingRequest, PROTOCOL_VERSION, PairingOffer, PushNotice,
+    InboxPlaintext, InboxSave, KEY_SIZE, OpenedPairingRequest, PROTOCOL_VERSION, PairingOffer, PushNotice,
     PairingRequestState, SealedRecord, SharePayload, create_pairing_offer, create_pairing_request,
     create_pairing_response, decode_recovery_key, derive_account_keys, encode_recovery_key,
     inbox_attachment_id, is_pairing2, open_file, open_inbox_item, open_pairing_request_for_offer,
@@ -36,7 +37,7 @@ use crate::sync::crypto::{
 };
 use crate::sync::models::{
     AccountMarker, ClipAnnotationClocks, ClipSourceWire, ClipWire, DeviceField, DeviceRecordWire,
-    EMAIL_TOKEN_KIND, EMAIL_TOKEN_NAME, InboxToken, LiveClipWire, RecordEnvelope, RemoteRecord,
+    BROWSER_SAVE_TOKEN_NAME, EMAIL_TOKEN_KIND, EMAIL_TOKEN_NAME, InboxToken, LiveClipWire, RecordEnvelope, RemoteRecord,
     SHARE_LINK_DAYS, ServerDeviceList, ServerInfo, SettingsWire, SnippetFieldWire, SnippetWire,
     WEBHOOK_TOKEN_KIND, WEBHOOK_TOKEN_NAME,
 };
@@ -64,6 +65,8 @@ const SETTINGS_COLLECTION: &str = "settings";
 const NOTICES_COLLECTION: &str = "notices";
 const SAVED_COLLECTION: &str = "saved";
 const IOS_PLATFORM: &str = "iOS";
+const TEXT_MIME: &str = "text/plain";
+const MAX_PAGE_TITLE_CHARS: usize = 256;
 const SETTINGS_KNOWN_KEYS: [&str; 4] = ["historyLimit", "retentionMinutes", "retentionDays", "updatedAt"];
 const DEVICE_NAME_MAX_BYTES: usize = 64;
 const SECONDS_PER_DAY: i64 = 24 * 60 * 60;
@@ -382,20 +385,43 @@ impl SyncSession {
                 return Err(err.into());
             }
         };
-        let address = strip_default_port(self.server_address());
+        Ok(EmailKeys {
+            address: format!("{}{EMAIL_INTAKE_PATH}", strip_default_port(self.server_address())),
+            email_token: email.token,
+            send_key: self.send_key(&webhook.token, WEBHOOK_TOKEN_NAME),
+        })
+    }
+
+    /// What a sender holds to post sealed items into this account's inbox.
+    fn send_key(&self, token: &str, name: &str) -> String {
         let send_key = serde_json::json!({
-            "server": address,
+            "server": strip_default_port(self.server_address()),
             "account": self.keys.account_header(),
-            "token": webhook.token,
-            "name": WEBHOOK_TOKEN_NAME,
+            "token": token,
+            "name": name,
             "kind": WEBHOOK_TOKEN_KIND,
             "inboxKey": URL_SAFE_NO_PAD.encode(self.keys.inbox_public_key()),
         });
-        Ok(EmailKeys {
-            address: format!("{address}{EMAIL_INTAKE_PATH}"),
-            email_token: email.token,
-            send_key: format!("{SEND_KEY_PREFIX}{}", URL_SAFE_NO_PAD.encode(send_key.to_string())),
-        })
+        format!("{SEND_KEY_PREFIX}{}", URL_SAFE_NO_PAD.encode(send_key.to_string()))
+    }
+
+    /// Makes the token the browser extension saves with. Returns its send key, which is shown once.
+    pub async fn turn_on_browser_save(&self) -> Result<String, SyncError> {
+        let token = self
+            .client
+            .create_inbox_token(&self.keys, BROWSER_SAVE_TOKEN_NAME, WEBHOOK_TOKEN_KIND)
+            .await?;
+        Ok(self.send_key(&token.token, BROWSER_SAVE_TOKEN_NAME))
+    }
+
+    /// Removes the token the switch made and no others.
+    pub async fn turn_off_browser_save(&self) -> Result<(), SyncError> {
+        for token in self.list_inbox_tokens().await? {
+            if token.is_browser_save_token() {
+                self.client.delete_inbox_token(&self.keys, &token.id).await?;
+            }
+        }
+        Ok(())
     }
 
     /// Removes the switch's own tokens and no others.
@@ -1393,7 +1419,7 @@ impl SyncSession {
         ))
     }
 
-    pub async fn import_inbox(&self) -> Result<(usize, usize), SyncError> {
+    pub async fn import_inbox(&self, db_path: &Path) -> Result<(usize, usize), SyncError> {
         let mut imported = 0usize;
         let mut needs_device = 0usize;
         let mut after: Option<String> = None;
@@ -1452,6 +1478,25 @@ impl SyncSession {
                     }
                 };
 
+                if let Some(save) = opened.save
+                    && let Some(result) = self.import_saved_item(&id_bytes, &opened, save, db_path).await?
+                {
+                    match result {
+                        InboxClipPutResult::Created => {
+                            imported += 1;
+                            let _ = self.client.delete_inbox_item(&self.keys, &item.id).await;
+                        }
+                        InboxClipPutResult::AlreadyExists => {
+                            let _ = self.client.delete_inbox_item(&self.keys, &item.id).await;
+                        }
+                        InboxClipPutResult::Skipped => eprintln!(
+                            "yank: inbox item {} could not be imported and was left queued",
+                            item.id
+                        ),
+                    }
+                    continue;
+                }
+
                 let Some(planned) = build_inbox_clips(&id_bytes, &opened, &item.kind, &item.source)
                 else {
                     eprintln!(
@@ -1501,6 +1546,105 @@ impl SyncSession {
             after = Some(page.next);
         }
         Ok((imported, needs_device))
+    }
+
+    /// Makes the page or the note an inbox item asks for. `None` when the item does not fit that request, so
+    /// that it is imported as a clip instead. A page or a note that Saved holds already is not made again.
+    async fn import_saved_item(
+        &self,
+        item_id: &[u8; ID_SIZE],
+        opened: &InboxPlaintext,
+        save: InboxSave,
+        db_path: &Path,
+    ) -> Result<Option<InboxClipPutResult>, SyncError> {
+        let id_hex = hex::encode(item_id);
+        let device = hex::encode(self.device_id);
+        let created_at = opened.received_at.saturating_mul(1000);
+        let live = Storage::open(db_path)?.live_saved()?;
+        let mut files = BTreeMap::new();
+        let mut uploaded: Vec<String> = Vec::new();
+        let record = match save {
+            InboxSave::Page => {
+                let address = opened.text.trim();
+                if !is_web_address(address) {
+                    return Ok(None);
+                }
+                if live
+                    .iter()
+                    .any(|record| record.kind == KIND_PAGE && record.address().as_deref() == Some(address))
+                {
+                    return Ok(Some(InboxClipPutResult::AlreadyExists));
+                }
+                let title: String = opened.title.as_deref().unwrap_or_default().chars().take(MAX_PAGE_TITLE_CHARS).collect();
+                let page_text = opened
+                    .attachments
+                    .iter()
+                    .find(|attachment| attachment.mime == TEXT_MIME && attachment.data.len() as u64 <= MAX_PAGE_TEXT_BYTES);
+                if let Some(attachment) = page_text {
+                    match self.upload_inbox_blob(&attachment.data).await {
+                        Ok((file_id_hex, descriptor)) => {
+                            uploaded.push(file_id_hex);
+                            files.insert(FILE_TEXT.to_string(), descriptor);
+                        }
+                        Err(err) if is_fatal_inbox_error(&err) => return Err(err),
+                        Err(_) => return Ok(Some(InboxClipPutResult::Skipped)),
+                    }
+                }
+                SavedRecord::page(
+                    id_hex,
+                    address,
+                    &title,
+                    !files.is_empty(),
+                    created_at,
+                    Some(&device),
+                    Some(&self.device_name),
+                )
+            }
+            InboxSave::Note => {
+                let text = opened.text.trim();
+                if text.is_empty() || opened.text.len() > MAX_NOTE_BYTES {
+                    return Ok(None);
+                }
+                if live.iter().any(|record| record.kind == KIND_NOTE && record.text().trim() == text) {
+                    return Ok(Some(InboxClipPutResult::AlreadyExists));
+                }
+                SavedRecord::note(id_hex, &opened.text, None, created_at, Some(&device), Some(&self.device_name))
+            }
+        };
+        let result = self.put_new_saved(&record, &files).await;
+        if !matches!(result, Ok(InboxClipPutResult::Created)) {
+            self.cleanup_uploaded_files(&uploaded).await;
+        }
+        result.map(Some)
+    }
+
+    /// Writes a Saved record that is new to the server.
+    async fn put_new_saved(
+        &self,
+        record: &SavedRecord,
+        files: &BTreeMap<String, FileDescriptor>,
+    ) -> Result<InboxClipPutResult, SyncError> {
+        let id_bytes = decode_hex_id(&record.id)?;
+        let envelope = RecordEnvelope {
+            v: PROTOCOL_VERSION,
+            files: files.clone(),
+            item: record.to_item(),
+        };
+        let json = serde_json::to_vec(&envelope).map_err(|err| SyncError::Serialization(err.to_string()))?;
+        let sealed = seal_record(&json, &self.keys.account_id, &self.keys.data_key, SAVED_COLLECTION, &id_bytes)?;
+        if (sealed.ciphertext.len() as u64) > self.server_info.max_record_bytes {
+            return Ok(InboxClipPutResult::Skipped);
+        }
+        match self
+            .client
+            .put_record(&self.keys, SAVED_COLLECTION, &record.id, &sealed.write_salt, sealed.ciphertext, None)
+            .await
+        {
+            Ok(_) => Ok(InboxClipPutResult::Created),
+            Err(SyncApiError::Status { status: 409 | 412, .. }) => Ok(InboxClipPutResult::AlreadyExists),
+            Err(err) if err.is_fatal_sync() => Err(SyncError::Api(err)),
+            Err(_) => Ok(InboxClipPutResult::Skipped),
+        }
     }
 
     async fn publish_inbox_clip(
@@ -1677,8 +1821,10 @@ impl SyncSession {
         &self,
         after: u64,
         wait_seconds: u64,
-        files_dir: &Path,
+        db_path: &Path,
     ) -> Result<SyncPullOutcome, SyncError> {
+        let files_dir = Storage::saved_files_dir_for(db_path);
+        let files_dir = files_dir.as_path();
         let capped_wait = wait_seconds.min(self.server_info.max_wait_seconds);
         let mut page = self
             .client
@@ -1687,7 +1833,7 @@ impl SyncSession {
         let mut inbox_arrivals = 0usize;
         let mut inbox_needs_device = 0usize;
         if page.inbox > 0 {
-            match self.import_inbox().await {
+            match self.import_inbox(db_path).await {
                 Ok((imported, needs_device)) => {
                     inbox_arrivals = imported;
                     inbox_needs_device = needs_device;
@@ -1789,7 +1935,7 @@ impl SyncSession {
     pub async fn retry_failed_records(
         &self,
         retries: &[SyncRetryRecord],
-        files_dir: &Path,
+        db_path: &Path,
     ) -> Result<
         (
             Vec<ClipItem>,
@@ -1801,6 +1947,8 @@ impl SyncSession {
         ),
         SyncError,
     > {
+        let files_dir = Storage::saved_files_dir_for(db_path);
+        let files_dir = files_dir.as_path();
         let mut clips = Vec::new();
         let mut snippets = Vec::new();
         let mut devices = Vec::new();

@@ -15,7 +15,7 @@ mod saved_store;
 mod synced_fields;
 
 pub use notices_store::DirtyNotice;
-pub use saved_store::{PulledSaved, StoredSaved, write_blob};
+pub use saved_store::{LocalFile, PulledSaved, StoredSaved, copy_blob};
 
 const MERGE_BUMP_MS: i64 = 10;
 const SQLITE_BUSY_TIMEOUT_MS: i64 = 5000;

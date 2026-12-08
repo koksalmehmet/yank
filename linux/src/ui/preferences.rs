@@ -54,6 +54,9 @@ const SEPARATE_KEY_ACTION: &str = "Set up";
 const EMAIL_ON_FAILED: &str = "Could not turn this on. Try again.";
 const EMAIL_OFF_FAILED: &str = "Could not turn this off. Try again.";
 const EMAIL_OFF_TITLE: &str = "Turn off sending by email?";
+const BROWSER_SWITCH_TITLE: &str = "Save from the browser";
+const BROWSER_OFF_TITLE: &str = "Turn off saving from the browser?";
+const BROWSER_OFF_BODY: &str = "The send key in the extension stops working straight away.";
 const EMAIL_OFF_BODY: &str = "The email address and the webhook address stop working straight away.";
 /// Yank never keeps what a password manager marks as secret, so the row only says so.
 const FORGET_SECRETS_TITLE: &str = "Forget passwords and one-time codes";
@@ -154,6 +157,19 @@ fn build_general_page(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw:
     }
     yank_key_row.add_suffix(&copy_command);
     keys_group.add(&yank_key_row);
+
+    let save_trigger = portal_status.trigger(SHORTCUT_ID_SAVE);
+    let save_key_row = adw::ActionRow::builder()
+        .title("Save key")
+        .subtitle(if save_trigger.is_some() { "Saves what is selected" } else { "Set in system keyboard shortcuts" })
+        .build();
+    if let Some(trigger) = save_trigger {
+        let tokens = trigger_tokens(trigger);
+        if !tokens.is_empty() {
+            save_key_row.add_suffix(&key_cap_group(&tokens));
+        }
+    }
+    keys_group.add(&save_key_row);
 
     let setup_row = adw::ButtonRow::builder().title("Change key…").build();
     {
@@ -1076,6 +1092,7 @@ fn platform_label(raw: &str) -> &str {
 struct TokenRows {
     email_group: adw::PreferencesGroup,
     switch: adw::SwitchRow,
+    browser_switch: adw::SwitchRow,
     others: adw::PreferencesGroup,
     rows: Rc<RefCell<Vec<adw::ActionRow>>>,
     /// Set while the switch is moved by code, so that it does not count as a choice.
@@ -1088,6 +1105,12 @@ impl TokenRows {
         self.switch.set_active(on);
         self.quiet.set(false);
     }
+
+    fn set_browser_switch(&self, on: bool) {
+        self.quiet.set(true);
+        self.browser_switch.set_active(on);
+        self.quiet.set(false);
+    }
 }
 
 /// Builds the token rows on the page. Returns what reads the tokens again.
@@ -1095,12 +1118,15 @@ fn build_tokens_group(ctx: &AppContext, dialog: &adw::PreferencesDialog, page: &
     let switch = adw::SwitchRow::builder().title(EMAIL_SWITCH_TITLE).build();
     let email_group = adw::PreferencesGroup::builder().visible(false).build();
     email_group.add(&switch);
+    let browser_switch = adw::SwitchRow::builder().title(BROWSER_SWITCH_TITLE).build();
+    email_group.add(&browser_switch);
     page.add(&email_group);
     let others = adw::PreferencesGroup::builder().title("Other tokens").visible(false).build();
     page.add(&others);
     let ui = TokenRows {
         email_group,
         switch: switch.clone(),
+        browser_switch: browser_switch.clone(),
         others,
         rows: Rc::new(RefCell::new(Vec::new())),
         quiet: Rc::new(Cell::new(false)),
@@ -1136,9 +1162,67 @@ fn build_tokens_group(ctx: &AppContext, dialog: &adw::PreferencesDialog, page: &
         });
     }
 
+    {
+        let ctx = ctx.clone();
+        let dialog = dialog.clone();
+        let ui = ui.clone();
+        browser_switch.connect_active_notify(move |row| {
+            if ui.quiet.get() {
+                return;
+            }
+            if row.is_active() {
+                row.set_sensitive(false);
+                let ctx_done = ctx.clone();
+                let dialog_done = dialog.clone();
+                let ui_done = ui.clone();
+                ctx.turn_on_browser_save(move |res| {
+                    match res {
+                        Some(send_key) => show_browser_key_sheet(&dialog_done, &ctx_done, &send_key),
+                        None => {
+                            ui_done.set_browser_switch(false);
+                            dialog_done.add_toast(adw::Toast::new(EMAIL_ON_FAILED));
+                        }
+                    }
+                    read_inbox_tokens(&ctx_done, &dialog_done, &ui_done);
+                });
+            } else {
+                confirm_browser_off(&dialog, &ctx, &ui);
+            }
+        });
+    }
+
     let ctx = ctx.clone();
     let dialog = dialog.clone();
     Rc::new(move || read_inbox_tokens(&ctx, &dialog, &ui))
+}
+
+fn confirm_browser_off(dialog: &adw::PreferencesDialog, ctx: &AppContext, ui: &TokenRows) {
+    let alert = adw::AlertDialog::new(Some(BROWSER_OFF_TITLE), Some(BROWSER_OFF_BODY));
+    alert.add_response("cancel", "Cancel");
+    alert.add_response("off", "Turn off");
+    alert.set_response_appearance("off", adw::ResponseAppearance::Destructive);
+    alert.set_default_response(Some("cancel"));
+    alert.set_close_response("cancel");
+    let ctx_c = ctx.clone();
+    let dialog_c = dialog.clone();
+    let ui_c = ui.clone();
+    alert.connect_response(None, move |_dlg, response| {
+        if response != "off" {
+            ui_c.set_browser_switch(true);
+            return;
+        }
+        ui_c.browser_switch.set_sensitive(false);
+        let ctx_done = ctx_c.clone();
+        let dialog_done = dialog_c.clone();
+        let ui_done = ui_c.clone();
+        ctx_c.turn_off_browser_save(move |turned_off| {
+            if !turned_off {
+                dialog_done.add_toast(adw::Toast::new(EMAIL_OFF_FAILED));
+            }
+            read_inbox_tokens(&ctx_done, &dialog_done, &ui_done);
+        });
+    });
+    alert.present(Some(dialog));
 }
 
 fn confirm_email_off(dialog: &adw::PreferencesDialog, ctx: &AppContext, ui: &TokenRows) {
@@ -1181,11 +1265,13 @@ fn read_inbox_tokens(ctx: &AppContext, dialog: &adw::PreferencesDialog, ui: &Tok
     let ui = ui.clone();
     ctx.list_inbox_tokens(move |tokens| {
         ui.switch.set_sensitive(true);
+        ui.browser_switch.set_sensitive(true);
         let Some(tokens) = tokens else {
             return;
         };
         ui.email_group.set_visible(true);
         ui.set_switch(tokens.iter().any(InboxToken::is_email_switch_token));
+        ui.set_browser_switch(tokens.iter().any(InboxToken::is_browser_save_token));
         for row in ui.rows.borrow_mut().drain(..) {
             ui.others.remove(&row);
         }
@@ -1237,6 +1323,40 @@ fn show_email_keys_sheet(parent: &adw::PreferencesDialog, ctx: &AppContext, keys
     bx.append(&copy_field(ctx, "Email intake URL (POST message/rfc822)", &keys.address));
     bx.append(&copy_field(ctx, "Email bearer token (YANK_EMAIL_TOKEN)", &keys.email_token));
     bx.append(&copy_field(ctx, "Webhook send key (YANK_SEND_KEY)", &keys.send_key));
+
+    let done = gtk4::Button::with_label("Done");
+    done.add_css_class("suggested-action");
+    done.add_css_class("yank-primary-btn");
+    done.set_halign(gtk4::Align::End);
+    {
+        let sheet = sheet.clone();
+        done.connect_clicked(move |_| {
+            sheet.close();
+        });
+    }
+    bx.append(&done);
+
+    let wrapper = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    wrapper.append(&adw::HeaderBar::new());
+    wrapper.append(&bx);
+    sheet.set_child(Some(&wrapper));
+    sheet.present(Some(parent));
+}
+
+/// Shows the send key of "Save from the browser" once. It is kept nowhere on this computer.
+fn show_browser_key_sheet(parent: &adw::PreferencesDialog, ctx: &AppContext, send_key: &str) {
+    let sheet = adw::Dialog::builder().title(BROWSER_SWITCH_TITLE).content_width(480).build();
+    let bx = gtk4::Box::new(gtk4::Orientation::Vertical, 16);
+    bx.set_margin_top(20);
+    bx.set_margin_bottom(20);
+    bx.set_margin_start(24);
+    bx.set_margin_end(24);
+
+    let note = gtk4::Label::new(Some("Shown once. Paste it into the extension's options."));
+    note.add_css_class("yank-row-secondary");
+    note.set_xalign(0.0);
+    bx.append(&note);
+    bx.append(&copy_field(ctx, "Send key for the browser extension", send_key));
 
     let done = gtk4::Button::with_label("Done");
     done.add_css_class("suggested-action");

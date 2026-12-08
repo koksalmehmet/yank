@@ -4,6 +4,7 @@
 use crate::commands::{COMMAND_CATALOGUE, CommandId};
 use crate::config::{AppSortOrder, Settings};
 use crate::storage::{ClipItem, ClipKind, ItemUsage, SnippetItem, format_compact_age};
+use crate::sync::saved::{KIND_FILE, KIND_NOTE, KIND_PAGE, SavedRecord};
 use gtk4::gio;
 use gtk4::prelude::*;
 use std::collections::HashMap;
@@ -54,6 +55,8 @@ pub enum LauncherAction {
     CopyText { text: String, feedback: String },
     RunCommand { command: CommandId },
     OpenAddress { url: String },
+    /// A note, a page or a file of Saved.
+    OpenSaved { id: String },
 }
 
 #[derive(Debug, Clone)]
@@ -122,36 +125,49 @@ pub fn query_panel(
     apps: &[DesktopAppEntry],
     clips: &[ClipItem],
     snippets: &[SnippetItem],
+    saved: &[SavedRecord],
     usage_rows: &[ItemUsage],
     local_device: &str,
 ) -> Vec<LauncherItem> {
     let query = raw_query.trim();
     if query.is_empty() {
-        return build_default_results(clips, snippets, local_device);
+        return build_default_results(clips, snippets, saved, local_device);
     }
     let usage_map: HashMap<&str, &ItemUsage> = usage_rows
         .iter()
         .map(|u| (u.item_key.as_str(), u))
         .collect();
-    build_search_results(query, settings, apps, clips, snippets, &usage_map, local_device)
+    build_search_results(query, settings, apps, clips, snippets, saved, &usage_map, local_device)
 }
 
 fn build_default_results(
     clips: &[ClipItem],
     snippets: &[SnippetItem],
+    saved_records: &[SavedRecord],
     local_device: &str,
 ) -> Vec<LauncherItem> {
-    let mut out: Vec<LauncherItem> = clips
+    // File clips are clips, so they sit among the recent ones by the time they were made.
+    let mut recent: Vec<(i64, LauncherItem)> = clips
         .iter()
         .filter(|clip| !clip.pinned)
-        .take(MAX_RECENT)
-        .map(|clip| clip_to_item(clip, ResultGroup::Recent, 0, local_device))
+        .map(|clip| (clip.timestamp_ms, clip_to_item(clip, ResultGroup::Recent, 0, local_device)))
+        .chain(
+            saved_records
+                .iter()
+                .filter(|record| record.is_file_clip())
+                .map(|record| (record.created_at_ms, saved_to_item(record, ResultGroup::Recent, 0))),
+        )
         .collect();
+    recent.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    let mut out: Vec<LauncherItem> = recent.into_iter().take(MAX_RECENT).map(|(_, item)| item).collect();
 
-    let mut saved: Vec<LauncherItem> = snippets
-        .iter()
-        .map(|snippet| snippet_to_item(snippet, ResultGroup::Saved, 0))
+    let mut library: Vec<&SavedRecord> = saved_records.iter().filter(|record| is_saved_record(record)).collect();
+    library.sort_by_key(|record| std::cmp::Reverse(record.newest_change_ms()));
+    let mut saved: Vec<LauncherItem> = library
+        .into_iter()
+        .map(|record| saved_to_item(record, ResultGroup::Saved, 0))
         .collect();
+    saved.extend(snippets.iter().map(|snippet| snippet_to_item(snippet, ResultGroup::Saved, 0)));
     saved.extend(
         clips
             .iter()
@@ -163,12 +179,22 @@ fn build_default_results(
     out
 }
 
+/// Whether Saved shows the record: a note, a page, or a file the person saved.
+fn is_saved_record(record: &SavedRecord) -> bool {
+    match record.kind.as_str() {
+        KIND_NOTE | KIND_PAGE => true,
+        KIND_FILE => record.is_kept(),
+        _ => false,
+    }
+}
+
 fn build_search_results(
     query: &str,
     settings: &Settings,
     apps: &[DesktopAppEntry],
     clips: &[ClipItem],
     snippets: &[SnippetItem],
+    saved_records: &[SavedRecord],
     usage: &HashMap<&str, &ItemUsage>,
     local_device: &str,
 ) -> Vec<LauncherItem> {
@@ -239,9 +265,21 @@ fn build_search_results(
     }
 
     if settings.search_snippets {
+        let mut matched = matched_saved_items(query, snippets);
+        matched.extend(matched_library_items(&q_lower, saved_records));
+        matched.sort_by_key(|item| std::cmp::Reverse(item.score));
+        candidates.extend(matched.into_iter().take(MAX_RESULTS_PER_GROUP));
+    }
+
+    if settings.search_clips {
         candidates.extend(
-            matched_saved_items(query, snippets)
-                .into_iter()
+            saved_records
+                .iter()
+                .filter(|record| record.is_file_clip())
+                .filter_map(|record| {
+                    let score = match_score(&q_lower, &record.name(), &[]);
+                    (score > 0).then(|| saved_to_item(record, ResultGroup::Clips, score))
+                })
                 .take(MAX_RESULTS_PER_GROUP),
         );
     }
@@ -313,6 +351,22 @@ fn matched_saved_items(query: &str, snippets: &[SnippetItem]) -> Vec<LauncherIte
     }
     items.sort_by_key(|a| std::cmp::Reverse(a.score));
     items
+}
+
+/// Notes, pages and files of Saved that match the query by name, group, address or, for a note, its text.
+fn matched_library_items(q_lower: &str, saved_records: &[SavedRecord]) -> Vec<LauncherItem> {
+    saved_records
+        .iter()
+        .filter(|record| is_saved_record(record))
+        .filter_map(|record| {
+            let name = record.name();
+            let group = record.group().unwrap_or_default();
+            let address = record.address().unwrap_or_default();
+            let text = record.text();
+            let score = match_score(q_lower, &name, &[&group, &address, &text]);
+            (score > 0).then(|| saved_to_item(record, ResultGroup::Saved, score))
+        })
+        .collect()
 }
 
 /// Orders groups by their best match, and rows inside a group by score.
@@ -518,6 +572,63 @@ fn snippet_to_item(snippet: &SnippetItem, group: ResultGroup, score: i32) -> Lau
         score,
         primary_verb: if opens { "Open" } else { "Paste" },
         saved: true,
+    }
+}
+
+fn saved_to_item(record: &SavedRecord, group: ResultGroup, score: i32) -> LauncherItem {
+    let (icon, detail, primary_verb) = match record.kind.as_str() {
+        KIND_NOTE => (RowIcon::Named("document-edit-symbolic".to_string()), "note".to_string(), "Edit"),
+        KIND_PAGE => (
+            RowIcon::Named("web-browser-symbolic".to_string()),
+            record.address().as_deref().map(address_host).unwrap_or_default(),
+            if record.has_text() { "Read" } else { "Open" },
+        ),
+        _ => (
+            RowIcon::Gio(gio::content_type_get_symbolic_icon(
+                &record.mime_type().unwrap_or_default(),
+            )),
+            record.size().map(format_size).unwrap_or_default(),
+            "Open",
+        ),
+    };
+    let secondary = match record.group() {
+        Some(space) if !detail.is_empty() => format!("{detail} · {space}"),
+        Some(space) => space,
+        None => detail,
+    };
+    LauncherItem {
+        item_key: format!("saved:{}", record.id),
+        group,
+        title: record.name(),
+        secondary,
+        title_mono: false,
+        secondary_mono: false,
+        icon,
+        action: LauncherAction::OpenSaved { id: record.id.clone() },
+        score,
+        primary_verb,
+        saved: record.kind != KIND_FILE || record.is_kept(),
+    }
+}
+
+/// The host of a web address, or the address itself when it has none.
+fn address_host(address: &str) -> String {
+    let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
+    rest.split(['/', '?', '#']).next().unwrap_or(rest).to_string()
+}
+
+/// A size as a person reads it: "812 KB", "2.4 MB".
+fn format_size(bytes: u64) -> String {
+    const KILOBYTE: f64 = 1000.0;
+    let value = bytes as f64;
+    if value < KILOBYTE {
+        format!("{bytes} B")
+    } else if value < KILOBYTE * KILOBYTE {
+        format!("{:.0} KB", value / KILOBYTE)
+    } else if value < KILOBYTE * KILOBYTE * KILOBYTE {
+        format!("{:.1} MB", value / (KILOBYTE * KILOBYTE))
+    } else {
+        format!("{:.1} GB", value / (KILOBYTE * KILOBYTE * KILOBYTE))
     }
 }
 

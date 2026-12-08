@@ -11,12 +11,17 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
 const KDE_PASSWORD_HINT_MIME: &str = "x-kde-passwordManagerHint";
+const URI_LIST_MIME: &str = "text/uri-list";
+const GNOME_COPIED_FILES_MIME: &str = "x-special/gnome-copied-files";
+/// How many files of one copy are kept.
+const MAX_FILES_PER_COPY: usize = 10;
 const MAX_IMAGE_CAPTURE_BYTES: usize = 16 * 1024 * 1024;
 const MIN_NON_SHORT_CHARS: usize = 2;
 const IMAGE_FINGERPRINT_EDGE: u32 = 8;
@@ -35,6 +40,7 @@ const CONCEALED_MIMES: &[&str] = &[
 ];
 
 type ClipListener = Box<dyn Fn(&ClipItem)>;
+type FilesListener = Box<dyn Fn(Vec<PathBuf>)>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClipboardCaptureCapability {
@@ -141,6 +147,8 @@ enum CaptureBody {
     ReadClipboard,
     Text(String),
     Image(Vec<u8>),
+    /// Addresses of files, as a file manager offered them.
+    Files(Vec<String>),
 }
 
 struct ClipboardMonitorState {
@@ -154,6 +162,7 @@ struct ClipboardMonitorState {
     next_capture_token: u64,
     pending_captures: HashMap<u64, PendingCapture>,
     listeners: Vec<ClipListener>,
+    file_listeners: Vec<FilesListener>,
     /// The countdown that empties the clipboard after a copy, when the person chose one.
     auto_clear_timer: Option<glib::SourceId>,
     /// When Yank last emptied the clipboard itself.
@@ -190,6 +199,7 @@ impl ClipboardMonitor {
                 next_capture_token: 0,
                 pending_captures: HashMap::new(),
                 listeners: Vec::new(),
+                file_listeners: Vec::new(),
                 auto_clear_timer: None,
                 own_clear_at: None,
             })),
@@ -206,6 +216,11 @@ impl ClipboardMonitor {
 
     pub fn on_clip_captured<F: Fn(&ClipItem) + 'static>(&self, callback: F) {
         self.inner.borrow_mut().listeners.push(Box::new(callback));
+    }
+
+    /// Calls `callback` with the files of a copy made in a file manager.
+    pub fn on_files_copied<F: Fn(Vec<PathBuf>) + 'static>(&self, callback: F) {
+        self.inner.borrow_mut().file_listeners.push(Box::new(callback));
     }
 
     pub fn set_ignore_next(&self) {
@@ -254,6 +269,17 @@ impl ClipboardMonitor {
                                     storage_wl.clone(),
                                     settings_wl.clone(),
                                     CaptureBody::Text(text),
+                                    focus,
+                                );
+                            }
+                        }
+                        WaylandClipboardEvent::Files { uris, focus } => {
+                            monitor_wl.note_copy(&storage_wl);
+                            if !settings_wl.borrow().capture_paused {
+                                monitor_wl.capture_with_focus(
+                                    storage_wl.clone(),
+                                    settings_wl.clone(),
+                                    CaptureBody::Files(uris),
                                     focus,
                                 );
                             }
@@ -464,6 +490,17 @@ impl ClipboardMonitor {
             CaptureBody::Image(bytes) => {
                 self.finish_capture_image(bytes, source, &storage, &settings);
             }
+            CaptureBody::Files(uris) => {
+                let paths: Vec<PathBuf> = uris
+                    .iter()
+                    .filter_map(|uri| gio::File::for_uri(uri).path())
+                    .filter(|path| path.is_file())
+                    .take(MAX_FILES_PER_COPY)
+                    .collect();
+                if !paths.is_empty() {
+                    self.notify_files(paths);
+                }
+            }
         }
     }
 
@@ -523,6 +560,49 @@ impl ClipboardMonitor {
     }
 
     fn read_payload(
+        &self,
+        clipboard: &gdk::Clipboard,
+        source: SourceIdentity,
+        storage: &Rc<RefCell<Storage>>,
+        settings: &Rc<RefCell<Settings>>,
+    ) {
+        let formats = clipboard.formats();
+        if formats.contain_mime_type(URI_LIST_MIME) || formats.contain_mime_type(GNOME_COPIED_FILES_MIME) {
+            let monitor = self.clone();
+            let storage = storage.clone();
+            let settings = settings.clone();
+            let clipboard_again = clipboard.clone();
+            clipboard.read_value_async(
+                gdk::FileList::static_type(),
+                glib::Priority::DEFAULT,
+                gio::Cancellable::NONE,
+                move |res| {
+                    let paths: Vec<PathBuf> = res
+                        .ok()
+                        .and_then(|value| value.get::<gdk::FileList>().ok())
+                        .map(|list| {
+                            list.files()
+                                .into_iter()
+                                .filter_map(|file| file.path())
+                                .filter(|path| path.is_file())
+                                .take(MAX_FILES_PER_COPY)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if paths.is_empty() {
+                        // Not files this computer can read, so the copy is whatever else it holds.
+                        monitor.read_image_or_text(&clipboard_again, source, &storage, &settings);
+                    } else if !is_source_excluded(&source, &settings.borrow().excluded_apps) {
+                        monitor.notify_files(paths);
+                    }
+                },
+            );
+            return;
+        }
+        self.read_image_or_text(clipboard, source, storage, settings);
+    }
+
+    fn read_image_or_text(
         &self,
         clipboard: &gdk::Clipboard,
         source: SourceIdentity,
@@ -771,6 +851,13 @@ impl ClipboardMonitor {
         }
         self.notify(clip);
         true
+    }
+
+    fn notify_files(&self, paths: Vec<PathBuf>) {
+        let state = self.inner.borrow();
+        for listener in &state.file_listeners {
+            listener(paths.clone());
+        }
     }
 
     fn notify(&self, clip: &ClipItem) {

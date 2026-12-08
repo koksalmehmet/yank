@@ -450,6 +450,8 @@ pub struct InboxAttachment {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InboxPlaintext {
+    /// What the sender asked for beyond a clip, when this build knows it.
+    pub save: Option<InboxSave>,
     pub text: String,
     pub title: Option<String>,
     pub sender: Option<String>,
@@ -457,6 +459,15 @@ pub struct InboxPlaintext {
     pub kind: String,
     pub received_at: i64,
     pub attachments: Vec<InboxAttachment>,
+}
+
+/// What a sealed inbox item asks to become in Saved, instead of a clip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InboxSave {
+    /// `text` is the page's address, `title` its title, and an attachment may hold its readable text.
+    Page,
+    /// `text` is the text of a note.
+    Note,
 }
 
 #[derive(serde::Deserialize)]
@@ -483,6 +494,8 @@ struct RawInboxBody {
     received_at: i64,
     #[serde(default)]
     attachments: Option<Vec<RawInboxAttachment>>,
+    #[serde(default)]
+    save: Option<String>,
 }
 
 pub fn random_bytes<const N: usize>() -> [u8; N] {
@@ -1708,7 +1721,15 @@ pub fn open_inbox_item(
         }
     }
 
+    // A request this build does not know is imported as a clip, as before.
+    let save = match body.save.as_deref() {
+        Some("page") => Some(InboxSave::Page),
+        Some("note") => Some(InboxSave::Note),
+        _ => None,
+    };
+
     Ok(InboxPlaintext {
+        save,
         text: body.text,
         title: body.title,
         sender: body.sender,

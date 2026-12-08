@@ -13,12 +13,21 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-pub(super) const FILES_DIRECTORY: &str = "saved-files";
+const FILES_DIRECTORY: &str = "saved-files";
+const EXPORT_DIRECTORY: &str = "saved-exports";
+const EXPORT_FALLBACK_NAME: &str = "file";
 const PRIVATE_FILE_MODE: u32 = 0o600;
+const COPY_PIECE: usize = 1 << 20;
+const COPY_STEM: &str = "copy";
+const TEMPORARY_EXTENSION: &str = "incoming";
+/// A download that broke off is kept this long, so that it can carry on.
+const PARTIAL_DOWNLOAD_EXTENSION: &str = "part";
+const PARTIAL_DOWNLOAD_KEPT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 pub(super) const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS saved (
@@ -78,22 +87,11 @@ impl Storage {
         store_saved(&self.conn, record, None, None, true, None)
     }
 
-    /// Keeps a record with one file it carries, written to disk. Returns how the file is held here.
-    pub fn save_record_with_file(
-        &self,
-        record: &SavedRecord,
-        name: &str,
-        bytes: &[u8],
-    ) -> Result<LocalFile, String> {
-        let file = self.write_saved_blob(bytes).map_err(|err| format!("could not keep the file: {err}"))?;
-        let mut files = self
-            .saved(&record.id)
-            .map_err(|err| err.to_string())?
-            .map(|stored| stored.files)
-            .unwrap_or_default();
-        files.insert(name.to_string(), file.clone());
-        store_saved(&self.conn, record, Some(&files), None, true, None).map_err(|err| err.to_string())?;
-        Ok(file)
+    /// Keeps a record with one file it carries, already written to the files folder.
+    pub fn save_record_with_blob(&self, record: &SavedRecord, name: &str, file: LocalFile) -> Result<(), rusqlite::Error> {
+        let mut files = self.saved(&record.id)?.map(|stored| stored.files).unwrap_or_default();
+        files.insert(name.to_string(), file);
+        store_saved(&self.conn, record, Some(&files), None, true, None)
     }
 
     /// Writes bytes to the files folder under their hash. Returns how they are held.
@@ -155,7 +153,42 @@ impl Storage {
             return Ok(());
         };
         stored.record.delete(now_ms);
-        store_saved(&self.conn, &stored.record, Some(&BTreeMap::new()), None, true, None)
+        // The files stay until the next start, so that an undo can bring the record back whole.
+        store_saved(&self.conn, &stored.record, Some(&stored.files), None, true, None)
+    }
+
+    /// Undo for a delete made in this session. Returns whether the record was there to restore.
+    pub fn restore_saved(&self, original: &SavedRecord, now_ms: i64) -> Result<bool, rusqlite::Error> {
+        let Some(mut stored) = self.saved(&original.id)? else {
+            return Ok(false);
+        };
+        stored.record.restore(original, now_ms);
+        store_saved(&self.conn, &stored.record, Some(&stored.files), None, true, None)?;
+        Ok(true)
+    }
+
+    /// Deletes the file clips made before `cutoff_ms`. A file the person saved is not a file clip and stays.
+    pub fn delete_expired_file_clips(&self, cutoff_ms: i64, now_ms: i64) -> Result<usize, rusqlite::Error> {
+        let expired: Vec<String> = self
+            .live_saved()?
+            .into_iter()
+            .filter(|record| record.is_file_clip() && record.created_at_ms < cutoff_ms)
+            .map(|record| record.id)
+            .collect();
+        for id in &expired {
+            self.delete_saved(id, now_ms)?;
+        }
+        Ok(expired.len())
+    }
+
+    /// When the oldest file clip was made, for scheduling the next clean-up.
+    pub fn oldest_file_clip_ms(&self) -> Result<Option<i64>, rusqlite::Error> {
+        Ok(self
+            .live_saved()?
+            .iter()
+            .filter(|record| record.is_file_clip())
+            .map(|record| record.created_at_ms)
+            .min())
     }
 
     pub fn list_dirty_saved(&self) -> Result<Vec<StoredSaved>, rusqlite::Error> {
@@ -194,8 +227,10 @@ impl Storage {
         Ok(())
     }
 
-    /// Removes the files no record names any more. Run when Yank starts.
+    /// Removes the files no live record names any more, and the exports made for opening files. Run when Yank
+    /// starts.
     pub fn collect_saved_files(&self) -> Result<usize, rusqlite::Error> {
+        self.conn.execute("UPDATE saved SET files_json = '{}' WHERE deleted = 1", [])?;
         let mut referenced = HashSet::new();
         let mut stmt = self.conn.prepare("SELECT files_json FROM saved")?;
         for json in stmt.query_map([], |row| row.get::<_, String>(0))? {
@@ -203,13 +238,19 @@ impl Storage {
                 referenced.extend(files.into_values().map(|file| file.sha256));
             }
         }
+        let exports = self.export_dir();
+        if let Err(err) = fs::remove_dir_all(&exports)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!("yank: could not remove the exported files: {err}");
+        }
         let Ok(entries) = fs::read_dir(&self.files_dir) else {
             return Ok(0);
         };
         let mut removed = 0;
         for entry in entries.filter_map(Result::ok) {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if referenced.contains(&name) {
+            if referenced.contains(&name) || is_recent_partial_download(&entry) {
                 continue;
             }
             match fs::remove_file(entry.path()) {
@@ -219,30 +260,120 @@ impl Storage {
         }
         Ok(removed)
     }
+
+    fn export_dir(&self) -> PathBuf {
+        self.files_dir.with_file_name(EXPORT_DIRECTORY)
+    }
+
+    /// A file of a record under its own name, in a private folder, for opening it in another program or dragging
+    /// it out. It is a hard link to the stored file where the disk allows, and a copy otherwise.
+    pub fn export_saved_file(&self, id: &str, name: &str, file_name: &str) -> Result<PathBuf, String> {
+        let Some(source) = self.saved_file_path(id, name).map_err(|err| err.to_string())? else {
+            return Err("This computer does not have the file yet.".to_string());
+        };
+        let directory = self.export_dir().join(id);
+        crate::config::ensure_private_dir(&directory).map_err(|err| format!("could not prepare the file: {err}"))?;
+        let target = directory.join(safe_file_name(file_name));
+        if target.exists() {
+            return Ok(target);
+        }
+        if fs::hard_link(&source, &target).is_err() {
+            fs::copy(&source, &target).map_err(|err| format!("could not prepare the file: {err}"))?;
+        }
+        Ok(target)
+    }
+}
+
+fn is_recent_partial_download(entry: &fs::DirEntry) -> bool {
+    entry.path().extension().is_some_and(|extension| extension == PARTIAL_DOWNLOAD_EXTENSION)
+        && entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age < PARTIAL_DOWNLOAD_KEPT)
+}
+
+/// A name that stays inside its folder.
+fn safe_file_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| if c == '/' || c == '\0' { '_' } else { c })
+        .collect();
+    let trimmed = cleaned.trim_matches('.');
+    if trimmed.is_empty() { EXPORT_FALLBACK_NAME.to_string() } else { trimmed.to_string() }
 }
 
 /// Writes bytes into `directory` under the hex SHA-256 of their content. Bytes that are there already are kept.
-pub fn write_blob(directory: &Path, bytes: &[u8]) -> std::io::Result<LocalFile> {
+fn write_blob(directory: &Path, bytes: &[u8]) -> std::io::Result<LocalFile> {
     let sha256 = hex::encode(Sha256::digest(bytes));
     let path = directory.join(&sha256);
     if !path.is_file() {
-        crate::config::ensure_private_dir(directory)?;
-        let temporary = directory.join(format!("{sha256}.part"));
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(PRIVATE_FILE_MODE)
-            .open(&temporary)?;
+        let (temporary_path, mut file) = temporary_blob(directory, &sha256)?;
         file.write_all(bytes)?;
-        file.sync_all()?;
-        fs::rename(&temporary, &path)?;
+        commit_blob((temporary_path, file), &path)?;
     }
     Ok(LocalFile {
         sha256,
         length: bytes.len() as u64,
         descriptor: None,
     })
+}
+
+/// Copies the file at `source` into `directory` under the hex SHA-256 of its content, without holding it whole.
+pub fn copy_blob(directory: &Path, source: &Path) -> std::io::Result<LocalFile> {
+    let mut input = fs::File::open(source)?;
+    let (temporary_path, mut output) = temporary_blob(directory, COPY_STEM)?;
+    let mut hasher = Sha256::new();
+    let mut piece = vec![0u8; COPY_PIECE];
+    let mut length = 0u64;
+    let copied = loop {
+        let read = match input.read(&mut piece) {
+            Ok(0) => break Ok(()),
+            Ok(read) => read,
+            Err(err) => break Err(err),
+        };
+        hasher.update(&piece[..read]);
+        if let Err(err) = output.write_all(&piece[..read]) {
+            break Err(err);
+        }
+        length += read as u64;
+    };
+    if let Err(err) = copied {
+        drop(fs::remove_file(&temporary_path));
+        return Err(err);
+    }
+    let sha256 = hex::encode(hasher.finalize());
+    let path = directory.join(&sha256);
+    if path.is_file() {
+        fs::remove_file(&temporary_path)?;
+    } else {
+        commit_blob((temporary_path, output), &path)?;
+    }
+    Ok(LocalFile {
+        sha256,
+        length,
+        descriptor: None,
+    })
+}
+
+/// A new private file in `directory` to write a blob into.
+fn temporary_blob(directory: &Path, stem: &str) -> std::io::Result<(PathBuf, fs::File)> {
+    crate::config::ensure_private_dir(directory)?;
+    let path = directory.join(format!("{stem}.{TEMPORARY_EXTENSION}"));
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(PRIVATE_FILE_MODE)
+        .open(&path)?;
+    Ok((path, file))
+}
+
+fn commit_blob((temporary, file): (PathBuf, fs::File), path: &Path) -> std::io::Result<()> {
+    file.sync_all()?;
+    drop(file);
+    fs::rename(temporary, path)
 }
 
 /// Merges the records the server sent into the ones held here, inside the transaction that applies a pull.
