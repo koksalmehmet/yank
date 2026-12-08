@@ -251,6 +251,7 @@ struct LauncherItem: Identifiable {
         if case .setting = content { return "Yank setting" }
         if id.provider == "ai" { return "AI" }
         if id.provider == SavedLauncherItems.provider { return "Saved" }
+        if id.provider == DailyDigest.provider { return "Digest" }
         if case let .integration(integration, _) = content { return integration.kind }
         if isDeveloperResult { return "Developer" }
         if let prefix = LauncherPrefix(rawValue: id.provider) { return prefix.kindLabel }
@@ -331,18 +332,24 @@ struct LauncherStartResults {
     private static let recentLimit = 8
     private static let savedLimit = 5
 
+    let morning: [LauncherItem]
     let recent: [LauncherItem]
     let backToday: [LauncherItem]
     let saved: [LauncherItem]
 
     var sections: [(title: String, rows: [LauncherItem])] {
-        [("Recent", recent), ("Back today", backToday), ("Saved", saved)]
+        [(DailyDigest.heading, morning), ("Recent", recent), ("Back today", backToday), ("Saved", saved)]
     }
 
-    init(items: [LauncherItem], backToday ids: Set<UUID> = []) {
-        backToday = items.filter { item in
+    /// `digest` names the morning card's rows in the order to show them. When there are any, the pages brought
+    /// back today join them.
+    init(items: [LauncherItem], backToday ids: Set<UUID> = [], digest: [LauncherCommand.ID] = []) {
+        let brought = items.filter { item in
             SavedLauncherItems.recordID(of: item.id).map(ids.contains) ?? false
         }
+        let card = digest.compactMap { id in items.first { $0.id == id } }
+        morning = card.isEmpty ? [] : card + brought
+        backToday = card.isEmpty ? brought : []
         let library = items.filter { item in
             if SavedLauncherItems.recordID(of: item.id) != nil { return true }
             switch item.content {
@@ -570,6 +577,10 @@ final class LauncherModel {
     var presentLauncher: (@MainActor () -> Void)?
     /// The saved pages brought back in this opening of the panel.
     private var backTodayIDs: Set<UUID> = []
+    private var digestIDs: [LauncherCommand.ID] = []
+    private var digestRequested = false
+    /// The notices between the person's devices, which the morning card reads.
+    var noticeStore: NoticeStore?
     /// The Saved items the launcher can find. Setting it lists them.
     var savedLibrary: SavedLibrary? {
         didSet { refreshSavedItems() }
@@ -1568,6 +1579,7 @@ final class LauncherModel {
         followsTopHit = true
         refreshSavedItems(refreshResults: false)
         backTodayIDs = Set(SavedResurfacing().takeDue(from: savedLibrary?.store.records ?? []).map(\.id))
+        refreshDigest()
         if query.isEmpty {
             refresh(resetSelection: true)
         } else {
@@ -2319,6 +2331,8 @@ final class LauncherModel {
             } else if let saved = SavedLauncherItems.recordID(of: item.id) {
                 if let record = savedLibrary?.store.record(id: saved) { openSavedItem?(record) }
                 complete(true)
+            } else if let target = DailyDigest.target(of: item.id) {
+                complete(openDigestRow(target))
             } else if item.id.provider == LauncherSystemCommand.provider {
                 Task { onFeedback(await runSystemCommand(item.id, action: action)) }
             } else if item.id.provider == LauncherWindowSwitcher.provider, action == .open {
@@ -2571,6 +2585,39 @@ final class LauncherModel {
         recordUse(of: item.id, action: action)
     }
 
+    /// Builds the morning card. Its rows stay out of search, so they are kept here and not in the registry.
+    private func refreshDigest() {
+        items = items.filter { $0.key.provider != DailyDigest.provider }
+        let setting = digestRequested ? DigestSetting(enabled: true, minutes: 0) : settings.syncedFields.digest
+        digestRequested = false
+        let rows = DailyDigest.items(
+            setting: setting, now: Date(), notices: noticeStore?.noticesForSync ?? [],
+            records: savedLibrary?.store.records ?? []
+        )
+        for row in rows { items[row.id] = row }
+        digestIDs = rows.map(\.id)
+    }
+
+    /// The next opening of the panel shows the morning card whatever the time of day.
+    func requestDigest() {
+        digestRequested = true
+    }
+
+    private func openDigestRow(_ target: DailyDigest.Target) -> Bool {
+        switch target {
+        case let .agentRun(id):
+            guard let entry = noticeStore?.noticesForSync.first(where: { $0.id == id }), case let .live(notice) = entry else {
+                return false
+            }
+            let text = [notice.title, notice.body].compactMap { $0 }.joined(separator: "\n")
+            return PasteController.copyTextToClipboard(text) != nil
+        case let .meeting(id):
+            guard let record = savedLibrary?.store.record(id: id) else { return false }
+            openSavedItem?(record)
+            return true
+        }
+    }
+
     private func refreshSavedItems(refreshResults: Bool = true) {
         let records = savedLibrary?.store.records ?? []
         let items = SavedLauncherItems.items(records, filesStayHere: settings.syncRoute != .yourServer)
@@ -2602,7 +2649,7 @@ final class LauncherModel {
         let ranked = rankedItems()
         headings = [:]
         if showsStart {
-            let start = LauncherStartResults(items: ranked, backToday: backTodayIDs)
+            let start = LauncherStartResults(items: ranked, backToday: backTodayIDs, digest: digestIDs)
             results = start.sections.flatMap { section in
                 if let first = section.rows.first { headings[first.id] = section.title }
                 return section.rows

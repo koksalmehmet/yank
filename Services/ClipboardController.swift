@@ -28,6 +28,8 @@ final class ClipboardController {
             .appendingPathComponent("Yank", isDirectory: true)
     }
     private static let applePlatform = "macOS"
+    /// The panel is still closing when a command from it runs.
+    private static let panelCloseDelay = Duration.milliseconds(250)
 
     private let dependencies: ClipboardDependencies
     private var clipboardWatcher: ClipboardWatcher?
@@ -217,6 +219,7 @@ final class ClipboardController {
                 case .settings: self?.openYankWindow()
                 case .note: self?.savedPanel?.newNote()
                 case .meeting: self?.meetingPanel?.toggle()
+                case .digest: self?.showDigest()
                 default: self?.featureCommands?.run(command)
                 }
             },
@@ -225,6 +228,7 @@ final class ClipboardController {
         )
         launcherModel = launcher
         launcher.presentAgentCard = { [agentCards] card in agentCards.show(card) }
+        launcher.noticeStore = noticeStore
         if let savedLibrary {
             let panel = SavedPanelPresenter(library: savedLibrary, settings: dependencies.settings.launcherAI,
                                             speech: speech)
@@ -563,6 +567,15 @@ final class ClipboardController {
         dependencies.appStatus.hotkeyRegistrationFailed = false
         updateHubShortcutAttention()
         return true
+    }
+
+    /// Opens the panel again once it has closed, with the morning card at the top.
+    private func showDigest() {
+        launcherModel?.requestDigest()
+        Task { [weak self] in
+            do { try await Task.sleep(for: Self.panelCloseDelay) } catch { return }
+            self?.openPanel()
+        }
     }
 
     private func registerHotkey() {

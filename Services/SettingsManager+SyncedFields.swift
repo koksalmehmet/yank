@@ -91,6 +91,12 @@ extension SettingsManager {
         }
     }
 
+    func setDigest(_ digest: DigestSetting) {
+        chooseSyncedField { fields throws(SyncedSettingFieldsError) in
+            try fields.setDigest(digest, now: .now)
+        }
+    }
+
     func setSpeechVocabulary(_ entries: [SpeechVocabularyEntry]) {
         chooseSyncedField { fields throws(SyncedSettingFieldsError) in
             try fields.setVocabulary(entries, now: .now)
