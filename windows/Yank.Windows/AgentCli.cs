@@ -169,7 +169,7 @@ internal static class AgentProvider
             {
                 foreach (var argument in new[]
                 {
-                    "-p", "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence",
+                    "-p", "--tools", "", "--disallowedTools", "mcp__*", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence",
                     "--output-format", "text", "--append-system-prompt", CardInstructions,
                 })
                 {
