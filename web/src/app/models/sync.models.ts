@@ -171,9 +171,9 @@ export interface DeviceWrapSender {
   readonly kind: 'app' | 'browser';
 }
 
-/** The whole recovery data a rotation brings: a new recovery key's handle and public keys, with the new chain sealed to it. */
-export interface RotationRecovery extends RecoveryData {
-  /** The new chain sealed to the new recovery seal key. */
+/** The whole recovery data of a new recovery key: its handle, public keys and mac, with the key chain sealed to it. */
+export interface NewRecovery extends RecoveryData {
+  /** The key chain sealed to the recovery seal key. */
   readonly blob: string;
 }
 
@@ -197,7 +197,7 @@ export interface AccountRotation {
   readonly to: number;
   readonly remove: string;
   readonly authority: string;
-  readonly recovery: RotationRecovery;
+  readonly recovery: NewRecovery;
   readonly sender: DeviceWrapSender;
   readonly wraps: readonly RotationWrap[];
   readonly drop: readonly string[];

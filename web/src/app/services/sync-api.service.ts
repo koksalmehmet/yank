@@ -22,6 +22,7 @@ import {
   PasskeyLoginFinishResponse,
   PasskeySummary,
   PublicShareInfo,
+  NewRecovery,
   RecoveryData,
   RecordListPage,
   RemoteRecord,
@@ -415,6 +416,16 @@ export class SyncApiService {
   /** Switches the account to its next key and ends the removed and dropped devices. */
   async rotateAccount(auth: AccountAuth, rotation: AccountRotation): Promise<void> {
     await this.accountSend(auth, 'POST', '/v1/account/rotate', rotation);
+  }
+
+  /** Stores the first recovery data of an account that has none. */
+  async setRecovery(auth: AccountAuth, recovery: NewRecovery): Promise<void> {
+    await this.accountSend(auth, 'POST', '/v1/recovery', recovery);
+  }
+
+  /** Replaces the recovery data with data made from a new recovery key; `epoch` is the epoch of the chain the blob seals. */
+  async replaceRecovery(auth: AccountAuth, recovery: NewRecovery, epoch: number): Promise<void> {
+    await this.accountSend(auth, 'POST', '/v1/recovery/replace', { ...recovery, epoch });
   }
 
   private async accountSend(auth: AccountAuth, method: string, path: string, body?: unknown): Promise<void> {

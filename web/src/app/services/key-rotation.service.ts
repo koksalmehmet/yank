@@ -46,7 +46,7 @@ import {
   DeviceWrapSender,
   RecordListEntry,
   RecoveryData,
-  RotationRecovery,
+  NewRecovery,
   RotationWrap,
 } from '../models/sync.models';
 import { ActiveSession, AuthService, PASSKEY_RETRY_MESSAGE } from './auth.service';
@@ -62,13 +62,16 @@ const ROTATION_LOCK = 'yank-key-rotation';
 const MAINTAIN_INTERVAL_MS = 15_000;
 const DIGEST_SIZE = 32;
 const BROWSER_KIND = 'browser';
-export const RECOVERY_REQUIRED_MESSAGE = 'Set up a separate recovery key in a Yank app, then remove the device.';
+export const RECOVERY_REQUIRED_MESSAGE = 'Set up a separate recovery key, then remove the device.';
 const KEY_CHANGED_MESSAGE = 'The account key changed on another device. Try again.';
 const CATCHING_UP_MESSAGE = 'Sync is catching up. Try again in a moment.';
 const SIGN_IN_AGAIN_REMOVE_MESSAGE = 'Sign in again, then remove the device.';
 const SIGN_IN_AGAIN_ADD_MESSAGE = 'Sign in again, then add the device.';
 const CANNOT_KEEP_RECOVERY_MESSAGE = 'The new recovery key could not be saved in this browser, so nothing was changed.';
 const EPOCH_MISMATCH_CODE = 'epoch-mismatch';
+const RECOVERY_EXISTS_CODE = 'exists';
+const RECOVERY_UNSUPPORTED_MESSAGE = 'This server can’t make a new recovery key.';
+const SIGN_IN_AGAIN_RECOVERY_MESSAGE = 'Sign in again, then make a new recovery key.';
 
 /** What a removal tells the person. */
 export interface RotationResult {
@@ -215,6 +218,68 @@ export class KeyRotationService {
       return;
     }
     const { signed, registered } = await this.catchUp(first, SIGN_IN_AGAIN_ADD_MESSAGE);
+    await this.requireNewestKey(signed, registered);
+  }
+
+  /**
+   * Makes a new recovery key for an account that has one, so the old one stops working, or the first one for an account
+   * that has none. The account key stays. Returns the code to show once. A key or an epoch that moved on another
+   * device is collected and the upload tried once more.
+   */
+  makeRecoveryKey(): Promise<string> {
+    return withLock(ROTATION_LOCK, () => this.makeRecoveryKeyNow(true));
+  }
+
+  private async makeRecoveryKeyNow(retry: boolean): Promise<string> {
+    const first = this.signedIn();
+    if (!first || first.session.scope !== 'account' || !(await this.supported(first.headers.serverOrigin))) {
+      throw new Error(RECOVERY_UNSUPPORTED_MESSAGE);
+    }
+    const { signed, registered } = await this.catchUp(first, SIGN_IN_AGAIN_RECOVERY_MESSAGE);
+    if ((await this.reconcileRecovery(signed)) !== null) {
+      throw new RecoveryNotSavedError();
+    }
+    await this.requireNewestKey(signed, registered);
+    try {
+      return await this.uploadRecovery(signed, registered.list);
+    } catch (err) {
+      const moved = err instanceof ApiError && err.status === 409 && [EPOCH_MISMATCH_CODE, RECOVERY_EXISTS_CODE].includes(err.code);
+      if (retry && moved) {
+        return this.makeRecoveryKeyNow(false);
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Seals the held chain to a new recovery key and sends it. The key is kept in the unconfirmed slot before the call.
+   * When the server answers with a refusal the key is deleted; when no answer came, it stays until the next check
+   * can tell whether the server took it.
+   */
+  private async uploadRecovery(signed: Signed, list: DeviceList): Promise<string> {
+    const keys = signed.session.keys;
+    const fresh = await this.sealNewRecovery(signed, keys, keys.chain);
+    try {
+      if (list.recoveryData) {
+        await this.api.replaceRecovery(signed.headers, fresh.data, list.epoch);
+      } else {
+        await this.api.setRecovery(signed.headers, fresh.data);
+      }
+    } catch (err) {
+      if (err instanceof ApiError) {
+        const { address, accountId } = this.slot(signed);
+        await deleteUnconfirmedRecovery(address, accountId);
+      }
+      throw err;
+    }
+    return fresh.code;
+  }
+
+  /** Only a browser that holds the newest key has its own entry made under it, so a stale browser stops here. */
+  private async requireNewestKey(
+    signed: Signed,
+    registered: { readonly pair: WrapKeys; readonly list: DeviceList }
+  ): Promise<void> {
     const own = registered.list.devices.find((device) => device.current);
     const thumbprint = await this.grants.deviceKeyThumbprint(signed.headers.serverOrigin);
     if (!(await entryVouchedBy(signed.session.keys, own, thumbprint, registered.pair.publicKeyBytes))) {
@@ -474,17 +539,13 @@ export class KeyRotationService {
     return { address: normalizeServerAddress(signed.headers.serverOrigin), accountId: signed.session.keys.accountHeader };
   }
 
-  /**
-   * Makes the new recovery key for this rotation. The stored recovery data is checked under the current data key, the
-   * new key goes to this browser's unconfirmed slot before anything is sent, and the new chain is sealed to the new
-   * recovery seal key and vouched for under the new data key. Returns the data to send and the code to show once.
-   */
+  /** The recovery data for a rotation: the stored one is checked under the current data key, then a new key is made for the new chain. */
   private async keepNewRecovery(
     signed: Signed,
     current: RecoveryData,
     next: AccountKeys,
     chain: Uint8Array
-  ): Promise<{ readonly data: RotationRecovery; readonly code: string }> {
+  ): Promise<{ readonly data: NewRecovery; readonly code: string }> {
     const keys = signed.session.keys;
     const stored = await recoveryMac(
       keys.dataKey,
@@ -496,11 +557,30 @@ export class KeyRotationService {
     if (!equalBytes(stored, base64UrlDecode(current.mac))) {
       throw new Error('The recovery key could not be checked. Try again.');
     }
+    return this.sealNewRecovery(signed, next, chain);
+  }
+
+  /**
+   * Makes a new recovery key and the recovery data for it: `chain` sealed to its seal key, vouched for under the newest
+   * data key of `vouching`. The key goes to this browser's unconfirmed slot before anything is sent. Returns the data
+   * to send and the code to show once.
+   */
+  private async sealNewRecovery(
+    signed: Signed,
+    vouching: AccountKeys,
+    chain: Uint8Array
+  ): Promise<{ readonly data: NewRecovery; readonly code: string }> {
     const recoveryKey = randomBytes(RECOVERY_KEY_SIZE);
     try {
       const fresh = await deriveRecoveryKeys(recoveryKey);
-      const mac = await recoveryMac(next.dataKey, next.accountId, fresh.handle, fresh.authorityPublic, fresh.sealPublic);
-      const data: RotationRecovery = {
+      const mac = await recoveryMac(
+        vouching.dataKey,
+        vouching.accountId,
+        fresh.handle,
+        fresh.authorityPublic,
+        fresh.sealPublic
+      );
+      const data: NewRecovery = {
         handle: base64UrlEncode(fresh.handle),
         key: base64UrlEncode(fresh.authorityPublic),
         sealKey: base64UrlEncode(fresh.sealPublic),
@@ -511,7 +591,7 @@ export class KeyRotationService {
       try {
         await saveUnconfirmedRecovery(address, accountId, recoveryKey);
       } catch (err) {
-        console.warn('Could not keep the new recovery key before changing it.', err);
+        console.warn('Could not keep the new recovery key before sending it.', err);
         throw new Error(CANNOT_KEEP_RECOVERY_MESSAGE);
       }
       return { data, code: await encodeRecoveryKey(recoveryKey) };
