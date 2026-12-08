@@ -145,8 +145,9 @@ internal sealed class AudioCapture : IDisposable
             started.TrySetResult();
             Pump(client, capture, layout);
         }
-        catch (Exception ex) when (ex is COMException or InvalidCastException or ArgumentException or SpeechException)
+        catch (Exception ex)
         {
+            // Nothing may escape a background thread's start delegate: Windows maps a blocked microphone to UnauthorizedAccessException.
             Log.Write("Audio", ex);
             started.TrySetException(new SpeechException(_loopback ? "Yank couldn’t reach the speakers." : "Yank couldn’t reach the microphone. Check that desktop apps may use it in Windows privacy settings.", ex));
         }
