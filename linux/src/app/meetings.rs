@@ -430,7 +430,7 @@ impl AppContext {
                 text: todo.text.chars().take(MAX_LINE_CHARS).collect(),
                 done: false,
                 owner: todo.owner.filter(|owner| !owner.trim().is_empty()),
-                due: todo.due.as_deref().and_then(|due| due_seconds(due, started_ms)),
+                due: todo.due.as_deref().and_then(|due| due_millis(due, started_ms)),
             })
             .collect();
         stored.record.set(SUMMARY, Value::from(summary), now);
@@ -440,9 +440,9 @@ impl AppContext {
     }
 }
 
-/// A due day the agent wrote as YYYY-MM-DD, in seconds since 1970 at 12:00 local time. `None` when it is not a
+/// A due day the agent wrote as YYYY-MM-DD, in milliseconds since 1970 at 12:00 local time. `None` when it is not a
 /// date, or is more than a year from the meeting.
-fn due_seconds(due: &str, started_ms: i64) -> Option<i64> {
+fn due_millis(due: &str, started_ms: i64) -> Option<i64> {
     let [year, month, day] = <[&str; 3]>::try_from(due.trim().split('-').collect::<Vec<_>>()).ok()?;
     let well_formed = [(year, DUE_YEAR_DIGITS), (month, DUE_PART_DIGITS), (day, DUE_PART_DIGITS)]
         .iter()
@@ -450,9 +450,9 @@ fn due_seconds(due: &str, started_ms: i64) -> Option<i64> {
     if !well_formed {
         return None;
     }
-    let due_seconds = meeting::local_noon(year.parse().ok()?, month.parse().ok()?, day.parse().ok()?)?;
-    let days = meeting::days_after_meeting(started_ms, due_seconds)?;
-    (days.abs() <= MAX_DUE_DAYS_FROM_MEETING).then_some(due_seconds)
+    let due_ms = meeting::local_noon(year.parse().ok()?, month.parse().ok()?, day.parse().ok()?)?;
+    let days = meeting::days_after_meeting(started_ms, due_ms)?;
+    (days.abs() <= MAX_DUE_DAYS_FROM_MEETING).then_some(due_ms)
 }
 
 fn name_of(speakers: &[Speaker], id: &str) -> String {

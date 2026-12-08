@@ -40,26 +40,26 @@ const MIN_FINAL_SECONDS_TENTH: usize = 5;
 /// A longer meeting is not told apart by speaker: the audio is too much to hold in memory at once.
 const MAX_DIARIZE_MINUTES: usize = 90;
 
-/// What a speaker is called before anyone has named them.
 /// The hour a due day is stored at, so that no time zone moves it to another day.
 const DUE_HOUR: i32 = 12;
-const SECONDS_PER_DAY: i64 = 86_400;
+const MILLIS_PER_DAY: i64 = 86_400_000;
 
-/// 12:00 local time on a day, in seconds since 1970. `None` when there is no such day.
+/// 12:00 local time on a day, in milliseconds since 1970 as sync dates are. `None` when there is no such day.
 pub fn local_noon(year: i32, month: i32, day: i32) -> Option<i64> {
     glib::DateTime::new(&glib::TimeZone::local(), year, month, day, DUE_HOUR, 0, 0.0)
         .ok()
-        .map(|noon| noon.to_unix())
+        .map(|noon| noon.to_unix().saturating_mul(MILLIS_PER_SECOND))
 }
 
-/// How many days after the day of a meeting a due day falls, negative when it is before. `due_seconds` is a due day
-/// as stored. `None` when the meeting's day cannot be read.
-pub fn days_after_meeting(meeting_start_ms: i64, due_seconds: i64) -> Option<i64> {
+/// How many days after the day of a meeting a due day falls, negative when it is before. `due_ms` is a due day
+/// as stored, in milliseconds. `None` when the meeting's day cannot be read.
+pub fn days_after_meeting(meeting_start_ms: i64, due_ms: i64) -> Option<i64> {
     let (year, month, day) = glib::DateTime::from_unix_local(meeting_start_ms / MILLIS_PER_SECOND).ok()?.ymd();
     let meeting_noon = local_noon(year, month, day)?;
-    Some((due_seconds - meeting_noon + SECONDS_PER_DAY / 2).div_euclid(SECONDS_PER_DAY))
+    Some((due_ms - meeting_noon + MILLIS_PER_DAY / 2).div_euclid(MILLIS_PER_DAY))
 }
 
+/// What a speaker is called before anyone has named them.
 pub fn default_label(id: &str) -> String {
     match id {
         YOU => "You".to_string(),

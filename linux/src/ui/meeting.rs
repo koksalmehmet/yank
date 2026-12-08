@@ -199,7 +199,7 @@ fn todo_detail(todo: &Todo, record: &SavedRecord) -> Option<String> {
     let due = todo.due.and_then(|due| {
         let days = meeting::days_after_meeting(record.meeting_began_ms(), due)?;
         let format = if (0..=MAX_WEEKDAY_DAYS_AFTER).contains(&days) { WEEKDAY } else { DAY_AND_MONTH };
-        glib::DateTime::from_unix_local(due)
+        glib::DateTime::from_unix_local(due / MILLIS_PER_SECOND)
             .ok()
             .and_then(|day| day.format(format).ok())
             .map(|day| day.to_string())
