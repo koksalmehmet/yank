@@ -123,7 +123,7 @@ export class KeyRotationService {
 
   /**
    * Collects a new key another device sent and makes sure the server holds this browser's wrap key. Unless `force` is
-   * set it runs at most every 15 seconds. Resolves true while the account is at a newer key than this browser holds.
+   * set it runs at most every 15 seconds. Resolves true only when this run adopted a newer data key.
    */
   maintain(force = false): Promise<boolean> {
     if (this.running) {
