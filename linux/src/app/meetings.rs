@@ -31,7 +31,6 @@ const MAX_SUMMARY_CHARS: usize = 16 * 1024;
 const MAX_DECISIONS: usize = 200;
 const MAX_TODOS: usize = 200;
 const MAX_LINE_CHARS: usize = 1024;
-const MAX_SPEAKERS: usize = 16;
 const TODO_ID_BYTES: usize = 8;
 
 /// A meeting that is being recorded.
@@ -212,17 +211,18 @@ impl AppContext {
             id: meeting::YOU.to_string(),
             name: meeting::default_label(meeting::YOU),
         }];
-        if speaker_ids.is_empty() {
+        // Lines the speaker labels did not reach stay with "them", who then needs a name of their own.
+        if speaker_ids.is_empty() || lines.iter().any(|line| line.speaker == meeting::THEM) {
             speakers.push(Speaker {
                 id: meeting::THEM.to_string(),
                 name: meeting::default_label(meeting::THEM),
             });
-        } else {
-            speakers.extend(speaker_ids.iter().take(MAX_SPEAKERS - 1).map(|speaker| Speaker {
-                id: speaker.clone(),
-                name: format!("Speaker {}", speaker.trim_start_matches('S')),
-            }));
         }
+        let room = meeting::MAX_SPEAKERS - speakers.len();
+        speakers.extend(speaker_ids.iter().take(room).map(|speaker| Speaker {
+            id: speaker.clone(),
+            name: format!("Speaker {}", speaker.trim_start_matches('S')),
+        }));
         record.set(SPEAKERS, serde_json::to_value(&speakers).unwrap_or_default(), now);
         let transcript = if lines.is_empty() {
             None
