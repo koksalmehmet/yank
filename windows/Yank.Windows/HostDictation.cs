@@ -23,6 +23,8 @@ internal sealed partial class Host
     private bool _holding;
     private bool _holdSpent;
     private bool _dictating;
+    private bool _dictationStarting;
+    private bool _dictationStopAsked;
     private bool _dictationCapped;
     private string _lastDictation = "";
 
@@ -64,7 +66,7 @@ internal sealed partial class Host
                 return;
             }
 
-            StartDictation();
+            _ = StartDictationAsync();
         };
         _holdTimer.Start();
         if (!Native.IsKeyDown(PanelKey.Key))
@@ -91,6 +93,10 @@ internal sealed partial class Host
         if (_dictating)
         {
             FinishDictation();
+        }
+        else if (_dictationStarting)
+        {
+            _dictationStopAsked = true;
         }
         else if (!_holdSpent)
         {
@@ -133,6 +139,12 @@ internal sealed partial class Host
             return;
         }
 
+        if (_dictationStarting)
+        {
+            _dictationStopAsked = true;
+            return;
+        }
+
         if (!SpeechReady)
         {
             ShowSettingsOnVoice();
@@ -141,7 +153,7 @@ internal sealed partial class Host
 
         RememberForeground();
         HidePanels();
-        StartDictation();
+        _ = StartDictationAsync();
     }
 
     private void ShowSettingsOnVoice()
@@ -157,9 +169,13 @@ internal sealed partial class Host
         _yank.ShowVoiceSettings();
     }
 
-    private void StartDictation()
+    /// <summary>
+    /// Starts listening. Reaching the microphone can take seconds, so the window does not wait for it. A stop asked for meanwhile, by
+    /// letting go of the key or running the command again, is carried out as soon as listening has begun.
+    /// </summary>
+    private async Task StartDictationAsync()
     {
-        if (_dictating)
+        if (_dictating || _dictationStarting)
         {
             return;
         }
@@ -170,20 +186,34 @@ internal sealed partial class Host
         }
 
         _dictationCapped = false;
+        _dictationStopAsked = false;
+        _dictationStarting = true;
+        var capture = new AudioCapture(loopback: false);
+        capture.Samples += OnDictationSamples;
         try
         {
-            var capture = new AudioCapture(loopback: false);
-            capture.Samples += OnDictationSamples;
-            capture.Start();
-            _dictation = capture;
-            _dictating = true;
-            _hud.ShowStatus("Listening…");
+            await Task.Run(() => capture.Start());
         }
         catch (SpeechException ex)
         {
             _holdSpent = true;
             ShowHud(ex.Message, undo: false);
+            return;
         }
+        finally
+        {
+            _dictationStarting = false;
+        }
+
+        _dictation = capture;
+        _dictating = true;
+        if (_dictationStopAsked)
+        {
+            FinishDictation();
+            return;
+        }
+
+        _hud.ShowStatus("Listening…");
     }
 
     /// <summary>Runs on the capture thread.</summary>
