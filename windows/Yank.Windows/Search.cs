@@ -21,6 +21,9 @@ internal sealed class Library
     /// <summary>The agent the person chose to ask, or empty when none is chosen.</summary>
     public string AskAgent { get; init; } = "";
 
+    /// <summary>How many minutes each saved page takes to read, by the item's id, for the pages measured so far.</summary>
+    public IReadOnlyDictionary<string, int> PageMinutes { get; init; } = new Dictionary<string, int>();
+
     /// <summary>The morning digest while it has not been dismissed, or null.</summary>
     public DigestCard? Digest { get; init; }
 }
@@ -411,7 +414,7 @@ internal static class PanelSearch
             Kind = EntryKind.Saved,
             Group = item.IsFileClip ? ResultGroup.Clips : ResultGroup.Snippets,
             Title = item.DisplayName,
-            Detail = SavedMeta(item),
+            Detail = SavedMeta(library, item),
             Icon = item.Kind switch
             {
                 SavedRecord.KindPage => RowIcon.Link,
@@ -426,43 +429,11 @@ internal static class PanelSearch
         };
     }
 
-    /// <summary>What a saved item is, where it is filed, and the one fact that tells it from its neighbours.</summary>
-    private static string SavedMeta(SavedRecord item)
+    /// <summary>The words under a saved item's name, as on the Mac. A file clip, which sits with the recent clips, also says how long ago it came.</summary>
+    private static string SavedMeta(Library library, SavedRecord item)
     {
-        var parts = new List<string>
-        {
-            item.Kind switch
-            {
-                SavedRecord.KindPage => "Page",
-                SavedRecord.KindFile => "File",
-                SavedRecord.KindMeeting => "Meeting",
-                _ => "Note",
-            },
-        };
-        if (item.Group is { } group)
-        {
-            parts.Add(group);
-        }
-
-        if (item.IsFileClip)
-        {
-            parts.Add(Ago(item.CreatedAt));
-        }
-
-        switch (item.Kind)
-        {
-            case SavedRecord.KindPage:
-                parts.Add("saved " + DateTimeOffset.FromUnixTimeMilliseconds(item.CreatedAt).LocalDateTime.ToString("d MMM", CultureInfo.CurrentCulture));
-                break;
-            case SavedRecord.KindFile when item.Size is long size:
-                parts.Add(FileSizes.Format(size));
-                break;
-            case SavedRecord.KindMeeting when item.StartedAt is long started && item.EndedAt is long ended && ended > started:
-                parts.Add(Math.Max(1, (int)Math.Round(TimeSpan.FromMilliseconds(ended - started).TotalMinutes)).ToString(CultureInfo.InvariantCulture) + " min");
-                break;
-        }
-
-        return string.Join(" · ", parts);
+        var words = SavedWords.Detail(item, library.PageMinutes.TryGetValue(item.Id, out var minutes) ? minutes : null);
+        return !item.IsFileClip ? words : words.Length > 0 ? Ago(item.CreatedAt) + " · " + words : Ago(item.CreatedAt);
     }
 
     private static Entry FromApp(Library library, IndexedApp app)

@@ -3317,11 +3317,13 @@ internal sealed partial class Host
             usage[row.Key] = row;
         }
 
+        var items = SavedSnapshot();
         return new Library
         {
             Clips = Lock.IsLocked ? [] : Database.ListLiveClips(),
             Snippets = Lock.IsLocked ? [] : Database.ListSnippets(),
-            Items = SavedSnapshot(),
+            Items = items,
+            PageMinutes = PageMinutes(items),
             Apps = _apps,
             Files = _files,
             Usage = usage,

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
+using System.Collections.Concurrent;
 using System.Globalization;
 using Yank.Core;
 
@@ -31,6 +32,10 @@ internal sealed partial class Host
         ".mp3", ".m4a", ".wav", ".flac", ".ogg", ".mp4", ".mov", ".mkv", ".webm",
     };
 
+    private readonly record struct PageLength(long Changed, int Minutes);
+
+    private readonly ConcurrentDictionary<string, PageLength> _pageMinutes = new(StringComparer.Ordinal);
+    private int _measuringPages;
     private SavedLibrary? _savedItems;
 
     /// <summary>A page or a meeting was asked to be read. The panel shows it in its reader.</summary>
@@ -161,14 +166,84 @@ internal sealed partial class Host
             parts.Add(uri.Host.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ? uri.Host[4..] : uri.Host);
         }
 
-        var words = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length;
-        if (words > 0)
+        if (ReadMinutes(text) is int minutes)
         {
-            parts.Add(Math.Max(1, (int)Math.Round(words / (double)WordsPerMinute)).ToString(CultureInfo.InvariantCulture) + " min read");
+            parts.Add(minutes.ToString(CultureInfo.InvariantCulture) + " min read");
         }
 
         parts.Add("saved " + DateTimeOffset.FromUnixTimeMilliseconds(record.CreatedAt).LocalDateTime.ToString("d MMM", CultureInfo.CurrentCulture));
         return string.Join(" · ", parts);
+    }
+
+    /// <summary>How many minutes a text takes to read, or null when it has no words.</summary>
+    private static int? ReadMinutes(string text)
+    {
+        var words = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length;
+        return words > 0 ? Math.Max(1, (int)Math.Round(words / (double)WordsPerMinute)) : null;
+    }
+
+    /// <summary>
+    /// The reading time of each saved page, for the words under its row. Pages not measured yet are measured in the background, once,
+    /// and the panel is told when that is done, so building the list never waits for a file.
+    /// </summary>
+    private IReadOnlyDictionary<string, int> PageMinutes(IReadOnlyList<SavedRecord> items)
+    {
+        var minutes = new Dictionary<string, int>(StringComparer.Ordinal);
+        List<(string Id, long Changed)>? unmeasured = null;
+        foreach (var item in items)
+        {
+            if (item.Kind != SavedRecord.KindPage || !item.HasText)
+            {
+                continue;
+            }
+
+            var changed = item.NewestChange;
+            if (_pageMinutes.TryGetValue(item.Id, out var known) && known.Changed == changed)
+            {
+                minutes[item.Id] = known.Minutes;
+            }
+            else
+            {
+                (unmeasured ??= []).Add((item.Id, changed));
+            }
+        }
+
+        if (unmeasured is not null && Interlocked.CompareExchange(ref _measuringPages, 1, 0) == 0)
+        {
+            _ = Task.Run(() => MeasurePages(unmeasured));
+        }
+
+        return minutes;
+    }
+
+    private void MeasurePages(List<(string Id, long Changed)> pages)
+    {
+        var measured = false;
+        try
+        {
+            foreach (var page in pages)
+            {
+                var text = SavedItems.Files.ReadText(page.Id, SavedRecord.FileText);
+                if (text is not null && ReadMinutes(text) is int minutes)
+                {
+                    _pageMinutes[page.Id] = new PageLength(page.Changed, minutes);
+                    measured = true;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log.Write("Saved", ex);
+        }
+        finally
+        {
+            Volatile.Write(ref _measuringPages, 0);
+        }
+
+        if (measured)
+        {
+            _queue.TryEnqueue(() => Changed?.Invoke());
+        }
     }
 
     private static string MeetingMeta(SavedRecord record) =>
