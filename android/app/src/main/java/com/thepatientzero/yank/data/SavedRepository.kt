@@ -213,7 +213,7 @@ class SavedRepository(
                 .with(SavedRecord.ENDED_AT, JsonPrimitive(endedAtMs), now)
                 .with(SavedRecord.SPEAKERS, SavedRecord.speakersJson(speakers), now)
                 .with(SavedRecord.HAS_TRANSCRIPT, JsonPrimitive(true), now)
-                .with(SavedRecord.SUMMARY, JsonPrimitive(summary), now)
+                .with(SavedRecord.SUMMARY, JsonPrimitive(SavedRecord.cutToBytes(summary, SavedRecord.MAX_SUMMARY_BYTES)), now)
                 .with(SavedRecord.DECISIONS, SavedRecord.decisionsJson(decisions), now)
                 .with(SavedRecord.TODOS, SavedRecord.todosJson(todos), now)
             val saved = insert(record)

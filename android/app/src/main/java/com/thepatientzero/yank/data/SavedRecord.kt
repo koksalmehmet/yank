@@ -12,6 +12,9 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
+import java.nio.ByteBuffer
+import java.nio.CharBuffer
+import java.nio.charset.CodingErrorAction
 
 /** A speaker a meeting transcript labels, such as `S1`. */
 data class SavedSpeaker(val id: String, val name: String)
@@ -219,6 +222,7 @@ class SavedRecord private constructor(val id: String, val item: JsonObject) {
         const val ORIGIN_SAVE = "save"
 
         const val MAX_NOTE_BYTES = 64 * 1024
+        const val MAX_SUMMARY_BYTES = 64 * 1024
         const val MAX_PAGE_TEXT_BYTES = 2 * 1024 * 1024
         const val MAX_TRANSCRIPT_BYTES = 8 * 1024 * 1024
         const val MAX_ADDRESS_CHARACTERS = 2048
@@ -265,10 +269,11 @@ class SavedRecord private constructor(val id: String, val item: JsonObject) {
             return line.take(MAX_NAME_CHARACTERS)
         }
 
-        private fun shortened(deviceName: String): String {
-            var result = deviceName
-            while (result.toByteArray(Charsets.UTF_8).size > MAX_DEVICE_NAME_BYTES) result = result.dropLast(1)
-            return result
+        /** [text] cut to at most [maxBytes] of UTF-8, never in the middle of a character. */
+        fun cutToBytes(text: String, maxBytes: Int): String {
+            val input = CharBuffer.wrap(text)
+            Charsets.UTF_8.newEncoder().onMalformedInput(CodingErrorAction.REPLACE).encode(input, ByteBuffer.allocate(maxBytes), true)
+            return text.substring(0, input.position())
         }
 
         private fun start(
@@ -283,7 +288,7 @@ class SavedRecord private constructor(val id: String, val item: JsonObject) {
         ): LinkedHashMap<String, JsonElement> {
             val item = linkedMapOf<String, JsonElement>(KIND to JsonPrimitive(kind), CREATED_AT to JsonPrimitive(nowMs))
             deviceOrigin?.let { item["deviceOrigin"] = JsonPrimitive(it) }
-            deviceName?.let { item["deviceName"] = JsonPrimitive(shortened(it)) }
+            deviceName?.let { item["deviceName"] = JsonPrimitive(cutToBytes(it, MAX_DEVICE_NAME_BYTES)) }
             item.putAll(attributes)
             item[NAME] = field(JsonPrimitive(name), nowMs)
             item[KEYWORD] = field(keyword?.let { JsonPrimitive(it) } ?: JsonNull, nowMs)
