@@ -920,24 +920,6 @@ impl AppContext {
         });
     }
 
-    /// This device was removed from the account: its key chain is deleted from the keyring at once, since
-    /// nothing may be read with it from now on.
-    fn forget_account_key_chain(&self) {
-        let Some((server, account)) = self
-            .sync_session
-            .borrow()
-            .as_ref()
-            .map(|session| (session.server_address().to_string(), session.account_id_hex()))
-        else {
-            return;
-        };
-        self.runtime.spawn(async move {
-            if let Err(err) = secret_store::delete_chain(&server, &account).await {
-                eprintln!("yank: could not delete the account key of a removed device: {err}");
-            }
-        });
-    }
-
     /// Drops the unsaved recovery key when the server holds the recovery data of another key, which another
     /// device set up first: the key here is useless, so it is never shown for saving.
     /// A list that was fetched while a recovery request started or ended, or is still running, is not trusted.
@@ -3322,7 +3304,6 @@ pub fn run_application() -> glib::ExitCode {
                             ctx_s.update_settings(|s| {
                                 s.sync_stopped = kind;
                             });
-                            ctx_s.forget_account_key_chain();
                         }
                         SyncUiMessage::SignInNeeded { generation } => {
                             if generation != current_gen || !ctx_s.has_active_sync() {
