@@ -20,6 +20,7 @@ struct IOSSyncSettingsPage: View {
     @State private var dialog = IOSSyncDialog()
     @State private var appleDevices: [SyncAppleDevice] = []
     @State private var emailKeys: EmailSwitchKeys?
+    @State private var browserSaveKey: String?
 
     private static let upToDate = "Up to date"
     private static let removeSummary = "It stops syncing. Your other devices keep working."
@@ -119,7 +120,26 @@ struct IOSSyncSettingsPage: View {
         }
         .sheet(isPresented: Binding(get: { emailKeys != nil }, set: { if !$0 { emailKeys = nil } })) {
             if let emailKeys {
-                IOSEmailKeysSheet(keys: emailKeys, close: { self.emailKeys = nil })
+                IOSKeysSheet(
+                    title: "Send to Yank by email",
+                    footer: "Shown once. Save these before closing.",
+                    keys: [
+                        ("Email intake URL (POST message/rfc822)", emailKeys.address),
+                        ("Email bearer token (YANK_EMAIL_TOKEN)", emailKeys.emailToken),
+                        ("Webhook send key (YANK_SEND_KEY)", emailKeys.sendKey),
+                    ],
+                    close: { self.emailKeys = nil }
+                )
+            }
+        }
+        .sheet(isPresented: Binding(get: { browserSaveKey != nil }, set: { if !$0 { browserSaveKey = nil } })) {
+            if let browserSaveKey {
+                IOSKeysSheet(
+                    title: "Save from the browser",
+                    footer: "Shown once. Paste it into the extension’s options.",
+                    keys: [("Send key for the browser extension", browserSaveKey)],
+                    close: { self.browserSaveKey = nil }
+                )
             }
         }
         .confirmationDialog(
@@ -162,6 +182,16 @@ struct IOSSyncSettingsPage: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("The email address and the webhook address stop working straight away.")
+        }
+        .confirmationDialog(
+            "Turn off saving from the browser?",
+            isPresented: Binding(get: { dialog.showTurnOffBrowserSave }, set: { dialog.showTurnOffBrowserSave = $0 }),
+            titleVisibility: .visible
+        ) {
+            Button("Turn off", role: .destructive) { turnOffBrowserSave() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The send key in the extension stops working straight away.")
         }
         .transaction { if reduceMotion { $0.disablesAnimations = true } }
         .onAppear(perform: refreshAppleDevices)
@@ -274,6 +304,11 @@ struct IOSSyncSettingsPage: View {
                 set: { setEmailSwitch(server, on: $0) }
             ))
             .disabled(accountBusy || dialog.emailSwitching || server.inboxTokensLoading)
+            Toggle("Save from the browser", isOn: Binding(
+                get: { server.browserSaveSwitchIsOn },
+                set: { setBrowserSaveSwitch(server, on: $0) }
+            ))
+            .disabled(accountBusy || dialog.browserSaveSwitching || server.inboxTokensLoading)
             LabeledContent("Server") {
                 Text(ClipShareLink.canonicalOrigin(server.serverAddress))
                     .lineLimit(1)
@@ -596,6 +631,29 @@ struct IOSSyncSettingsPage: View {
         }
     }
 
+    private func setBrowserSaveSwitch(_ server: ServerSyncController, on: Bool) {
+        guard !dialog.browserSaveSwitching else { return }
+        guard on else {
+            dialog.showTurnOffBrowserSave = true
+            return
+        }
+        dialog.browserSaveSwitching = true
+        dialog.routeError = nil
+        Task {
+            browserSaveKey = await server.turnOnBrowserSaveSwitch()
+            dialog.browserSaveSwitching = false
+        }
+    }
+
+    private func turnOffBrowserSave() {
+        guard let server, !dialog.browserSaveSwitching else { return }
+        dialog.browserSaveSwitching = true
+        Task {
+            _ = await server.turnOffBrowserSaveSwitch()
+            dialog.browserSaveSwitching = false
+        }
+    }
+
     private func regeneratePairing() {
         dialog.confirmation = ""
         Task { await server?.startAddingDevice() }
@@ -669,6 +727,8 @@ private final class IOSSyncDialog {
     var confirmTurnOff = false
     var showTurnOffEmail = false
     var emailSwitching = false
+    var showTurnOffBrowserSave = false
+    var browserSaveSwitching = false
     var removalNotice: String?
     var routeError: String?
 }
@@ -679,9 +739,11 @@ private struct IOSSyncFlowHost<Content: View>: View {
     var body: some View { content() }
 }
 
-/// What the email switch made, shown once: the address, the bearer token and the send key.
-private struct IOSEmailKeysSheet: View {
-    let keys: EmailSwitchKeys
+/// What a switch made, shown once: each key with a Copy button.
+private struct IOSKeysSheet: View {
+    let title: String
+    let footer: String
+    let keys: [(label: String, value: String)]
     let close: () -> Void
 
     @State private var copiedLabel: String?
@@ -690,14 +752,12 @@ private struct IOSEmailKeysSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    keyRow("Email intake URL (POST message/rfc822)", value: keys.address)
-                    keyRow("Email bearer token (YANK_EMAIL_TOKEN)", value: keys.emailToken)
-                    keyRow("Webhook send key (YANK_SEND_KEY)", value: keys.sendKey)
+                    ForEach(keys, id: \.label) { key in keyRow(key.label, value: key.value) }
                 } footer: {
-                    Text("Shown once. Save these before closing.")
+                    Text(footer)
                 }
             }
-            .navigationTitle("Send to Yank by email")
+            .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
