@@ -4,6 +4,7 @@
 //! The library in Saved: notes, pages and files. Making them, changing them and taking them away.
 
 use super::*;
+use crate::atspi;
 use crate::readable;
 use crate::storage::StoredSaved;
 use crate::sync::saved::{
@@ -198,7 +199,8 @@ impl AppContext {
         }
     }
 
-    /// What the Save key does: saves the selected text, a web address as a page and anything else as a note.
+    /// What the Save key does: saves the selected text, a web address as a page and anything else as a note. With
+    /// nothing selected it saves the page of the browser in front.
     /// The selection is read from the primary selection, which every desktop keeps for what is highlighted.
     pub fn save_selection(&self) {
         let Some(display) = gtk4::gdk::Display::default() else {
@@ -208,12 +210,21 @@ impl AppContext {
         display.primary_clipboard().read_text_async(gio::Cancellable::NONE, move |text| {
             match text {
                 Ok(Some(text)) if !text.trim().is_empty() => ctx.save_text(text.as_str()),
-                Ok(_) => ctx.tell(NOTHING_SELECTED),
+                Ok(_) => ctx.save_browser_page(),
                 Err(err) => {
                     eprintln!("yank: could not read the selection: {err}");
-                    ctx.tell(NOTHING_SELECTED);
+                    ctx.save_browser_page();
                 }
             }
+        });
+    }
+
+    /// With nothing selected, saves the page open in the browser in front, when accessibility gives its address.
+    fn save_browser_page(&self) {
+        let ctx = self.clone();
+        self.run_background(atspi::focused_browser_address(), move |address| match address {
+            Some(address) => ctx.save_address(&address),
+            None => ctx.tell(NOTHING_SELECTED),
         });
     }
 

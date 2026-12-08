@@ -7,12 +7,13 @@
 use super::*;
 use crate::agent_cli;
 use crate::audio;
+use crate::calendar;
 use crate::library_ai::{self, MeetingNotes};
 use crate::meeting::{self, Finished, Line, Session, Transcribing};
 use crate::sync::crypto::random_bytes;
 use crate::speech;
 use crate::sync::saved::{
-    DECISIONS, ENDED_AT, FILE_TRANSCRIPT, HAS_TRANSCRIPT, KIND_MEETING, MAX_TRANSCRIPT_BYTES, SPEAKERS, SUMMARY, Speaker,
+    DECISIONS, ENDED_AT, FILE_TRANSCRIPT, HAS_TRANSCRIPT, KIND_MEETING, MAX_NAME_CHARS, MAX_TRANSCRIPT_BYTES, SPEAKERS, SUMMARY, Speaker,
     SavedRecord, TODOS, Todo,
 };
 use serde_json::Value;
@@ -183,14 +184,16 @@ impl AppContext {
         let ctx = self.clone();
         self.run_background(
             async move {
-                tokio::task::spawn_blocking(move || {
+                let title = calendar::event_title_at(started_ms).await;
+                let work = tokio::task::spawn_blocking(move || {
                     let Finished { lines, dir } = session.stop();
                     meeting::tell_speakers_apart(&dir, lines)
                 })
-                .await
+                .await;
+                (title, work)
             },
-            move |outcome| match outcome {
-                Ok((lines, speakers)) => ctx.keep_meeting(id, started_ms, lines, speakers),
+            move |(title, outcome)| match outcome {
+                Ok((lines, speakers)) => ctx.keep_meeting(id, started_ms, title, lines, speakers),
                 Err(err) => {
                     eprintln!("yank: the meeting could not be finished: {err}");
                     ctx.tell("Could not finish the meeting");
@@ -199,10 +202,11 @@ impl AppContext {
         );
     }
 
-    fn keep_meeting(&self, id: String, started_ms: i64, lines: Vec<Line>, speaker_ids: Vec<String>) {
+    fn keep_meeting(&self, id: String, started_ms: i64, title: Option<String>, lines: Vec<Line>, speaker_ids: Vec<String>) {
         let now = now_millis();
         let (origin, device) = self.saved_device();
-        let mut record = SavedRecord::meeting(id, &meeting_name(started_ms), started_ms, now, Some(&origin), Some(&device));
+        let name = title.map_or_else(|| meeting_name(started_ms), |title| title.chars().take(MAX_NAME_CHARS).collect());
+        let mut record = SavedRecord::meeting(id, &name, started_ms, now, Some(&origin), Some(&device));
         record.set(ENDED_AT, Value::from(now), now);
         let mut speakers = vec![Speaker {
             id: meeting::YOU.to_string(),
