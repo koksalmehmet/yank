@@ -109,12 +109,23 @@ internal sealed partial class Host
     {
         try
         {
-            if (await CopySelectionAsync(target) is not { } content || !content.Contains(StandardDataFormats.Text))
+            if (await CopySelectionAsync(target) is not { } copy)
             {
                 return;
             }
 
-            var text = ReaderText.Paragraphs(await content.GetTextAsync());
+            string raw;
+            using (copy)
+            {
+                if (copy.Content is not { } content || !content.Contains(StandardDataFormats.Text))
+                {
+                    return;
+                }
+
+                raw = await content.GetTextAsync();
+            }
+
+            var text = ReaderText.Paragraphs(raw);
             if (text.Count == 0)
             {
                 ShowHud("Nothing is selected.", undo: false);
