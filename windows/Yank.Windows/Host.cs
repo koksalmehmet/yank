@@ -178,6 +178,7 @@ internal sealed partial class Host
         CleanSavedLeftovers();
         CleanMeetingAudio();
         StartCallWatch();
+        StartDigestWatch();
         _panel = new PanelWindow(this);
         _menu = new MenuWindow(this);
         _yank = new YankWindow(this);
@@ -772,6 +773,9 @@ internal sealed partial class Host
                 break;
             case "readAloud":
                 ReadSelectionAloud();
+                break;
+            case "digest":
+                ShowDigestNow();
                 break;
             case "meeting":
                 ToggleMeeting();

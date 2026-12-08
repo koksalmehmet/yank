@@ -48,7 +48,7 @@ public sealed class SyncedSettings
     private const int MaxAppLength = 256;
     private const int MaxStyleNameLength = 64;
     private const int MaxSpeechModelLength = 64;
-    private const int MaxDigestMinutes = 1439;
+    public const int MaxDigestMinutes = 1439;
     private static readonly string[] Styles = ["formal", "casual", "concise", "verbatim"];
     private static readonly string[] Keys =
     [

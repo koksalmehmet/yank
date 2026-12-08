@@ -29,6 +29,7 @@ internal sealed partial class YankWindow
     private const double TryItHeight = 64;
     private const double WelcomeInset = 48;
     private const int RecoveryGroupsPerLine = 3;
+    private const int DigestMinuteStep = 5;
     private const string ThisDeviceLabel = "This PC";
     private const string MoreGlyph = "\uE712";
     private const double RowMenuSize = 32;
@@ -433,6 +434,9 @@ internal sealed partial class YankWindow
         _host.SpeechReady ? "1" : "0",
         _host.SpeechLanguage,
         _host.PhonesMayType ? "1" : "0",
+        _host.OfferCalls ? "1" : "0",
+        _host.DigestEnabled ? "1" : "0",
+        _host.DigestMinutes.ToString(CultureInfo.InvariantCulture),
         _host.HandOffFolder,
         _host.ChosenAgent?.Id ?? "",
         string.Join(',', AgentTool.All.Select(tool => _host.AgentFound(tool) ? tool.Id : "")),
@@ -718,9 +722,23 @@ internal sealed partial class YankWindow
                     _ = _host.SetAppLockEnabledAsync(value, Chrome.Handle(_window));
                 }
             }),
+            ToggleRow("Morning digest", _host.DigestEnabled, _host.SetDigestEnabled),
         };
+        if (_host.DigestEnabled)
+        {
+            rows.Add(DigestTimeRow());
+        }
+
         page.Children.Add(Form(rows));
         return page;
+    }
+
+    private UIElement DigestTimeRow()
+    {
+        var picker = new TimePicker { Time = TimeSpan.FromMinutes(_host.DigestMinutes), MinuteIncrement = DigestMinuteStep };
+        AutomationProperties.SetName(picker, "Digest time");
+        picker.TimeChanged += (_, args) => _host.SetDigestMinutes((int)args.NewTime.TotalMinutes);
+        return Row("Digest time", picker);
     }
 
     private UIElement KeyRow()

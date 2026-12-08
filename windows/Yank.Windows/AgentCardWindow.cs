@@ -105,6 +105,40 @@ internal sealed class AgentCardWindow
         Present(content);
     }
 
+    /// <summary>Shows the morning digest: what the agents finished overnight, the meeting to-dos still open, and what was saved yesterday.</summary>
+    public void ShowDigest(DigestCard digest)
+    {
+        var content = Shell();
+        var heading = Widgets.Text("This morning", TypeScale.Input, semibold: true);
+        AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level1);
+        content.Children.Add(heading);
+        var sections = new StackPanel { Spacing = Space.Lg };
+        AddDigestSection(sections, "Finished overnight", digest.Overnight);
+        AddDigestSection(sections, "To do", digest.Todos.Select(static todo => todo.Text + " · " + todo.MeetingName).ToArray());
+        AddDigestSection(sections, "Saved yesterday", digest.Recent);
+        content.Children.Add(new ScrollViewer { Content = sections, MaxHeight = CardHeight - 140 });
+        Present(content);
+    }
+
+    private static void AddDigestSection(StackPanel target, string title, IReadOnlyList<string> lines)
+    {
+        if (lines.Count == 0)
+        {
+            return;
+        }
+
+        var section = new StackPanel { Spacing = Space.Sm };
+        section.Children.Add(Widgets.Text(title, TypeScale.Body, secondary: true, semibold: true));
+        foreach (var line in lines)
+        {
+            var text = Widgets.Text(line, TypeScale.Input);
+            text.TextWrapping = TextWrapping.Wrap;
+            section.Children.Add(text);
+        }
+
+        target.Children.Add(section);
+    }
+
     public void ShowError(string message, Action askAgain)
     {
         var content = Shell();
