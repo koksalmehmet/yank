@@ -14,12 +14,19 @@ internal sealed partial class Host
     private const int HoldMilliseconds = 300;
     private const int MaxDictationSeconds = 120;
     private const string DictationSource = "Dictation";
+    private const string ReleaseToInsert = "Release to insert";
+    private const string RunAgainToInsert = "Run Dictate again to insert";
+    private const string EscCancels = " · esc cancels";
+
+    /// <summary>Speech is quiet next to a full-scale signal: its loudness is multiplied by this so the bars of the level move.</summary>
+    private const float VoiceLevelGain = 8f;
 
     private readonly List<float> _dictated = [];
     private readonly object _dictatedGate = new();
     private KeyReleaseWatcher? _holdWatcher;
     private DispatcherTimer? _holdTimer;
     private AudioCapture? _dictation;
+    private KeyReleaseWatcher? _cancelWatcher;
     private bool _holding;
     private bool _holdSpent;
     private bool _dictating;
@@ -110,8 +117,7 @@ internal sealed partial class Host
         _holdTimer?.Stop();
         _holdWatcher?.Dispose();
         _holdWatcher = null;
-        _dictation?.Dispose();
-        _dictation = null;
+        StopListening();
         _downloadCancel?.Cancel();
         _meeting?.Dispose();
         _meeting = null;
@@ -213,12 +219,56 @@ internal sealed partial class Host
             return;
         }
 
-        _hud.ShowStatus("Listening…");
+        _hud.ShowListening((_holding ? ReleaseToInsert : RunAgainToInsert) + (WatchForCancel() ? EscCancels : ""));
+    }
+
+    /// <summary>Watches for Escape while listening, so it can cancel. Returns false when the keyboard cannot be watched.</summary>
+    private bool WatchForCancel()
+    {
+        try
+        {
+            _cancelWatcher = new KeyReleaseWatcher((uint)Native.VkEscape, () => _queue.TryEnqueue(CancelDictation));
+            return true;
+        }
+        catch (InvalidOperationException ex)
+        {
+            Log.Write("Dictation", ex);
+            return false;
+        }
+    }
+
+    /// <summary>Lets go of the microphone and of the Escape watch.</summary>
+    private void StopListening()
+    {
+        _dictation?.Dispose();
+        _dictation = null;
+        _cancelWatcher?.Dispose();
+        _cancelWatcher = null;
+    }
+
+    /// <summary>Escape while listening: throws away what was said, writes nothing and pastes nothing.</summary>
+    private void CancelDictation()
+    {
+        if (!_dictating)
+        {
+            return;
+        }
+
+        _dictating = false;
+        StopListening();
+        lock (_dictatedGate)
+        {
+            _dictated.Clear();
+        }
+
+        _hud.Hide();
     }
 
     /// <summary>Runs on the capture thread.</summary>
     private void OnDictationSamples(float[] samples)
     {
+        var level = Math.Min(1f, VoiceLevel(samples) * VoiceLevelGain);
+        _queue.TryEnqueue(() => _hud.PushLevel(level));
         var full = false;
         lock (_dictatedGate)
         {
@@ -243,6 +293,23 @@ internal sealed partial class Host
         }
     }
 
+    /// <summary>The loudness of a stretch of samples: the root of their mean square.</summary>
+    private static float VoiceLevel(float[] samples)
+    {
+        if (samples.Length == 0)
+        {
+            return 0;
+        }
+
+        double sum = 0;
+        foreach (var sample in samples)
+        {
+            sum += sample * sample;
+        }
+
+        return (float)Math.Sqrt(sum / samples.Length);
+    }
+
     private void FinishDictation()
     {
         if (!_dictating)
@@ -251,8 +318,7 @@ internal sealed partial class Host
         }
 
         _dictating = false;
-        _dictation?.Dispose();
-        _dictation = null;
+        StopListening();
         float[] pcm;
         lock (_dictatedGate)
         {
