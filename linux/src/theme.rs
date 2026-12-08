@@ -310,6 +310,13 @@ entry.yank-detail-title {{
   color: {danger};
 }}
 
+.yank-recording-dot {{
+  background-color: {danger};
+  border-radius: 50%;
+  min-width: 8px;
+  min-height: 8px;
+}}
+
 button.yank-primary-btn {{
   background-color: {accent_bg};
   color: {accent_fg};

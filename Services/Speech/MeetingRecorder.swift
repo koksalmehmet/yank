@@ -274,13 +274,14 @@ final class MeetingRecorder {
         guard let modelID, (isMicrophone && followsSpeakers) || hasSpeech else { return begin + length }
         let startMs = Self.milliseconds(begin)
         let vocabulary = settings.speechVocabulary
+        let language = speech.languageHint(forModel: modelID)
         let heard: [SpokenSegment]
         do throws(SpeechError) {
             if isMicrophone {
                 heard = try await speech.engine.transcribeChunk(samples, startMs: startMs, model: modelID,
-                                                                 language: speech.language, vocabulary: vocabulary)
+                                                                 language: language, vocabulary: vocabulary)
             } else {
-                let spoken = try await speech.engine.transcribe(samples, model: modelID, language: speech.language,
+                let spoken = try await speech.engine.transcribe(samples, model: modelID, language: language,
                                                                 vocabulary: vocabulary)
                 let endMs = Int64(length * Self.millisecondsPerSecond)
                 let pieces = spoken.segments.isEmpty

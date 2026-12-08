@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! The daily digest: a notification at the chosen time that opens the card, and the command that opens it any time.
+//! The daily digest: a notification at the chosen time that opens the "This morning" rows, and the command that
+//! shows them any time.
 
 use super::*;
 use crate::digest::{self, Digest};
@@ -41,6 +42,19 @@ impl AppContext {
         digest::build(&saved, &notices, now_millis())
     }
 
+    /// The digest for the top of the panel: when the person asked for it, or when it is on and its time has come.
+    pub fn digest_for_panel(&self, asked_for: bool) -> Option<Digest> {
+        (asked_for || self.digest_time_has_come()).then(|| self.build_digest())
+    }
+
+    fn digest_time_has_come(&self) -> bool {
+        let setting = self.storage.borrow().synced_fields().digest();
+        let Ok(now) = glib::DateTime::now_local() else {
+            return false;
+        };
+        setting.enabled && i64::from(now.hour()) * MINUTES_PER_HOUR + i64::from(now.minute()) >= setting.minutes
+    }
+
     pub fn open_digest(&self) {
         self.app.withdraw_notification(DIGEST_NOTIFICATION);
         if let Some(panel) = self.panel.borrow().as_ref() {
@@ -72,7 +86,7 @@ impl AppContext {
         if digest.is_empty() {
             return;
         }
-        let note = gio::Notification::new("Yank, today");
+        let note = gio::Notification::new("This morning");
         note.set_body(Some(&digest.summary()));
         note.set_default_action(&format!("app.{SHOW_DIGEST_ACTION}"));
         self.app.send_notification(Some(DIGEST_NOTIFICATION), &note);

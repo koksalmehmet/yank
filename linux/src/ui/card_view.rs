@@ -3,7 +3,7 @@
 
 //! Shows an agent's answer as a card: a table, a list, a chart or text, and the buttons that copy text.
 
-use crate::cards::{Action, Body, Card, ChartKind, Point};
+use crate::cards::{Body, Card, ChartKind, Point};
 use gtk4::cairo;
 use gtk4::prelude::*;
 use libadwaita as adw;
@@ -21,8 +21,14 @@ const LINE_PADDING: f64 = 8.0;
 const LINE_POINT_RADIUS: f64 = 3.0;
 const LINE_ALPHA: f64 = 0.9;
 
-/// The card as a widget. `on_copy` receives the text of a button that was pressed.
-pub fn card_widget<F: Fn(&str) + 'static>(card: &Card, on_copy: F) -> gtk4::Widget {
+/// The card as a widget, with a footer that says where the answer came from and offers to copy it or ask again.
+/// `on_copy` receives the text of a button that was pressed.
+pub fn card_widget<C: Fn(&str) + 'static, A: Fn() + 'static>(
+    card: &Card,
+    source: &str,
+    on_copy: C,
+    on_ask_again: A,
+) -> gtk4::Widget {
     let column = gtk4::Box::new(gtk4::Orientation::Vertical, CARD_SPACING);
     match &card.body {
         Body::Table { title, columns, rows } => {
@@ -42,9 +48,7 @@ pub fn card_widget<F: Fn(&str) + 'static>(card: &Card, on_copy: F) -> gtk4::Widg
         }
         Body::Text { text } => column.append(&selectable_label(text)),
     }
-    if !card.actions.is_empty() {
-        column.append(&action_buttons(&card.actions, Rc::new(on_copy)));
-    }
+    column.append(&footer(card, source, Rc::new(on_copy), on_ask_again));
     column.upcast()
 }
 
@@ -206,14 +210,28 @@ fn format_value(value: f64) -> String {
     }
 }
 
-fn action_buttons(actions: &[Action], on_copy: Rc<dyn Fn(&str)>) -> gtk4::Widget {
+/// The source line, the buttons the agent asked for, the button that copies the whole answer, and "Ask again".
+fn footer<A: Fn() + 'static>(card: &Card, source: &str, on_copy: Rc<dyn Fn(&str)>, on_ask_again: A) -> gtk4::Widget {
     let row = gtk4::Box::new(gtk4::Orientation::Horizontal, CARD_SPACING);
-    for action in actions {
-        let button = gtk4::Button::with_label(&action.title);
-        let text = action.copy.clone();
-        let on_copy = on_copy.clone();
-        button.connect_clicked(move |_| on_copy(&text));
-        row.append(&button);
+    let from = gtk4::Label::new(Some(source));
+    from.add_css_class("dim-label");
+    from.set_hexpand(true);
+    from.set_xalign(0.0);
+    from.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    row.append(&from);
+    let copy_title = card.copy_title();
+    for action in card.actions.iter().filter(|action| action.title != copy_title) {
+        row.append(&copy_button(&action.title, action.copy.clone(), on_copy.clone()));
     }
+    row.append(&copy_button(copy_title, card.plain_text(), on_copy));
+    let again = gtk4::Button::with_label("Ask again");
+    again.connect_clicked(move |_| on_ask_again());
+    row.append(&again);
     row.upcast()
+}
+
+fn copy_button(title: &str, text: String, on_copy: Rc<dyn Fn(&str)>) -> gtk4::Button {
+    let button = gtk4::Button::with_label(title);
+    button.connect_clicked(move |_| on_copy(&text));
+    button
 }

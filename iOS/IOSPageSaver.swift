@@ -69,7 +69,7 @@ struct IOSPageSaver {
                 return try await savePage(address: address, from: downloaded, response: response,
                                           isHTML: mime != "text/plain")
             }
-            return try await saveFile(from: downloaded, response: response, url: url, mime: mime)
+            return try await saveFile(from: downloaded, response: response, url: url)
         } catch {
             remove(downloaded)
             clipStoreLog.error("Could not keep a fetched page.")
@@ -182,11 +182,12 @@ struct IOSPageSaver {
         return record
     }
 
-    private func saveFile(from file: URL, response: URLResponse, url: URL, mime: String) async throws -> SavedRecord {
+    private func saveFile(from file: URL, response: URLResponse, url: URL) async throws -> SavedRecord {
         let size = (try FileManager.default.attributesOfItem(atPath: file.path)[.size] as? UInt64) ?? 0
         guard size > 0, size <= Self.maxFileBytes else { throw CocoaError(.fileReadTooLarge) }
         let name = response.suggestedFilename ?? url.lastPathComponent
-        let type = mime.isEmpty ? (UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "") : mime
+        // The type comes from the file name, never from what the website says it served.
+        let type = UTType(filenameExtension: (name as NSString).pathExtension)?.preferredMIMEType ?? ""
         return try await store.addFile(at: file, fileName: name, mimeType: type, origin: "save")
     }
 

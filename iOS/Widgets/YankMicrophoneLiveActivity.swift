@@ -26,7 +26,7 @@ struct YankMicrophoneLiveActivity: Widget {
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    Image(systemName: "mic.fill").accessibilityHidden(true)
+                    Image(systemName: "mic.fill").foregroundStyle(.red).accessibilityHidden(true)
                 }
                 DynamicIslandExpandedRegion(.center) {
                     Text(Self.title(context.attributes.purpose, context.state.stage))
@@ -40,13 +40,18 @@ struct YankMicrophoneLiveActivity: Widget {
                     }
                 }
             } compactLeading: {
-                Image(systemName: "mic.fill").accessibilityLabel("Microphone on")
+                Image(systemName: "mic.fill").foregroundStyle(.red).accessibilityLabel("Microphone on")
             } compactTrailing: {
                 if context.state.stage == .listening {
-                    Text(context.state.startedAt, style: .timer).monospacedDigit().frame(maxWidth: 48)
+                    switch context.attributes.purpose {
+                    case .dictation:
+                        Image(systemName: "waveform").foregroundStyle(.orange).accessibilityHidden(true)
+                    case .meeting:
+                        Text(context.state.startedAt, style: .timer).monospacedDigit().frame(maxWidth: 48)
+                    }
                 }
             } minimal: {
-                Image(systemName: "mic.fill").accessibilityLabel("Microphone on")
+                Image(systemName: "mic.fill").foregroundStyle(.red).accessibilityLabel("Microphone on")
             }
         }
     }

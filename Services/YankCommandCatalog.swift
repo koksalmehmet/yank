@@ -846,7 +846,7 @@ enum YankCommandCatalog {
         ),
         .init(
             .digest,
-            "Daily digest",
+            "Show daily digest",
             "sun.max",
             keywords: ["digest", "today", "morning", "summary", "overnight"],
             tool: .launcher,

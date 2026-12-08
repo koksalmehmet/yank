@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! The Speech page of Settings: the model and its download, the language, vocabulary, word replacements, and
-//! whether paired phones may type here.
+//! The Voice group of Settings: the model and its download, the language, vocabulary, word replacements, the
+//! meetings and whether paired phones may type here.
 
 use crate::app::AppContext;
 use crate::audio;
@@ -27,7 +27,7 @@ const PROGRESS_POLL_MILLIS: u64 = 300;
 const AUTOMATIC: &str = "Automatic";
 const NEEDS_RECORDER: &str = "Recording needs parec, from the pulseaudio-utils package";
 
-/// The speech settings, as groups at the end of the General page: settings keep four pages on every platform.
+/// The Voice settings, as the last groups of the General page: settings keep four pages on every platform.
 pub fn add_speech_groups(page: &adw::PreferencesPage, ctx: &AppContext, dialog: &adw::PreferencesDialog) {
     page.add(&model_group(ctx, dialog));
     page.add(&words_group(ctx, dialog));
@@ -36,7 +36,7 @@ pub fn add_speech_groups(page: &adw::PreferencesPage, ctx: &AppContext, dialog: 
 }
 
 fn model_group(ctx: &AppContext, dialog: &adw::PreferencesDialog) -> adw::PreferencesGroup {
-    let group = adw::PreferencesGroup::builder().title("Speech to text").build();
+    let group = adw::PreferencesGroup::builder().title("Voice").build();
     if !audio::is_available() {
         group.set_description(Some(NEEDS_RECORDER));
     }
