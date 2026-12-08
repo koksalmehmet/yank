@@ -1484,6 +1484,10 @@ textarea.clip-textarea::placeholder {
   margin-top: 20px;
 }
 
+.sheet-actions-split {
+  justify-content: space-between;
+}
+
 .share-page {
   display: flex;
   flex-direction: column;

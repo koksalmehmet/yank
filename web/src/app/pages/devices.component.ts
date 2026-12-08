@@ -273,7 +273,7 @@ function removalMessage(name: string, result: RotationResult): string {
             @if (recoveryCopyError()) {
               <p class="error-text sheet-error" role="alert">{{ recoveryCopyError() }}</p>
             }
-            <div class="sheet-actions">
+            <div class="sheet-actions sheet-actions-split">
               <button type="button" class="btn" autofocus (click)="copyRecoveryKey()">{{ recoveryCopied() ? 'Copied' : 'Copy' }}</button>
               <button type="button" class="btn primary" (click)="confirmRecoveryKeySaved()">I saved it</button>
             </div>
@@ -592,6 +592,9 @@ export class DevicesComponent implements OnInit {
       }
       console.warn('Could not remove the remote device.', err);
       this.removeDeviceError.set(err instanceof Error ? err.message : 'Could not remove this device. Try again.');
+      // The server may have taken the rotation before the call failed, which leaves a new recovery key to save.
+      await this.showPendingRecoveryKey();
+      await this.refreshDevices();
     } finally {
       this.busyId.set(null);
     }

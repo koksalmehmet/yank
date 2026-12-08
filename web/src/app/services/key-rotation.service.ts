@@ -351,7 +351,9 @@ export class KeyRotationService {
     if (slides) {
       await this.resealDroppedRecords(headers, keys);
     }
-    const chain = chainAfterRotation(keys.chain, randomBytes(SEED_SIZE));
+    const addedKey = randomBytes(SEED_SIZE);
+    const chain = chainAfterRotation(keys.chain, addedKey);
+    addedKey.fill(0);
     const next = await deriveAccountKeys(chain);
     const sender: DeviceWrapSender = {
       thumbprint: base64UrlEncode(ownThumbprint),
