@@ -181,9 +181,9 @@ final class IOSSavedStore: SavedSyncStore {
 
     /// Keeps a file as a Saved file and takes the file at `url` over. The same bytes saved twice stay one
     /// record, and the earlier one is returned.
-    func addFile(at url: URL, fileName: String, mimeType: String, origin: String) throws -> SavedRecord {
+    func addFile(at url: URL, fileName: String, mimeType: String, origin: String) async throws -> SavedRecord {
         try loadIfNeeded()
-        let digest = try Self.hexDigest(of: url)
+        let digest = try await Task.detached { try IOSSavedStore.hexDigest(of: url) }.value
         if let existing = savedForSync.first(where: { !$0.isDeleted && $0.kind == .file && $0.sha256 == digest }) {
             do {
                 try FileManager.default.removeItem(at: url)

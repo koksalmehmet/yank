@@ -118,7 +118,7 @@ struct IOSAdditionsModifier: ViewModifier {
                 let url = try result.get()
                 let copy = try await Self.copyForSaving(url)
                 let type = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? ""
-                _ = try saved.addFile(at: copy, fileName: url.lastPathComponent, mimeType: type, origin: "save")
+                _ = try await saved.addFile(at: copy, fileName: url.lastPathComponent, mimeType: type, origin: "save")
                 announce("File saved", false)
             } catch {
                 clipStoreLog.error("Could not add a file to Saved.")

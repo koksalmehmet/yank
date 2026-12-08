@@ -143,7 +143,7 @@ final class HandOffToAgent: NSObject {
         var parts: [ContextPackPart] = []
         if let text = board.string(forType: .string), !text.isEmpty {
             parts.append(ContextPackPart(heading: "Clipboard", source: "Clipboard",
-                                         body: Self.cut(text, toBytes: Self.maxClipboardBytes)))
+                                         body: text.prefix(utf8Bytes: Self.maxClipboardBytes)))
         }
         var picture = ""
         var pictureFile: URL?
@@ -157,17 +157,6 @@ final class HandOffToAgent: NSObject {
         guard !parts.isEmpty || !picture.isEmpty else { throw HandOffError(message: "Nothing on the clipboard to hand off") }
         parts.append(ContextPackReader.frontmost(app: NSWorkspace.shared.frontmostApplication))
         return (Self.promptIntro + "\n\n" + ContextPackReader.markdown(parts) + picture, pictureFile)
-    }
-
-    /// The start of `text` that fits in `limit` UTF-8 bytes, cut between two characters.
-    private static func cut(_ text: String, toBytes limit: Int) -> String {
-        guard text.utf8.count > limit else { return text }
-        var end = text.utf8.index(text.utf8.startIndex, offsetBy: limit)
-        while end > text.startIndex {
-            if let head = String(text.utf8[..<end]) { return head }
-            end = text.utf8.index(before: end)
-        }
-        return ""
     }
 
     private func pictureData(on board: NSPasteboard) -> Data? {

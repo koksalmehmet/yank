@@ -414,3 +414,17 @@ public protocol SavedSyncStore: AnyObject {
     /// The unsealed file to upload. Throws when the store does not have it.
     func savedFileForUpload(id: UUID, name: SavedRecord.FileName) throws -> URL
 }
+
+extension String {
+    /// The start of the string that fits in `limit` UTF-8 bytes, cut between two characters.
+    public func prefix(utf8Bytes limit: Int) -> String {
+        var used = 0
+        var kept = String.UnicodeScalarView()
+        for scalar in unicodeScalars {
+            used += UTF8.width(scalar)
+            if used > limit { break }
+            kept.append(scalar)
+        }
+        return String(kept)
+    }
+}

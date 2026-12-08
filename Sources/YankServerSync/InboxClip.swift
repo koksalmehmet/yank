@@ -99,27 +99,15 @@ struct InboxClipMaker: SyncInboxClipMaking {
             let attachment = item.attachments.first { $0.name == Self.pageTextName }
             if let data = attachment?.data, data.count <= SavedRecord.maxPageTextBytes { textFile = data }
             record = SavedRecord.page(id: uuid, address: item.text,
-                                      title: Self.cut(item.title ?? "", toBytes: Self.maxTitleBytes),
+                                      title: (item.title ?? "").prefix(utf8Bytes: Self.maxTitleBytes),
                                       hasText: textFile != nil, now: item.receivedAt)
         } else {
-            let text = Self.cut(item.text, toBytes: SavedRecord.maxNoteBytes)
+            let text = item.text.prefix(utf8Bytes: SavedRecord.maxNoteBytes)
             if existing.contains(where: { $0.kind == .note && $0.text == text }) { return nil }
             record = SavedRecord.note(id: uuid, text: text, now: item.receivedAt)
         }
         let json = try encodeItem(SavedCollectionAdapter.object(record))
         return SyncInboxClip(id: item.id, item: json, textFile: textFile, collection: .saved)
-    }
-
-    /// `text` cut to at most `limit` UTF-8 bytes, at a character boundary.
-    private static func cut(_ text: String, toBytes limit: Int) -> String {
-        var used = 0
-        var kept = String.UnicodeScalarView()
-        for scalar in text.unicodeScalars {
-            used += UTF8.width(scalar)
-            if used > limit { break }
-            kept.append(scalar)
-        }
-        return String(kept)
     }
 
     private func sourceLabel(for item: SyncInboxText) -> String {

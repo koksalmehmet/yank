@@ -66,9 +66,10 @@ struct IOSPageSaver {
         let mime = response.mimeType?.lowercased() ?? ""
         do {
             if Self.readableTypes.contains(mime) {
-                return try savePage(address: address, from: downloaded, response: response, isHTML: mime != "text/plain")
+                return try await savePage(address: address, from: downloaded, response: response,
+                                          isHTML: mime != "text/plain")
             }
-            return try saveFile(from: downloaded, response: response, url: url, mime: mime)
+            return try await saveFile(from: downloaded, response: response, url: url, mime: mime)
         } catch {
             remove(downloaded)
             clipStoreLog.error("Could not keep a fetched page.")
@@ -88,32 +89,14 @@ struct IOSPageSaver {
         }
         var imported = 0
         for entry in entries {
+            let outcome: ImportOutcome
             do {
-                switch entry.kind {
-                case .page:
-                    guard let address = entry.address else { break }
-                    do throws(IOSPageSaveError) {
-                        try await save(address: address)
-                        imported += 1
-                    } catch {
-                        if error != .invalidAddress, try keepAddressOnly(address) { imported += 1 }
-                    }
-                case .note:
-                    let text = try String(contentsOf: inbox.payloadURL(for: entry), encoding: .utf8)
-                    try store.loadIfNeeded()
-                    try store.save(.note(text: text, now: IOSSavedStore.now(), deviceOrigin: DeviceIdentity.current,
-                                         deviceName: IOSDeviceWords.name))
-                    imported += 1
-                case .file:
-                    _ = try store.addFile(
-                        at: inbox.payloadURL(for: entry), fileName: entry.fileName ?? "File",
-                        mimeType: entry.mimeType ?? "", origin: "share"
-                    )
-                    imported += 1
-                }
+                outcome = try await importEntry(entry, from: inbox)
             } catch {
                 clipStoreLog.error("Could not import a shared item into Saved.")
+                continue
             }
+            if outcome == .imported { imported += 1 }
             do {
                 try inbox.remove(entry)
             } catch {
@@ -121,6 +104,40 @@ struct IOSPageSaver {
             }
         }
         return imported
+    }
+
+    /// What became of a queued entry that was read without a failure. An entry that fails is left in the inbox
+    /// to be tried again the next time the app is in front.
+    private enum ImportOutcome {
+        case imported
+        /// Already saved, or an address that can never be saved, so there is nothing to try again.
+        case dropped
+    }
+
+    private func importEntry(_ entry: IOSSavedInbox.Entry, from inbox: IOSSavedInbox) async throws -> ImportOutcome {
+        switch entry.kind {
+        case .page:
+            guard let address = entry.address else { return .dropped }
+            do throws(IOSPageSaveError) {
+                try await save(address: address)
+                return .imported
+            } catch {
+                if error == .invalidAddress { return .dropped }
+                return try keepAddressOnly(address) ? .imported : .dropped
+            }
+        case .note:
+            let text = try String(contentsOf: inbox.payloadURL(for: entry), encoding: .utf8)
+            try store.loadIfNeeded()
+            try store.save(.note(text: text.prefix(utf8Bytes: SavedRecord.maxNoteBytes), now: IOSSavedStore.now(),
+                                 deviceOrigin: DeviceIdentity.current, deviceName: IOSDeviceWords.name))
+            return .imported
+        case .file:
+            _ = try await store.addFile(
+                at: inbox.payloadURL(for: entry), fileName: entry.fileName ?? "File",
+                mimeType: entry.mimeType ?? "", origin: "share"
+            )
+            return .imported
+        }
     }
 
     /// Keeps a page that could not be fetched as its address alone. Returns false when it is already saved.
@@ -134,21 +151,21 @@ struct IOSPageSaver {
         return true
     }
 
-    private func savePage(address: String, from file: URL, response: URLResponse, isHTML: Bool) throws -> SavedRecord {
+    private func savePage(address: String, from file: URL, response: URLResponse,
+                          isHTML: Bool) async throws -> SavedRecord {
         defer { remove(file) }
         try store.loadIfNeeded()
         var title = ""
         var text = ""
         let size = (try FileManager.default.attributesOfItem(atPath: file.path)[.size] as? UInt64) ?? 0
         if size <= Self.maxPageBytes {
-            let html = Self.string(from: try Data(contentsOf: file), encodingName: response.textEncodingName)
-            if isHTML {
+            let encodingName = response.textEncodingName
+            (title, text) = try await Task.detached { () throws -> (String, String) in
+                let html = Self.string(from: try Data(contentsOf: file), encodingName: encodingName)
+                guard isHTML else { return ("", html.trimmingCharacters(in: .whitespacesAndNewlines)) }
                 let page = IOSReadableText.extract(from: html)
-                title = page.title
-                text = page.text
-            } else {
-                text = html.trimmingCharacters(in: .whitespacesAndNewlines)
-            }
+                return (page.title, page.text)
+            }.value
         }
         let keepsText = !text.isEmpty && text.utf8.count <= SavedRecord.maxPageTextBytes
         let now = IOSSavedStore.now()
@@ -165,12 +182,12 @@ struct IOSPageSaver {
         return record
     }
 
-    private func saveFile(from file: URL, response: URLResponse, url: URL, mime: String) throws -> SavedRecord {
+    private func saveFile(from file: URL, response: URLResponse, url: URL, mime: String) async throws -> SavedRecord {
         let size = (try FileManager.default.attributesOfItem(atPath: file.path)[.size] as? UInt64) ?? 0
         guard size > 0, size <= Self.maxFileBytes else { throw CocoaError(.fileReadTooLarge) }
         let name = response.suggestedFilename ?? url.lastPathComponent
         let type = mime.isEmpty ? (UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "") : mime
-        return try store.addFile(at: file, fileName: name, mimeType: type, origin: "save")
+        return try await store.addFile(at: file, fileName: name, mimeType: type, origin: "save")
     }
 
     private func remove(_ file: URL) {
@@ -182,7 +199,7 @@ struct IOSPageSaver {
         }
     }
 
-    private static func string(from data: Data, encodingName: String?) -> String {
+    private nonisolated static func string(from data: Data, encodingName: String?) -> String {
         if let encodingName {
             let encoding = CFStringConvertEncodingToNSStringEncoding(CFStringConvertIANACharSetNameToEncoding(encodingName as CFString))
             if let decoded = String(data: data, encoding: String.Encoding(rawValue: encoding)) { return decoded }
