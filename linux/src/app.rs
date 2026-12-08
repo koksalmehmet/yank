@@ -6,12 +6,13 @@ use crate::clipboard::{CleanLinkOutcome, ClipboardMonitor};
 use crate::commands::{CommandId, PreferencesPageId};
 use crate::keep_awake;
 use crate::sync::notices::{Notice, NoticeEntry, TYPE_KEEP_AWAKE};
+use crate::sync::saved::FileOrigin;
 use crate::window_layout::{self, Placement, Rect};
 use crate::config::{
     APP_ID, RetentionDays, Settings, SyncMode, database_path, load_settings, save_settings,
 };
 use crate::portal::{
-    PortalEvent, PortalShortcutsStatus, SHORTCUT_ID_PANEL,
+    PortalEvent, PortalShortcutsStatus, SHORTCUT_ID_PANEL, SHORTCUT_ID_SAVE,
     bind_global_shortcuts, init_portals, request_background_portal,
 };
 use crate::storage::{ClipItem, SnippetItem, Storage, now_millis};
@@ -46,6 +47,8 @@ use std::time::{Duration, Instant};
 
 mod ask;
 mod hand_off;
+mod library;
+mod library_ai;
 
 const SYNC_POLL_WAIT_SECONDS: u64 = 20;
 const SYNC_RECONNECT_BACKOFF_SECONDS: u64 = 5;
@@ -138,7 +141,7 @@ enum SyncUiMessage {
         generation: u64,
         updated: usize,
         deleted: usize,
-        snippets_changed: bool,
+        library_changed: bool,
         inbox: usize,
         unopenable_inbox: usize,
     },
@@ -313,6 +316,13 @@ impl AppContext {
         }
     }
 
+    /// Opens the panel on an empty note.
+    fn open_new_note(&self) {
+        if let Some(panel) = self.panel.borrow().as_ref() {
+            panel.open_new_note();
+        }
+    }
+
     pub fn toggle_panel(&self) {
         if let Some(w) = self.panel.borrow().as_ref() {
             w.toggle();
@@ -434,6 +444,8 @@ impl AppContext {
                 self.toast_active_window("Next copy will be ignored");
             }
             CommandId::NewSavedItem => self.open_save_dialog(None),
+            CommandId::NewNote => self.open_new_note(),
+            CommandId::Save => self.save_selection(),
             CommandId::CleanLink => self.clean_link_on_clipboard(),
             CommandId::PasteSeveral => {
                 self.show_panel();
@@ -760,6 +772,10 @@ impl AppContext {
                     eprintln!("yank: could not prune expired clips: {err}");
                 }
             }
+            match self.storage.borrow().delete_expired_file_clips(cutoff, now_millis()) {
+                Ok(pruned) => pruned_total += pruned,
+                Err(err) => eprintln!("yank: could not delete expired file clips: {err}"),
+            }
         }
         if pruned_total > 0 {
             self.wake_sync();
@@ -776,7 +792,13 @@ impl AppContext {
         let Some(max_age) = self.settings.borrow().retention.max_age_millis() else {
             return;
         };
-        let Ok(Some(oldest_ts)) = self.storage.borrow().next_expirable_timestamp_ms() else {
+        let storage = self.storage.borrow();
+        let oldest = [storage.next_expirable_timestamp_ms().ok().flatten(), storage.oldest_file_clip_ms().ok().flatten()]
+            .into_iter()
+            .flatten()
+            .min();
+        drop(storage);
+        let Some(oldest_ts) = oldest else {
             return;
         };
         let expires_at = oldest_ts.saturating_add(max_age);
@@ -1528,6 +1550,30 @@ impl AppContext {
         self.run_background(
             async move { session.turn_off_email().await },
             move |res| on_done(logged("turn off sending by email", res).is_some()),
+        );
+    }
+
+    /// Turns "Save from the browser" on. The send key it returns is shown once and kept nowhere. None when it failed.
+    pub fn turn_on_browser_save<F: FnOnce(Option<String>) + 'static>(&self, on_done: F) {
+        let Some(session) = self.sync_session.borrow().clone() else {
+            on_done(None);
+            return;
+        };
+        self.run_background(
+            async move { session.turn_on_browser_save().await },
+            move |res| on_done(logged("turn on saving from the browser", res)),
+        );
+    }
+
+    /// Turns it off. False when it failed.
+    pub fn turn_off_browser_save<F: FnOnce(bool) + 'static>(&self, on_done: F) {
+        let Some(session) = self.sync_session.borrow().clone() else {
+            on_done(false);
+            return;
+        };
+        self.run_background(
+            async move { session.turn_off_browser_save().await },
+            move |res| on_done(logged("turn off saving from the browser", res).is_some()),
         );
     }
 
@@ -2460,10 +2506,10 @@ async fn run_sync_worker(
         };
 
         let pull_res = if wait_seconds == 0 {
-            Some(session.pull_changes(bookmark, 0).await)
+            Some(session.pull_changes(bookmark, 0, &db_path).await)
         } else {
             tokio::select! {
-                res = session.pull_changes(bookmark, wait_seconds) => Some(res),
+                res = session.pull_changes(bookmark, wait_seconds, &db_path) => Some(res),
                 _ = wake.notified() => None,
             }
         };
@@ -2474,7 +2520,7 @@ async fn run_sync_worker(
 
         let mut total_updated = 0usize;
         let mut total_deleted = 0usize;
-        let mut snippets_changed = false;
+        let mut library_changed = false;
         let mut total_inbox = 0usize;
         let mut unopenable_inbox = 0usize;
         let mut more = false;
@@ -2488,7 +2534,7 @@ async fn run_sync_worker(
                     more = outcome.more;
                     total_inbox += outcome.inbox_arrivals;
                     unopenable_inbox += outcome.inbox_needs_device;
-                    snippets_changed |= !outcome.snippets.is_empty();
+                    library_changed |= !outcome.snippets.is_empty() || !outcome.saved.is_empty();
                     let devices: Vec<(String, String, String, u64)> = outcome
                         .devices
                         .iter()
@@ -2501,6 +2547,7 @@ async fn run_sync_worker(
                             &outcome.snippets,
                             &devices,
                             &outcome.notices,
+                            &outcome.saved,
                             &outcome.failed_retries,
                             &[],
                             Some(outcome.next_bookmark),
@@ -2563,12 +2610,12 @@ async fn run_sync_worker(
             }
         };
         if !pending_retries.is_empty() {
-            match session.retry_failed_records(&pending_retries).await {
-                Ok((r_clips, r_snips, r_devs, resolved, still_failed)) => {
+            match session.retry_failed_records(&pending_retries, &db_path).await {
+                Ok((r_clips, r_snips, r_devs, r_saved, resolved, still_failed)) => {
                     if active_gen.load(Ordering::SeqCst) != my_gen {
                         return;
                     }
-                    snippets_changed |= !r_snips.is_empty();
+                    library_changed |= !r_snips.is_empty() || !r_saved.is_empty();
                     let dev_rows: Vec<(String, String, String, u64)> = r_devs
                         .iter()
                         .map(|d| (d.id_hex.clone(), d.name.clone(), d.platform.clone(), d.changed_at))
@@ -2579,6 +2626,7 @@ async fn run_sync_worker(
                         &r_snips,
                         &dev_rows,
                         &[],
+                        &r_saved,
                         &still_failed,
                         &resolved,
                         None,
@@ -2708,6 +2756,33 @@ async fn run_sync_worker(
             }
         }
 
+        if !halt {
+            let dirty_saved = Storage::open(&db_path)
+                .and_then(|store| store.list_dirty_saved())
+                .unwrap_or_else(|err| {
+                    eprintln!("yank: could not list Saved items to send: {err}");
+                    Vec::new()
+                });
+            for dirty in dirty_saved {
+                if active_gen.load(Ordering::SeqCst) != my_gen {
+                    return;
+                }
+                if let Err(err) = session.upload_saved(&dirty, &db_path).await {
+                    upload_errors += 1;
+                    out_of_space |= err.is_out_of_space();
+                    eprintln!("yank: Saved item upload deferred for {}: {err}", dirty.record.id);
+                    match report_pass_end(&tx, my_gen, &err) {
+                        PassAction::Return => return,
+                        PassAction::Pause => {
+                            halt = true;
+                            break;
+                        }
+                        PassAction::Continue => {}
+                    }
+                }
+            }
+        }
+
         if !halt && let Err(err) = session.upload_settings(&db_path).await {
             upload_errors += 1;
             out_of_space |= err.is_out_of_space();
@@ -2758,7 +2833,7 @@ async fn run_sync_worker(
             generation: my_gen,
             updated: total_updated,
             deleted: total_deleted,
-            snippets_changed,
+            library_changed,
             inbox: total_inbox,
             unopenable_inbox,
         });
@@ -2843,6 +2918,9 @@ pub fn run_application() -> glib::ExitCode {
         if let Err(err) = storage.borrow().migrate_pinned_clips() {
             eprintln!("yank: could not move pinned clips into Saved: {err}");
         }
+        if let Err(err) = storage.borrow().collect_saved_files() {
+            eprintln!("yank: could not clear the files Saved no longer needs: {err}");
+        }
 
         let runtime = Arc::new(
             tokio::runtime::Builder::new_multi_thread()
@@ -2901,6 +2979,15 @@ pub fn run_application() -> glib::ExitCode {
                 ctx_cap.wake_sync();
                 ctx_cap.schedule_next_prune();
                 ctx_cap.refresh_clip_history();
+            });
+        }
+
+        {
+            let ctx_files = ctx.clone();
+            clipboard.on_files_copied(move |paths| {
+                for path in &paths {
+                    ctx_files.save_file(path, FileOrigin::Copy, false);
+                }
             });
         }
 
@@ -2990,6 +3077,8 @@ pub fn run_application() -> glib::ExitCode {
                         PortalEvent::ShortcutActivated(id) => {
                             if id == SHORTCUT_ID_PANEL {
                                 ctx_p.toggle_panel();
+                            } else if id == SHORTCUT_ID_SAVE {
+                                ctx_p.run_command(CommandId::Save);
                             }
                         }
                         PortalEvent::ShortcutsStatus(status) => {
@@ -3022,7 +3111,7 @@ pub fn run_application() -> glib::ExitCode {
                             generation,
                             updated,
                             deleted,
-                            snippets_changed,
+                            library_changed,
                             inbox,
                             unopenable_inbox,
                         } => {
@@ -3030,7 +3119,7 @@ pub fn run_application() -> glib::ExitCode {
                                 continue;
                             }
                             ctx_s.adopt_synced_retention();
-                            if updated > 0 || deleted > 0 || inbox > 0 || snippets_changed {
+                            if updated > 0 || deleted > 0 || inbox > 0 || library_changed {
                                 ctx_s.schedule_next_prune();
                                 ctx_s.refresh_clip_history();
                             }

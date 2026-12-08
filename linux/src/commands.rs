@@ -12,6 +12,10 @@ pub enum CommandId {
     TogglePauseCapture,
     IgnoreNextCopy,
     NewSavedItem,
+    /// Opens a plain note in the panel.
+    NewNote,
+    /// Saves what is selected: a web address as a page, other text as a note.
+    Save,
     CleanLink,
     PasteSeveral,
     CaptureArea,
@@ -41,7 +45,7 @@ impl CommandId {
 
     /// Commands that show a window of their own over the panel, which stays open until they are done.
     pub fn keeps_panel_open(self) -> bool {
-        matches!(self, Self::PasteSeveral | Self::Ask | Self::HandOffToAgent)
+        matches!(self, Self::PasteSeveral | Self::Ask | Self::HandOffToAgent | Self::NewNote)
     }
 
     /// Commands that act on the window behind Yank's own, so they belong in the panel only.
@@ -114,6 +118,18 @@ pub const COMMAND_CATALOGUE: &[CommandSpec] = &[
         title: "New Saved item",
         icon_name: "document-new-symbolic",
         keywords: &["saved", "snippet", "template", "text", "create", "keyword"],
+    },
+    CommandSpec {
+        id: CommandId::NewNote,
+        title: "New note",
+        icon_name: "document-edit-symbolic",
+        keywords: &["note", "write", "jot", "text", "saved", "scratchpad"],
+    },
+    CommandSpec {
+        id: CommandId::Save,
+        title: "Save",
+        icon_name: "document-save-symbolic",
+        keywords: &["save", "selection", "page", "link", "library", "read later"],
     },
     CommandSpec {
         id: CommandId::PasteSeveral,

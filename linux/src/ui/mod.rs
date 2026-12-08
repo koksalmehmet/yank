@@ -3,6 +3,7 @@
 
 pub mod card_view;
 pub mod first_run;
+pub mod library;
 pub mod panel;
 pub mod preferences;
 

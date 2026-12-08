@@ -246,6 +246,39 @@ list.yank-list > row.yank-marked {{
   font-size: {t_control};
 }}
 
+.yank-detail-header {{
+  min-height: 52px;
+  padding: 0 {s_xl}px;
+  border-bottom: 1px solid {rule};
+}}
+
+entry.yank-detail-title {{
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  outline: none;
+  font-size: {t_stat};
+  font-weight: 400;
+  padding: 0;
+  min-height: 44px;
+}}
+
+.yank-note-text,
+.yank-note-text text {{
+  background: transparent;
+  font-size: {t_input};
+}}
+
+.yank-reader-text {{
+  font-size: {t_input};
+  line-height: 1.55;
+}}
+
+.yank-reader-meta {{
+  color: {secondary};
+  font-size: {t_control};
+}}
+
 .yank-kbd {{
   background-color: {kbd_bg};
   border: 1px solid {kbd_border};

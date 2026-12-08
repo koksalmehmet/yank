@@ -83,7 +83,8 @@ pub struct DigestSetting {
 }
 
 /// The value of one field and when it changed, in milliseconds.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Field {
     pub value: Value,
     pub changed_at: i64,
