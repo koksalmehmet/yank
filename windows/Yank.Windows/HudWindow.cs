@@ -149,6 +149,9 @@ internal sealed class HudWindow
     {
         _noticeTimer.Stop();
         _noticeText = null;
+        _undoTimer.Stop();
+        _undoAction = null;
+        _undoText = null;
         Array.Clear(_levels);
         DrawLevels();
         _hint.Text = hint;

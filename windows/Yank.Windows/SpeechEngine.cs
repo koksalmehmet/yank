@@ -139,23 +139,34 @@ internal sealed class SpeechEngine : IDisposable
         }
     }
 
+    /// <summary>Gives the speaker model the next stretch of what the speakers played, without writing it down, so its turn times follow the recording.</summary>
+    public void FollowSpeakers(float[] pcm)
+    {
+        lock (_gate)
+        {
+            if (_meetingStream == IntPtr.Zero)
+            {
+                return;
+            }
+
+            if (TranscribeNative.transcribe_diarize_stream_feed(_meetingStream, pcm, pcm.Length) != TranscribeNative.StatusOk)
+            {
+                throw new SpeechException("Yank couldn’t follow the speakers in the meeting.");
+            }
+
+            _meetingTurns = ReadTurns(_meetingStream);
+        }
+    }
+
     /// <summary>
     /// Writes down the next stretch of a meeting. <paramref name="startMs"/> is where the chunk begins in the recording. Only the
     /// stretches of one source are fed to the speaker model, so <paramref name="tellSpeakers"/> says whether this one is.
     /// </summary>
     public IReadOnlyList<SpokenSegment> TranscribeChunk(float[] pcm, long startMs, string modelId, string modelPath, string? language, IReadOnlyList<VocabularyTerm> vocabulary, bool tellSpeakers)
     {
-        lock (_gate)
+        if (tellSpeakers)
         {
-            if (tellSpeakers && _meetingStream != IntPtr.Zero)
-            {
-                if (TranscribeNative.transcribe_diarize_stream_feed(_meetingStream, pcm, pcm.Length) != TranscribeNative.StatusOk)
-                {
-                    throw new SpeechException("Yank couldn’t follow the speakers in the meeting.");
-                }
-
-                _meetingTurns = ReadTurns(_meetingStream);
-            }
+            FollowSpeakers(pcm);
         }
 
         if (pcm.Length < MinimumSamples)
