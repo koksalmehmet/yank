@@ -38,6 +38,7 @@ final class ClipboardController {
     private var savedPanel: SavedPanelPresenter?
     private var featureCommands: FeatureCommands?
     private var holdToDictate: HoldToDictate?
+    private var typedTextReceiver: TypedTextReceiver?
     private var commandKeys: CommandKeys?
     private let agentCards = AgentCardPresenter()
     private var cloudSync: CloudKitSyncService?
@@ -188,6 +189,11 @@ final class ClipboardController {
         let dictation = Dictation(settings: dependencies.settings, models: models, clips: store,
                                   axPermission: dependencies.axPermission)
         holdToDictate = HoldToDictate(dictation: dictation)
+        typedTextReceiver = TypedTextReceiver(
+            settings: dependencies.settings, axPermission: dependencies.axPermission,
+            notices: { [weak self] in self?.noticeStore },
+            account: { [weak self] in self?.dependencies.appStatus.serverSync }
+        )
         let commands = FeatureCommands(store: store, axPermission: dependencies.axPermission, keepAwakeForAgents: agentAwake,
             handOff: HandOffToAgent(directory: store.blobStore.storageDirectory.appendingPathComponent("HandOff", isDirectory: true)),
             save: savedLibrary.map(SaveCommand.init), dictation: dictation)

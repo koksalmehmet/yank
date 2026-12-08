@@ -24,6 +24,8 @@ extension Notification.Name {
     static let yankSavedChanged = Notification.Name("yankSavedChanged")
     /// A notice was written on this device, so the sync should send it.
     static let yankNoticesChanged = Notification.Name("yankNoticesChanged")
+    /// The sync replaced the notices on this device, so a computer can act on ones that arrived.
+    static let yankNoticesReplaced = Notification.Name("yankNoticesReplaced")
     static let yankAppLockDidLock = Notification.Name("yankAppLockDidLock")
 }
 

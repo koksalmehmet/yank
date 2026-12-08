@@ -85,6 +85,17 @@ final class NoticeStore: NoticeSyncStore {
         guard entries != noticesForSync else { return }
         try write(entries)
         noticesForSync = entries
+        NotificationCenter.default.post(name: .yankNoticesReplaced, object: self)
+    }
+
+    /// Deletes one notice for good, as a computer does once it has typed the text it carried.
+    func delete(id: UUID, now: Date) throws {
+        try loadIfNeeded()
+        let next = noticesForSync.map { $0.id == id ? NoticeEntry.deleted(id: id, at: now) : $0 }
+        guard next != noticesForSync else { return }
+        try write(next)
+        noticesForSync = next
+        NotificationCenter.default.post(name: .yankNoticesChanged, object: self)
     }
 
     /// Writes a notice for the other devices and tells the sync.
