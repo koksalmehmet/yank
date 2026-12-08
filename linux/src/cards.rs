@@ -87,6 +87,39 @@ pub struct Card {
 }
 
 impl Card {
+    /// The answer as plain text, for copying: a table as tab-separated lines.
+    pub fn plain_text(&self) -> String {
+        match &self.body {
+            Body::Text { text } => text.clone(),
+            Body::Table { columns, rows, .. } => std::iter::once(columns)
+                .chain(rows)
+                .map(|row| row.join("\t"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Body::List { items, .. } => items
+                .iter()
+                .map(|item| {
+                    if item.detail.is_empty() {
+                        item.title.clone()
+                    } else {
+                        format!("{}: {}", item.title, item.detail)
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Body::Chart { points, .. } => points
+                .iter()
+                .map(|point| format!("{}\t{}", point.label, point.value))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        }
+    }
+
+    /// What the button that copies the whole answer is called.
+    pub fn copy_title(&self) -> &'static str {
+        if matches!(self.body, Body::Table { .. }) { "Copy as table" } else { "Copy" }
+    }
+
     /// The card in an agent's answer, or the whole answer as text when it holds none.
     pub fn from_answer(answer: &str) -> Self {
         match Self::parse(answer) {
