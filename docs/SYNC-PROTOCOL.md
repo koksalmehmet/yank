@@ -1565,7 +1565,7 @@ origin in `webOrigins`, may call these routes.
   32 bytes for a classical post and 1120 bytes for a hybrid post.
   Answers 201 `{"id"}`. Any other content type answers 400. A post whose keys are not the
   registered record, or a hybrid post when the record has no X-Wing key, answers 409
-  `inbox-key-changed`. An id in use answers 409 `exists`. No inbox key answers 404. More than 1024 waiting items, or the per-token rate, answers 429.
+  `inbox-key-changed`. An id in use answers 409 `exists`. No inbox key answers 404. More than 1024 waiting items, or the per-token rate, answers 429. The server drops an inbox item that has waited 30 days, so items no device can import never fill the inbox for good. A client deletes an item it can never import (a bad payload or a refused `save`) and keeps only an item that waits for another device.
 - `POST /v1/inbox/email` with an `email` inbox token and `Content-Type: message/rfc822`. The body is
   the raw RFC 822 email message. The server extracts subject, sender, plain-text body (or HTML
   converted to plain text) and up to 32 attachments whose sealed file size (`1 + len + chunks × 16`)

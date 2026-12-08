@@ -554,6 +554,9 @@ func (s *Server) acceptSealedInbox(a *account, token tokenEntry, id string, inbo
 		return errNoInbox
 	}
 	defer rec.clear()
+	if err := a.expireInbox(now); err != nil {
+		return err
+	}
 	if len(a.inbox) >= maxWaitingInbox {
 		return errFull
 	}
@@ -849,6 +852,27 @@ func (s *Server) deleteInbox(w http.ResponseWriter, r *http.Request, a *account,
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// inboxMaxAge is how long an inbox item waits for a device to take it before the server drops it, so items no
+// device can import never fill the inbox for good.
+const inboxMaxAge = 30 * 24 * time.Hour
+
+// expireInbox drops the items that have waited longer than inboxMaxAge. The caller holds a.mu.
+func (a *account) expireInbox(now time.Time) error {
+	cutoff := now.Add(-inboxMaxAge)
+	var expired []string
+	for _, entry := range a.inbox {
+		if entry.received.Before(cutoff) {
+			expired = append(expired, entry.id)
+		}
+	}
+	for _, id := range expired {
+		if err := a.removeInbox(id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (a *account) removeInbox(id string) error {
