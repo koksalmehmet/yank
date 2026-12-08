@@ -36,6 +36,8 @@ final class KeyboardDictationClient {
 
     var hasFullAccess: () -> Bool = { false }
     var onChange: (Status) -> Void = { _ in }
+    /// Called with the microphone's level, 0 to 1, as the app's session reports it while recording.
+    var onLevel: (Float) -> Void = { _ in }
     var insert: (String) -> Void = { _ in }
     var openApp: (URL) -> Void = { _ in }
 
@@ -162,7 +164,9 @@ final class KeyboardDictationClient {
         }
         if snapshot.jobID == job {
             switch snapshot.state {
-            case .recording: if status == .starting { status = .listening }
+            case .recording:
+                if status == .starting { status = .listening }
+                onLevel(snapshot.level ?? 0)
             case .transcribing: status = .writing
             default: break
             }

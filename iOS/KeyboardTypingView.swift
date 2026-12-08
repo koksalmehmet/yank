@@ -26,6 +26,11 @@ final class KeyboardTypingView: UIView {
         static let returnKeyScale: CGFloat = 2
         static let deleteRepeatDelay: TimeInterval = 0.36
         static let deleteRepeatInterval: TimeInterval = 0.08
+        static let panelSpacing: CGFloat = 16
+        static let panelInset: CGFloat = 16
+        static let stopInset: CGFloat = 32
+        static let rowCount: CGFloat = 4
+        static let destinationFontSize: CGFloat = 17
     }
 
     private enum Palette {
@@ -34,6 +39,55 @@ final class KeyboardTypingView: UIView {
         static let functionKey = UIColor { $0.userInterfaceStyle == .dark
             ? UIColor(white: 0.26, alpha: 1) : UIColor(red: 0.675, green: 0.690, blue: 0.729, alpha: 1) }
         static let shadow = UIColor.black.withAlphaComponent(0.18)
+    }
+
+    /// Bars that rise and fall with how loud the microphone hears, newest on the right.
+    private final class WaveformView: UIView {
+        private enum Shape {
+            static let barCount = 28
+            static let barWidth: CGFloat = 2
+            static let barGap: CGFloat = 2
+            static let height: CGFloat = 40
+            static let restingHeight: CGFloat = 4
+        }
+
+        private var levels = [Float](repeating: 0, count: Shape.barCount)
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            backgroundColor = .clear
+            isAccessibilityElement = false
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override var intrinsicContentSize: CGSize {
+            CGSize(width: CGFloat(Shape.barCount) * (Shape.barWidth + Shape.barGap) - Shape.barGap, height: Shape.height)
+        }
+
+        func push(_ level: Float) {
+            levels.removeFirst()
+            levels.append(min(1, max(0, level)))
+            setNeedsDisplay()
+        }
+
+        func reset() {
+            levels = [Float](repeating: 0, count: Shape.barCount)
+            setNeedsDisplay()
+        }
+
+        override func draw(_ rect: CGRect) {
+            UIColor.label.setFill()
+            let step = Shape.barWidth + Shape.barGap
+            let originX = (bounds.width - intrinsicContentSize.width) / 2
+            for (index, level) in levels.enumerated() {
+                let barHeight = Shape.restingHeight + CGFloat(level) * (bounds.height - Shape.restingHeight)
+                let bar = CGRect(x: originX + CGFloat(index) * step, y: (bounds.height - barHeight) / 2,
+                                 width: Shape.barWidth, height: barHeight)
+                UIBezierPath(roundedRect: bar, cornerRadius: Shape.barWidth / 2).fill()
+            }
+        }
     }
 
     private final class KeyButton: UIButton {
@@ -89,12 +143,12 @@ final class KeyboardTypingView: UIView {
     private var deleteDelay: DispatchWorkItem?
 
     private let strip = UIStackView()
-    private let recentButton = UIButton(type: .system)
-    private let savedButton = UIButton(type: .system)
+    private let listPicker = UISegmentedControl(items: ["Recent", "Saved"])
     private let suggestionsStack = UIStackView()
     private let suggestionButtons = (0..<3).map { _ in UIButton(type: .system) }
     private let micButton = UIButton(type: .system)
     private let dictationBar = UIStackView()
+    private let waveform = WaveformView()
     private let dictationLabel = UILabel()
     private let destinationButton = UIButton(type: .system)
     private let stopButton = UIButton(type: .system)
@@ -143,24 +197,16 @@ final class KeyboardTypingView: UIView {
         strip.axis = .horizontal
         strip.spacing = Metric.keySpacing
         strip.alignment = .fill
-        for (button, title, action) in [
-            (recentButton, "Recent", actions.showRecent), (savedButton, "Saved", actions.showSaved)
-        ] {
-            var configuration = UIButton.Configuration.filled()
-            configuration.title = title
-            configuration.baseBackgroundColor = Palette.functionKey
-            configuration.baseForegroundColor = .label
-            configuration.cornerStyle = .medium
-            configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-                var outgoing = incoming
-                outgoing.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .systemFont(ofSize: 14, weight: .semibold))
-                return outgoing
-            }
-            button.configuration = configuration
-            button.addAction(UIAction { _ in action() }, for: .touchUpInside)
-            button.setContentHuggingPriority(.required, for: .horizontal)
-            button.setContentCompressionResistancePriority(.required, for: .horizontal)
-        }
+        listPicker.selectedSegmentIndex = UISegmentedControl.noSegment
+        listPicker.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: 14, weight: .semibold)], for: .normal)
+        listPicker.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            let index = self.listPicker.selectedSegmentIndex
+            self.listPicker.selectedSegmentIndex = UISegmentedControl.noSegment
+            if index == 0 { self.actions.showRecent() } else { self.actions.showSaved() }
+        }, for: .valueChanged)
+        listPicker.setContentHuggingPriority(.required, for: .horizontal)
+        listPicker.setContentCompressionResistancePriority(.required, for: .horizontal)
         suggestionsStack.axis = .horizontal
         suggestionsStack.distribution = .fillEqually
         for button in suggestionButtons {
@@ -182,24 +228,50 @@ final class KeyboardTypingView: UIView {
         micButton.accessibilityLabel = "Dictate"
         micButton.addAction(UIAction { [weak self] _ in self?.actions.toggleDictation() }, for: .touchUpInside)
         micButton.setContentHuggingPriority(.required, for: .horizontal)
-        for view in [recentButton, savedButton, suggestionsStack, micButton] { strip.addArrangedSubview(view) }
+        for view in [listPicker, suggestionsStack, micButton] { strip.addArrangedSubview(view) }
         strip.heightAnchor.constraint(equalToConstant: Metric.stripHeight).isActive = true
 
-        dictationBar.axis = .horizontal
-        dictationBar.spacing = Metric.keySpacing
-        dictationBar.alignment = .center
-        dictationLabel.font = .preferredFont(forTextStyle: .headline)
+        dictationBar.axis = .vertical
+        dictationBar.spacing = Metric.panelSpacing
+        dictationBar.alignment = .fill
+        dictationBar.isLayoutMarginsRelativeArrangement = true
+        dictationBar.layoutMargins = UIEdgeInsets(top: Metric.panelInset, left: Metric.panelInset,
+                                                  bottom: 0, right: Metric.panelInset)
+        dictationLabel.font = .preferredFont(forTextStyle: .body)
         dictationLabel.adjustsFontForContentSizeCategory = true
-        dictationLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        dictationLabel.textColor = .secondaryLabel
+        dictationLabel.textAlignment = .center
+        dictationLabel.numberOfLines = 0
         destinationButton.showsMenuAsPrimaryAction = true
         var stop = UIButton.Configuration.filled()
         stop.title = "Stop"
         stop.cornerStyle = .capsule
+        stop.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: Metric.stopInset, bottom: 0, trailing: Metric.stopInset)
         stopButton.configuration = stop
         stopButton.addAction(UIAction { [weak self] _ in self?.actions.stopDictation() }, for: .touchUpInside)
-        stopButton.setContentHuggingPriority(.required, for: .horizontal)
-        for view in [dictationLabel, destinationButton, stopButton] { dictationBar.addArrangedSubview(view) }
-        dictationBar.heightAnchor.constraint(equalToConstant: Metric.stripHeight).isActive = true
+        dictationBar.addArrangedSubview(placed(destinationButton, at: .leading))
+        dictationBar.addArrangedSubview(placed(waveform, at: .center))
+        dictationBar.addArrangedSubview(dictationLabel)
+        dictationBar.addArrangedSubview(placed(stopButton, at: .center))
+        let panelHeight = Metric.stripHeight + Metric.rowCount * Metric.keyHeight + Metric.rowCount * Metric.rowSpacing
+        dictationBar.heightAnchor.constraint(equalToConstant: panelHeight).isActive = true
+    }
+
+    private enum Placement { case leading, center }
+
+    /// Holds `view` at its own size at the leading edge or the middle of a full-width row.
+    private func placed(_ view: UIView, at placement: Placement) -> UIView {
+        let row = UIView()
+        view.translatesAutoresizingMaskIntoConstraints = false
+        row.addSubview(view)
+        NSLayoutConstraint.activate([
+            view.topAnchor.constraint(equalTo: row.topAnchor),
+            view.bottomAnchor.constraint(equalTo: row.bottomAnchor),
+            placement == .leading
+                ? view.leadingAnchor.constraint(equalTo: row.leadingAnchor)
+                : view.centerXAnchor.constraint(equalTo: row.centerXAnchor)
+        ])
+        return row
     }
 
     /// Shows what the mic is doing in place of the suggestions, and where the words will go.
@@ -217,19 +289,30 @@ final class KeyboardTypingView: UIView {
         let showsNotice = !active && !text.isEmpty
         dictationBar.isHidden = !active
         strip.isHidden = active
+        planeStack.isHidden = active
+        surface.isHidden = active
+        if status != .listening { waveform.reset() }
         dictationLabel.text = text
-        stopButton.isHidden = status != .listening && status != .starting
+        stopButton.superview?.isHidden = status != .listening && status != .starting
         micButton.accessibilityValue = active ? "On" : "Off"
         var configuration = UIButton.Configuration.plain()
-        configuration.title = "Typing on \(destinationName ?? "This iPhone") ›"
-        configuration.baseForegroundColor = .secondaryLabel
+        var label = AttributedString("Typing on ")
+        label.foregroundColor = UIColor.secondaryLabel
+        var device = AttributedString("\(destinationName ?? "This iPhone") ›")
+        device.foregroundColor = UIColor.label
+        device.font = UIFont.systemFont(ofSize: Metric.destinationFontSize, weight: .semibold)
+        label.append(device)
+        configuration.attributedTitle = label
+        configuration.contentInsets = .zero
         destinationButton.configuration = configuration
-        destinationButton.menu = UIMenu(children: [
-            UIAction(title: "This iPhone", state: destinationID == nil ? .on : .off) { [weak self] _ in
+        destinationButton.menu = UIMenu(title: "Type on", children: [
+            UIAction(title: "This iPhone", image: UIImage(systemName: "iphone"),
+                     state: destinationID == nil ? .on : .off) { [weak self] _ in
                 self?.actions.chooseDestination(nil)
             }
         ] + destinations.map { destination in
-            UIAction(title: destination.reachable ? destination.name : "\(destination.name) · Can’t reach it",
+            UIAction(title: destination.name, subtitle: destination.reachable ? nil : "Can’t reach it",
+                     image: UIImage(systemName: destination.symbol ?? "desktopcomputer"),
                      attributes: destination.reachable ? [] : .disabled,
                      state: destinationID == destination.id ? .on : .off) { [weak self] _ in
                 self?.actions.chooseDestination(destination.id)
@@ -246,6 +329,11 @@ final class KeyboardTypingView: UIView {
     }
 
     private var noticeLabelText: String?
+
+    /// Moves the waveform with how loud the microphone hears, 0 to 1.
+    func showLevel(_ level: Float) {
+        waveform.push(level)
+    }
 
     /// Refreshes everything that follows the text in the field: suggestions, capitals, the return key's label.
     func reload() {

@@ -47,6 +47,8 @@ struct DictationSnapshot: Codable, Equatable, Sendable {
     var message: String?
     var startedAt: TimeInterval?
     var updatedAt: TimeInterval
+    /// How loud the microphone is while recording, 0 to 1, so the keyboard can draw the waveform.
+    var level: Float?
 
     func isAlive(at now: TimeInterval) -> Bool {
         state != .offline && now - updatedAt <= Self.heartbeatLifetime
@@ -63,6 +65,8 @@ struct DictationDestination: Codable, Equatable, Identifiable, Sendable {
     let name: String
     /// False for a computer that cannot be sent to now, which the keyboard shows as "Can’t reach it".
     let reachable: Bool
+    /// The system symbol that stands for the computer in the "Type on" list.
+    let symbol: String?
 }
 
 /// The App Group values the keyboard and the app share for dictation. Both sides write small JSON values; the

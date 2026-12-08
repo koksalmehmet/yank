@@ -11,6 +11,17 @@ final class IOSPCMCapture: @unchecked Sendable {
     private var samples: [Float] = []
     private var isRecording = false
     private var sink: (@Sendable ([Float]) -> Void)?
+    private var latestLevel: Float = 0
+
+    /// Turns the loudness of speech into the 0 to 1 range the keyboard draws.
+    private static let levelGain: Float = 6
+
+    /// How loud the last buffer was, 0 to 1.
+    var level: Float {
+        lock.lock()
+        defer { lock.unlock() }
+        return latestLevel
+    }
 
     /// Turns on the microphone's input in `format`. False when the microphone gives a format Yank cannot convert.
     func prepare(input format: AVAudioFormat) -> Bool {
@@ -37,6 +48,7 @@ final class IOSPCMCapture: @unchecked Sendable {
         defer { lock.unlock() }
         isRecording = false
         sink = nil
+        latestLevel = 0
         let heard = samples
         samples = []
         return heard
@@ -65,6 +77,10 @@ final class IOSPCMCapture: @unchecked Sendable {
         } catch {
             speechLog.error("The microphone gave audio Yank could not convert.")
             return
+        }
+        if !converted.isEmpty {
+            let energy = converted.reduce(Float(0)) { $0 + $1 * $1 } / Float(converted.count)
+            latestLevel = min(1, energy.squareRoot() * Self.levelGain)
         }
         if let sink {
             sink(converted)

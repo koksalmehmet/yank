@@ -310,6 +310,7 @@ final class KeyboardViewController: UIInputViewController {
         }
         dictation.openApp = { [weak self] url in self?.openYank(urlString: url.absoluteString) }
         dictation.onChange = { [weak self] _ in self?.showDictationStatus() }
+        dictation.onLevel = { [weak self] level in self?.typingView?.showLevel(level) }
         applyMode()
     }
 

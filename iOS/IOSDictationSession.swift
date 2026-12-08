@@ -228,7 +228,8 @@ final class IOSDictationSession {
             shutDown()
             return
         }
-        if now.timeIntervalSince1970 - lastHeartbeat >= Self.heartbeatInterval { publish() }
+        let sinceLast = now.timeIntervalSince1970 - lastHeartbeat
+        if phase == .recording || sinceLast >= Self.heartbeatInterval { publish() }
     }
 
     private func handle(_ command: DictationCommand) {
@@ -259,7 +260,8 @@ final class IOSDictationSession {
         lastHeartbeat = now
         let next = snapshot ?? DictationSnapshot(
             state: currentState, jobID: jobID, resultID: nil, text: nil, message: nil,
-            startedAt: recordingStartedAt?.timeIntervalSince1970, updatedAt: now
+            startedAt: recordingStartedAt?.timeIntervalSince1970, updatedAt: now,
+            level: phase == .recording ? capture.level : nil
         )
         do {
             try bridge.publish(next)
