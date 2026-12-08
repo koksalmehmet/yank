@@ -31,7 +31,8 @@ extension SavedLibrary {
         try store.update(id: id) { record, now in
             record.set(.summary, .string(String(notes.summary.prefix(Self.maxSummaryCharacters))), now: now)
             record.setDecisions(notes.decisions, now: now)
-            record.setTodos(todos, now: now)
+            let existing = record.todos
+            record.setTodos(MeetingTodoLine.carryingOver(todos, from: existing), now: now)
         }
         guard let written = store.record(id: id) else { throw LauncherAIError("This meeting is gone.") }
         return written

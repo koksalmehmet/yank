@@ -41,6 +41,22 @@ enum MeetingTodoLine {
         return Todo(text: text, owner: owner, due: due)
     }
 
+    /// To-dos from freshly written notes, where one that says the same as an existing to-do (compared trimmed, in one
+    /// Unicode form and ignoring case) keeps that to-do's id and done mark, so a ticked to-do does not come back unticked.
+    static func carryingOver(_ fresh: [SavedTodo], from existing: [SavedTodo]) -> [SavedTodo] {
+        var unmatched = existing
+        return fresh.map { todo in
+            let words = sameness(todo.text)
+            guard let index = unmatched.firstIndex(where: { sameness($0.text) == words }) else { return todo }
+            let old = unmatched.remove(at: index)
+            return SavedTodo(id: old.id, text: todo.text, done: old.done, owner: todo.owner, due: todo.due)
+        }
+    }
+
+    private static func sameness(_ text: String) -> String {
+        text.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping.lowercased()
+    }
+
     private static func dueDate(_ text: String, meeting: Date, calendar: Calendar) -> Date? {
         let fields = text.split(separator: "-", omittingEmptySubsequences: false)
         guard fields.count == dateFieldLengths.count,
