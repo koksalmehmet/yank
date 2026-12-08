@@ -2600,7 +2600,17 @@ async fn run_sync_worker(
                         .iter()
                         .map(|d| (d.id_hex.clone(), d.name.clone(), d.platform.clone(), d.changed_at))
                         .collect();
+                    // The synced settings go in first. If they cannot be stored the bookmark stays put, and the
+                    // settings record comes again on the next pass.
                     match Storage::open(&db_path).and_then(|mut store| {
+                        if let Some(remote) = &outcome.retention {
+                            store.store_remote_keep_for(
+                                &scope,
+                                &remote.json,
+                                remote.position,
+                                remote.days.map(|days| (days, remote.updated_at)),
+                            )?;
+                        }
                         store.apply_pull_batch(
                             &scope,
                             &outcome.clips,
@@ -2616,18 +2626,6 @@ async fn run_sync_worker(
                         Ok((u, d)) => {
                             total_updated += u;
                             total_deleted += d;
-                            if let Some(remote) = &outcome.retention
-                                && let Err(err) = Storage::open(&db_path).and_then(|store| {
-                                    store.store_remote_keep_for(
-                                        &scope,
-                                        &remote.json,
-                                        remote.position,
-                                        remote.days.map(|days| (days, remote.updated_at)),
-                                    )
-                                })
-                            {
-                                eprintln!("yank: could not store the synced Keep clips for choice: {err}");
-                            }
                         }
                         Err(err) => {
                             eprintln!("yank: failed to commit pulled sync batch: {err}");
