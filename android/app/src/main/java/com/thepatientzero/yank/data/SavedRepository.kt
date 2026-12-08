@@ -143,7 +143,7 @@ class SavedRepository(
         id: String = newId(),
     ): SavedItemEntity? =
         withContext(Dispatchers.IO) {
-            if (address.length > SavedRecord.MAX_ADDRESS_CHARACTERS) return@withContext null
+            if (address.codePointCount(0, address.length) > SavedRecord.MAX_ADDRESS_CHARACTERS) return@withContext null
             val textBytes = readableText?.takeIf { it.isNotBlank() }?.toByteArray(Charsets.UTF_8)
                 ?.takeIf { it.size <= SavedRecord.MAX_PAGE_TEXT_BYTES }
             database.withTransaction {
