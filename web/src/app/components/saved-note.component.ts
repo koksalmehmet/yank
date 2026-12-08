@@ -141,24 +141,32 @@ export class SavedNoteComponent implements OnDestroy {
     this.busy.set(true);
     this.error.set(null);
     const text = this.draft();
+    const id = this.baseId;
     try {
       const current = this.note();
       if (current) {
         await this.saved.updateNoteText(current, text);
-        this.base.set(text);
         this.saved.clearUnsavedNote(current.id);
+        if (this.baseId === id) {
+          this.base.set(text);
+        }
       } else {
         const created = await this.saved.createNote(text, this.group(), this.draftId() ?? undefined);
-        this.base.set(text);
         this.saved.clearUnsavedNote(created.id);
-        this.created.emit(created);
+        if (this.baseId === id) {
+          this.base.set(text);
+          this.created.emit(created);
+        }
       }
     } catch (err) {
-      if (err instanceof SavedFormError) {
-        this.error.set(err.message);
-      } else {
+      const message = err instanceof SavedFormError ? err.message : writeFailureMessage(err, 'Could not save this note. Try again.');
+      if (!(err instanceof SavedFormError)) {
         console.warn('Could not save the note.', err);
-        this.error.set(writeFailureMessage(err, 'Could not save this note. Try again.'));
+      }
+      if (this.baseId === id) {
+        this.error.set(message);
+      } else if (id !== null && id !== undefined) {
+        this.saved.keepUnsavedNote(id, { text, message });
       }
     } finally {
       this.busy.set(false);
@@ -201,6 +209,10 @@ export class SavedNoteComponent implements OnDestroy {
     }
     const key = this.baseId;
     if (key === null || key === undefined) {
+      return;
+    }
+    if (this.baseNote !== null && this.saved.find(key) === null) {
+      this.saved.clearUnsavedNote(key);
       return;
     }
     const text = this.draft();
