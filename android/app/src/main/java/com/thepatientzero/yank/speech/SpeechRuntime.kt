@@ -179,14 +179,20 @@ class SpeechRuntime(
 
     /**
      * Transcribes the piece of [recording] that starts at sample [start] and ends at a quiet moment, with word times in the
-     * whole recording. While the recording is still growing ([ended] false) the piece is always a full one and never the
-     * tail; once it has ended, the last piece runs to the end.
+     * whole recording. A piece is at most [pieceSeconds] long. While the recording is still growing ([ended] false) the piece
+     * is always a full one and never the tail; once it has ended, the last piece runs to the end.
      */
-    suspend fun transcribePiece(recording: PcmFile, start: Long, ended: Boolean, job: Long): PieceResult {
+    suspend fun transcribePiece(
+        recording: PcmFile,
+        start: Long,
+        ended: Boolean,
+        job: Long,
+        pieceSeconds: Int = PcmFile.PIECE_SECONDS,
+    ): PieceResult {
         val settings = settingsStore.settings.value
         val model = chosenModel(settings) ?: return PieceResult.Failed(SpeechFailure.NoModel)
         if (!SpeechEngine.isAvailable) return PieceResult.Failed(SpeechFailure.NotOnThisDevice)
-        val chunk = withContext(Dispatchers.IO) { recording.read(start, PcmFile.PIECE_SECONDS * SPEECH_SAMPLE_RATE) }
+        val chunk = withContext(Dispatchers.IO) { recording.read(start, pieceSeconds * SPEECH_SAMPLE_RATE) }
         if (chunk.isEmpty()) return PieceResult.Done(emptyList(), 0)
         val isLast = ended && start + chunk.size >= recording.sampleCount
         val used = if (isLast) chunk.size else PcmFile.quietCut(chunk)

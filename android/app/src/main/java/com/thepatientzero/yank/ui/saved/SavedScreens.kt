@@ -432,8 +432,6 @@ private fun PageScreen(item: SavedItemEntity, saved: SavedRepository, syncEngine
     val provider = (context.applicationContext as YankApplication).aiProvider
     val providerConfig by provider.config.collectAsState()
     val ai = remember(provider) { LibraryAi(provider) }
-    var sendApproved by remember(item.id) { mutableStateOf(false) }
-    var confirming by remember(item.id) { mutableStateOf<AiAction?>(null) }
     var working by remember(item.id) { mutableStateOf<AiAction?>(null) }
     var asking by remember(item.id) { mutableStateOf(false) }
     var question by remember(item.id) { mutableStateOf("") }
@@ -472,11 +470,6 @@ private fun PageScreen(item: SavedItemEntity, saved: SavedRepository, syncEngine
                 working = null
             }
         }
-    }
-
-    /** Runs [action] on [text], after the person has said once for this page that it may leave the phone. */
-    fun requestAi(action: AiAction, text: String) {
-        if (sendApproved) runAi(action, text) else confirming = action
     }
 
     fun fetchFromServer() {
@@ -577,13 +570,12 @@ private fun PageScreen(item: SavedItemEntity, saved: SavedRepository, syncEngine
                     canUseAi = canUseAi,
                     working = working,
                     onReadAloud = { if (reading) reader.stop() else reader.play(text, spoken) },
-                    onSummarise = { requestAi(AiAction.SUMMARISE, text) },
+                    onSummarise = { runAi(AiAction.SUMMARISE, text) },
                     onAsk = { asking = true },
                 )
             }
         }
     }
-    val host = providerConfig.endpoint?.host
     if (asking) {
         AlertDialog(
             onDismissRequest = { asking = false },
@@ -594,27 +586,11 @@ private fun PageScreen(item: SavedItemEntity, saved: SavedRepository, syncEngine
                     enabled = question.isNotBlank() && !text.isNullOrBlank(),
                     onClick = {
                         asking = false
-                        text?.let { requestAi(AiAction.ASK, it) }
+                        text?.let { runAi(AiAction.ASK, it) }
                     },
                 ) { Text("Ask") }
             },
             dismissButton = { TextButton(onClick = { asking = false }) { Text("Cancel") } },
-        )
-    }
-    val pending = confirming
-    if (pending != null && host != null) {
-        AlertDialog(
-            onDismissRequest = { confirming = null },
-            title = { Text("Send to $host?") },
-            text = { Text("“${item.name}” leaves this phone and goes to $host.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirming = null
-                    sendApproved = true
-                    text?.let { runAi(pending, it) }
-                }) { Text("Send") }
-            },
-            dismissButton = { TextButton(onClick = { confirming = null }) { Text("Cancel") } },
         )
     }
 }

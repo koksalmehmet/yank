@@ -16,6 +16,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.Cipher
@@ -104,6 +105,28 @@ class SyncSeedVault(context: Context) {
             editor.putString(KEY_WEB_CLIENT_ADDRESS, address)
         }
         editor.commit()
+    }
+
+    /** Keeps [value] sealed under the vault's key, apart from the account; an empty value removes it. */
+    fun saveSecret(name: String, value: String) {
+        val editor = prefs.edit()
+        if (value.isEmpty()) {
+            editor.remove(SECRET_PREFIX + name)
+        } else {
+            editor.putString(SECRET_PREFIX + name, SyncCrypto.base64UrlEncode(sealBytes(value.toByteArray(Charsets.UTF_8))))
+        }
+        editor.commit()
+    }
+
+    /** What [saveSecret] kept under [name], or an empty string when nothing is kept or it can no longer be opened. */
+    fun loadSecret(name: String): String {
+        val sealed = prefs.getString(SECRET_PREFIX + name, null) ?: return ""
+        return try {
+            String(unsealBytes(SyncCrypto.base64UrlDecode(sealed)), Charsets.UTF_8)
+        } catch (error: GeneralSecurityException) {
+            Log.w(TAG, "A kept secret could not be opened: ${error.message}")
+            ""
+        }
     }
 
     fun loadConfig(): StoredSyncConfig? {
@@ -566,6 +589,7 @@ class SyncSeedVault(context: Context) {
         private const val PREFS_NAME = "yank_sync_vault"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "yank_sync_seed_v1"
+        private const val SECRET_PREFIX = "secret_"
         private const val KEYSTORE_TRANSFORMATION = "AES/GCM/NoPadding"
         private const val KEYSTORE_AES_BITS = 256
         private const val KEY_DEVICE_ID = "device_id"

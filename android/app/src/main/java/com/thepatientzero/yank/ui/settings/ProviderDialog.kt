@@ -41,17 +41,17 @@ fun ProviderDialog(provider: AiProvider, onDismiss: () -> Unit) {
         title = { Text("Your provider") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(YankSpace.s3), modifier = Modifier.verticalScroll(rememberScrollState())) {
-                Text(
-                    text = "Summarise and ask about a saved page with your own service. A page is sent only after you say so.",
-                    fontSize = YankType.meta,
-                    color = colors.text2,
-                )
                 YankField(
                     label = "Address",
                     value = address,
                     onValueChange = { address = it; problem = null },
                     placeholder = "https://example.com/v1",
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                )
+                Text(
+                    text = "A page, or a meeting you ask about, goes to this address and nowhere else.",
+                    fontSize = YankType.meta,
+                    color = colors.text2,
                 )
                 YankField(label = "Model", value = model, onValueChange = { model = it; problem = null })
                 YankField(
@@ -61,7 +61,6 @@ fun ProviderDialog(provider: AiProvider, onDismiss: () -> Unit) {
                     secret = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 )
-                Text(text = "The key is kept on this phone until Yank is closed.", fontSize = YankType.meta, color = colors.text2)
                 problem?.let { Text(text = it, fontSize = YankType.meta, color = colors.bad) }
             }
         },

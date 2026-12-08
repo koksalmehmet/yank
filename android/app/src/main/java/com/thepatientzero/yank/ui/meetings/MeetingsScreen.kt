@@ -263,7 +263,7 @@ private fun ColumnScope.RecordingBody(recording: MeetingState.Recording, onStop:
         if (recording.lines.isNotEmpty()) listState.animateScrollToItem(recording.lines.lastIndex)
     }
     if (recording.lines.isEmpty()) {
-        Hint("What is said shows up here a short while after, about every half minute.")
+        Hint("What is said shows up here a few seconds after.")
     }
     LazyColumn(state = listState, modifier = Modifier.weight(1f).fillMaxWidth()) {
         items(recording.lines) { line -> TranscriptLine(line) }

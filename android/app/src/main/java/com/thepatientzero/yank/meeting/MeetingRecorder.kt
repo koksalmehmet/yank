@@ -8,7 +8,10 @@ import android.content.Intent
 import android.text.format.DateFormat
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.thepatientzero.yank.data.LibraryAi
+import com.thepatientzero.yank.data.MeetingNotes
 import com.thepatientzero.yank.data.SavedRepository
+import com.thepatientzero.yank.data.SavedSpeaker
 import com.thepatientzero.yank.speech.HeardWord
 import com.thepatientzero.yank.speech.MeetingTranscript
 import com.thepatientzero.yank.speech.MicRecorder
@@ -57,6 +60,7 @@ class MeetingRecorder(
     private val context: Context,
     private val speech: SpeechRuntime,
     private val saved: SavedRepository,
+    private val notes: LibraryAi,
     private val scope: CoroutineScope,
 ) {
     private val mutableState = MutableStateFlow<MeetingState>(MeetingState.Idle)
@@ -167,11 +171,11 @@ class MeetingRecorder(
     private suspend fun transcribeWhileRecording(file: File, live: LiveTranscript, job: Long) {
         val recording = PcmFile(file)
         while (!recordingEnded) {
-            if (recording.sampleCount - live.coveredSamples < PIECE_SAMPLES) {
+            if (recording.sampleCount - live.coveredSamples < LIVE_PIECE_SAMPLES) {
                 delay(LIVE_POLL_MS)
                 continue
             }
-            when (val piece = speech.transcribePiece(recording, live.coveredSamples, ended = false, job = job)) {
+            when (val piece = speech.transcribePiece(recording, live.coveredSamples, ended = false, job = job, pieceSeconds = LIVE_PIECE_SECONDS)) {
                 is SpeechRuntime.PieceResult.Failed -> {
                     Log.w(TAG, "Writing down while recording stopped: ${piece.reason}")
                     return
@@ -244,12 +248,17 @@ class MeetingRecorder(
             mutableState.value = MeetingState.Processing(title, TRANSCRIBE_SHARE)
             val turns = speech.speakerTurns(recording, jobNumber)
             val segments = MeetingTranscript.segments(words, turns)
+            val speakers = MeetingTranscript.speakers(segments)
+            val written = writeNotes(segments, speakers)
             val entity = saved.createMeeting(
                 name = title,
                 startedAtMs = startedAtMs,
                 endedAtMs = startedAtMs + recording.durationMs,
-                speakers = MeetingTranscript.speakers(segments),
+                speakers = speakers,
                 transcript = MeetingTranscript.toJson(segments),
+                summary = written?.summary.orEmpty(),
+                decisions = written?.decisions.orEmpty(),
+                todos = written?.todos.orEmpty(),
             )
             if (entity == null) {
                 mutableState.value = MeetingState.Failed("The transcript is too long to save. The recording is still on this phone.")
@@ -266,6 +275,24 @@ class MeetingRecorder(
             mutableState.value = MeetingState.Failed("The meeting could not be written down. The recording is still on this phone.")
         } finally {
             activeFile = null
+        }
+    }
+
+    /**
+     * The summary, decisions and to-dos of the meeting from the person's own provider, or null when none is set up or it could
+     * not write them: the meeting is saved with its transcript either way.
+     */
+    private suspend fun writeNotes(segments: List<TranscriptSegment>, speakers: List<SavedSpeaker>): MeetingNotes? {
+        if (!notes.isReady) return null
+        val names = speakers.associate { it.id to it.name }
+        val transcript = segments.joinToString("\n") { segment -> names[segment.speaker]?.let { "$it: " }.orEmpty() + segment.text }
+        return try {
+            notes.meetingNotes(transcript)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w(TAG, "The provider could not write the meeting notes: ${error.message}")
+            null
         }
     }
 
@@ -292,7 +319,8 @@ class MeetingRecorder(
         private const val MAX_SAMPLES = MAX_HOURS * 60L * 60L * SPEECH_SAMPLE_RATE
         private const val MIN_MEETING_MS = 5_000L
         private const val TRANSCRIBE_SHARE = 0.85f
-        private const val PIECE_SAMPLES = PcmFile.PIECE_SECONDS * SPEECH_SAMPLE_RATE
+        private const val LIVE_PIECE_SECONDS = 10
+        private const val LIVE_PIECE_SAMPLES = LIVE_PIECE_SECONDS * SPEECH_SAMPLE_RATE
         private const val LIVE_POLL_MS = 2_000L
     }
 }

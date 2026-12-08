@@ -39,9 +39,9 @@ data class AiProviderConfig(val address: String = "", val model: String = "") {
 
 /**
  * The person's own OpenAI-compatible service, used only for what they choose to send it. The address and model name stay on
- * this phone; the API key stays in memory and goes when Yank is closed. Nothing here syncs.
+ * this phone, and the API key is kept sealed in the same vault as the sync keys. Nothing here syncs.
  */
-class AiProvider(context: Context) {
+class AiProvider(context: Context, private val vault: SyncSeedVault) {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val mutableConfig = MutableStateFlow(
         AiProviderConfig(prefs.getString(KEY_ADDRESS, "").orEmpty(), prefs.getString(KEY_MODEL, "").orEmpty()),
@@ -49,9 +49,9 @@ class AiProvider(context: Context) {
     val config: StateFlow<AiProviderConfig> = mutableConfig.asStateFlow()
 
     @Volatile
-    private var apiKey = ""
+    private var apiKey = vault.loadSecret(SECRET_NAME)
 
-    /** The key held now, for showing in the settings form. */
+    /** The key kept now, for showing in the settings form. */
     val key: String get() = apiKey
 
     /** Keeps the settings. Throws [AiProviderException] with the words to show when one cannot be used. */
@@ -62,6 +62,7 @@ class AiProvider(context: Context) {
         if (!trimmedKey.all { it.code in KEY_CHARACTERS }) throw AiProviderException("Enter an API key without spaces or line breaks.")
         val trimmedModel = model.trim()
         prefs.edit().putString(KEY_ADDRESS, trimmedAddress).putString(KEY_MODEL, trimmedModel).apply()
+        vault.saveSecret(SECRET_NAME, trimmedKey)
         apiKey = trimmedKey
         mutableConfig.value = AiProviderConfig(trimmedAddress, trimmedModel)
     }
@@ -123,6 +124,7 @@ class AiProvider(context: Context) {
         private const val PREFS_NAME = "yank_ai_provider"
         private const val KEY_ADDRESS = "address"
         private const val KEY_MODEL = "model"
+        private const val SECRET_NAME = "ai_provider_key"
         private const val MAX_PORT = 65_535
         private const val CONNECT_TIMEOUT_MS = 15_000
         private const val CHAT_TIMEOUT_MS = 120_000

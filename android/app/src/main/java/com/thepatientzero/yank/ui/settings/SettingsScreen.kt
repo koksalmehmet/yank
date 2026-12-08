@@ -320,13 +320,6 @@ fun SettingsScreen(
                         onClick = onOpenMeetings,
                     )
                     GroupRow(
-                        title = "Your provider",
-                        subtitle = "Summarise and ask about a saved page with your own service.",
-                        value = providerConfig.endpoint?.host?.takeIf { providerConfig.isReady } ?: "Off",
-                        showChevron = true,
-                        onClick = { showProviderDialog = true },
-                    )
-                    GroupRow(
                         title = "Daily digest",
                         value = if (settings.digest.enabled) "On" else "Off",
                         showChevron = true,
@@ -422,6 +415,17 @@ fun SettingsScreen(
                         titleColor = colors.bad,
                         divider = false,
                         onClick = { showClearDialog = true },
+                    )
+                }
+
+                GroupTitle("AI")
+                GroupCard {
+                    GroupRow(
+                        title = "Your provider",
+                        value = providerConfig.endpoint?.host?.takeIf { providerConfig.isReady } ?: "Off",
+                        showChevron = true,
+                        divider = false,
+                        onClick = { showProviderDialog = true },
                     )
                 }
 
