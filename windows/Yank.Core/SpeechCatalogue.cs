@@ -22,6 +22,7 @@ public sealed record SpeechModelEntry(
     string? Role)
 {
     private const string DiarizeRole = "diarize";
+    public const string DetectorRole = "vad";
     private const string GgufSuffix = ".gguf";
     private const string DownloadHost = "https://huggingface.co";
 
@@ -49,9 +50,10 @@ public sealed class SpeechCatalogue
 
     private static readonly Lazy<SpeechCatalogue> Bundled = new(Load);
 
-    private SpeechCatalogue(IReadOnlyList<SpeechModelEntry> models, string defaultModel, string defaultSpeakerModel)
+    private SpeechCatalogue(IReadOnlyList<SpeechModelEntry> models, SpeechModelEntry detector, string defaultModel, string defaultSpeakerModel)
     {
         Models = models;
+        Detector = detector;
         DefaultModel = defaultModel;
         DefaultSpeakerModel = defaultSpeakerModel;
     }
@@ -60,6 +62,9 @@ public sealed class SpeechCatalogue
 
     /// <summary>The models a computer can use, for writing speech down first, then for telling speakers apart.</summary>
     public IReadOnlyList<SpeechModelEntry> Models { get; }
+
+    /// <summary>The speech detector every desktop model is downloaded with. It finds where speech starts and ends, and is not offered as a model.</summary>
+    public SpeechModelEntry Detector { get; }
 
     public string DefaultModel { get; }
 
@@ -77,9 +82,27 @@ public sealed class SpeechCatalogue
         var models = (root["models"] as JsonArray ?? throw new FormatException("The speech model list has no models.")).Select(static node => Read(node as JsonObject ?? throw new FormatException("A speech model is not an object.")))
             .Where(static model => model.Desktop && model.IsUsable)
             .ToArray();
+        var companions = root["companions"] as JsonArray ?? throw new FormatException("The speech model list has no companions.");
+        var detector = ReadDetector(companions.FirstOrDefault() as JsonObject ?? throw new FormatException("The speech model list has no speech detector."));
         var defaults = root["defaults"] as JsonObject ?? throw new FormatException("The speech model list has no defaults.");
-        return new SpeechCatalogue(models, Text(defaults, "desktop"), Text(defaults, "diarize"));
+        return new SpeechCatalogue(models, detector, Text(defaults, "desktop"), Text(defaults, "diarize"));
     }
+
+    private static SpeechModelEntry ReadDetector(JsonObject node) =>
+        new(
+            Text(node, "id"),
+            Text(node, "name"),
+            SpeechModelEntry.DetectorRole,
+            Text(node, "repository"),
+            Text(node, "revision"),
+            Text(node, "file"),
+            node["bytes"]!.GetValue<long>(),
+            Text(node, "sha256"),
+            null,
+            false,
+            true,
+            null,
+            SpeechModelEntry.DetectorRole);
 
     private static SpeechModelEntry Read(JsonObject node)
     {
