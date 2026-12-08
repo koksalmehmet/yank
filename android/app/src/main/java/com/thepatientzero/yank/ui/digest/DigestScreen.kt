@@ -180,7 +180,7 @@ fun DigestScreen(
                 )
             }
             Text(
-                text = "Your phone builds this itself from what has synced. It also shows one notification at that time.",
+                text = "Your phone builds this itself from what has synced. From that time it shows a card at the top of your clips until you close it, and one notification.",
                 fontSize = YankType.meta,
                 color = colors.text2,
                 modifier = Modifier.padding(horizontal = YankSpace.s4, vertical = YankSpace.s2),

@@ -94,6 +94,7 @@ import com.thepatientzero.yank.data.SavedRecord
 import com.thepatientzero.yank.data.SnippetEntity
 import com.thepatientzero.yank.data.SnippetTemplate
 import com.thepatientzero.yank.data.snippetKeywordLabel
+import com.thepatientzero.yank.digest.DigestCard
 import com.thepatientzero.yank.security.AppLockManager
 import com.thepatientzero.yank.sync.SyncEngine
 import com.thepatientzero.yank.sync.SyncUiState
@@ -102,6 +103,7 @@ import com.thepatientzero.yank.ui.components.ClipGlyph
 import com.thepatientzero.yank.ui.components.ClipPreview
 import com.thepatientzero.yank.ui.components.YankSegmented
 import com.thepatientzero.yank.ui.components.YankToast
+import com.thepatientzero.yank.ui.digest.DigestCardBanner
 import com.thepatientzero.yank.ui.devices.formatShortDate
 import com.thepatientzero.yank.ui.theme.LocalReduceMotion
 import com.thepatientzero.yank.ui.theme.LocalYankColors
@@ -214,6 +216,9 @@ fun ClipsScreen(
     onOpenSettings: () -> Unit,
     onOpenSaved: (String) -> Unit,
     onNewNote: () -> Unit,
+    digestCard: DigestCard?,
+    onOpenDigest: () -> Unit,
+    onDismissDigest: () -> Unit,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -608,6 +613,16 @@ fun ClipsScreen(
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(bottom = YankSpace.s5),
                         ) {
+                            if (digestCard != null) {
+                                item(key = "digest") {
+                                    DigestCardBanner(
+                                        card = digestCard,
+                                        onOpen = onOpenDigest,
+                                        onDismiss = onDismissDigest,
+                                        modifier = if (reduceMotion) Modifier else Modifier.animateItem(),
+                                    )
+                                }
+                            }
                             if (latestIncoming != null) {
                                 item(key = "latest") {
                                     LatestCard(

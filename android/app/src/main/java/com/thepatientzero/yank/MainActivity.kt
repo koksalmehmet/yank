@@ -35,6 +35,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -58,6 +59,7 @@ import com.thepatientzero.yank.ui.devices.ConnectServerScreen
 import com.thepatientzero.yank.ui.devices.DevicesScreen
 import com.thepatientzero.yank.ui.devices.RecoveryKeyGate
 import com.thepatientzero.yank.ui.devices.RecoveryKeyScreen
+import com.thepatientzero.yank.digest.DigestCard
 import com.thepatientzero.yank.ui.digest.DigestScreen
 import com.thepatientzero.yank.ui.meetings.MeetingsScreen
 import com.thepatientzero.yank.ui.onboarding.FirstRunScreen
@@ -73,7 +75,10 @@ import com.thepatientzero.yank.ui.theme.YankMotion
 import com.thepatientzero.yank.ui.theme.YankSpace
 import com.thepatientzero.yank.ui.theme.YankTheme
 import com.thepatientzero.yank.ui.theme.YankType
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.time.LocalDate
+import java.time.LocalTime
 
 class MainActivity : FragmentActivity() {
     private val app: YankApplication get() = requireNotNull(application as? YankApplication)
@@ -98,6 +103,20 @@ class MainActivity : FragmentActivity() {
             val snippets by app.clipRepository.observeLiveSnippets().collectAsState(initial = emptyList())
             val quicklinks by app.clipRepository.observeLiveQuicklinks().collectAsState(initial = emptyList())
             val savedItems by app.clipRepository.saved.observeLive().collectAsState(initial = emptyList())
+            val digestClosedDay by app.digestDismissal.closedDay.collectAsState()
+            var minuteTick by remember { mutableIntStateOf(0) }
+            LaunchedEffect(Unit) {
+                while (true) {
+                    delay(MINUTE_MS)
+                    minuteTick += 1
+                }
+            }
+            val digestCard by produceState<DigestCard?>(null, settings.digest, savedItems, digestClosedDay, minuteTick) {
+                val now = LocalTime.now()
+                val due = settings.digest.enabled && now.hour * MINUTES_PER_HOUR + now.minute >= settings.digest.minutes
+                val closedToday = digestClosedDay == LocalDate.now().toString()
+                value = if (due && !closedToday) app.digest.build(System.currentTimeMillis()).takeUnless { it.isEmpty } else null
+            }
             val syncState by app.syncEngine.state.collectAsState()
             val isLocked by app.appLockManager.isLocked.collectAsState()
             val unlockSequence by app.appLockManager.unlockSequence.collectAsState()
@@ -213,6 +232,9 @@ class MainActivity : FragmentActivity() {
                                         onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
                                         onOpenSaved = { id -> navController.navigate("$ROUTE_SAVED/$id") },
                                         onNewNote = { navController.navigate("$ROUTE_SAVED/$NEW_NOTE_ID") },
+                                        digestCard = digestCard,
+                                        onOpenDigest = { navController.navigate(ROUTE_DIGEST) },
+                                        onDismissDigest = { app.digestDismissal.dismissToday() },
                                     )
                                 }
 
@@ -461,6 +483,8 @@ class MainActivity : FragmentActivity() {
     }
 
     companion object {
+        private const val MINUTE_MS = 60_000L
+        private const val MINUTES_PER_HOUR = 60
         private const val TAG = "YankMainActivity"
         const val EXTRA_UNLOCK_REQUEST = "com.thepatientzero.yank.UNLOCK_REQUEST"
         const val EXTRA_OPEN_DICTATION = "com.thepatientzero.yank.OPEN_DICTATION"
