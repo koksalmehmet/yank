@@ -92,9 +92,9 @@ class ReadAloud(context: Context, private val onSentence: (index: Int, total: In
                 override fun onDone(utteranceId: String?) = progress(utteranceId, finished = true)
 
                 @Deprecated("Deprecated in the framework; the two-argument form below is used.")
-                override fun onError(utteranceId: String?) = fail("Reading aloud stopped.")
+                override fun onError(utteranceId: String?) = report("Reading aloud stopped.")
 
-                override fun onError(utteranceId: String?, errorCode: Int) = fail("Reading aloud stopped.")
+                override fun onError(utteranceId: String?, errorCode: Int) = report("Reading aloud stopped.")
             },
         )
         ready = true
@@ -130,10 +130,16 @@ class ReadAloud(context: Context, private val onSentence: (index: Int, total: In
         }
     }
 
+    /** The engine cannot be used at all, so every later [play] shows the same message. */
     private fun fail(message: String) {
-        Log.w(TAG, message)
         failed = message
         pending = null
+        report(message)
+    }
+
+    /** Shows [message] now; the engine still works, so the next [play] tries again. */
+    private fun report(message: String) {
+        Log.w(TAG, message)
         mutableState.value = ReadAloudState.Failed(message)
     }
 
@@ -146,12 +152,14 @@ class ReadAloud(context: Context, private val onSentence: (index: Int, total: In
         private const val ENDS = ".!?…"
         private const val CLOSERS = "”’\"')]»"
         private const val CJK_ENDS = "。！？"
+        private const val CJK_CLOSERS = "」』）】〕》"
         private val BLANK_LINE = Regex("\n[ \t]*\n")
 
         /**
          * The sentences of [text], by the rule every platform shares so a reading position means the same sentence
          * everywhere: paragraphs are cut at blank lines and a single line break is a space; a sentence ends after one or more of
-         * . ! ? … and any closing marks when whitespace or the paragraph's end follows, or right after 。！？. Nothing else cuts.
+         * . ! ? … and any closing marks when whitespace or the paragraph's end follows, or right after one or more of 。！？
+         * and any closing marks 」』）】〕》, with or without whitespace. Nothing else cuts.
          */
         fun split(text: String): List<String> =
             text.replace("\r\n", "\n").replace('\r', '\n').split(BLANK_LINE)
@@ -170,8 +178,11 @@ class ReadAloud(context: Context, private val onSentence: (index: Int, total: In
             while (at < paragraph.length) {
                 val mark = paragraph[at]
                 if (mark in CJK_ENDS) {
-                    end(at + 1)
-                    at += 1
+                    var after = at + 1
+                    while (after < paragraph.length && paragraph[after] in CJK_ENDS) after++
+                    while (after < paragraph.length && paragraph[after] in CJK_CLOSERS) after++
+                    end(after)
+                    at = after
                 } else if (mark in ENDS) {
                     var after = at + 1
                     while (after < paragraph.length && paragraph[after] in ENDS) after++
