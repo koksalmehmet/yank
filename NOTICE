@@ -45,6 +45,11 @@ Dictation, the keyboards and meetings use transcribe.cpp, built from Hex's fork 
   Copyright (c) 2026 The transcribe.cpp authors
   Licensed under the MIT License; the licence text is in docs/transcribe-cpp/LICENSE.
 
+The speech models are downloaded by the person, not shipped with Yank. Parakeet TDT 0.6B v3, v2 and
+TDT-CTC 110M are NVIDIA models under Creative Commons Attribution 4.0 (CC-BY-4.0), converted to GGUF:
+  https://huggingface.co/handy-computer
+  Original models: https://huggingface.co/nvidia
+
 Assets
 ------
 Interface sound effects are derived from Kenney's Interface Sounds pack:

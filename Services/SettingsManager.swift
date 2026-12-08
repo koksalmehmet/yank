@@ -48,6 +48,8 @@ final class SettingsManager {
     private let forgetPrivateClipsKey = "forgetPrivateClips"
     private let awakeLidClosedKey = "awakeLidClosed"
     private let awakeTellPhoneKey = "awakeTellPhone"
+    private let dictateOnHoldKey = "dictateOnHold"
+    private let phonesMayTypeKey = "phonesMayType"
     private let privateClipLifetimeKey = "privateClipLifetime"
     private let hapticFeedbackKey = "hapticFeedback"
     private let soundEffectsKey = "soundEffects"
@@ -116,6 +118,10 @@ final class SettingsManager {
     var awakeLidClosed = false
     /// Keep awake for agents tells the person's phones when the work ends or stalls.
     var awakeTellPhone = true
+    /// Holding the Yank key listens and types what is said where the cursor is.
+    var dictateOnHold = true
+    /// A phone of the person's may type text here with its microphone. It stays on this Mac and never syncs.
+    var phonesMayType = false
     var privateClipLifetime: ClipLifetime = .oneMinute
 
     var cleanPastePolicy: CleanPastePolicy {
@@ -227,6 +233,8 @@ final class SettingsManager {
         self.forgetPrivateClips = defaults.bool(forKey: forgetPrivateClipsKey)
         self.awakeLidClosed = defaults.bool(forKey: awakeLidClosedKey)
         self.awakeTellPhone = defaults.object(forKey: awakeTellPhoneKey) as? Bool ?? true
+        self.dictateOnHold = defaults.object(forKey: dictateOnHoldKey) as? Bool ?? true
+        self.phonesMayType = defaults.bool(forKey: phonesMayTypeKey)
         self.privateClipLifetime = ClipLifetime(rawValue: defaults.integer(forKey: privateClipLifetimeKey)) ?? .oneMinute
         self.hapticFeedbackEnabled = defaults.object(forKey: hapticFeedbackKey) as? Bool ?? true
         self.soundEffectsEnabled = defaults.object(forKey: soundEffectsKey) as? Bool ?? false
@@ -283,6 +291,8 @@ final class SettingsManager {
         defaults.set(forgetPrivateClips, forKey: forgetPrivateClipsKey)
         defaults.set(awakeLidClosed, forKey: awakeLidClosedKey)
         defaults.set(awakeTellPhone, forKey: awakeTellPhoneKey)
+        defaults.set(dictateOnHold, forKey: dictateOnHoldKey)
+        defaults.set(phonesMayType, forKey: phonesMayTypeKey)
         defaults.set(privateClipLifetime.rawValue, forKey: privateClipLifetimeKey)
         defaults.set(hapticFeedbackEnabled, forKey: hapticFeedbackKey)
         defaults.set(soundEffectsEnabled, forKey: soundEffectsKey)

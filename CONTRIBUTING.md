@@ -70,6 +70,7 @@ that a change on one device reaches the other.
 - Keep captured content out of logs. Use the selected sync route for sync and the selected AI provider for explicit AI requests.
 - Do not weaken size limits, file protection, synchronization receipts, or accessibility behavior.
 - Use Conventional Commit subjects such as `fix(sync): preserve failed push receipts`.
+- Yank links no third-party runtime libraries, with one exception: the on-device speech engine, transcribe.cpp, pinned in [`docs/transcribe-cpp/README.md`](docs/transcribe-cpp/README.md).
 - Update [`CHANGELOG.md`](CHANGELOG.md) for user-visible changes.
 
 ## Comments

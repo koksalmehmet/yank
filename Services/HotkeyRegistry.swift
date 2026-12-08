@@ -12,6 +12,7 @@ private final class CarbonHotkeyTap {
     private struct Registration {
         let ref: EventHotKeyRef
         let onFire: @MainActor (TimeInterval) -> Void
+        let onRelease: (@MainActor (TimeInterval) -> Void)?
     }
 
     private var handlerRef: EventHandlerRef?
@@ -23,6 +24,7 @@ private final class CarbonHotkeyTap {
 
     @discardableResult
     func bind(identifier: UInt32, keyCode: UInt32, modifierMask: UInt32,
+              onRelease: (@MainActor (TimeInterval) -> Void)? = nil,
               onFire: @escaping @MainActor (TimeInterval) -> Void) -> Bool {
         unbind(identifier: identifier)
         guard installHandlerIfNeeded() else { return false }
@@ -35,7 +37,7 @@ private final class CarbonHotkeyTap {
             Log.hotkey.error("RegisterEventHotKey failed: \(status)")
             return false
         }
-        registrations[identifier] = Registration(ref: ref, onFire: onFire)
+        registrations[identifier] = Registration(ref: ref, onFire: onFire, onRelease: onRelease)
         return true
     }
 
@@ -66,6 +68,7 @@ private final class CarbonHotkeyTap {
         if identifier == HotkeyRegistry.Slot.launcher.rawValue {
             if !isPress {
                 launcherLatch.release()
+                registration.onRelease?(time)
                 return
             }
             guard launcherLatch.press(at: time) else { return }
@@ -133,11 +136,19 @@ struct HotkeyRegistry {
 
     @discardableResult
     func register(keyCode: UInt16, modifiers: HotkeyModifiers, onTimedFire: @escaping @MainActor (TimeInterval) -> Void) -> Bool {
+        registerHeld(keyCode: keyCode, modifiers: modifiers, onPress: onTimedFire, onRelease: nil)
+    }
+
+    /// Like `register`, and also told when the key comes up again, so a key can be held.
+    @discardableResult
+    func registerHeld(keyCode: UInt16, modifiers: HotkeyModifiers, onPress: @escaping @MainActor (TimeInterval) -> Void,
+                      onRelease: (@MainActor (TimeInterval) -> Void)?) -> Bool {
         CarbonHotkeyTap.shared.bind(
             identifier: slot.rawValue,
             keyCode: UInt32(keyCode),
             modifierMask: Self.carbonModifierMask(for: modifiers),
-            onFire: onTimedFire
+            onRelease: onRelease,
+            onFire: onPress
         )
     }
 

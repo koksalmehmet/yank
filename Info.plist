@@ -32,12 +32,14 @@
 	<string>Yank shows your upcoming meetings when you ask for them.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © 2026 koksalmehmet. Licensed under AGPL-3.0.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Yank listens while you hold the Yank key to dictate and while you record a call. The audio is turned into text on this Mac.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>NSRemindersFullAccessUsageDescription</key>
 	<string>Yank adds the reminders you type.</string>
 	<key>NSScreenCaptureUsageDescription</key>
-	<string>Yank uses Screen Recording to recognize text in a screen area you select and to capture a window you choose for Ask About the Screen. When Hide Secrets is off and you use a remote AI provider, that window image is sent to your configured provider.</string>
+	<string>Yank uses Screen Recording to recognize text in a screen area you select, to record the sound of a call you choose to record, and to capture a window you choose for Ask About the Screen. When Hide Secrets is off and you use a remote AI provider, that window image is sent to your configured provider.</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

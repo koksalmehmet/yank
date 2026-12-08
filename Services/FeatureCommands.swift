@@ -16,17 +16,19 @@ final class FeatureCommands {
     let keepAwakeForAgents: KeepAwakeForAgents
     private let handOff: HandOffToAgent
     private let save: SaveCommand?
+    private let dictation: Dictation
     private let hud = YankActionHUD()
     private let screenText = LauncherScreenText()
     private var emptyLaterTask: Task<Void, Never>?
 
     init(store: ClipboardStore, axPermission: AccessibilityPermission, keepAwakeForAgents: KeepAwakeForAgents,
-         handOff: HandOffToAgent, save: SaveCommand?) {
+         handOff: HandOffToAgent, save: SaveCommand?, dictation: Dictation) {
         self.store = store
         self.axPermission = axPermission
         self.keepAwakeForAgents = keepAwakeForAgents
         self.handOff = handOff
         self.save = save
+        self.dictation = dictation
     }
 
     func run(_ command: YankCommandID) {
@@ -40,6 +42,8 @@ final class FeatureCommands {
         case .keepAwakeForAgents: keepAwakeForAgents.toggle()
         case .handOffToAgent: Task { await handOff.run() }
         case .save: save?.run()
+        case .dictate: dictation.toggle()
+        case .pasteLastDictation: dictation.pasteLast()
         default: break
         }
     }

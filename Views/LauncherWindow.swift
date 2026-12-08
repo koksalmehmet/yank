@@ -290,6 +290,9 @@ final class LauncherWindowController: NSWindowController, NSWindowDelegate {
 
     func hideForColourSample() { dismiss() }
 
+    /// Whether the panel is on screen and taking input.
+    var isShowing: Bool { isPresented && !hidesForAction }
+
     func handleGlobalShortcut(at time: TimeInterval) {
         guard !isExecutingDoPlan else { return }
         switch selectionShortcut.press(at: time, isOpen: isPresented && !hidesForAction, isEmpty: model.canOpenSourceSelection) {

@@ -19,6 +19,11 @@ struct ClipboardDependencies {
 @MainActor
 final class ClipboardController {
     static let cloudContainerID = "iCloud.com.thepatientzero.yank"
+    /// Where the speech models live: large downloads that are not backed up.
+    private static var speechDirectory: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Yank", isDirectory: true).appendingPathComponent("Speech", isDirectory: true)
+    }
     private static let applePlatform = "macOS"
 
     private let dependencies: ClipboardDependencies
@@ -32,6 +37,7 @@ final class ClipboardController {
     private(set) var savedLibrary: SavedLibrary?
     private var savedPanel: SavedPanelPresenter?
     private var featureCommands: FeatureCommands?
+    private var holdToDictate: HoldToDictate?
     private var commandKeys: CommandKeys?
     private let agentCards = AgentCardPresenter()
     private var cloudSync: CloudKitSyncService?
@@ -177,9 +183,14 @@ final class ClipboardController {
             account: { [weak self] in self?.dependencies.appStatus.serverSync }
         )
         Task { await lid.cleanUp() }
+        let models = SpeechModelStore(directory: Self.speechDirectory)
+        dependencies.appStatus.speechModels = models
+        let dictation = Dictation(settings: dependencies.settings, models: models, clips: store,
+                                  axPermission: dependencies.axPermission)
+        holdToDictate = HoldToDictate(dictation: dictation)
         let commands = FeatureCommands(store: store, axPermission: dependencies.axPermission, keepAwakeForAgents: agentAwake,
             handOff: HandOffToAgent(directory: store.blobStore.storageDirectory.appendingPathComponent("HandOff", isDirectory: true)),
-            save: savedLibrary.map(SaveCommand.init))
+            save: savedLibrary.map(SaveCommand.init), dictation: dictation)
         featureCommands = commands
         let keys = CommandKeys { [weak commands] name in commands?.run(key: name) }
         keys.register()
@@ -552,10 +563,16 @@ final class ClipboardController {
             dependencies.hotkeys.unregister()
             return false
         }
-        return dependencies.hotkeys.register(keyCode: shortcut.keyCode, modifiers: shortcut.modifiers) { [weak self] time in
+        return dependencies.hotkeys.registerHeld(keyCode: shortcut.keyCode, modifiers: shortcut.modifiers, onPress: { [weak self] time in
             guard let self, !recordRegisteredShortcut(shortcut) else { return }
-            handleGlobalShortcut(at: time)
-        }
+            if let hold = holdToDictate, hold.isEnabled, launcherWindowController?.isShowing != true {
+                hold.press(at: time) { [weak self] time in self?.handleGlobalShortcut(at: time) }
+            } else {
+                handleGlobalShortcut(at: time)
+            }
+        }, onRelease: { [weak self] _ in
+            self?.holdToDictate?.release()
+        })
     }
 
     private func recordRegisteredShortcut(_ shortcut: ShortcutCandidate) -> Bool {

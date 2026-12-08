@@ -13,6 +13,22 @@ extension SettingsManager {
     /// Copy links without tracking parameters.
     var cleanLinks: Bool { syncedFields.cleanLinks ?? false }
 
+    /// The speech model this Mac uses: the one chosen on any device, or the default.
+    var speechModel: SpeechModel { SpeechModelTable.model(id: syncedFields.speechModel) }
+
+    var speechVocabulary: [SpeechVocabularyEntry] { syncedFields.vocabulary ?? [] }
+
+    var wordReplacements: [WordReplacement] { syncedFields.replacements ?? [] }
+
+    /// How text dictated into the app reads: the style chosen for it on a Mac, or the plain one.
+    func writingStyle(forApp bundleID: String?) -> WritingStyle {
+        guard let bundleID else { return .casual }
+        return syncedFields.appStyles?.first { $0.platform == Self.syncPlatformName && $0.app == bundleID }?.style
+            ?? .casual
+    }
+
+    private static let syncPlatformName = "macOS"
+
     static func storedSyncedFields(in defaults: UserDefaults) -> SyncedSettingFields {
         guard let data = defaults.data(forKey: syncedFieldsKey) else { return SyncedSettingFields() }
         do {
@@ -66,6 +82,24 @@ extension SettingsManager {
     func setAutoClearSeconds(_ seconds: Int) {
         chooseSyncedField { fields throws(SyncedSettingFieldsError) in
             try fields.setAutoClearSeconds(seconds, now: .now)
+        }
+    }
+
+    func setSpeechModel(_ id: String) {
+        chooseSyncedField { fields throws(SyncedSettingFieldsError) in
+            try fields.setSpeechModel(id, now: .now)
+        }
+    }
+
+    func setSpeechVocabulary(_ entries: [SpeechVocabularyEntry]) {
+        chooseSyncedField { fields throws(SyncedSettingFieldsError) in
+            try fields.setVocabulary(entries, now: .now)
+        }
+    }
+
+    func setWordReplacements(_ replacements: [WordReplacement]) {
+        chooseSyncedField { fields throws(SyncedSettingFieldsError) in
+            try fields.setReplacements(replacements, now: .now)
         }
     }
 

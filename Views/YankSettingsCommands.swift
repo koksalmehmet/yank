@@ -26,6 +26,7 @@ struct YankSettingsCommands: View {
             YankSettingsToggle(.awakeLidClosed, isOn: saved(\.awakeLidClosed, in: settings))
             YankSettingsToggle(.awakeTellPhone, isOn: saved(\.awakeTellPhone, in: settings))
             YankSettingsToggle("tool.files", title: "Search files", isOn: toolBinding([.files]))
+            SettingsSpeechSection(settings: settings, models: model.status.speechModels)
             SettingsAgentsSection(settings: settings, mcpServer: model.status.mcpServer)
         }
     }
