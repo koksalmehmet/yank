@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import CTranscribe
 import Foundation
 import OSLog
 import TranscribeCpp
@@ -38,6 +39,114 @@ struct SpokenText: Equatable, Sendable {
     let segments: [SpokenSegment]
 }
 
+/// One speech-to-text model and its session, driven through transcribe.cpp's C API. The Swift package carries a
+/// run's terms but not the "sounds like" spellings of `transcribe_parakeet_vocabulary_ext`, so a run is made
+/// here, and every C string stays alive until `transcribe_run` returns.
+private final class SpeechRecogniser {
+    private let model: OpaquePointer
+    private let session: OpaquePointer
+    private let supportsVocabulary: Bool
+    private let acceptsSoundsLike: Bool
+
+    init(path: String) throws(SpeechError) {
+        var loaded: OpaquePointer?
+        guard transcribe_model_load_file(path, nil, &loaded) == TRANSCRIBE_OK, let loaded else { throw .modelFailed }
+        var opened: OpaquePointer?
+        guard transcribe_session_init(loaded, nil, &opened) == TRANSCRIBE_OK, let opened else {
+            transcribe_model_free(loaded)
+            throw .modelFailed
+        }
+        model = loaded
+        session = opened
+        supportsVocabulary = transcribe_model_supports(loaded, TRANSCRIBE_FEATURE_VOCABULARY)
+        acceptsSoundsLike = transcribe_model_accepts_ext_kind(
+            loaded, TRANSCRIBE_EXT_SLOT_RUN, TRANSCRIBE_EXT_KIND_PARAKEET_VOCABULARY
+        )
+    }
+
+    deinit {
+        transcribe_session_free(session)
+        transcribe_model_free(model)
+    }
+
+    func run(_ pcm: [Float], language: String?, vocabulary: [SpeechVocabularyEntry]) throws(SpeechError) -> SpokenText {
+        let terms = supportsVocabulary ? vocabulary.map(\.term) : []
+        var spellings: [String] = []
+        var owners: [Int32] = []
+        if acceptsSoundsLike, supportsVocabulary {
+            for (index, entry) in vocabulary.enumerated() {
+                for spelling in entry.soundsLike ?? [] {
+                    spellings.append(spelling)
+                    owners.append(Int32(index))
+                }
+            }
+        }
+        guard !(terms + spellings + [language ?? ""]).contains(where: { $0.contains("\0") }) else { throw .failed }
+
+        var params = transcribe_run_params()
+        transcribe_run_params_init(&params)
+        params.timestamps = TRANSCRIBE_TIMESTAMPS_SEGMENT
+        let session = session
+        let status: transcribe_status = Self.withOptionalCString(language) { languagePointer in
+            params.language = languagePointer
+            return Self.withCStrings(terms) { termPointers, termCount in
+                params.vocabulary = termPointers
+                params.n_vocabulary = termCount
+                return Self.withCStrings(spellings) { spellingPointers, spellingCount in
+                    var extra = transcribe_parakeet_vocabulary_ext()
+                    transcribe_parakeet_vocabulary_ext_init(&extra)
+                    extra.sounds_like = spellingPointers
+                    extra.n_sounds_like = spellingCount
+                    return owners.withUnsafeBufferPointer { ownerBuffer in
+                        extra.sounds_like_term = ownerBuffer.baseAddress
+                        return withUnsafePointer(to: &extra.ext) { extraPointer in
+                            if spellingCount > 0 { params.family = extraPointer }
+                            return pcm.withUnsafeBufferPointer {
+                                transcribe_run(session, $0.baseAddress, Int32($0.count), &params)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        guard status == TRANSCRIBE_OK else { throw .failed }
+        return result()
+    }
+
+    private func result() -> SpokenText {
+        let fullText: UnsafePointer<CChar>? = transcribe_full_text(session)
+        var segments: [SpokenSegment] = []
+        for index in 0..<Int(transcribe_n_segments(session)) {
+            var row = transcribe_segment()
+            transcribe_segment_init(&row)
+            guard transcribe_get_segment(session, Int32(index), &row) == TRANSCRIBE_OK else { continue }
+            let rowText: UnsafePointer<CChar>? = row.text
+            segments.append(SpokenSegment(
+                speaker: row.speaker_id > 0 ? Int(row.speaker_id) : nil, startMs: row.t0_ms, endMs: row.t1_ms,
+                text: (rowText.map { String(cString: $0) } ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            ))
+        }
+        return SpokenText(text: (fullText.map { String(cString: $0) } ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+                          segments: segments)
+    }
+
+    /// Runs `body` with NUL-terminated copies of `strings` (NULL when there are none), freed when it returns.
+    private static func withCStrings<R>(
+        _ strings: [String], _ body: (UnsafePointer<UnsafePointer<CChar>?>?, Int32) -> R
+    ) -> R {
+        if strings.isEmpty { return body(nil, 0) }
+        let copies: [UnsafeMutablePointer<CChar>?] = strings.map { strdup($0) }
+        defer { copies.forEach { free($0) } }
+        let pointers: [UnsafePointer<CChar>?] = copies.map { UnsafePointer($0) }
+        return pointers.withUnsafeBufferPointer { body($0.baseAddress, Int32(strings.count)) }
+    }
+
+    private static func withOptionalCString<R>(_ string: String?, _ body: (UnsafePointer<CChar>?) -> R) -> R {
+        if let string { return string.withCString { body($0) } }
+        return body(nil)
+    }
+}
+
 /// Yank's one speech engine, transcribe.cpp pinned at the commit in `docs/transcribe-cpp/README.md`. Audio is
 /// 16 kHz mono float32 (`SpeechResampler` and `SpeechAudio` make it), and nothing here touches the network.
 /// One model of each kind stays loaded between runs. The models come from `store`.
@@ -45,15 +154,9 @@ actor SpeechEngine {
     static let sampleRate = 16_000
     private static let minimumSamples = sampleRate / 4
 
-    private struct Loaded {
-        let id: String
-        let model: Model
-        let session: Session?
-    }
-
     private let store: SpeechModelStore
-    private var speech: Loaded?
-    private var speakers: Loaded?
+    private var speech: (id: String, recogniser: SpeechRecogniser)?
+    private var speakers: (id: String, model: Model)?
     private var meetingStream: DiarizeStream?
     private var meetingTurns: [SpeakerSegment] = []
 
@@ -67,20 +170,12 @@ actor SpeechEngine {
     func transcribe(_ pcm: [Float], model id: String, language: String?, vocabulary: [SpeechVocabularyEntry])
         throws(SpeechError) -> SpokenText {
         guard pcm.count >= Self.minimumSamples else { throw .tooShort }
-        let loaded = try load(id, role: .asr)
-        guard let session = loaded.session else { throw .modelFailed }
-        do {
-            let transcript = try session.run(pcm, options: Self.runOptions(for: loaded.model, language: language,
-                                                                          vocabulary: vocabulary))
-            let segments = transcript.segments.map {
-                SpokenSegment(speaker: $0.speakerId > 0 ? Int($0.speakerId) : nil, startMs: $0.t0Ms,
-                              endMs: $0.t1Ms, text: $0.text.trimmingCharacters(in: .whitespacesAndNewlines))
-            }
-            return SpokenText(text: transcript.text.trimmingCharacters(in: .whitespacesAndNewlines),
-                              segments: segments)
+        let recogniser = try loadRecogniser(id)
+        do throws(SpeechError) {
+            return try recogniser.run(pcm, language: language, vocabulary: vocabulary)
         } catch {
             speechLog.error("The speech engine could not write a recording down.")
-            throw .failed
+            throw error
         }
     }
 
@@ -96,31 +191,12 @@ actor SpeechEngine {
         return try transcribe(pcm, model: id, language: language, vocabulary: vocabulary)
     }
 
-    /// The terms, and the "sounds like" spellings for models that take them, as run options.
-    private static func runOptions(for model: Model, language: String?, vocabulary: [SpeechVocabularyEntry])
-        -> RunOptions {
-        var options = RunOptions(timestamps: .segment, language: language)
-        guard model.supports(.vocabulary), !vocabulary.isEmpty else { return options }
-        options.vocabulary = vocabulary.map(\.term)
-        var spellings: [String] = []
-        var owners: [Int32] = []
-        for (index, entry) in vocabulary.enumerated() {
-            for spelling in entry.soundsLike ?? [] {
-                spellings.append(spelling)
-                owners.append(Int32(index))
-            }
-        }
-        let extra = RunExtension.parakeetVocabulary(ParakeetVocabularyOptions(soundsLike: spellings, soundsLikeTerm: owners))
-        if !spellings.isEmpty, model.accepts(extra) { options.family = extra }
-        return options
-    }
-
     /// Who spoke when, from a speaker model.
     func separateSpeakers(_ pcm: [Float], model id: String) throws(SpeechError) -> [SpokenSegment] {
         guard pcm.count >= Self.minimumSamples else { throw .tooShort }
-        let loaded = try load(id, role: .diarize)
+        let model = try loadSpeakerModel(id)
         do {
-            let turns = try loaded.model.diarizeSession().run(pcm)
+            let turns = try model.diarizeSession().run(pcm)
             return turns.map { SpokenSegment(speaker: $0.speakerId > 0 ? Int($0.speakerId) : nil, startMs: $0.t0Ms, endMs: $0.t1Ms, text: "") }
         } catch {
             speechLog.error("The speech engine could not tell speakers apart.")
@@ -135,10 +211,10 @@ actor SpeechEngine {
         meetingStream = nil
         meetingTurns = []
         guard let id else { return }
-        let loaded = try load(id, role: .diarize)
-        guard loaded.model.diarizeInfo.supportsStreaming else { return }
+        let model = try loadSpeakerModel(id)
+        guard model.diarizeInfo.supportsStreaming else { return }
         do {
-            meetingStream = try loaded.model.diarizeSession().stream()
+            meetingStream = try model.diarizeSession().stream()
         } catch {
             speechLog.error("The speech engine could not start telling speakers apart.")
             throw .failed
@@ -209,16 +285,27 @@ actor SpeechEngine {
         meetingTurns = []
     }
 
-    private func load(_ id: String, role: Roles) throws(SpeechError) -> Loaded {
-        let cached = role == .asr ? speech : speakers
-        if let cached, cached.id == id { return cached }
+    private func loadRecogniser(_ id: String) throws(SpeechError) -> SpeechRecogniser {
+        if let speech, speech.id == id { return speech.recogniser }
+        guard let url = store.url(for: id) else { throw .noModel }
+        do throws(SpeechError) {
+            let recogniser = try SpeechRecogniser(path: url.path)
+            speech = (id, recogniser)
+            return recogniser
+        } catch {
+            speechLog.error("The speech engine could not load a model.")
+            throw error
+        }
+    }
+
+    private func loadSpeakerModel(_ id: String) throws(SpeechError) -> Model {
+        if let speakers, speakers.id == id { return speakers.model }
         guard let url = store.url(for: id) else { throw .noModel }
         do {
             let model = try Model(path: url.path)
-            guard model.roles.contains(role) else { throw SpeechError.modelFailed }
-            let loaded = Loaded(id: id, model: model, session: role == .asr ? try model.session() : nil)
-            if role == .asr { speech = loaded } else { speakers = loaded }
-            return loaded
+            guard model.roles.contains(.diarize) else { throw SpeechError.modelFailed }
+            speakers = (id, model)
+            return model
         } catch {
             speechLog.error("The speech engine could not load a model.")
             throw .modelFailed
