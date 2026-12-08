@@ -18,7 +18,7 @@ enum IOSSpeechSettings {
 /// to the other devices; the model files stay on this phone.
 struct IOSSpeechSettingsPage: View {
     @Bindable var settings: IOSSettings
-    @State private var models: [IOSSpeechModel] = []
+    @State private var models: [SpeechModel] = []
     @State private var importing = false
     @State private var problem: String?
 
@@ -27,7 +27,7 @@ struct IOSSpeechSettingsPage: View {
         ("es", "Spanish"), ("it", "Italian"), ("nl", "Dutch"), ("pt", "Portuguese")
     ]
 
-    private var transcribers: [IOSSpeechModel] { models.filter(\.transcribes) }
+    private var transcribers: [SpeechModel] { models.filter(\.transcribes) }
 
     private var chosenModel: String {
         let saved = settings.syncedFields.speechModel
@@ -72,7 +72,7 @@ struct IOSSpeechSettingsPage: View {
         }
         .navigationTitle("Speech")
         .navigationBarTitleDisplayMode(.inline)
-        .task { models = IOSSpeechModels.installed() }
+        .task { models = IOSSpeechModels.store.installed() }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.data]) { result in
             switch result {
             case .success(let url): add(url)
@@ -83,9 +83,9 @@ struct IOSSpeechSettingsPage: View {
 
     private func add(_ url: URL) {
         problem = nil
-        do throws(IOSSpeechModelError) {
-            let added = try IOSSpeechModels.add(from: url)
-            models = IOSSpeechModels.installed()
+        do throws(SpeechModelError) {
+            let added = try IOSSpeechModels.store.add(from: url)
+            models = IOSSpeechModels.store.installed()
             if added.transcribes, settings.syncedFields.speechModel == nil { chooseModel(added.id) }
         } catch {
             problem = error.message
@@ -93,8 +93,8 @@ struct IOSSpeechSettingsPage: View {
     }
 
     private func remove(at offsets: IndexSet) {
-        for index in offsets { IOSSpeechModels.remove(models[index]) }
-        models = IOSSpeechModels.installed()
+        for index in offsets { IOSSpeechModels.store.remove(models[index]) }
+        models = IOSSpeechModels.store.installed()
     }
 
     private func chooseModel(_ id: String) {
