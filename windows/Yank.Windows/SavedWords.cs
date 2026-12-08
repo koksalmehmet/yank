@@ -75,13 +75,14 @@ internal static class SavedWords
             return "meeting";
         }
 
-        if (record.EndedAt is not long ended)
-        {
-            return "meeting" + Separator + Day(started);
-        }
-
-        return "meeting" + Separator + Math.Max(1, (int)((ended - started) / MillisecondsPerMinute)).ToString(CultureInfo.InvariantCulture) + " min";
+        return MeetingMinutes(record) is int minutes
+            ? "meeting" + Separator + minutes.ToString(CultureInfo.InvariantCulture) + " min"
+            : "meeting" + Separator + Day(started);
     }
+
+    /// <summary>How long a meeting ran, in whole minutes and at least one, or null while it has no start or end.</summary>
+    public static int? MeetingMinutes(SavedRecord record) =>
+        record.StartedAt is long started && record.EndedAt is long ended ? Math.Max(1, (int)((ended - started) / MillisecondsPerMinute)) : null;
 
     private static string Day(long milliseconds) =>
         DateTimeOffset.FromUnixTimeMilliseconds(milliseconds).LocalDateTime.ToString(DayFormat, CultureInfo.CurrentCulture);

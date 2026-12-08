@@ -7,8 +7,20 @@ using Yank.Core;
 
 namespace Yank.Windows;
 
-/// <summary>What the panel's reader shows: a saved page, or the notes of a meeting.</summary>
-internal sealed record ReaderContent(string Id, string Title, string Meta, IReadOnlyList<string> Paragraphs, int StartIndex, string? Address, bool CanSummarise, bool CanReadAloud);
+/// <summary>One to-do of a meeting: its words, whether it is done, and who it is for and the day it is due, such as "You · Fri".</summary>
+internal sealed record ReaderTodo(string Text, bool Done, string Detail);
+
+/// <summary>A meeting as the reader shows it: its notes in sections, the same notes as text to copy, and its transcript as lines.</summary>
+internal sealed record MeetingNotes(string Summary, IReadOnlyList<string> Decisions, IReadOnlyList<ReaderTodo> Todos, string NotesText, IReadOnlyList<string> Transcript)
+{
+    public bool IsEmpty => Summary.Length == 0 && Decisions.Count == 0 && Todos.Count == 0;
+}
+
+/// <summary>
+/// What the panel's reader shows: a saved page, or the notes of a meeting. <paramref name="Meta"/> goes under a page's title and after a
+/// meeting's name; <paramref name="Trailing"/> is the group and length at the right of the title row.
+/// </summary>
+internal sealed record ReaderContent(string Id, string Title, string Meta, IReadOnlyList<string> Paragraphs, int StartIndex, string? Address, bool CanSummarise, bool CanReadAloud, string Trailing = "", MeetingNotes? Notes = null);
 
 /// <summary>The saved library as the panel uses it: notes, pages, meetings and files.</summary>
 internal sealed partial class Host
@@ -137,14 +149,20 @@ internal sealed partial class Host
                         paragraphs = [record.Address ?? record.DisplayName];
                     }
 
-                    return new ReaderContent(record.Id, record.DisplayName, PageMeta(record, text), paragraphs, record.ReadIndex, record.Address, CanAskAgent, CanReadAloud: true);
+                    return new ReaderContent(record.Id, record.DisplayName, PageMeta(record, text), paragraphs, record.ReadIndex, record.Address, CanAskAgent, CanReadAloud: true, Trailing: record.Group ?? "");
                 }
 
                 case SavedRecord.KindMeeting:
                 {
                     Database.NoteUse(entry.Id, NowSeconds());
-                    var notes = MeetingParagraphs(record).Concat(await TranscriptLinesAsync(record).ConfigureAwait(true)).ToArray();
-                    return new ReaderContent(record.Id, record.DisplayName, MeetingMeta(record), notes, 0, null, CanAskAgent, CanReadAloud: false);
+                    var notes = new MeetingNotes(
+                        record.Summary,
+                        record.Decisions,
+                        record.Todos.Select(static todo => new ReaderTodo(todo.Text, todo.Done, SavedWords.Detail(todo))).ToArray(),
+                        SavedWords.NotesText(record),
+                        await TranscriptLinesAsync(record).ConfigureAwait(true));
+                    var trailing = string.Join(" · ", new[] { record.Group, SavedWords.MeetingMinutes(record) is int minutes ? minutes.ToString(CultureInfo.InvariantCulture) + " min" : null }.OfType<string>());
+                    return new ReaderContent(record.Id, record.DisplayName, MeetingMeta(record), [], 0, null, CanAskAgent, CanReadAloud: false, trailing, notes);
                 }
                 default:
                     return null;
