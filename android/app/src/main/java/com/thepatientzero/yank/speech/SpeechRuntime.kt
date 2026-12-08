@@ -76,7 +76,9 @@ class SpeechRuntime(
                 is Outcome.Failed -> SpeechResult.Failed(heard.reason)
                 is Outcome.Done -> {
                     val style = settings.ownAppStyles.firstOrNull { it.app == packageName }?.style
-                    val english = settings.speechLanguage.let { it == YankSettings.SPEECH_LANGUAGE_AUTO || it.startsWith("en") }
+                    val language = settings.speechLanguage
+                    // "Detect it" is English only for a model that hears nothing else; a multilingual one may have heard German.
+                    val english = language.startsWith("en") || (language == YankSettings.SPEECH_LANGUAGE_AUTO && model.languages.isEmpty())
                     val text = SpokenCleanup.clean(heard.heard.text, settings.replacements, style ?: WritingStyle.FORMAL, english)
                     if (text.isEmpty()) SpeechResult.Failed(SpeechFailure.NothingHeard) else SpeechResult.Text(text, heard.heard)
                 }

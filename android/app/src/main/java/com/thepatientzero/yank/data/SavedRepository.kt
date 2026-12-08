@@ -96,15 +96,17 @@ class SavedRepository(
     suspend fun setKeyword(id: String, keyword: String?): SavedItemEntity? =
         change(id) { record, now -> record.withKeyword(keyword, now) }
 
-    /** Removes an item. The record stays as a deletion until it has synced. Returns what it was, for Undo. */
+    /** Removes an item and its files. The record stays as a deletion until it has synced. Returns what it was. */
     suspend fun delete(id: String): SavedRecord? = withContext(Dispatchers.IO) {
-        database.withTransaction {
+        val was = database.withTransaction {
             val current = dao.getById(id)?.takeIf { !it.deleted } ?: return@withTransaction null
             val record = current.record() ?: return@withTransaction null
             val removed = record.deleted(System.currentTimeMillis())
             dao.upsert(SavedItemEntity.of(removed, current.syncAccountId, current.filesJson, current.syncPosition, dirty = true))
             record
         }
+        if (was != null) files.deleteAll(id)
+        was
     }
 
     /** Puts a removed item back, as a new generation of the record. */
@@ -158,15 +160,26 @@ class SavedRepository(
                     )
                     insert(record)
                 } else {
-                    changeInTransaction(existing.id) { record, now ->
+                    val textChanged = textBytes != null && !files.fileFor(existing.id, SavedRecord.FILE_TEXT).hasBytes(textBytes)
+                    val changed = changeInTransaction(existing.id) { record, now ->
                         val titled = if (title.isBlank()) record else record.with(SavedRecord.TITLE, JsonPrimitive(title.take(SavedRecord.MAX_TITLE_CHARACTERS)), now)
-                        if (textBytes == null) titled else titled.with(SavedRecord.HAS_TEXT, JsonPrimitive(true), now)
+                        if (textBytes == null) {
+                            titled
+                        } else {
+                            val withText = titled.with(SavedRecord.HAS_TEXT, JsonPrimitive(true), now)
+                            // The sentence where read aloud stopped points into the old text.
+                            if (textChanged) withText.withReadIndex(0, now) else withText
+                        }
                     } ?: return@withTransaction null
+                    // The record itself may read the same; the new text file still has to go out, so the record is marked for upload.
+                    if (textChanged) changed.copy(dirty = true).also { dao.upsert(it) } else changed
                 }
                 if (textBytes != null) files.write(saved.id, SavedRecord.FILE_TEXT, textBytes)
                 saved
             }
         }
+
+    private fun File.hasBytes(bytes: ByteArray): Boolean = isFile && length() == bytes.size.toLong() && readBytes().contentEquals(bytes)
 
     /** The readable text of a page, or null when this phone does not hold it. */
     suspend fun pageText(id: String): String? = withContext(Dispatchers.IO) {
@@ -200,7 +213,7 @@ class SavedRepository(
                 .with(SavedRecord.ENDED_AT, JsonPrimitive(endedAtMs), now)
                 .with(SavedRecord.SPEAKERS, SavedRecord.speakersJson(speakers), now)
                 .with(SavedRecord.HAS_TRANSCRIPT, JsonPrimitive(true), now)
-                .with(SavedRecord.SUMMARY, JsonPrimitive(summary), now)
+                .with(SavedRecord.SUMMARY, JsonPrimitive(SavedRecord.cutToBytes(summary, SavedRecord.MAX_SUMMARY_BYTES)), now)
                 .with(SavedRecord.DECISIONS, SavedRecord.decisionsJson(decisions), now)
                 .with(SavedRecord.TODOS, SavedRecord.todosJson(todos), now)
             val saved = insert(record)
@@ -228,9 +241,9 @@ class SavedRepository(
         withContext(Dispatchers.IO) {
             val resolver = context.contentResolver
             val name = displayNameOf(source) ?: DEFAULT_FILE_NAME
-            val mime = resolver.getType(source).orEmpty()
             val staged = File(stagingDirectory(), "saved_${newId()}.tmp")
             try {
+                val mime = resolver.getType(source).orEmpty()
                 val digest = MessageDigest.getInstance("SHA-256")
                 var size = 0L
                 val input = resolver.openInputStream(source) ?: return@withContext SaveFileResult.Failed("Could not read the file.")
@@ -267,6 +280,9 @@ class SavedRepository(
                     SaveFileResult.Saved(saved)
                 }
             } catch (error: IOException) {
+                SaveFileResult.Failed("Could not read the file.")
+            } catch (error: SecurityException) {
+                // The app no longer holds the grant for this file.
                 SaveFileResult.Failed("Could not read the file.")
             } finally {
                 staged.delete()

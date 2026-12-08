@@ -1154,6 +1154,7 @@ class SyncEngine(
             errorMessage = null,
         )
         try {
+            withContext(Dispatchers.IO) { removeStalePartialDownloads() }
             val info = http.getInfo(config.serverAddress)
             if (1 !in info.versions) {
                 throw IllegalStateException("This version of Yank cannot sync with your server.")
@@ -3610,10 +3611,8 @@ class SyncEngine(
         }
         val fileIdHex = SyncCrypto.hexEncode(SyncCrypto.base64UrlDecode(descriptor.id))
         // The sealed part keeps a fixed name so a download that broke off carries on where it stopped.
-        val sealedTemp = File(repository.stagingDirectory(), "dl_sealed_$fileIdHex.part")
-        if (sealedTemp.isFile && System.currentTimeMillis() - sealedTemp.lastModified() > PARTIAL_DOWNLOAD_MAX_AGE_MS) {
-            sealedTemp.delete()
-        }
+        val sealedTemp = File(repository.stagingDirectory(), "$PARTIAL_DOWNLOAD_PREFIX$fileIdHex$PARTIAL_DOWNLOAD_SUFFIX")
+        if (sealedTemp.isFile && isStalePartialDownload(sealedTemp)) sealedTemp.delete()
         val plainTemp = File(repository.stagingDirectory(), "dl_plain_${UUID.randomUUID()}.tmp")
         var opened = false
         try {
@@ -3649,6 +3648,16 @@ class SyncEngine(
             tempFile.copyTo(destFile, overwrite = true)
             tempFile.delete()
         }
+    }
+
+    private fun isStalePartialDownload(part: File): Boolean =
+        System.currentTimeMillis() - part.lastModified() > PARTIAL_DOWNLOAD_MAX_AGE_MS
+
+    /** Removes half-downloaded files nobody came back for, such as those of a file the server no longer has. */
+    private fun removeStalePartialDownloads() {
+        repository.stagingDirectory().listFiles { file ->
+            file.name.startsWith(PARTIAL_DOWNLOAD_PREFIX) && file.name.endsWith(PARTIAL_DOWNLOAD_SUFFIX) && isStalePartialDownload(file)
+        }?.forEach { it.delete() }
     }
 
     internal fun stagedSealedFile(fileIdHex: String): File =
@@ -4083,6 +4092,8 @@ class SyncEngine(
         private const val PUBLISHED_HISTORY_LIMIT = 1000
         private const val COLLECTION_DEVICES = "devices"
         private const val PARTIAL_DOWNLOAD_MAX_AGE_MS = 24L * 60L * 60L * 1000L
+        private const val PARTIAL_DOWNLOAD_PREFIX = "dl_sealed_"
+        private const val PARTIAL_DOWNLOAD_SUFFIX = ".part"
         private const val COLLECTION_SAVED = SavedCollectionSync.COLLECTION
         private const val COLLECTION_NOTICES = NoticesCollectionSync.COLLECTION
         private val SYNCED_COLLECTIONS = setOf(

@@ -46,7 +46,11 @@ object SpokenCleanup {
             text = LONE_I.replace(text, "I")
         }
         text = SPACE_BEFORE_MARK.replace(text, "$1")
-        text = MARK_WITHOUT_SPACE.replace(text, "$1 ")
+        val spaced = text
+        text = MARK_WITHOUT_SPACE.replace(spaced) { match ->
+            val inNumber = match.range.first > 0 && spaced[match.range.first - 1].isDigit() && spaced[match.range.last + 1].isDigit()
+            if (inNumber) match.value else match.value + " "
+        }
         text = SPACES.replace(text, " ").replace(" \n", "\n").replace("\n ", "\n").trim()
         text = SENTENCE_START.replace(text) { match -> match.groupValues[1] + match.groupValues[2].uppercase(Locale.ROOT) }
         text = applyReplacements(text, replacements)

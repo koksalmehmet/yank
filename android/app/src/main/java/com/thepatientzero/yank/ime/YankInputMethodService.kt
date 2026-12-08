@@ -104,7 +104,6 @@ import com.thepatientzero.yank.data.SnippetEntity
 import com.thepatientzero.yank.data.SnippetExpansion
 import com.thepatientzero.yank.data.SnippetTemplate
 import com.thepatientzero.yank.data.snippetKeywordLabel
-import com.thepatientzero.yank.ime.typing.LearnedWords
 import com.thepatientzero.yank.ime.typing.TypingController
 import com.thepatientzero.yank.ime.typing.CLIP_TAB_LABELS
 import com.thepatientzero.yank.ime.typing.TypingKeyboardPanel
@@ -190,7 +189,7 @@ class YankInputMethodService :
             lexicon = { lexicon },
             languages = typingLanguages,
             onLanguageChanged = { language -> loadLexicon(language) },
-            learned = LearnedWords(this),
+            learned = app.learnedWords,
             connection = { currentInputConnection },
             editor = { currentInputEditorInfo },
             pressEnter = { pressEnter() },

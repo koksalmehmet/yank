@@ -49,6 +49,7 @@ class ClipRepository(
     private val clipDao = database.clipDao()
     private val snippetDao = database.snippetDao()
     private val quicklinkDao = database.quicklinkDao()
+    private val savedItemDao = database.savedItemDao()
     private val clipsDir: File = File(context.filesDir, CLIPS_DIR_NAME).apply { mkdirs() }
     private val stagingDir: File = File(context.filesDir, STAGING_DIR_NAME).apply { mkdirs() }
 
@@ -254,7 +255,8 @@ class ClipRepository(
             val keyword = SavedContent.keywordFrom(keywordInput)
             if (keyword.any { it.isWhitespace() }) return@withTransaction "A keyword has no spaces."
             if (keyword.isNotEmpty() &&
-                (snippetDao.countLiveWithKeyword(keyword) > 0 || quicklinkDao.countLiveWithKeyword(keyword) > 0)
+                (snippetDao.countLiveWithKeyword(keyword) > 0 || quicklinkDao.countLiveWithKeyword(keyword) > 0 ||
+                    savedItemDao.countLiveWithKeyword(keyword) > 0)
             ) {
                 return@withTransaction "Another Saved item already uses ;$keyword."
             }

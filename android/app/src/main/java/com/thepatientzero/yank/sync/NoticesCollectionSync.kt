@@ -15,6 +15,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.longOrNull
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Syncs the `notices` collection: short messages between a person's own devices, as `docs/SYNC-ITEMS.md` "Notices" says.
@@ -27,7 +28,14 @@ internal class NoticesCollectionSync(
 ) {
     private val dao = database.noticeDao()
 
+    /** The server position of each record this build could not read, so it is fetched once and not again until the server changes it. */
+    private val unreadable = ConcurrentHashMap<String, Long>()
+
+    private fun unreadableKey(accountId: String, idHex: String) = "$accountId/$idHex"
+
     suspend fun needsFetch(config: StoredSyncConfig, entry: RecordInventoryEntry): Boolean {
+        val skipped = unreadable[unreadableKey(config.accountIdHex, entry.id)]
+        if (skipped != null && skipped >= entry.position) return false
         val local = dao.getById(entry.id) ?: return true
         return local.syncAccountId != config.accountIdHex || local.syncPosition < entry.position
     }
@@ -39,6 +47,7 @@ internal class NoticesCollectionSync(
         val notice = item[NOTICE] as? JsonObject
         if (deletedAt == null && notice == null) {
             Log.w(TAG, "Ignoring a malformed notice $idHex")
+            unreadable[unreadableKey(accountId, idHex)] = position
             return
         }
         withContext(Dispatchers.IO) {
@@ -55,8 +64,10 @@ internal class NoticesCollectionSync(
                         ),
                     )
                     existing != null -> dao.upsert(existing.copy(syncAccountId = accountId, syncPosition = syncPosition))
-                    else -> parse(idHex, accountId, notice!!, syncPosition)?.let { dao.upsert(it) }
-                        ?: Log.w(TAG, "Ignoring a notice $idHex this build cannot read")
+                    else -> parse(idHex, accountId, notice!!, syncPosition)?.let { dao.upsert(it) } ?: run {
+                        Log.w(TAG, "Ignoring a notice $idHex this build cannot read")
+                        unreadable[unreadableKey(accountId, idHex)] = position
+                    }
                 }
             }
         }

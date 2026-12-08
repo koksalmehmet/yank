@@ -14,6 +14,7 @@ import com.thepatientzero.yank.data.YankDatabase
 import com.thepatientzero.yank.digest.DigestBuilder
 import com.thepatientzero.yank.digest.DigestDismissal
 import com.thepatientzero.yank.digest.DigestScheduler
+import com.thepatientzero.yank.ime.typing.LearnedWords
 import com.thepatientzero.yank.meeting.MeetingRecorder
 import com.thepatientzero.yank.security.AppLockManager
 import com.thepatientzero.yank.speech.SpeechModelStore
@@ -54,6 +55,10 @@ class YankApplication : Application() {
     lateinit var digestDismissal: DigestDismissal
         private set
 
+    /** The one list of learned keyboard words, shared by the keyboard and the settings screen so clearing it clears both. */
+    lateinit var learnedWords: LearnedWords
+        private set
+
     override fun onCreate() {
         super.onCreate()
         settingsStore = SettingsStore(this)
@@ -68,6 +73,7 @@ class YankApplication : Application() {
         meetings = MeetingRecorder(this, speech, clipRepository.saved, LibraryAi(aiProvider), applicationScope)
         digest = DigestBuilder(database, syncVault)
         digestDismissal = DigestDismissal(this)
+        learnedWords = LearnedWords(this)
         applicationScope.launch {
             settingsStore.settings.map { it.digest }.distinctUntilChanged().collect { DigestScheduler.schedule(this@YankApplication, it) }
         }

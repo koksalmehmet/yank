@@ -482,7 +482,7 @@ fun ClipsScreen(
         val fromSnippets: List<SavedRow> = snippets.map { SavedRow.Snippet(it) }
         val fromLinks: List<SavedRow> = quicklinks.map { SavedRow.Link(it) }
         val fromClips: List<SavedRow> = liveClips.filter { it.isPinned }.map { SavedRow.Pinned(it) }
-        val fromLibrary: List<SavedRow> = savedItems.filter { it.kind in SavedRecord.KINDS }.map { SavedRow.Library(it) }
+        val fromLibrary: List<SavedRow> = savedItems.filter { it.kind in SavedRecord.KINDS && (it.kind != SavedRecord.KIND_FILE || it.kept) }.map { SavedRow.Library(it) }
         (fromSnippets + fromLinks + fromClips + fromLibrary)
             .filter { row ->
                 needle.isEmpty() || when (row) {
