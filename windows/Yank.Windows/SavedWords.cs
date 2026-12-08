@@ -48,7 +48,25 @@ internal static class SavedWords
         var due = DateTimeOffset.FromUnixTimeMilliseconds(dueMilliseconds).LocalDateTime;
         var meeting = DateTimeOffset.FromUnixTimeMilliseconds(meetingMilliseconds).LocalDateTime;
         var daysAfter = (due.Date - meeting.Date).Days;
-        return due.ToString(daysAfter is >= 0 and <= WeekdayWindowDays ? WeekdayFormat : DayFormat, CultureInfo.CurrentCulture);
+        return due.ToString(daysAfter is >= 0 and <= WeekdayWindowDays ? WeekdayFormat : DayFormat, GregorianCulture());
+    }
+
+    /// <summary>The person's language with the Gregorian calendar, so a due day reads as the date it was written in whatever calendar the computer shows.</summary>
+    private static CultureInfo GregorianCulture()
+    {
+        var culture = (CultureInfo)CultureInfo.CurrentCulture.Clone();
+        if (culture.DateTimeFormat.Calendar is GregorianCalendar)
+        {
+            return culture;
+        }
+
+        if (culture.OptionalCalendars.OfType<GregorianCalendar>().FirstOrDefault() is not { } gregorian)
+        {
+            return CultureInfo.InvariantCulture;
+        }
+
+        culture.DateTimeFormat.Calendar = gregorian;
+        return culture;
     }
 
     /// <summary>A meeting's notes as plain text, for copying.</summary>
