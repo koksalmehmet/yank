@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! The rule-based clean-up of dictated text: filler words, punctuation spoken as words, spacing, capitals, and the
-//! person's own word replacements.
+//! person's own word replacements. The rules are English; text in any other language keeps its words as heard.
 
 use crate::sync::fields::{WordReplacement, WritingStyle};
 
@@ -25,9 +25,9 @@ const SPOKEN_MARKS: [(&[&str], &str); 10] = [
     (&["colon"], ":"),
 ];
 
-/// Cleans a dictation for the writing style of the app it goes into.
-pub fn clean(text: &str, style: WritingStyle) -> String {
-    if style == WritingStyle::Verbatim {
+/// Cleans a dictation for the writing style of the app it goes into. `english` says whether the speech is English.
+pub fn clean(text: &str, style: WritingStyle, english: bool) -> String {
+    if style == WritingStyle::Verbatim || !english {
         return text.split_whitespace().collect::<Vec<_>>().join(" ");
     }
     let words: Vec<&str> = text.split_whitespace().collect();

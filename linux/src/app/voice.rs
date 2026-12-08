@@ -5,6 +5,7 @@
 //! here too, when this computer allows it.
 
 use super::*;
+use crate::atspi;
 use crate::audio::{self, Recording, Source};
 use crate::source_watch::ResolvedFocus;
 use crate::speech::{self, ModelFile};
@@ -22,7 +23,6 @@ const MAX_DICTATION_SECONDS: u64 = 120;
 /// Shorter than this is a slip of the key, not speech.
 const MIN_DICTATION_SAMPLES: usize = audio::SAMPLE_RATE as usize / 2;
 const DICTATION_SOURCE: &str = "Dictation";
-const PHONE_SOURCE: &str = "Phone";
 const LINUX_PLATFORM: &str = "linux";
 const DEFAULT_STYLE: WritingStyle = WritingStyle::Formal;
 const LISTENING: &str = "Listening";
@@ -32,6 +32,7 @@ const NOTHING_HEARD: &str = "Nothing was heard";
 const TOO_SHORT: &str = "Hold the key while you talk";
 const NO_DICTATION_MODEL: &str = "Download a speech model in Settings first";
 const NO_DICTATION_YET: &str = "There is no dictation to paste yet";
+const PASSWORD_FIELD: &str = "Text from your phone was not typed, because the cursor is in a password field";
 
 struct ActiveDictation {
     recording: Recording,
@@ -197,6 +198,7 @@ impl AppContext {
         let fields = self.storage.borrow().synced_fields();
         let model = speech::model_by_id(fields.speech_model().as_deref());
         let language = fields.speech_language();
+        let english = model.writes_english(language.as_deref());
         let vocabulary = fields.vocabulary();
         let replacements = fields.replacements();
         let style = style_for(&fields.app_styles(), &focus);
@@ -210,7 +212,7 @@ impl AppContext {
                         vocabulary: &vocabulary,
                     };
                     let heard = speech::transcribe(&request, &pcm)?;
-                    Ok::<String, String>(speech_text::replace(&speech_text::clean(&heard, style), &replacements))
+                    Ok::<String, String>(speech_text::replace(&speech_text::clean(&heard, style, english), &replacements))
                 })
                 .await
                 .unwrap_or_else(|err| {
@@ -220,16 +222,16 @@ impl AppContext {
             },
             move |outcome| match outcome {
                 Ok(text) if text.is_empty() => ctx.tell(NOTHING_HEARD),
-                Ok(text) => ctx.keep_and_type(text, DICTATION_SOURCE),
+                Ok(text) => ctx.keep_and_type(text),
                 Err(message) => ctx.tell(&message),
             },
         );
     }
 
     /// Keeps a dictation as a clip, remembers it for "paste last", and types it.
-    fn keep_and_type(&self, text: String, source: &str) {
+    fn keep_and_type(&self, text: String) {
         let device_name = self.settings.borrow().device_name.clone();
-        let clip = ClipItem::new_text(text.clone(), Some(source.to_string()), device_name);
+        let clip = ClipItem::new_text(text.clone(), Some(DICTATION_SOURCE.to_string()), device_name);
         if let Err(err) = self.storage.borrow().upsert_clip(&clip) {
             eprintln!("yank: could not keep a dictation: {err}");
         } else {
@@ -274,34 +276,33 @@ impl AppContext {
         });
     }
 
-    /// Types what paired phones sent here, when this computer lets them. Run after each sync.
+    /// Types what paired phones sent here, when this computer lets them. Run after each sync. When it does not,
+    /// the text is deleted as it arrives, so nothing of it stays on this computer.
     pub fn deliver_typed_text(&self) {
         let (allowed, device) = {
             let settings = self.settings.borrow();
             (settings.phones_may_type, settings.device_id_hex.clone())
         };
-        if !allowed {
-            return;
-        }
         let now = now_millis();
-        let mut waiting: Vec<_> = match self.storage.borrow().live_notices() {
+        let mut mine: Vec<_> = match self.storage.borrow().live_notices() {
             Ok(notices) => notices
                 .into_iter()
-                .filter(|notice| {
-                    notice.type_name == TYPE_TYPED_TEXT && notice.is_fresh_typed_text(now) && notice.is_addressed_to(&device)
-                })
+                .filter(|notice| notice.type_name == TYPE_TYPED_TEXT && notice.is_addressed_to(&device))
                 .collect(),
             Err(err) => {
                 eprintln!("yank: could not read the notices: {err}");
                 return;
             }
         };
-        if waiting.is_empty() {
+        if allowed {
+            mine.retain(|notice| notice.is_fresh_typed_text(now));
+        }
+        if mine.is_empty() {
             return;
         }
-        waiting.sort_by_key(|notice| notice.created_at_ms);
+        mine.sort_by_key(|notice| notice.created_at_ms);
         let mut texts = Vec::new();
-        for notice in &waiting {
+        for notice in &mine {
             if let Err(err) = self.storage.borrow().delete_notice(&notice.id, now) {
                 eprintln!("yank: could not delete a notice: {err}");
                 continue;
@@ -310,9 +311,17 @@ impl AppContext {
         }
         self.wake_sync();
         let text = texts.join(" ");
-        if !text.trim().is_empty() {
-            self.keep_and_type(text, PHONE_SOURCE);
+        if !allowed || text.trim().is_empty() {
+            return;
         }
+        let ctx = self.clone();
+        self.run_background(atspi::focus_is_password(), move |in_password_field| {
+            if in_password_field {
+                ctx.tell(PASSWORD_FIELD);
+            } else {
+                ctx.type_text(text);
+            }
+        });
     }
 
     /// Fetches a speech model, or the one that tells speakers apart. `progress` counts the bytes so far.

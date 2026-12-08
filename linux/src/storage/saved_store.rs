@@ -170,12 +170,13 @@ impl Storage {
         Ok(true)
     }
 
-    /// Deletes the file clips made before `cutoff_ms`. A file the person saved is not a file clip and stays.
+    /// Deletes the file clips made before `cutoff_ms`. A file the person saved is not a file clip and stays, and so
+    /// does a file dropped on the shelf.
     pub fn delete_expired_file_clips(&self, cutoff_ms: i64, now_ms: i64) -> Result<usize, rusqlite::Error> {
         let expired: Vec<String> = self
             .live_saved()?
             .into_iter()
-            .filter(|record| record.is_file_clip() && record.created_at_ms < cutoff_ms)
+            .filter(|record| record.expires_with_clips() && record.created_at_ms < cutoff_ms)
             .map(|record| record.id)
             .collect();
         for id in &expired {
@@ -189,7 +190,7 @@ impl Storage {
         Ok(self
             .live_saved()?
             .iter()
-            .filter(|record| record.is_file_clip())
+            .filter(|record| record.expires_with_clips())
             .map(|record| record.created_at_ms)
             .min())
     }

@@ -169,6 +169,8 @@ pub struct Session {
     recordings: Vec<Recording>,
     channels: Vec<Arc<Mutex<Channel>>>,
     stopping: Arc<AtomicBool>,
+    /// Set when the app quits: the worker stops at once and does not write down what is left.
+    abandoned: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
     /// What has been said so far. The worker adds to it while the meeting runs.
     pub live: Arc<Mutex<Vec<Line>>>,
@@ -224,14 +226,16 @@ impl Session {
             channels.push(channel);
         }
         let stopping = Arc::new(AtomicBool::new(false));
+        let abandoned = Arc::new(AtomicBool::new(false));
         let live = Arc::new(Mutex::new(Vec::new()));
         let worker = {
             let channels = channels.clone();
             let stopping = stopping.clone();
+            let abandoned = abandoned.clone();
             let live = live.clone();
             std::thread::Builder::new()
                 .name("yank-meeting".to_string())
-                .spawn(move || transcribe_while_recording(&channels, &stopping, &live, &transcribing))
+                .spawn(move || transcribe_while_recording(&channels, &stopping, &abandoned, &live, &transcribing))
                 .map_err(|err| {
                     eprintln!("yank: could not start the meeting worker: {err}");
                     "Could not start the recording".to_string()
@@ -241,6 +245,7 @@ impl Session {
             recordings,
             channels,
             stopping,
+            abandoned,
             worker: Some(worker),
             live,
             dir,
@@ -258,6 +263,22 @@ impl Session {
         {
             eprintln!("yank: the meeting worker failed");
         }
+        self.finish_files();
+        self.finished()
+    }
+
+    /// Ends the meeting because the app is quitting: the audio files are finished at once, and only what was
+    /// written down so far is returned. The stretch being transcribed is not waited for.
+    pub fn stop_for_quit(mut self) -> Finished {
+        self.abandoned.store(true, Ordering::SeqCst);
+        for recording in self.recordings.drain(..) {
+            recording.stop();
+        }
+        self.finish_files();
+        self.finished()
+    }
+
+    fn finish_files(&self) {
         for channel in &self.channels {
             if let Some(wav) = lock(channel).wav.take()
                 && let Err(err) = wav.finish()
@@ -265,6 +286,9 @@ impl Session {
                 eprintln!("yank: could not finish a recording file: {err}");
             }
         }
+    }
+
+    fn finished(&self) -> Finished {
         let mut lines = lock(&self.live).clone();
         lines.sort_by_key(|line| line.start);
         Finished { lines, dir: self.dir.clone() }
@@ -274,11 +298,15 @@ impl Session {
 fn transcribe_while_recording(
     channels: &[Arc<Mutex<Channel>>],
     stopping: &AtomicBool,
+    abandoned: &AtomicBool,
     live: &Mutex<Vec<Line>>,
     transcribing: &Transcribing,
 ) {
     loop {
         std::thread::sleep(WORKER_TICK);
+        if abandoned.load(Ordering::SeqCst) {
+            return;
+        }
         let last = stopping.load(Ordering::SeqCst);
         for channel in channels {
             loop {
@@ -289,6 +317,9 @@ fn transcribe_while_recording(
                 let Some((start, samples)) = chunk else {
                     break;
                 };
+                if abandoned.load(Ordering::SeqCst) {
+                    return;
+                }
                 if rms(&samples) < SILENCE_RMS {
                     continue;
                 }
