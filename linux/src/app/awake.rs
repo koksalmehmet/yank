@@ -1,13 +1,15 @@
 // SPDX-FileCopyrightText: 2026 koksalmehmet
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Keeping the computer awake until the person turns it off, or until a program they pick ends. Keeping it awake
-//! for agents is in `keep_awake.rs` and `toggle_keep_awake`.
+//! Keeping the computer awake for an hour, until the person turns it off, or until a program they pick ends.
+//! Keeping it awake for agents is in `keep_awake.rs` and `toggle_keep_awake`.
 
 use super::*;
 use crate::ui::program_picker::choose_program;
 
 const NO_PROGRAMS: &str = "No running programs found";
+const MINUTES_PER_HOUR: u64 = 60;
+const ONE_HOUR: Duration = Duration::from_secs(MINUTES_PER_HOUR * SECONDS_PER_MINUTE);
 
 /// A hold that is running: the computer is awake until `task` ends or is stopped.
 pub(super) struct AwakeHold {
@@ -17,13 +19,20 @@ pub(super) struct AwakeHold {
 }
 
 impl AppContext {
+    /// Keeps the computer awake for an hour.
+    pub(super) fn keep_awake_for_one_hour(&self) {
+        self.release_awake_hold();
+        self.start_awake_hold(keep_awake::Until::After(ONE_HOUR));
+        self.tell("Keeping this computer awake for 1 hour");
+    }
+
     /// Keeps the computer awake until the person runs the command again.
     pub(super) fn toggle_awake_indefinitely(&self) {
         if self.release_awake_hold() == Some(true) {
             self.tell("This computer can sleep again");
             return;
         }
-        self.start_awake_hold(None);
+        self.start_awake_hold(keep_awake::Until::TurnedOff);
         self.tell("Keeping this computer awake until you turn it off");
     }
 
@@ -44,7 +53,7 @@ impl AppContext {
                     if let Some(program) = picked {
                         let name = program.name.clone();
                         chooser.release_awake_hold();
-                        chooser.start_awake_hold(Some(program));
+                        chooser.start_awake_hold(keep_awake::Until::ProgramEnds(program));
                         chooser.tell(&format!("Keeping this computer awake until {name} ends"));
                     }
                     chooser.hide_panel();
@@ -61,8 +70,8 @@ impl AppContext {
         running.then_some(hold.indefinite)
     }
 
-    fn start_awake_hold(&self, until: Option<keep_awake::Program>) {
-        let indefinite = until.is_none();
+    fn start_awake_hold(&self, until: keep_awake::Until) {
+        let indefinite = matches!(until, keep_awake::Until::TurnedOff);
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let task = self.runtime.spawn(keep_awake::hold(until, tx));
         *self.awake_hold.borrow_mut() = Some(AwakeHold { indefinite, task });

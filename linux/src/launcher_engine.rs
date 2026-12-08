@@ -27,6 +27,7 @@ pub enum ResultGroup {
     Clips,
     Applications,
     Files,
+    KeepAwake,
     Commands,
     Calculator,
     WebSearch,
@@ -40,6 +41,7 @@ impl ResultGroup {
             Self::Clips => "Clips",
             Self::Applications => "Apps",
             Self::Files => "Files",
+            Self::KeepAwake => "Keep awake",
             Self::Commands => "Commands",
             Self::Calculator | Self::WebSearch => "",
         }
@@ -119,6 +121,18 @@ pub fn load_desktop_apps() -> Vec<DesktopAppEntry> {
     apps
 }
 
+/// What the panel asks the computer about while it builds the rows.
+pub struct PanelLive<'a> {
+    /// Whether Keep awake for agents is on and how many agents run. Asked only when its row is among the results.
+    pub agent_watch: &'a dyn Fn() -> AgentWatch,
+}
+
+/// What the Keep awake row for agents says about the agents on this computer.
+pub struct AgentWatch {
+    pub on: bool,
+    pub sessions: usize,
+}
+
 pub fn query_panel(
     raw_query: &str,
     settings: &Settings,
@@ -128,6 +142,7 @@ pub fn query_panel(
     saved: &[SavedRecord],
     usage_rows: &[ItemUsage],
     local_device: &str,
+    live: &PanelLive,
 ) -> Vec<LauncherItem> {
     let query = raw_query.trim();
     if query.is_empty() {
@@ -137,7 +152,7 @@ pub fn query_panel(
         .iter()
         .map(|u| (u.item_key.as_str(), u))
         .collect();
-    build_search_results(query, settings, apps, clips, snippets, saved, &usage_map, local_device)
+    build_search_results(query, settings, apps, clips, snippets, saved, &usage_map, local_device, live)
 }
 
 fn build_default_results(
@@ -197,6 +212,7 @@ fn build_search_results(
     saved_records: &[SavedRecord],
     usage: &HashMap<&str, &ItemUsage>,
     local_device: &str,
+    live: &PanelLive,
 ) -> Vec<LauncherItem> {
     let q_lower = query.to_ascii_lowercase();
     let mut candidates: Vec<LauncherItem> = Vec::new();
@@ -286,9 +302,11 @@ fn build_search_results(
 
     let mut matched_cmds: Vec<LauncherItem> = Vec::new();
     for spec in COMMAND_CATALOGUE.iter().filter(|spec| spec.id.is_available(settings)) {
-        let score = match_score(&q_lower, spec.title, spec.keywords);
+        let row_title = spec.id.keep_awake_row_title();
+        let score = match_score(&q_lower, spec.title, spec.keywords)
+            .max(row_title.map_or(0, |title| match_score(&q_lower, title, &[])));
         if score > 0 {
-            matched_cmds.push(command_to_item(spec, settings, score));
+            matched_cmds.push(command_to_item(spec, settings, score, live));
         }
     }
     matched_cmds.sort_by_key(|a| std::cmp::Reverse(a.score));
@@ -637,16 +655,26 @@ fn format_size(bytes: u64) -> String {
     }
 }
 
-fn command_to_item(spec: &crate::commands::CommandSpec, settings: &Settings, score: i32) -> LauncherItem {
+fn command_to_item(spec: &crate::commands::CommandSpec, settings: &Settings, score: i32, live: &PanelLive) -> LauncherItem {
+    let row_title = spec.id.keep_awake_row_title();
     let (secondary, primary_verb) = match spec.id {
-        CommandId::TogglePauseCapture if settings.capture_paused => ("Paused", "Resume"),
-        _ => ("", "Run"),
+        CommandId::TogglePauseCapture if settings.capture_paused => ("Paused".to_string(), "Resume"),
+        CommandId::KeepAwakeForAgents => {
+            let watch = (live.agent_watch)();
+            let sessions = match watch.sessions {
+                0 => String::new(),
+                1 => "1 session".to_string(),
+                many => format!("{many} sessions"),
+            };
+            (sessions, if watch.on { "Stop" } else { "Start" })
+        }
+        _ => (String::new(), "Run"),
     };
     LauncherItem {
         item_key: format!("cmd:{:?}", spec.id),
-        group: ResultGroup::Commands,
-        title: spec.title.to_string(),
-        secondary: secondary.to_string(),
+        group: if row_title.is_some() { ResultGroup::KeepAwake } else { ResultGroup::Commands },
+        title: row_title.unwrap_or(spec.title).to_string(),
+        secondary,
         title_mono: false,
         secondary_mono: false,
         icon: RowIcon::Named(spec.icon_name.to_string()),

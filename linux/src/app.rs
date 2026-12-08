@@ -475,6 +475,7 @@ impl AppContext {
             CommandId::RestoreWindow => self.restore_front_window(),
             CommandId::KeepAwakeForAgents => self.toggle_keep_awake(),
             CommandId::KeepAwakeUntilCommandEnds => self.keep_awake_until_program_ends(),
+            CommandId::AwakeOneHour => self.keep_awake_for_one_hour(),
             CommandId::AwakeIndefinitely => self.toggle_awake_indefinitely(),
             CommandId::Ask => self.open_ask_dialog(),
             CommandId::HandOffToAgent => self.hand_off_to_agent(),
@@ -500,6 +501,11 @@ impl AppContext {
         } else {
             self.tell(CAPTURE_NOT_KEPT);
         }
+    }
+
+    /// Whether Keep awake for agents is watching.
+    pub fn is_keeping_agents_awake(&self) -> bool {
+        self.keep_awake.borrow().as_ref().is_some_and(|task| !task.is_finished())
     }
 
     /// Starts watching for agents, or stops when it is already on.
@@ -558,6 +564,7 @@ impl AppContext {
             keep_awake::Event::LidHeld(false) => self.tell("On battery, so the lid works as usual"),
             keep_awake::Event::LidFailed => self.tell("Could not keep working with the lid closed"),
             keep_awake::Event::ProgramEnded { name } => self.tell(&format!("{name} ended. This computer can sleep again")),
+            keep_awake::Event::TimeUp => self.tell("The hour is up. This computer can sleep again"),
         }
     }
 

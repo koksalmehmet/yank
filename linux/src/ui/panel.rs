@@ -5,7 +5,7 @@ use crate::app::AppContext;
 use crate::clipboard::PASTE_DELAY_MS;
 use crate::commands::CommandId;
 use crate::launcher_engine::{
-    DesktopAppEntry, LauncherAction, LauncherItem, ResultGroup, RowIcon, load_desktop_apps,
+    AgentWatch, DesktopAppEntry, LauncherAction, LauncherItem, PanelLive, ResultGroup, RowIcon, load_desktop_apps,
     query_panel,
 };
 use crate::storage::{ClipItem, ClipKind, now_millis};
@@ -459,6 +459,12 @@ impl PanelWindow {
             &saved,
             &usage,
             &local_device,
+            &PanelLive {
+                agent_watch: &|| AgentWatch {
+                    on: self.ctx.is_keeping_agents_awake(),
+                    sessions: crate::keep_awake::agent_sessions(),
+                },
+            },
         );
 
         self.paused_banner.set_visible(settings.capture_paused);
