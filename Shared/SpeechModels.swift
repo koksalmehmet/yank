@@ -228,7 +228,7 @@ struct SpeechModelStore: Sendable {
                   progress: @escaping @Sendable (Int64) -> Void) async throws(SpeechModelError) -> SpeechModel {
         guard let source = entry.downloadURL else { throw .downloadFailed }
         try prepareDirectory()
-        let partial = directory.appendingPathComponent(entry.fileName + Self.partialSuffix)
+        let partial = partialURL(fileName: entry.fileName, sha256: entry.sha256)
         // A download that stopped half way is picked up again from the bytes already kept.
         guard hasRoom(for: entry.bytes - SpeechDownload.resumableBytes(of: partial, expected: entry.bytes)) else {
             throw .notEnoughSpace
@@ -241,7 +241,7 @@ struct SpeechModelStore: Sendable {
             digest = try await SpeechDownload(destination: partial, expectedBytes: entry.bytes, onProgress: progress)
                 .run(source)
         } catch {
-            throw error as? SpeechModelError ?? .downloadFailed
+            throw keepingResumable(partial, after: error)
         }
         guard digest == entry.sha256.lowercased() else {
             speechLog.error("A downloaded speech model did not match its checksum.")
@@ -260,6 +260,36 @@ struct SpeechModelStore: Sendable {
         return try confirmed(fileName: entry.fileName)
     }
 
+    /// Where a download of this file is kept until it is whole. The name carries the list's SHA-256, so a changed
+    /// list never continues onto bytes of an older file; partial files of other hashes are removed.
+    private func partialURL(fileName: String, sha256: String) -> URL {
+        let current = "\(fileName).\(sha256.lowercased())\(Self.partialSuffix)"
+        let names: [String]
+        do {
+            names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        } catch {
+            names = []
+        }
+        let unhashed = fileName + Self.partialSuffix
+        for name in names where name != current && (name == unhashed || isOtherHash(name, of: fileName, like: current)) {
+            removeFile(at: directory.appendingPathComponent(name))
+        }
+        return directory.appendingPathComponent(current)
+    }
+
+    /// Whether `name` is a partial file of `fileName` for another hash: the same shape as `current`, which is one.
+    private func isOtherHash(_ name: String, of fileName: String, like current: String) -> Bool {
+        name.count == current.count && name.hasPrefix(fileName + ".") && name.hasSuffix(Self.partialSuffix)
+    }
+
+    /// The error a failed download throws. A download the person stopped loses its partial file; one that failed
+    /// keeps it, to be continued by the next try.
+    private func keepingResumable(_ partial: URL, after error: any Error) -> SpeechModelError {
+        let failure = error as? SpeechModelError ?? .downloadFailed
+        if failure == .cancelled { removeFile(at: partial) }
+        return failure
+    }
+
     /// The speech detector's file when this device has it, whole.
     var detectorURL: URL? {
         guard let detector = catalogue?.detector else { return nil }
@@ -273,14 +303,13 @@ struct SpeechModelStore: Sendable {
     private func installDetector() async throws(SpeechModelError) {
         guard let detector = catalogue?.detector, detectorURL == nil else { return }
         guard let source = detector.downloadURL else { throw .downloadFailed }
-        let partial = directory.appendingPathComponent(detector.file + Self.partialSuffix)
+        let partial = partialURL(fileName: detector.file, sha256: detector.sha256)
         let digest: String
         do {
             digest = try await SpeechDownload(destination: partial, expectedBytes: detector.bytes, onProgress: { _ in })
                 .run(source)
         } catch {
-            removeFile(at: partial)
-            throw error as? SpeechModelError ?? .downloadFailed
+            throw keepingResumable(partial, after: error)
         }
         guard digest == detector.sha256.lowercased() else {
             speechLog.error("The downloaded speech detector did not match its checksum.")

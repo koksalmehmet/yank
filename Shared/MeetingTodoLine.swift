@@ -17,13 +17,23 @@ enum MeetingTodoLine {
     static let form = "<task> | <who owns it, or nothing> | <due date as YYYY-MM-DD, or nothing>"
 
     private static let dueHour = 12
+    /// Owner or due parts a model writes to say there is none.
+    private static let emptyWords: Set<String> = ["nothing", "none", "no one", "nobody", "-"]
     private static let maxDaysFromMeeting = 366
     private static let dateFieldLengths = [4, 2, 2]
+
+    /// The calendar for due dates: Gregorian whatever the device's calendar setting, in the device's time zone.
+    private static var isoCalendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        return calendar
+    }
 
     /// The sentences that tell the model which day the meeting was and when to give a due date.
     static func dueRule(meeting: Date) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = isoCalendar
         formatter.dateFormat = "EEEE yyyy-MM-dd"
         return "The meeting took place on \(formatter.string(from: meeting)). Give a due date only when the "
             + "transcript names or clearly implies one, such as \"by Friday\" or \"next week\" (use that week's "
@@ -31,13 +41,14 @@ enum MeetingTodoLine {
     }
 
     /// One to-do line without its bullet. Nil when it has no task. A due part that is not a real YYYY-MM-DD date
-    /// within a year of the meeting is dropped, and the to-do keeps its task and owner.
-    static func parse(_ item: String, meeting: Date, calendar: Calendar = .current) -> Todo? {
+    /// within a year of the meeting is dropped, and the to-do keeps its task and owner. An owner or due part that reads
+    /// "nothing", "none", "no one" or "-" counts as not set.
+    static func parse(_ item: String, meeting: Date) -> Todo? {
         let parts = item.split(separator: "|", maxSplits: 2, omittingEmptySubsequences: false)
             .map { $0.trimmingCharacters(in: .whitespaces) }
         guard let text = parts.first, !text.isEmpty else { return nil }
-        let owner = parts.count > 1 && !parts[1].isEmpty ? parts[1] : nil
-        let due = parts.count > 2 ? dueDate(parts[2], meeting: meeting, calendar: calendar) : nil
+        let owner = parts.count > 1 ? setValue(parts[1]) : nil
+        let due = parts.count > 2 ? setValue(parts[2]).flatMap { dueDate($0, meeting: meeting) } : nil
         return Todo(text: text, owner: owner, due: due)
     }
 
@@ -53,11 +64,17 @@ enum MeetingTodoLine {
         }
     }
 
+    /// A trimmed part, or nil when it is empty or says there is nothing.
+    private static func setValue(_ part: String) -> String? {
+        part.isEmpty || emptyWords.contains(part.lowercased()) ? nil : part
+    }
+
     private static func sameness(_ text: String) -> String {
         text.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping.lowercased()
     }
 
-    private static func dueDate(_ text: String, meeting: Date, calendar: Calendar) -> Date? {
+    private static func dueDate(_ text: String, meeting: Date) -> Date? {
+        let calendar = isoCalendar
         let fields = text.split(separator: "-", omittingEmptySubsequences: false)
         guard fields.count == dateFieldLengths.count,
               zip(fields, dateFieldLengths).allSatisfy({ $0.count == $1 && $0.allSatisfy(\.isASCIIDigit) }),
