@@ -60,7 +60,7 @@ function minutesOfTime(time: string): number | null {
                   role="switch"
                   aria-labelledby="digest-label"
                   [attr.aria-checked]="settings.view().digest.enabled"
-                  [disabled]="busy() === 'digest'"
+                  [disabled]="busy() !== null"
                   (click)="toggleDigest()"></button>
               </div>
               @if (settings.view().digest.enabled) {
@@ -70,7 +70,7 @@ function minutesOfTime(time: string): number | null {
                     id="digest-time"
                     class="text-input time-input"
                     type="time"
-                    [disabled]="busy() === 'digest'"
+                    [disabled]="busy() !== null"
                     [value]="digestTime()"
                     (change)="onDigestTime($event)" />
                 </div>
@@ -83,7 +83,7 @@ function minutesOfTime(time: string): number | null {
                   type="text"
                   list="speech-language-options"
                   autocomplete="off"
-                  [disabled]="busy() === 'language'"
+                  [disabled]="busy() !== null"
                   [value]="settings.view().speechLanguage"
                   (change)="onLanguage($event)" />
                 <datalist id="speech-language-options">
@@ -125,7 +125,7 @@ function minutesOfTime(time: string): number | null {
               <div class="field-group">
                 <label class="field-label" for="provider-key">API key</label>
                 <input id="provider-key" class="text-input" type="password" autocomplete="off" [value]="providerKey()" (input)="providerKey.set(value($event))" />
-                <p class="provider-help">Kept in this browser until you sign out.</p>
+                <p class="provider-help">Kept until this tab is closed or reloaded.</p>
               </div>
               @if (providerMessage(); as message) {
                 <p class="status-notice" role="status">{{ message }}</p>
@@ -167,7 +167,7 @@ function minutesOfTime(time: string): number | null {
               <p class="error-text fr-error" role="alert">{{ message }}</p>
             }
             <div class="sheet-actions">
-              <button type="button" class="btn primary" [disabled]="busy() === 'vocabulary'" (click)="saveVocabulary()">
+              <button type="button" class="btn primary" [disabled]="busy() !== null" (click)="saveVocabulary()">
                 {{ busy() === 'vocabulary' ? 'Saving…' : 'Save' }}
               </button>
             </div>
@@ -202,7 +202,7 @@ function minutesOfTime(time: string): number | null {
               <p class="error-text fr-error" role="alert">{{ message }}</p>
             }
             <div class="sheet-actions">
-              <button type="button" class="btn primary" [disabled]="busy() === 'replacements'" (click)="saveReplacements()">
+              <button type="button" class="btn primary" [disabled]="busy() !== null" (click)="saveReplacements()">
                 {{ busy() === 'replacements' ? 'Saving…' : 'Save' }}
               </button>
             </div>
@@ -267,20 +267,29 @@ export class SettingsComponent {
     void this.write('digest', () => this.settings.setDigest({ enabled: !current.enabled, minutes: current.minutes }));
   }
 
-  onDigestTime(event: Event): void {
-    const minutes = minutesOfTime(this.value(event));
-    if (minutes !== null) {
-      void this.write('digest', () => this.settings.setDigest({ enabled: this.settings.view().digest.enabled, minutes }));
+  async onDigestTime(event: Event): Promise<void> {
+    const input = event.target as HTMLInputElement;
+    const minutes = minutesOfTime(input.value);
+    if (minutes === null) {
+      return;
+    }
+    const saved = await this.write('digest', () => this.settings.setDigest({ enabled: this.settings.view().digest.enabled, minutes }));
+    if (!saved) {
+      input.value = this.digestTime();
     }
   }
 
-  onLanguage(event: Event): void {
-    const language = this.value(event).trim();
+  async onLanguage(event: Event): Promise<void> {
+    const input = event.target as HTMLInputElement;
+    const language = input.value.trim();
     if (language !== SPEECH_LANGUAGE_AUTO && !LANGUAGE_PATTERN.test(language)) {
       this.setError('language', 'Use a language tag such as en-US, or auto.');
       return;
     }
-    void this.write('language', () => this.settings.setSpeechLanguage(language));
+    const saved = await this.write('language', () => this.settings.setSpeechLanguage(language));
+    if (!saved) {
+      input.value = this.settings.view().speechLanguage;
+    }
   }
 
   addTerm(): void {
@@ -362,17 +371,20 @@ export class SettingsComponent {
     });
   }
 
-  private async write(field: 'digest' | 'language' | 'vocabulary' | 'replacements', action: () => Promise<void>): Promise<void> {
+  /** Runs one change at a time. Resolves with whether it was saved. */
+  private async write(field: 'digest' | 'language' | 'vocabulary' | 'replacements', action: () => Promise<void>): Promise<boolean> {
     if (this.busy() !== null) {
-      return;
+      return false;
     }
     this.busy.set(field);
     this.setError(field, null);
     try {
       await action();
+      return true;
     } catch (err) {
       console.warn('Could not save the setting.', err);
       this.setError(field, writeFailureMessage(err, 'Could not save this. Try again.'));
+      return false;
     } finally {
       this.busy.set(null);
     }
