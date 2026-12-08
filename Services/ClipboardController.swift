@@ -347,6 +347,7 @@ final class ClipboardController {
         featureCommands?.keepAwakeForAgents.stop()
         savedPanel?.close()
         savedPanel = nil
+        fileClips?.stopExpiring()
         featureCommands = nil
         caretLauncherWatcher?.stop()
         caretLauncherWatcher = nil
@@ -445,8 +446,8 @@ final class ClipboardController {
         dependencies.openYankWindow(destination, setting)
     }
 
-    /// Opens the Saved items and notices, then turns what the old file shelf held into file clips and deletes the
-    /// file clips that are past "Keep clips for".
+    /// Opens the Saved items and notices, then turns what the old file shelf held into file clips and keeps
+    /// deleting the file clips that are past "Keep clips for".
     private func startSavedStores() {
         let root = store.blobStore.storageDirectory
         let savedStore = SavedStore(directory: root.appendingPathComponent("Saved", isDirectory: true))
@@ -456,27 +457,31 @@ final class ClipboardController {
         let savedLibrary = SavedLibrary(store: savedStore)
         self.savedLibrary = savedLibrary
         do {
-            try savedStore.loadIfNeeded()
             try noticeStore.loadIfNeeded()
+            deleteExpiredNotices()
+            observerTokens.append(
+                NotificationCenter.default.addObserver(forName: .yankNoticesReplaced, object: noticeStore, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.deleteExpiredNotices() }
+                }
+            )
         } catch {
-            Log.store.error("Could not read Saved items or notices from this Mac.")
+            Log.store.error("Could not read notices from this Mac.")
+        }
+        do {
+            try savedStore.loadIfNeeded()
+        } catch {
+            Log.store.error("Could not read Saved items from this Mac.")
             return
         }
-        deleteExpiredNotices()
-        observerTokens.append(
-            NotificationCenter.default.addObserver(forName: .yankNoticesReplaced, object: noticeStore, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.deleteExpiredNotices() }
-            }
-        )
         guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
             return
         }
         let files = FileClips(library: savedLibrary, clips: store, applicationSupport: support)
         fileClips = files
-        let keepingMinutes = dependencies.settings.captureSettings.retentionMinutes
+        let settings = dependencies.settings
         Task {
             await files.migrateShelf()
-            files.removeExpired(keepingMinutes: keepingMinutes)
+            files.startExpiring { settings.captureSettings.retentionMinutes }
         }
     }
 
