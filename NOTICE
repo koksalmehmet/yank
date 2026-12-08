@@ -53,6 +53,10 @@ design of the warm dictation session and its Live Activity are adapted from Hex:
   Copyright (c) 2026 Christopher Langton
   Licensed under the MIT License; the licence text is at the end of this file.
 
+The Android keyboard's layouts, swipe approach and word data for seven languages also come from Hex. The
+word data is built from further sources (Google Books Ngram, SCOWL, Hunspell dictionaries and others), each
+credited with its licence in android/app/src/main/assets/licenses/typing-credits.txt.
+
 Assets
 ------
 Interface sound effects are derived from Kenney's Interface Sounds pack:
