@@ -996,8 +996,10 @@ textarea.clip-textarea::placeholder {
 
 .preview-head h2 {
   margin: 0;
+  font-family: var(--font-heading);
   font-size: var(--t-22);
-  font-weight: 400;
+  font-weight: var(--w-strong);
+  letter-spacing: -0.02em;
   line-height: 1.35;
   overflow-wrap: anywhere;
 }
@@ -1092,19 +1094,6 @@ textarea.clip-textarea::placeholder {
   border-radius: var(--r-small);
 }
 
-.empty-pane {
-  margin: auto;
-  text-align: center;
-  max-width: 320px;
-}
-
-.empty-title {
-  margin: 0;
-  font: var(--w-strong) var(--t-22)/1.2 var(--font-heading);
-  letter-spacing: -0.02em;
-  color: var(--text);
-}
-
 .empty-note {
   margin: 6px 0 0;
   font-size: var(--t-13);
@@ -1137,12 +1126,30 @@ textarea.clip-textarea::placeholder {
 }
 
 .settings-side {
+  display: flex;
+  flex-direction: column;
+  align-self: stretch;
   flex: none;
   width: 224px;
   padding: 14px 10px;
   border-radius: var(--r-identity);
   background: var(--app-ground);
   color: var(--sand);
+}
+
+.settings-identity {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  padding: var(--s3) 6px var(--s4);
+}
+
+.settings-foot {
+  margin: auto 0 0;
+  padding: var(--s6) 14px 6px;
+  color: var(--on-ground-2);
+  font: var(--w-display) var(--t-16)/1 var(--font-heading);
+  letter-spacing: -0.02em;
 }
 
 .settings-title {
@@ -1726,6 +1733,34 @@ textarea.clip-textarea::placeholder {
   display: none;
 }
 
+@media (min-width: 768px) {
+  .topbar-search {
+    max-width: none;
+    padding: 0 0 0 var(--s3);
+    background: transparent;
+  }
+
+  .topbar:has(.topbar-search:not(.is-hidden)) .topbar-spacer {
+    display: none;
+  }
+
+  .topbar:has(.topbar-search:not(.is-hidden)) .topbar-search {
+    order: 1;
+  }
+
+  .topbar:has(.topbar-search:not(.is-hidden)) .tabs-top {
+    order: 2;
+  }
+
+  .topbar:has(.topbar-search:not(.is-hidden)) .brand {
+    order: 3;
+  }
+
+  .topbar:has(.topbar-search:not(.is-hidden)) .avatar {
+    order: 4;
+  }
+}
+
 @media (max-width: 767px) {
   :root {
     --row: 56px;
@@ -1741,7 +1776,13 @@ textarea.clip-textarea::placeholder {
     max-width: none;
   }
 
+  .settings-identity,
+  .settings-foot {
+    display: none;
+  }
+
   .settings-side {
+    display: block;
     padding: 0;
     border-radius: 0;
     background: transparent;
@@ -1814,7 +1855,6 @@ textarea.clip-textarea::placeholder {
     border-radius: 0;
   }
 
-  .topbar .identity-text,
   .tabs-top {
     display: none;
   }
@@ -1883,22 +1923,6 @@ textarea.clip-textarea::placeholder {
 
   .split:not(.mobile-preview-open) .preview-pane {
     display: none;
-  }
-
-  .clip-line.selected {
-    background-color: var(--card);
-  }
-
-  .clip-line.selected .clip-row,
-  .clip-line.selected .clip-title,
-  .clip-line.selected .clip-more {
-    color: var(--text);
-  }
-
-  .clip-line.selected .clip-meta,
-  .clip-line.selected .clip-glyph,
-  .clip-line.selected .clip-thumb {
-    color: var(--text-2);
   }
 
   .clip-more {

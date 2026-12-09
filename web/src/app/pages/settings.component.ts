@@ -3,6 +3,7 @@
 
 import { Component, ElementRef, HostListener, ViewEncapsulation, computed, effect, inject, signal, untracked } from '@angular/core';
 import { RouterLink } from '@angular/router';
+import { BrandMarkComponent } from '../components/brand-mark.component';
 import { TopbarComponent } from '../components/topbar.component';
 import {
   REPLACEMENTS_MAX,
@@ -52,7 +53,7 @@ function minutesOfTime(time: string): number | null {
 @Component({
   selector: 'yank-settings',
   standalone: true,
-  imports: [RouterLink, TopbarComponent],
+  imports: [BrandMarkComponent, RouterLink, TopbarComponent],
   encapsulation: ViewEncapsulation.None,
   template: `
     <div class="app-screen">
@@ -60,6 +61,13 @@ function minutesOfTime(time: string): number | null {
       <main class="page-body">
         <div class="settings-split" [class.section-open]="sectionOpen()">
           <div class="settings-side">
+            <div class="settings-identity">
+              <yank-mark />
+              <span class="identity-text">
+                <span class="brand-name">Yank</span>
+                <span class="brand-word">Trail</span>
+              </span>
+            </div>
             <h1 class="settings-title">Settings</h1>
             <nav aria-label="Settings sections">
               @for (section of sections; track section.id) {
@@ -73,6 +81,7 @@ function minutesOfTime(time: string): number | null {
                 </button>
               }
             </nav>
+            <p class="settings-foot">istanoz</p>
           </div>
 
           <div class="settings-body">

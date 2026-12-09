@@ -115,7 +115,7 @@ a:focus-visible, summary:focus-visible { outline: 2px solid var(--app-highlight)
   width: var(--tile-mark);
   height: var(--tile-mark);
   background: var(--app-ground);
-  mask: url("img/favicon.svg") center / contain no-repeat;
+  mask: url("img/mark.svg") center / contain no-repeat;
 }
 .identity-text { display: flex; flex-direction: column; gap: 2px; }
 .brand-name { font: var(--w-display) var(--t-28)/1 var(--font-heading); letter-spacing: -0.03em; }
@@ -222,7 +222,7 @@ h1 {
   border-radius: var(--r-pill);
 }
 .menu a:hover { text-decoration: none; }
-.menu a:focus-visible { outline: 0; box-shadow: inset 0 0 0 2px var(--app-ground); }
+.menu a:focus-visible { outline: 0; box-shadow: inset 0 0 0 2px var(--app-highlight); }
 .menu svg { grid-area: icon; justify-self: center; color: var(--text-2); }
 .menu .name { grid-area: name; }
 .menu .req, .menu .act { color: var(--text-2); font-size: var(--t-13); }
