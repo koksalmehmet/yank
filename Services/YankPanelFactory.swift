@@ -70,7 +70,7 @@ enum YankPanelFactory {
 
         let content = NSView(frame: NSRect(origin: .zero, size: size))
         let background = NSHostingView(rootView:
-            Color.clear.modifier(YankPanelMaterial(radius: YankPanelTokens.cornerRadius, material: .popover))
+            Color.clear.modifier(YankPanelMaterial(radius: YankPanelTokens.cornerRadius))
         )
         background.frame = content.bounds
         background.autoresizingMask = [.width, .height]

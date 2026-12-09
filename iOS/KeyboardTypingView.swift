@@ -15,12 +15,10 @@ final class KeyboardTypingView: UIView {
     }
 
     private enum Metric {
-        static let keyHeight: CGFloat = 44
-        static let stripHeight: CGFloat = 40
+        static let keyHeight = ControlTarget.touch
         static let keySpacing: CGFloat = 5
         static let rowSpacing: CGFloat = 9
-        static let keyRadius: CGFloat = 6
-        static let letterFontSize: CGFloat = 22
+        static let letterFontSize = TypeScale.title
         static let wideKeyScale: CGFloat = 1.35
         static let layerKeyScale: CGFloat = 1.3
         static let returnKeyScale: CGFloat = 2
@@ -30,15 +28,6 @@ final class KeyboardTypingView: UIView {
         static let panelInset: CGFloat = 16
         static let stopInset: CGFloat = 32
         static let rowCount: CGFloat = 4
-        static let destinationFontSize: CGFloat = 17
-    }
-
-    private enum Palette {
-        static let letterKey = UIColor { $0.userInterfaceStyle == .dark
-            ? UIColor(white: 0.40, alpha: 1) : UIColor.white }
-        static let functionKey = UIColor { $0.userInterfaceStyle == .dark
-            ? UIColor(white: 0.26, alpha: 1) : UIColor(red: 0.675, green: 0.690, blue: 0.729, alpha: 1) }
-        static let shadow = UIColor.black.withAlphaComponent(0.18)
     }
 
     /// Bars that rise and fall with how loud the microphone hears, newest on the right.
@@ -78,7 +67,7 @@ final class KeyboardTypingView: UIView {
         }
 
         override func draw(_ rect: CGRect) {
-            UIColor.label.setFill()
+            UIColor.yankText.setFill()
             let step = Shape.barWidth + Shape.barGap
             let originX = (bounds.width - intrinsicContentSize.width) / 2
             for (index, level) in levels.enumerated() {
@@ -95,27 +84,18 @@ final class KeyboardTypingView: UIView {
         /// The character a letter or mark key types, in lower case.
         var output = ""
 
-        init(title: String? = nil, symbol: String? = nil, isFunction: Bool, fontSize: CGFloat = Metric.letterFontSize) {
+        init(title: String? = nil, symbol: String? = nil, fontSize: CGFloat = Metric.letterFontSize) {
             super.init(frame: .zero)
-            var configuration = UIButton.Configuration.plain()
-            configuration.title = title
-            configuration.image = symbol.flatMap { UIImage(systemName: $0) }
-            configuration.baseForegroundColor = .label
-            configuration.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 2, bottom: 0, trailing: 2)
-            configuration.background.backgroundColor = isFunction ? Palette.functionKey : Palette.letterKey
-            configuration.background.cornerRadius = Metric.keyRadius
+            var configuration = UIButton.Configuration.yankKey(title: title, symbol: symbol, inset: Space.xxs)
             configuration.titleLineBreakMode = .byClipping
             configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
                 var outgoing = incoming
                 outgoing.font = UIFontMetrics(forTextStyle: .title3)
-                    .scaledFont(for: .systemFont(ofSize: fontSize), maximumPointSize: fontSize * 1.3)
+                    .scaledFont(for: YankTypeface.body.uiKit(fontSize), maximumPointSize: fontSize * 1.3)
                 return outgoing
             }
             self.configuration = configuration
-            layer.shadowColor = Palette.shadow.cgColor
-            layer.shadowOpacity = 1
-            layer.shadowRadius = 0
-            layer.shadowOffset = CGSize(width: 0, height: 1)
+            applyYankKeyShadow()
             heightAnchor.constraint(equalToConstant: Metric.keyHeight).isActive = true
             addAction(UIAction { _ in KeyboardKeyHaptics.shared.tick() }, for: .touchDown)
         }
@@ -195,11 +175,13 @@ final class KeyboardTypingView: UIView {
     // MARK: Strip
 
     private func buildStrip() {
-        strip.axis = .horizontal
+        strip.applyYankKeyboardBar()
         strip.spacing = Metric.keySpacing
-        strip.alignment = .fill
         listPicker.selectedSegmentIndex = UISegmentedControl.noSegment
-        listPicker.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: 14, weight: .semibold)], for: .normal)
+        listPicker.applyYankStyle()
+        listPicker.backgroundColor = .yankWhiteWash
+        listPicker.layer.cornerRadius = YankTile.smallSize / 2
+        listPicker.heightAnchor.constraint(equalToConstant: YankTile.smallSize).isActive = true
         listPicker.addAction(UIAction { [weak self] _ in
             guard let self else { return }
             let index = self.listPicker.selectedSegmentIndex
@@ -213,8 +195,8 @@ final class KeyboardTypingView: UIView {
         for button in suggestionButtons {
             button.titleLabel?.adjustsFontSizeToFitWidth = true
             button.titleLabel?.minimumScaleFactor = 0.7
-            button.titleLabel?.font = .preferredFont(forTextStyle: .body)
-            button.setTitleColor(.label, for: .normal)
+            button.titleLabel?.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: YankTypeface.body.uiKit(TypeScale.body))
+            button.setTitleColor(.yankSand, for: .normal)
             button.addAction(UIAction { [weak self, weak button] _ in
                 guard let word = button?.title(for: .normal), !word.isEmpty else { return }
                 self?.engine.apply(suggestion: word)
@@ -222,15 +204,14 @@ final class KeyboardTypingView: UIView {
             }, for: .touchUpInside)
             suggestionsStack.addArrangedSubview(button)
         }
-        var mic = UIButton.Configuration.plain()
-        mic.image = UIImage(systemName: "mic.fill")
-        mic.baseForegroundColor = .label
-        micButton.configuration = mic
+        micButton.configuration = .yankMicrophone()
+        micButton.widthAnchor.constraint(equalToConstant: YankTile.smallSize).isActive = true
+        micButton.heightAnchor.constraint(equalToConstant: YankTile.smallSize).isActive = true
         micButton.accessibilityLabel = "Dictate"
         micButton.addAction(UIAction { [weak self] _ in self?.actions.toggleDictation() }, for: .touchUpInside)
         micButton.setContentHuggingPriority(.required, for: .horizontal)
-        for view in [listPicker, suggestionsStack, micButton] { strip.addArrangedSubview(view) }
-        strip.heightAnchor.constraint(equalToConstant: Metric.stripHeight).isActive = true
+        for view in [UIView.yankSmallTile(), listPicker, suggestionsStack, micButton] { strip.addArrangedSubview(view) }
+        strip.heightAnchor.constraint(equalToConstant: IOSMetric.keyboardBarHeight).isActive = true
 
         dictationBar.axis = .vertical
         dictationBar.spacing = Metric.panelSpacing
@@ -238,9 +219,9 @@ final class KeyboardTypingView: UIView {
         dictationBar.isLayoutMarginsRelativeArrangement = true
         dictationBar.layoutMargins = UIEdgeInsets(top: Metric.panelInset, left: Metric.panelInset,
                                                   bottom: 0, right: Metric.panelInset)
-        dictationLabel.font = .preferredFont(forTextStyle: .body)
+        dictationLabel.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: YankTypeface.body.uiKit(TypeScale.body))
         dictationLabel.adjustsFontForContentSizeCategory = true
-        dictationLabel.textColor = .secondaryLabel
+        dictationLabel.textColor = .yankSecondary
         dictationLabel.textAlignment = .center
         dictationLabel.numberOfLines = 0
         destinationButton.accessibilityLabel = "Type on"
@@ -252,6 +233,8 @@ final class KeyboardTypingView: UIView {
         typeOnPanel.done = { [weak self] in self?.closeTypeOn() }
         var stop = UIButton.Configuration.filled()
         stop.title = "Stop"
+        stop.baseBackgroundColor = .yankText
+        stop.baseForegroundColor = UIColor(Color.yankSurface)
         stop.cornerStyle = .capsule
         stop.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: Metric.stopInset, bottom: 0, trailing: Metric.stopInset)
         stopButton.configuration = stop
@@ -260,7 +243,7 @@ final class KeyboardTypingView: UIView {
         dictationBar.addArrangedSubview(placed(waveform, at: .center))
         dictationBar.addArrangedSubview(dictationLabel)
         dictationBar.addArrangedSubview(placed(stopButton, at: .center))
-        let panelHeight = Metric.stripHeight + Metric.rowCount * Metric.keyHeight + Metric.rowCount * Metric.rowSpacing
+        let panelHeight = IOSMetric.keyboardBarHeight + Metric.rowCount * Metric.keyHeight + Metric.rowCount * Metric.rowSpacing
         dictationBar.heightAnchor.constraint(equalToConstant: panelHeight).isActive = true
         typeOnPanel.heightAnchor.constraint(equalToConstant: panelHeight).isActive = true
     }
@@ -309,10 +292,10 @@ final class KeyboardTypingView: UIView {
         micButton.accessibilityValue = active ? "On" : "Off"
         var configuration = UIButton.Configuration.plain()
         var label = AttributedString("Typing on ")
-        label.foregroundColor = UIColor.secondaryLabel
+        label.foregroundColor = UIColor.yankSecondary
         var device = AttributedString("\(destinationName ?? "This iPhone") ›")
-        device.foregroundColor = UIColor.label
-        device.font = UIFont.systemFont(ofSize: Metric.destinationFontSize, weight: .semibold)
+        device.foregroundColor = UIColor.yankText
+        device.font = YankTypeface.strong.uiKit(TypeScale.body)
         label.append(device)
         configuration.attributedTitle = label
         configuration.contentInsets = .zero
@@ -359,13 +342,13 @@ final class KeyboardTypingView: UIView {
                 button.isHidden = index != 1
                 button.setTitle(index == 1 ? notice : nil, for: .normal)
                 button.titleLabel?.numberOfLines = 2
-                button.titleLabel?.font = .preferredFont(forTextStyle: .footnote)
+                button.titleLabel?.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: YankTypeface.body.uiKit(TypeScale.caption))
                 button.isUserInteractionEnabled = false
             } else {
                 button.isHidden = false
                 button.isUserInteractionEnabled = true
                 button.titleLabel?.numberOfLines = 1
-                button.titleLabel?.font = .preferredFont(forTextStyle: .body)
+                button.titleLabel?.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: YankTypeface.body.uiKit(TypeScale.body))
                 button.setTitle(index < words.count ? words[index] : nil, for: .normal)
             }
         }
@@ -481,7 +464,7 @@ final class KeyboardTypingView: UIView {
     }
 
     private func characterKey(_ character: Character) -> KeyButton {
-        let key = KeyButton(title: String(character), isFunction: false)
+        let key = KeyButton(title: String(character))
         key.output = String(character)
         key.accessibilityLabel = String(character)
         key.press = { [weak self, weak key] in
@@ -534,7 +517,7 @@ final class KeyboardTypingView: UIView {
         let leading: KeyButton
         switch activeLayer {
         case .letters:
-            leading = KeyButton(symbol: "shift", isFunction: true)
+            leading = KeyButton(symbol: "shift")
             leading.accessibilityLabel = "Shift"
             leading.press = { [weak self] in
                 guard let self else { return }
@@ -543,15 +526,15 @@ final class KeyboardTypingView: UIView {
             }
             shiftKey = leading
         case .numbers:
-            leading = KeyButton(title: "#+=", isFunction: true, fontSize: 16)
+            leading = KeyButton(title: "#+=", fontSize: TypeScale.body)
             leading.press = { [weak self] in self?.switchLayer(.symbols) }
         case .symbols:
-            leading = KeyButton(title: "123", isFunction: true, fontSize: 16)
+            leading = KeyButton(title: "123", fontSize: TypeScale.body)
             leading.press = { [weak self] in self?.switchLayer(.numbers) }
         }
         leading.addAction(UIAction { [weak leading] _ in leading?.press?() }, for: .touchUpInside)
 
-        let delete = KeyButton(symbol: "delete.left", isFunction: true)
+        let delete = KeyButton(symbol: "delete.left")
         delete.accessibilityLabel = "Delete"
         delete.press = { [weak self] in
             self?.engine.deleteBackward()
@@ -579,7 +562,7 @@ final class KeyboardTypingView: UIView {
     }
 
     private func bottomRow() -> UIView {
-        let layerKey = KeyButton(title: activeLayer == .letters ? "123" : "ABC", isFunction: true, fontSize: 16)
+        let layerKey = KeyButton(title: activeLayer == .letters ? "123" : "ABC", fontSize: TypeScale.body)
         layerKey.accessibilityLabel = activeLayer == .letters ? "Numbers" : "Letters"
         layerKey.press = { [weak self] in
             guard let self else { return }
@@ -589,7 +572,7 @@ final class KeyboardTypingView: UIView {
 
         var views: [UIView] = [layerKey]
         if controller.needsInputModeSwitchKey {
-            let globe = KeyButton(symbol: "globe", isFunction: true)
+            let globe = KeyButton(symbol: "globe")
             globe.accessibilityLabel = "Next keyboard"
             globe.addTarget(controller, action: #selector(UIInputViewController.handleInputModeList(from:with:)),
                             for: .allTouchEvents)
@@ -598,7 +581,7 @@ final class KeyboardTypingView: UIView {
             if let reference = referenceKey { globe.widthAnchor.constraint(equalTo: reference.widthAnchor).isActive = true }
         }
 
-        let space = KeyButton(title: "space", isFunction: false, fontSize: 16)
+        let space = KeyButton(title: "space", fontSize: TypeScale.body)
         space.accessibilityLabel = "Space"
         space.press = { [weak self] in
             self?.engine.space(now: Date().timeIntervalSince1970)
@@ -607,7 +590,7 @@ final class KeyboardTypingView: UIView {
         space.addAction(UIAction { [weak space] _ in space?.press?() }, for: .touchDown)
         space.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        let enter = KeyButton(title: returnTitle, isFunction: true, fontSize: 16)
+        let enter = KeyButton(title: returnTitle, fontSize: TypeScale.body)
         enter.accessibilityLabel = "Return"
         enter.press = { [weak self] in
             self?.engine.returnKey()

@@ -221,17 +221,19 @@ struct SavedReaderView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Back")
                 .keyboardShortcut(.cancelAction)
-            Text(model.title).font(.system(size: TypeScale.input, weight: .semibold)).lineLimit(1)
+            Text(model.title).font(.yankHeading(TypeScale.title))
+                .tracking(-TypeScale.title * 0.02)
+                .lineLimit(1)
             if model.record.kind == .meeting, let started = model.record.startedAt {
                 Text("· " + started.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)))
-                    .font(.system(size: TypeScale.input)).foregroundStyle(.secondary).lineLimit(1)
+                    .font(.yankBody(TypeScale.input)).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: Space.md)
             if let group = model.record.group {
-                Text(group).font(.system(size: TypeScale.control)).foregroundStyle(.secondary)
+                Text(group).font(.yankBody(TypeScale.control)).foregroundStyle(.secondary)
             }
             if let duration = model.duration {
-                Text(duration).font(.system(size: TypeScale.control)).foregroundStyle(.secondary)
+                Text(duration).font(.yankBody(TypeScale.control)).foregroundStyle(.secondary)
             }
         }
         .padding(Space.lg)
@@ -242,7 +244,7 @@ struct SavedReaderView: View {
         switch model.record.kind {
         case .note:
             TextEditor(text: $model.draft)
-                .font(.system(size: TypeScale.body))
+                .font(.yankBody(TypeScale.body))
                 .scrollContentBackground(.hidden)
                 .padding(Space.md)
                 .onChange(of: model.draft) { model.noteChanged() }
@@ -260,10 +262,10 @@ struct SavedReaderView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.lg) {
-                    Text(pageSubtitle).font(.system(size: TypeScale.caption)).foregroundStyle(.secondary)
+                    Text(pageSubtitle).font(.yankBody(TypeScale.caption)).foregroundStyle(.secondary)
                     if let summary = model.summary {
                         Text(summary)
-                            .font(.system(size: TypeScale.body))
+                            .font(.yankBody(TypeScale.body))
                             .textSelection(.enabled)
                         Divider()
                     }
@@ -273,7 +275,7 @@ struct SavedReaderView: View {
                     }
                     ForEach(model.page.paragraphs) { paragraph in
                         Text(paragraph.text)
-                            .font(.system(size: TypeScale.body))
+                            .font(.yankBody(TypeScale.body))
                             .lineSpacing(Space.xs)
                             .textSelection(.enabled)
                             .id(paragraph.id)
@@ -319,12 +321,12 @@ struct SavedReaderView: View {
                 ForEach(transcript.segments) { segment in
                     HStack(alignment: .firstTextBaseline, spacing: Space.lg) {
                         Text(names[segment.speaker] ?? segment.speaker)
-                            .font(.system(size: TypeScale.caption, weight: .semibold))
+                            .font(.yankBody(TypeScale.caption, weight: .semibold))
                             .foregroundStyle(.secondary)
                             .frame(width: Self.speakerWidth, alignment: .leading)
                         Text(segment.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                         Text(Self.clock(milliseconds: segment.start))
-                            .font(.system(size: TypeScale.caption).monospacedDigit())
+                            .font(.yankBody(TypeScale.caption).monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
                     .padding(.vertical, Space.sm)
@@ -370,7 +372,7 @@ struct SavedReaderView: View {
 
     private func section<Body: View>(_ title: String, @ViewBuilder _ body: () -> Body) -> some View {
         VStack(alignment: .leading, spacing: Space.sm) {
-            Text(title).font(.system(size: TypeScale.control, weight: .semibold)).foregroundStyle(.secondary)
+            Text(title).font(.yankBody(TypeScale.control, weight: .semibold)).foregroundStyle(.secondary)
             body()
         }
     }
@@ -383,7 +385,7 @@ struct SavedReaderView: View {
     private var footer: some View {
         HStack(spacing: Space.md) {
             Text(model.message ?? (model.working ? "Working…" : idleNote))
-                .font(.system(size: TypeScale.caption))
+                .font(.yankBody(TypeScale.caption))
                 .foregroundStyle(model.message == nil ? Color.secondary : Color.yankDanger)
                 .lineLimit(1)
             Spacer(minLength: Space.md)

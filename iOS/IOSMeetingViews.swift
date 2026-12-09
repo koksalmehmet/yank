@@ -120,7 +120,7 @@ struct IOSMeetingRecordingView: View {
             }
             footer
         }
-        .background(Color(.systemBackground))
+        .background(Color.yankSurface)
         .confirmationDialog("Throw this recording away?", isPresented: $confirmingDiscard, titleVisibility: .visible) {
             Button("Discard recording", role: .destructive) { Task { await recorder.discard() } }
         }
@@ -249,7 +249,7 @@ struct IOSMeetingView: View {
                             VStack(alignment: .leading) {
                                 Text(todo.text)
                                 if let detail = SavedRowWords.detail(for: todo, meetingDate: record.meetingDate) {
-                                    Text(detail).font(.footnote).foregroundStyle(.secondary)
+                                    Text(detail).font(.yank(.footnote)).foregroundStyle(.secondary)
                                 }
                             }
                         } icon: {
@@ -283,7 +283,7 @@ struct IOSMeetingView: View {
                 ForEach(segments) { segment in
                     VStack(alignment: .leading, spacing: Space.xs) {
                         Text(label(for: segment, in: record))
-                            .font(.footnote.weight(.semibold))
+                            .font(.yank(.footnote, weight: .semibold))
                             .foregroundStyle(.secondary)
                         Text(segment.text)
                     }

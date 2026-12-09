@@ -93,7 +93,7 @@ struct ShareConfirmationView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(Space.xxxl)
         .background(
-            Color(.systemBackground)
+            Color.yankSurface
                 .clipShape(UnevenRoundedRectangle(
                     topLeadingRadius: IOSMetric.sheetRadius,
                     topTrailingRadius: IOSMetric.sheetRadius,
@@ -149,32 +149,11 @@ struct ShareConfirmationView: View {
     private var buttons: some View {
         HStack(spacing: Self.buttonSpacing) {
             if case .saved = outcome, let onUndo {
-                Button(action: onUndo) {
-                    buttonLabel("Undo")
-                        .foregroundStyle(.primary)
-                        .background(Color.yankSubtleFill, in: buttonShape)
-                }
-                .buttonStyle(.plain)
+                Button("Undo", action: onUndo)
+                    .buttonStyle(YankButtonStyle(expands: true))
             }
-            Button {
-                onDone?()
-            } label: {
-                buttonLabel("Done")
-                    .foregroundStyle(Color.yankAmberInk)
-                    .background(Color.yankAmber, in: buttonShape)
-            }
-            .buttonStyle(.plain)
+            Button("Done") { onDone?() }
+                .buttonStyle(YankButtonStyle(role: .primary, expands: true))
         }
-    }
-
-    private var buttonShape: RoundedRectangle {
-        RoundedRectangle(cornerRadius: IOSMetric.controlRadius, style: .continuous)
-    }
-
-    private func buttonLabel(_ title: String) -> some View {
-        Text(title)
-            .font(.yank(.body, weight: .semibold))
-            .frame(maxWidth: .infinity, minHeight: IOSMetric.primaryButtonHeight)
-            .contentShape(Rectangle())
     }
 }

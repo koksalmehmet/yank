@@ -25,8 +25,8 @@ final class KeyboardLetterSurface: UIView {
         static let calloutPadding: CGFloat = 4
         static let calloutGap: CGFloat = 6
         static let calloutRadius: CGFloat = 10
-        static let previewFontSize: CGFloat = 32
-        static let optionFontSize: CGFloat = 26
+        static let previewFontSize = TypeScale.display
+        static let optionFontSize = TypeScale.title
         static let trailWidth: CGFloat = 5
         static let trailAlpha: CGFloat = 0.45
         static let maxTrailPoints = 60
@@ -90,8 +90,8 @@ final class KeyboardLetterSurface: UIView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     private func updateColors() {
-        callout.backgroundColor = UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.40, alpha: 1) : .white }
-        trail.strokeColor = tintColor.withAlphaComponent(Metric.trailAlpha).cgColor
+        callout.backgroundColor = .yankCard
+        trail.strokeColor = UIColor.yankHighlight.withAlphaComponent(Metric.trailAlpha).cgColor
     }
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
@@ -193,8 +193,8 @@ final class KeyboardLetterSurface: UIView {
             let label = UILabel()
             label.text = option
             label.textAlignment = .center
-            label.font = .systemFont(ofSize: fontSize)
-            label.textColor = .label
+            label.font = YankTypeface.body.uiKit(fontSize)
+            label.textColor = .yankText
             label.layer.cornerRadius = Metric.calloutRadius - Metric.calloutPadding
             label.layer.masksToBounds = true
             callout.addSubview(label)
@@ -217,8 +217,8 @@ final class KeyboardLetterSurface: UIView {
     private func highlight(_ selection: Int?) {
         for (index, label) in optionLabels.enumerated() {
             let selected = index == selection
-            label.backgroundColor = selected ? tintColor : .clear
-            label.textColor = selected ? .white : .label
+            label.backgroundColor = selected ? .yankHighlight : .clear
+            label.textColor = selected ? .yankInk : .yankText
         }
     }
 

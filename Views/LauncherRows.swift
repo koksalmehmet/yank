@@ -39,8 +39,8 @@ struct LauncherRow: View {
     }
 
     private var titleFont: Font {
-        if isCode { return .system(size: TypeScale.control, design: .monospaced) }
-        let font = Font.system(size: TypeScale.body)
+        if isCode { return .system(size: TypeScale.body, design: .monospaced) }
+        let font = Font.yankBody()
         return isCalculation ? font.monospacedDigit() : font
     }
 
@@ -68,7 +68,7 @@ struct LauncherRow: View {
     private var resultButton: some View {
         Button(action: onRun) {
             HStack(spacing: LauncherLayout.rowGap) {
-                LauncherRowIcon(item: item, store: store)
+                LauncherRowIcon(item: item, store: store, foreground: selected ? .yankInk : .yankTextTertiary)
                     .frame(width: LauncherLayout.iconSize, height: LauncherLayout.iconSize)
                     .accessibilityHidden(true)
                 titleLabel
@@ -77,11 +77,12 @@ struct LauncherRow: View {
                 if let markedOrder { orderBadge(markedOrder) }
                 if selected, let hint { actionHint(hint) }
             }
+            .foregroundStyle(selected ? Color.yankInk : .yankText)
             .padding(.horizontal, LauncherLayout.rowGap)
             .frame(height: isHistoryAnswer ? LauncherLayout.rowHeight * 2 : LauncherLayout.rowHeight)
             .background {
                 if selected {
-                    let highlight = RoundedRectangle(cornerRadius: LauncherLayout.rowRadius).fill(Color.yankAmberSoft)
+                    let highlight = Capsule().fill(Color.yankHighlight)
                     if let selectionHighlight {
                         highlight.matchedGeometryEffect(id: Self.highlightID, in: selectionHighlight)
                             .transition(.identity)
@@ -89,7 +90,7 @@ struct LauncherRow: View {
                         highlight
                     }
                 } else if markedOrder != nil {
-                    RoundedRectangle(cornerRadius: LauncherLayout.rowRadius).fill(Color.yankAmberSoft)
+                    Capsule().fill(Color.yankTint)
                 }
             }
             .contentShape(Rectangle())
@@ -116,23 +117,23 @@ struct LauncherRow: View {
 
     private func orderBadge(_ order: Int) -> some View {
         Text(String(order))
-            .font(.system(size: TypeScale.caption, weight: .semibold))
-            .foregroundStyle(Color.yankAmberInk)
+            .font(.yankBody(TypeScale.caption, weight: .semibold))
+            .foregroundStyle(Color.yankInk)
             .frame(minWidth: Space.xl, minHeight: Space.xl)
-            .background(Color.yankAmber, in: Circle())
+            .background(Color.yankHighlight, in: Circle())
             .accessibilityLabel("Selected, number \(order)")
     }
 
     private func actionHint(_ title: String) -> some View {
         HStack(spacing: Space.xs) {
             Text(title)
-                .font(.system(size: TypeScale.caption, weight: .semibold))
+                .font(.yankBody(weight: .bold))
                 .lineLimit(1)
-            LauncherKeycaps(keys: [item.takesQuery ? "⇥" : "↵"])
+            LauncherKeycaps(keys: [item.takesQuery ? "⇥" : "↵"], highlighted: true)
         }
         .padding(.leading, Space.md)
         .overlay(alignment: .leading) {
-            Rectangle().fill(Color.yankHairline).frame(width: Hairline.width)
+            Rectangle().fill(Color.yankInk.opacity(0.2)).frame(width: Hairline.width)
         }
         .accessibilityElement(children: .combine)
     }
@@ -161,8 +162,8 @@ struct LauncherRow: View {
 
     private func metadata(_ text: String, monospaced: Bool = false) -> some View {
         Text(text)
-            .font(.system(size: TypeScale.caption, design: monospaced ? .monospaced : .default))
-            .foregroundStyle(Color.yankTextTertiarySelected)
+            .font(monospaced ? .system(size: TypeScale.caption, design: .monospaced) : .yankBody(TypeScale.caption))
+            .foregroundStyle(selected ? Color.yankInk : .yankTextTertiary)
             .lineLimit(1)
             .truncationMode(.middle)
             .frame(maxWidth: LauncherLayout.queryTokenMaxWidth, alignment: .trailing)
@@ -173,6 +174,7 @@ struct LauncherRow: View {
 struct LauncherRowIcon: View {
     let item: LauncherItem
     let store: ClipboardStore
+    var foreground = Color.yankTextTertiary
 
     var body: some View {
         switch item.content {
@@ -215,12 +217,6 @@ struct LauncherRowIcon: View {
         } else if case let .color(color, _) = clip.kind {
             RoundedRectangle(cornerRadius: Radius.xs).fill(color)
                 .overlay { RoundedRectangle(cornerRadius: Radius.xs).strokeBorder(Color.yankHairline, lineWidth: Hairline.width) }
-        } else if case let .link(url) = clip.kind, let icon = LauncherSiteIcons.shared.icon(for: url) {
-            workspaceIcon(icon)
-        } else if let name = clip.sourceApp,
-                  let app = NSWorkspace.shared.runningApplications.first(where: { $0.localizedName == name }),
-                  let icon = app.icon {
-            workspaceIcon(icon)
         } else {
             glyph(clip.kind.glyph)
         }
@@ -233,7 +229,7 @@ struct LauncherRowIcon: View {
     private func glyph(_ name: String) -> some View {
         Image(systemName: name)
             .font(.system(size: LauncherLayout.glyphSize))
-            .foregroundStyle(Color.yankTextTertiarySelected)
+            .foregroundStyle(foreground)
     }
 }
 
@@ -304,6 +300,7 @@ struct LauncherKeycaps: View {
     var dark = false
     var held: Set<String> = []
     var large = false
+    var highlighted = false
 
     private static let largeHeight: CGFloat = 34
     private static let pressedScale: CGFloat = 0.92
@@ -328,16 +325,18 @@ struct LauncherKeycaps: View {
             ForEach(Array(keys.enumerated()), id: \.offset) { _, key in
                 let pressed = held.contains(key) || (!reduceMotion && (heldModifiers.contains(key) || pressRequest != nil))
                 Text(key)
-                    .font(.system(size: large ? TypeScale.stat : TypeScale.caption))
+                    .font(.yankBody(large ? TypeScale.stat : TypeScale.caption, weight: .bold))
+                    .foregroundStyle(highlighted ? Color.yankHighlight : dark ? .yankSand : .yankText)
                     .lineLimit(1)
-                    .padding(.horizontal, large ? Space.md : Space.xs)
-                    .frame(height: large ? Self.largeHeight : LauncherLayout.keycapHeight)
+                    .padding(.horizontal, large ? Space.md : Space.sm)
+                    .frame(minWidth: LauncherLayout.keycapHeight,
+                           minHeight: large ? Self.largeHeight : LauncherLayout.keycapHeight)
                     .background {
                         shape.fill(held.contains(key) ? AppTheme.active.selectionFill
-                                   : dark ? Color.white.opacity(0.1) : Color.yankSubtleFill)
+                                   : highlighted ? Color.yankInk : dark ? .yankWhiteWash : .yankSubtleFill)
                             .overlay { shape.fill(Color.black.opacity(pressed ? Self.pressedShade : 0)) }
                     }
-                    .overlay { shape.strokeBorder(dark ? .white.opacity(0.2) : Color.yankHairline, lineWidth: Hairline.width) }
+
                     .scaleEffect(pressed && !reduceMotion ? Self.pressedScale : 1)
                     .animation(reduceMotion ? nil : .easeOut(duration: MotionDuration.instant), value: pressed)
             }
@@ -375,13 +374,12 @@ struct LauncherKeycaps: View {
 
 struct LauncherGlyph: View {
     let name: String
-    let isSelected: Bool
     var size = IconSize.launcherGlyph
 
     var body: some View {
         Image(systemName: name)
             .font(.system(size: size))
-            .foregroundStyle(isSelected ? Color.yankTextTertiarySelected : Color.yankTextTertiary)
+            .foregroundStyle(Color.yankTextTertiary)
             .frame(width: IconSize.launcherGlyph, height: IconSize.launcherGlyph)
     }
 }
@@ -408,7 +406,7 @@ struct LauncherActionsPopover: View {
                     VStack(spacing: 0) {
                         if actions.isEmpty {
                             Text("No matches")
-                                .foregroundStyle(Color.yankTextTertiarySelected)
+                                .foregroundStyle(Color.yankTextTertiary)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.horizontal, Space.md)
                                 .frame(height: LauncherLayout.actionHeight)
@@ -431,7 +429,7 @@ struct LauncherActionsPopover: View {
         }
         .font(.system(size: TypeScale.body))
         .frame(width: LauncherLayout.actionWidth, height: height)
-        .modifier(YankPanelMaterial(radius: Radius.lg, material: .popover))
+        .modifier(YankPanelMaterial(radius: Radius.lg))
         .task {
             await Task.yield()
             searchFocused = true
@@ -474,16 +472,16 @@ struct LauncherActionsPopover: View {
                 Spacer(minLength: 0)
                 if !keys.isEmpty {
                     Text(keys.joined())
-                        .font(.system(size: TypeScale.caption))
-                        .foregroundStyle(selected ? Color.yankAmberInk : Color.secondary)
+                        .font(.yankBody(TypeScale.caption))
+                        .foregroundStyle(selected ? Color.yankInk : Color.secondary)
                 }
             }
             .padding(.horizontal, Space.md)
             .frame(height: LauncherLayout.actionHeight)
-            .foregroundStyle(selected ? Color.yankAmberInk : Color.primary)
+            .foregroundStyle(selected ? Color.yankInk : Color.primary)
             .background {
                 if selected {
-                    RoundedRectangle(cornerRadius: LauncherLayout.actionRadius).fill(Color.yankAmber)
+                    RoundedRectangle(cornerRadius: LauncherLayout.actionRadius).fill(Color.yankHighlight)
                 }
             }
             .contentShape(Rectangle())
@@ -607,7 +605,7 @@ struct LauncherPlanCard: View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: Space.xs) {
                 Text(plan.request)
-                    .font(.system(size: TypeScale.input))
+                    .font(.yankBody(TypeScale.input))
                     .lineLimit(3)
                     .accessibilityAddTraits(.isHeader)
                 if let tokenMeter {
@@ -673,7 +671,7 @@ struct LauncherPlanCard: View {
             case .review, .running, .failed, .cancelled:
                 if case .review = plan.phase {
                     Text("Plan")
-                        .font(.system(size: TypeScale.body, weight: .semibold))
+                        .font(.yankBody(TypeScale.body, weight: .semibold))
                         .accessibilityAddTraits(.isHeader)
                 }
                 ForEach(Array(plan.steps.enumerated()), id: \.offset) { index, step in
@@ -682,8 +680,8 @@ struct LauncherPlanCard: View {
                 }
                 if case .review = plan.phase, plan.steps.contains(where: { $0.action.effect == .changes }) {
                     Text("Undo moves them back.")
-                        .font(.system(size: TypeScale.control))
-                        .foregroundStyle(Color.yankTextTertiarySelected)
+                        .font(.yankBody(TypeScale.control))
+                        .foregroundStyle(Color.yankTextTertiary)
                 }
                 if backControl == .close {
                     VStack(alignment: .leading, spacing: Space.xs) {
@@ -709,18 +707,18 @@ struct LauncherPlanCard: View {
         HStack(alignment: .top, spacing: Space.sm) {
             Text("\(index + 1).")
                 .monospacedDigit()
-                .foregroundStyle(Color.yankTextTertiarySelected)
+                .foregroundStyle(Color.yankTextTertiary)
             Image(systemName: step.action.icon)
                 .frame(width: Space.xl)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: Space.xs) {
                 Text(step.action.title)
-                    .font(.system(size: TypeScale.body, weight: .semibold))
+                    .font(.yankBody(TypeScale.body, weight: .semibold))
                 Text(step.sentence)
                 ForEach(Array(step.details.enumerated()), id: \.offset) { _, detail in
                     Text(detail)
-                        .font(.system(size: TypeScale.control))
-                        .foregroundStyle(Color.yankTextTertiarySelected)
+                        .font(.yankBody(TypeScale.control))
+                        .foregroundStyle(Color.yankTextTertiary)
                 }
                 if case let .failed(current, message) = plan.phase, current == index {
                     Text(message).foregroundStyle(Color.yankDanger)
@@ -732,8 +730,8 @@ struct LauncherPlanCard: View {
                                     .font(.system(size: TypeScale.control))
                             } else {
                                 Text(drafts[field].text)
-                                    .font(.system(size: TypeScale.control))
-                                    .foregroundStyle(Color.yankTextTertiarySelected)
+                                    .font(.yankBody(TypeScale.control))
+                                    .foregroundStyle(Color.yankTextTertiary)
                             }
                         }
                         if let fixError {
@@ -767,8 +765,8 @@ struct LauncherPlanCard: View {
                 .accessibilityLabel("Failed")
         case .review:
             Text(plan.isAgentApproval ? (stepNeedsApproval(step) ? "Needs OK" : "Reads") : step.action.effect.tag)
-                .font(.system(size: TypeScale.control))
-                .foregroundStyle(Color.yankTextTertiarySelected)
+                .font(.yankBody(TypeScale.control))
+                .foregroundStyle(Color.yankTextTertiary)
         default:
             EmptyView()
         }
@@ -788,9 +786,7 @@ struct LauncherPlanCard: View {
                 Spacer(minLength: 0)
                 if case .review = plan.phase {
                     Button(plan.isAgentApproval && requiresApproval ? "Allow and run" : "Run", action: onRun)
-                        .buttonStyle(.borderedProminent)
-                        .tint(AppTheme.active.color)
-                        .foregroundStyle(AppTheme.active.onAccent)
+                        .buttonStyle(YankButtonStyle(role: .primary))
                         .focused($focus, equals: .run)
                         .accessibilityHint(plan.steps.filter(stepNeedsApproval)
                             .map { $0.action.title }.joined(separator: ", "))
@@ -802,9 +798,7 @@ struct LauncherPlanCard: View {
                 }
                 if case let .invalid(_, offerTool) = plan.phase, offerTool {
                     Button("Make a tool…", action: onMakeTool)
-                        .buttonStyle(.borderedProminent)
-                        .tint(AppTheme.active.color)
-                        .foregroundStyle(AppTheme.active.onAccent)
+                        .buttonStyle(YankButtonStyle(role: .primary))
                         .focused($focus, equals: .makeTool)
                         .onKeyPress(.return, phases: .down) { _ in
                             guard focus == .makeTool else { return .ignored }
@@ -856,9 +850,7 @@ struct LauncherPlanCard: View {
                             focus = .resume
                         }
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(AppTheme.active.color)
-                    .foregroundStyle(AppTheme.active.onAccent)
+                    .buttonStyle(YankButtonStyle(role: .primary))
                     .focused($focus, equals: fixing ? .resume : .fix)
                     .disabled(undoing)
                 }

@@ -40,16 +40,16 @@ struct MeetingLiveView: View {
         HStack(spacing: Space.md) {
             Circle().fill(Color.yankDanger).frame(width: Self.dotSize, height: Self.dotSize)
                 .accessibilityHidden(true)
-            Text(recorder.title).font(.system(size: TypeScale.input, weight: .semibold)).lineLimit(1)
+            Text(recorder.title).font(.yankHeading(TypeScale.title))
+                .tracking(-TypeScale.title * 0.02)
+                .lineLimit(1)
             Spacer(minLength: Space.md)
             Text(Self.clock(recorder.elapsed))
-                .font(.system(size: TypeScale.body).monospacedDigit())
+                .font(.yankBody(TypeScale.body).monospacedDigit())
                 .foregroundStyle(.secondary)
                 .accessibilityLabel("Recorded \(Self.spoken(recorder.elapsed))")
             Button(action: stop) { Label("Stop", systemImage: "stop.fill") }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .tint(AppTheme.active.color)
+                .buttonStyle(YankButtonStyle(role: .primary))
                 .disabled(recorder.phase != .recording)
         }
         .padding(Space.lg)
@@ -62,12 +62,12 @@ struct MeetingLiveView: View {
                     ForEach(recorder.lines) { line in
                         HStack(alignment: .firstTextBaseline, spacing: Space.lg) {
                             Text(line.speaker)
-                                .font(.system(size: TypeScale.caption, weight: .semibold))
+                                .font(.yankBody(TypeScale.caption, weight: .semibold))
                                 .foregroundStyle(.secondary)
                                 .frame(width: Self.speakerWidth, alignment: .leading)
-                            Text(line.text).font(.system(size: TypeScale.body)).frame(maxWidth: .infinity, alignment: .leading)
+                            Text(line.text).font(.yankBody(TypeScale.body)).frame(maxWidth: .infinity, alignment: .leading)
                             Text(Self.clock(line.seconds))
-                                .font(.system(size: TypeScale.caption).monospacedDigit())
+                                .font(.yankBody(TypeScale.caption).monospacedDigit())
                                 .foregroundStyle(.secondary)
                                 .frame(width: Self.timeWidth, alignment: .trailing)
                         }

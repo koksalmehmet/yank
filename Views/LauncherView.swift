@@ -44,9 +44,11 @@ struct LauncherView: View {
                         LauncherTranslationTask(model: model, request: request, onTranslated: onTranslated).id(request.id)
                     }
                 }
-                .modifier(YankPanelMaterial(radius: Radius.window))
+                .modifier(YankPanelMaterial(radius: Radius.launcherWindow))
                 .frame(maxHeight: .infinity, alignment: .top)
-                .tint(AppTheme.active.foreground)
+                .font(.yankBody())
+                .foregroundStyle(Color.yankText)
+                .tint(Color.yankText)
                 .defaultFocus($focusedSearchRequest, model.isOpen ? model.openRequest : nil)
         )))
     }
@@ -64,11 +66,8 @@ struct LauncherView: View {
                                       onCopy: onCopyAgentAnswer, onAskAgain: model.askAgain)
             } else {
                 searchField
-                VStack(spacing: 0) {
-                    LauncherRule()
-                    results
-                        .appLockReveal(sequence: AppLockController.shared.unlockSequence)
-                }
+                results
+                    .appLockReveal(sequence: AppLockController.shared.unlockSequence)
                 .task(id: model.openRequest) {
                     await Task.yield()
                     guard !Task.isCancelled else { return }
@@ -217,7 +216,7 @@ struct LauncherView: View {
         return HStack(spacing: Space.lg) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: LauncherLayout.fieldType))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.yankSand)
                 .accessibilityHidden(true)
             if let link = model.queryLink {
                 searchPill(link.name)
@@ -234,14 +233,20 @@ struct LauncherView: View {
                         .combined(with: .offset(x: -Space.md)).combined(with: .opacity))
             }
             TextField(placeholder, text: searchText,
-                      prompt: Text(placeholder).foregroundStyle(Color.yankTextTertiarySelected))
+                      prompt: Text(placeholder).foregroundStyle(Color.yankSand.opacity(0.62)))
                 .textFieldStyle(.plain)
-                .font(.system(size: LauncherLayout.fieldType))
+                .font(.yankBody(LauncherLayout.fieldType))
+                .foregroundStyle(Color.yankSand)
+                .tint(Color.yankHighlight)
                 .focused($focusedSearchRequest, equals: model.openRequest)
                 .accessibilityAddTraits(.isSearchField)
+            YankBrandGlyph(mark: YankTile.smallMark)
         }
-        .padding(.horizontal, Space.xl)
-        .frame(height: LauncherLayout.searchHeight)
+        .padding(.leading, Space.xxl + Space.xxs)
+        .padding(.trailing, Space.md + Space.xxs)
+        .frame(height: LauncherLayout.searchBlockHeight)
+        .background(Color.yankGround, in: RoundedRectangle(cornerRadius: Radius.identity))
+        .padding([.top, .horizontal], Space.md)
         .animation(reduceMotion ? nil : .spring(duration: LauncherLayout.transitionDuration), value: sourceSelection)
     }
 
@@ -254,16 +259,17 @@ struct LauncherView: View {
         HStack(spacing: Space.sm) {
             Text(label).layoutPriority(1)
             if let preview {
-                Text(preview).foregroundStyle(.secondary)
+                Text(preview).foregroundStyle(Color.yankSand.opacity(0.62))
             }
         }
-            .font(.system(size: TypeScale.input, weight: .semibold))
+            .font(.yankBody(weight: .bold))
             .lineLimit(1)
             .frame(maxWidth: LauncherLayout.queryTokenMaxWidth)
             .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, Space.md)
             .padding(.vertical, Space.xs)
-            .background(Color.yankSubtleFill, in: Capsule())
+            .foregroundStyle(Color.yankSand)
+            .background(Color.yankWhiteWash, in: Capsule())
     }
 
     private var results: some View {
@@ -273,7 +279,7 @@ struct LauncherView: View {
             + CGFloat(model.headings.count) * LauncherLayout.headingHeight
             + (showsPausedBanner ? LauncherLayout.bannerHeight : 0)
             + (model.showsNoClipMatches ? LauncherLayout.headingHeight + LauncherLayout.noClipsHeight : 0)
-            + 2 * Space.sm
+            + 2 * Space.lg
         let hasPreview = model.isPeeking || model.selectedItem?.expandedText != nil
         let available = max(LauncherLayout.rowHeight,
                             model.maxContentHeight - (hasPreview ? LauncherLayout.previewHeight : 0))
@@ -282,8 +288,8 @@ struct LauncherView: View {
                 VStack(spacing: Space.md) {
                     if showsPausedBanner { pausedBanner }
                     Text(emptyMessage)
-                        .font(.system(size: TypeScale.body))
-                        .foregroundStyle(Color.yankTextTertiarySelected)
+                        .font(.yankBody(TypeScale.body))
+                        .foregroundStyle(Color.yankTextTertiary)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                     .frame(height: max(min(height, available), LauncherLayout.emptyHeight))
@@ -304,8 +310,8 @@ struct LauncherView: View {
                                     .transition(reduceMotion ? .identity : .opacity)
                             }
                         }
-                        .padding(.horizontal, Space.md)
-                        .padding(.vertical, Space.sm)
+                        .padding(.horizontal, Space.lg)
+                        .padding(.vertical, Space.lg)
                         .animation(reduceMotion || model.suppressesResultMotion ? nil : .spring(
                             response: MotionDuration.quick, dampingFraction: 0.86
                         ), value: model.selectedItem?.id)
@@ -357,8 +363,7 @@ struct LauncherView: View {
 
     private func groupHeading(_ title: String) -> some View {
         Text(title)
-            .font(.system(size: TypeScale.caption, weight: .semibold))
-            .foregroundStyle(Color.yankTextTertiarySelected)
+            .yankSectionLabel()
             .padding(.horizontal, LauncherLayout.rowGap)
             .padding(.bottom, Space.xs)
             .frame(maxWidth: .infinity, alignment: .bottomLeading)
@@ -370,8 +375,8 @@ struct LauncherView: View {
         VStack(spacing: 0) {
             groupHeading("Recent")
             Text("No clips match “\(model.query)”.")
-                .font(.system(size: TypeScale.body))
-                .foregroundStyle(Color.yankTextTertiarySelected)
+                .font(.yankBody(TypeScale.body))
+                .foregroundStyle(Color.yankTextTertiary)
                 .padding(.horizontal, LauncherLayout.rowGap)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .frame(height: LauncherLayout.noClipsHeight)
@@ -392,7 +397,7 @@ struct LauncherView: View {
         .font(.system(size: TypeScale.body))
         .padding(.horizontal, LauncherLayout.rowGap)
         .frame(height: LauncherLayout.bannerHeight - Space.md)
-        .background(Color.yankSubtleFill, in: RoundedRectangle(cornerRadius: LauncherLayout.rowRadius))
+        .background(Color.yankSubtleFill, in: RoundedRectangle(cornerRadius: Radius.inset))
         .padding(.bottom, Space.md)
     }
 
@@ -518,9 +523,7 @@ private struct HistorySourceFade: ViewModifier {
             } else if model.draft != nil {
                 Button("Cancel") { _ = model.cancelDraft() }
                 Button("Save", action: onRunSelected)
-                    .buttonStyle(.borderedProminent)
-                    .tint(Color.yankAmber)
-                    .foregroundStyle(Color.yankAmberInk)
+                    .buttonStyle(YankButtonStyle(role: .primary))
                     .disabled(!model.canSaveDraft)
             } else if !model.markedClipIDs.isEmpty {
                 Text("\(model.markedClipIDs.count) selected")
@@ -531,7 +534,7 @@ private struct HistorySourceFade: ViewModifier {
             }
         }
         .font(.system(size: TypeScale.control))
-        .foregroundStyle(Color.yankTextTertiarySelected)
+        .foregroundStyle(Color.yankTextTertiary)
         .padding(.horizontal, Space.xl)
         .frame(height: LauncherLayout.footerHeight)
     }
@@ -577,7 +580,7 @@ struct LauncherRule: View {
 private func previewText(_ text: String) -> some View {
     ScrollView {
         Text(text)
-            .font(.system(size: TypeScale.body))
+            .font(.yankBody(TypeScale.body))
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, Space.xl)
@@ -606,7 +609,7 @@ private struct LauncherResultPreview: View {
             LauncherRule()
             if draft != nil {
                 TextEditor(text: Binding(get: { draft ?? "" }, set: { draft = $0 }))
-                    .font(.system(size: TypeScale.body))
+                    .font(.yankBody(TypeScale.body))
                     .scrollContentBackground(.hidden)
                     .padding(.horizontal, Space.lg)
                     .padding(.vertical, Space.sm)
@@ -628,12 +631,12 @@ private struct LauncherResultPreview: View {
                         Text(item.command.title).lineLimit(1)
                         if saveFailed {
                             Text("Could not save the change.")
-                                .font(.system(size: TypeScale.caption))
+                                .font(.yankBody(TypeScale.caption))
                                 .foregroundStyle(Color.yankDanger)
                         } else if let detail = item.command.subtitle {
                             Text(detail)
-                                .font(.system(size: TypeScale.caption))
-                                .foregroundStyle(Color.yankTextTertiarySelected)
+                                .font(.yankBody(TypeScale.caption))
+                                .foregroundStyle(Color.yankTextTertiary)
                                 .lineLimit(1)
                         }
                     }
@@ -672,18 +675,14 @@ private struct LauncherResultPreview: View {
                 saveFailed = false
             }
             Button("Save") { save(text, in: clip) }
-                .buttonStyle(.borderedProminent)
-                .tint(Color.yankAmber)
-                .foregroundStyle(Color.yankAmberInk)
+                .buttonStyle(YankButtonStyle(role: .primary))
                 .disabled(text.allSatisfy(\.isWhitespace))
         } else {
             if editableClip != nil {
                 Button("Edit…") { draft = content }
             }
             Button("Paste", action: onPaste)
-                .buttonStyle(.borderedProminent)
-                .tint(Color.yankAmber)
-                .foregroundStyle(Color.yankAmberInk)
+                .buttonStyle(YankButtonStyle(role: .primary))
         }
     }
 

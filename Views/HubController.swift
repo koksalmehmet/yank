@@ -515,21 +515,20 @@ final class HubController: NSObject {
         return true
     }
 
-    private static let colorGlyph = NSImage(named: "BrandGlyph")
-    private static let outlineGlyph = NSImage(named: "BrandGlyphOutline")
+    private static let symbolicGlyph = NSImage(named: "BrandGlyph")
     private static let glyphCanvas = NSSize(width: Metrics.glyphSize.width,
                                             height: Metrics.glyphSize.height + 2 * Metrics.dipDistance)
     private static let emptyGlyph = NSImage(size: glyphCanvas, flipped: false) { _ in true }
 
     static func glyph(for state: IconState) -> NSImage {
-        let source = state.paused ? outlineGlyph : colorGlyph
+        let source = symbolicGlyph
         let glyph = NSImage(size: glyphCanvas, flipped: false) { (rect: NSRect) -> Bool in
             let frame = NSRect(origin: NSPoint(x: rect.minX, y: rect.minY + Metrics.dipDistance),
                                size: Metrics.glyphSize)
             source?.draw(in: frame, from: .zero, operation: .sourceOver, fraction: state.paused ? 0.5 : 1)
             return true
         }
-        glyph.isTemplate = state.paused
+        glyph.isTemplate = true
         glyph.accessibilityDescription = state.accessibilityDescription
         return glyph
     }

@@ -18,12 +18,13 @@ struct ClipRowView: View {
 
     var body: some View {
         HStack(spacing: Space.lg) {
-            ClipMark(item: item, store: store)
+            ClipMark(item: item, store: store, foreground: isHighlighted ? .yankInk : .yankTextTertiary)
             title
+                .foregroundStyle(isHighlighted ? Color.yankInk : .yankText)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Text([item.deviceName, item.relativeAge].compactMap { $0 }.joined(separator: " · "))
                 .font(.yank(.footnote))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(isHighlighted ? Color.yankInk : .yankTextTertiary)
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
         }
@@ -36,8 +37,8 @@ struct ClipRowView: View {
     }
 
     private var rowFill: Color {
-        if isPressed { return Color.primary.opacity(0.06) }
-        if isHighlighted { return Color.yankAmber.opacity(0.18) }
+        if isHighlighted { return .yankHighlight }
+        if isPressed { return .yankSubtleFill }
         return .clear
     }
 
@@ -69,9 +70,11 @@ struct ClipMark: View {
     let item: ClipboardItem
     let store: ClipStore
 
-    private static let swatchSize: CGFloat = 18
-    private static let swatchRadius: CGFloat = 4
-    private static let thumbnailRadius: CGFloat = 6
+    var foreground = Color.yankTextTertiary
+
+    private static let swatchSize: CGFloat = 20
+    private static let swatchRadius = Radius.sm
+    private static let thumbnailRadius = Radius.sm
     private static let glyphSize: CGFloat = 18
 
     var body: some View {
@@ -100,6 +103,6 @@ struct ClipMark: View {
     private func glyph(_ name: String) -> some View {
         Image(systemName: name)
             .font(.system(size: Self.glyphSize, weight: .regular))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(foreground)
     }
 }

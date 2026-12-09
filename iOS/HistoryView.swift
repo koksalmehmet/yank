@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import SwiftUI
+import UIKit
 
 enum HistoryEmptyPresentation: Equatable {
     case syncFailed(String)
@@ -44,6 +45,7 @@ struct HistoryView: View {
     @State var appliedQuery = ""
     @State private var searchDebounceTask: Task<Void, Never>?
     @State private var showSettings = false
+    @FocusState private var searchFocused: Bool
     @State private var addition: IOSAddition?
     @State private var readAloud = IOSReadAloud()
     @State private var syncSettingsRequest = 0
@@ -58,7 +60,6 @@ struct HistoryView: View {
 
     private static let capsuleDurationMilliseconds = 1_600
     private static let highlightDurationMilliseconds = 2_000
-    private static let bannerListInsets = EdgeInsets(top: Space.lg, leading: Space.xl, bottom: 0, trailing: Space.xl)
 
     private struct CapsuleMessage: Equatable {
         let id: UUID
@@ -133,13 +134,7 @@ struct HistoryView: View {
 
     private var browse: some View {
         VStack(spacing: 0) {
-            Picker("Show", selection: $tab) {
-                Text("Recent").tag(ClipsTab.recent)
-                Text("Saved").tag(ClipsTab.saved)
-            }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, Space.xl)
-            .padding(.top, Space.xs)
+            segments
             tabContent
         }
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -164,6 +159,12 @@ struct HistoryView: View {
                 }
             }
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if searchEnabled {
+                searchField
+            }
+        }
+        .background(Color.yankSurface.ignoresSafeArea())
         .overlay(alignment: .bottom) {
             if let capsuleMessage {
                 FeedbackCapsule(
@@ -183,7 +184,10 @@ struct HistoryView: View {
         .animation(IOSMotion.state(reduceMotion), value: store.storageUnavailable)
         .animation(IOSMotion.state(reduceMotion), value: tab)
         .navigationBarTitleDisplayMode(.inline)
-        .modifier(PlatformSearchModifier(query: $query, isEnabled: searchEnabled))
+        .toolbar { header }
+        .toolbarBackground(Color.yankGround, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbarColorScheme(.dark, for: .navigationBar)
         .onChange(of: query) { _, newValue in scheduleSearch(for: newValue) }
         .onChange(of: libraryRequest) { _, request in
             guard request != 0, syncRuntime != nil else { return }
@@ -204,7 +208,6 @@ struct HistoryView: View {
             showCapsule("Arrived", symbol: "tray.and.arrow.down")
         }
         .onAppear { openRequestedClip() }
-        .toolbar { toolbarContent }
         .onChange(of: opensSyncSettings, initial: true) { _, open in
             if open { openSyncSettings() }
         }
@@ -254,29 +257,73 @@ struct HistoryView: View {
         showSettings = true
     }
 
-    // MARK: - Toolbar
-
-    @ToolbarContentBuilder private var toolbarContent: some ToolbarContent {
+    @ToolbarContentBuilder private var header: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
-            Text("Yank")
-                .font(.yank(.title3, weight: .semibold))
+            YankWordmark()
                 .accessibilityAddTraits(.isHeader)
         }
-        ToolbarItem(placement: .topBarTrailing) {
+        ToolbarItemGroup(placement: .topBarTrailing) {
             IOSAddMenu(addition: $addition)
-        }
-        ToolbarItem(placement: .topBarTrailing) {
             Button {
                 syncSettingsRequest = 0
                 showSettings = true
             } label: {
                 Image(systemName: "gearshape")
+                    .yankHeaderButton()
             }
+            .buttonStyle(.plain)
             .accessibilityLabel("Settings")
         }
-        if #available(iOS 26.0, *), searchEnabled {
-            DefaultToolbarItem(kind: .search, placement: .bottomBar)
+    }
+
+    private var segments: some View {
+        HistorySegments(selection: $tab)
+            .frame(height: YankTile.smallSize)
+            .padding(Space.xs)
+            .background(Color.yankWhiteWash, in: Capsule())
+            .padding(Space.xl)
+            .background {
+                UnevenRoundedRectangle(bottomLeadingRadius: Radius.block, bottomTrailingRadius: Radius.block)
+                    .fill(Color.yankGround)
+            }
+    }
+
+    private var searchField: some View {
+        HStack(spacing: Space.lg) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(Color.yankText)
+                .accessibilityHidden(true)
+            TextField("Search", text: $query, prompt: Text("Search").foregroundStyle(Color.yankTextTertiary))
+                .textFieldStyle(.plain)
+                .foregroundStyle(Color.yankText)
+                .tint(Color.yankHighlight)
+                .focused($searchFocused)
+                .submitLabel(.search)
+                .onSubmit { searchFocused = false }
+                .accessibilityAddTraits(.isSearchField)
+            if !query.isEmpty {
+                Button {
+                    query = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(Color.yankTextTertiary)
+                        .frame(width: ControlTarget.touch, height: ControlTarget.touch)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear text")
+            }
         }
+        .font(.yank(.body))
+        .padding(.horizontal, Space.xl + Space.xxs)
+        .frame(minHeight: ControlTarget.touch + Space.xs)
+        .background(Color.yankRaised, in: Capsule())
+        .overlay {
+            Capsule().strokeBorder(searchFocused ? Color.yankHighlight : .yankControlBorder,
+                                   lineWidth: searchFocused ? Stroke.focusRing : 1)
+        }
+        .padding(.horizontal, Space.xl)
+        .padding(.vertical, Space.md)
+        .background(Color.yankSurface)
     }
 
     // MARK: - Content
@@ -347,7 +394,7 @@ struct HistoryView: View {
         List {
             if let incoming {
                 IncomingClipBanner(item: incoming) { copyClip(incoming) }
-                    .listRowInsets(Self.bannerListInsets)
+                    .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: Space.xs, trailing: 0))
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
             }
@@ -357,20 +404,32 @@ struct HistoryView: View {
                         listRow(item)
                             .id(item.id)
                             .listRowInsets(EdgeInsets())
-                            .alignmentGuide(.listRowSeparatorLeading) { _ in IOSMetric.rowSeparatorLeading }
+                            .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
+                            .listRowBackground(rowBackground(for: item, in: section))
+                            .listRowSeparatorTint(.yankHairline)
                     }
                 } header: {
                     Text(section.label)
-                        .font(.yank(.footnote, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .textCase(nil)
+                        .yankSectionLabel()
                 }
             }
         }
-        .listStyle(.plain)
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .contentMargins(.top, Space.xl, for: .scrollContent)
         .listSectionSpacing(.compact)
         .animation(IOSMotion.spring(reduceMotion), value: filtered.map(\.id))
         .refreshable { await onRetrySync?() }
+    }
+
+    private func rowBackground(for item: ClipboardItem, in section: ClipSection) -> some View {
+        let top = item.id == section.items.first?.id ? Radius.card : 0
+        let bottom = item.id == section.items.last?.id ? Radius.card : 0
+        return UnevenRoundedRectangle(
+            topLeadingRadius: top, bottomLeadingRadius: bottom,
+            bottomTrailingRadius: bottom, topTrailingRadius: top
+        )
+        .fill(Color.yankRaised)
     }
 
     private func listRow(_ item: ClipboardItem) -> some View {
@@ -604,50 +663,42 @@ private struct IncomingClipBanner: View {
         HStack(spacing: Space.lg) {
             VStack(alignment: .leading, spacing: Space.xs) {
                 Text("From \(item.deviceName ?? "another device") · \(item.relativeAge)")
-                    .font(.yank(.footnote, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .font(.yank(.footnote))
+                    .foregroundStyle(Color.yankTextTertiary)
                 Text(item.kind.isLink ? (item.textContent ?? item.excerpt) : item.excerpt)
-                    .font(.yank(.body))
+                    .font(.yank(.body, weight: .bold))
+                    .foregroundStyle(Color.yankText)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            Button(action: onCopy) {
-                Text("Copy")
-                    .font(.yank(.body, weight: .semibold))
-                    .foregroundStyle(Color.yankAmberInk)
-                    .padding(.horizontal, Space.xl)
-                    .frame(height: IOSMetric.compactButtonHeight)
-                    .background(Color.yankAmber, in: RoundedRectangle(cornerRadius: IOSMetric.controlRadius, style: .continuous))
-                    .padding(.vertical, Space.xs)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
+            Button("Copy", action: onCopy)
+                .buttonStyle(YankButtonStyle(role: .highlight))
         }
         .padding(.horizontal, Space.xl)
-        .padding(.vertical, 10)
-        .background(Color.yankSurface, in: RoundedRectangle(cornerRadius: IOSMetric.bannerRadius, style: .continuous))
+        .padding(.vertical, Space.lg + Space.xxs)
+        .yankCard()
         .accessibilityElement(children: .contain)
     }
 }
 
-private struct PlatformSearchModifier: ViewModifier {
-    @Binding var query: String
-    var isEnabled: Bool
+private struct HistorySegments: UIViewRepresentable {
+    @Binding var selection: ClipsTab
 
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if isEnabled {
-            if #available(iOS 26.0, *) {
-                content.searchable(text: $query, prompt: "Search")
-            } else {
-                content.searchable(
-                    text: $query,
-                    placement: .navigationBarDrawer(displayMode: .automatic),
-                    prompt: "Search"
-                )
-            }
-        } else {
-            content
+    func makeUIView(context: Context) -> UISegmentedControl {
+        let control = UISegmentedControl(items: ["Recent", "Saved"])
+        control.accessibilityLabel = "Show"
+        control.applyYankStyle()
+        control.registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (control: UISegmentedControl, _) in
+            control.applyYankStyle()
         }
+        control.addAction(UIAction { [weak control] _ in
+            guard let control else { return }
+            selection = control.selectedSegmentIndex == 0 ? .recent : .saved
+        }, for: .valueChanged)
+        return control
+    }
+
+    func updateUIView(_ control: UISegmentedControl, context: Context) {
+        control.selectedSegmentIndex = selection == .recent ? 0 : 1
     }
 }

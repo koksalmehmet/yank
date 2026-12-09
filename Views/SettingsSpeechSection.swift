@@ -142,7 +142,7 @@ struct SettingsSpeechSection: View {
 
     private func note(_ text: String, color: Color = .secondary) -> some View {
         Text(text)
-            .font(.system(size: TypeScale.control))
+            .font(.yankBody(TypeScale.control))
             .foregroundStyle(color)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)

@@ -37,6 +37,7 @@ targets:
       path: Info.plist
       properties:
         CFBundleDevelopmentRegion: en
+        ATSApplicationFontsPath: Fonts
         CFBundleIconFile: AppIcon
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
@@ -56,6 +57,10 @@ targets:
             CFBundleURLSchemes:
               - yank
     sources:
+      - path: Assets/Fonts
+        type: folder
+        buildPhase: resources
+      - path: Assets/Symbols.xcassets
       - AppDelegate.swift
       - YankApp.swift
       - path: Shared
@@ -108,6 +113,10 @@ targets:
     platform: iOS
     deploymentTarget: "17.0"
     sources:
+      - path: Assets/Fonts
+        type: folder
+        buildPhase: resources
+      - path: Assets/Symbols.xcassets
       - Services/Log.swift
       - Shared/DesignScale.swift
       - Shared/ClipKind.swift
@@ -254,6 +263,9 @@ targets:
     platform: iOS
     deploymentTarget: "17.0"
     sources:
+      - path: Assets/Fonts
+        type: folder
+        buildPhase: resources
       - iOS/NotificationService.swift
       - iOS/PushKeychain.swift
       - Sources/YankSync/AppleSyncPrimitives.swift
@@ -277,6 +289,10 @@ targets:
     platform: iOS
     deploymentTarget: "17.0"
     sources:
+      - path: Assets/Fonts
+        type: folder
+        buildPhase: resources
+      - path: Assets/Symbols.xcassets
       - Sources/YankCore/ClipboardItem.swift
       - Sources/YankCore/ClipExpiration.swift
       - Sources/YankCore/AppLockPolicy.swift
@@ -299,7 +315,6 @@ targets:
       - Shared/YankInk.swift
       - Shared/ClipKind.swift
       - Shared/ClipPresentationCache.swift
-      - Shared/YankWordmark.swift
       - Shared/Theme.swift
       - iOS/YankIOSDesignSystem.swift
       - iOS/AppGroupContainer.swift
@@ -332,6 +347,9 @@ targets:
     platform: iOS
     deploymentTarget: "17.0"
     sources:
+      - path: Assets/Fonts
+        type: folder
+        buildPhase: resources
       - Sources/YankCore/ClipboardItem.swift
       - Sources/YankCore/ClipExpiration.swift
       - Sources/YankCore/AppLockPolicy.swift
@@ -346,7 +364,6 @@ targets:
       - Shared/YankInk.swift
       - Shared/ClipKind.swift
       - Shared/ClipPresentationCache.swift
-      - Shared/YankWordmark.swift
       - Shared/Theme.swift
       - iOS/YankIOSDesignSystem.swift
       - iOS/AppGroupContainer.swift
@@ -371,6 +388,12 @@ targets:
     platform: iOS
     deploymentTarget: "17.0"
     sources:
+      - path: Assets/Fonts
+        type: folder
+        buildPhase: resources
+      - Shared/DesignScale.swift
+      - Shared/YankInk.swift
+      - Shared/Theme.swift
       - iOS/IOSMicrophoneActivity.swift
       - iOS/Widgets/YankControlIntents.swift
       - iOS/Widgets/YankControls.swift

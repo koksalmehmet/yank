@@ -26,8 +26,14 @@ enum Radius {
     static let sm: CGFloat = 6
     static let md: CGFloat = 9
     static let lg: CGFloat = 13
-    static let window: CGFloat = 18
-    static let launcherWindow: CGFloat = 24
+    static let inset: CGFloat = 12
+    static let field: CGFloat = 14
+    static let card: CGFloat = 18
+    static let keyboardBar: CGFloat = 20
+    static let identity: CGFloat = 22
+    static let block: CGFloat = 28
+    static let window = card
+    static let launcherWindow = block
 }
 
 // MARK: - Icon sizing
@@ -91,15 +97,24 @@ enum MotionDuration {
     static let navigation = 0.28
 }
 
-// MARK: - Type scale (aligned to native macOS control metrics)
-
 enum TypeScale {
-    static let micro: CGFloat = 10
-    static let caption: CGFloat = 11
-    static let control: CGFloat = 12
-    static let body: CGFloat = 13
-    static let input: CGFloat = 14
-    static let title: CGFloat = 16
-    static let stat: CGFloat = 20
-    static let display: CGFloat = 24
+    static let caption: CGFloat = 13
+    static let body: CGFloat = 16
+    static let title: CGFloat = 22
+    static let display: CGFloat = 28
+    static let statement: CGFloat = 40
+
+    static let micro = caption
+    static let control = caption
+    static let input = body
+    static let stat = title
+}
+
+enum YankTile {
+    static let size = ControlTarget.touch
+    static let radius = Radius.field
+    static let mark: CGFloat = 28
+    static let smallSize: CGFloat = 36
+    static let smallRadius: CGFloat = 11
+    static let smallMark: CGFloat = 22
 }

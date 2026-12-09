@@ -58,7 +58,7 @@ struct LauncherAgentCardView: View {
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
             Text(answer.question)
-                .font(.system(size: LauncherLayout.fieldType))
+                .font(.yankBody(LauncherLayout.fieldType))
                 .lineLimit(1)
             Spacer(minLength: 0)
         }
@@ -72,7 +72,7 @@ struct LauncherAgentCardView: View {
     private var footer: some View {
         HStack(spacing: Space.md) {
             Text(answer.footer)
-                .font(.system(size: TypeScale.caption))
+                .font(.yankBody(TypeScale.caption))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             Spacer(minLength: Space.md)
@@ -95,7 +95,7 @@ struct LauncherAgentCardView: View {
                 GridRow {
                     ForEach(Array(columns.enumerated()), id: \.offset) { _, column in
                         Text(column)
-                            .font(.system(size: TypeScale.caption, weight: .semibold))
+                            .font(.yankBody(TypeScale.caption, weight: .semibold))
                             .foregroundStyle(.secondary)
                             .padding(.vertical, Space.sm)
                     }
@@ -105,7 +105,7 @@ struct LauncherAgentCardView: View {
                     GridRow {
                         ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
                             Text(cell)
-                                .font(.system(size: TypeScale.body))
+                                .font(.yankBody(TypeScale.body))
                                 .frame(height: LauncherLayout.rowHeight)
                         }
                     }
@@ -117,9 +117,9 @@ struct LauncherAgentCardView: View {
             VStack(alignment: .leading, spacing: Space.sm) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                     VStack(alignment: .leading, spacing: Space.xxs) {
-                        Text(item.title).font(.system(size: TypeScale.body))
+                        Text(item.title).font(.yankBody(TypeScale.body))
                         if let detail = item.detail {
-                            Text(detail).font(.system(size: TypeScale.control)).foregroundStyle(.secondary)
+                            Text(detail).font(.yankBody(TypeScale.control)).foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -138,7 +138,7 @@ struct LauncherAgentCardView: View {
             .accessibilityLabel(card.plainText)
         case let .text(text):
             Text(text)
-                .font(.system(size: TypeScale.body))
+                .font(.yankBody(TypeScale.body))
                 .textSelection(.enabled)
                 .padding(.horizontal, Space.md)
         }

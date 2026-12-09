@@ -70,7 +70,7 @@ struct IOSSavedReader: View {
                         if let result { resultCard(result) }
                         ForEach(text.paragraphs) { paragraph in
                             Text(spoken(paragraph))
-                                .font(.system(.body, design: .serif))
+                                .font(.yank(.body))
                                 .lineSpacing(Space.xs)
                                 .textSelection(.enabled)
                                 .id(paragraph.id)

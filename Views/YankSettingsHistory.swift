@@ -141,9 +141,7 @@ struct YankSettingsHistory: View {
                 .accessibilityAddTraits(.isHeader)
             ScrollView { CaptureExclusionSection(settings: settings) }
             Button("Done") { editingExcludedApps = false }
-                .buttonStyle(.borderedProminent)
-                .tint(Color.yankAmber)
-                .foregroundStyle(Color.yankAmberInk)
+                .buttonStyle(YankButtonStyle(role: .primary))
                 .keyboardShortcut(.defaultAction)
                 .frame(maxWidth: .infinity, alignment: .trailing)
         }

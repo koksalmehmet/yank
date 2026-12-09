@@ -164,7 +164,7 @@ struct IOSSpeechSettingsPage: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(entry.name)
-                    Text(detail(of: entry)).font(.footnote).foregroundStyle(.secondary)
+                    Text(detail(of: entry)).font(.yank(.footnote)).foregroundStyle(.secondary)
                 }
                 Spacer()
                 if active {
@@ -260,7 +260,7 @@ private struct IOSVocabularyEditor: View {
                     VStack(alignment: .leading) {
                         Text(entries[index].term)
                         if let spellings = entries[index].soundsLike, !spellings.isEmpty {
-                            Text(spellings.joined(separator: ", ")).font(.footnote).foregroundStyle(.secondary)
+                            Text(spellings.joined(separator: ", ")).font(.yank(.footnote)).foregroundStyle(.secondary)
                         }
                     }
                 }

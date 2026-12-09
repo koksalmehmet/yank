@@ -9,9 +9,6 @@ struct FeedbackCapsule: View {
     var symbol: String = "checkmark"
     var isError: Bool = false
 
-    private static let ink = Color.yankDynamic(light: 0x1D1D1F, dark: 0xF2F2F4)
-    private static let onInk = Color.yankDynamic(light: 0xFFFFFF, dark: 0x1D1D1F)
-
     var body: some View {
         HStack(spacing: Space.md) {
             Image(systemName: symbol)
@@ -20,10 +17,10 @@ struct FeedbackCapsule: View {
                 .font(.yank(.body, weight: .semibold))
                 .lineLimit(1)
         }
-        .foregroundStyle(Self.onInk)
+        .foregroundStyle(isError ? Color.yankLateInk : .yankSurface)
         .padding(.horizontal, 18)
         .frame(height: IOSMetric.toastHeight)
-        .background(Capsule().fill(Self.ink))
+        .background(isError ? Color.yankLateTint : .yankText, in: Capsule())
         .shadow(color: .black.opacity(0.2), radius: 10, y: 6)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(message)

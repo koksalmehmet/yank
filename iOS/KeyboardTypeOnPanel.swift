@@ -13,7 +13,6 @@ final class KeyboardTypeOnPanel: UIView {
         static let rowHeight: CGFloat = 44
         static let rowSpacing: CGFloat = 12
         static let iconSize: CGFloat = 24
-        static let titleFontSize: CGFloat = 20
         static let unreachableAlpha: CGFloat = 0.5
     }
 
@@ -25,27 +24,27 @@ final class KeyboardTypeOnPanel: UIView {
         init(symbol: String, title: String, note: String?, isCurrent: Bool, isReachable: Bool) {
             super.init(frame: .zero)
             let icon = UIImageView(image: UIImage(systemName: symbol))
-            icon.tintColor = .label
+            icon.tintColor = .yankText
             icon.contentMode = .scaleAspectFit
             icon.widthAnchor.constraint(equalToConstant: Metric.iconSize).isActive = true
             let name = UILabel()
             name.text = title
-            name.font = .preferredFont(forTextStyle: .body)
+            name.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: YankTypeface.body.uiKit(TypeScale.body))
             name.adjustsFontForContentSizeCategory = true
-            name.textColor = isReachable ? .label : .secondaryLabel
+            name.textColor = isReachable ? .yankText : .yankSecondary
             name.setContentHuggingPriority(.defaultLow, for: .horizontal)
             var parts: [UIView] = [icon, name]
             if isCurrent {
                 let check = UIImageView(image: UIImage(systemName: "checkmark"))
-                check.tintColor = .label
+                check.tintColor = .yankText
                 check.setContentHuggingPriority(.required, for: .horizontal)
                 parts.append(check)
             } else if let note {
                 let label = UILabel()
                 label.text = note
-                label.font = .preferredFont(forTextStyle: .footnote)
+                label.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: YankTypeface.body.uiKit(TypeScale.caption))
                 label.adjustsFontForContentSizeCategory = true
-                label.textColor = .secondaryLabel
+                label.textColor = .yankSecondary
                 label.setContentHuggingPriority(.required, for: .horizontal)
                 parts.append(label)
             }
@@ -86,7 +85,7 @@ final class KeyboardTypeOnPanel: UIView {
         let title = UILabel()
         title.text = "Type on"
         title.font = UIFontMetrics(forTextStyle: .title3)
-            .scaledFont(for: .systemFont(ofSize: Metric.titleFontSize, weight: .semibold))
+            .scaledFont(for: YankTypeface.heading.uiKit(TypeScale.title))
         title.adjustsFontForContentSizeCategory = true
         title.accessibilityTraits = .header
         var finish = UIButton.Configuration.plain()

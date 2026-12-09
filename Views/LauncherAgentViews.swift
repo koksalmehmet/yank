@@ -11,8 +11,8 @@ struct LauncherTokenMeter: View {
 
     var body: some View {
         Text(estimate.label)
-            .font(.system(size: TypeScale.control))
-            .foregroundStyle(estimate.isNearLimit ? AppTheme.active.foreground : Color.yankTextTertiarySelected)
+            .font(.yankBody(TypeScale.control))
+            .foregroundStyle(estimate.isNearLimit ? AppTheme.active.foreground : Color.yankTextTertiary)
             .lineLimit(1)
             .accessibilityLabel(estimate.label)
             .task(id: input) {
@@ -42,8 +42,8 @@ struct LauncherHiddenLabel: View {
     var body: some View {
         if count > 0 {
             Text("\(count) kept on this Mac")
-                .font(.system(size: TypeScale.control))
-                .foregroundStyle(Color.yankTextTertiarySelected)
+                .font(.yankBody(TypeScale.control))
+                .foregroundStyle(Color.yankTextTertiary)
                 .lineLimit(1)
         }
     }

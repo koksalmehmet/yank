@@ -28,6 +28,7 @@ struct IOSAddMenu: View {
             Button { addition = .qrCode } label: { Label("Read QR code", systemImage: "qrcode.viewfinder") }
         } label: {
             Image(systemName: "plus")
+                .yankHeaderButton()
         }
         .accessibilityLabel("Add")
     }

@@ -32,7 +32,7 @@ struct YankAddDeviceSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xl) {
             Text("What are you adding?")
-                .font(.system(size: TypeScale.input, weight: .semibold))
+                .font(.yankBody(TypeScale.input, weight: .semibold))
                 .accessibilityAddTraits(.isHeader)
             VStack(spacing: Space.sm) {
                 ForEach(YankAddDeviceChoice.allCases, id: \.self) { option in
@@ -44,9 +44,7 @@ struct YankAddDeviceSheet: View {
                 Button("Cancel", action: onCancel)
                     .keyboardShortcut(.cancelAction)
                 Button("Continue") { onContinue(choice) }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Color.yankAmber)
-                    .foregroundStyle(Color.yankAmberInk)
+                    .buttonStyle(YankButtonStyle(role: .primary))
                     .keyboardShortcut(.defaultAction)
             }
         }
@@ -59,12 +57,12 @@ struct YankAddDeviceSheet: View {
         return Button { choice = option } label: {
             HStack(spacing: Space.lg) {
                 Image(systemName: selected ? "largecircle.fill.circle" : "circle")
-                    .foregroundStyle(selected ? Color.yankAmber : .secondary)
+                    .foregroundStyle(selected ? Color.yankText : .yankTextTertiary)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: Space.xxs) {
                     Text(option.title)
                     Text(option.detail)
-                        .font(.system(size: TypeScale.caption))
+                        .font(.yankBody(TypeScale.caption))
                         .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
@@ -74,7 +72,7 @@ struct YankAddDeviceSheet: View {
             .background(Color.yankSubtleFill, in: RoundedRectangle(cornerRadius: Radius.md))
             .overlay {
                 RoundedRectangle(cornerRadius: Radius.md)
-                    .strokeBorder(selected ? Color.yankAmber : Color.yankHairline, lineWidth: selected ? Stroke.focusRing : Hairline.width)
+                    .strokeBorder(selected ? Color.yankHighlight : Color.yankHairline, lineWidth: selected ? Stroke.focusRing : Hairline.width)
             }
             .contentShape(Rectangle())
         }

@@ -1097,6 +1097,7 @@ private struct YankMainView: View {
             .sheet(isPresented: $showDictationReady) {
                 IOSDictationReadyView(session: runtime.dictation)
             }
+            .font(.yank(.body))
             .tint(settings.theme.foreground)
             .task {
                 pasteAccess.beginVisit()
