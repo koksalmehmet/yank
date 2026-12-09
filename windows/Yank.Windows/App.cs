@@ -30,6 +30,8 @@ internal sealed class App : Application
         {
             Resources["SystemAccentColor"] = Theme.Highlight.Color;
             Resources["ContentControlThemeFontFamily"] = Theme.Sans;
+            Resources["SystemControlFocusVisualPrimaryBrush"] = Theme.Highlight;
+            Resources["SystemControlFocusVisualSecondaryBrush"] = Theme.Canvas;
         }
         catch (Exception ex)
         {

@@ -290,7 +290,8 @@ internal sealed partial class YankWindow
         if (_settingsFrame is null)
         {
             _scroll = new ScrollViewer { Padding = new Thickness(0, 0, PagePadding, 0) };
-            Widgets.CardShadow.Receivers.Add(_scroll);
+            var shadowReceiver = new Border { Background = Theme.Canvas };
+            Widgets.CardShadow.Receivers.Add(shadowReceiver);
 
             var menu = new StackPanel { Spacing = Space.Xxs };
             _sidebarButtons.Clear();
@@ -364,6 +365,9 @@ internal sealed partial class YankWindow
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             Grid.SetRowSpan(block, 2);
             grid.Children.Add(block);
+            Grid.SetRow(shadowReceiver, 1);
+            Grid.SetColumn(shadowReceiver, 1);
+            grid.Children.Add(shadowReceiver);
             Grid.SetRow(_scroll, 1);
             Grid.SetColumn(_scroll, 1);
             grid.Children.Add(_scroll);

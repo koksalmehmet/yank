@@ -69,6 +69,10 @@ const BRICOLAGE_FILE: &str = "BricolageGrotesque-Variable.ttf";
 const DM_SANS_BYTES: &[u8] = include_bytes!("../data/fonts/dmsans/DMSans-Variable.ttf");
 const BRICOLAGE_BYTES: &[u8] = include_bytes!("../data/fonts/bricolage/BricolageGrotesque-Variable.ttf");
 
+const ICON_DIR: &str = "icons";
+const MARK_ICON_PATH: &str = "hicolor/scalable/status/app.yank.Yank-symbolic.svg";
+const MARK_ICON_BYTES: &[u8] = include_bytes!("../data/icons/hicolor/scalable/status/app.yank.Yank-symbolic.svg");
+
 #[link(name = "fontconfig")]
 unsafe extern "C" {
     fn FcConfigAppFontAddFile(config: *mut c_void, file: *const c_char) -> c_int;
@@ -138,6 +142,7 @@ pub fn animations_enabled() -> bool {
 
 pub fn apply_theme() {
     register_fonts();
+    register_icons();
     install_css(adw::StyleManager::default().is_dark(), animations_enabled());
 }
 
@@ -175,6 +180,28 @@ fn register_fonts() {
             eprintln!("yank: could not load the font {name}: {err}");
         }
     }
+}
+
+fn register_icons() {
+    let Some(display) = gdk::Display::default() else {
+        return;
+    };
+    let root = crate::config::data_dir().join(ICON_DIR);
+    let path = root.join(MARK_ICON_PATH);
+    let current = std::fs::metadata(&path).map(|meta| meta.len()).ok();
+    if current != Some(MARK_ICON_BYTES.len() as u64) {
+        if let Some(parent) = path.parent()
+            && let Err(err) = std::fs::create_dir_all(parent)
+        {
+            eprintln!("yank: could not create the icon folder: {err}");
+            return;
+        }
+        if let Err(err) = std::fs::write(&path, MARK_ICON_BYTES) {
+            eprintln!("yank: could not write the app icon: {err}");
+            return;
+        }
+    }
+    gtk4::IconTheme::for_display(&display).add_search_path(&root);
 }
 
 fn add_font_file(path: &Path) -> Result<(), String> {
@@ -268,6 +295,7 @@ fn install_css(is_dark: bool, animated: bool) {
 
 window, dialog, popover, tooltip {{
   font-family: {f_sans};
+  font-size: {t_body};
 }}
 
 window.yank-floating {{
@@ -598,7 +626,6 @@ button.yank-hold-btn {{
   color: {ON_HIGHLIGHT};
   padding: 0;
   min-width: 128px;
-  overflow: hidden;
 }}
 
 list.boxed-list,

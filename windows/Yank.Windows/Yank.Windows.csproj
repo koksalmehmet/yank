@@ -35,6 +35,7 @@
   </ItemGroup>
   <ItemGroup>
     <Content Include="Assets\Yank.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\AppIcon\*.png" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\Mark\*.png" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\Fonts\**\*" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Native\*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
