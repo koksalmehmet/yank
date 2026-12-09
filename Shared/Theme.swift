@@ -107,7 +107,6 @@ extension Color {
     static let yankBookmark = yankText
     static let yankDanger = Color(YankPlatformColor.yankDynamic(YankInk.danger))
     static let yankSuccess = Color(YankPlatformColor.yankDynamic(YankInk.success))
-    static let yankSuccessFill = Color(YankPlatformColor.yankDynamic(YankInk.successFill))
     static let yankOnSuccess = yankDynamic(light: 0xFFFFFF, dark: YankInk.ink)
 
     #if os(iOS)

@@ -106,6 +106,12 @@ struct YankSettingsView: View {
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(navigation.place == place ? .isSelected : [])
             }
+            Spacer(minLength: Space.lg)
+            Text("istanoz")
+                .font(.yankHeading(TypeScale.body, prominent: true))
+                .tracking(-TypeScale.body * 0.02)
+                .foregroundStyle(Color.yankSand.opacity(0.55))
+                .padding(.leading, Space.lg + Space.xxs)
         }
         .animation(YankMotion.navigation(reduceMotion), value: navigation.place)
         .padding(.horizontal, Space.md + Space.xxs)

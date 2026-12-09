@@ -127,7 +127,7 @@ struct IOSSyncButtonStyle: ButtonStyle {
 
 struct IOSSyncField<Field: Hashable>: View {
     @Environment(\.colorSchemeContrast) private var contrast
-    @ScaledMetric(relativeTo: .body) private var codeSize = 15.0
+    @ScaledMetric(relativeTo: .body) private var codeSize = TypeScale.body
 
     let title: String
     @Binding var text: String

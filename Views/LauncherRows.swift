@@ -72,7 +72,7 @@ struct LauncherRow: View {
                     .frame(width: LauncherLayout.iconSize, height: LauncherLayout.iconSize)
                     .accessibilityHidden(true)
                 titleLabel
-                if let shortcut { LauncherKeycaps(keys: [shortcut]) }
+                if let shortcut { LauncherKeycaps(keys: [shortcut], onSelectedRow: selected) }
                 trailing
                 if let markedOrder { orderBadge(markedOrder) }
                 if selected, let hint { actionHint(hint) }
@@ -103,7 +103,7 @@ struct LauncherRow: View {
         if isWorking {
             ProgressView().controlSize(.small).accessibilityLabel("Working")
         } else if let number, commandHeld {
-            LauncherKeycaps(keys: ["⌘", String(number)])
+            LauncherKeycaps(keys: ["⌘", String(number)], onSelectedRow: selected)
         } else if case .webSearch = item.content {
             EmptyView()
         } else if case let .runningTimer(timer) = item.content {
@@ -301,10 +301,12 @@ struct LauncherKeycaps: View {
     var held: Set<String> = []
     var large = false
     var highlighted = false
+    var onSelectedRow = false
 
     private static let largeHeight: CGFloat = 34
     private static let pressedScale: CGFloat = 0.92
     private static let pressedShade = 0.12
+    private static let selectedFillOpacity = 0.12
     private static let modifiers = Set(["⌘", "⌥", "⇧", "⌃"])
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -320,20 +322,31 @@ struct LauncherKeycaps: View {
         })
     }
 
+    private var foreground: Color {
+        if onSelectedRow { return .yankInk }
+        if highlighted { return .yankHighlight }
+        return dark ? .yankSand : .yankText
+    }
+
+    private var fill: Color {
+        if onSelectedRow { return .yankInk.opacity(Self.selectedFillOpacity) }
+        if highlighted { return .yankInk }
+        return dark ? .yankWhiteWash : .yankSubtleFill
+    }
+
     var body: some View {
         HStack(spacing: Space.xxs) {
             ForEach(Array(keys.enumerated()), id: \.offset) { _, key in
                 let pressed = held.contains(key) || (!reduceMotion && (heldModifiers.contains(key) || pressRequest != nil))
                 Text(key)
                     .font(.yankBody(large ? TypeScale.stat : TypeScale.caption, weight: .bold))
-                    .foregroundStyle(highlighted ? Color.yankHighlight : dark ? .yankSand : .yankText)
+                    .foregroundStyle(foreground)
                     .lineLimit(1)
                     .padding(.horizontal, large ? Space.md : Space.sm)
                     .frame(minWidth: LauncherLayout.keycapHeight,
                            minHeight: large ? Self.largeHeight : LauncherLayout.keycapHeight)
                     .background {
-                        shape.fill(held.contains(key) ? AppTheme.active.selectionFill
-                                   : highlighted ? Color.yankInk : dark ? .yankWhiteWash : .yankSubtleFill)
+                        shape.fill(held.contains(key) ? AppTheme.active.selectionFill : fill)
                             .overlay { shape.fill(Color.black.opacity(pressed ? Self.pressedShade : 0)) }
                     }
 

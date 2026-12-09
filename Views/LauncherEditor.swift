@@ -113,19 +113,13 @@ struct LauncherEditor: View {
         } label: {
             Text(title)
                 .font(.system(size: TypeScale.caption, weight: isSelected ? .semibold : .medium))
-                .foregroundStyle(isSelected ? AppTheme.active.foreground : Color.secondary)
+                .foregroundStyle(isSelected ? Color.yankInk : Color.secondary)
                 .padding(.horizontal, Space.md)
                 .padding(.vertical, Space.xs)
                 .background(
-                    isSelected ? AppTheme.active.selectionFill : Color.yankSubtleFill,
+                    isSelected ? Color.yankHighlight : Color.yankSubtleFill,
                     in: shape
                 )
-                .overlay {
-                    shape.strokeBorder(
-                        isSelected ? AppTheme.active.foreground : Color.clear,
-                        lineWidth: 1
-                    )
-                }
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(isSelected ? .isSelected : [])

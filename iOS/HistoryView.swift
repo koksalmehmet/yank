@@ -40,12 +40,13 @@ struct HistoryView: View {
     @Binding var requestedClipID: UUID?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .body) private var searchTextSize = TypeScale.body
     @State var tab = ClipsTab.recent
     @State var query = ""
     @State var appliedQuery = ""
     @State private var searchDebounceTask: Task<Void, Never>?
     @State private var showSettings = false
-    @FocusState private var searchFocused: Bool
+    @State private var searchFocused = false
     @State private var addition: IOSAddition?
     @State private var readAloud = IOSReadAloud()
     @State private var syncSettingsRequest = 0
@@ -289,41 +290,18 @@ struct HistoryView: View {
     }
 
     private var searchField: some View {
-        HStack(spacing: Space.lg) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(Color.yankText)
-                .accessibilityHidden(true)
-            TextField("Search", text: $query, prompt: Text("Search").foregroundStyle(Color.yankTextTertiary))
-                .textFieldStyle(.plain)
-                .foregroundStyle(Color.yankText)
-                .tint(Color.yankHighlight)
-                .focused($searchFocused)
-                .submitLabel(.search)
-                .onSubmit { searchFocused = false }
-                .accessibilityAddTraits(.isSearchField)
-            if !query.isEmpty {
-                Button {
-                    query = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(Color.yankTextTertiary)
-                        .frame(width: ControlTarget.touch, height: ControlTarget.touch)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Clear text")
+        HistorySearchBar(query: $query, isEditing: $searchFocused)
+            .padding(.horizontal, Space.md)
+            .frame(height: max(ControlTarget.touch + Space.xs, searchTextSize + Space.xl * 2))
+            .background(Color.yankRaised, in: Capsule())
+            .overlay {
+                Capsule().strokeBorder(searchFocused ? Color.yankHighlight : .yankControlBorder,
+                                       lineWidth: searchFocused ? Stroke.focusRing : 1)
+                    .allowsHitTesting(false)
             }
-        }
-        .font(.yank(.body))
-        .padding(.horizontal, Space.xl + Space.xxs)
-        .frame(minHeight: ControlTarget.touch + Space.xs)
-        .background(Color.yankRaised, in: Capsule())
-        .overlay {
-            Capsule().strokeBorder(searchFocused ? Color.yankHighlight : .yankControlBorder,
-                                   lineWidth: searchFocused ? Stroke.focusRing : 1)
-        }
-        .padding(.horizontal, Space.xl)
-        .padding(.vertical, Space.md)
-        .background(Color.yankSurface)
+            .padding(.horizontal, Space.xl)
+            .padding(.vertical, Space.md)
+            .background(Color.yankSurface)
     }
 
     // MARK: - Content
@@ -678,6 +656,74 @@ private struct IncomingClipBanner: View {
         .padding(.vertical, Space.lg + Space.xxs)
         .yankCard()
         .accessibilityElement(children: .contain)
+    }
+}
+
+private struct HistorySearchBar: UIViewRepresentable {
+    @Binding var query: String
+    @Binding var isEditing: Bool
+
+    func makeUIView(context: Context) -> UISearchBar {
+        let title = String(localized: "Search")
+        let bar = UISearchBar()
+        bar.searchBarStyle = .minimal
+        bar.placeholder = title
+        bar.returnKeyType = .search
+        bar.tintColor = .yankText
+        bar.setSearchFieldBackgroundImage(UIImage(), for: .normal)
+        bar.delegate = context.coordinator
+
+        let field = bar.searchTextField
+        field.textColor = .yankText
+        field.tintColor = .yankHighlight
+        field.attributedPlaceholder = NSAttributedString(
+            string: title, attributes: [.foregroundColor: UIColor.yankSecondary]
+        )
+        field.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: YankTypeface.body.uiKit(TypeScale.body))
+        field.adjustsFontForContentSizeCategory = true
+        field.clearButtonMode = .always
+        field.accessibilityLabel = title
+        field.accessibilityTraits.insert(.searchField)
+        return bar
+    }
+
+    func updateUIView(_ bar: UISearchBar, context: Context) {
+        context.coordinator.view = self
+        if (bar.text ?? "") != query { bar.text = query }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(view: self) }
+
+    final class Coordinator: NSObject, UISearchBarDelegate {
+        var view: HistorySearchBar
+
+        init(view: HistorySearchBar) {
+            self.view = view
+        }
+
+        func searchBarTextDidBeginEditing(_ searchBar: UISearchBar) {
+            view.isEditing = true
+            searchBar.showsCancelButton = true
+        }
+
+        func searchBarTextDidEndEditing(_ searchBar: UISearchBar) {
+            view.isEditing = false
+            searchBar.showsCancelButton = false
+        }
+
+        func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
+            view.query = searchText
+        }
+
+        func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
+            searchBar.searchTextField.resignFirstResponder()
+        }
+
+        func searchBarCancelButtonClicked(_ searchBar: UISearchBar) {
+            searchBar.text = ""
+            view.query = ""
+            searchBar.searchTextField.resignFirstResponder()
+        }
     }
 }
 

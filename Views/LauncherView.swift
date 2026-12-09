@@ -240,7 +240,7 @@ struct LauncherView: View {
                 .tint(Color.yankHighlight)
                 .focused($focusedSearchRequest, equals: model.openRequest)
                 .accessibilityAddTraits(.isSearchField)
-            YankBrandGlyph(mark: YankTile.smallMark)
+            YankBrandGlyph()
         }
         .padding(.leading, Space.xxl + Space.xxs)
         .padding(.trailing, Space.md + Space.xxs)

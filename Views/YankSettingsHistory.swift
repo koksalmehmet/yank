@@ -137,7 +137,8 @@ struct YankSettingsHistory: View {
     private var excludedAppsSheet: some View {
         VStack(alignment: .leading, spacing: Space.xl) {
             Text(LauncherSetting.apps.name)
-                .font(.system(size: TypeScale.input, weight: .semibold))
+                .font(.yankHeading(TypeScale.title))
+                .tracking(-TypeScale.title * 0.02)
                 .accessibilityAddTraits(.isHeader)
             ScrollView { CaptureExclusionSection(settings: settings) }
             Button("Done") { editingExcludedApps = false }
@@ -175,7 +176,8 @@ struct YankSettingsHistory: View {
         let isValid = forgetRangeStart <= forgetRangeEnd
         return VStack(alignment: .leading, spacing: Space.xl) {
             Text("Forget a time range")
-                .font(.system(size: TypeScale.input, weight: .semibold))
+                .font(.yankHeading(TypeScale.title))
+                .tracking(-TypeScale.title * 0.02)
                 .accessibilityAddTraits(.isHeader)
             Grid(alignment: .leading, horizontalSpacing: Space.lg, verticalSpacing: Space.md) {
                 GridRow {
