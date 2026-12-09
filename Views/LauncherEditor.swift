@@ -18,14 +18,14 @@ struct LauncherEditor: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: Space.lg) {
-                LauncherGlyph(name: draft.kind.symbol, isSelected: false, size: LauncherLayout.kindSymbolSize)
+                LauncherGlyph(name: draft.kind.symbol, size: LauncherLayout.kindSymbolSize)
                     .accessibilityHidden(true)
                 Text(draft.title)
-                    .font(.system(size: TypeScale.stat, weight: .medium))
+                    .font(.yankBody(TypeScale.stat, weight: .medium))
                     .accessibilityAddTraits(.isHeader)
                 if draft.kind == .text, !draft.isNew, let libraryName = draft.libraryName {
                     Text(libraryName)
-                        .font(.system(size: TypeScale.caption, weight: .medium))
+                        .font(.yankBody(TypeScale.caption, weight: .medium))
                         .foregroundStyle(Color.yankTextTertiary)
                         .padding(.horizontal, Space.sm)
                         .padding(.vertical, Space.xxs)
@@ -42,7 +42,7 @@ struct LauncherEditor: View {
                     if draft.isNew && !availableLibraries.isEmpty {
                         VStack(alignment: .leading, spacing: Space.sm) {
                             Text("Group")
-                                .font(.system(size: TypeScale.caption))
+                                .font(.yankBody(TypeScale.caption))
                                 .foregroundStyle(Color.yankTextTertiary)
                                 .accessibilityHidden(true)
                             ScrollView(.horizontal, showsIndicators: false) {
@@ -62,7 +62,7 @@ struct LauncherEditor: View {
                     if draft.showsContent {
                         field(.text) {
                             TextEditor(text: $draft.content)
-                                .font(.system(size: TypeScale.input))
+                                .font(.yankBody(TypeScale.input))
                                 .foregroundStyle(Color.yankCodeText)
                                 .lineSpacing(LauncherLayout.fullTextLineSpacing)
                                 .scrollContentBackground(.hidden)
@@ -84,7 +84,7 @@ struct LauncherEditor: View {
                 }
                 if saveFailed || !canWrite {
                     Text(saveStatus)
-                        .font(.system(size: TypeScale.caption))
+                        .font(.yankBody(TypeScale.caption))
                         .foregroundStyle(Color.yankDanger)
                 }
             }
@@ -164,7 +164,7 @@ struct LauncherEditor: View {
 
     private func fieldDetail(_ detail: String, isError: Bool = false) -> some View {
         Text(detail)
-            .font(.system(size: TypeScale.caption))
+            .font(.yankBody(TypeScale.caption))
             .foregroundStyle(isError ? Color.yankDanger : Color.yankTextTertiary)
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -174,7 +174,7 @@ struct LauncherEditor: View {
     ) -> some View {
         VStack(alignment: .leading, spacing: Space.sm) {
             Text(field.rawValue)
-                .font(.system(size: TypeScale.caption))
+                .font(.yankBody(TypeScale.caption))
                 .foregroundStyle(Color.yankTextTertiary)
                 .accessibilityHidden(true)
             content()
@@ -186,7 +186,7 @@ struct LauncherEditor: View {
         let isInvalid = error(for: field) != nil
         let hasFocus = focused == field
         let edge = Color.primary.opacity(contrast == .increased ? 1 : 0.58)
-        let ring = isInvalid ? Color.yankDanger : (hasFocus ? AppTheme.active.foreground : edge)
+        let ring = isInvalid ? Color.yankDanger : (hasFocus ? Color.yankHighlight : edge)
         return shape.fill(Color.yankRaised.opacity(0.72))
             .overlay {
                 shape.strokeBorder(ring, lineWidth: isInvalid || hasFocus ? Stroke.focusRing : 1)

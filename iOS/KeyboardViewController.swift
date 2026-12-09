@@ -18,49 +18,22 @@ private enum KeyboardTab: Int, CaseIterable {
 }
 
 private enum KeyboardMetrics {
-    static let baseHeight: CGFloat = 336
+    static let typingHeight: CGFloat = 336
+    static let listHeight: CGFloat = 370
     static let maxHeightScale: CGFloat = 1.35
     static let outerHorizontalInset: CGFloat = 8
-    static let outerTopInset: CGFloat = 6
+    static let outerTopInset = Space.md
     static let outerBottomInset: CGFloat = 6
-    static let segmentHeight: CGFloat = 34
-    static let listCornerRadius: CGFloat = 12
-    static let rowMinHeight: CGFloat = 44
-    static let rowHorizontalInset: CGFloat = 12
-    static let keyHeight: CGFloat = 42
-    static let keyCornerRadius: CGFloat = 8
-    static let keyMinWidth: CGFloat = 44
-    static let returnKeyMinWidth: CGFloat = 66
+    static let rowMinHeight = ControlTarget.touch
+    static let rowHorizontalInset = Space.xl
+    static let keyMinWidth: CGFloat = 50
+    static let returnKeyMinWidth: CGFloat = 88
     static let keySpacing: CGFloat = 6
-    static let sectionSpacing: CGFloat = 6
+    static let sectionSpacing = Space.md
     static let pressDuration: TimeInterval = 0.10
     static let deleteRepeatDelay: TimeInterval = 0.36
     static let deleteRepeatInterval: TimeInterval = 0.09
     static let openNoticeDuration: TimeInterval = 5.0
-}
-
-private enum KeyboardPalette {
-    static let backdrop = UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.17, green: 0.17, blue: 0.18, alpha: 1)
-            : UIColor(red: 0.827, green: 0.835, blue: 0.859, alpha: 1)
-    }
-
-    static let listBackground = UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.28, green: 0.28, blue: 0.29, alpha: 1)
-            : .white
-    }
-
-    static let rowFlash = UIColor(red: 0.949, green: 0.663, blue: 0, alpha: 0.28)
-
-    static let keyBackground = UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.35, green: 0.35, blue: 0.36, alpha: 1)
-            : UIColor(red: 0.675, green: 0.690, blue: 0.729, alpha: 1)
-    }
-
-    static let keyShadow = UIColor.black.withAlphaComponent(0.18)
 }
 
 final class KeyboardViewController: UIInputViewController {
@@ -79,6 +52,7 @@ final class KeyboardViewController: UIInputViewController {
     private var typingView: KeyboardTypingView?
 
     private let rootStack = UIStackView()
+    private let identityBar = UIStackView()
     private let tabControl = UISegmentedControl(items: KeyboardTab.allCases.map(\.title))
     private let listContainer = UIView()
     private let listScrollView = UIScrollView()
@@ -107,17 +81,20 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        if #available(iOS 26.0, *) {
-            view.backgroundColor = .clear
-        } else {
-            view.backgroundColor = KeyboardPalette.backdrop
-        }
+        view.backgroundColor = .yankKeyboard
         configureLayout()
         configureTyping()
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (controller: KeyboardViewController, _) in
             controller.handleContentSizeChange()
         }
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (controller: KeyboardViewController, _) in
+            controller.updateListShadow()
+        }
         render()
+    }
+
+    private func updateListShadow() {
+        listContainer.layer.shadowColor = UIColor.yankCardShadow.resolvedColor(with: traitCollection).cgColor
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -150,7 +127,7 @@ final class KeyboardViewController: UIInputViewController {
     // MARK: - Layout
 
     private func configureLayout() {
-        let constraint = view.heightAnchor.constraint(equalToConstant: KeyboardMetrics.baseHeight)
+        let constraint = view.heightAnchor.constraint(equalToConstant: KeyboardMetrics.typingHeight)
         constraint.priority = .defaultHigh
         constraint.isActive = true
         heightConstraint = constraint
@@ -162,18 +139,15 @@ final class KeyboardViewController: UIInputViewController {
         rootStack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(rootStack)
 
-        tabControl.selectedSegmentIndex = selectedTab.rawValue
-        tabControl.setTitleTextAttributes(
-            [.font: UIFontMetrics(forTextStyle: .footnote)
-                .scaledFont(for: .systemFont(ofSize: 13, weight: .semibold))],
-            for: .normal
-        )
-        tabControl.addAction(UIAction { [weak self] _ in self?.tabChanged() }, for: .valueChanged)
-        tabControl.accessibilityLabel = "Show"
-
-        listContainer.backgroundColor = KeyboardPalette.listBackground
-        listContainer.layer.cornerRadius = KeyboardMetrics.listCornerRadius
-        listContainer.clipsToBounds = true
+        configureIdentityBar()
+        listContainer.backgroundColor = .yankCard
+        listContainer.layer.cornerRadius = Radius.card
+        listContainer.layer.shadowOpacity = 1
+        listContainer.layer.shadowRadius = 16
+        listContainer.layer.shadowOffset = CGSize(width: 0, height: Space.lg)
+        updateListShadow()
+        listScrollView.layer.cornerRadius = Radius.card
+        listScrollView.clipsToBounds = true
 
         listScrollView.showsVerticalScrollIndicator = true
         listScrollView.alwaysBounceVertical = false
@@ -207,14 +181,15 @@ final class KeyboardViewController: UIInputViewController {
         bottomBar.addArrangedSubview(returnButton)
         updateInputModeSwitchVisibility()
 
-        openNoticeLabel.font = .preferredFont(forTextStyle: .footnote)
+        openNoticeLabel.font = UIFontMetrics(forTextStyle: .footnote)
+            .scaledFont(for: YankTypeface.body.uiKit(TypeScale.caption))
         openNoticeLabel.adjustsFontForContentSizeCategory = true
-        openNoticeLabel.textColor = .secondaryLabel
+        openNoticeLabel.textColor = .yankSecondary
         openNoticeLabel.textAlignment = .center
         openNoticeLabel.numberOfLines = 2
         openNoticeLabel.isHidden = true
 
-        rootStack.addArrangedSubview(tabControl)
+        rootStack.addArrangedSubview(identityBar)
         rootStack.addArrangedSubview(listContainer)
         rootStack.addArrangedSubview(openNoticeLabel)
         rootStack.addArrangedSubview(bottomBar)
@@ -224,8 +199,6 @@ final class KeyboardViewController: UIInputViewController {
             rootStack.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -KeyboardMetrics.outerHorizontalInset),
             rootStack.topAnchor.constraint(equalTo: view.topAnchor, constant: KeyboardMetrics.outerTopInset),
             rootStack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -KeyboardMetrics.outerBottomInset),
-
-            tabControl.heightAnchor.constraint(greaterThanOrEqualToConstant: KeyboardMetrics.segmentHeight),
 
             listScrollView.leadingAnchor.constraint(equalTo: listContainer.leadingAnchor),
             listScrollView.trailingAnchor.constraint(equalTo: listContainer.trailingAnchor),
@@ -240,16 +213,56 @@ final class KeyboardViewController: UIInputViewController {
         ])
     }
 
+    private func configureIdentityBar() {
+        identityBar.applyYankKeyboardBar()
+        identityBar.spacing = Space.md
+        let barHeight = identityBar.heightAnchor.constraint(equalToConstant: IOSMetric.keyboardBarHeight)
+        barHeight.priority = .defaultHigh
+        barHeight.isActive = true
+
+        let track = UIView()
+        track.backgroundColor = .yankWhiteWash
+        track.layer.cornerRadius = ControlTarget.touch / 2
+        track.addSubview(tabControl)
+        tabControl.translatesAutoresizingMaskIntoConstraints = false
+        tabControl.selectedSegmentIndex = selectedTab.rawValue
+        tabControl.applyYankStyle()
+        tabControl.addAction(UIAction { [weak self] _ in self?.tabChanged() }, for: .valueChanged)
+        tabControl.accessibilityLabel = "Show"
+
+        let mic = UIButton(configuration: .yankMicrophone())
+        mic.accessibilityLabel = "Dictate"
+        mic.addAction(UIAction { [weak self] _ in
+            self?.showTyping()
+            self?.dictation.toggle()
+        }, for: .touchUpInside)
+
+        identityBar.addArrangedSubview(UIView.yankSmallTile())
+        identityBar.addArrangedSubview(track)
+        identityBar.addArrangedSubview(mic)
+        NSLayoutConstraint.activate([
+            track.heightAnchor.constraint(equalToConstant: ControlTarget.touch),
+            tabControl.topAnchor.constraint(equalTo: track.topAnchor, constant: Space.xs),
+            tabControl.bottomAnchor.constraint(equalTo: track.bottomAnchor, constant: -Space.xs),
+            tabControl.leadingAnchor.constraint(equalTo: track.leadingAnchor, constant: Space.xs),
+            tabControl.trailingAnchor.constraint(equalTo: track.trailingAnchor, constant: -Space.xs),
+            mic.widthAnchor.constraint(equalToConstant: YankTile.smallSize),
+            mic.heightAnchor.constraint(equalToConstant: YankTile.smallSize)
+        ])
+    }
+
     private func updateKeyboardHeight() {
+        let base = isShowingList ? KeyboardMetrics.listHeight : KeyboardMetrics.typingHeight
         let scaled = min(
-            UIFontMetrics.default.scaledValue(for: KeyboardMetrics.baseHeight, compatibleWith: traitCollection),
-            KeyboardMetrics.baseHeight * KeyboardMetrics.maxHeightScale
+            UIFontMetrics.default.scaledValue(for: base, compatibleWith: traitCollection),
+            base * KeyboardMetrics.maxHeightScale
         )
         heightConstraint?.constant = scaled
     }
 
     private func handleContentSizeChange() {
         updateKeyboardHeight()
+        tabControl.applyYankStyle()
         globeButton.setNeedsUpdateConfiguration()
         letterKeysButton.setNeedsUpdateConfiguration()
         deleteButton.setNeedsUpdateConfiguration()
@@ -339,7 +352,8 @@ final class KeyboardViewController: UIInputViewController {
 
     private func applyMode() {
         typingView?.isHidden = isShowingList
-        tabControl.isHidden = !isShowingList || isAppLocked
+        identityBar.isHidden = !isShowingList || isAppLocked
+        updateKeyboardHeight()
         listContainer.isHidden = !isShowingList
         bottomBar.isHidden = !isShowingList
     }
@@ -815,7 +829,7 @@ final class KeyboardViewController: UIInputViewController {
 private final class KeyboardSeparator: UIView {
     init() {
         super.init(frame: .zero)
-        backgroundColor = .separator
+        backgroundColor = .yankDivider
         translatesAutoresizingMaskIntoConstraints = false
         heightAnchor.constraint(equalToConstant: Hairline.width).isActive = true
     }
@@ -839,18 +853,20 @@ private final class KeyboardRow: UIControl {
         titleLabel.text = title
         titleLabel.numberOfLines = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 3 : 1
         titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.textColor = isDimmed ? .secondaryLabel : .label
+        titleLabel.textColor = isDimmed ? .yankSecondary : .yankText
         titleLabel.adjustsFontForContentSizeCategory = true
         titleLabel.font = isCode
-            ? UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .monospacedSystemFont(ofSize: 15, weight: .regular))
-            : .preferredFont(forTextStyle: .body)
+            ? UIFontMetrics(forTextStyle: .body)
+                .scaledFont(for: .monospacedSystemFont(ofSize: TypeScale.body, weight: .regular))
+            : UIFontMetrics(forTextStyle: .body).scaledFont(for: YankTypeface.body.uiKit(TypeScale.body))
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         metaLabel.text = meta
         metaLabel.isHidden = meta == nil
-        metaLabel.font = .preferredFont(forTextStyle: .footnote)
+        metaLabel.font = UIFontMetrics(forTextStyle: .footnote)
+            .scaledFont(for: YankTypeface.body.uiKit(TypeScale.caption))
         metaLabel.adjustsFontForContentSizeCategory = true
-        metaLabel.textColor = .secondaryLabel
+        metaLabel.textColor = .yankSecondary
         metaLabel.numberOfLines = 1
         metaLabel.setContentHuggingPriority(.required, for: .horizontal)
         metaLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -877,14 +893,14 @@ private final class KeyboardRow: UIControl {
 
     func flashInserted() {
         if UIAccessibility.isReduceMotionEnabled {
-            backgroundColor = KeyboardPalette.rowFlash
+            backgroundColor = UIColor(Color.yankTint)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
                 self?.backgroundColor = nil
             }
             return
         }
         UIView.animate(withDuration: 0.08, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
-            self.backgroundColor = KeyboardPalette.rowFlash
+            self.backgroundColor = UIColor(Color.yankTint)
         } completion: { _ in
             UIView.animate(withDuration: 0.20, delay: 0.02, options: [.allowUserInteraction, .beginFromCurrentState]) {
                 self.backgroundColor = nil
@@ -895,7 +911,7 @@ private final class KeyboardRow: UIControl {
     override var isHighlighted: Bool {
         didSet {
             guard isHighlighted != oldValue else { return }
-            backgroundColor = isHighlighted ? UIColor.label.withAlphaComponent(0.06) : nil
+            backgroundColor = isHighlighted ? UIColor(Color.yankSubtleFill) : nil
         }
     }
 }
@@ -903,29 +919,19 @@ private final class KeyboardRow: UIControl {
 // MARK: - Bottom key cap
 
 private final class KeyboardKeyButton: UIButton {
-    private static let baseFontSize: CGFloat = 15
-
     var onAccessibilityActivate: (() -> Void)?
 
     init(title: String?, symbol: String?, minWidth: CGFloat) {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        var configuration = UIButton.Configuration.plain()
-        configuration.title = title
-        configuration.image = symbol.flatMap { UIImage(systemName: $0) }
-        configuration.baseForegroundColor = .label
-        configuration.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 10)
-        configuration.background.backgroundColor = KeyboardPalette.keyBackground
-        configuration.background.cornerRadius = KeyboardMetrics.keyCornerRadius
-        configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(textStyle: .body)
-        self.configuration = configuration
+        configuration = .yankKey(title: title, symbol: symbol, inset: Space.lg + Space.xxs)
         configurationUpdateHandler = { button in
             var updated = button.configuration
             updated?.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
                 var outgoing = incoming
                 outgoing.font = UIFontMetrics(forTextStyle: .subheadline)
                     .scaledFont(
-                        for: .systemFont(ofSize: Self.baseFontSize, weight: .regular),
+                        for: YankTypeface.body.uiKit(TypeScale.body),
                         compatibleWith: button.traitCollection
                     )
                 return outgoing
@@ -934,14 +940,11 @@ private final class KeyboardKeyButton: UIButton {
         }
         titleLabel?.adjustsFontForContentSizeCategory = true
 
-        layer.shadowColor = KeyboardPalette.keyShadow.cgColor
-        layer.shadowOpacity = 1
-        layer.shadowRadius = 0.5
-        layer.shadowOffset = CGSize(width: 0, height: 1)
+        applyYankKeyShadow()
 
         NSLayoutConstraint.activate([
             widthAnchor.constraint(greaterThanOrEqualToConstant: minWidth),
-            heightAnchor.constraint(greaterThanOrEqualToConstant: KeyboardMetrics.keyHeight)
+            heightAnchor.constraint(greaterThanOrEqualToConstant: ControlTarget.touch)
         ])
         setContentHuggingPriority(.required, for: .horizontal)
         setContentCompressionResistancePriority(.required, for: .horizontal)

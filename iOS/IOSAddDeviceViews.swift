@@ -159,7 +159,7 @@ private struct IOSAddDeviceConfirm: View {
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(.systemBackground).ignoresSafeArea())
+        .background(Color.yankSurface.ignoresSafeArea())
     }
 
     @ViewBuilder private var detail: some View {
@@ -243,21 +243,14 @@ struct IOSRecoveryKeyView: View {
             }
             .padding(.horizontal, Space.xl)
             Spacer(minLength: 0)
-            Button(action: restore) {
-                Text("Continue")
-                    .font(.yank(.body, weight: .semibold))
-                    .foregroundStyle(Color.yankAmberInk)
-                    .frame(maxWidth: .infinity, minHeight: IOSMetric.primaryButtonHeight)
-                    .background(Color.yankAmber, in: RoundedRectangle(cornerRadius: IOSMetric.controlRadius, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .disabled(!canContinue)
-            .opacity(canContinue ? 1 : 0.5)
-            .padding(.horizontal, Space.xl)
-            .padding(.bottom, Space.xl)
+            Button("Continue", action: restore)
+                .buttonStyle(YankButtonStyle(role: .primary, expands: true))
+                .disabled(!canContinue)
+                .padding(.horizontal, Space.xl)
+                .padding(.bottom, Space.xl)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(.systemBackground).ignoresSafeArea())
+        .background(Color.yankSurface.ignoresSafeArea())
         .onAppear { focusedField = .server }
     }
 
@@ -362,7 +355,7 @@ struct IOSAddDeviceHostView: View {
                 .padding(.bottom, Space.xl)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(.systemBackground).ignoresSafeArea())
+        .background(Color.yankSurface.ignoresSafeArea())
         .interactiveDismissDisabled()
         .fullScreenCover(isPresented: $scanning) {
             IOSApproveScanView(server: server, close: { scanning = false }, started: { scanning = false })
@@ -434,29 +427,18 @@ struct IOSAddDeviceHostView: View {
     @ViewBuilder private var buttons: some View {
         if server.pairingCheck != nil, !server.pairingApproved {
             HStack(spacing: Space.md) {
-                Button(action: cancel) { buttonLabel("Don’t add").foregroundStyle(.primary).background(Color.yankSubtleFill, in: buttonShape) }
-                    .buttonStyle(.plain)
-                Button { Task { await server.confirmPairingCheck() } } label: {
-                    buttonLabel("Add device").foregroundStyle(Color.yankAmberInk).background(Color.yankAmber, in: buttonShape)
+                Button("Don’t add", action: cancel)
+                    .buttonStyle(YankButtonStyle(expands: true))
+                Button("Add device") {
+                    Task { await server.confirmPairingCheck() }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(YankButtonStyle(role: .primary, expands: true))
                 .disabled(server.isBusy)
             }
         } else {
-            Button(action: cancel) { buttonLabel("Cancel").foregroundStyle(.primary).background(Color.yankSubtleFill, in: buttonShape) }
-                .buttonStyle(.plain)
+            Button("Cancel", action: cancel)
+                .buttonStyle(YankButtonStyle(expands: true))
         }
-    }
-
-    private var buttonShape: RoundedRectangle {
-        RoundedRectangle(cornerRadius: IOSMetric.controlRadius, style: .continuous)
-    }
-
-    private func buttonLabel(_ title: String) -> some View {
-        Text(title)
-            .font(.yank(.body, weight: .semibold))
-            .frame(maxWidth: .infinity, minHeight: IOSMetric.primaryButtonHeight)
-            .contentShape(Rectangle())
     }
 
     private func waiting(until expires: Date) -> some View {

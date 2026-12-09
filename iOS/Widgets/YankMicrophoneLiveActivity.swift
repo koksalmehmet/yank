@@ -14,13 +14,13 @@ struct YankMicrophoneLiveActivity: Widget {
                 Image(systemName: "mic.fill")
                     .accessibilityHidden(true)
                 VStack(alignment: .leading) {
-                    Text(Self.title(context.attributes.purpose, context.state.stage)).font(.headline)
+                    Text(Self.title(context.attributes.purpose, context.state.stage)).font(.yank(.headline))
                     if let destination = context.state.destination {
-                        Text("Typing on \(destination)").font(.footnote).foregroundStyle(.secondary)
+                        Text("Typing on \(destination)").font(.yank(.footnote)).foregroundStyle(Color.yankTextTertiary)
                     }
                 }
                 Spacer()
-                Button(intent: StopMicrophoneIntent()) { Text("Stop") }
+                Button(intent: StopMicrophoneIntent()) { Text("Stop").font(.yank(.body, weight: .bold)) }
             }
             .padding()
         } dynamicIsland: { context in
@@ -29,14 +29,14 @@ struct YankMicrophoneLiveActivity: Widget {
                     Image(systemName: "mic.fill").foregroundStyle(.red).accessibilityHidden(true)
                 }
                 DynamicIslandExpandedRegion(.center) {
-                    Text(Self.title(context.attributes.purpose, context.state.stage))
+                    Text(Self.title(context.attributes.purpose, context.state.stage)).font(.yank(.headline))
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    Button(intent: StopMicrophoneIntent()) { Text("Stop") }
+                    Button(intent: StopMicrophoneIntent()) { Text("Stop").font(.yank(.body, weight: .bold)) }
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     if let destination = context.state.destination {
-                        Text("Typing on \(destination)").font(.footnote).foregroundStyle(.secondary)
+                        Text("Typing on \(destination)").font(.yank(.footnote)).foregroundStyle(Color.yankTextTertiary)
                     }
                 }
             } compactLeading: {
@@ -47,7 +47,7 @@ struct YankMicrophoneLiveActivity: Widget {
                     case .dictation:
                         Image(systemName: "waveform").foregroundStyle(.orange).accessibilityHidden(true)
                     case .meeting:
-                        Text(context.state.startedAt, style: .timer).monospacedDigit().frame(maxWidth: 48)
+                        Text(context.state.startedAt, style: .timer).font(.yank(.footnote)).monospacedDigit().frame(maxWidth: 48)
                     }
                 }
             } minimal: {

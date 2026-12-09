@@ -94,15 +94,18 @@ struct SavedListView: View {
                                 Button { open(entry) } label: { SavedRow(entry: entry, detail: detail(for: entry)) }
                                     .buttonStyle(.plain)
                                     .listRowInsets(EdgeInsets())
-                                    .alignmentGuide(.listRowSeparatorLeading) { _ in IOSMetric.rowSeparatorLeading }
+                                    .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
+                                    .listRowBackground(Color.yankRaised)
+                                    .listRowSeparatorTint(.yankHairline)
                                     .contextMenu { menu(for: entry) }
                             }
                         } header: {
-                            if let group = section.group { Text(group) }
+                            if let group = section.group { Text(group).yankSectionLabel() }
                         }
                     }
                 }
-                .listStyle(.plain)
+                .listStyle(.insetGrouped)
+                .scrollContentBackground(.hidden)
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {

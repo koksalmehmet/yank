@@ -7,7 +7,7 @@ import SwiftUI
 @MainActor
 final class YankWindowController: NSWindowController, NSWindowDelegate {
     private static let setupSize = NSSize(width: 648, height: 400)
-    private static let settingsSize = NSSize(width: 740, height: 480)
+    private static let settingsSize = NSSize(width: 808, height: 500)
 
     private let model: YankWindowModel
     private let sync: YankSyncState
@@ -172,7 +172,7 @@ private struct YankWindowRoot: View {
             }
         }
         .ignoresSafeArea(.container)
-        .tint(AppTheme.active.color)
+        .tint(Color.yankText)
         .background {
             KeyRecorder(
                 isRecording: model.recording,

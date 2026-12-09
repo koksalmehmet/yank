@@ -40,6 +40,8 @@ struct SettingsView: View {
                 }
                 NavigationLink("Commands") { IOSCommandsSettingsPage(settings: settings, runtime: syncRuntime) }
             }
+            .scrollContentBackground(.hidden)
+            .background(Color.yankSurface)
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(isPresented: $showSync) {
@@ -54,6 +56,9 @@ struct SettingsView: View {
                 }
             }
         }
+        .font(.yank(.body))
+        .foregroundStyle(Color.yankText)
+        .toggleStyle(YankToggleStyle())
         .overlay {
             if IOSAppLock.shared.isLocked {
                 IOSAppLockOverlay(
@@ -147,7 +152,10 @@ private extension IOSAppRuntime {
 private extension View {
     /// The page title of a Settings page.
     func settingsPageTitle(_ title: String) -> some View {
-        navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+        scrollContentBackground(.hidden)
+            .background(Color.yankSurface)
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -172,7 +180,7 @@ private struct IOSGeneralSettingsPage: View {
                         HStack(spacing: Space.sm) {
                             Text(keyboardIsOn ? "On" : "Off")
                             Image(systemName: "chevron.right")
-                                .font(.footnote.weight(.semibold))
+                                .font(.yank(.footnote, weight: .semibold))
                                 .foregroundStyle(.tertiary)
                         }
                     }
@@ -381,7 +389,7 @@ private struct IOSDevicesSettingsPage: View {
             Text(title)
             Spacer()
             Image(systemName: "chevron.right")
-                .font(.footnote.weight(.semibold))
+                .font(.yank(.footnote, weight: .semibold))
                 .foregroundStyle(.tertiary)
         }
         .contentShape(Rectangle())

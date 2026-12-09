@@ -194,9 +194,7 @@ private struct MCPConnectAgentSheet: View {
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Button("Create Token", action: createAgent)
-                    .buttonStyle(.borderedProminent)
-                    .tint(AppTheme.active.color)
-                    .foregroundStyle(AppTheme.active.onAccent)
+                    .buttonStyle(YankButtonStyle(role: .primary))
                     .keyboardShortcut(.defaultAction)
                     .disabled(trimmed.isEmpty)
             }
@@ -240,9 +238,7 @@ private struct MCPConnectAgentSheet: View {
                     self.connection = nil
                     dismiss()
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(AppTheme.active.color)
-                .foregroundStyle(AppTheme.active.onAccent)
+                .buttonStyle(YankButtonStyle(role: .primary))
                 .keyboardShortcut(.defaultAction)
             }
         }

@@ -4,51 +4,36 @@
 import SwiftUI
 
 struct YankWordmark: View {
-    #if os(iOS)
-    var size: CGFloat = IOSType.wordmark
-    #else
-    var size: CGFloat = TypeScale.display
-    #endif
-    var dotColor: Color? = nil
-    var pulseTrigger: Int = 0
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var dotScale: CGFloat = 1
-
     var body: some View {
-        HStack(spacing: 0) {
-            Text("Yank").foregroundStyle(.primary)
-            Text(".")
-                .foregroundStyle(dotColor.map(AnyShapeStyle.init) ?? AnyShapeStyle(.tint))
-                .scaleEffect(dotScale)
+        HStack(spacing: Space.lg) {
+            YankBrandGlyph()
+            VStack(alignment: .leading, spacing: Space.xxs) {
+                Text("Yank")
+                    .font(.yankHeading(TypeScale.display, prominent: true))
+                    .tracking(-TypeScale.display * 0.03)
+                    .foregroundStyle(Color.yankSand)
+                Text("Trail")
+                    .font(.yankBody(TypeScale.caption, weight: .bold))
+                    .foregroundStyle(Color.yankHighlight)
+            }
         }
-        .font(.system(size: size, weight: .semibold, design: .serif))
-        .accessibilityElement()
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel("Yank")
-        .onChange(of: pulseTrigger) { _, _ in
-            guard !reduceMotion else { return }
-            withAnimation(.spring(response: 0.16, dampingFraction: 0.55)) {
-                dotScale = 1.32
-            }
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(160))
-                withAnimation(.spring(response: 0.18, dampingFraction: 0.72)) {
-                    dotScale = 1
-                }
-            }
-        }
     }
 }
 
 struct YankBrandGlyph: View {
-    var size: CGFloat
+    var mark = YankTile.mark
 
     var body: some View {
         Image("BrandGlyph")
-            .renderingMode(.original)
+            .renderingMode(.template)
             .resizable()
             .scaledToFit()
-            .frame(width: size, height: size)
+            .frame(width: mark, height: mark)
+            .foregroundStyle(Color.yankGround)
+            .frame(width: YankTile.size, height: YankTile.size)
+            .background(Color.yankHighlight, in: RoundedRectangle(cornerRadius: YankTile.radius))
             .accessibilityHidden(true)
     }
 }

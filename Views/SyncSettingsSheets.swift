@@ -19,7 +19,7 @@ struct SyncSheet<Content: View>: View {
     var body: some View {
         VStack(alignment: alignment, spacing: Space.md) {
             Text(title)
-                .font(.system(size: TypeScale.input, weight: .semibold))
+                .font(.yankBody(TypeScale.input, weight: .semibold))
                 .accessibilityAddTraits(.isHeader)
             content
         }
@@ -56,7 +56,7 @@ private struct SyncPairingNumber: View {
 private struct SyncPairingQuestion: View {
     var body: some View {
         Text("Check that it shows the same number.")
-            .font(.system(size: TypeScale.body))
+            .font(.yankBody(TypeScale.body))
             .fixedSize(horizontal: false, vertical: true)
     }
 }
@@ -78,9 +78,7 @@ struct SyncSwitchRouteSheet: View {
                 Spacer()
                 Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
                 Button(actionTitle, action: confirm)
-                    .buttonStyle(.borderedProminent)
-                    .tint(AppTheme.active.color)
-                    .foregroundStyle(AppTheme.active.onAccent)
+                    .buttonStyle(YankButtonStyle(role: .primary))
                     .keyboardShortcut(.defaultAction)
             }
         }
@@ -149,7 +147,7 @@ struct SyncAddDeviceSheet: View {
                 SyncPairingCopyButton(text: link, title: "Copy link")
             }
             Text(status(seconds: seconds, expired: expired))
-                .font(.system(size: TypeScale.caption))
+                .font(.yankBody(TypeScale.caption))
                 .foregroundStyle(.secondary)
             HStack {
                 Spacer()
@@ -158,9 +156,7 @@ struct SyncAddDeviceSheet: View {
                     .disabled(busy)
                 if expired {
                     Button("New code", action: regenerate)
-                        .buttonStyle(.borderedProminent)
-                        .tint(Color.yankAmber)
-                        .foregroundStyle(Color.yankAmberInk)
+                        .buttonStyle(YankButtonStyle(role: .primary))
                         .disabled(busy)
                 }
             }
@@ -180,9 +176,7 @@ struct SyncAddDeviceSheet: View {
                     .keyboardShortcut(.cancelAction)
                     .disabled(busy)
                 Button("Add device", action: confirm)
-                    .buttonStyle(.borderedProminent)
-                    .tint(Color.yankAmber)
-                    .foregroundStyle(Color.yankAmberInk)
+                    .buttonStyle(YankButtonStyle(role: .primary))
                     .keyboardShortcut(.defaultAction)
                     .disabled(busy)
             }
@@ -223,7 +217,7 @@ struct SyncJoinSheet: View {
                 }
                 if let seconds {
                     Text(noAnswer ? "No answer from the other device." : "Waiting · expires in \(minutesAndSeconds(seconds))")
-                        .font(.system(size: TypeScale.caption))
+                        .font(.yankBody(TypeScale.caption))
                         .foregroundStyle(.secondary)
                 }
                 Button(noAnswer ? "Close" : "Cancel", action: cancel)
@@ -310,7 +304,7 @@ struct SyncRecoveryKeySheet: View {
                             .disabled(busy)
                     }
                     Text("Copying keeps it out of your history.")
-                        .font(.system(size: TypeScale.caption))
+                        .font(.yankBody(TypeScale.caption))
                         .foregroundStyle(.secondary)
                 }
                 .appLockReveal(sequence: appLock.unlockSequence)
@@ -439,7 +433,7 @@ struct SyncConnectSheet: View {
     var body: some View {
         SyncSheet(title: "Connect to your Yank server") {
             VStack(alignment: .leading, spacing: Space.xs) {
-                Text("Invite link").font(.system(size: TypeScale.caption)).foregroundStyle(.secondary)
+                Text("Invite link").font(.yankBody(TypeScale.caption)).foregroundStyle(.secondary)
                 TextField("Invite link", text: $text, prompt: Text("https://"))
                     .labelsHidden()
                     .textFieldStyle(.roundedBorder)
@@ -447,7 +441,7 @@ struct SyncConnectSheet: View {
                     .focused($focused)
                     .onSubmit(connect)
                 Text("Whoever runs the server sends this link. It works once.")
-                    .font(.system(size: TypeScale.caption))
+                    .font(.yankBody(TypeScale.caption))
                     .foregroundStyle(.secondary)
                 if let problem {
                     Text(problem).foregroundStyle(Color.yankDanger).fixedSize(horizontal: false, vertical: true)
@@ -460,9 +454,7 @@ struct SyncConnectSheet: View {
                     .keyboardShortcut(.cancelAction)
                     .disabled(busy)
                 Button("Connect", action: connect)
-                    .buttonStyle(.borderedProminent)
-                    .tint(Color.yankAmber)
-                    .foregroundStyle(Color.yankAmberInk)
+                    .buttonStyle(YankButtonStyle(role: .primary))
                     .keyboardShortcut(.defaultAction)
                     .disabled(busy || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
@@ -480,9 +472,7 @@ struct SyncICloudAddSheet: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Button("Done", action: done)
-                .buttonStyle(.borderedProminent)
-                .tint(Color.yankAmber)
-                .foregroundStyle(Color.yankAmberInk)
+                .buttonStyle(YankButtonStyle(role: .primary))
                 .keyboardShortcut(.defaultAction)
                 .frame(maxWidth: .infinity, alignment: .trailing)
         }
@@ -499,7 +489,7 @@ struct SyncCopyRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xxs) {
             Text(label)
-                .font(.system(size: TypeScale.caption, weight: .semibold))
+                .font(.yankBody(TypeScale.caption, weight: .semibold))
                 .foregroundStyle(.secondary)
             HStack(spacing: Space.sm) {
                 Text(value)

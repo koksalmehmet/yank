@@ -23,11 +23,11 @@ struct AppLockPromptView: View {
                 .accessibilityHidden(true)
 
             Text(title)
-                .font(.system(size: TypeScale.input, weight: .semibold))
+                .font(.yankBody(TypeScale.input, weight: .semibold))
 
             if let errorMessage {
                 Text(errorMessage)
-                    .font(.system(size: TypeScale.control))
+                    .font(.yankBody(TypeScale.control))
                     .foregroundStyle(Color.yankDanger)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
@@ -35,7 +35,7 @@ struct AppLockPromptView: View {
 
             Button(action: onUnlock) {
                 Text(isAuthenticating ? "Unlocking…" : "Unlock")
-                    .font(.system(size: TypeScale.body, weight: .semibold))
+                    .font(.yankBody(TypeScale.body, weight: .semibold))
                     .foregroundStyle(isAuthenticating ? Color.secondary : AppTheme.active.onAccent)
                     .padding(.horizontal, Space.xl)
                     .frame(minHeight: ControlTarget.compact + Space.xs)

@@ -16,7 +16,7 @@ struct LauncherToneCardView: View {
             HStack(spacing: Space.md) {
                 Image(systemName: "slider.horizontal.3")
                     .font(.system(size: TypeScale.title))
-                    .foregroundStyle(Color.yankTextTertiarySelected)
+                    .foregroundStyle(Color.yankTextTertiary)
                     .accessibilityHidden(true)
                 Text("Change tone")
                     .font(.system(size: TypeScale.input, weight: .semibold))
@@ -24,7 +24,7 @@ struct LauncherToneCardView: View {
                 Spacer(minLength: 0)
                 Text(LauncherSelectionText.preview(state.selection.text))
                     .font(.system(size: TypeScale.control))
-                    .foregroundStyle(Color.yankTextTertiarySelected)
+                    .foregroundStyle(Color.yankTextTertiary)
                     .lineLimit(1)
                 LauncherHiddenLabel(count: state.hiddenCount)
             }

@@ -20,11 +20,14 @@ struct YankShortcutButton: View {
             if !keys.isEmpty {
                 LauncherKeycaps(keys: keys, held: pressed)
             } else {
-                Text("Press keys…").font(.system(size: TypeScale.control))
+                Text("Press keys…")
+                    .font(.yankBody(TypeScale.caption))
+                    .padding(.horizontal, Space.lg)
+                    .frame(minHeight: LauncherLayout.keycapHeight)
+                    .background(Color.yankSubtleFill, in: Capsule())
             }
         }
-        .buttonStyle(.bordered)
-        .controlSize(.small)
+        .buttonStyle(.plain)
         .accessibilityLabel(YankKey.title)
         .accessibilityValue(shortcut.displayString)
         .help("Record the \(YankKey.title)")
@@ -65,9 +68,7 @@ struct YankSetupView: View {
     @State private var trial = ""
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
-    private static let headingSize: CGFloat = 22
     private static let keyHeight: CGFloat = 24
-    private static let keyTextSize: CGFloat = 13
     private static let contentInset: CGFloat = 48
     private static let trialHeight: CGFloat = 64
     private static let trialLine = "Lunch at 12:30 by the canal?"
@@ -82,15 +83,15 @@ struct YankSetupView: View {
             Divider().padding(.top, Space.xxl)
             permissionRow
             Text("Try it: copy this line, press \(model.shortcut.keycaps.joined(separator: " ")), then ↵")
-                .font(.system(size: TypeScale.caption, weight: .semibold))
+                .font(.yankBody(TypeScale.caption, weight: .semibold))
                 .foregroundStyle(.secondary)
                 .padding(.top, Space.xxl)
             Text(Self.trialLine)
-                .font(.system(size: TypeScale.body))
+                .font(.yankBody(TypeScale.body))
                 .textSelection(.enabled)
                 .padding(.top, Space.xs)
             TextEditor(text: $trial)
-                .font(.system(size: TypeScale.body))
+                .font(.yankBody(TypeScale.body))
                 .scrollContentBackground(.hidden)
                 .padding(.horizontal, Space.sm)
                 .padding(.vertical, Space.xs)
@@ -103,9 +104,7 @@ struct YankSetupView: View {
             HStack {
                 Spacer()
                 Button("Done", action: onStart)
-                    .buttonStyle(.borderedProminent)
-                    .tint(Color.yankAmber)
-                    .foregroundStyle(Color.yankAmberInk)
+                    .buttonStyle(YankButtonStyle(role: .primary))
                     .keyboardShortcut(.defaultAction)
                     .disabled(!model.canStart)
             }
@@ -121,16 +120,16 @@ struct YankSetupView: View {
     private var heading: some View {
         HStack(spacing: Space.md) {
             Text("Yank opens with")
-                .font(.system(size: Self.headingSize, weight: .semibold))
+                .font(.yankHeading(TypeScale.title)).tracking(-TypeScale.title * 0.02)
             if model.recording {
                 Text("Press keys…")
-                    .font(.system(size: Self.headingSize, weight: .semibold))
+                    .font(.yankBody(TypeScale.title))
                     .foregroundStyle(.secondary)
             } else {
                 HStack(spacing: Space.xxs) {
                     ForEach(Array(model.shortcut.keycaps.enumerated()), id: \.offset) { _, key in
                         Text(key)
-                            .font(.system(size: Self.keyTextSize))
+                            .font(.yankBody(TypeScale.caption))
                             .padding(.horizontal, Space.sm)
                             .frame(minWidth: Self.keyHeight, minHeight: Self.keyHeight)
                             .background(Color.yankSubtleFill, in: RoundedRectangle(cornerRadius: Radius.xs))

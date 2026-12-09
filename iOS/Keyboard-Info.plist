@@ -2,6 +2,11 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>UIAppFonts</key>
+	<array>
+		<string>Fonts/bricolage/BricolageGrotesque-Variable.ttf</string>
+		<string>Fonts/dmsans/DMSans-Variable.ttf</string>
+	</array>
 	<key>CFBundleDisplayName</key>
 	<string>Yank Keyboard</string>
 	<key>CFBundleDevelopmentRegion</key>

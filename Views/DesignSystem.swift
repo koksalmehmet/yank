@@ -5,116 +5,8 @@ import AppKit
 import SwiftUI
 
 
-struct VisualEffectBackground: NSViewRepresentable {
-    var material: NSVisualEffectView.Material = .popover
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let view = NSVisualEffectView()
-        view.blendingMode = .behindWindow
-        view.state = .active
-        updateNSView(view, context: context)
-        return view
-    }
-
-    func updateNSView(_ view: NSVisualEffectView, context: Context) {
-        let appearance: NSAppearance.Name = switch (context.environment.colorScheme, context.environment.colorSchemeContrast) {
-        case (.dark, .increased): .accessibilityHighContrastDarkAqua
-        case (.light, .increased): .accessibilityHighContrastAqua
-        case (.dark, _): .darkAqua
-        default: .aqua
-        }
-        view.material = material
-        view.appearance = NSAppearance(named: appearance)
-    }
-}
-
-/// Use a solid canvas with Reduce Transparency because the tint is drawn over the vibrancy view.
-struct YankWindowBackground: View {
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
-    var body: some View {
-        Group {
-            if reduceTransparency {
-                Color.yankRaised
-            } else {
-                VisualEffectBackground()
-                    .overlay(Color.yankSurface.opacity(0.6))
-            }
-        }
-        .ignoresSafeArea()
-    }
-}
-
-// MARK: - Color tokens
-
-extension Color {
-    /// Resolves to `light` in Aqua, `dark` in Dark Aqua (both packed 0xRRGGBB).
-    static func yankDynamic(light: Int, dark: Int) -> Color {
-        Color(nsColor: NSColor(name: nil) { appearance in
-            let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            return NSColor(yankRGB: isDark ? dark : light)
-        })
-    }
-
-    static let yankSurface = yankDynamic(light: YankInk.surface.light, dark: YankInk.surface.dark)
-    static let yankRaised = yankDynamic(light: YankInk.raised.light, dark: YankInk.raised.dark)
-    static let yankHairline = yankDynamic(light: YankInk.hairline.light, dark: YankInk.hairline.dark)
-
-    /// Must stay lighter than any selection fill.
-    static let yankSubtleFill = Color.primary.opacity(0.06)
-    static let yankPlaceholderFill = Color.secondary.opacity(0.12)
-    /// Hairline on top of media/swatch content where the normal separator is too quiet.
-    static let yankSubtleBorder = Color.primary.opacity(0.15)
-    static let yankMultiSelect = Color.primary.opacity(0.12)
-    // Use `.secondary` for standard labels; reach for `yankTextTertiary` only for small text
-    // that needs to stay AA-safe (see its doc comment).
-
-    static let yankBookmark = yankDynamic(light: YankInk.bookmark.light, dark: YankInk.bookmark.dark)
-    /// Use `yankTextTertiarySelected` on a selection fill to preserve text contrast.
-    static let yankTextTertiary = yankDynamic(light: YankInk.textTertiary.light, dark: YankInk.textTertiary.dark)
-    static let yankTextTertiarySelected = yankDynamic(
-        light: YankInk.textTertiarySelected.light, dark: YankInk.textTertiarySelected.dark)
-    /// Use solid ink for monospaced previews to preserve dark-mode contrast.
-    static let yankCodeText = yankDynamic(light: YankInk.codeText.light, dark: YankInk.codeText.dark)
-    static let yankDanger = yankDynamic(light: YankInk.danger.light, dark: YankInk.danger.dark)
-    static let yankSuccess = yankDynamic(light: YankInk.success.light, dark: YankInk.success.dark)
-    static let yankSuccessFill = yankDynamic(light: YankInk.successFill.light, dark: YankInk.successFill.dark)
-    static let yankOnSuccess = yankDynamic(light: YankInk.onSuccess.light, dark: YankInk.onSuccess.dark)
-
-    /// Yank amber from the redesign boards: primary buttons, selection and focus only.
-    static let yankAmber = Color(red: 0xF2 / 255, green: 0xA9 / 255, blue: 0x00 / 255)
-    /// Text on an amber fill.
-    static let yankAmberInk = Color(red: 0x1F / 255, green: 0x16 / 255, blue: 0x00 / 255)
-    /// Selected-row fill: amber at 18% in light, 24% in dark.
-    static let yankAmberSoft = Color(nsColor: NSColor(name: nil) { appearance in
-        let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        return NSColor(srgbRed: 0xF2 / 255, green: 0xA9 / 255, blue: 0, alpha: isDark ? 0.24 : 0.18)
-    })
-}
-
 extension NSColor {
-    convenience init(yankRGB rgb: Int) {
-        self.init(srgbRed: CGFloat((rgb >> 16) & 0xFF) / 255,
-                  green: CGFloat((rgb >> 8) & 0xFF) / 255,
-                  blue: CGFloat(rgb & 0xFF) / 255, alpha: 1)
-    }
-
-    static func yankDynamic(light: Int, dark: Int) -> NSColor {
-        NSColor(name: nil) { appearance in
-            let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            return NSColor(yankRGB: isDark ? dark : light)
-        }
-    }
-
-    static var yankSuccess: NSColor { yankDynamic(light: YankInk.success.light, dark: YankInk.success.dark) }
-    static var yankSuccessFill: NSColor {
-        yankDynamic(light: YankInk.successFill.light, dark: YankInk.successFill.dark)
-    }
-    static var yankOnSuccess: NSColor {
-        yankDynamic(light: YankInk.onSuccess.light, dark: YankInk.onSuccess.dark)
-    }
-    static var yankDanger: NSColor {
-        yankDynamic(light: YankInk.danger.light, dark: YankInk.danger.dark)
-    }
+    static var yankDanger: NSColor { yankDynamic(YankInk.danger) }
 }
 
 // MARK: - Theme accents
@@ -123,11 +15,6 @@ extension AppTheme {
     @MainActor
     static var active: AppTheme {
         from(id: SettingsManager.shared.themeID)
-    }
-
-
-    var selectionFill: Color {
-        color.opacity(0.22)
     }
 }
 
@@ -160,65 +47,33 @@ enum YankPanelTokens {
     static let contentInset: CGFloat = Space.xxxl
     static let stackSpacing: CGFloat = Space.lg
     static let tightStackSpacing: CGFloat = Space.sm
-    static var titleFont: NSFont { NSFont.systemFont(ofSize: TypeScale.title, weight: .semibold) }
-    static var subtitleFont: NSFont { NSFont.systemFont(ofSize: TypeScale.body) }
-    static var detailFont: NSFont { NSFont.systemFont(ofSize: TypeScale.caption) }
-    static var buttonFont: NSFont { NSFont.systemFont(ofSize: TypeScale.control, weight: .semibold) }
-    static var primaryText: NSColor { .labelColor }
-    static var secondaryText: NSColor { .secondaryLabelColor }
-    static var infoGlyph: NSColor { .controlAccentColor }
-    static var badgeFill: NSColor { NSColor.controlAccentColor.withAlphaComponent(0.12) }
-    static var detailFill: NSColor { NSColor.textBackgroundColor.withAlphaComponent(0.55) }
+    static var titleFont: NSFont { YankTypeface.heading.appKit(TypeScale.title) }
+    static var subtitleFont: NSFont { YankTypeface.body.appKit(TypeScale.body) }
+    static var detailFont: NSFont { YankTypeface.body.appKit(TypeScale.caption) }
+    static var buttonFont: NSFont { YankTypeface.strong.appKit(TypeScale.control) }
+    static var primaryText: NSColor { .yankText }
+    static var secondaryText: NSColor { .yankSecondary }
+    static var infoGlyph: NSColor { .yankText }
+    static var badgeFill: NSColor { .yankDynamic(YankInk.tint) }
+    static var detailFill: NSColor { .yankCard }
     static let badgeSize = NSSize(width: 48, height: 48)
     static let primaryButtonSize = NSSize(width: 124, height: 32)
     static let symbolPointScale: CGFloat = 0.8
 }
 
-// MARK: - Liquid Glass (macOS 26 design language)
-
-/// Reserve system glass for floating controls. Use the vibrancy fallback on earlier macOS versions.
-extension View {
-    @ViewBuilder
-    func glassSurface(cornerRadius: CGFloat, interactive: Bool = false) -> some View {
-        if #available(macOS 26.0, *) {
-            glassEffect(interactive ? .regular.interactive() : .regular, in: .rect(cornerRadius: cornerRadius))
-        } else {
-            background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: cornerRadius))
-                .overlay(RoundedRectangle(cornerRadius: cornerRadius).strokeBorder(Color.yankHairline, lineWidth: Hairline.width))
-        }
-    }
-}
-
-// MARK: - Reusable styles
-
 struct YankPanelMaterial: ViewModifier {
     let radius: CGFloat
-    var material: NSVisualEffectView.Material = .hudWindow
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
-
-    private static let tintOpacity: Double = 0.12
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius)
-        Group {
-            if reduceTransparency {
-                content.background(Color.yankRaised)
-            } else if #available(macOS 26.0, *) {
-                content.background(Color.yankRaised.opacity(Self.tintOpacity), in: shape)
-                    .glassSurface(cornerRadius: radius)
-            } else {
-                content.background {
-                    VisualEffectBackground(material: material)
-                        .overlay(Color.yankRaised.opacity(Self.tintOpacity))
-                }
+        content
+            .background(Color.yankRaised, in: shape)
+            .clipShape(shape)
+            .overlay {
+                shape.strokeBorder(Color.yankHairline, lineWidth: contrast == .increased ? Stroke.focusRing : Hairline.width)
+                    .allowsHitTesting(false)
             }
-        }
-        .clipShape(shape)
-        .overlay {
-            shape.strokeBorder(Color.yankHairline, lineWidth: contrast == .increased ? Stroke.focusRing : Hairline.width)
-                .allowsHitTesting(false)
-        }
     }
 }
 

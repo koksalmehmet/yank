@@ -59,7 +59,7 @@ struct FirstRunSetupView: View {
         .padding(.horizontal, Space.xxxl)
         .padding(.bottom, Space.xxxl)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(Color(.systemBackground))
+        .background(Color.yankSurface)
         .presentationDetents([.large])
         .task { await watchForKeyboard() }
     }
@@ -102,9 +102,9 @@ struct FirstRunSetupView: View {
     private func primaryLabel(_ title: String) -> some View {
         Text(title)
             .font(.yank(.body, weight: .semibold))
-            .foregroundStyle(Color.yankAmberInk)
+            .foregroundStyle(Color.yankSurface)
             .frame(maxWidth: .infinity, minHeight: IOSMetric.primaryButtonHeight)
-            .background(Color.yankAmber, in: RoundedRectangle(cornerRadius: IOSMetric.controlRadius, style: .continuous))
+            .background(Color.yankText, in: Capsule())
     }
 
     /// The keyboard cannot be listed from the app, so it marks the shared container the first time it appears.

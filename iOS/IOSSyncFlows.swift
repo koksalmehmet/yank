@@ -106,7 +106,7 @@ struct IOSSyncFlowPage: View {
                         .disabled(busy)
                 } else {
                     Button("Add device", action: primary)
-                        .buttonStyle(IOSSyncButtonStyle(kind: .primary, theme: theme))
+                        .buttonStyle(IOSSyncButtonStyle(kind: .primary))
                         .disabled(!validToSubmit)
                 }
             }
@@ -172,7 +172,7 @@ struct IOSSyncFlowPage: View {
                             copiedUntil = nil
                         }
                     }
-                    IOSHoldConfirmButton(title: "Hold: I saved it", theme: theme, hapticsEnabled: hapticsEnabled, action: primary)
+                    IOSHoldConfirmButton(title: "Hold: I saved it", hapticsEnabled: hapticsEnabled, action: primary)
                         .disabled(busy)
                 }
             }
@@ -255,7 +255,6 @@ private struct IOSHOLDProgressFill: View {
 
 private struct IOSHoldConfirmButton: View {
     let title: String
-    let theme: AppTheme
     let hapticsEnabled: Bool
     let action: () -> Void
 
@@ -267,7 +266,7 @@ private struct IOSHoldConfirmButton: View {
 
     var body: some View {
         Button(title, action: confirmNow)
-            .buttonStyle(IOSSyncButtonStyle(kind: .primary, theme: theme))
+            .buttonStyle(IOSSyncButtonStyle(kind: .primary))
             .overlay { IOSHOLDProgressFill(progress: progress) }
             .overlay { holdTarget }
             .accessibilityHint("Hold to confirm you saved the recovery key.")
